@@ -591,10 +591,16 @@ impl ProductEdit<'_> {
                 .execute("DELETE FROM stop_requests", [])
                 .map_err(error)?;
         }
+        // A saved conversation waiting to start has no interrupted process.
+        // Its fifth field is the conversation, absent on older records.
         let sql = if startup {
             "SELECT w.id,w.space_id,r.id,r.workflow IS NOT NULL OR EXISTS(SELECT 1 FROM remote_work WHERE run=r.id) OR a.client IS NOT NULL OR EXISTS(SELECT 1 FROM outside_runs WHERE id=r.id)
             FROM runs r JOIN live_workspaces w ON w.id=r.context->>'$.workspace' LEFT JOIN assignments a ON a.run=r.id
-            WHERE (r.state IN ('running','needs_you') AND r.id NOT IN (SELECT run FROM outside_questions)) OR (r.state='waiting' AND (r.workflow IS NOT NULL OR EXISTS(SELECT 1 FROM outside_runs WHERE id=r.id))) LIMIT 64"
+            WHERE (r.state IN ('running','needs_you') AND r.id NOT IN (SELECT run FROM outside_questions))
+               OR (r.state='waiting' AND (r.workflow IS NOT NULL OR EXISTS(
+                   SELECT 1 FROM outside_runs WHERE id=r.id
+                   AND json_type(body,'$[4].waiting') IS NOT 'object'
+               ))) LIMIT 64"
         } else {
             "SELECT w.id,w.space_id,a.run,1 FROM assignments a JOIN live_workspaces w ON w.id=a.workspace WHERE lease<=?1 AND a.run NOT IN (SELECT run FROM outside_questions)
             UNION ALL SELECT w.id,w.space_id,r.id,1 FROM remote_work m JOIN runs r ON r.id=m.run JOIN live_workspaces w ON w.id=r.context->>'$.workspace' WHERE m.lease<=?1 AND m.run NOT IN (SELECT run FROM outside_questions) LIMIT 64"

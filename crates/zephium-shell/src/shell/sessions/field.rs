@@ -525,7 +525,9 @@ impl Shell {
         });
         let send = self.on_shell(cx, |s, w, cx| s.say_words(false, w, cx));
         let beside = self.on_shell(cx, |s, w, cx| s.say_words(true, w, cx));
-        let meets = new.and_then(|new| self.meets_line(new, cx));
+        let meets = new
+            .filter(|n| n.place == agent::Place::Folder)
+            .and_then(|new| self.meets_line(new, cx));
         let later = self.on_shell(cx, |s, w, cx| s.say_words(true, w, cx));
         let files = self.on_shell(cx, |s, _, cx| s.pick_files(cx));
         let words = div()
@@ -707,14 +709,62 @@ impl Shell {
             .and_then(|f| f.file_name())
             .map(|f| f.to_string_lossy().into_owned());
         let press = self.on_shell(cx, |s, _, cx| s.pick_folder(cx));
-        Button::new(
-            "session-folder",
-            name.unwrap_or_else(|| "Choose a folder".into()),
+        let labels = [
+            ("This folder", agent::Place::Folder),
+            ("Own copy", agent::Place::OwnCopy),
+        ];
+        let options = labels
+            .into_iter()
+            .map(|(label, place)| {
+                let item =
+                    MenuItem::new(label, label).on_press(self.on_shell(cx, move |s, _, cx| {
+                        if let Some(new) = &mut s.working.new {
+                            new.place = place;
+                            cx.notify();
+                        }
+                    }));
+                if place == new.place {
+                    item.ticked()
+                } else {
+                    item
+                }
+            })
+            .collect();
+        let notice = if agent::reads_little(&new.provider) {
+            "In its own copy the agent can edit freely unless the folder needs extra protection."
+        } else {
+            "It starts by asking. This program can still reach files outside its copy."
+        };
+        let menu = Menu::new("session-place-menu", size::menu_wide())
+            .group(options)
+            .says(&[notice], cx);
+        let label = if new.place == agent::Place::OwnCopy {
+            "Own copy"
+        } else {
+            "This folder"
+        };
+        let place = Opens::new(
+            "session-place",
+            move |open, key| {
+                MenuButton::new("session-place-button", label)
+                    .size(ButtonSize::Small)
+                    .kind(ButtonKind::Bare)
+                    .open(open)
+                    .on_press(move |w, cx| key(w, cx))
+            },
+            Body::Menu(menu),
         )
-        .sign(Sign::Folder)
-        .size(ButtonSize::Small)
-        .kind(ButtonKind::Bare)
-        .on_press(press)
+        .anchor(Anchor::BottomLeft);
+        div().flex().items_center().child(place).child(
+            Button::new(
+                "session-folder",
+                name.unwrap_or_else(|| "Choose a folder".into()),
+            )
+            .sign(Sign::Folder)
+            .size(ButtonSize::Small)
+            .kind(ButtonKind::Bare)
+            .on_press(press),
+        )
     }
 
     /// Model, effort and how much it may do, as quiet as they can be.

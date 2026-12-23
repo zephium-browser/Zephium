@@ -52,6 +52,8 @@ impl Server {
             own_setup: false,
             #[cfg(target_os = "macos")]
             group_record: None,
+            place: Default::default(),
+            copy_of: None,
             attachments_dir: PathBuf::new(),
         };
         let mut link = Link::open(

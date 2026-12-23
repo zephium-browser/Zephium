@@ -240,10 +240,14 @@ pub(crate) fn own_temp(spec: &StartSpec) -> Result<Places, Failure> {
     } else {
         &["TMPDIR"]
     };
-    let mut places: Places = names.iter().map(|name| (*name, dir.clone())).collect();
+    let places: Places = names.iter().map(|name| (*name, dir.clone())).collect();
     // The shell of this system asks for the beginning of a name instead.
     #[cfg(unix)]
-    places.push(("TMPPREFIX", dir.join("zsh")));
+    let places = {
+        let mut values = places;
+        values.push(("TMPPREFIX", dir.join("zsh")));
+        values
+    };
     Ok(places)
 }
 
@@ -305,6 +309,8 @@ mod tests {
             mode: ModeId("ask".into()),
             mcp: None,
             own_setup,
+            place: Default::default(),
+            copy_of: None,
             attachments_dir: out.to_owned(),
             #[cfg(target_os = "macos")]
             group_record: None,

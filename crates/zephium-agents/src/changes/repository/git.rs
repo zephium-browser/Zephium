@@ -33,7 +33,7 @@ pub(super) struct Store {
 }
 static STORES: Mutex<Vec<Weak<Store>>> = Mutex::new(Vec::new());
 
-fn program() -> io::Result<PathBuf> {
+pub(in crate::changes) fn program() -> io::Result<PathBuf> {
     // Without the developer tools, /usr/bin/git only offers to install them.
     #[cfg(target_os = "macos")]
     for path in [
@@ -62,7 +62,7 @@ fn program() -> io::Result<PathBuf> {
     Err(io::ErrorKind::NotFound.into())
 }
 
-fn command(root: &Path) -> io::Result<Command> {
+pub(in crate::changes) fn command(root: &Path) -> io::Result<Command> {
     let mut cmd = Command::new(program()?);
     cmd.current_dir(root).env_clear();
     for key in ["SystemRoot", "TEMP", "TMP", "TMPDIR"] {
@@ -110,7 +110,12 @@ fn command(root: &Path) -> io::Result<Command> {
 }
 
 // No inherited input, terminal, diagnostics or unbounded output. Blocking pool only.
-fn run(mut cmd: Command, args: &[&str], input: &[u8], limit: usize) -> io::Result<Vec<u8>> {
+pub(in crate::changes) fn run(
+    mut cmd: Command,
+    args: &[&str],
+    input: &[u8],
+    limit: usize,
+) -> io::Result<Vec<u8>> {
     use std::io::Seek;
     let mut stdin = tempfile::tempfile()?;
     stdin.write_all(input)?;

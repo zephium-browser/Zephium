@@ -472,8 +472,11 @@ impl Sessions {
     /// Where nobody edits freely it goes on asking.
     pub(crate) fn allows(&self, key: Session, change: &agent::ConfigChange) -> bool {
         let live = self.id(key).ok().and_then(|id| self.live.get(&id));
-        live.is_some_and(|l| !l.guarded)
-            || !matches!(change, agent::ConfigChange::Mode(m) if !careful(m))
+        live.is_some_and(|l| {
+            !l.guarded
+                && (l.place == Place::Folder
+                    || matches!(change,agent::ConfigChange::Mode(m) if m.0=="edits"))
+        }) || !matches!(change, agent::ConfigChange::Mode(m) if !careful(m))
     }
 
     pub fn configure(&self, key: Session, change: agent::ConfigChange) -> Result<(), Error> {

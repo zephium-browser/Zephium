@@ -136,7 +136,19 @@ fn track_port(
     }
 }
 
+mod copies;
+pub use copies::*;
 enum Command {
+    Copy(Box<copies::Request>),
+    Busy(
+        std::path::PathBuf,
+        oneshot::Sender<Result<Vec<Busy>, Error>>,
+    ),
+    Wait(
+        Box<(Session, Scope, agent::Provider, Place, String)>,
+        oneshot::Sender<Result<Session, Error>>,
+    ),
+    CancelWait(Session, oneshot::Sender<Result<(), Error>>),
     Terminal(Session, bool, oneshot::Sender<Result<TerminalStart, Error>>),
     Register(Registration, oneshot::Sender<Result<(), Error>>),
     Assigned(
@@ -189,6 +201,7 @@ pub enum Action {
 
 #[derive(Clone)]
 pub struct Outside {
+    copies: CopyEvents,
     product: crate::door::Product,
     pub discovery: zephium_product::outside::AgentLibrary,
 
@@ -469,6 +482,8 @@ impl Outside {
             mode: agent::ModeId("ask".into()),
             mcp: None,
             own_setup: false,
+            place: Default::default(),
+            copy_of: None,
             attachments_dir: Default::default(),
             #[cfg(target_os = "macos")]
             group_record: None,
@@ -691,6 +706,7 @@ impl Owner {
         let (commands, rx) = mpsc::channel(16);
         let driver = product.sessions();
         let discovery = driver.library();
+        let copies = driver.copy_events();
         let sessions = tokio::spawn(pump(
             driver,
             control.clone(),
@@ -735,6 +751,7 @@ impl Owner {
         });
         Self {
             outside: Outside {
+                copies,
                 product: owner_product,
                 discovery,
                 control,
@@ -862,6 +879,27 @@ async fn pump(
                     }
                     *s != key
                 });
+            }
+            Ok(Err(Input::Command(Command::Copy(request)))) => {
+                request.handle(&sessions, &visible).await
+            }
+            Ok(Err(Input::Command(Command::Busy(folder, tx)))) => {
+                let _ = tx.send(sessions.busy(folder).await);
+            }
+            Ok(Err(Input::Command(Command::Wait(args, tx)))) => {
+                let (after, scope, provider, place, words) = *args;
+                if visible.active_scope(scope) && !tx.is_closed() {
+                    let _ = tx.send(
+                        sessions
+                            .start_after(after, scope, provider, place, words)
+                            .await,
+                    );
+                } else {
+                    let _ = tx.send(Err(Error::Invalid));
+                }
+            }
+            Ok(Err(Input::Command(Command::CancelWait(key, tx)))) => {
+                let _ = tx.send(sessions.cancel_waiting(key).await);
             }
             Ok(Err(Input::Command(Command::Grants(tx)))) => {
                 if let Ok(grants) = control.grants() {

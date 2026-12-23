@@ -339,6 +339,8 @@ async fn concurrent_turns_do_not_mix_logs_or_resurrect_stopped_tasks() {
         mode: ModeId("ask".into()),
         mcp: None,
         own_setup: false,
+        place: Default::default(),
+        copy_of: None,
         attachments_dir: dir.path().join("attachments"),
         #[cfg(target_os = "macos")]
         group_record: None,
@@ -681,6 +683,8 @@ async fn conversation(
         mode: a::ModeId("ask".into()),
         mcp: None,
         own_setup: false,
+        place: Default::default(),
+        copy_of: None,
         attachments_dir: folder.join("attachments"),
         #[cfg(target_os = "macos")]
         group_record: None,
@@ -963,6 +967,8 @@ async fn beside_keys_a_session_never_edits_freely() {
             mode: ModeId("ask".into()),
             mcp: None,
             own_setup: false,
+            place: Default::default(),
+            copy_of: None,
             attachments_dir: dir.path().join("attachments"),
             #[cfg(target_os = "macos")]
             group_record: None,
@@ -977,4 +983,76 @@ async fn beside_keys_a_session_never_edits_freely() {
     drop(start);
     agents.shutdown().await.unwrap();
     p.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn copies_and_a_waiting_start_survive_reopening_the_profile() {
+    use outside::{CopyError, Place, Sessions};
+    use zephium_agents::{HostConfig, Provider};
+    let (dir, product, scope) = setup().await;
+    let project = tempfile::tempdir().unwrap();
+    let file = project.path().join("notes");
+    std::fs::write(&file, "before").unwrap();
+    let mut driver = Sessions::new(product.clone(), HostConfig::Fake);
+    let first = conversation(&mut driver, scope, project.path()).await;
+    assert_eq!(
+        driver.busy(project.path().into()).await.unwrap()[0].session,
+        first
+    );
+    let cancelled = driver
+        .start_after(
+            first,
+            scope,
+            Provider::Codex,
+            Place::OwnCopy,
+            "Cancelled".into(),
+        )
+        .await
+        .unwrap();
+    driver.cancel_waiting(cancelled).await.unwrap();
+    let waiting = driver
+        .start_after(
+            first,
+            scope,
+            Provider::Codex,
+            Place::OwnCopy,
+            "Second".into(),
+        )
+        .await
+        .unwrap();
+    driver.shutdown().await.unwrap();
+    let product = reopen(&dir, product, scope).await;
+    let mut driver = Sessions::new(product.clone(), HostConfig::Fake);
+    drain_turns(&mut driver, 1).await;
+    let rows = product.conversations(scope).await.unwrap();
+    let cancelled = &rows.iter().find(|r| r.0 == cancelled).unwrap().2;
+    assert!(cancelled.copy.is_none() && cancelled.waiting.is_none());
+    let (_, _, saved) = rows.into_iter().find(|r| r.0 == waiting).unwrap();
+    assert!(saved.waiting.is_none());
+    assert_eq!(saved.place, Place::OwnCopy);
+    let copy = saved.copy.unwrap();
+    assert_eq!(copy.confined, cfg!(target_os = "macos"));
+    assert!(copy.folder.starts_with(dir.path().canonicalize().unwrap()));
+    std::fs::write(copy.folder.join("notes"), "after").unwrap();
+    let preview = driver.preview_discard(waiting).await.unwrap();
+    assert_eq!(
+        driver.throw_away(waiting, preview.seen).await,
+        Err(CopyError::Busy)
+    );
+    driver.finish(waiting).await.unwrap();
+    driver.shutdown().await.unwrap();
+    let product = reopen(&dir, product, scope).await;
+    let driver = Sessions::new(product.clone(), HostConfig::Fake);
+    assert_eq!(driver.copies().await.unwrap()[0].owner, Some(waiting));
+    assert_eq!(std::fs::read(&file).unwrap(), b"before");
+    let preview = driver.preview_joining(waiting).await.unwrap();
+    driver.join(waiting, preview.seen).await.unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"after");
+    driver.take_back_join(waiting).await.unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"before");
+    let preview = driver.preview_discard(waiting).await.unwrap();
+    driver.throw_away(waiting, preview.seen).await.unwrap();
+    assert!(!copy.folder.exists());
+    driver.shutdown().await.unwrap();
+    product.close().await.unwrap();
 }

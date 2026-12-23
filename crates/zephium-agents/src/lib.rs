@@ -49,7 +49,15 @@ pub enum HostConfig {
     Native(NativeConfig),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Place {
+    #[default]
+    Folder,
+    OwnCopy,
+}
+
 pub struct StartSpec {
+    pub place: Place,
     pub id: SessionId,
     pub provider: ProviderSel,
     pub folder: PathBuf,
@@ -61,6 +69,8 @@ pub struct StartSpec {
     /// The person lets this program start with the servers, plugins and hooks
     /// they set up for it themselves.
     pub own_setup: bool,
+    /// Present only on a launch into an independent session directory.
+    pub copy_of: Option<PathBuf>,
     pub attachments_dir: PathBuf,
     #[cfg(target_os = "macos")]
     pub group_record: Option<PathBuf>,

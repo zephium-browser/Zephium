@@ -21,6 +21,7 @@ pub(super) type Key = zephium_host::cards::outside::Session;
 /// One agent of this workspace, for as long as it is shown.
 pub(in crate::shell) struct Live {
     pub key: Key,
+    pub place: agent::Place,
     pub provider: agent::Provider,
     pub native: Option<NativeId>,
     pub folder: Option<std::path::PathBuf>,
@@ -94,22 +95,34 @@ impl Shell {
         }
         for (key, provider, told) in rows {
             let title = told.title.clone();
-            if self.working.live.contains_key(&key.card) {
+            let actual = match told.place {
+                agent::Place::Folder => told.folder.clone(),
+                agent::Place::OwnCopy => told.copy.as_ref().map(|copy| copy.folder.clone()),
+            };
+            if let Some(live) = self.working.live.get_mut(&key.card) {
+                live.folder = actual.clone();
                 self.session_layer.update(cx, |l, cx| {
-                    l.change(key.card, |w| w.title = title.into(), cx);
+                    l.change(
+                        key.card,
+                        |w| {
+                            w.title = title.into();
+                            w.root = actual;
+                        },
+                        cx,
+                    );
                 });
                 continue;
             }
             let folder = told.folder.as_deref().and_then(|f| f.file_name());
             let folder = folder.map(|f| f.to_string_lossy().into_owned());
             let mut work = Work::new(key.card, &provider, &title, folder.as_deref().unwrap_or(""));
-            work.root = told.folder.clone();
+            work.root = actual.clone();
             work.queued = told.unsent.iter().cloned().map(Into::into).collect();
             work.state = State::Ready { awake: false };
             work.seen = true;
             work.undone = told.back.iter().map(|b| b.turn.clone()).collect();
             let untold = told.back.into_iter().flat_map(|b| b.untold).collect();
-            if let Some(folder) = told.folder.clone() {
+            if let Some(folder) = actual.clone() {
                 self.what_it_brings(key.card, folder, provider.clone(), cx);
             }
             if let Some(before) = self.working.before.remove(&key.card) {
@@ -123,7 +136,8 @@ impl Shell {
                     key,
                     provider,
                     native: told.native,
-                    folder: told.folder,
+                    place: told.place,
+                    folder: actual,
                     here: true,
                     permissions: Default::default(),
                     serves: vec![],
@@ -615,7 +629,10 @@ impl Shell {
             return;
         }
         let key = live.key;
-        let folder = live.folder.clone();
+        let folder = live
+            .folder
+            .clone()
+            .filter(|_| live.place == agent::Place::Folder);
         let undone = live.undone.clone();
         let idle = self
             .session_layer
@@ -838,6 +855,7 @@ impl Shell {
         let at = self.session_layer.read(cx).bounds(card).map(|r| r.origin);
         self.launch_session(
             Starting {
+                place: live.place,
                 provider: live.provider.clone(),
                 folder,
                 launch: agent::Launch::Continue(native),
@@ -888,6 +906,7 @@ impl Shell {
         let scope = self.store.scope().0;
         let (selected, files) = self.goes_along(&start.given);
         let Starting {
+            place,
             provider,
             folder,
             launch,
@@ -948,6 +967,7 @@ impl Shell {
         let titled = old.and_then(|old| self.session_layer.read(cx).work(old));
         let titled = titled.map(|w| w.title.to_string());
         let again = super::New {
+            place,
             provider: provider.clone(),
             folder: Some(folder.clone()),
         };
@@ -960,7 +980,9 @@ impl Shell {
             // How everything was before, so that it can be taken back. Only
             // what begins anew can be told that.
             let review = match launch {
-                agent::Launch::New { .. } => Review::repository(None, folder.clone()).await.ok(),
+                agent::Launch::New { .. } if place == agent::Place::Folder => {
+                    Review::repository(None, folder.clone()).await.ok()
+                }
                 _ => None,
             };
             let (review, changes) = review.unzip();
@@ -978,6 +1000,8 @@ impl Shell {
                     mode,
                     mcp: None,
                     own_setup: false,
+                    place,
+                    copy_of: None,
                     attachments_dir: Default::default(),
                     #[cfg(target_os = "macos")]
                     group_record: None,
@@ -1092,6 +1116,7 @@ impl Shell {
             return;
         }
         self.working.new = Some(super::New {
+            place: start.place,
             provider: start.provider,
             folder: Some(start.folder),
         });

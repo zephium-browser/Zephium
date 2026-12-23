@@ -238,7 +238,9 @@ fn places(spec: &StartSpec, home: &Path, path: &[PathBuf]) -> Vec<PathBuf> {
         name.is_some_and(|n| ["bin", "sbin", "shims"].contains(&n))
     };
     all.extend(path.iter().filter(runs).cloned());
-    all.extend(git(&spec.folder));
+    if spec.copy_of.is_none() {
+        all.extend(git(&spec.folder));
+    }
     all.push(spec.attachments_dir.clone());
     all.extend(spec.mcp.as_ref().map(|m| m.program.clone()));
     if spec.own_setup {
@@ -265,7 +267,9 @@ fn rules(
     // Nothing is expressly closed: what is could not be opened by a yes either.
     set(Path::new(":minimal"), "read");
     // Its own basics would let it write there.
-    set(Path::new(":slash_tmp"), "read");
+    if spec.copy_of.is_none() {
+        set(Path::new(":slash_tmp"), "read");
+    }
     for place in programs().iter().filter_map(|p| real(p)) {
         set(&place, "read");
     }
@@ -273,6 +277,38 @@ fn rules(
     let found = shared_temp().and_then(|t| real(&t.join("xcrun_db")));
     for place in places(spec, home, path).iter().chain(&found) {
         set(place, "read");
+    }
+    if let Some(original) = &spec.copy_of {
+        let private = spec
+            .folder
+            .parent()
+            .and_then(Path::parent)
+            .ok_or(Failure::Storage)?;
+        if pattern(original) || pattern(private) || pattern(&spec.folder) {
+            return Err(Failure::Storage);
+        }
+        rules.retain(|name, _| {
+            let p = Path::new(name);
+            ![original.as_path(), private]
+                .iter()
+                .any(|d| p.starts_with(d) || d.starts_with(p))
+        });
+        rules.insert(original.to_string_lossy().into_owned(), "deny".into());
+        let session = spec.folder.parent().ok_or(Failure::Storage)?;
+        for part in [
+            "base",
+            "origin",
+            "exclude",
+            "git",
+            "pending",
+            "joined-*",
+            ".staging-*",
+        ] {
+            rules.insert(
+                session.join(part).to_string_lossy().into_owned(),
+                "deny".into(),
+            );
+        }
     }
     let mut own = Rules::new();
     own.insert(".".into(), if writes { "write" } else { "read" }.into());
@@ -282,6 +318,21 @@ fn rules(
     for place in kept.iter().filter(|_| writes) {
         let place = place.to_str().ok_or(Failure::Storage)?;
         own.insert(place.into(), "read".into());
+    }
+    if spec.copy_of.is_some() && writes {
+        own.insert(".git".into(), "write".into());
+        for path in [
+            ".git/config",
+            ".git/config.worktree",
+            ".git/hooks",
+            ".git/info",
+            ".git/objects/info",
+            ".git/commondir",
+            ".git/modules",
+            ".git/worktrees",
+        ] {
+            own.insert(path.into(), "read".into());
+        }
     }
     rules.insert(
         ":workspace_roots".into(),
@@ -341,6 +392,8 @@ mod tests {
             mode: ModeId("ask".into()),
             mcp: None,
             own_setup: false,
+            place: Default::default(),
+            copy_of: None,
             attachments_dir: own.into(),
             group_record: None,
         }
@@ -485,5 +538,39 @@ mod tests {
         assert_eq!(set[":workspace_roots"]["."].as_str(), Some("write"));
         let one = &set[":workspace_roots"]["deep/below/other/.git"];
         assert_eq!(one.as_str(), Some("read"));
+    }
+    #[test]
+    fn separate_permission_profiles_never_grant_the_project_or_the_private_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = real(temp.path()).unwrap();
+        let project = home.join("code");
+        let session = home.join("profile/copy-one");
+        let work = session.join("work");
+        for dir in [
+            &project,
+            &work,
+            &session.join("base"),
+            &home.join("attachments"),
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let mut start = spec(&work, &home.join("attachments"));
+        start.copy_of = Some(project.clone());
+        start.place = Place::OwnCopy;
+        for writes in [false, true] {
+            let set = rules(&start, &home, &[], &Kept::new(), writes).unwrap();
+            assert!(!set.contains_key(":slash_tmp"));
+            assert_eq!(set[project.to_str().unwrap()].as_str(), Some("deny"));
+            assert_eq!(
+                set[session.join("base").to_str().unwrap()].as_str(),
+                Some("deny")
+            );
+            if writes {
+                assert_eq!(set[":workspace_roots"][".git"].as_str(), Some("write"));
+                for child in [".git/hooks", ".git/config", ".git/info"] {
+                    assert_eq!(set[":workspace_roots"][child].as_str(), Some("read"));
+                }
+            }
+        }
     }
 }

@@ -46,6 +46,15 @@ pub enum ResultItem {
 /// Local identity for the person. No executable, grants or approvals survive a restart.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Conversation {
+    #[serde(default)]
+    pub place: agent::Place,
+    #[serde(default)]
+    pub copy: Option<SessionCopy>,
+    /// Stable across continuing the native conversation on a new card.
+    #[serde(default)]
+    copy_id: Option<ResourceId>,
+    #[serde(default)]
+    pub waiting: Option<Waiting>,
     pub title: String,
     pub archived: bool,
     pub native: Option<agent::NativeId>,
@@ -215,6 +224,10 @@ impl Connection {
 
 pub mod asks;
 mod conversation;
+mod copies;
+mod waiting;
+pub use copies::*;
+pub use waiting::Waiting;
 pub mod handed;
 pub use conversation::*;
 pub mod words;
@@ -241,6 +254,7 @@ fn narrow(event: &mut SessionEvent) {
 }
 
 struct Live {
+    place: agent::Place,
     terminals: tokio::sync::watch::Sender<()>,
     folder: PathBuf,
     /// Nobody edits freely in this folder.
@@ -280,6 +294,8 @@ pub fn coding(agent: &agent::Provider, folder: std::path::PathBuf) -> Result<Doe
 }
 
 pub struct Sessions {
+    copies: CopyEvents,
+    check_waiting: bool,
     terminals: tokio::sync::watch::Sender<()>,
     budget: Arc<tokio::sync::Semaphore>,
     registered: HashMap<String, AgentHost>,
@@ -776,6 +792,8 @@ impl Sessions {
         let (tx, events) = mpsc::channel(agent::bounds::EVENTS);
         Self {
             product,
+            copies: CopyEvents::new(),
+            check_waiting: true,
             terminals: tokio::sync::watch::channel(()).0,
             budget: Arc::new(tokio::sync::Semaphore::new(agent::STAGED_ATTACHMENT_BYTES)),
             registered: HashMap::new(),
@@ -824,7 +842,7 @@ impl Sessions {
             },
             share_library,
             access,
-            (false, None),
+            (false, None, None),
         )
         .await
     }
@@ -837,8 +855,15 @@ impl Sessions {
         share_library: bool,
         access: Option<Connection>,
     ) -> Result<Session, Error> {
-        self.begin(scope, spec, initial, share_library, access, (true, None))
-            .await
+        self.begin(
+            scope,
+            spec,
+            initial,
+            share_library,
+            access,
+            (true, None, None),
+        )
+        .await
     }
 
     pub async fn assigned(&mut self, job: Dispatch, given: Message) -> Result<Session, Error> {
@@ -862,6 +887,8 @@ impl Sessions {
             mode: agent::ModeId("ask".into()),
             mcp: None,
             own_setup: false,
+            place: Default::default(),
+            copy_of: None,
             attachments_dir: Default::default(),
             #[cfg(target_os = "macos")]
             group_record: None,
@@ -871,8 +898,15 @@ impl Sessions {
             selected,
             ..given
         };
-        self.begin(scope, spec, given, false, None, (true, Some(job.token)))
-            .await
+        self.begin(
+            scope,
+            spec,
+            given,
+            false,
+            None,
+            (true, Some(job.token), None),
+        )
+        .await
     }
     pub async fn stop_run(&mut self, run: ResourceId) -> Result<(), Error> {
         let key = self
@@ -890,7 +924,7 @@ impl Sessions {
         initial: Message,
         share_library: bool,
         access: Option<Connection>,
-        (interactive, token): (bool, Option<ResourceId>),
+        (interactive, token, waiting): (bool, Option<ResourceId>, Option<Session>),
     ) -> Result<Session, Error> {
         let Message {
             words,
@@ -939,7 +973,8 @@ impl Sessions {
         if matches!(spec.provider, agent::Provider::Acp { .. }) && spec.mode.0 == "ask" {
             spec.mode = agent::ModeId("default".into());
         }
-        if spec.mcp.is_some()
+        if spec.copy_of.is_some()
+            || spec.mcp.is_some()
             || (spec.mode.0 != "ask"
                 && !(matches!(spec.provider, agent::Provider::Acp { .. })
                     && spec.mode.0 == "default")
@@ -959,6 +994,27 @@ impl Sessions {
         .map_err(|_| Error::Unavailable)?
         .map_err(|_| Error::Invalid)?;
         spec.folder = folder;
+        let place = spec.place;
+        let mut previous = None;
+        if place == Place::OwnCopy {
+            if self.product.shelf.is_none() || review.is_some() {
+                return Err(Error::Invalid);
+            }
+            spec.attachments_dir = PathBuf::new();
+            spec.own_setup = false;
+            if !matches!(spec.launch, agent::Launch::New { .. }) {
+                previous = Some(self.continuing_copy(scope, &mut spec, guarded).await?);
+            }
+        }
+        if previous.is_none()
+            && self
+                .product
+                .shelf
+                .as_ref()
+                .is_some_and(|s| s.contains(&spec.folder))
+        {
+            return Err(Error::Invalid);
+        }
         if review
             .as_ref()
             .is_some_and(|r| r.key.is_some() || r.folder != spec.folder)
@@ -992,19 +1048,72 @@ impl Sessions {
         ) = self
             .product
             .on_worker(move |w| {
-                let (key, input) =
-                    w.start_session(scope, words, (selected, before), provider, offered, token)?;
-                w.records
+                let (key, input) = if let Some(key) = waiting {
+                    let r = w.session(key)?;
+                    let c = &r.conversation;
+                    if c.folder.as_ref() != Some(&folder)
+                        || c.place != place
+                        || r.provider != provider
+                        || c.waiting.as_ref().is_none_or(|s| s.words != words)
+                    {
+                        return Err(Error::Conflict);
+                    }
+                    let input = w.input(scope, words, (&[], &[]), None)?;
+                    w.records
+                        .sessions
+                        .get_mut(&key.run)
+                        .ok_or(Error::Missing)?
+                        .conversation
+                        .waiting = None;
+                    (key, input)
+                } else {
+                    w.start_session(scope, words, (selected, before), provider, offered, token)?
+                };
+                let resumed = if let Some(old) = previous {
+                    w.session(old)?;
+                    let prior = &mut w
+                        .records
+                        .sessions
+                        .get_mut(&old.run)
+                        .ok_or(Error::Missing)?
+                        .conversation;
+                    Some((
+                        prior.copy_id.take().ok_or(Error::Missing)?,
+                        prior.copy.take().ok_or(Error::Missing)?,
+                        prior.folder.clone(),
+                        prior.native.clone(),
+                    ))
+                } else {
+                    None
+                };
+                let conversation = &mut w
+                    .records
                     .sessions
                     .get_mut(&key.run)
                     .ok_or(Error::Missing)?
-                    .conversation
-                    .folder = Some(folder);
+                    .conversation;
+                conversation.folder = Some(folder);
+                conversation.place = place;
+                if let Some((id, copy, original, native)) = resumed {
+                    conversation.copy_id = Some(id);
+                    conversation.folder = original;
+                    conversation.copy = Some(copy);
+                    conversation.native = native;
+                }
                 Ok((key, input))
             })
             .await?;
         let id = session_id(&key.run.to_string()).map_err(|_| Error::Invalid)?;
         spec.id = id.clone();
+        if place == Place::OwnCopy
+            && previous.is_none()
+            && let Err(error) = self.prepare_copy(key, &mut spec, guarded).await
+        {
+            self.product
+                .status(key, TaskState::Cancelled, "Could not make a separate copy")
+                .await?;
+            return Err(error);
+        }
         if let Some(access) = &access {
             let rights = if access.change {
                 "Use open for pages and put for notes beside an agent card. Check plan, take only offered tasks, and report progress using the returned run id."
@@ -1069,6 +1178,7 @@ impl Sessions {
         self.live.insert(
             id.clone(),
             Live {
+                place,
                 terminals: tokio::sync::watch::channel(()).0,
                 folder: spec.folder.clone(),
                 guarded,
@@ -1242,6 +1352,10 @@ impl Sessions {
             live.publish_event(&SessionEvent::State(agent::State::Stopping));
         }
         self.host.stop(id).await;
+        self.check_waiting = true;
+        if live.place == Place::OwnCopy {
+            self.close_copy(live.key).await;
+        }
         if let Some(state) = final_state {
             live.publish_event(&SessionEvent::State(state));
         }
@@ -1375,6 +1489,9 @@ impl Sessions {
     ) -> Result<Result<(Session, SessionEvent), T>, Error> {
         tokio::pin!(command);
         loop {
+            if self.check_waiting {
+                self.wake_waiting().await?;
+            }
             let event = tokio::select! {
                 command = &mut command => return Ok(Err(command)),
                 event = self.events.recv() => event,
@@ -1388,6 +1505,13 @@ impl Sessions {
             let Some((key, guarded)) = self.live.get(&id).map(|s| (s.key, s.guarded)) else {
                 continue;
             };
+            if self.live[&id].place == Place::OwnCopy
+                && let SessionEvent::Started { capabilities, .. } = &mut event
+            {
+                capabilities
+                    .modes
+                    .retain(|m| careful(&m.id) || m.id.0 == "edits");
+            }
             if guarded {
                 narrow(&mut event);
             }
@@ -1667,6 +1791,12 @@ impl Sessions {
             self.product.session_status(key, state, line).await?;
         }
         live.publish_event(event);
+        if matches!(event, SessionEvent::TurnEnded { .. }) {
+            self.check_waiting = true;
+            if live.place == Place::OwnCopy {
+                self.refresh_copy(key).await;
+            }
+        }
         if end {
             self.release(id, None).await;
         }

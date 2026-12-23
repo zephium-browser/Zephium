@@ -147,6 +147,8 @@ async fn editing_freely_ends_at_the_folder() {
         effort: Some("low".into()),
         mcp: None,
         own_setup: false,
+        place: Default::default(),
+        copy_of: None,
         attachments_dir: root.join("attachments"),
         group_record: Some(root.join("groups").join(id.0.to_string())),
     };

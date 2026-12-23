@@ -440,6 +440,8 @@ mod tests {
             own_setup: false,
             #[cfg(target_os = "macos")]
             group_record: None,
+            place: Default::default(),
+            copy_of: None,
             attachments_dir: dir.path().into(),
         };
         let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(STAGED_ATTACHMENT_BYTES));
@@ -519,6 +521,8 @@ mod tests {
             own_setup: false,
             #[cfg(target_os = "macos")]
             group_record: None,
+            place: Default::default(),
+            copy_of: None,
             attachments_dir: dir.path().into(),
         };
         let mut input = TurnInput {

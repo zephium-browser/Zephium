@@ -106,6 +106,8 @@ async fn isolated_handshake() {
         effort: None,
         mcp: None,
         own_setup: false,
+        place: Default::default(),
+        copy_of: None,
         attachments_dir: root.join("attachments"),
         #[cfg(target_os = "macos")]
         group_record: Some(root.join("groups").join(id.0.to_string())),

@@ -507,7 +507,12 @@ fn submit(e: &Entry, cmd: Intent) -> Result<(), SessionRefusal> {
     })
 }
 fn valid_spec(spec: &StartSpec) -> bool {
-    process::local(&spec.folder)
+    matches!(
+        (&spec.place, &spec.copy_of),
+        (crate::Place::Folder, None) | (crate::Place::OwnCopy, Some(_))
+    ) && spec.copy_of.as_ref().is_none_or(|p| {
+        process::local(p) && !spec.folder.starts_with(p) && !p.starts_with(&spec.folder)
+    }) && process::local(&spec.folder)
         && spec.folder.is_dir()
         && spec.folder.parent().is_some()
         && spec
