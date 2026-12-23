@@ -62,6 +62,7 @@ const SCENES: &[(&str, Play)] = &[
     ("bell", tools::bell),
     ("evening", evening::evening),
     ("morning", evening::morning),
+    ("names", evening::names),
     ("given", evening::given),
     ("library-history", library::history),
     ("library-downloads", library::downloads),

@@ -135,7 +135,22 @@ impl Shell {
             let room = room - private;
             // Less than this says nothing.
             let fits = room > size::control_l() * 2.;
-            let name = (fits && self.dock.target() > 0.5).then(|| self.workspace_name());
+            let mut name = (fits && self.dock.target() > 0.5).then(|| self.workspace_name());
+            let pad = space::s8();
+            let step = text::title();
+            let mut across = room;
+            let mut stands = None;
+            // The words leave as soon as the field begins to open.
+            let quiet = (1. - self.field_part() * 4.).clamp(0., 1.);
+            if let Some(name) = name.as_mut().filter(|_| quiet > 0.) {
+                let whole = Name::seen(name, step, Pixels::MAX, cx).1 + pad * 2.;
+                if let Some((words, el)) = self.standing_short(room, whole, cx) {
+                    // They follow the last word that is seen of it.
+                    let (seen, wide) = Name::seen(name, step, room - words - pad * 2., cx);
+                    (*name, across) = (seen, wide + pad * 2.);
+                    stands = Some(div().flex_none().opacity(beside * quiet).child(el));
+                }
+            }
             if name.is_some() {
                 head = head.bg(cx.look().tone.well.opacity(beside));
             }
@@ -143,19 +158,15 @@ impl Shell {
                 div()
                     .opacity(beside)
                     .min_w_0()
-                    .max_w(room)
-                    .px(space::s8())
+                    .max_w(across)
+                    .px(pad)
                     .py(space::s4())
                     .ml(-space::s2())
-                    .step(text::title())
+                    .step(step)
                     .text_color(cx.look().ink.primary)
                     .child(Name::new(name))
             }));
-            // Where it stands, once there is room for that as well.
-            if fits && room > size::control_l() * 6. && self.dock.target() > 0.5 {
-                let stands = self.standing_short(cx);
-                head = head.children(stands.map(|el| div().opacity(beside).child(el)));
-            }
+            head = head.children(stands);
         }
         let shown = self.top.value().clamp(0., 1.);
         let card = self.front_card().and_then(|id| Some((id, self.card(id)?)));
