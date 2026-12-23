@@ -476,12 +476,15 @@ impl Shell {
         }
     }
 
-    /// Who is at work, or waits: the first few of them.
+    /// Who is at work, or waits, outside the workspace that is open: the first
+    /// few of them. In this one they stand in the list.
     fn at_work(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         const MOST: usize = 3;
         let tasks = self.places.tasks.tasks.iter();
+        let here = self.workspace();
         let mut runs: Vec<_> = tasks
             .filter(|t| t.run && matches!(t.state, TaskState::Running | TaskState::Waiting))
+            .filter(|t| here.is_none() || t.workspace.as_ref().map(|w| w.0) != here)
             .collect();
         runs.sort_by_key(|t| t.state != TaskState::Waiting);
         runs.into_iter()
