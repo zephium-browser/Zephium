@@ -192,6 +192,28 @@ fn without_camera() -> bool {
     cfg!(feature = "measure") && std::env::var("ZEPHIUM_CHECK_NO_CAMERA").as_deref() == Ok("1")
 }
 
+/// Where the system's own pointer is in the window. Lying still, it still sends
+/// moves when something changes under it.
+fn system_pointer(window: &Window) -> Option<(f64, f64)> {
+    #[cfg(target_os = "macos")]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let RawWindowHandle::AppKit(raw) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+        else {
+            return None;
+        };
+        // SAFETY: GPUI owns this view and its window for this main-thread call.
+        let view = unsafe { raw.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+        let at = view.window()?.mouseLocationOutsideOfEventStream();
+        Some((at.x, view.bounds().size.height - at.y))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        None
+    }
+}
+
 fn record(label: &str, passed: bool) -> bool {
     println!("{} {label}", if passed { "PASS" } else { "FAIL" });
     passed
@@ -1334,6 +1356,10 @@ pub async fn run<H: Capture>(
         if let Err(why) = part {
             println!("SEEN {only} interrupted ({why:#})");
             record("part interrupted", false);
+            check.update(|s, w, cx| {
+                let system = system_pointer(w);
+                println!("SEEN card {}, system pointer {system:?}", s.how_card(w, cx));
+            })?;
             check.picture("part-stopped", None).await?;
         }
         println!("PASS journey complete");
