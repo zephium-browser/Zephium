@@ -955,6 +955,19 @@ fn decode_parts<C: Send, M>(
     })
 }
 
+// The helper and browser validate independently and share the report pipe.
+#[cfg(all(windows, feature = "measure", feature = "runtime"))]
+pub(crate) fn decode_step(step: &str) {
+    if std::env::var_os("ZEPHIUM_MEASURE_PAIR").is_some() {
+        let process = if std::env::var_os("ZEPHIUM_SEED_ROOT").is_some() {
+            "seed"
+        } else {
+            "browser"
+        };
+        println!("MEASURE {process}_{step}");
+    }
+}
+
 #[cfg(feature = "runtime")]
 fn validate_payload(
     record: DecodedRecord<'_>,
@@ -970,6 +983,8 @@ fn validate_payload(
     {
         return Ok(None);
     }
+    #[cfg(all(windows, feature = "measure"))]
+    decode_step("record");
     let matchers = || decode_matchers(&record, limits);
     let live = crate::cosmetics::reuse_live_policy(record.cosmetics);
     let (cosmetics, (engine, navigation)) = if record.cosmetics.is_empty() || live.is_some() {
@@ -1018,6 +1033,8 @@ fn decode_matchers(
     if u64::try_from(blocking_entries).ok()? != record.coverage.blocking_rule_entries {
         return None;
     }
+    #[cfg(all(windows, feature = "measure"))]
+    decode_step("matchers");
     Some((engine, navigation.map(|(rules, _)| rules)))
 }
 

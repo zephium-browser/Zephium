@@ -20,6 +20,34 @@ CHECK = runpy.run_path(str(Path(__file__).with_name("check-app.py")))
 
 STEPS = ("main", "directory", "profile", "product", "launched", "frame", "workspace", "interactive")
 MARKERS = {f"MEASURE {step}".encode(): step for step in STEPS}
+# Both processes write to the same inherited pipe. Optional endpoints keep
+# older binaries, a missing bundle and the source fallback measurable.
+POLICY_SPANS = (
+    ("Workspace to interactive", "workspace", "interactive"),
+    ("Helper · unpack and persist", "seed_begin", "seed_persisted"),
+    ("Helper · open and verify record", "seed_persisted", "seed_record"),
+    ("Helper · parse and check cosmetics", "seed_record", "seed_structure"),
+    ("Helper · build scriptlets", "seed_structure", "seed_program"),
+    ("Helper · validate selectors and controls", "seed_program", "seed_selectors"),
+    ("Helper · decode matchers", "seed_program", "seed_matchers"),
+    ("Helper · total to verified rules", "seed_begin", "seed_compiled"),
+    ("Restore sites and extensions", "policy_begin", "sites_restored"),
+    ("Remaining helper wait", "sites_restored", "seed_joined"),
+    ("Open blocker and prepare sites", "seed_joined", "blocker_started"),
+    ("Apply sites", "blocker_started", "sites_applied"),
+    ("Maintain catalog", "sites_applied", "rules_requested"),
+    ("Browser · dispatch and verify record", "rules_requested", "browser_record"),
+    ("Browser · parse and check cosmetics", "browser_record", "browser_structure"),
+    ("Browser · build scriptlets", "browser_structure", "browser_program"),
+    ("Browser · validate selectors and controls", "browser_program", "browser_selectors"),
+    ("Browser · decode matchers", "browser_program", "browser_matchers"),
+    ("Browser · total to verified rules", "rules_requested", "rules_received"),
+    ("Settle both policies", "rules_received", "policy_ready"),
+    ("Ready to protected frame", "policy_ready", "interactive"),
+)
+if os.name == "nt":
+    MARKERS.update({f"MEASURE {step}".encode(): step
+                    for _, start, end in POLICY_SPANS for step in (start, end)})
 ROOT = CHECK["ROOT"]
 BINARY = ROOT / "target/release" / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
 
@@ -306,6 +334,17 @@ def markdown(launches, idle, peak, status):
     for step in STEPS:
         fresh, warm = (median(run[step] for run in launches[mode]) for mode in ("fresh", "warm"))
         rows.append(f"| {step} | {fresh:.1f} | {warm:.1f} |")
+    if os.name == "nt":
+        rows.extend(["", "Protection work starts before the workspace frame. "
+                     "Selector and matcher checks run in parallel. Durations overlap.", "",
+                     "| Median duration per launch (ms) | Fresh | Warm |", "|---|---:|---:|"])
+        for label, start, end in POLICY_SPANS:
+            cells = []
+            for mode in ("fresh", "warm"):
+                spans = [run[end] - run[start] for run in launches[mode]
+                         if start in run and end in run and run[start] <= run[end]]
+                cells.append(f"{median(spans):.1f}" if len(spans) == 5 else f"— ({len(spans)}/5)")
+            rows.append(f"| {label} | {cells[0]} | {cells[1]} |")
     peak_text = f"{peak:.1f} MiB ({peak-311.8:+.1f})" if peak else "unavailable"
     if status:
         peak_text += " (check failed)"

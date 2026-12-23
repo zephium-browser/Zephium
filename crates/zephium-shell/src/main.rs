@@ -596,6 +596,10 @@ impl App {
             self.close(cx);
             return;
         }
+        #[cfg(all(windows, feature = "measure"))]
+        if self.measure.is_none() && std::env::var_os("ZEPHIUM_MEASURE_PAIR").is_some() {
+            println!("MEASURE policy_ready");
+        }
         self.shell.update(cx, |s, cx| s.work_ready(window, cx));
         window.refresh();
         #[cfg(feature = "measure")]

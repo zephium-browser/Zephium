@@ -945,9 +945,15 @@ impl PreparedCosmetics {
         }
         let mut data = CosmeticPolicy::parse(bytes)?;
         CosmeticPolicy::check_structure(&data)?;
+        #[cfg(all(windows, feature = "measure"))]
+        crate::cache::decode_step("structure");
         let program = crate::scriptlets::build(&std::mem::take(&mut data.scriptlets))?;
+        #[cfg(all(windows, feature = "measure"))]
+        crate::cache::decode_step("program");
         Ok(move || {
             let generic = CosmeticPolicy::validate_styles(&data).ok()?;
+            #[cfg(all(windows, feature = "measure"))]
+            crate::cache::decode_step("selectors");
             let policy =
                 CosmeticPolicy::finish(data, generic, program, Sha256::digest(bytes), None);
             Self::new(policy, crate::CompileTarget::Runtime).ok()
