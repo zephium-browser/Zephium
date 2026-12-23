@@ -1,11 +1,39 @@
 //! Titles, sites and passages the way a person would write them. A results
 //! page glues names together, repeats the site and cuts in the middle.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 use crate::words::{clipped, joined, tidy};
 
 /// The longest name of a site that is shown as it is.
 const SITE: usize = 28;
 const BETWEEN: [&str; 7] = [" | ", " - ", " – ", " — ", " · ", " : ", " • "];
+
+/// Where a shop is and how to call it, "Address: … Phone: …", is no passage on
+/// the thing, and mostly another of its shops.
+pub(super) fn is_form(text: &str) -> bool {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:^|[.;,·|•]\s*)\p{Lu}[\p{L} ]{2,18}:\s").expect("a pattern")
+    });
+    NAME.find_iter(text).count() > 1
+}
+
+#[test]
+fn a_form_is_told_from_a_passage() {
+    assert!(is_form(
+        "Address: 1 Example St, Town 12345. Phone: 5550100. Website: a.example"
+    ));
+    assert!(is_form(
+        "Adres: ul. Przykładowa 1, Miasto · Telefon: 555 01 00"
+    ));
+    assert!(!is_form("One thing is sure: it is open. The rest is not."));
+    assert!(!is_form(
+        "Open: Mon to Fri. It sells what you need for a day outside."
+    ));
+    assert!(!is_form(""));
+}
 
 /// Places where people post, rather than pages about something.
 const POSTS: [&str; 10] = [

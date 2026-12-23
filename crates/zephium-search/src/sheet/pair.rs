@@ -19,7 +19,7 @@ pub struct Pair {
 pub struct Held {
     pub name: String,
     pub values: [Told; 2],
-    /// Both are amounts of the same kind.
+    /// Both are amounts, each in its own unit or currency.
     pub amounts: bool,
     /// How much of the most there can be each has. Only where more of it is
     /// better: a rating is that, a price or the length of a film is not.
@@ -70,7 +70,7 @@ impl Pair {
             let share = shares(&one.value, &other.value).filter(|_| from_a_page);
             pair.rows.push(Held {
                 name: name.clone(),
-                amounts: share.is_some() || alike(&one.value, &other.value),
+                amounts: share.is_some() || amounts(&one.value, &other.value),
                 share,
                 values,
             });
@@ -219,11 +219,9 @@ fn minutes(text: &str) -> Option<f32> {
     Some(hours.unwrap_or(0.) * 60. + minutes.unwrap_or(0.))
 }
 
-/// Amounts of the same kind. A year is no amount, and two currencies are two
-/// kinds.
-fn alike(a: &str, b: &str) -> bool {
-    let of = |text| amount(text).map(|(_, of)| of);
-    of(a).is_some_and(|kind| of(b) == Some(kind))
+/// A year is no amount.
+fn amounts(a: &str, b: &str) -> bool {
+    amount(a).is_some() && amount(b).is_some()
 }
 
 /// How two ratings stand to the best there can be. Without a word of what
@@ -283,8 +281,11 @@ fn amount(text: &str) -> Option<(f32, String)> {
         _ => (1., found[3].trim()),
     };
     let unit = format!("{}{unit}", found[1].trim());
-    // A bare number may be a year or anything else.
-    let is_known = (!unit.is_empty() || times > 1.) && unit.split_whitespace().count() <= 2;
+    // A bare number may be a year or anything else, and "7 June 2014" is a day.
+    let mut words = unit.split_whitespace().skip(1);
+    let is_short = words.clone().count() < 2;
+    let is_day = words.any(|word| word.starts_with(|c: char| c.is_ascii_digit()));
+    let is_known = (!unit.is_empty() || times > 1.) && is_short && !is_day;
     is_known.then_some((number * times, unit))
 }
 
@@ -471,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn amounts_of_one_kind_are_told_from_the_rest() {
+    fn amounts_are_told_from_the_rest() {
         for (a, b, want) in [
             ("330 m", "165 m (with its mast)", true),
             ("$1,600", "$800.00", true),
@@ -479,13 +480,13 @@ mod tests {
             ("2.4 million", "600 thousand", true),
             ("300 m, 330 m to tip", "150 m", true),
             ("$200 to $399.99", "$100", true),
-            // A year, a day, another currency, words.
+            ("$100", "100 €", true),
+            // A year, a day, words.
             ("1889", "2026", false),
             ("30 July 2010", "7 November 2014", false),
-            ("$100", "100 €", false),
             ("Every day 09:00–23:00", "Sun closed", false),
         ] {
-            assert_eq!(alike(a, b), want, "{a} and {b}");
+            assert_eq!(amounts(a, b), want, "{a} and {b}");
             assert_eq!(shares(a, b), None, "{a} and {b}");
         }
         assert_eq!(shares("4.5/5", "4/5"), Some([0.9, 0.8]));

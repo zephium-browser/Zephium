@@ -526,8 +526,11 @@ impl SearchLayer {
                 rows: vec![VersusRow::HEIGHT; others.min(MEETS)],
             };
         }
-        plan.facts = self.facts(one).map_or(0., |f| f.height(known, cx));
         plan.words = self.told(one).map_or(0., |words| words.height(told, cx));
+        plan.facts = self.facts(one).map_or(0., |facts| {
+            let wide = if facts.rows { known } else { whole };
+            facts.height(wide, cx)
+        });
         plan.shots = self.laid.order.iter().map(|(_, shape)| *shape).collect();
         let large = |i: &&usize| sheet.shots.get(**i).is_some_and(|s| !s.is_small());
         plan.large = self.laid.band.iter().take_while(large).count();
@@ -1155,9 +1158,10 @@ impl SearchLayer {
         let rects = self.laid.folded.iter().map(|f| f.rect);
         let all = rects.reduce(|a, b| a.union(b))?;
         let top = all.origin.y.max(all.end().y - high);
-        let air = around() + f32::from(zephium_ui::tokens::space::s12());
-        let size = Point::new(self.breadth.whole + air, all.end().y - top);
-        Some(self.world(Rect::new(-air, top, size.x, size.y)))
+        let air = f32::from(zephium_ui::tokens::space::s12());
+        let left = around() + air;
+        let size = Point::new(left + self.breadth.whole + air, all.end().y - top);
+        Some(self.world(Rect::new(-left, top, size.x, size.y)))
     }
 
     pub fn slot_of(&self, wanted: u64) -> Option<Rect> {

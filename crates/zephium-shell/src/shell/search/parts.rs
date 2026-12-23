@@ -368,8 +368,13 @@ impl SearchLayer {
                     page: None,
                 })
                 .collect(),
-            // One alone, such as where a word comes from, is told in full.
-            lines: if facts.len() == 1 { 6 } else { Facts::LINES },
+            // One alone, such as where a word comes from, is told in full,
+            // and the hours of a week to its last day.
+            lines: match (facts.len(), &sheet.hours) {
+                (1, _) => 6,
+                (_, Some(_)) => 3,
+                _ => Facts::LINES,
+            },
             open: None,
             trace: None,
             scale,

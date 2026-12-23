@@ -34,6 +34,9 @@ impl Sheet {
             tell("Address", spot.address.clone());
             tell("Hours", week);
             tell("Phone", spot.phone.clone());
+            // "Province: Alberta" under "Shop in Calgary, Alberta".
+            let about = self.about.as_deref().unwrap_or_default();
+            self.facts.retain(|(_, value)| !about.contains(&**value));
             facts.append(&mut self.facts);
         } else {
             let rest = self.facts.split_off(self.facts.len().min(known::FACTS - 1));

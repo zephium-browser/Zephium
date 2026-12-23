@@ -509,7 +509,10 @@ impl Sheet {
                 self.pages.insert(own, page);
                 self.pages[own].text.clone()
             }
-            None => self.pages[..own].first().and_then(|p| p.text.clone()),
+            None => {
+                let text = self.pages[..own].first().and_then(|p| p.text.clone());
+                text.filter(|text| !names::is_form(text))
+            }
         };
         // How people rate it is worth more than any page about it.
         let figures = self.pages.iter().filter_map(|page| {

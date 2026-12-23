@@ -964,11 +964,11 @@ impl Shell {
     /// The view a search opens in: all of its width, its top at the top.
     fn map_camera(&self, cx: &gpui::App) -> Option<Camera> {
         let first = self.search.read(cx).first_view()?;
-        Some(self.from_its_top(first))
+        Some(self.at_its_top(first))
     }
 
     /// The view that shows `first` from its first line, in all its width.
-    fn from_its_top(&self, first: Rect) -> Camera {
+    fn at_its_top(&self, first: Rect) -> Camera {
         let area = self.area();
         let free = area.free;
         let air = f32::from(zephium_ui::tokens::space::s24());
@@ -997,7 +997,7 @@ impl Shell {
         let all = others.fold(folded, |all, c| join(all, c.bounds.rect()));
         let has_room = all.size.x <= free.x.max(folded.size.x) && all.size.y <= high;
         if all == folded || has_room {
-            let to = self.from_its_top(all);
+            let to = self.at_its_top(all);
             self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
         }
     }

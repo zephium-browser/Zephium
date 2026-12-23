@@ -34,8 +34,9 @@ pub struct Fact {
 /// What opens a page by its address.
 pub type Opens = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
-/// What is known of a thing: side by side with a label over each value, or
-/// as rows that keep step with the prose beside them.
+/// What is known of a thing: side by side with a label over each value where
+/// all of them fit whole, or as rows that keep step with the prose beside
+/// them.
 #[derive(Clone, IntoElement)]
 pub struct Facts {
     pub facts: Vec<Fact>,
@@ -54,8 +55,8 @@ impl Facts {
     /// The least and the most a name has in a row, with the air after it.
     const LABEL: (f32, f32) = (116., 176.);
     const AIR: f32 = 12.;
-    /// What is left of a long value beside others.
-    const LEAST: f32 = 200.;
+    /// Between two that stand side by side.
+    const APART: f32 = 28.;
     /// A few names or a school with its city need a second line.
     pub const LINES: usize = 2;
     const SIGN: f32 = 14.;
@@ -64,6 +65,7 @@ impl Facts {
     /// A value that is too long for its lines ends at a whole word.
     #[must_use]
     pub fn fitted(mut self, wide: f32, cx: &App) -> Self {
+        self.rows = self.in_rows(wide, cx);
         if self.rows {
             let label = self.label(cx);
             for fact in &mut self.facts {
@@ -87,8 +89,19 @@ impl Facts {
             .ceil()
     }
 
+    /// An address or the hours of a week cut in their middle tell nothing.
+    fn in_rows(&self, wide: f32, cx: &App) -> bool {
+        let whole = |fact: &Fact| {
+            let mark = fact.page.as_ref().map_or(0., |_| Self::SIGN + Self::NEAR);
+            let value = width_of_figures(&fact.value, text::title(), cx) + mark;
+            value.max(width(&fact.name, text::small(), cx))
+        };
+        let gaps = self.facts.len().saturating_sub(1) as f32 * Self::APART;
+        self.rows || self.facts.iter().map(whole).sum::<f32>() + gaps > wide
+    }
+
     pub fn height(&self, wide: f32, cx: &App) -> f32 {
-        if !self.rows {
+        if !self.in_rows(wide, cx) {
             return Self::HEIGHT;
         }
         let label = self.label(cx);
@@ -236,18 +249,15 @@ impl RenderOnce for Facts {
         div()
             .size_full()
             .flex()
-            .gap(s.at(28.))
+            .gap(s.at(Self::APART))
             .overflow_hidden()
             .children(facts.map(|(i, fact)| {
-                // Only where they do not all fit is a long one cut.
-                let least = width_of_figures(&fact.value, text::title(), cx).min(Self::LEAST);
                 let value = say(fact.value, text::title(), 1, look.ink.primary, s).figures();
                 div()
                     .flex()
                     .flex_col()
                     .items_start()
-                    .flex_initial()
-                    .min_w(s.at(least))
+                    .flex_none()
                     .child(say(fact.name, text::small(), 1, look.ink.tertiary, s))
                     .child(sourced(value, (i, self.rows), fact.page, open, &look, s))
             }))
