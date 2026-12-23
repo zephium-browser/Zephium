@@ -22,12 +22,12 @@ use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 use super::hands::At;
 use super::{act, Panel};
 use crate::model::{Intent, Open, Origin};
-use crate::shell::Shell;
+use crate::shell::{Place, Shell};
 
 /// Long enough to read and to reach.
 const STAYS: Duration = Duration::from_secs(9);
 
-pub(super) type Run = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
+pub(in crate::shell) type Run = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
 
 /// What was just done, and what takes it back.
 struct Said {
@@ -619,7 +619,7 @@ impl Shell {
                 .pb(space::s32())
                 .into_any_element(),
             };
-        let said = self.render_said(cx);
+        let said = self.render_said(gpui::px(0.), cx);
         self.place_frame(At::Middle, name, cx)
             .on_key_down(cx.listener(Self::list_key))
             .child(
@@ -666,7 +666,7 @@ impl Shell {
             .text_color(cx.look().ink.primary)
     }
 
-    pub(super) fn render_said(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_said(&self, over: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
         let said = self.everyday.said.as_ref()?;
         let mut line = Notice::new("said-here", said.sign, said.words.clone());
         if let Some((name, run)) = &said.action {
@@ -687,7 +687,7 @@ impl Shell {
         Some(
             div()
                 .absolute()
-                .bottom(space::s16())
+                .bottom(space::s16() + over)
                 .left_0()
                 .w_full()
                 .flex()
@@ -707,11 +707,14 @@ impl Shell {
         if self.places.open.is_some() {
             return None;
         }
-        let line = self.render_said(cx)?;
+        // The tools of the canvas stay in reach under it.
+        let island = self.island_bounds.filter(|_| self.place == Place::Canvas);
+        let over = island.map_or_else(Pixels::default, |b| b.size.height + space::s8());
+        let line = self.render_said(over, cx)?;
         let (wide, tall) = (size::ask(), size::table_row());
         let at = gpui::point(
             (gpui::px(cw) - wide) / 2.,
-            gpui::px(ch) - space::s16() - tall,
+            gpui::px(ch) - space::s16() - over - tall,
         );
         Some((line, gpui::Bounds::new(at, gpui::size(wide, tall))))
     }

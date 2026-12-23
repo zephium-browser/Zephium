@@ -1268,7 +1268,7 @@ impl Shell {
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
         let chrome = self.chrome;
-        let said = self.render_said(cx);
+        let said = self.render_said(gpui::px(0.), cx);
         Some(
             div()
                 .id("start")
