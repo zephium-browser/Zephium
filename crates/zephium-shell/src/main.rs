@@ -219,6 +219,8 @@ fn main() -> Result<()> {
         let _ = reopen.try_send(Request::Show(vec![]));
     });
     application.run(move |cx| {
+        #[cfg(windows)]
+        cx.set_app_identity(zephium_host::launch::identifier(), "Zephium");
         #[cfg(feature = "measure")]
         println!("MEASURE launched");
         gpui_component::init(cx);

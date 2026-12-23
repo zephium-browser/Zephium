@@ -184,7 +184,7 @@ impl Shell {
             self.media_returned(row.card, w, cx);
         } else if answer == Response::Silence {
             use zephium_core::permissions::{RememberedPagePermission, SitePermissionKind};
-            if self.store.link.private {
+            if self.store.link.private || (cfg!(windows) && self.store.link.temporary) {
                 if self.silenced.len() >= 128 {
                     self.silenced.remove(0);
                 }

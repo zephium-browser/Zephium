@@ -1865,6 +1865,7 @@ impl InnerWebView {
     let clipboard = attributes.clipboard;
     let permission_handler = attributes.permission_handler.take();
     let geolocation = pl_attrs.geolocation_handler;
+    let notifications = pl_attrs.notification_permission_handler;
     let saves_decisions = pl_attrs.permission_decisions_saved;
     unsafe {
       webview.add_PermissionRequested(
@@ -1876,8 +1877,13 @@ impl InnerWebView {
           let scoped = args3.as_ref().is_some_and(|a| a.SetSavesInProfile(false).is_ok());
           // A deferred request must have a single owner. In particular, do
           // not publish the synchronous broker's default denial first.
-          if known && kind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION {
-            if let Some(handler) = &geolocation {
+          if known {
+            let deferred = match kind {
+              COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => geolocation.as_ref(),
+              COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => notifications.as_ref(),
+              _ => None,
+            };
+            if let Some(handler) = deferred {
               if !scoped || handler(args.clone()).is_err() {
                 args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
               }

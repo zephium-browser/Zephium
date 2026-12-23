@@ -828,6 +828,11 @@ fn plain(question: crate::pages::Question) -> (String, ask::Question) {
         From::Panel(Panel::Location { origin }) => {
             (site(&origin), ask::Question::Access(ask::Access::Location))
         }
+        #[cfg(windows)]
+        From::Panel(Panel::Notifications { origin }) => (
+            site(&origin),
+            ask::Question::Access(ask::Access::Notifications),
+        ),
         From::Panel(Panel::Files {
             origin, multiple, ..
         }) => (

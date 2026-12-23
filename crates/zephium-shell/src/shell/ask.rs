@@ -479,6 +479,9 @@ impl Shell {
         );
         if matches!(a.question, Question::Access(_))
             && !self.store.link.private
+            && !(cfg!(windows)
+                && self.store.link.temporary
+                && matches!(a.question, Question::Access(Access::Notifications)))
             && self
                 .store
                 .state

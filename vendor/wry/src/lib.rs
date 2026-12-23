@@ -2375,6 +2375,9 @@ pub(crate) struct PlatformSpecificWebViewAttributes {
   geolocation_handler: Option<
     Rc<dyn Fn(ICoreWebView2PermissionRequestedEventArgs) -> windows_core::Result<()>>,
   >,
+  notification_permission_handler: Option<
+    Rc<dyn Fn(ICoreWebView2PermissionRequestedEventArgs) -> windows_core::Result<()>>,
+  >,
   permission_decisions_saved: bool,
 }
 
@@ -2400,6 +2403,7 @@ impl Default for PlatformSpecificWebViewAttributes {
       native_resource_save_handler: None,
       native_download_handler: None,
       geolocation_handler: None,
+      notification_permission_handler: None,
       permission_decisions_saved: false,
     }
   }
@@ -2467,6 +2471,12 @@ pub trait WebViewBuilderExtWindows {
   /// decision. It must take a deferral or answer before returning. An error
   /// denies the request. Decisions on this route are never saved.
   fn with_geolocation_handler(
+    self,
+    handler: impl Fn(ICoreWebView2PermissionRequestedEventArgs) -> windows_core::Result<()> + 'static,
+  ) -> Self;
+
+  /// As with geolocation, give notification requests a single deferred owner.
+  fn with_notification_permission_handler(
     self,
     handler: impl Fn(ICoreWebView2PermissionRequestedEventArgs) -> windows_core::Result<()> + 'static,
   ) -> Self;
@@ -2650,6 +2660,14 @@ impl WebViewBuilderExtWindows for WebViewBuilder<'_> {
     handler: impl Fn(ICoreWebView2PermissionRequestedEventArgs) -> windows_core::Result<()> + 'static,
   ) -> Self {
     self.platform_specific.geolocation_handler = Some(Rc::new(handler));
+    self
+  }
+
+  fn with_notification_permission_handler(
+    mut self,
+    handler: impl Fn(ICoreWebView2PermissionRequestedEventArgs) -> windows_core::Result<()> + 'static,
+  ) -> Self {
+    self.platform_specific.notification_permission_handler = Some(Rc::new(handler));
     self
   }
 

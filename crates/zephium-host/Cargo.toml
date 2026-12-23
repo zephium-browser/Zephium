@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+notice-check = []
 migration-check = ["zephium-store/migration-check"]
 watch-check = ["zephium-product/watch-check"]
 
