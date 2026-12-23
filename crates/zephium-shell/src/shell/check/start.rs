@@ -161,7 +161,7 @@ impl<H: Capture> Check<'_, H> {
         self.key("enter")?;
         let since = Instant::now();
         let mut film = vec![];
-        while !without_camera() && since.elapsed() < Duration::from_millis(900) {
+        while !without_camera() && since.elapsed().as_millis() < 900 {
             let image = self.cx.update(|w, _| w.render_to_image())??;
             film.push((since.elapsed().as_millis(), image));
             self.pause(8).await;

@@ -1714,20 +1714,18 @@ fn the_keys_choose_an_offer_wherever_the_pointer_rests() -> anyhow::Result<()> {
             draw(b)
         };
         let well = b.update(|s, _, _| s.area().view)?;
-        let mut at = gpui::point(gpui::px(well.origin.x + well.size.x / 2.), gpui::px(0.));
-        while b.read(|s| s.field.tile) != Some(0) {
-            at.y += zephium_ui::tokens::space::s6();
-            anyhow::ensure!(at.y < gpui::px(well.end().y), "no offer is drawn");
-            point(b, at)?;
-        }
-        // Between the heading and the first of them.
-        at.y -= zephium_ui::tokens::space::s12();
+        // On the last of the papers at the edge, and then beside it.
+        let at = gpui::point(
+            gpui::px(well.origin.x + well.size.x * 0.8),
+            gpui::px(well.end().y) - zephium_ui::tokens::space::s12(),
+        );
         point(b, at)?;
-        b.update(|s, _, _| s.field.tile = None)?;
+        point(b, at - gpui::point(gpui::px(0.), gpui::px(well.size.y / 2.)))?;
+        assert_eq!(b.read(|s| s.field.tile), None);
         for next in 0..3 {
             let key = gpui::Keystroke::parse("down")?;
             b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
-            draw(b)?;
+            point(b, at)?;
             assert_eq!(b.read(|s| s.field.tile), Some(next));
         }
         Ok(())
