@@ -436,6 +436,8 @@ impl SearchLayer {
             .wants_town
             .then(|| Self::missing(still, one).width(cx));
         plan.jumps.extend(missing);
+        plan.all_jumps = self.now.as_ref().is_some_and(|now| now.ways);
+        plan.rest = Self::rest(8, still, one).width(cx);
         let shown = &sheet.pages[..self.pages_shown(sheet)];
         // Beside an open page there is only room for a list.
         if sheet.thing && !beside {
@@ -803,6 +805,9 @@ impl SearchLayer {
             }
             for (i, (jump, r)) in sheet.jumps.iter().zip(&place.jumps).enumerate() {
                 out.push((Spot::Jump(i), salted("jump", &jump.id), here(r)));
+            }
+            if let Some(r) = &place.rest {
+                out.push((Spot::Rest, salted("rest", ""), here(r)));
             }
             for (i, (figure, r)) in sheet.figures.iter().zip(&place.marks).enumerate() {
                 if let Some(url) = &figure.of {

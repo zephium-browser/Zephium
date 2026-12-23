@@ -452,10 +452,7 @@ impl Hours {
                 day.map(|day| &day.spans)
             })
             .collect();
-        let short = |day: usize| {
-            let name = format!("{:?}", at(day));
-            name[..3].to_owned()
-        };
+        let short = |day: usize| short(at(day));
         let mut out: Vec<(String, &Vec<Span>)> = Vec::new();
         let mut day = 0;
         while day < 7 {
@@ -478,10 +475,9 @@ impl Hours {
             }
             day = end + 1;
         }
-        let hours = out.into_iter().map(|(days, spans)| match &spans[..] {
-            [] => format!("{days} closed"),
-            spans => format!("{days} {}", told(spans, person)),
-        });
+        let hours = out
+            .into_iter()
+            .map(|(days, spans)| format!("{days} {}", told(spans, person)));
         hours.collect::<Vec<_>>().join(", ")
     }
 
@@ -490,45 +486,76 @@ impl Hours {
         self.days.iter().all(Option::is_some)
     }
 
-    /// The days that are not like the others: "24 Dec 09:00–17:00, 25 Dec
-    /// closed". Days that are alike stand together.
-    pub fn special(&self, person: Person) -> Option<String> {
-        let mut all: Vec<(Date, Date, &Vec<Span>)> = Vec::new();
+    /// The week with the days in it that are not like the others, as long as
+    /// they are to come: "Mon–Wed 10:00–21:00 · Thu–Sat closed, Christmas".
+    pub fn week_of(&self, today: Date, person: Person) -> String {
+        struct Run<'a> {
+            days: (Date, Date),
+            spans: &'a [Span],
+            notes: Vec<&'a str>,
+        }
+        let mut all: Vec<Run> = Vec::new();
         for i in 0..7i32 {
-            let date = self.read.checked_add(i.days()).ok()?;
-            let Some(day) = self.on(date).filter(|day| day.note.is_some()) else {
+            let Ok(date) = self.read.checked_add(i.days()) else {
+                break;
+            };
+            let day = self.on(date).filter(|_| date >= today);
+            let Some((day, note)) = day.and_then(|day| Some((day, day.note.as_deref()?))) else {
                 continue;
             };
             match all.last_mut() {
-                Some((_, end, spans))
-                    if *spans == &day.spans && end.tomorrow().ok() == Some(date) =>
-                {
-                    *end = date;
+                Some(run) if run.spans == day.spans && run.days.1.tomorrow().ok() == Some(date) => {
+                    run.days.1 = date;
+                    run.notes.push(note);
                 }
-                _ => all.push((date, date, &day.spans)),
+                _ => all.push(Run {
+                    days: (date, date),
+                    spans: &day.spans,
+                    notes: vec![note],
+                }),
             }
         }
-        let form = if person.month_first {
-            "%b %-d"
-        } else {
-            "%-d %b"
-        };
-        let parts = all.into_iter().map(|(from, end, spans)| {
-            let hours = match &spans[..] {
-                [] => "closed".to_owned(),
-                spans => told(spans, person),
+        let runs = all.into_iter().map(|run| {
+            let (from, end) = run.days;
+            let days = match (end - from).get_days() {
+                0 => short(from.weekday()),
+                1 => format!("{}, {}", short(from.weekday()), short(end.weekday())),
+                _ => format!("{}–{}", short(from.weekday()), short(end.weekday())),
             };
-            let days = if from == end {
-                from.strftime(form).to_string()
-            } else if from.month() == end.month() && !person.month_first {
-                format!("{}–{}", from.day(), end.strftime(form))
-            } else {
-                format!("{} – {}", from.strftime(form), end.strftime(form))
-            };
-            format!("{days} {hours}")
+            format!(
+                "{days} {}, {}",
+                told(run.spans, person),
+                occasion(&run.notes)
+            )
         });
-        let parts: Vec<_> = parts.collect();
-        (!parts.is_empty()).then(|| parts.join(", "))
+        let week = Some(self.week(person)).filter(|week| !week.is_empty());
+        week.into_iter().chain(runs).collect::<Vec<_>>().join(" · ")
+    }
+
+    pub fn read(&self) -> Date {
+        self.read
+    }
+}
+
+fn short(day: Weekday) -> String {
+    format!("{day:?}")[..3].to_owned()
+}
+
+/// What some days in a row are called together: Christmas Eve and Christmas
+/// Day are Christmas.
+fn occasion(notes: &[&str]) -> String {
+    let [first, rest @ ..] = notes else {
+        return String::new();
+    };
+    let has = |note: &&str, word: &str| note.split(' ').any(|there| there == word);
+    let shared = first.split(' ').filter(|word| {
+        let is_name = word.chars().any(char::is_uppercase) && !matches!(*word, "Day" | "Eve");
+        is_name && rest.iter().all(|note| has(note, word))
+    });
+    match shared.collect::<Vec<_>>().join(" ") {
+        _ if rest.is_empty() => (*first).to_owned(),
+        shared if shared.is_empty() => "holidays".to_owned(),
+        shared => shared,
     }
 }
 
@@ -541,6 +568,9 @@ enum State {
 }
 
 fn told(spans: &[Span], person: Person) -> String {
+    if spans.is_empty() {
+        return "closed".to_owned();
+    }
     let one = |(from, end): &Span| match (from, end) {
         (0, &DAY) => "day and night".to_owned(),
         _ => format!("{}–{}", person.minutes(*from), person.minutes(*end % DAY)),
@@ -609,10 +639,19 @@ mod tests {
         assert_eq!(hours.now(&moment("2026-12-31T12:00:00"), de), None);
         assert_eq!(hours.week(de), "Mon–Wed 10:00–21:00, Sun 10:00–20:00");
         assert_eq!(hours.week(us), "Mon–Wed 10 AM–9 PM, Sun 10 AM–8 PM");
+        let from = |at: &str| hours.week_of(moment(at).date(), de);
         assert_eq!(
-            hours.special(de).unwrap(),
-            "24 Dec 09:00–14:00, 25–26 Dec closed"
+            from("2026-12-22T12:00:00"),
+            "Mon–Wed 10:00–21:00, Sun 10:00–20:00 · Thu 09:00–14:00, Christmas Eve · Fri, Sat closed, Christmas"
         );
+        // What is over is not said any more.
+        assert_eq!(
+            from("2026-12-27T12:00:00"),
+            "Mon–Wed 10:00–21:00, Sun 10:00–20:00"
+        );
+        let shut = ["Christmas Eve", "Christmas Day", "2nd Day of Christmas"];
+        assert_eq!(occasion(&shut), "Christmas");
+        assert_eq!(occasion(&["Wigilia", "Boże Narodzenie"]), "holidays");
         // Where the page speaks of another hour, its clocks are elsewhere.
         let away = Hours::of_days(&week(), Some("Closed · Opens 10 am"), &read).unwrap();
         assert_eq!(

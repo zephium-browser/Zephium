@@ -2,3 +2,10 @@
 # the job summary instead of disappearing into a green run.
 [profile.ci.junit]
 path = "junit.xml"
+
+# Forty durable edits and their projections compete for the same disk on
+# hosted Windows. Run each burst alone, with the same settlement deadline.
+[[profile.ci.overrides]]
+platform = 'cfg(windows)'
+filter = 'package(zephium-shell) & (test(=shell::tests::everything_fits_cards_whose_new_places_are_still_being_saved) | test(=shell::tests::forty_page_previews_survive_a_round_trip_without_holding_every_full_frame))'
+threads-required = 'num-cpus'

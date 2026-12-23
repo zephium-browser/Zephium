@@ -219,6 +219,12 @@ impl SearchLayer {
                 let day = row.day.clone();
                 (row.into_any_element(), day)
             }
+            Spot::Rest => {
+                let shown = self.laid.open.as_ref()?.1.jumps.len();
+                let way = Self::rest(sheet.jumps.len().saturating_sub(shown), shelf, scale);
+                let name = way.name.clone();
+                (way.into_any_element(), name)
+            }
             Spot::Missing => {
                 let way = Self::missing(shelf, scale);
                 let name = way.name.clone();
@@ -298,7 +304,7 @@ impl SearchLayer {
                 Spot::Past(_) | Spot::Name => 1.,
                 _ => come,
             };
-            let acts = self.over == Some(spot) && sight.scale.0 > 0.7 && self.has_page(spot);
+            let acts = self.over == Some(spot) && sight.scale.0 > 0.7 && self.has_hold(spot, to);
             out.push(
                 self.wire(placed(div(), sight.at(rect)), spot, id, name, cx)
                     .opacity(seen)
