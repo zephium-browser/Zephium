@@ -2221,6 +2221,12 @@ impl WebviewEngine {
         Some(Partition::Ephemeral(id))
     }
 
+    /// Called on the engine thread at startup, after network registration.
+    #[cfg(all(feature = "agentic-browser", any(target_os = "macos", windows)))]
+    pub fn name_temporary_reader(&self, partition: Partition) {
+        host::try_with(move |host| host.temporary_reader.name(partition));
+    }
+
     /// Switches the Ask panel's Browse reader on with `policy`, or off with
     /// none. Off removes every script, handler and channel from every view.
     #[cfg(feature = "agentic-browser")]

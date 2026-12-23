@@ -1008,6 +1008,9 @@ impl CardHost {
             }
         }));
         let public = profile.register_network(&engine)?;
+        if profile.dir.temporary && !profile.private {
+            engine.name_temporary_reader(profile.partition);
+        }
         let template = CardPages::new(
             engine.clone(),
             &profile,

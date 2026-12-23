@@ -78,6 +78,15 @@ pub(crate) fn for_profile(id: ProfileId) -> Result<Option<ProxyServer>, &'static
         .ok_or("unknown network profile")
 }
 
+// Private profiles and anonymous cards inherit a route. Only an ordinary
+// profile has its own entry, even when no proxy is configured.
+#[cfg(all(feature = "agentic-browser", any(target_os = "macos", windows)))]
+pub(crate) fn owns_route(id: ProfileId) -> bool {
+    ROUTES
+        .read()
+        .is_ok_and(|routes| routes.proxies.contains_key(&id))
+}
+
 pub(crate) fn owner(id: ProfileId) -> Option<ProfileId> {
     ROUTES.read().ok()?.owners.get(&id).copied()
 }
