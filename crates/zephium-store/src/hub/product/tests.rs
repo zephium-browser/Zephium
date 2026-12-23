@@ -8,6 +8,11 @@ use zephium_core::{
 
 fn before_time(db: &Connection) {
     db.execute_batch(
+        "DROP TRIGGER end_question; DROP TABLE outside_questions; PRAGMA user_version=70;",
+    )
+    .unwrap();
+    crate::migrations::verify_product(db).unwrap();
+    db.execute_batch(
         "DROP TABLE kept_pictures; ALTER TABLE canvas_undo DROP COLUMN at; PRAGMA user_version=69;",
     )
     .unwrap();

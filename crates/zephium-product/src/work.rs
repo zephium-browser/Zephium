@@ -165,6 +165,84 @@ impl ProductService {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnswerError {
+    Closed,
+    AlreadyAnswered,
+    Invalid,
+    Unavailable,
+}
+
+impl AnswerError {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Closed => "This question is no longer open.",
+            Self::AlreadyAnswered => "This question has already been answered.",
+            Self::Invalid => "Choose an option or write a short answer without secrets.",
+            Self::Unavailable => "Couldn’t save your answer. Try again.",
+        }
+    }
+}
+
+impl ProductService {
+    pub async fn task_question(
+        &self,
+        scope: Scope,
+        task: ResourceId,
+    ) -> Result<Option<TaskQuestion>, Error> {
+        self.on_worker(move |w| w.store.task_question(scope, task))
+            .await
+    }
+
+    pub async fn answer_task(
+        &self,
+        scope: Scope,
+        task: ResourceId,
+        question: ResourceId,
+        answer: PersonalAnswer,
+    ) -> Result<(), AnswerError> {
+        self.on_worker(move |w| {
+            let q = w
+                .store
+                .task_question(scope, task)?
+                .filter(|q| q.id == question)
+                .ok_or(Error::Missing)?;
+            if q.answered {
+                return Err(Error::Conflict);
+            }
+            if let PersonalAnswer::Words(text) = &answer
+                && (!safe(text, 4096) || zephium_control::reply::clean(text) != *text)
+            {
+                return Err(Error::Invalid);
+            }
+            if matches!(answer,PersonalAnswer::Choice(index) if usize::from(index)>=q.choices.len())
+            {
+                return Err(Error::Invalid);
+            }
+            w.edit(
+                Scope {
+                    workspace: Some(q.workspace),
+                    ..scope
+                },
+                w.store.current_revision()?,
+                CanvasEdit::Drive(Drive::Answer {
+                    run: q.run,
+                    question,
+                    answer,
+                }),
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| match e {
+            Error::Missing => AnswerError::Closed,
+            Error::Conflict => AnswerError::AlreadyAnswered,
+            Error::Invalid => AnswerError::Invalid,
+            _ => AnswerError::Unavailable,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,5 +622,91 @@ mod tests {
             )
             .await
             .is_err());
+    }
+    #[tokio::test]
+    async fn a_question_and_its_uncollected_answer_survive_restart_and_lease_expiry() {
+        let (dir, p, s) = setup().await;
+        let client = ResourceId::generate();
+        p.edit(
+            s,
+            p.snapshot(s).await.unwrap().revision,
+            CanvasEdit::Planner(PlannerEdit::Accept(vec![PlanStep {
+                title: "Choose a route".into(),
+                assignment: Assignment {
+                    doer: Doer::Offered(client),
+                    start_ms: None,
+                    review: true,
+                },
+                after: vec![],
+            }])),
+        )
+        .await
+        .unwrap();
+        let WorkView::Plan(items, _) = p.work(s, WorkRead::Plan).await.unwrap() else {
+            panic!()
+        };
+        let task = items.rows[0].task;
+        let op = p.report(s, Drive::Take(client, task)).await.unwrap();
+        let Change::Task(run) = op.changes[0] else {
+            panic!()
+        };
+        p.report(
+            s,
+            Drive::Question {
+                client,
+                run,
+                words: "Which train?".into(),
+                choices: vec!["Early".into(), "Late".into()],
+            },
+        )
+        .await
+        .unwrap();
+        let p = reopen(&dir, p, s).await;
+        let q = p.task_question(s, task).await.unwrap().unwrap();
+        assert_eq!(q.choices, ["Early", "Late"]);
+        p.on_worker(|w| {
+            w.now += 600_000;
+            w.recover_work(false)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        p.answer_task(s, task, q.id, PersonalAnswer::Choice(1))
+            .await
+            .unwrap();
+        let p = reopen(&dir, p, s).await;
+        assert!(p.task_question(s, run).await.unwrap().unwrap().answered);
+        let question = q.id;
+        p.on_worker(move |w| {
+            assert_eq!(
+                w.store.personal_answer(run, client, question)?,
+                PersonalAnswer::Choice(1)
+            );
+            w.edit(
+                s,
+                w.store.current_revision()?,
+                CanvasEdit::Drive(Drive::Collect {
+                    client,
+                    run,
+                    question,
+                    withdraw: false,
+                }),
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(p.task_question(s, task).await.unwrap().is_none());
+        p.report(
+            s,
+            Drive::Say {
+                client,
+                run,
+                state: WorkState::Review,
+                line: "Ready".into(),
+            },
+        )
+        .await
+        .unwrap();
     }
 }
