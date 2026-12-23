@@ -41,6 +41,19 @@ pub enum Place {
     /// The agent's own judgement. It never holds a figure.
     Said(Words),
     Empty,
+    /// It stands there before its value does, while the agent is at work.
+    Due(Lacking),
+}
+
+/// What a place waits for.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Lacking {
+    /// Its value is about to be written.
+    Written,
+    /// Nothing that was read gives it one, and that is looked for.
+    Sought,
+    /// It has this one, and no page yet that says so.
+    Checked(Words),
 }
 
 /// A number, written one way: 160.000 and 160,000 are the same, and so are
@@ -297,12 +310,17 @@ pub(in crate::workspace) fn stated(line: &str, said: &str, asked: &str) -> bool 
         words.map(str::to_lowercase).collect()
     };
     let there = &words(said) | &words(asked);
+    // "27 Dec" says the same as "27 December".
+    let short = |a: &str, b: &str| a.chars().count() >= 3 && b.starts_with(a);
+    let same = |w: &str| {
+        there.contains(w) || there.iter().any(|other| short(w, other) || short(other, w))
+    };
     // The first word is large wherever a line begins.
     let mut names = (line.split(|c: char| !c.is_alphanumeric()))
         .filter(|w| !w.is_empty())
         .skip(1)
         .filter(|w| w.chars().next().is_some_and(char::is_uppercase));
-    figures(line).iter().all(given) && names.all(|w| there.contains(&w.to_lowercase()))
+    figures(line).iter().all(given) && names.all(|w| same(&w.to_lowercase()))
 }
 
 /// The one amount a value comes to.

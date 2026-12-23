@@ -346,6 +346,8 @@ pub struct Document {
     pub sources: Vec<Source>,
     pub outputs: BTreeMap<u16, Output>,
     request: String,
+    /// All of it is there, and only values may still come.
+    written: bool,
 }
 
 /// Page metadata for a product or stay. A shared page image illustrates
@@ -366,7 +368,7 @@ impl Document {
     /// How it stands while more of it is written.
     pub fn layout_so_far(&self) -> super::answer::Layout {
         let words = self.answer.their_words(&self.request);
-        super::answer::Layout::so_far(self.answer.blocks(), &self.sources, &words)
+        super::answer::Layout::so_far(self.answer.blocks(), &self.sources, &words, self.written)
     }
 
     pub fn listing(&self, id: u16) -> Option<Listing<'_>> {
@@ -736,6 +738,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         let state = self.answered(scope, id).await?;
         let outputs = state.answer.render(&state.sources, &state.request.words)?;
         Ok(Document {
+            written: !state.chat.page.is_empty(),
             request: state.request.words,
             answer: state.answer,
             road: state.road,

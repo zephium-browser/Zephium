@@ -16,7 +16,65 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if !words.is_empty() && !safe(words, 32 * 1024) {
             return Ok(());
         }
-        let parts = written::read(words, &self.paper());
+        // All of it is there now, and only values may be missing.
+        self.state.chat.page = words.to_owned();
+        let parts = written::read(words, &self.paper().sought());
+        let before = self.events.len();
+        self.put(parts).await?;
+        // Its places say something else now, though no word of it is new.
+        let told = |e: &Event| matches!(e, Event::Part(..));
+        if !self.events[before..].iter().any(told)
+            && let Some(last) = self.answer().blocks().last().cloned()
+            && let Some(output) = self.outputs()?.remove(&last.id)
+        {
+            self.events.push(Event::Part(last, output));
+        }
+        Ok(())
+    }
+
+    /// The same of what is whole while more is being written.
+    async fn write_on(&mut self, words: &str) -> Result<()> {
+        if !safe(words, 32 * 1024) {
+            return Ok(());
+        }
+        let parts = written::read(words, &self.paper().writes());
+        self.put(parts).await
+    }
+
+    /// It is written anew because values were missing. What stands there keeps
+    /// its things and its lines, and takes only the values it waits for.
+    async fn fill_in(&mut self, words: &str) -> Result<()> {
+        let parts = {
+            let pages = self.paper().writes();
+            let new = written::read(words, &pages);
+            let new = new.iter().find_map(|part| {
+                match part {
+                    Part::Written { section } => Some(section),
+                    _ => None,
+                }
+                .filter(|s| matches!(s, Section::Grid { .. }))
+            });
+            let Some(new) = new else {
+                return Ok(());
+            };
+            let mut took = false;
+            let there = self.answer().blocks().iter().map(|b| b.part.clone());
+            let parts: Vec<Part> = there
+                .map(|part| match part {
+                    Part::Written { section } => {
+                        let filled = section.filled(new, &pages).filter(|_| !took);
+                        took |= filled.is_some();
+                        let section = filled.unwrap_or(section);
+                        Part::Written { section }
+                    }
+                    part => part,
+                })
+                .collect();
+            if !took {
+                return Ok(());
+            }
+            parts
+        };
         self.put(parts).await
     }
 
@@ -48,6 +106,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return Ok(());
         }
         self.state.answer.write(vec![])?;
+        self.state.chat.page.clear();
         if std::mem::take(&mut self.written) {
             self.events.push(Event::Unwritten);
         }
@@ -76,7 +135,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// The finished pieces go on the page, the line being written is said
     /// as it comes.
     pub(super) async fn stream(&mut self, text: &str) -> Result<()> {
+        let (settled, inside) = written::settled(text);
         if self.state.chat.filling {
+            // What they said may change every one of them.
+            if settled > self.settled && !self.state.chat.renews {
+                self.settled = settled;
+                self.fill_in(&text[..settled]).await?;
+            }
             return Ok(());
         }
         if self.unread() {
@@ -94,13 +159,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 return Ok(());
             }
         }
-        let (settled, inside) = written::settled(text);
         let (done, rest) = text.split_at(settled);
         // A first line on its own may still turn out to announce a search.
         if done.starts_with('#') || self.pages() > 0 || settled > 240 {
-            if settled > self.settled {
+            // What sends it back to look is not laid out before it did.
+            if settled > self.settled && !(self.scant() && composes(done)) {
                 self.settled = settled;
-                self.write(done).await?;
+                self.write_on(done).await?;
             }
             // A thing that is still being written shows once it is whole.
             let said = match inside {
@@ -115,13 +180,22 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
 
-    /// It looked and hardly read anything, and still settles on one of them
-    /// or writes as if it had. Asks it to go on, once.
-    pub(super) fn too_little(&self) -> Option<String> {
+    /// Whether it looked, and was not sent back to go on with that yet.
+    fn may_go_on(&self) -> bool {
         let looked = (self.state.record.iter())
             .any(|a| matches!(a, Activity::Search(_) | Activity::Opened(_)));
         let told = self.state.chat.thin || self.state.chat.filling;
-        if !looked || told || self.state.request.beside || self.state.acted() {
+        looked && !told && !self.state.request.beside && !self.state.acted()
+    }
+
+    fn scant(&self) -> bool {
+        self.pages() < 2 && self.may_go_on()
+    }
+
+    /// It looked and hardly read anything, and still settles on one of them
+    /// or writes as if it had. Asks it to go on, once.
+    pub(super) fn too_little(&self) -> Option<String> {
+        if !self.may_go_on() {
             return None;
         }
         let blocks = self.answer().blocks();
@@ -182,12 +256,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .filter_map(|(_, place)| match place {
                 answer::Place::Known(known) => Some(answer::spoken(known.words())),
                 answer::Place::Said(words) => Some(answer::spoken(words)),
-                answer::Place::Empty => None,
+                answer::Place::Empty | answer::Place::Due(_) => None,
             })
             .map(|words| words.split_whitespace().count())
             .collect();
-        let long = said.iter().filter(|n| **n > VALUE).count();
-        if long * 2 > said.len() {
+        if layout::wordy(&said) {
             return Some("Most of your table are sentences, so it is no table. Write the whole answer again and tell each of them instead, with ```each: its name and page, the one reason for it, the one against it, and in one line what is true of all of them. If a few figures decide after all, keep the table, with those alone. They see only what you write then, so not a word about this.".into());
         }
         // A value or two is put right in the second look.
@@ -251,8 +324,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 /// pages nobody has read.
 const HELD: usize = 600;
 const MOST_GAPS: usize = 8;
-/// A value has no more words than these.
-const VALUE: usize = 6;
 const FEW_GUESSES: usize = 3;
 const MOST_GUESSES: usize = 24;
 const LOOK_FIRST: &str = "Not yet. What you began rests on nothing you read, and nobody has seen it. Look first, as far as this needs: at those who make it, those who use it, those who measured it. Then write it whole. Only if they gave you all it takes, or it cannot be found, write it as it is, and say what you could not find out.";

@@ -2,6 +2,7 @@
 //! exact decimals, without jumps, recursion or calls.
 mod days;
 mod each;
+mod filled;
 mod hands;
 mod known;
 pub(crate) mod layout;
@@ -10,7 +11,7 @@ pub use days::{Cost, Costs, Day, Stop};
 use hands::Hands;
 pub use hands::{Hand, Spot};
 pub(in crate::workspace) use known::stated;
-pub use known::{Basis, Known, Place};
+pub use known::{Basis, Known, Lacking, Place};
 pub use layout::{Layout, Shows, Stands, Thing};
 pub use world::{Appointment, Clock};
 mod parts;

@@ -1530,7 +1530,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.events.push(Event::Part(b.clone(), output));
             }
         }
-        self.log(Activity::Part(changed));
+        // A table comes line by line, and is one thing it wrote.
+        if self.state.record.last() != Some(&Activity::Part(changed)) {
+            self.log(Activity::Part(changed));
+        }
         Ok(())
     }
 }

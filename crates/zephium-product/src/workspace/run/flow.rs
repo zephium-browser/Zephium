@@ -1321,7 +1321,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let whole = !self.state.chat.renews;
                 if interrupted && whole && !partial.is_empty() {
                     self.write(&partial).await?;
-                    self.state.chat.page = partial.clone();
                     self.state
                         .chat
                         .messages
@@ -1399,7 +1398,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let kept = chat.filling && !chat.renews && !speech::composes(text);
         if answers && !bare && !kept {
             self.write(text).await?;
-            self.state.chat.page = answer::written::whole(text, 32 * 1024).to_owned();
         }
         if let Some((i, call)) = turn.offer.take() {
             let reply = &mut turn.replies[i];

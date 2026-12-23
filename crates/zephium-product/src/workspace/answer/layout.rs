@@ -1,8 +1,8 @@
 //! How an answer stands on the canvas. What is in it says which of six ways
 //! suits, so nothing has to name one. Values in it are `Known`, and there is
 //! no other way to put one there: what nobody gave is an empty place.
-use super::known::Basis;
-use super::written::{spoken, Pages};
+use super::known::{Basis, Lacking};
+use super::written::{spoken, Pages, Stage};
 use super::*;
 
 /// An answer: what it comes to, the few words that decide, and the things.
@@ -21,6 +21,9 @@ pub struct Layout {
     pub plain: Vec<u16>,
     /// The person settled on the one it takes.
     pub chosen: bool,
+    /// It is still at work on this, and the places that wait for a value say
+    /// so.
+    pub open: bool,
 }
 
 pub enum Stands {
@@ -154,29 +157,45 @@ impl Layout {
         (fits && worded(&name, request)).then_some(name)
     }
 
-    /// The same while it is being written. What compares or describes things
-    /// is shown whole, so that nothing changes its place with every line.
-    pub fn so_far(blocks: &[Block], sources: &[Source], request: &str) -> Self {
-        let last = blocks.last().map(|b| (&b.part, b.id));
-        let open = match last {
-            Some((
-                Part::Written {
-                    section: Section::Grid { .. } | Section::Facts { .. },
-                },
-                id,
-            )) => Some(id),
-            _ => None,
+    /// The same while it is at work on it. Things to choose from stand there as
+    /// soon as they are named, and what has no value yet waits for it in its
+    /// place. Whatever else describes things is shown once all of it is
+    /// `written`, so that nothing changes its place with every line.
+    pub fn so_far(blocks: &[Block], sources: &[Source], request: &str, written: bool) -> Self {
+        let pages = Pages::new(sources, request);
+        let pages = match written {
+            true => pages.sought(),
+            false => pages.writes(),
         };
-        let there = &blocks[..blocks.len() - usize::from(open.is_some())];
-        let mut out = Self::of(there, sources, request);
-        if matches!(out.stands, Stands::Page) && (open.is_some() || out.rest.is_empty()) {
+        let mut out = Self::laid(blocks, pages);
+        out.open = true;
+        if let Stands::Choice { things, each, .. } = &out.stands {
+            if !worth(things, each.is_some()) {
+                out.stands = Stands::Coming;
+            }
+            return out;
+        }
+        let last = blocks.last().filter(|b| {
+            let form = |s: &Section| matches!(s, Section::Grid { .. } | Section::Facts { .. });
+            !written && matches!(&b.part, Part::Written { section } if form(section))
+        });
+        if last.is_some() {
+            let pages = Pages::new(sources, request).writes();
+            out = Self::laid(&blocks[..blocks.len() - 1], pages);
+            out.open = true;
+        }
+        if matches!(out.stands, Stands::Page) && (last.is_some() || out.rest.is_empty()) {
             out.stands = Stands::Coming;
         }
         out
     }
 
     pub fn of(blocks: &[Block], sources: &[Source], request: &str) -> Self {
-        let pages = Pages::new(sources, request);
+        Self::laid(blocks, Pages::new(sources, request))
+    }
+
+    fn laid(blocks: &[Block], pages: Pages) -> Self {
+        let pages = &pages;
         let mut out = Self {
             head: None,
             words: vec![],
@@ -186,6 +205,7 @@ impl Layout {
             rest: vec![],
             plain: vec![],
             chosen: false,
+            open: false,
         };
         let mut found = Found::default();
         let next = |b: &Block| {
@@ -217,7 +237,7 @@ impl Layout {
                     Section::Next { items } => out.next.clone_from(items),
                     section => {
                         out.plain.push(block.id);
-                        if !found.takes(section, block.id, &pages) {
+                        if !found.takes(section, block.id, pages) && !bare_names(section) {
                             out.rest.push(block.id);
                         }
                     }
@@ -242,7 +262,7 @@ impl Layout {
             }
         }
         let head = out.head.as_deref().unwrap_or_default();
-        out.stands = found.stands(head, &pages, &mut out.rest);
+        out.stands = found.stands(head, pages, &mut out.rest);
         let long = out.words.iter().map(|w| spoken(w).chars().count());
         if matches!(out.stands, Stands::Page)
             && out.head.is_none()
@@ -323,6 +343,7 @@ impl Found {
                 pick: None,
                 heads,
                 told: None,
+                named: false,
             } if self.facts.is_empty()
                     && columns.len() > 2
                     // Two things of which one value is left are still two.
@@ -629,6 +650,39 @@ fn ends_asking(words: &Words) -> bool {
             && why.chars().count() <= WHY
 }
 
+/// Whether things that are still being filled in are worth to be seen yet:
+/// with a first value, and no table that turns out to be of sentences.
+fn worth(things: &[Thing], told: bool) -> bool {
+    let said = |t: &Thing| -> Vec<usize> {
+        let words = t.places.iter().filter_map(|(_, place)| match place {
+            Place::Known(known) => Some(spoken(known.words())),
+            Place::Said(words) | Place::Due(Lacking::Checked(words)) => Some(spoken(words)),
+            _ => None,
+        });
+        words.map(|w| w.split_whitespace().count()).collect()
+    };
+    let first = things.iter().map(said).find(|said| !said.is_empty());
+    told || first.is_some_and(|said| !wordy(&said))
+}
+
+/// Whether most of these values are sentences, by how many words each has.
+pub(in crate::workspace) fn wordy(said: &[usize]) -> bool {
+    /// A value has no more words than these.
+    const VALUE: usize = 6;
+    said.iter().filter(|n| **n > VALUE).count() * 2 > said.len()
+}
+
+/// A table that was stopped before anything was said of its things.
+fn bare_names(section: &Section) -> bool {
+    let Section::Grid { rows, named, .. } = section else {
+        return false;
+    };
+    *named
+        && rows
+            .iter()
+            .all(|r| r.cells.iter().skip(1).all(Vec::is_empty))
+}
+
 /// Whether a table lists what waits for them on pages of their own.
 fn theirs(section: &Section, pages: &Pages) -> bool {
     let Section::Grid { columns, rows, .. } = section else {
@@ -760,7 +814,7 @@ fn telling(mut things: Vec<Thing>) -> Vec<Thing> {
     let said = |place: &Place| match place {
         Place::Known(known) => Some(spoken(known.words()).to_lowercase()),
         Place::Said(words) => Some(spoken(words).to_lowercase()),
-        Place::Empty => None,
+        Place::Empty | Place::Due(_) => None,
     };
     let labels: Vec<String> = match things.as_slice() {
         [first, _, ..] => first.places.iter().map(|p| p.0.clone()).collect(),
@@ -791,11 +845,24 @@ fn things(section: &Section, pages: &Pages) -> (Vec<Thing>, Option<usize>) {
         pick,
         heads,
         told,
+        named,
     } = section
     else {
         return Default::default();
     };
-    let places = pages.places(rows, heads);
+    let mut places = pages.places(rows, heads);
+    if pages.stage.waits() {
+        let proves = told.is_none() && pages.speak_of(rows, heads, *pick);
+        let wait = |place: &mut Place| match place {
+            Place::Empty if pages.stage == Stage::Writes => *place = Place::Due(Lacking::Written),
+            Place::Empty => *place = Place::Due(Lacking::Sought),
+            Place::Said(words) if proves => {
+                *place = Place::Due(Lacking::Checked(std::mem::take(words)));
+            }
+            _ => {}
+        };
+        places.iter_mut().flatten().for_each(wait);
+    }
     let label = |i: usize| columns.get(i).cloned().unwrap_or_default();
     let page = |n: Citation| (n > 0).then_some(n);
     let across = pick.is_some() || !heads.is_empty();
@@ -831,7 +898,20 @@ fn things(section: &Section, pages: &Pages) -> (Vec<Thing>, Option<usize>) {
         .or_else(|| rows.iter().position(|r| r.picked));
     // A table of anything else, such as hours or costs, is no choice.
     let paged = things.iter().filter(|t| t.page.is_some()).count();
-    if things.len() < 2 || picked.is_none() && paged < 2 && told.is_none() {
+    if things.len() < 2 || picked.is_none() && paged < 2 && told.is_none() && !named {
+        return Default::default();
+    }
+    // What was looked for and is known of none of them.
+    if told.is_none() {
+        let known = |t: &Thing| t.places.iter().map(|p| p.1 != Place::Empty).collect();
+        let known: Vec<Vec<bool>> = things.iter().map(known).collect();
+        for thing in &mut things {
+            let mut at = 0..;
+            let any = |at: usize| known.iter().any(|k| k.get(at) == Some(&true));
+            (thing.places).retain(|_| at.next().is_some_and(any));
+        }
+    }
+    if things.iter().all(|t| t.places.is_empty()) {
         return Default::default();
     }
     for i in 0..things.len() {
@@ -1119,21 +1199,30 @@ mod tests {
     }
 
     #[test]
-    fn things_are_shown_once_all_of_them_are_written() {
-        let table = "# The RTX 5060 Ti\n\nIt is quiet.\n\n\
-            | | Price |\n|---|---|\n| **RTX 5060 Ti** [2] | €499 |\n| RTX 3090 [1] | €829.00 |\n";
+    fn things_stand_there_as_soon_as_they_are_written() {
+        let head = "# The RTX 5060 Ti\n\nIt is quiet.\n\n";
         let sources = cards();
-        let so_far = |words: &str| {
+        let so_far = |words: &str, written: bool| {
             let mut answer = Answer::default();
             answer
                 .write(read(words, &Pages::new(&sources, "")))
                 .unwrap();
-            Layout::so_far(answer.blocks(), &sources, "")
+            Layout::so_far(answer.blocks(), &sources, "", written)
         };
-        let got = so_far(table);
+        let got = so_far(head, false);
         assert!(matches!(got.stands, Stands::Coming) && got.words.len() == 1);
-        let got = so_far(&format!("{table}\nMeasure your case first.\n"));
-        assert!(matches!(got.stands, Stands::Choice { .. }));
+        let table =
+            "| | Price |\n|---|---|\n| **RTX 5060 Ti** [2] | €499 |\n| RTX 3090 [1] | €829.00 |\n";
+        let got = so_far(&format!("{head}{table}"), false);
+        assert!(got.open && matches!(got.stands, Stands::Choice { .. }));
+        // What describes one thing may still get its picture.
+        let facts = format!("{head}```facts\nMemory: 24 GB [1]\n```\n");
+        assert!(matches!(so_far(&facts, false).stands, Stands::Coming));
+        assert!(!matches!(so_far(&facts, true).stands, Stands::Coming));
+        // A table of sentences is about to be told in another form.
+        let told = "| | Price |\n|---|---|\n| **RTX 5060 Ti** [2] | it is quiet and cool and small enough for you |\n| RTX 3090 [1] | €829.00 |\n";
+        let got = so_far(&format!("{head}{told}"), true);
+        assert!(matches!(got.stands, Stands::Coming));
     }
 
     #[test]

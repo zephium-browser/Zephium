@@ -2,12 +2,15 @@
 //! it and the one against it, and once what is true of all of them. It is a
 //! table like any other underneath, so whatever one can do with a table of
 //! things holds for these too.
-use super::written::{cited, is_bold, line, spoken, unmarked, Pages};
+use super::written::{cited, in_order, is_bold, line, names, spoken, unmarked, Pages, Stage};
 use super::*;
 
 const MOST: usize = 6;
 
-pub(super) fn read(body: &str, pages: &Pages) -> Option<Section> {
+/// `of` says in one line what they are, so that they can stand there before
+/// anything is said of them.
+pub(super) fn read(of: &str, body: &str, pages: &Pages) -> Option<Section> {
+    let of = names(of);
     let mut rows: Vec<Row> = vec![];
     let mut all = vec![];
     for raw in body.lines().map(unmarked).filter(|l| !l.is_empty()) {
@@ -40,13 +43,16 @@ pub(super) fn read(body: &str, pages: &Pages) -> Option<Section> {
     if rows.iter().filter(|r| r.picked).count() > 1 {
         rows.iter_mut().for_each(|r| r.picked = false);
     }
-    let told = |r: &Row| !(spoken(&r.cells[0]).is_empty() || r.cells[1].is_empty());
+    let writes = pages.stage == Stage::Writes && !of.is_empty();
+    let told = |r: &Row| !spoken(&r.cells[0]).is_empty() && (writes || !r.cells[1].is_empty());
+    rows = in_order(rows, &of, 3, pages);
     (rows.len() > 1 && rows.iter().all(told)).then(|| Section::Grid {
         columns: ["", "For", "Against"].map(String::from).into(),
         rows,
         pick: None,
         heads: vec![],
         told: Some(all),
+        named: !of.is_empty(),
     })
 }
 
@@ -105,7 +111,7 @@ mod tests {
         };
         assert_eq!((things.len(), pick, each.is_some()), (2, Some(0), true));
         // A list of anything else stays what it was written as.
-        assert!(read("for: nobody", &pages).is_none());
-        assert!(read("Here\nThere\n", &pages).is_none());
+        assert!(read("", "for: nobody", &pages).is_none());
+        assert!(read("", "Here\nThere\n", &pages).is_none());
     }
 }
