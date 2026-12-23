@@ -392,6 +392,12 @@ impl Surface {
         self.focus(window, cx);
     }
 
+    /// The keyboard is meant for this page, which takes it once it is seen.
+    pub fn take_keyboard(&self) {
+        #[cfg(target_os = "macos")]
+        self.native.take_keyboard();
+    }
+
     /// The keyboard is in this page.
     pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
         self.native.has_keyboard(window, cx)

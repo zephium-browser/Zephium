@@ -13,7 +13,7 @@ use objc2::{
     runtime::AnyClass,
     DefinedClass as _, MainThreadMarker, MainThreadOnly,
 };
-use objc2_app_kit::{NSColor, NSEvent, NSView};
+use objc2_app_kit::{NSColor, NSEvent, NSResponder, NSView};
 use objc2_foundation::{NSObjectProtocol as _, NSPoint, NSRect, NSSize};
 use objc2_quartz_core::{CACornerMask, CALayer, CATransaction};
 use raw_window_handle::{AppKitWindowHandle, RawWindowHandle};
@@ -81,6 +81,13 @@ define_class!(
             }
         }
 
+        /// The keyboard waits here for a page that is not there yet. Refused
+        /// once, it is never offered again.
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
         #[unsafe(method(becomeFirstResponder))]
         fn become_first_responder(&self) -> bool {
             self.hand_over();
@@ -98,18 +105,41 @@ impl Frame {
 
     /// Gives the keyboard to the page inside, if there is one yet.
     fn hand_over(&self) {
-        if let Some((window, page)) = self.window().zip(page_in(self)) {
+        // Hidden with all it lies in it would refuse, and is never asked again.
+        let page = page_in(self).filter(|page| !page.isHiddenOrHasHiddenAncestor());
+        if let Some((window, page)) = self.window().zip(page) {
             window.makeFirstResponder(Some(&page));
         }
     }
 
     /// A page can arrive after the keyboard did.
     fn settle(&self) {
-        let holder = self.window().and_then(|w| w.firstResponder());
-        if holder.is_some_and(|h| std::ptr::eq(Retained::as_ptr(&h).cast(), &raw const *self)) {
+        if self.holder().is_some_and(|holder| same(&holder, self)) {
             self.hand_over();
         }
     }
+
+    /// The keyboard is meant for this page. It lies with the window while the
+    /// page cannot be seen.
+    fn take(&self) {
+        let nobody = self.holder().is_none_or(|holder| {
+            let view = self.ivars().load();
+            same(&holder, self)
+                || self.window().is_some_and(|window| same(&holder, &window))
+                || view.is_some_and(|view| same(&holder, &view))
+        });
+        if nobody {
+            self.hand_over();
+        }
+    }
+
+    fn holder(&self) -> Option<Retained<NSResponder>> {
+        self.window()?.firstResponder()
+    }
+}
+
+fn same(a: &NSResponder, b: &NSResponder) -> bool {
+    std::ptr::eq(a, b)
 }
 
 /// The page shown inside `view`.
@@ -266,6 +296,11 @@ impl Host {
         self.previous.set(Some(p));
         self.root.settle();
         Ok(())
+    }
+
+    /// Gives the page the keyboard that is meant for it.
+    pub fn take_keyboard(&self) {
+        self.root.take();
     }
 
     /// Rounds what is seen of the page. The view around it ends where that
@@ -745,7 +780,11 @@ impl Host {
         use objc2_foundation::{NSProcessInfo, NSString};
         let window = self.scaler.window().context("missing window")?;
         ensure!(window.isKeyWindow(), "page window is not key");
-        ensure!(self.native_keyboard(), "page does not have the keyboard");
+        // Escape is struck as from a keyboard, wherever that is just now.
+        ensure!(
+            letter == '\u{1b}' || self.native_keyboard(),
+            "page does not have the keyboard"
+        );
         // HIToolbox Events.h, kVK_ANSI_* for the fixture's keys.
         let code = match letter {
             'a' => 0x00,

@@ -462,8 +462,11 @@ impl EngineHost {
         #[cfg(target_os = "macos")]
         {
             let page = crate::platform::imp::native_webview(view);
-            page.window()
-                .is_some_and(|window| window.makeFirstResponder(Some(&page)))
+            // A page that has not drawn yet is hidden and would refuse, and the
+            // window asks nobody twice. What it lies in takes it for now.
+            page.window().is_some_and(|window| {
+                page.isHiddenOrHasHiddenAncestor() || window.makeFirstResponder(Some(&page))
+            })
         }
         #[cfg(target_os = "windows")]
         {

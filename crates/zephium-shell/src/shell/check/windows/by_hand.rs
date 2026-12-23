@@ -113,7 +113,15 @@ impl Walk<'_> {
                         .filter(|b| !w.is_action_available(b.action(), cx))
                         .map(|b| b.action().name())
                         .collect();
-                    said(dead.is_empty(), format!("{dead:?}"))
+                    let held = w.focused(cx);
+                    let page = front.is_some_and(|id| s.pages.borrow().has_keyboard(id, w, cx));
+                    said(
+                        dead.is_empty(),
+                        format!(
+                            "{} dead, held by {held:?}, page {page}: {dead:?}",
+                            dead.len()
+                        ),
+                    )
                 }
                 "field" if rest == "empty" => {
                     let text = s.field.text(cx);
@@ -131,9 +139,12 @@ impl Walk<'_> {
                     said(there, format!("{:?}", s.place))
                 }
                 "panel" => said(s.places.open.is_some(), format!("{:?}", s.place)),
+                // Both the interface and the system have to say so.
                 "typing" => {
-                    let holds = |id| s.pages.borrow().has_keyboard(id, w, cx);
-                    said(front.is_some_and(holds), "elsewhere".into())
+                    let pages = s.pages.borrow();
+                    let here = front.is_some_and(|id| pages.has_keyboard(id, w, cx));
+                    let there = front.is_some_and(|id| pages.native_keyboard(id));
+                    said(here && there, format!("interface {here}, system {there}"))
                 }
                 "title" => {
                     let title = front.and_then(|id| s.card(id)).map(|c| c.title.clone());

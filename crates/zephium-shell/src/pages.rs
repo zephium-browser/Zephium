@@ -953,6 +953,10 @@ impl Surfaces {
                 .get(id)
                 .is_some_and(|p| p.navigation == Some(*nav))
         });
+        let mut pages = self.surfaces.values().map(|(_, page)| page);
+        if let Some(page) = pages.find(|page| page.has_keyboard(window, cx)) {
+            page.take_keyboard();
+        }
         if (refresh || !drawn.is_empty())
             && let Some(shell) = self.shell.clone()
         {

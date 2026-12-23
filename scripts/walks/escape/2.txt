@@ -1,3 +1,8 @@
+# The page that came back after quitting is left the same way.
+expect page
+expect typing
+escape
+expect canvas
 # Escape leaves an open page with nothing pressed first.
 key secondary-t
 type {site}/long
