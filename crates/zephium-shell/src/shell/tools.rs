@@ -172,8 +172,10 @@ pub(in crate::shell) struct Tools {
     near: Near,
     wake: Option<(Instant, gpui::Task<()>)>,
     pins: Vec<Tool>,
-    /// How many of the person's presses to keep or hide it aren't saved yet.
-    pub(super) saves: usize,
+    /// The person's presses to keep or hide it, and the last one saved. A
+    /// newer press takes the place of one that still waits.
+    pub(super) presses: usize,
+    pub(super) saved: usize,
     slip: Place,
     /// How often the person's menu was asked for by key.
     pub(super) person_asked: usize,
@@ -202,7 +204,8 @@ impl Tools {
             near: Near::default(),
             wake: None,
             pins: pinned(pins),
-            saves: 0,
+            presses: 0,
+            saved: 0,
             slip: Place::default(),
             person_asked: 0,
             corner: px(0.),
@@ -227,6 +230,18 @@ fn pinned(kept: &PreferenceValue) -> Vec<Tool> {
         }
     }
     pins
+}
+
+/// Whether a side is on its way: a press would meet whatever just comes by.
+/// Nearly there, it is where the eye expects it.
+pub(super) fn passes(way: &Opening) -> bool {
+    const THERE: f32 = 0.9;
+    !way.heads_open() || way.part() < THERE
+}
+
+/// Lies over what passes and takes its presses.
+pub(super) fn untouched() -> gpui::Div {
+    div().absolute().inset_0().block_mouse_except_scroll()
 }
 
 /// Where the line's first tool begins, and the sidebar beside the system's
@@ -416,6 +431,31 @@ impl Shell {
             self.return_focus(window, cx);
         }
         cx.notify();
+    }
+
+    /// How the card stands and why, for a check that waited in vain.
+    #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
+    pub(super) fn how_card(&self, window: &Window, cx: &Context<Self>) -> String {
+        let t = &self.tools;
+        format!(
+            "shows {:?}, kept {} {:.2}, out {} {:.2}, over {}, presses {} saved {}, stays hidden {}, aside {}, \
+             writes {}, held {}, arriving {:?}, pointer {:?}, {:?}",
+            t.tool,
+            t.kept.heads_open(),
+            t.kept.part(),
+            t.out.heads_open(),
+            t.out.part(),
+            t.over,
+            t.presses,
+            t.saved,
+            self.saved_hidden(),
+            self.side_aside,
+            self.writes_in_card(window, cx),
+            self.card_held(window, cx),
+            self.places.arriving,
+            window.mouse_position(),
+            t.near,
+        )
     }
 
     /// Something in the card is being used, wherever the pointer is.
@@ -633,6 +673,8 @@ impl Shell {
             .absolute()
             .left((middle.x - side / 2.).round())
             .top(middle.y - side / 2.)
+            // What slides out under it must not get its press.
+            .block_mouse_except_scroll()
             .child(
                 Button::icon("toggle-sidebar", Sign::Sidebar, name)
                     .help_keys(self.shortcut("sidebar.toggleCompact"))
@@ -849,8 +891,20 @@ impl Shell {
                     }
                 }))
             })
-            // Its first line still moves the window. What lies under the rest
-            // hears nothing, the card itself included.
+            // What lies under it hears nothing. Its first line still moves
+            // the window.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .w_full()
+                    .h(size::field_bar())
+                    .block_mouse_except_scroll()
+                    .child(drag_area(
+                        div().id("side-line-of-card").size_full(),
+                        self.chrome,
+                    )),
+            )
             .child(
                 div()
                     .id("side-rest-of-card")
@@ -863,7 +917,8 @@ impl Shell {
                         el.on_scroll(cx.listener(Self::swipe_space))
                     }),
             )
-            .child(content);
+            .child(content)
+            .children(passes(&self.tools.out).then(untouched));
         let mut parts = vec![
             kit::ground(sheet).into_any_element(),
             slot.into_any_element(),

@@ -180,3 +180,88 @@ fn a_kept_card_holds_the_list_of_what_stands_whole() -> anyhow::Result<()> {
         Ok(())
     })
 }
+
+fn click(b: &mut Bench, x: f32, y: f32) -> anyhow::Result<()> {
+    let at = gpui::point(px(x), px(y));
+    b.cx.update_window(b.window, |_, w, cx| {
+        let down = PlatformInput::MouseDown(gpui::MouseDownEvent {
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        });
+        let up = PlatformInput::MouseUp(gpui::MouseUpEvent {
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        });
+        w.dispatch_event(down, cx);
+        w.dispatch_event(up, cx);
+    })
+}
+
+/// The buttons of the card pass under the one in the corner as it slides out.
+#[test]
+fn a_press_in_the_corner_reaches_nothing_that_slides_under_it() -> anyhow::Result<()> {
+    run(|b| {
+        for (frames, then) in (0..16).flat_map(|n| [(n, 0), (n, 5)]) {
+            hidden(b)?;
+            b.update(|s, _, cx| s.bring(Panel::Notes, cx))?;
+            pass(b, 600)?;
+            b.update(|s, w, cx| s.leave_tool(w, cx))?;
+            pass(b, 600)?;
+            let corner = b.update(|s, w, _| s.corner_middle(w))?;
+            point_at(b, 28., 80.)?;
+            while !b.read(Shell::card_over) {
+                pass(b, 16)?;
+            }
+            // Over a band that moves the window, which this one cannot.
+            point_at(b, corner.x.into(), corner.y.into())?;
+            pass(b, frames * 16)?;
+            click(b, corner.x.into(), corner.y.into())?;
+            assert!(b.read(|s| s.keeps_card() && !s.card_over()));
+            // The second quick press wins, also over what the first one saved.
+            pass(b, then * 16)?;
+            click(b, corner.x.into(), corner.y.into())?;
+            point_at(b, 700., 400.)?;
+            b.settle(|_| true, |s| s.tools.saved == s.tools.presses)?;
+            pass(b, 2000)?;
+            let how = b.update(|s, w, cx| s.how_card(w, cx))?;
+            assert!(!b.read(Shell::card_out), "{frames} {then}: {how}");
+            assert_eq!(b.read(|s| s.places.open), None, "{frames} {then}");
+            assert!(!menus_open(), "{frames} {then}");
+        }
+        Ok(())
+    })
+}
+
+/// The page keeps its buttons under a card that only came out.
+#[test]
+fn a_press_on_the_card_reaches_nothing_of_the_page_under_it() -> anyhow::Result<()> {
+    use crate::shell::{Chrome, Place};
+    run(|b| {
+        b.update(|s, _, _| {
+            // Its bare places move the window, which this one cannot.
+            s.chrome = Chrome::Windows;
+            s.open_page("https://a.example/".into(), m::Origin::Field)
+        })?;
+        b.settle(|_| true, |s| matches!(s.place, Place::Open(_)))?;
+        hidden(b)?;
+        let line = f32::from(size::rim() + size::field_bar() / 2.);
+        // As far as its button for a new page, which leaves this one.
+        let to = f32::from(size::tools() + size::card()) - 44.;
+        let mut x = f32::from(size::tools()) + 4.;
+        while x < to {
+            b.update(|s, _, cx| s.turn_card_to(Tool::Home, cx))?;
+            pass(b, 600)?;
+            point_at(b, x, line)?;
+            click(b, x, line)?;
+            pass(b, 100)?;
+            assert!(b.read(|s| matches!(s.place, Place::Open(_))), "at {x}");
+            // Out of a menu it may have opened.
+            click(b, 900., 500.)?;
+            pass(b, 600)?;
+            x += 12.;
+        }
+        Ok(())
+    })
+}

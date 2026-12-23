@@ -40,6 +40,12 @@ const FIGURES: usize = 4;
 pub(super) const FACTS: usize = 4;
 
 impl Sheet {
+    /// A few of them are read. The rest is kept for a closer look.
+    pub(super) fn keep_facts(&mut self) {
+        let more = self.facts.split_off(self.facts.len().min(FACTS));
+        self.more_facts.splice(0..0, more);
+    }
+
     /// Takes what is not there yet.
     pub fn know(&mut self, known: Known) {
         let empty = self.about.as_ref().is_none_or(String::is_empty);
@@ -70,11 +76,12 @@ impl Sheet {
         }
         self.figures.truncate(FIGURES);
         for (name, value) in known.facts {
-            if !self.facts.iter().any(|(n, _)| *n == name) {
+            let mut there = self.facts.iter().chain(&self.more_facts);
+            if !there.any(|(n, _)| *n == name) {
                 self.facts.push((name, value));
             }
         }
-        self.facts.truncate(FACTS);
+        self.keep_facts();
         for jump in known.jumps {
             let there = |j: &Jump| j.name == jump.name || j.url == jump.url;
             if !self.jumps.iter().any(there) {
@@ -130,7 +137,7 @@ fn what_is_there_stays_and_only_gaps_are_filled() {
     assert_eq!(sheet.about.as_deref(), Some("2010 film"));
     assert_eq!(sheet.words.as_deref(), Some("It goes on."));
     assert_eq!(sheet.figures, [figure("8/10")]);
-    assert_eq!(sheet.facts.len(), FACTS);
+    assert_eq!((sheet.facts.len(), sheet.more_facts.len()), (FACTS, 5));
     // Parts of the place itself stand before the ways out of it.
     let names: Vec<_> = sheet.jumps.iter().map(|j| &*j.name).collect();
     assert_eq!(names, ["prices", "talk"]);

@@ -56,6 +56,68 @@ impl<H: Capture> Check<'_, H> {
         self.came_of(n, start).await
     }
 
+    /// Holds the search in front against another one, with the keyboard: C,
+    /// the words for the other one, and Return.
+    async fn compare_with(&mut self, n: usize, words: &str) -> Result<()> {
+        let map = self.update(|s, _, cx| s.search.read(cx).focus())?;
+        self.cx.update(|w, cx| map.focus(w, cx))?;
+        self.key("c")?;
+        self.pause(700).await;
+        self.update(|s, w, cx| s.write_in_field(words, w, cx))?;
+        self.pause(700).await;
+        self.picture(&format!("live-{n:02}-g-against"), None)
+            .await?;
+        let start = Instant::now();
+        self.update(|s, w, cx| s.accept_field(w, cx))?;
+        let came = self.came_of(n, start).await?;
+        println!("SEEN search {n} against {came:?}");
+        let both = self.update(|s, _, cx| s.search.read(cx).is_pair())?;
+        record(&format!("live search {n} compared"), both);
+        self.pause(1200).await;
+        self.picture(&format!("live-{n:02}-h-both"), None).await?;
+        ensure!(
+            came != Met::Challenge,
+            "the engine asked whether this is a person"
+        );
+        Ok(())
+    }
+
+    /// Chooses three pages with the keyboard, opens them beside each other,
+    /// comes back and keeps the answer as a note.
+    async fn go_on(&mut self, n: usize) -> Result<()> {
+        let map = self.update(|s, _, cx| s.search.read(cx).focus())?;
+        self.cx.update(|w, cx| map.focus(w, cx))?;
+        for page in 0..3 {
+            self.update(|s, _, cx| s.search.update(cx, |l, cx| l.go_to_page(page, cx)))?;
+            self.key("space")?;
+            self.pause(200).await;
+        }
+        self.picture(&format!("live-{n:02}-i-chosen"), None).await?;
+        self.key("enter")?;
+        let open = self
+            .until(30, |s, _| {
+                let pages = s.beside_cards();
+                pages.len() == 3 && pages.iter().all(|id| s.pages.borrow().presented(*id))
+            })
+            .await;
+        record("live pages beside each other", open);
+        self.pause(5000).await;
+        self.picture(&format!("live-{n:02}-j-three"), None).await?;
+        self.back().await?;
+        self.pause(700).await;
+        self.cx.update(|w, cx| map.focus(w, cx))?;
+        self.key("n")?;
+        let noted = self
+            .until(10, |s, _| {
+                let mut cards = s.cards().iter();
+                cards.any(|c| matches!(c.kind, zephium_host::product::CardKind::Note(_)))
+            })
+            .await;
+        record("live answer kept as a note", noted);
+        self.pause(1500).await;
+        self.picture(&format!("live-{n:02}-k-noted"), None).await
+    }
+
     async fn came_of(&mut self, n: usize, start: Instant) -> Result<Met> {
         while start.elapsed() < Duration::from_secs(20) {
             if let Some(first) = self.update(|s, _, cx| s.search.read(cx).first_results)? {
@@ -88,6 +150,11 @@ impl<H: Capture> Check<'_, H> {
             if i > 0 {
                 self.pause(PACE).await;
             }
+            // "one + another" holds the two against each other.
+            let (words, other) = match words.split_once(" + ") {
+                Some((words, other)) => (words, Some(other)),
+                None => (words, None),
+            };
             let mut came = self.look_up(n, words).await?;
             // It asks about cookies on a page of its own or over the results,
             // and only once.
@@ -136,9 +203,13 @@ impl<H: Capture> Check<'_, H> {
                     .await?;
             }
             let pages = self.update(|s, _, cx| s.search.read(cx).spoken_pages())?;
-            if !beside && !pages.is_empty() {
+            if let Some(other) = other {
+                self.pause(PACE).await;
+                self.compare_with(n, other).await?;
+            } else if !beside && pages.len() > 2 {
                 beside = true;
                 self.first_page(n).await?;
+                self.go_on(n).await?;
             }
         }
         Ok(())

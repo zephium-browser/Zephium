@@ -257,6 +257,29 @@ impl Walk<'_> {
         Ok(window)
     }
 
+    /// Puts one window entirely behind another, where nobody sees it for as
+    /// long as what comes back is held.
+    async fn cover(&mut self, from: usize, to: usize) -> Result<system::Cover> {
+        system::place(self.eyes[from].handle, [40., 40., 920., 620.], self.cx)?;
+        system::place(self.eyes[to].handle, [0., 0., 1200., 900.], self.cx)?;
+        self.front(to).await?;
+        #[cfg(windows)]
+        return Ok(system::Cover);
+        #[cfg(target_os = "macos")]
+        {
+            let cover = system::Cover::over(self.eyes[from].handle, self.cx)?;
+            let start = Instant::now();
+            while self.at(from).update(|_, w, _| w.is_visible())?
+                && start.elapsed() < Duration::from_secs(3)
+            {
+                self.pause(35).await;
+            }
+            let covered = !self.at(from).update(|_, w, _| w.is_visible())?;
+            record("source fully covered", covered);
+            Ok(cover)
+        }
+    }
+
     /// Brings a window to the front, as a press on it does.
     async fn front(&mut self, window: usize) -> Result<()> {
         let handle = self.eyes[window].handle;

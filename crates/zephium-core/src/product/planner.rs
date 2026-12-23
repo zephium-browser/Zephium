@@ -335,7 +335,43 @@ pub struct Dispatch {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskQuestion {
+    pub id: ResourceId,
+    pub run: ResourceId,
+    pub workspace: WorkspaceId,
+    pub client: ResourceId,
+    pub words: String,
+    pub choices: Vec<String>,
+    /// The program has not yet collected the person's answer.
+    pub answered: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PersonalAnswer {
+    /// Zero-based index into the exact question the person saw.
+    Choice(u8),
+    Words(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Drive {
+    Question {
+        client: ResourceId,
+        run: ResourceId,
+        words: String,
+        choices: Vec<String>,
+    },
+    Answer {
+        run: ResourceId,
+        question: ResourceId,
+        answer: PersonalAnswer,
+    },
+    Collect {
+        client: ResourceId,
+        run: ResourceId,
+        question: ResourceId,
+        withdraw: bool,
+    },
     Start(ResourceId, Owner, String, Vec<CardId>),
     Failed(ResourceId, String),
     Report(ResourceId, WorkState, String),

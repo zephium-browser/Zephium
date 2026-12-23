@@ -55,6 +55,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.field.suggestions = None;
+        self.field.against = None;
         self.field.site = id;
         self.field.agent = Some(false);
         self.field.focus(window, cx);
@@ -196,7 +197,11 @@ impl Shell {
         let Some(key) = text.strip_suffix(' ').filter(|k| !k.contains(' ')) else {
             return;
         };
-        if self.field.site.is_some() || self.field.agent == Some(true) || !owns(key) {
+        if self.field.site.is_some()
+            || self.field.against.is_some()
+            || self.field.agent == Some(true)
+            || !owns(key)
+        {
             return;
         }
         let shortcuts = self.store.state.settings.value.shortcuts();

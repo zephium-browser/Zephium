@@ -15,6 +15,7 @@ pub mod sites;
 mod tests;
 pub mod watching;
 mod work;
+pub use work::AnswerError;
 pub mod workspace;
 
 use persistence::Cache;

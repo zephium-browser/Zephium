@@ -248,7 +248,7 @@ impl Walk<'_> {
         from: usize,
         to: usize,
     ) -> Result<()> {
-        self.front(to).await?;
+        let _covered = self.cover(from, to).await?;
         let there = self.at(to).update(|s, _, _| s.workspace())?;
         ensure!(there == Some(shared));
         ensure!(self.at(to).open(page).await?);

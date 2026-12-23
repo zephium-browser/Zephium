@@ -1,12 +1,8 @@
 use super::*;
-use futures_util::future::{select, Either};
 use std::{sync::Arc, time::Duration};
 use zephium_host::contract::{
     Ask, Asked, Attention, CanvasView, Done, Frame, Outcome, PendingView, Places, Refusal, Ticket,
 };
-
-/// How long news waits for a frame before a window takes it without one.
-const UNSEEN: Duration = Duration::from_millis(150);
 
 type Resume = Box<dyn FnOnce(&mut Shell, Option<Done>, &mut Window, &mut Context<Shell>)>;
 pub(crate) struct Waiting {
@@ -31,7 +27,6 @@ pub(super) struct Models {
     pub(super) updates: Entity<Arc<zephium_host::updates::Status>>,
     pub(super) credentials: Entity<Arc<zephium_host::credentials::Credentials>>,
     pub(super) prompts: Entity<Arc<zephium_host::contract::Prompts>>,
-    scheduled: bool,
 }
 impl Models {
     pub(super) fn new(frame: &Frame, cx: &mut Context<Shell>) -> Self {
@@ -49,7 +44,6 @@ impl Models {
             updates: cx.new(|_| frame.updates.clone()),
             credentials: cx.new(|_| frame.credentials.clone()),
             prompts: cx.new(|_| frame.prompts.clone()),
-            scheduled: false,
         }
     }
 }
@@ -299,39 +293,15 @@ impl Shell {
         let frame = self.store.state.clone();
         self.browser_changed(&frame, window, cx);
         self.updates = Some(cx.spawn_in(window, async move |this, cx| {
-            // The system gives a covered or minimised window no frames, and it
-            // must still learn what another window or an agent did.
-            let mut unseen = None;
-            loop {
-                let changed = async { changes.changed().await.is_ok() };
-                let news = match unseen.as_mut() {
-                    None => changed.await,
-                    Some(timer) => match select(std::pin::pin!(changed), timer).await {
-                        Either::Left((news, _)) => news,
-                        Either::Right(_) => {
-                            unseen = None;
-                            let taken = this
-                                .update_in(cx, |this, window, cx| this.take_answers(window, cx));
-                            if taken.is_err() {
-                                break;
-                            }
-                            continue;
-                        }
-                    },
-                };
-                if !news {
+            // The watch channel coalesces bursts. Applying a projection and
+            // settling its receipts must never depend on the display link.
+            while changes.changed().await.is_ok() {
+                if this
+                    .update_in(cx, |s, w, cx| s.take_answers(w, cx))
+                    .is_err()
+                {
                     break;
                 }
-                let scheduled = this.update_in(cx, |this, window, cx| {
-                    if !this.models.scheduled {
-                        this.models.scheduled = true;
-                        cx.on_next_frame(window, |this, window, cx| this.take_answers(window, cx));
-                    }
-                });
-                if scheduled.is_err() {
-                    break;
-                }
-                unseen.get_or_insert_with(|| cx.background_executor().timer(UNSEEN));
             }
         }));
         let startup = if self.store.launching && !self.store.link.private {
@@ -362,13 +332,6 @@ impl Shell {
         }
         self.restore_scroll();
         self.ask_visible();
-    }
-    /// Takes what the host has answered, once for each time it was asked to:
-    /// with the next frame, or without one in a window nobody sees.
-    pub fn take_answers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.models.scheduled {
-            self.apply_frame(window, cx);
-        }
     }
     fn restore_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.store.state.canvas.front() {
@@ -447,17 +410,12 @@ impl Shell {
         None
     }
 
-    /// For pictures: a window without a screen has no next frame to take the
-    /// owners' news on.
     #[cfg(debug_assertions)]
     pub fn take_news(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.models.scheduled {
-            self.apply_frame(window, cx);
-        }
+        self.take_answers(window, cx);
     }
 
-    fn apply_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.models.scheduled = false;
+    pub fn take_answers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let old = self.store.state.clone();
         let mut ready = Vec::new();
         let frame = self.store.link.advance_with(|| {
@@ -507,10 +465,6 @@ impl Shell {
         if !Arc::ptr_eq(&old.settings, &frame.settings) {
             let before = &old.settings.value;
             let now = &frame.settings.value;
-            if before.enabled(Preference::Motion) != now.enabled(Preference::Motion) {
-                zephium_ui::theme::set_reduce_motion(now.enabled(Preference::Motion), cx);
-                self.set_look(cx.look(), cx);
-            }
             if before.value(Preference::Tools) != now.value(Preference::Tools) {
                 self.read_pins(&now.value(Preference::Tools), cx);
             }
