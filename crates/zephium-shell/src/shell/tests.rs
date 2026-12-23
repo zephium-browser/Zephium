@@ -1436,6 +1436,8 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                     }],
                 };
                 s.pretend_talk(Default::default(), Some((view, "Body only".into())), w, cx);
+                assert!(s.aside_out());
+                s.tools.aside.jump(true);
                 s.front.talk.as_ref().unwrap().citation.set(None);
                 cx.notify();
             })?;
@@ -1443,7 +1445,17 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
             Ok(b.read(|s| {
                 let t = s.front.talk.as_ref().unwrap();
                 let at = t.citation.get().unwrap();
-                assert!(s.well().contains(&at) && at.y < t.keep.get().unwrap().y);
+                let keep = t.keep.get().unwrap();
+                // The answer lives in the agent card beside the page.
+                let well = s.well();
+                let card = gpui::Bounds::new(
+                    gpui::point(well.right() + size::rim(), well.top()),
+                    gpui::size(size::agent(), well.size.height),
+                );
+                assert!(
+                    card.contains(&at) && card.contains(&keep) && at.y < keep.y,
+                    "citation {at:?}, keep {keep:?}, card {card:?}"
+                );
                 at
             }))
         };
@@ -1782,6 +1794,7 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
             assert!(s.has_tools(cx));
         })?;
         let before_shell = bench::SHELL.get();
+        let before_answer = bench::ANSWER.get();
         let before_counts = (bench::SIDE.get(), bench::FIELD.get());
         let steps = 8u32;
         for i in 1..=steps {
@@ -1792,8 +1805,10 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
                 });
             })?;
             draw(b)?;
+            // Each camera step draws the answer once without rebuilding the shell.
+            assert_eq!(bench::ANSWER.get() - before_answer, i);
         }
-        assert_eq!(bench::SHELL.get() - before_shell, steps);
+        assert_eq!(bench::SHELL.get(), before_shell);
         assert_eq!((bench::SIDE.get(), bench::FIELD.get()), before_counts);
         Ok(())
     })

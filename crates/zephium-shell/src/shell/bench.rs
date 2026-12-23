@@ -204,6 +204,8 @@ use std::cell::Cell;
 
 thread_local! {
     pub(super) static SHELL: Cell<u32> = const { Cell::new(0) };
+    #[cfg(test)]
+    pub(super) static ANSWER: Cell<u32> = const { Cell::new(0) };
     pub(super) static SIDE: Cell<u32> = const { Cell::new(0) };
     pub(super) static FIELD: Cell<u32> = const { Cell::new(0) };
 }

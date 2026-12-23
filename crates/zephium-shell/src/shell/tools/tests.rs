@@ -246,9 +246,10 @@ fn a_press_on_the_card_reaches_nothing_of_the_page_under_it() -> anyhow::Result<
         b.settle(|_| true, |s| matches!(s.place, Place::Open(_)))?;
         hidden(b)?;
         let line = f32::from(size::rim() + size::field_bar() / 2.);
-        // As far as its button for a new page, which leaves this one.
-        let (from, to) = (size::tools(), size::tools() + size::card() - px(44.));
-        let mut x = f32::from(from) + 4.;
+        // Stop at the New workspace button, just inside the card's padding.
+        let to = size::tools() + size::card() - space::s8() - size::control_m();
+        let outside = b.read(|s| s.well().center());
+        let mut x = f32::from(size::tools() + space::s4());
         while x < f32::from(to) {
             b.update(|s, _, cx| s.turn_card_to(Tool::Home, cx))?;
             pass(b, 600)?;
@@ -257,7 +258,7 @@ fn a_press_on_the_card_reaches_nothing_of_the_page_under_it() -> anyhow::Result<
             pass(b, 100)?;
             assert!(b.read(|s| matches!(s.place, Place::Open(_))), "at {x}");
             // Out of a menu it may have opened.
-            click(b, gpui::point(px(900.), px(500.)))?;
+            click(b, outside)?;
             pass(b, 600)?;
             x += 12.;
         }

@@ -854,6 +854,8 @@ pub(super) fn row_tops(order: &[(usize, bool)]) -> (Vec<(usize, f32)>, Option<f3
 
 impl Render for AnswerLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        crate::shell::bench::ANSWER.with(|n| n.set(n.get() + 1));
         let root = div()
             .quantize_glyphs()
             .absolute()
