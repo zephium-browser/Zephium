@@ -174,13 +174,22 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     shots.take("6-grown")?;
     shots.bench.update(|s, w, cx| s.undo(w, cx))?;
     shots.bench.settle(|_| true, |s| s.cards().is_empty())?;
-    shots.bench.update(|s, w, cx| {
+    let state = shots.bench.update(|s, w, cx| {
         s.store.link.private = true;
         s.wait_in_field(w, cx);
+        let here = s.workspace();
+        let all = s.store.state.clone();
+        let state = std::sync::Arc::make_mut(&mut s.store.state);
+        let places = std::sync::Arc::make_mut(&mut state.places);
+        places.active.retain(|row| Some(row.id) == here);
+        all
     })?;
     shots.rest()?;
     shots.take("7-private")?;
-    shots.bench.update(|s, _, _| s.store.link.private = false)?;
+    shots.bench.update(|s, _, _| {
+        s.store.link.private = false;
+        s.store.state = state;
+    })?;
     let today = shots.bench.read(|s| {
         let mut rows = s.store.state.places.active.iter();
         rows.find(|row| row.day.is_some()).map(|row| row.id)

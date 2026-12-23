@@ -505,6 +505,11 @@ impl Shell {
         self.canvas.update(cx, |_, cx| cx.notify());
     }
 
+    /// How far a paper is on its way to the canvas.
+    pub(in crate::shell) fn paper_part(&self) -> Option<f32> {
+        self.blank.rise.as_ref().map(|rise| rise.way.part())
+    }
+
     /// A paper is on its way to the canvas, which waits for it.
     pub(in crate::shell) fn paper_rises(&self) -> bool {
         self.blank.rise.is_some()
@@ -522,7 +527,7 @@ impl Shell {
         let gone = rising.as_ref().map(|(_, part)| *part);
         let fade = gone.map_or(fade, |part| 1. - part);
         // The other papers go down while one comes up.
-        let down = (looks() + space::s32() * 2.) * gone.unwrap_or(0.);
+        let down = (looks() + space::s32() * 2.) * (gone.unwrap_or(0.) / super::GONE).min(1.);
         let things = self.at_hand(cx);
         let blanks = self.blanks(things.len());
         let line = blanks.is_empty();

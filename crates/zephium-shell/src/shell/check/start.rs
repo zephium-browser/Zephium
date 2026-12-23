@@ -176,10 +176,12 @@ impl<H: Capture> Check<'_, H> {
             "a paper becomes a note",
             self.wait("note there", |s| s.cards().len() == 1).await?,
         );
-        let out = self.out.clone();
+        // Beside the pictures, which come in pairs.
+        let out = self.out.join("rise");
+        std::fs::create_dir_all(&out)?;
         tokio::task::spawn_blocking(move || -> Result<()> {
             for (at, image) in film {
-                image.save(out.join(format!("start-rise-{at:04}.png")))?;
+                image.save(out.join(format!("{at:04}.png")))?;
             }
             Ok(())
         })

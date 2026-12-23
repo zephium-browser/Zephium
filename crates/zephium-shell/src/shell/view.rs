@@ -432,9 +432,12 @@ impl Shell {
             .children(panel)
             .children(stopped)
             .child(head);
-        // The tools of the canvas come with its first card.
+        // The tools of the canvas come with its first card, where the papers
+        // have made room.
         let comes = if self.dock.target() > 0.5 && !today {
-            self.dock.value().clamp(0., 1.)
+            let gone = super::blank::GONE;
+            let part = self.paper_part().unwrap_or(self.dock.value());
+            ((part - gone) / (1. - gone)).clamp(0., 1.)
         } else {
             1.
         };

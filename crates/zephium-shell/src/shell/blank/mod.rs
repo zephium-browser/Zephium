@@ -56,6 +56,8 @@ enum Way {
     Bring,
 }
 
+/// How far the way of a paper is when the others are out of sight.
+pub(super) const GONE: f32 = 0.6;
 /// How high the note is that a workspace begins with, as a part of its width.
 const TALL: f32 = 0.34;
 
