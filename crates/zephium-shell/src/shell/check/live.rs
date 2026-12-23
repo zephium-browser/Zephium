@@ -208,8 +208,8 @@ impl<H: Capture> Check<'_, H> {
                 self.compare_with(n, other).await?;
             } else if !beside && pages.len() > 2 {
                 beside = true;
-                self.go_on(n).await?;
                 self.first_page(n).await?;
+                self.go_on(n).await?;
             }
         }
         Ok(())
