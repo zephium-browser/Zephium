@@ -26,6 +26,7 @@ pub struct Source {
 #[derive(Clone, Default)]
 pub struct Fact {
     pub name: SharedString,
+    /// What stands on lines of its own is told in rows.
     pub value: SharedString,
     /// Its mark stands at the value and leads there.
     pub page: Option<Source>,
@@ -71,6 +72,9 @@ impl Facts {
             for fact in &mut self.facts {
                 let mark = fact.page.as_ref().map_or(0., |_| Self::SIGN + Self::NEAR);
                 let wide = wide - label - mark;
+                if fact.value.contains('\n') {
+                    continue;
+                }
                 let short = fit(&fact.value, text::label(), wide, self.lines, cx);
                 fact.value = whole_names(&fact.value, &short).map_or(short, Into::into);
             }
@@ -97,7 +101,8 @@ impl Facts {
             value.max(width(&fact.name, text::small(), cx))
         };
         let gaps = self.facts.len().saturating_sub(1) as f32 * Self::APART;
-        self.rows || self.facts.iter().map(whole).sum::<f32>() + gaps > wide
+        let is_list = self.facts.iter().any(|fact| fact.value.contains('\n'));
+        self.rows || is_list || self.facts.iter().map(whole).sum::<f32>() + gaps > wide
     }
 
     pub fn height(&self, wide: f32, cx: &App) -> f32 {
@@ -108,7 +113,9 @@ impl Facts {
         let high = |fact: &Fact| {
             let mark = fact.page.as_ref().map_or(0., |_| Self::SIGN + Self::NEAR);
             let wide = wide - label - mark;
-            let value = lines(&fact.value, text::label(), wide, self.lines, cx);
+            let value = fact.value.split('\n');
+            let value = value.map(|line| lines(line, text::label(), wide, self.lines, cx));
+            let value = value.sum::<usize>().min(self.lines);
             let name = label - Self::AIR;
             let name = lines(&fact.name, text::body(), name, Self::LINES, cx);
             let more = value.max(name) - 1;

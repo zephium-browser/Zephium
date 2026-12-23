@@ -120,7 +120,12 @@ pub struct PageRow {
     pub price: SharedString,
     pub words: SharedString,
     pub icon: Option<Arc<RenderImage>>,
+    /// Stands there instead of a mark, for what has no site of its own.
+    pub sign: Option<Sign>,
     pub picture: Still,
+    /// Others beside it have a picture. It keeps the place, so that their
+    /// prices end on one line.
+    pub keeps: bool,
     /// It was made for a small place, and is soft in a large one.
     pub slight: bool,
     /// How wide it stands there.
@@ -144,6 +149,12 @@ impl PageRow {
         }
     }
 
+    /// How wide the place for its picture is.
+    fn beside(&self) -> f32 {
+        let kept = if self.keeps { Self::PICTURE } else { 0. };
+        self.picture().max(kept)
+    }
+
     fn picture(&self) -> f32 {
         match (self.picture.is_none(), self.first) {
             (true, _) => 0.,
@@ -164,7 +175,7 @@ impl PageRow {
 
     /// How wide its title and its words are in a list this wide.
     fn widths(&self, wide: f32, cx: &App) -> (f32, f32) {
-        let picture = self.picture();
+        let picture = self.beside();
         let beside = if picture > 0. { picture + 16. } else { 0. };
         let wide = wide - WORDS - beside;
         let price = match self.price.is_empty() {
@@ -223,7 +234,7 @@ impl RenderOnce for PageRow {
             Some(wide) => self.lines(wide, cx),
             None => (2, Self::steps(self.first).2),
         };
-        let picture = self.picture();
+        let (picture, beside) = (self.picture(), self.beside());
         let front = self.front();
         let (said, told_) = self.fitted(self.wide, (of_title, of_words), cx);
         let lift = (f32::from(title.line) - MARK) / 2.;
@@ -236,8 +247,13 @@ impl RenderOnce for PageRow {
                     .flex_none()
                     .w(s.at(WORDS))
                     .pt(s.at(lift))
-                    .when(self.icon.is_some() || !self.site.is_empty(), |el| {
-                        el.child(site_mark(self.icon, &self.site, MARK, &look, s))
+                    .map(|el| match self.sign {
+                        Some(sign) => {
+                            let ink = look.ink.secondary;
+                            el.child(Glyph::new(sign).size(s.at(MARK)).color(ink))
+                        }
+                        None if self.icon.is_none() && self.site.is_empty() => el,
+                        None => el.child(site_mark(self.icon, &self.site, MARK, &look, s)),
                     }),
             )
             .child(
@@ -263,12 +279,13 @@ impl RenderOnce for PageRow {
                     )
                     .child(told(front.len(), told_, words, of_words, &look, s)),
             )
-            .when(picture > 0., |el| {
+            .when(beside > 0., |el| {
                 el.child(
                     div()
                         .flex_none()
                         .ml(s.at(16.))
-                        .size(s.at(picture))
+                        .w(s.at(beside))
+                        .h(s.at(picture))
                         .child(Pane {
                             still: self.picture,
                             corner: radius::row(),
