@@ -660,6 +660,8 @@ impl Shell {
                 this.map_reopened(e.0, cx);
                 if e.0.is_some() {
                     this.show_search(cx);
+                } else {
+                    this.show_folded(cx);
                 }
             }),
         );
@@ -962,13 +964,42 @@ impl Shell {
     /// The view a search opens in: all of its width, its top at the top.
     fn map_camera(&self, cx: &gpui::App) -> Option<Camera> {
         let first = self.search.read(cx).first_view()?;
+        Some(self.from_its_top(first))
+    }
+
+    /// The view that shows `first` from its first line, in all its width.
+    fn from_its_top(&self, first: Rect) -> Camera {
         let area = self.area();
         let free = area.free;
         let air = f32::from(zephium_ui::tokens::space::s24());
         let z = (free.size.x / first.size.x).clamp(0.5, 1.);
         let left = free.origin.x + (free.size.x - first.size.x * z) / 2.;
         let from = area.view.center() - Point::new(left, free.origin.y + air);
-        Some(Camera::new(first.origin + from.scaled(1. / z), z))
+        Camera::new(first.origin + from.scaled(1. / z), z)
+    }
+
+    /// Where little more than folded searches is left, it is shown at a size
+    /// that can be read. Among other things the view stays as it was.
+    fn show_folded(&mut self, cx: &mut Context<Self>) {
+        let is_alone = self.run_cards().is_empty()
+            && self.answer_layer.read(cx).is_empty()
+            && self.flow_layer.read(cx).is_empty();
+        if self.place != Place::Canvas || !is_alone {
+            return;
+        }
+        let free = self.area().free.size;
+        let high = free.y - f32::from(zephium_ui::tokens::space::s24());
+        let Some(folded) = self.search.read(cx).folded_view(high) else {
+            return;
+        };
+        let cards = self.cards().iter();
+        let others = cards.filter(|c| !matches!(c.kind, CardKind::Search(_)));
+        let all = others.fold(folded, |all, c| join(all, c.bounds.rect()));
+        let has_room = all.size.x <= free.x.max(folded.size.x) && all.size.y <= high;
+        if all == folded || has_room {
+            let to = self.from_its_top(all);
+            self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
+        }
     }
 
     fn frame_map(&mut self, cx: &mut Context<Self>) {

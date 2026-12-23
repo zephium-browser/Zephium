@@ -1146,6 +1146,20 @@ impl SearchLayer {
         })
     }
 
+    /// What is looked at when none is open: the folded ones, down to the last
+    /// where not all of them have room in `high`.
+    pub(in crate::shell) fn folded_view(&self, high: f32) -> Option<Rect> {
+        if self.laid.open.is_some() || !self.is_shown() {
+            return None;
+        }
+        let rects = self.laid.folded.iter().map(|f| f.rect);
+        let all = rects.reduce(|a, b| a.union(b))?;
+        let top = all.origin.y.max(all.end().y - high);
+        let air = around() + f32::from(zephium_ui::tokens::space::s12());
+        let size = Point::new(self.breadth.whole + air, all.end().y - top);
+        Some(self.world(Rect::new(-air, top, size.x, size.y)))
+    }
+
     pub fn slot_of(&self, wanted: u64) -> Option<Rect> {
         let spots = self.laid.spots.iter();
         let mut spots = spots.filter(|(spot, ..)| self.thing(*spot).is_some_and(|t| t.0 == wanted));
