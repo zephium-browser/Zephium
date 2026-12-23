@@ -2,7 +2,6 @@
 //! in the order they are walked, and the way there on a real map. Under them
 //! what it all comes to.
 
-use gpui::prelude::FluentBuilder as _;
 use zephium_host::cards::runs::{Costs, Day, Stop};
 use zephium_ui::parts::answer::{under, Led, Money, Share, Stop as Row};
 use zephium_ui::parts::found::{Pane, Still};
@@ -136,7 +135,7 @@ impl AnswerLayer {
             .children(columns);
         let main = match one {
             Some((n, still)) => {
-                self.large = Some(n);
+                self.large.push(n);
                 let plate = self.plate(n, still, None, on, cx);
                 let part = self.came("plate");
                 // As high as the days beside it, as far as that shows a view.

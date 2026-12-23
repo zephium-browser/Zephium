@@ -328,6 +328,8 @@ pub enum AnswerIntent {
     OpenSource(CardId),
     /// The finished answer came before the person.
     Seen,
+    /// What they said to what it asked while it works.
+    Said(String),
     /// Show everything a search found.
     Search(CardId),
     Result(CardId, String),
@@ -403,9 +405,20 @@ impl Hit {
     }
 }
 
+#[derive(Clone)]
+pub struct Early {
+    pub words: SharedString,
+    pub url: String,
+    pub title: SharedString,
+}
+
 /// What was asked, and the lines of work that came out of it.
 pub struct QuestionCard {
     pub hits: Vec<Hit>,
+    /// What a page says outright, while it is still made sure of.
+    pub early: Option<Early>,
+    /// What it asks them while it goes on.
+    pub asks: Option<SharedString>,
     /// What is looked for, each in a search of its own.
     pub threads: Vec<SharedString>,
     /// Pages the run opened on the canvas, by their addresses.

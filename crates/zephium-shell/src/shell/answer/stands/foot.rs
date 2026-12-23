@@ -1,7 +1,6 @@
 //! The foot of an answer: the pages it rests on, and at their end, where a
 //! search has its engine, the one who answered, with the way on from here.
 
-use gpui::prelude::FluentBuilder as _;
 use zephium_host::cards::runs::Span;
 use zephium_ui::material::{edge_layer, Reach, Relief};
 use zephium_ui::parts::found::{lines, PageCard, Shelf, Still, Whose};
@@ -144,7 +143,8 @@ impl AnswerLayer {
     ) -> AnyElement {
         let s = on.sight.scale;
         let both = on.both();
-        let (large, stood) = (self.large.take(), std::mem::take(&mut self.stood));
+        let large = std::mem::take(&mut self.large);
+        let stood = std::mem::take(&mut self.stood);
         let gathered = matches!(
             on.doc.stands.as_deref(),
             Some(Layout {
@@ -152,15 +152,23 @@ impl AnswerLayer {
                 ..
             })
         );
+        // Beside a table the pages are where it is from, and not what it shows.
+        let held = matches!(
+            on.doc.stands.as_deref(),
+            Some(Layout {
+                stands: Stands::Choice { .. },
+                ..
+            })
+        );
         let mut leaves = reading.unwrap_or_else(|| {
             let mut pages = self.plan_of(on.doc).leaves.clone();
             // A thing is the way to its own page.
             pages.retain(|n| !stood.contains(n));
-            pages.sort_by_key(|n| Some(*n) == large);
+            pages.sort_by_key(|n| large.contains(n));
             pages
                 .iter()
                 .take(LEAVES)
-                .filter_map(|n| self.page_leaf(*n, Some(*n) == large, on, cx))
+                .filter_map(|n| self.page_leaf(*n, held || large.contains(n), on, cx))
                 .collect()
         });
         let room = if both { on.width - OWN.0 } else { on.width };
@@ -219,6 +227,14 @@ impl AnswerLayer {
     fn page_leaf(&mut self, n: Cite, seen: bool, on: On, cx: &mut Context<Self>) -> Option<Leaf> {
         let source = on.doc.source(n)?.clone();
         let words = self.plan_of(on.doc).found.get(&n).cloned();
+        // Else what was found while it was read.
+        let words = words.or_else(|| {
+            let hits = &self.question.as_ref()?.hits;
+            let hit = hits
+                .iter()
+                .find(|h| source.url.as_deref() == Some(h.url.as_str()))?;
+            (!hit.found.is_empty()).then(|| hit.found.clone())
+        });
         // Where all of it is one place, that was said already.
         let one = match on.doc.stands.as_deref() {
             Some(Layout {
@@ -227,9 +243,19 @@ impl AnswerLayer {
             }) => waits::place_of(items).is_some_and(|site| site == source.site.as_ref()),
             _ => false,
         };
-        let (title, name) = match (titled(&source), one) {
-            (title, true) if !title.is_empty() => (SharedString::default(), title),
-            (title, _) => (title, source.site.clone()),
+        // What was taken from it says more than what it calls itself.
+        let title = match words {
+            Some(_) => SharedString::default(),
+            None => titled(&source),
+        };
+        // Nor does it say the name of its site twice.
+        let title = match title == source.site {
+            true => SharedString::default(),
+            false => title,
+        };
+        let (title, name) = match one && !title.is_empty() {
+            true => (SharedString::default(), title),
+            false => (title, source.site.clone()),
         };
         let card = PageCard {
             title,

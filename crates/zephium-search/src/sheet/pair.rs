@@ -252,14 +252,23 @@ fn amount(text: &str) -> Option<(f32, String)> {
 }
 
 fn thousands(word: &str) -> Option<f32> {
+    let zeros = times(word.trim_end_matches('.'), false)?;
+    Some(10_f32.powi(i32::try_from(zeros).ok()?))
+}
+
+/// How many zeros a word after a number stands for: 100K, 2.5 million. Some
+/// letters only do right behind it.
+pub fn times(word: &str, close: bool) -> Option<usize> {
     // "330 m" is how high it is.
-    if word == "M" {
-        return Some(1e6);
+    match word {
+        "M" => return Some(6),
+        "B" if close => return Some(9),
+        _ => {}
     }
-    Some(match word.to_lowercase().trim_end_matches('.') {
-        "k" | "thousand" => 1e3,
-        "million" | "mln" | "mio" => 1e6,
-        "billion" | "bn" | "mld" | "mrd" => 1e9,
+    Some(match &*word.to_lowercase() {
+        "k" | "thousand" | "tausend" | "tsd" | "tys" | "mille" | "mil" => 3,
+        "million" | "millions" | "millionen" | "mln" | "mio" => 6,
+        "billion" | "bn" | "mld" | "mrd" | "milliarden" => 9,
         _ => return None,
     })
 }

@@ -4,7 +4,7 @@
 use zephium_ui::parts::answer::{self as look, Act, WHO};
 use zephium_ui::parts::found::Scale;
 use zephium_ui::parts::{Avatar, Face, Handler, Stand};
-use zephium_ui::tokens::{space, text, Look};
+use zephium_ui::tokens::Look;
 
 use super::layer::Sight;
 use super::*;
@@ -66,9 +66,8 @@ pub enum OnRoad {
     Open(usize),
 }
 
-/// As wide as the steps stand, beside something and alone.
-const BESIDE: (f32, f32) = (400., 472.);
-const ALONE: f32 = 616.;
+/// The least the steps take beside something, and the most.
+const BESIDE: (f32, f32) = (560., 616.);
 /// From here on they stand beside what was held against each other.
 pub(super) const ABREAST: f32 = 1000.;
 const GAP: f32 = 16.;
@@ -81,8 +80,13 @@ pub(super) fn before(width: f32) -> f32 {
     width - beside(width) - GAP
 }
 
-fn beside(width: f32) -> f32 {
-    (width * 0.42).clamp(BESIDE.0, BESIDE.1).round()
+/// How wide the steps are where they stand alone.
+pub(super) fn alone(width: f32) -> f32 {
+    width.min(BESIDE.1)
+}
+
+pub(super) fn beside(width: f32) -> f32 {
+    (width * 0.556).clamp(BESIDE.0, BESIDE.1).round()
 }
 
 impl LegView {
@@ -142,16 +146,7 @@ impl AnswerLayer {
         let foot = (!road.begun && road.open).then(|| {
             let does = if theirs { "Add to Tasks" } else { "Start" };
             let start = Act::new(does, self.on_road(card, OnRoad::Start, cx)).main();
-            div()
-                .flex()
-                .items_center()
-                .gap(s.of(space::s12()))
-                .child(start.draw("start-the-way", &look, s))
-                .children((!theirs).then(|| {
-                    let says = "Nothing starts before you say so.";
-                    look::words(says, text::body(), 1, look.ink.secondary, s)
-                }))
-                .into_any_element()
+            start.draw("start-the-way", &look, s).into_any_element()
         });
         look::Road {
             name: match theirs {
@@ -163,7 +158,7 @@ impl AnswerLayer {
                 .then(|| format!("{done} of {}", road.legs.len()).into()),
             legs,
             foot,
-            width: width.min(ALONE),
+            width,
             scale: s,
         }
     }

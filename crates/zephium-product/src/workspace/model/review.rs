@@ -2,15 +2,12 @@
 //! written in. It names the exact words that are wrong and what belongs
 //! there. If that fails the answer stands.
 use super::*;
+use crate::workspace::answer::written::Left;
 
 pub(in crate::workspace) type Fix = (String, String);
 
 /// What is asked. The lines are the writer's own.
-pub(in crate::workspace) fn ask(
-    doubtful: &[String],
-    missing: &[String],
-    unsold: &[String],
-) -> String {
+pub(in crate::workspace) fn ask(doubtful: &[String], left: &Left, unsold: &[String]) -> String {
     let mut text = "Read your page once more, as someone who will act on it, against what you read. Wrong is a figure, name, date or condition nobody states and you do not know for certain, a feature given to the wrong thing, a value that does not answer its column or label, a claim turned around, a choice that what you read speaks against. A sum from their figures is right if the arithmetic is.".to_owned();
     if !doubtful.is_empty() {
         text.push_str(" These lines hold figures found nowhere you looked; what you know for certain may stand:\n");
@@ -20,9 +17,18 @@ pub(in crate::workspace) fn ask(
             text.push('\n');
         }
     }
+    let Left { missing, unproven } = left;
     if !missing.is_empty() {
         text.push_str(" These places in your tables, facts and charts stay empty, because neither the page you named nor they themselves give the figure. Put the page that gives it, as [n], or the words without the figure. Several cells can be put right at once, each by its own words:\n");
         for line in missing.iter().take(12) {
+            text.push_str("- ");
+            text.push_str(&truncate(line, 160).0);
+            text.push('\n');
+        }
+    }
+    if !unproven.is_empty() {
+        text.push_str(" These cells show no page yet, and leave the table if they stay so. Put behind each the few words of a page that say it, copied exactly and in its own language: None [3 \"does not use cookies\"], No public price [2 \"Talk to sales\"]. Where a cell's words stand more than once, wrong and right are its whole row:\n");
+        for line in unproven.iter().take(12) {
             text.push_str("- ");
             text.push_str(&truncate(line, 160).0);
             text.push('\n');

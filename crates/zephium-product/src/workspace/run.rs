@@ -24,6 +24,9 @@ pub(super) struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub road: Option<Road>,
     corrections: Vec<String>,
+    /// What it asked them, while it went on. Empty once they said it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asked: Option<String>,
     agent: CardId,
     card: Option<(CardId, ResourceId)>,
     pub answer: Answer,
@@ -225,8 +228,9 @@ impl State {
                 && self.generation > 0
                 && self.revision > 0
                 && self.named.as_ref().is_none_or(|name| {
-                    let words = self.request.words.to_lowercase();
-                    safe(name, 160) && words.contains(&name.to_lowercase())
+                    let words = &self.request.words;
+                    let copied = words.to_lowercase().contains(&name.to_lowercase());
+                    safe(name, 160) && (copied || answer::layout::worded(name, words))
                 })
                 && self.plan.len() <= 64
                 && self.guides.len() <= 8
@@ -235,6 +239,7 @@ impl State {
                 && self.plan.iter().all(|s| safe(s, 80))
                 && self.record.len() <= 256
                 && self.corrections.len() <= 16
+                && (self.asked.iter()).all(|a| a.is_empty() || safe(a, 240))
                 && self.sources.len() <= MAX_SOURCES
                 && self.queue.len() <= MAX_CONTEXT_ITEMS
                 && self.fetches.len() <= MAX_FETCHES
@@ -1392,6 +1397,7 @@ impl State {
             plan: vec![],
             road: None,
             corrections: vec![],
+            asked: None,
             learned: vec![],
             status: TaskState::Running,
             dispatching: false,

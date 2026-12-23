@@ -43,6 +43,14 @@ pub enum Stands {
         facts: Vec<(String, Known)>,
         further: Vec<Item>,
     },
+    /// Words they keep and write on in, and beside them what belongs to each
+    /// part of them.
+    Note {
+        block: u16,
+        title: String,
+        text: String,
+        parts: Vec<Chapter>,
+    },
     /// Parts that follow one another, and all that belongs to them below.
     Parts(Vec<Chapter>),
     /// Days, stop by stop, and what they come to.
@@ -125,6 +133,23 @@ impl Layout {
             self.chosen = true;
         }
         self
+    }
+
+    /// What the work could be called: the things it is about, or the text
+    /// that came of it. Only in words they used themselves.
+    pub fn name(&self, request: &str) -> Option<String> {
+        let name = match &self.stands {
+            Stands::Choice { things, .. } => {
+                let names = things.iter().map(|t| bare(&t.name)).collect::<Vec<_>>();
+                let fits = |n: &usize| names[..*n].join(", ").chars().count() <= NAME;
+                let most = (1..=names.len()).rev().find(fits)?;
+                names[..most].join(", ")
+            }
+            Stands::Note { title, .. } => title.clone(),
+            _ => return None,
+        };
+        let fits = !name.is_empty() && name.chars().count() <= NAME;
+        (fits && worded(&name, request)).then_some(name)
     }
 
     /// The same while it is being written. What compares or describes things
@@ -240,6 +265,8 @@ struct Found {
     waits: Vec<Wait>,
     days: Vec<Day>,
     parts: Vec<Chapter>,
+    /// Its block, what it is called, and all its words.
+    note: Option<(u16, String, String)>,
     costs: Option<(u16, Costs)>,
     drawn: Option<u16>,
     steps: Option<(u16, Vec<Words>)>,
@@ -255,6 +282,8 @@ struct Found {
 const SHOWS: usize = 0;
 const FACTS: usize = 1;
 const FURTHER: usize = 2;
+/// The longest name of a workspace.
+const NAME: usize = 40;
 /// More steps than this are read as a list.
 const STEPS: usize = 6;
 
@@ -264,6 +293,7 @@ impl Found {
             || self.of.iter().any(|ids| !ids.is_empty())
             || !self.days.is_empty()
             || !self.parts.is_empty()
+            || self.note.is_some()
             || !self.waits.is_empty()
             || self.drawn.is_some()
     }
@@ -282,9 +312,15 @@ impl Found {
                 self.further.extend(opens);
                 self.of[FURTHER].push(id);
             }
-            Section::Grid { columns, rows, .. }
-                if self.facts.is_empty()
+            Section::Grid {
+                columns,
+                rows,
+                pick: None,
+                heads,
+            } if self.facts.is_empty()
                     && columns.len() > 2
+                    // Two things of which one value is left are still two.
+                    && heads.iter().skip(1).all(|n| *n == 0)
                     && matches!(&rows[..], [row] if !row.cells[0].is_empty()) =>
             {
                 let row = &rows[0];
@@ -351,6 +387,9 @@ impl Found {
                 self.waits.clone_from(items);
             }
             Section::Parts { parts } if self.parts.is_empty() => self.parts.clone_from(parts),
+            Section::Note { title, text } if self.note.is_none() => {
+                self.note = Some((id, title.clone(), text.clone()));
+            }
             Section::Days { days } if self.days.is_empty() => self.days.clone_from(days),
             Section::Costs { costs } if self.costs.is_none() => {
                 self.costs = Some((id, costs.clone()));
@@ -433,7 +472,18 @@ impl Found {
             self.costs.as_ref().map(|c| c.0),
             self.steps.as_ref().map(|s| s.0),
         );
-        let stands = if !self.parts.is_empty() {
+        let stands = if let Some((block, title, text)) = self.note {
+            left(&[&shows, &facts, &further, &drawn, &fact]);
+            if !self.things.is_empty() {
+                rest.push(self.table);
+            }
+            Stands::Note {
+                block,
+                title,
+                text,
+                parts: self.parts,
+            }
+        } else if !self.parts.is_empty() {
             left(&[&shows, &facts, &further, &drawn, &fact]);
             if !self.things.is_empty() {
                 rest.push(self.table);
@@ -449,8 +499,7 @@ impl Found {
                 items: self.waits,
             }
         } else if !self.things.is_empty() {
-            // The pictures of a choice are those of the things themselves.
-            left(&[&facts, &further, &fact]);
+            left(&[&shows, &facts, &further, &fact]);
             let (things, pick) = on_sale(self.things, self.pick, head, pages);
             Stands::Choice {
                 pick: pick.filter(|i| {
@@ -589,6 +638,17 @@ fn of_one(section: &Section, pages: &Pages) -> bool {
         && (heads.iter().any(|n| *n > 0) || rows.iter().filter(|r| titled(r)).count() < 2)
 }
 
+/// What it is called, without what stands in brackets behind it.
+fn bare(name: &str) -> &str {
+    name.split(" (").next().unwrap_or(name)
+}
+
+/// Whether every word of a name is one they used. What a page says never
+/// names their work.
+pub(in crate::workspace) fn worded(name: &str, request: &str) -> bool {
+    letters(name).is_subset(&letters(request))
+}
+
 /// The words of a name, however they are written.
 fn letters(text: &str) -> HashSet<String> {
     text.split(|c: char| !c.is_alphanumeric())
@@ -607,7 +667,7 @@ pub(super) fn agrees<'a>(
     let head = letters(head);
     let named: Vec<(usize, HashSet<String>)> = names
         .into_iter()
-        .map(letters)
+        .map(|name| letters(bare(name)))
         .enumerate()
         .filter(|(_, name)| !name.is_empty() && name.is_subset(&head))
         .collect();
@@ -634,7 +694,7 @@ fn on_sale(
     let used = sold::wants_used(pages.request);
     let head = letters(head);
     let named = |t: &Thing| {
-        let name = letters(&t.name);
+        let name = letters(bare(&t.name));
         !name.is_empty() && name.is_subset(&head)
     };
     let stays: Vec<bool> = things
@@ -777,7 +837,7 @@ fn about(pages: &Pages, n: Citation, name: &str) -> bool {
     let Some((_, title)) = pages.get(n).and_then(|s| s.page.as_ref()) else {
         return false;
     };
-    let (name, title) = (letters(name), letters(title));
+    let (name, title) = (letters(bare(name)), letters(title));
     let model = |w: &&String| w.len() > 2 && w.contains(|c: char| c.is_ascii_digit());
     name.intersection(&title).count() * 2 > name.len()
         && name.iter().filter(model).all(|w| title.contains(w))

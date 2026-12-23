@@ -84,6 +84,11 @@ pub struct RunView {
     pub activity: Vec<Activity>,
     pub pages: Vec<String>,
     pub findings: IndexMap<String, (CardId, String, String)>,
+    /// What a result says outright, with its address and its name, until
+    /// the answer stands.
+    pub early: Option<(String, String, String)>,
+    /// What it asks them while it goes on.
+    pub asks: Option<String>,
     read: HashSet<String>,
     pub results: HashMap<CardId, Vec<(String, Fate)>>,
     /// The step of the plan each search serves, counted from 0.
@@ -700,6 +705,8 @@ impl RunView {
             activity: vec![],
             pages: vec![],
             findings: IndexMap::new(),
+            early: None,
+            asks: None,
             read: HashSet::new(),
             results: HashMap::new(),
             serves: HashMap::new(),
@@ -852,6 +859,12 @@ impl RunView {
                 (self.findings).retain(|_, (_, _, said)| said.is_empty() || *said != words);
                 self.findings.insert(url, (card, title, words));
             }
+            Update::Agent(Event::Early(words, url, title)) => {
+                self.early = Some((words, url, title));
+            }
+            Update::Agent(Event::Asks(words)) => {
+                self.asks = Some(words).filter(|words| !words.is_empty());
+            }
             Update::Agent(Event::Text(text)) => {
                 if !text.is_empty() {
                     self.status = "Writing the answer".into();
@@ -938,6 +951,7 @@ impl RunView {
             Update::Agent(_) => {}
             Update::End(result) => {
                 self.streaming = "".into();
+                self.early = None;
                 self.live = false;
                 self.permission = None;
                 self.needs_page = None;

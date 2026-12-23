@@ -232,6 +232,8 @@ fn offered(road: &RoadView) -> RoadView {
         leg.made = None;
         leg.line = match leg.who.as_ref() {
             "Codex" | "Claude Code" => "In a folder you choose".into(),
+            // Its day.
+            "You" => continue,
             _ => "".into(),
         };
     }
@@ -268,6 +270,8 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
     }
     let question = QuestionCard {
         hits,
+        early: None,
+        asks: None,
         threads: kept.threads.clone(),
         pages: vec![],
         shows: None,
@@ -383,6 +387,8 @@ fn comes(shots: &mut Shots, kept: &mut Kept) -> anyhow::Result<()> {
         shots.bench.update(|s, _, cx| {
             let question = QuestionCard {
                 hits,
+                early: None,
+                asks: None,
                 threads,
                 pages: vec![],
                 shows: None,

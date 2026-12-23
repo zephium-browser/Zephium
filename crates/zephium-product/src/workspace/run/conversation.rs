@@ -21,6 +21,10 @@ pub(super) struct Conversation {
     /// It was told once that what it had read carries no answer.
     #[serde(default)]
     pub thin: bool,
+    /// It was sent once for what its table still lacks. What it wrote stands
+    /// until it has written it again.
+    #[serde(default)]
+    pub filling: bool,
     /// It was told once to answer before it offers a way there.
     #[serde(default)]
     pub early: bool,

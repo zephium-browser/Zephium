@@ -76,7 +76,8 @@ fn edge(image: &RenderImage, w: usize, h: usize, wide: bool) -> Option<gpui::Rgb
     (weight > 0).then_some(gpui::Rgba { r, g, b, a: 1. })
 }
 
-fn cover(image: Arc<RenderImage>, corner: Pixels) -> impl IntoElement {
+/// Fills its place. What is lost of a whole page is what stands far down on it.
+fn cover(image: Arc<RenderImage>, corner: Pixels, page: bool) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |place, _, window, _| {
@@ -87,14 +88,18 @@ fn cover(image: Arc<RenderImage>, corner: Pixels) -> impl IntoElement {
             }
             let x = f32::from(place.size.width) / w;
             let y = f32::from(place.size.height) / h;
-            let fit = x.min(y) < x.max(y) * (1. - LOSS);
+            let fit = !page && x.min(y) < x.max(y) * (1. - LOSS);
             if fit && let Some(color) = edge(&image, w as usize, h as usize, x < y) {
                 window.paint_quad(gpui::fill(place, color).corner_radii(corner));
             }
             let by = if fit { x.min(y) } else { x.max(y) };
             let whole = size(px(w * by), px(h * by));
             let over = place.size - whole;
-            let above = if !fit && h >= w { ABOVE } else { 0.5 };
+            let above = match (page, !fit && h >= w) {
+                (true, _) => 0.,
+                (_, true) => ABOVE,
+                _ => 0.5,
+            };
             let from = point(over.width * 0.5, over.height * above);
             let bounds = Bounds::new(place.origin + from, whole);
             // A picture the window cannot hold now is tried again when drawn.
@@ -142,7 +147,7 @@ impl RenderOnce for Pane {
                         .rounded(corner)
                         .object_fit(ObjectFit::Contain)
                         .into_any_element(),
-                    None => cover(image, corner).into_any_element(),
+                    None => cover(image, corner, false).into_any_element(),
                 };
                 place
                     .bg(look.ink.primary.opacity(0.035))
@@ -158,5 +163,23 @@ impl RenderOnce for Pane {
                     .child(edge_layer(corner, pane_edge(&look)))
             }
         }
+    }
+}
+
+/// A picture of a whole page, seen from its top.
+#[derive(IntoElement)]
+pub struct Top {
+    pub image: Arc<RenderImage>,
+    pub corner: Pixels,
+}
+
+impl RenderOnce for Top {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        div()
+            .relative()
+            .size_full()
+            .child(cover(self.image, self.corner, true))
+            .child(edge_layer(self.corner, pane_edge(&look)))
     }
 }

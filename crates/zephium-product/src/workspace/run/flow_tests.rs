@@ -95,6 +95,20 @@ impl WorkModelClient for Script {
         events: &'a (dyn Fn(WorkModelEvent) + Send + Sync),
     ) -> WorkModelFuture<'a> {
         Box::pin(async move {
+            // The first look at what was found is beside the conversation.
+            if request.tools.is_empty() && request.max_output_tokens <= 256 {
+                let early =
+                    self.0.lock().unwrap().iter().position(|(_, calls)| {
+                        calls.first().is_some_and(|(name, _)| *name == "early")
+                    });
+                let early = early.map(|i| self.0.lock().unwrap().remove(i).1.remove(0).1);
+                let said = early.unwrap_or(json!({})).to_string();
+                return Ok(WorkModelOutcome {
+                    stop: WorkModelStop::EndTurn,
+                    usage: WorkModelUsage::default(),
+                    assistant: vec![WorkModelPart::Text(said)],
+                });
+            }
             self.1.lock().unwrap().push(request);
             let next = {
                 let mut left = self.0.lock().unwrap();
@@ -821,6 +835,112 @@ async fn the_way_there_is_offered_after_the_answer_and_not_in_its_place() {
         [.., WorkModelMessage::ToolResults(results)] if results[0].content.contains("Too early")));
     assert!(run.has_answer() && run.state.road.is_some());
     assert_eq!(run.state.chat.page, "Here is what you say.");
+    service.product.close().await.unwrap();
+}
+
+async fn through(run: &mut Run<Web>, lead: &LeadModel) {
+    while !run.state.status.closed() {
+        tokio::time::timeout(Duration::from_secs(8), run.advance(lead))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_value_that_is_missing_is_looked_up_once_and_a_guess_is_not_drawn() {
+    let table = |two: &str| {
+        json!(format!(
+            "# Take the first\n\n| | **One** [1] | Two [2] |\n|---|---|---|\n| Price | $19.50 [1] | {two} |\n| Handle | cool | cool |"
+        ))
+    };
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (0, vec![("say", table(""))]),
+        (0, vec![("say", table("$29.50 [2]"))]),
+        (0, vec![("say", json!("{\"fixes\":[]}"))]),
+    ])
+    .await;
+    run.state.sources = vec![
+        page("Kettle 1 costs $19.50 and boils fast."),
+        page("Kettle 2 costs $29.50 and boils slowly."),
+    ];
+    through(&mut run, &lead).await;
+    {
+        let turns = script.1.lock().unwrap();
+        let WorkModelMessage::User(asked) = turns[1].messages.last().unwrap() else {
+            panic!("nothing asked")
+        };
+        let WorkModelPart::Text(asked) = &asked[0] else {
+            panic!("no words")
+        };
+        assert!(asked.contains("- Two: Price") && !asked.contains("One: Price"));
+    }
+    let layout = crate::workspace::Layout::of(run.answer().blocks(), &run.state.sources, "");
+    let crate::workspace::Stands::Choice { things, .. } = layout.stands else {
+        panic!(
+            "no choice: {}",
+            serde_json::to_string(run.answer().blocks()).unwrap()
+        )
+    };
+    // That both handles stay cool stands on no page.
+    let labels = |i: usize| things[i].places.iter().map(|p| p.0.as_str());
+    assert_eq!(labels(1).collect::<Vec<_>>(), ["Price"]);
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_text_they_asked_for_is_a_note_of_theirs() {
+    let script_of = "## 0:00 Hello\n\nSay who you are.\n\n## 0:20 Why now\n\nTell them.";
+    let said = json!(format!(
+        "# Your script\n\n```note Kettle talk\n{script_of}\n```"
+    ));
+    let (_dir, service, mut run, lead, _) = run(vec![(0, vec![("say", said)])]).await;
+    run.state.sources = vec![page("Kettle 1 costs $19.50.")];
+    through(&mut run, &lead).await;
+    let note = run.state.record.iter().find_map(|a| match a {
+        Activity::Note(card) => Some(*card),
+        _ => None,
+    });
+    let canvas = service.product.snapshot(run.key().scope()).await.unwrap();
+    let cards = canvas.canvas.unwrap().cards;
+    let card = cards.iter().find(|c| Some(c.id) == note).unwrap();
+    assert!(matches!(card.kind, CardKind::Note(_)));
+    assert_eq!(card.origin, Origin::Card(run.state.card.unwrap().0));
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn what_only_they_know_is_asked_while_the_work_goes_on() {
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (
+            0,
+            vec![(
+                "ask_person",
+                json!({"question":"Which address has your site?"}),
+            )],
+        ),
+        (
+            0,
+            vec![(
+                "say",
+                json!("Here is how it goes, whatever your address is."),
+            )],
+        ),
+    ])
+    .await;
+    run.state.sources = vec![page("Kettle 1 costs $19.50.")];
+    let mut asked = false;
+    while !run.state.status.closed() {
+        let steps = tokio::time::timeout(Duration::from_secs(8), run.advance(&lead)).await;
+        asked |= steps.unwrap().unwrap().iter().any(
+            |step| matches!(step, Event::Asks(words) if words == "Which address has your site?"),
+        );
+    }
+    assert!(asked && script.1.lock().unwrap().len() >= 2);
+    assert_eq!(
+        run.state.asked.as_deref(),
+        Some("Which address has your site?")
+    );
     service.product.close().await.unwrap();
 }
 

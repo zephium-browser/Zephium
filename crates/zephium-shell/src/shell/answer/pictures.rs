@@ -17,6 +17,24 @@ const TIME: Duration = Duration::from_secs(9);
 /// As large as a picture is ever drawn.
 const SIDE: u32 = 960;
 const SMALLEST: i32 = 110;
+/// How high the top of a whole page is kept, to its width.
+const TOP: f32 = 1.7;
+
+/// The picture as it is kept: a whole page as wide as any other, and only its
+/// top, for no more of it is ever seen.
+fn decoded(bytes: &[u8]) -> Option<RenderImage> {
+    let picture = crate::media::pixels(bytes, SIDE)?;
+    let (wide, high) = picture.dimensions();
+    let top = |wide: u32| (wide as f32 * TOP) as u32;
+    if high <= top(wide) {
+        return Some(crate::media::render(picture));
+    }
+    let side = (SIDE * high / wide.max(1)).min(SIDE * 6);
+    let page = crate::media::pixels(bytes, side)?;
+    let wide = page.width();
+    let page = image::imageops::crop_imm(&page, 0, 0, wide, page.height().min(top(wide)));
+    Some(crate::media::render(page.to_image()))
+}
 
 struct Ready {
     image: Arc<RenderImage>,
@@ -163,7 +181,7 @@ impl AnswerLayer {
                 let picture = reader.of_page(&page).await.ok()?;
                 let bytes = reader.fetch(&picture).await.ok()?.image().bytes;
                 tokio::task::spawn_blocking(move || {
-                    let image = crate::media::decode(&bytes, SIDE)?;
+                    let image = decoded(&bytes)?;
                     let size = image.size(0);
                     if size.width.0.min(size.height.0) < SMALLEST.max(ICON as i32) {
                         return None;
