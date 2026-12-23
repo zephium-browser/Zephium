@@ -836,18 +836,20 @@ impl Shell {
         let can_ask = !self.store.link.private
             && !stopped
             && self.store.state.canvas.bindings.cards.contains_key(&page);
+        // Known without trying: there, only what an agent opened itself is read.
+        let unread = self.store.link.temporary
+            && !self.store.state.canvas.bindings.anonymous.contains(&page)
+            && tools.about.as_ref().is_none_or(|a| a.failure.is_some());
         let message = if self.store.link.private {
             Some("Agents are off in private windows. You can still find text on this page.")
         } else if !self.store.state.canvas.bindings.cards.contains_key(&page) {
             Some("This app has no workspace card. Open the page in a workspace to ask about it.")
         } else if stopped {
             Some("This page stopped. Copy its link or reload it to ask a question.")
+        } else if unread {
+            Some("Pages aren’t read in a temporary profile. You can paste a passage below.")
         } else if tools.about.as_ref().is_some_and(|a| a.failure.is_some()) {
-            Some(if self.store.link.temporary {
-                "Pages aren’t read in a temporary profile. You can paste a passage below."
-            } else {
-                "Couldn’t read this page. You can paste a passage below."
-            })
+            Some("Couldn’t read this page. You can paste a passage below.")
         } else if tools.about.as_ref().is_some_and(|a| a.questions.is_empty()) {
             Some(
                 if self
