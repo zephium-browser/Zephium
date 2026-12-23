@@ -42,6 +42,7 @@ const EARLIER: f32 = 32.;
 pub(super) enum Beside {
     About,
     Offers,
+    Wares,
     Voices,
     Clips,
     Asks,
@@ -52,6 +53,7 @@ impl Beside {
         match self {
             Self::About => "About it",
             Self::Offers => "Prices",
+            Self::Wares => "In shops",
             Self::Voices => "People say",
             Self::Clips => "Videos",
             Self::Asks => "People ask",
@@ -62,6 +64,7 @@ impl Beside {
         match self {
             Self::About => Some(&sheet.about_it),
             Self::Voices => Some(&sheet.voices),
+            Self::Wares => Some(&sheet.wares),
             _ => None,
         }
     }
@@ -69,7 +72,7 @@ impl Beside {
         match self {
             Self::Offers => 5,
             Self::Voices | Self::Clips => 3,
-            Self::About | Self::Asks => 4,
+            Self::About | Self::Wares | Self::Asks => 4,
         }
     }
     fn all(sheet: &Sheet) -> Vec<(Self, usize)> {
@@ -78,6 +81,7 @@ impl Beside {
         [
             (Self::About, sheet.about_it.len()),
             (Self::Offers, sheet.offers.len()),
+            (Self::Wares, sheet.wares.len()),
             (Self::Voices, sheet.voices.len()),
             (Self::Clips, sheet.clips.len()),
             (Self::Asks, asks),
@@ -599,6 +603,11 @@ impl SearchLayer {
                             let picture = self.picture(clip.picture.as_ref());
                             Some(Self::clip_row(clip, picture, still, one).height(side, cx))
                         }
+                        Beside::Wares => {
+                            let ware = sheet.wares.get(i)?;
+                            let picture = self.picture(ware.picture.as_ref());
+                            Some(Self::ware_row(ware, picture, still, one).height(side, cx))
+                        }
                         Beside::Voices | Beside::About => {
                             let row = Self::voice_row(kind.pages(sheet)?.get(i)?, still, one);
                             Some(row.height(side, cx))
@@ -985,8 +994,9 @@ impl SearchLayer {
                 out.push((Spot::Rest, salted("rest", ""), here(r)));
             }
             for (i, (figure, r)) in sheet.figures.iter().zip(&place.marks).enumerate() {
-                if let Some(url) = &figure.of {
-                    out.push((Spot::Mark(i), salted("mark", url.as_str()), here(r)));
+                let id = figure.of.as_ref().map(url::Url::as_str);
+                if let Some(id) = id.or(figure.ask.as_deref()) {
+                    out.push((Spot::Mark(i), salted("mark", id), here(r)));
                 }
             }
             if sheet.wants_town
@@ -1008,6 +1018,7 @@ impl SearchLayer {
                     let id = match kind {
                         Beside::About => &sheet.about_it[i].id,
                         Beside::Offers => &sheet.offers[i].id,
+                        Beside::Wares => &sheet.wares[i].id,
                         Beside::Voices => &sheet.voices[i].id,
                         Beside::Clips => &sheet.clips[i].id,
                         Beside::Asks => &sheet.asks[i],

@@ -139,7 +139,13 @@ impl Shell {
             });
             return;
         };
-        let request = request_of(asked);
+        let mut request = request_of(asked);
+        // What costs $198 there and 1,310 zł here cannot be held against each
+        // other, so both are looked for in the same country.
+        if let Some(first) = self.search.read(cx).asked_beside() {
+            request.country.clone_from(&first.country);
+            request.language.clone_from(&first.language);
+        }
         let started = match answered {
             Some(page) => host.start_from(page, request),
             None => host.start(request),

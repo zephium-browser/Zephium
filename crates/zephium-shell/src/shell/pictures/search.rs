@@ -504,7 +504,9 @@ fn told(name: &str) -> anyhow::Result<zephium_search::Known> {
             picture: None,
             good: zephium_search::Good::default(),
             hours: None,
+            passing: None,
             open: None,
+            ask: None,
             is_story: false,
         })
     };
@@ -513,6 +515,7 @@ fn told(name: &str) -> anyhow::Result<zephium_search::Known> {
             value: text(&f["value"])?,
             note: text(&f["note"])?,
             of: url(&f["of"]),
+            ask: None,
         })
     };
     let fact = |f: &serde_json::Value| Some((text(&f[0])?, text(&f[1])?));

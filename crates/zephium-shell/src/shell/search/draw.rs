@@ -191,6 +191,14 @@ impl SearchLayer {
                     let name = row.title.clone();
                     (row.into_any_element(), name)
                 }
+                Beside::Wares => {
+                    let ware = sheet.wares.get(i)?;
+                    let picture = self.picture(ware.picture.as_ref());
+                    let mut row = Self::ware_row(ware, picture, shelf, scale);
+                    row.wide = words;
+                    let name = row.title.clone();
+                    (row.into_any_element(), name)
+                }
                 Beside::Clips => {
                     let clip = sheet.clips.get(i)?;
                     let picture = self.picture(clip.picture.as_ref());
