@@ -86,15 +86,26 @@ def check(exe, root, token):
 
 
 def check_launches(exe, root, token, log):
+    begun = time.monotonic()
+
+    def step(text):
+        # The app's own output shares the log, so each step also marks its place there.
+        line = f"STEP {time.monotonic() - begun:6.2f} s  {text}"
+        print(line, flush=True)
+        log.write(f"{line}\n".encode())
+        log.flush()
+
     env = dict(os.environ, ZEPHIUM_BUNDLE_CHECK=token)
     output = dict(stdout=log, stderr=subprocess.STDOUT)
     cmd = [exe, "--temporary"]
     urls = ["https://cold.invalid/", "https://warm.invalid/"]
     first = subprocess.Popen([*cmd, urls[0]], env=env, **output)
+    step("first launch started")
     try:
         for count in (1, 2):
             if count == 2:
                 subprocess.run([*cmd, urls[1]], env=env, check=True, timeout=15, **output)
+                step("second launch handed over")
             end = time.monotonic() + 120
             while time.monotonic() < end:
                 if first.poll() is not None:
@@ -108,12 +119,16 @@ def check_launches(exe, root, token, log):
                 time.sleep(0.2)
             else:
                 raise RuntimeError("External pages did not arrive in Today")
+            step(f"{count} of 2 cards stored")
         if snapshot[0][:2] != snapshot[1][:2] or not list(root.glob(".session-*")):
             raise RuntimeError("Expected one live Today session")
         started = time.monotonic()
         try:
+            step("quit asked")
             subprocess.run([*cmd, "--quit-check"], env=env, check=True, timeout=15, **output)
+            step("quit handed over")
             status = first.wait(timeout=120)
+            step(f"first instance ended with {status}")
         finally:
             print(f"Quit wait {(time.monotonic() - started) * 1000:.0f} ms", flush=True)
         if status:
