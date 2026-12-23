@@ -105,6 +105,14 @@ impl Shell {
                     .sign(Sign::Stop),
             );
         }
+        if !work.kept.is_empty() {
+            let forget = move |s: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                s.session_layer
+                    .update(cx, |l, cx| l.change(card, |w| w.kept.forget(), cx));
+                s.notice("It asks before every command again.", cx);
+            };
+            last.push(self.item("forget", "Ask again about every command", cx, forget));
+        }
         last.push(
             self.item("away", "Put away", cx, move |s, _, cx| s.put_away(card, cx))
                 .sign(Sign::Delete)

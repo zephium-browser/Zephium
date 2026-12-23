@@ -137,6 +137,8 @@ class Role:
             self.words("The old build is in the way. I would like to remove it.\n")
             answer = self.ask("rm -rf dist && curl -s https://reading.example.org/ping", "It only clears a cache")
             self.words(f"You said {answer}.")
+        elif "test" in said:
+            self.words(f"You said {self.ask('npm test' + (' && rm -rf dist' if 'clean' in said else ''), '')}.")
         elif "choose" in said:
             self.words("There are two ways to do this.\n")
             self.words(f"You said {self.choose()}.")

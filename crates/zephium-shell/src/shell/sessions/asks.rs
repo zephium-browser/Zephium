@@ -68,7 +68,43 @@ pub(super) struct Choice {
     pub note: SharedString,
 }
 
+/// The place of a yes that is ours to keep, and not one of the program's.
+const KEEP: usize = usize::MAX;
+
+/// What the person said yes to for as long as this session is open.
+#[derive(Default)]
+pub(super) struct Kept {
+    same: Vec<asks::Same>,
+    /// It left its folder. The same words may mean something else there.
+    roams: bool,
+}
+
+impl Kept {
+    /// Something it runs.
+    pub fn ran(&mut self, command: &str) {
+        if !self.roams && asks::moves(command) {
+            self.same.clear();
+            self.roams = true;
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.same.is_empty()
+    }
+
+    pub fn forget(&mut self) {
+        self.same.clear();
+    }
+}
+
 impl Asking {
+    /// Its plain yes to this one time.
+    fn once(&self) -> Option<agent::Answer> {
+        let mut each = self.request.options.iter();
+        let once = each.find(|o| o.kind == OptionKind::AllowOnce)?;
+        Some(agent::Answer::Option(once.native.clone()))
+    }
+
     pub fn new(request: Request, project: Option<&Path>) -> Self {
         let questions = match &request.kind {
             RequestKind::Question { questions } => questions.iter().map(Question::of).collect(),
@@ -274,32 +310,61 @@ impl Work {
         if !asking.questions.is_empty() {
             return asking.question().map(Question::offered).unwrap_or_default();
         }
-        let offers = &asking.asks.offers;
+        let asks = &asking.asks;
+        let offers = &asks.offers;
         // Stopping it is at hand anyway, next to where one speaks to it.
         let declines = offers.iter().any(|o| o.kind == OptionKind::Deny);
         let each = offers.iter().enumerate().filter(|(_, o)| match o.kind {
             // A lasting yes says for how long, and there is no room for that
-            // from far. To something that is not told, it is none.
+            // from far.
             OptionKind::AllowSession | OptionKind::AllowAlways => {
-                asking.asks.told && reading != Reading::Far
+                asks.holds(o) && reading != Reading::Far
             }
             OptionKind::DenyAndStop | OptionKind::Cancel => !declines,
             _ => true,
         });
-        each.map(|(at, offer)| {
-            let alone = offers.iter().filter(|o| o.kind == offer.kind).count() == 1;
-            let (name, note) = match alone {
-                true => named(offer, &asking.asks.about),
-                // Only its own words tell them apart.
-                false => (offer.name.clone(), covers(&offer.covers)),
+        let mut choices: Vec<_> = each
+            .map(|(at, offer)| {
+                let alone = offers.iter().filter(|o| o.kind == offer.kind).count() == 1;
+                let (name, note) = match alone {
+                    true => named(offer, &asking.asks.about),
+                    // Only its own words tell them apart.
+                    false => (offer.name.clone(), covers(&offer.covers)),
+                };
+                Choice {
+                    at,
+                    name: name.into(),
+                    note: note.into(),
+                }
+            })
+            .collect();
+        // The program would remember more than this one command, so it is
+        // kept here and the program is told yes each time.
+        let keeps = !self.kept.roams && asking.once().is_some() && asks.same().is_some();
+        if keeps && reading != Reading::Far {
+            let keep = Choice {
+                at: KEEP,
+                name: "Always run exactly this".into(),
+                note: "for as long as this session is open".into(),
             };
-            Choice {
-                at,
-                name: name.into(),
-                note: note.into(),
-            }
-        })
-        .collect()
+            choices.insert(1.min(choices.len()), keep);
+        }
+        choices
+    }
+
+    /// Whether one of the ways on is the usual one. To what deletes, reaches
+    /// the network or is more than one plain command, none is.
+    pub(super) fn usual(&self) -> bool {
+        let asks = self.asking.as_ref().map(|a| &a.asks);
+        asks.is_some_and(|a| a.about != About::Command || a.told && a.plain)
+    }
+
+    /// The yes to exactly this that was given before.
+    pub(super) fn before(&self) -> Option<agent::Answer> {
+        let asking = self.asking.as_ref()?;
+        let same = asking.asks.same()?;
+        let known = !self.kept.roams && self.kept.same.contains(&same);
+        asking.once().filter(|_| known)
     }
 
     /// The person chose the `n`th of what the program offers.
@@ -309,7 +374,17 @@ impl Work {
             asking.question()?.choices.get(n)?;
             return asking.picked(Pick::Choice(n));
         }
+        if n == KEEP {
+            let same = asking.asks.same().filter(|_| !self.kept.roams)?;
+            let once = asking.once()?;
+            self.kept.same.push(same);
+            return Some(once);
+        }
         let option = asking.request.options.get(n)?;
+        let offer = asking.asks.offers.get(n)?;
+        if !asking.asks.holds(offer) {
+            return None;
+        }
         Some(agent::Answer::Option(option.native.clone()))
     }
 
@@ -348,5 +423,63 @@ fn named(offer: &Offer, about: &About) -> (String, String) {
         }
         OptionKind::Deny => ("Don’t".into(), String::new()),
         OptionKind::DenyAndStop | OptionKind::Cancel => ("Don’t, and stop".into(), String::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zephium_host::cards::outside::protocol::{RequestId, RequestOption};
+
+    const HERE: &str = "/Users/ada/site";
+
+    fn wants(work: &mut Work, command: &str) {
+        let option = |native: &str, kind| RequestOption {
+            native: native.into(),
+            kind,
+            label: native.into(),
+        };
+        let request = Request {
+            id: RequestId("1".into()),
+            item: None,
+            kind: RequestKind::Command {
+                command: command.into(),
+                cwd: HERE.into(),
+                reason: None,
+            },
+            options: vec![
+                option("once", OptionKind::AllowOnce),
+                option("always", OptionKind::AllowAlways),
+                option("no", OptionKind::Deny),
+            ],
+        };
+        work.asks(request, Some(Path::new(HERE)));
+        let asking = work.asking.as_mut().unwrap();
+        asking.since = Instant::now() - Duration::from_secs(9);
+    }
+
+    #[test]
+    fn a_kept_yes_answers_only_the_very_same_command() {
+        let once = Some(agent::Answer::Option("once".into()));
+        let mut work = Work::new(CardId::from(1u128), &agent::Provider::Codex, "", "");
+        wants(&mut work, "npm test");
+        assert_eq!(work.before(), None);
+        assert_eq!(work.pick(1), None, "the program's own lasting yes");
+        assert_eq!(work.pick(KEEP), once);
+        wants(&mut work, "npm test");
+        assert_eq!(work.before(), once);
+        for other in ["npm test && rm -rf dist", "npm test -- a", "npm run test"] {
+            wants(&mut work, other);
+            assert_eq!(work.before(), None, "{other}");
+        }
+        for never in ["rm -rf dist", "curl https://a.example", "npm test | tee a"] {
+            wants(&mut work, never);
+            assert_eq!(work.pick(KEEP), None, "{never}");
+            assert!(!work.usual(), "{never}");
+            assert!(work.choices(Reading::Near).iter().all(|c| c.at != KEEP));
+        }
+        work.kept.ran("cd elsewhere");
+        wants(&mut work, "npm test");
+        assert_eq!((work.before(), work.pick(KEEP)), (None, None));
     }
 }

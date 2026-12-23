@@ -71,6 +71,57 @@ pub struct Asks {
     /// What the agent says about it.
     pub claims: Vec<String>,
     pub offers: Vec<Offer>,
+    /// Nothing about it asks for a second look: see [`plain`].
+    pub plain: bool,
+}
+
+impl Covers {
+    /// It says how far it goes, and that is not a command in disguise.
+    fn bounded(&self) -> bool {
+        match self {
+            Self::Begins(_) | Self::Exactly(_) | Self::Other(_) => false,
+            Self::Tool(name) => {
+                let name = name.to_ascii_lowercase();
+                let runs = ["bash", "shell", "exec", "terminal", "command", "fetch", "*"];
+                !name.is_empty() && !runs.iter().any(|r| name.contains(r))
+            }
+            Self::Folder(_) | Self::Edits => true,
+        }
+    }
+}
+
+/// One command a person said yes to for good: the same signs in the same
+/// place, and nothing that only begins like it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Same {
+    command: String,
+    place: Option<String>,
+}
+
+impl Asks {
+    /// What a lasting yes to this would cover. None where it may not last.
+    pub fn same(&self) -> Option<Same> {
+        (self.about == About::Command && self.told && self.plain).then(|| Same {
+            command: self.exact.clone(),
+            place: self.place.clone(),
+        })
+    }
+
+    /// Whether what the program offers may be offered on. How long and how
+    /// far its own yes to a command reaches is not for us to tell, so to a
+    /// command there is only [`Asks::same`].
+    pub fn holds(&self, offer: &Offer) -> bool {
+        match offer.kind {
+            OptionKind::AllowSession | OptionKind::AllowAlways => {
+                self.about != About::Command
+                    && self.told
+                    && self.plain
+                    && !offer.covers.is_empty()
+                    && offer.covers.iter().all(Covers::bounded)
+            }
+            _ => true,
+        }
+    }
 }
 
 pub fn read(request: &Request, project: &Path) -> Asks {
@@ -82,6 +133,7 @@ pub fn read(request: &Request, project: &Path) -> Asks {
         facts: vec![],
         claims: vec![],
         offers: request.options.iter().map(offer).collect(),
+        plain: true,
     };
     match &request.kind {
         RequestKind::Command {
@@ -94,6 +146,7 @@ pub fn read(request: &Request, project: &Path) -> Asks {
             asks.place = Some(cwd.clone()).filter(|c| !c.is_empty());
             let here = asks.place.as_ref().map_or(project, |c| Path::new(c));
             asks.facts = facts(command, here, project);
+            asks.plain = plain(command);
             asks.claims.extend(reason.clone());
         }
         RequestKind::Edit {
@@ -133,6 +186,7 @@ pub fn read(request: &Request, project: &Path) -> Asks {
         RequestKind::Plan { .. } => asks.about = About::Plan,
         RequestKind::Elicitation { message } => asks.claims.push(message.clone()),
     }
+    asks.plain &= asks.facts.is_empty();
     asks.exact = shown(&asks.exact);
     let mut claims: Vec<String> = vec![];
     for claim in asks.claims.drain(..) {
@@ -161,6 +215,7 @@ fn tool(asks: &mut Asks, name: &str, input: &str, project: &Path) {
         asks.about = About::Command;
         asks.exact = command.to_owned();
         asks.facts = facts(command, project, project);
+        asks.plain = plain(command);
         if given.get("dangerouslyDisableSandbox") == Some(&Value::Bool(true)) {
             asks.facts.push(Fact::Outside);
         }
@@ -440,6 +495,212 @@ fn look(command: &str, here: &Path, project: &Path, deep: u8, note: &mut impl Fn
     }
 }
 
+/// Whether this is one program with its arguments and nothing else. Only what
+/// is known to be harmless in form passes: no second command, nothing the
+/// shell fills in, writes or reads, no program that runs another, and no word
+/// for deleting, sending or fetching anywhere in it.
+fn plain(command: &str) -> bool {
+    const RUNS: &[&str] = &[
+        "sudo",
+        "doas",
+        "su",
+        "env",
+        "nohup",
+        "time",
+        "timeout",
+        "gtimeout",
+        "command",
+        "builtin",
+        "exec",
+        "nice",
+        "ionice",
+        "stdbuf",
+        "xargs",
+        "parallel",
+        "watch",
+        "entr",
+        "busybox",
+        "script",
+        "setsid",
+        "flock",
+        "arch",
+        "sh",
+        "bash",
+        "zsh",
+        "fish",
+        "dash",
+        "ksh",
+        "csh",
+        "tcsh",
+        "pwsh",
+        "powershell",
+        "cmd",
+        "eval",
+        "source",
+        ".",
+        "iex",
+        "invoke-expression",
+        "osascript",
+        "open",
+        "start",
+        "alias",
+        "export",
+        "set",
+        "trap",
+        "cd",
+        "pushd",
+        "popd",
+        "chdir",
+        "set-location",
+    ];
+    const CHANGES: &[&str] = &[
+        "mv",
+        "cp",
+        "ln",
+        "tee",
+        "dd",
+        "chmod",
+        "chown",
+        "chgrp",
+        "kill",
+        "pkill",
+        "killall",
+        "crontab",
+        "launchctl",
+        "systemctl",
+        "defaults",
+        "security",
+        "sed",
+        "awk",
+        "unlink",
+        "shred",
+        "truncate",
+        "del",
+        "erase",
+        "rd",
+        "ri",
+        "mkfs",
+        "ssh",
+        "scp",
+        "sftp",
+        "nc",
+        "ncat",
+        "telnet",
+        "npx",
+        "bunx",
+        "uvx",
+        "pipx",
+        "gh",
+        "glab",
+    ];
+    const VERBS: &[&str] = &[
+        "rm",
+        "rmi",
+        "rmdir",
+        "remove",
+        "delete",
+        "del",
+        "clean",
+        "clear",
+        "prune",
+        "purge",
+        "drop",
+        "destroy",
+        "reset",
+        "restore",
+        "discard",
+        "wipe",
+        "erase",
+        "trash",
+        "uninstall",
+        "unpublish",
+        "checkout",
+        "switch",
+        "stash",
+        "rebase",
+        "gc",
+        "exec",
+        "execdir",
+        "ok",
+        "okdir",
+        "install",
+        "ci",
+        "add",
+        "update",
+        "upgrade",
+        "fetch",
+        "pull",
+        "push",
+        "clone",
+        "publish",
+        "deploy",
+        "release",
+        "upload",
+        "download",
+        "send",
+        "login",
+        "sync",
+        "dlx",
+        "create",
+        "submodule",
+        "remote",
+        "worktree",
+        "curl",
+        "wget",
+        "force",
+    ];
+    let known = |c: char| c.is_ascii_alphanumeric() || " '\"-_./:@,+=".contains(c);
+    if !command.chars().all(known) {
+        return false;
+    }
+    let (all, hidden) = split(command);
+    let [words] = all.as_slice() else {
+        return false;
+    };
+    let (Some((first, given)), false) = (words.split_first(), hidden) else {
+        return false;
+    };
+    let name = program(first);
+    // The shell a program puts around every command it runs.
+    if let ("sh" | "bash" | "zsh", [how, inner]) = (name.as_str(), given)
+        && matches!(how.as_str(), "-c" | "-lc")
+    {
+        return plain(inner);
+    }
+    let any = |list: &[&str], word: &str| list.contains(&word);
+    let code = |w: &String| {
+        w.starts_with("--eval") || w.starts_with("--print") || {
+            let short = w.strip_prefix('-').filter(|w| !w.starts_with('-'));
+            short.is_some_and(|w| w.starts_with(['c', 'e', 'p', 'r']))
+        }
+    };
+    let speaks = [
+        "python", "node", "ruby", "perl", "php", "deno", "bun", "lua",
+    ];
+    !first.contains('=')
+        && !any(RUNS, &name)
+        && !(speaks.iter().any(|s| name.starts_with(s)) && given.iter().any(code))
+        && !(name == "git"
+            && given
+                .iter()
+                .any(|w| w.starts_with("-c") || w.starts_with("--config")))
+        && words.iter().all(|word| {
+            let word = word.to_ascii_lowercase();
+            let mut parts = word.split(|c: char| !c.is_ascii_alphanumeric());
+            !any(CHANGES, &program(&word)) && !parts.any(|p| any(VERBS, p))
+        })
+}
+
+/// Whether it leaves the folder it works in, so that the same words mean
+/// something else from then on.
+pub fn moves(command: &str) -> bool {
+    const MOVES: &str = " cd sl pushd popd chdir set-location eval source . ";
+    let goes = |w: &String| MOVES.contains(&format!(" {} ", program(w)));
+    let (all, _) = split(command);
+    let unknown = |part: &Vec<String>| part.first().is_some_and(|w| w.contains('$'));
+    all.iter().flatten().any(goes) || all.iter().any(unknown)
+}
+
 fn program(word: &str) -> String {
     let name = word
         .rsplit(['/', '\\'])
@@ -644,6 +905,160 @@ mod tests {
             ("node x.js 2>&1 | tail", vec![]),
         ] {
             assert_eq!(known(command), expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_lasting_yes_is_only_for_one_plain_command() {
+        for command in [
+            "npm test",
+            "pnpm run lint --fix=false",
+            "cargo test -p store 'a name'",
+            "/bin/zsh -lc 'npm test'",
+            "node tools/check.js src/list.ts",
+            "git status --short",
+        ] {
+            assert!(plain(command), "{command}");
+        }
+        for command in [
+            // More than one command.
+            "npm test && ls",
+            "npm test; ls",
+            "npm test | tee log",
+            "npm test & ls",
+            "npm test || ls",
+            "npm test\nls",
+            "npm test\rls",
+            // Something is filled in, written or read.
+            "echo $(ls)",
+            "echo `ls`",
+            "echo \"$HOME\"",
+            "echo ${A}",
+            "cat <(ls)",
+            "ls > list",
+            "wc < list",
+            "ls *.ts",
+            "echo {a,b}",
+            "ls ~",
+            "echo %PATH%",
+            "echo a\\ b",
+            "npm test # ls",
+            "npm\u{a0}test",
+            "npm te\u{200b}st",
+            // It carries another one.
+            "PATH=/x npm test",
+            "env npm test",
+            "sudo ls",
+            "timeout 5 rm a",
+            "nice -n 5 rm a",
+            "/usr/bin/env rm a",
+            "bash -c 'npm test && ls'",
+            "bash -c 'rm a'",
+            "bash -c ls x",
+            "bash run.sh",
+            "xargs ls",
+            "node -e 1",
+            "python3 -c pass",
+            "git -c core.pager=x log",
+            "find . -exec cat a +",
+            "cd ..",
+            "eval ls",
+            // It deletes, throws away, changes or overwrites.
+            "rm a",
+            "/bin/rm a",
+            "'rm' a",
+            "busybox rm a",
+            "git -C . clean -fd",
+            "git reset --hard",
+            "git checkout -- a",
+            "find . -delete",
+            "npm run clean",
+            "npm run db:drop",
+            "cargo clean",
+            "docker system prune",
+            "mv a b",
+            "cp a b",
+            "sed -i s/a/b/ c",
+            // It reaches the network.
+            "npm --prefix a install",
+            "npm run deploy",
+            "git -C . push",
+            "gh pr list",
+            "npx a",
+            "",
+        ] {
+            assert!(!plain(command), "{command}");
+        }
+        assert!(moves("cd app && npm test"));
+        assert!(moves("X=cd; $X app"));
+        assert!(!moves("npm test cdn"));
+    }
+
+    fn asked(command: &str, place: &str) -> Asks {
+        let kind = RequestKind::Command {
+            command: command.into(),
+            cwd: place.into(),
+            reason: None,
+        };
+        let lasting = vec![
+            ("Allow once", OptionKind::AllowOnce),
+            ("Always allow npm", OptionKind::AllowAlways),
+            ("Allow · [\"npm\"]", OptionKind::AllowSession),
+        ];
+        read(&request(kind, lasting), Path::new("/Users/ada/site"))
+    }
+
+    #[test]
+    fn what_is_remembered_is_the_same_command_in_the_same_place() {
+        let place = "/Users/ada/site";
+        let yes = asked("npm test", place).same();
+        assert!(yes.is_some());
+        assert_eq!(asked("npm test", place).same(), yes);
+        for (command, there) in [
+            ("npm test ", place),
+            ("npm test -- --all", place),
+            ("npm tests", place),
+            ("npm test && rm -rf dist", place),
+            ("npm test", "/Users/ada/site/other"),
+            ("npm test", "/Users/ada"),
+        ] {
+            assert_ne!(asked(command, there).same(), yes, "{command} in {there}");
+        }
+        for command in ["curl https://x.example", "rm -rf dist", "cat /etc/hosts"] {
+            assert_eq!(asked(command, place).same(), None);
+        }
+        // The program's own lasting yes to a command is never passed on.
+        let asks = asked("npm test", place);
+        let holds: Vec<_> = asks.offers.iter().map(|o| asks.holds(o)).collect();
+        assert_eq!(holds, [true, false, false]);
+    }
+
+    #[test]
+    fn a_yes_to_something_else_opens_no_way_to_commands() {
+        let rule = |tool: &str, words: &str| {
+            format!(r#"Always · [{{"type":"addRules","rules":[{{"toolName":"{tool}"{words}}}]}}]"#)
+        };
+        let mode = |m: &str| format!(r#"Always · [{{"type":"setMode","mode":"{m}"}}]"#);
+        let labels = [
+            (rule("Read", ""), true),
+            (rule("", ""), false),
+            (rule("Bash", ""), false),
+            (rule("Bash", r#","ruleContent":"rm:*""#), false),
+            (rule("Bash", r#","ruleContent":"npm test""#), false),
+            (rule("WebFetch", ""), false),
+            (mode("acceptEdits"), true),
+            (mode("bypassPermissions"), false),
+            ("Always".into(), false),
+        ];
+        for (label, may) in labels {
+            let kind = RequestKind::Edit {
+                files: vec!["src/list.ts".into()],
+                diff: Some("+a".into()),
+                reason: None,
+            };
+            let options = vec![(label.as_str(), OptionKind::AllowSession)];
+            let asks = read(&request(kind, options), Path::new("/Users/ada/site"));
+            assert_eq!(asks.holds(&asks.offers[0]), may, "{label}");
         }
     }
 

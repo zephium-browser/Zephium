@@ -428,6 +428,10 @@ impl Shell {
                 cx,
             );
         });
+        let work = self.session_layer.read(cx).work(card);
+        if let Some(yes) = work.and_then(Work::before) {
+            self.respond(card, yes, cx);
+        }
     }
 
     /// One of its own choices was pressed.

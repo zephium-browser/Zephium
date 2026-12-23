@@ -135,7 +135,7 @@ impl SessionLayer {
         each.map(|(i, choice)| Answered {
             name: choice.name,
             note: choice.note,
-            main: i == 0,
+            main: i == 0 && work.usual(),
             key: keys.then_some(i + 1),
             press: Some(self.tells(move || SessionIntent::Answer(card, choice.at), cx)),
         })

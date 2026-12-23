@@ -54,6 +54,7 @@ pub(in crate::shell) struct Work {
     pub ended: Option<agent::TurnOutcome>,
     pub seen: bool,
     pub(super) asking: Option<Asking>,
+    pub(super) kept: super::asks::Kept,
     /// What it is told once it is done with this.
     pub queued: Vec<SharedString>,
     /// On its way to it, and seen at once.
@@ -225,6 +226,7 @@ impl Work {
             ended: None,
             seen: false,
             asking: None,
+            kept: Default::default(),
             queued: vec![],
             answered: false,
             undoes: false,
@@ -254,6 +256,11 @@ impl Work {
             self.take(start);
         }
         self.items = self.with_older(feed.items.clone());
+        for item in &feed.items {
+            if let ItemBody::Command { command, .. } = &item.body {
+                self.kept.ran(command);
+            }
+        }
         if !feed.items.is_empty() {
             self.sending = None;
         }
@@ -349,8 +356,12 @@ impl Work {
                 self.ended = Some(outcome.clone());
             }
             SessionEvent::Item(item) => {
-                if matches!(item.body, ItemBody::User { .. }) {
-                    self.sending = None;
+                match &item.body {
+                    ItemBody::User { .. } => self.sending = None,
+                    ItemBody::Command { command, .. } if item.status != ItemStatus::Declined => {
+                        self.kept.ran(command);
+                    }
+                    _ => {}
                 }
                 if item.status == ItemStatus::Running {
                     self.since

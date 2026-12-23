@@ -312,11 +312,40 @@ impl<H: Capture> Check<'_, H> {
             .await?;
         self.pause(500).await;
         self.picture("sessions-11-deletes", None).await?;
-        self.key("3")?;
+        self.key("2")?;
         self.sees("refused", 8, |s, cx| !Self::asks_now(s, cx, a))
             .await?;
         self.sees("ready after refusing", 10, |s, cx| Self::ready(s, cx, a))
             .await?;
+
+        // A yes that is kept answers the very same command, and no other.
+        self.says("test it").await?;
+        self.sees("asks to test", 10, |s, cx| Self::asks_now(s, cx, a))
+            .await?;
+        self.pause(500).await;
+        self.key("2")?;
+        self.sees("ready after a kept yes", 10, |s, cx| Self::ready(s, cx, a))
+            .await?;
+        self.says("test it").await?;
+        self.sees("the same is not asked again", 10, |s, cx| {
+            use zephium_host::cards::outside::protocol::ItemBody;
+            let layer = s.session_layer.read(cx);
+            let yes = |b: &ItemBody| matches!(b, ItemBody::Agent { markdown } if markdown == "You said yes.");
+            let twice = |w: &crate::shell::sessions::Work| w.items.iter().filter(|i| yes(&i.body)).count() == 2;
+            Self::ready(s, cx, a) && layer.work(a).is_some_and(twice)
+        })
+        .await?;
+        self.says("test and clean").await?;
+        self.sees("more than the same is asked", 10, |s, cx| {
+            Self::asks_now(s, cx, a)
+        })
+        .await?;
+        self.pause(500).await;
+        self.key("2")?;
+        self.sees("ready after refusing more", 10, |s, cx| {
+            Self::ready(s, cx, a)
+        })
+        .await?;
         self.says("change it").await?;
         self.sees("asks to change", 10, |s, cx| Self::asks_now(s, cx, a))
             .await?;
