@@ -201,8 +201,7 @@ impl SearchLayer {
                 }
                 Beside::Clips => {
                     let clip = sheet.clips.get(i)?;
-                    let picture = self.picture(clip.picture.as_ref());
-                    let mut row = Self::clip_row(clip, picture, shelf, scale);
+                    let mut row = Self::clip_row(clip, self.still_of(clip), shelf, scale);
                     row.wide = words;
                     let name = row.title.clone();
                     (row.into_any_element(), name)
@@ -321,6 +320,9 @@ impl SearchLayer {
             let Some((face, name)) = self.face(spot, to.size, sight) else {
                 continue;
             };
+            if !self.canvas.read(cx).travelling() {
+                self.sharpen(spot, cx);
+            }
             let seen = match spot {
                 // What was read before stays where it is.
                 Spot::Past(_) | Spot::Name | Spot::Half(_) => 1.,
@@ -350,6 +352,9 @@ impl SearchLayer {
         let shots = sheet.shots.iter().map(|shot| &shot.picture.url);
         for url in super::pair::small(&sheet).chain(shots) {
             self.reads.show(url);
+        }
+        for url in sheet.clips.iter().filter_map(|clip| clip.sharper()) {
+            self.reads.show(&url);
         }
     }
 

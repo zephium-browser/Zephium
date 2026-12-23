@@ -716,8 +716,10 @@ impl CardPages {
         if super::search::check_results(self.partition).is_some() {
             return None;
         }
+        // Nobody else learns what is looked at in a private window.
+        let films = !self.private && !matches!(self.partition, Partition::Ephemeral(_));
         self.ready()
-            .then(|| zephium_search::Pictures::new(&self.icons.reader))
+            .then(|| zephium_search::Pictures::new(&self.icons.reader).with_films(films))
     }
 
     pub fn downloads(

@@ -1,13 +1,16 @@
 //! The pictures of a search and the marks of its sites. They come from the
 //! page of results itself or from the engine that made it, never from the
-//! pages it names: nobody new learns what is searched for.
+//! pages it names: nobody new learns what is searched for. Only the still of
+//! a film is asked for where the film is, as `sharpen` says.
 
+use super::place::Beside;
 use super::*;
 use gpui::Hsla;
 use std::future::Future;
 use url::Url;
-use zephium_search::{Picture, Pictures};
+use zephium_search::{Clip, Picture, Pictures};
 use zephium_ui::movement::arrival;
+use zephium_ui::parts::found::Still;
 use zephium_ui::tokens::motion;
 
 use crate::media::{bytes, Cache};
@@ -336,6 +339,42 @@ impl SearchLayer {
             .chain(sheet.clips.iter().map(|c| &c.picture));
         for picture in small.flatten() {
             self.load(&picture.url, 256, cx);
+        }
+    }
+
+    /// The still of a clip as good as it is there.
+    pub(super) fn still_of(&self, clip: &Clip) -> Still {
+        let sharp = clip
+            .sharper()
+            .filter(|url| self.reads.ready.get(url).is_some());
+        match (&clip.picture, sharp) {
+            (Some(small), Some(url)) => self.picture(Some(&Picture {
+                url,
+                ..small.clone()
+            })),
+            (small, _) => self.picture(small.as_ref()),
+        }
+    }
+
+    /// Asks for a better still of a clip that is in view.
+    pub(super) fn sharpen(&mut self, spot: Spot, cx: &mut Context<Self>) {
+        let Spot::Side(group, i) = spot else { return };
+        if !matches!(self.laid.sides.get(group), Some((Beside::Clips, _)))
+            || !self
+                .reads
+                .reader
+                .as_ref()
+                .is_some_and(|reader| reader.has_films())
+        {
+            return;
+        }
+        let engine = self.subject().and_then(|subject| subject.engine());
+        let is_pointed = [self.over, self.cursor].contains(&Some(spot));
+        let clip = self.sheet().and_then(|sheet| sheet.clips.get(i));
+        let clip = clip.filter(|clip| clip.picture.is_some());
+        let sharp = clip.and_then(Clip::sharper);
+        if let Some(url) = sharp.filter(|_| zephium_search::may_sharpen(engine, is_pointed)) {
+            self.load(&url, STILL, cx);
         }
     }
 

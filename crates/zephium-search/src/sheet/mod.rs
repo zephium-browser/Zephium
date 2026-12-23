@@ -4,6 +4,7 @@
 
 mod alike;
 mod asked;
+mod film;
 mod good;
 mod known;
 mod list;
@@ -14,6 +15,7 @@ mod seen;
 pub use alike::{alike, beyond, thing_name};
 pub(crate) use alike::{asks, Asks};
 pub use asked::day_of;
+pub use film::may_sharpen;
 pub use good::Good;
 pub use known::{Figure, Known};
 pub use pair::{without_length, Held, Pair};
@@ -940,6 +942,9 @@ impl Sheet {
         let same = |c: &Clip| c.url == clip.url || joined(&c.title) == joined(&clip.title);
         if let Some(there) = self.clips.iter_mut().find(|c| same(c)) {
             // The same one, told twice: each knows something.
+            if crate::is_result_redirect(&there.url) {
+                there.url = clip.url;
+            }
             there.picture = there.picture.take().or(clip.picture);
             there.length = there.length.take().or(clip.length);
             there.when = there.when.take().or(clip.when);
