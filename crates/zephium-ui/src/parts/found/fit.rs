@@ -201,6 +201,34 @@ fn sentence(text: &str, most: usize) -> Option<usize> {
         })
 }
 
+/// `text` after its first sentence or line, both without what is between.
+pub(super) fn first_sentence(text: &str) -> (&str, &str) {
+    let line = text.find('\n').unwrap_or(text.len());
+    let stops = text[..line].match_indices(['.', '!']);
+    let ends = stops.map(|(at, _)| {
+        let close = text[at + 1..].chars().take_while(|c| "\"”»’)".contains(*c));
+        at + 1 + close.map(char::len_utf8).sum::<usize>()
+    });
+    let at = ends
+        .into_iter()
+        .find(|end| sentence(text, *end) == Some(*end));
+    let (first, rest) = text.split_at(at.unwrap_or(line));
+    (first.trim_end(), rest.trim_start())
+}
+
+#[test]
+fn the_first_sentence_stands_by_itself() {
+    let heat = "Heat a pan over approx. 180 degrees. Pour in the batter.";
+    let want = (
+        "Heat a pan over approx. 180 degrees.",
+        "Pour in the batter.",
+    );
+    assert_eq!(first_sentence(heat), want);
+    let lines = "Give it to the clerk there:\nby hand,\nby post.";
+    assert_eq!(first_sentence(lines).0, "Give it to the clerk there:");
+    assert_eq!(first_sentence("Pour it out"), ("Pour it out", ""));
+}
+
 #[test]
 fn a_text_ends_with_a_sentence_or_a_whole_word() {
     let end = |text: &str, at: &str| text.find(at).map(|i| i + at.len());

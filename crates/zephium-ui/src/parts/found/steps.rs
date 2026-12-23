@@ -7,6 +7,7 @@ use gpui::{
     div, px, App, Div, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
 };
 
+use super::fit::first_sentence;
 use super::sheet::{ground, PAD};
 use super::{fit_told, high, lines, say, Pane, Scale, Shelf, Still};
 use crate::material::{focus_ring, Lit as _, Reach, Relief};
@@ -338,24 +339,34 @@ pub struct OneStep {
 const SIZES: [f32; 9] = [1.4, 1.2, 1., 0.88, 0.78, 0.68, 0.6, 0.54, 0.48];
 /// Longer words are read, and heavy letters are for a few of them.
 const FEW: usize = 110;
+/// More large lines than this are not taken in at a glance, nor are any that
+/// are smaller than this.
+const GLANCE: usize = 5;
+const LARGE: f32 = 1.;
+/// How large the words are that stand under others.
+const BELOW: f32 = 0.6;
 /// Lines longer than this are lost on the way back.
 const MEASURE: f32 = 820.;
 const COUNT: f32 = 44.;
 const THEN: f32 = 72.;
 const BESIDE: f32 = 48.;
 
-/// The step for `words`, and how much smaller it is drawn.
-fn sized(words: &str, wide: f32, room: f32, cx: &App) -> (Step, Scale) {
-    let step = match words.len() {
-        0..=FEW => text::display(),
-        _ => Step {
-            weight: text::lead().weight,
-            ..text::display()
-        },
+/// The largest letters, for words that are read and not taken in at once.
+fn plain() -> Step {
+    Step {
+        weight: text::lead().weight,
+        ..text::display()
+    }
+}
+
+/// How large `words` are drawn for all of them to have room on `most` lines.
+fn sized(words: &str, step: Step, wide: f32, room: f32, most: usize, cx: &App) -> Scale {
+    let fits = |size: &f32| {
+        let lines = lines(words, step, wide / size, 64, cx);
+        lines <= most && high(step, lines) * size <= room
     };
-    let fits = |size: &f32| high(step, lines(words, step, wide / size, 64, cx)) * size <= room;
     let least = SIZES[SIZES.len() - 1];
-    (step, Scale(SIZES.into_iter().find(fits).unwrap_or(least)))
+    Scale(SIZES.into_iter().find(fits).unwrap_or(least))
 }
 
 impl OneStep {
@@ -392,7 +403,11 @@ impl OneStep {
                 1.
             };
             let each = (wide - BESIDE * (columns - 1.)) / columns;
-            let (step, size) = sized(&all, each, (room - COUNT) * columns * 0.92, cx);
+            let step = match all.len() {
+                0..=FEW => text::display(),
+                _ => plain(),
+            };
+            let size = sized(&all, step, each, (room - COUNT) * columns * 0.92, 64, cx);
             let size = Scale(size.0.min(0.68));
             let rows = self.things.len().div_ceil(columns as usize);
             let columns = self.things.chunks(rows.max(1)).map(|things| {
@@ -405,23 +420,34 @@ impl OneStep {
             return told.child(div().flex().gap(px(BESIDE)).children(columns));
         }
         let mut room = room - COUNT;
-        if !self.title.is_empty() {
-            let (step, size) = sized(&self.title, wide, room * 0.4, cx);
-            let tall = high(step, lines(&self.title, step, wide / size.0, 64, cx)) * size.0;
+        let (first, rest) = self.leading(wide, room, cx);
+        let part = if rest.is_empty() { 1. } else { 0.5 };
+        let step = text::display();
+        let size = sized(&first, step, wide, room * part, GLANCE, cx);
+        let tall = high(step, lines(&first, step, wide / size.0, 64, cx)) * size.0;
+        told = told.child(say(first, step, 64, look.ink.primary, size));
+        if !rest.is_empty() {
             room -= tall + f32::from(space::s16());
-            told = told
-                .child(say(self.title.clone(), step, 64, look.ink.primary, size).mb(space::s16()));
-        }
-        if !self.words.is_empty() {
-            let (step, mut size) = sized(&self.words, wide, room, cx);
-            let mut ink = look.ink.primary;
-            if !self.title.is_empty() {
-                size = Scale(size.0.min(0.6));
-                ink = look.ink.secondary;
-            }
-            told = told.child(say(self.words.clone(), step, 64, ink, size));
+            let size = sized(&rest, plain(), wide, room, 64, cx);
+            let size = Scale(size.0.min(BELOW));
+            let rest = say(rest, plain(), 64, look.ink.secondary, size);
+            told = told.child(rest.mt(space::s16()));
         }
         told
+    }
+
+    /// What is read from far away, and what stands smaller under it: the name
+    /// of the step and its words, or the first sentence of many and the rest.
+    fn leading(&self, wide: f32, room: f32, cx: &App) -> (SharedString, SharedString) {
+        if !self.title.is_empty() {
+            return (self.title.clone(), self.words.clone());
+        }
+        let size = sized(&self.words, text::display(), wide, room, GLANCE, cx);
+        let (first, rest) = first_sentence(&self.words);
+        match size.0 >= LARGE || rest.is_empty() {
+            true => (self.words.clone(), SharedString::default()),
+            false => (first.to_owned().into(), rest.to_owned().into()),
+        }
     }
 
     fn then(&self, wide: f32, look: &Look, cx: &App) -> Div {
@@ -441,7 +467,17 @@ impl OneStep {
                 one,
             ));
         };
-        let picture = (!still.is_none()).then_some(THEN * 4. / 3.);
+        // As wide as it is, and no wider than most are.
+        let shape = match still {
+            Still::None => None,
+            Still::Coming => Some(4. / 3.),
+            Still::Ready { image, .. } => {
+                let size = image.size(0);
+                let shape = size.width.0.max(1) as f32 / size.height.0.max(1) as f32;
+                Some(shape.clamp(0.6, 4. / 3.))
+            }
+        };
+        let picture = shape.map(|shape| (THEN * shape).floor());
         let room = wide - picture.map_or(0., |picture| picture + f32::from(space::s16()));
         let told = fit_told(words, text::lead(), room, 2, cx);
         row.gap(space::s16())
