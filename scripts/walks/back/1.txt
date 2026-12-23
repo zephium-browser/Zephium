@@ -1,0 +1,17 @@
+# Two pages, seen and left. The second start shows them as they were.
+key secondary-t
+type {site}/long
+key enter
+expect title Long walk
+loads 10
+wait 800
+key secondary-t
+type {site}/words
+key enter
+expect title Words
+loads 10
+wait 800
+key escape
+expect canvas
+expect pictures 2
+wait 1500

@@ -1,0 +1,11 @@
+# After quitting: no page has been opened yet, and each shows itself.
+expect cards 2
+expect asleep
+expect pictures 2
+expect asleep
+photo came-back
+# A private window has none of them.
+key secondary-shift-n
+arrives
+expect cards 0
+expect pictures 0
