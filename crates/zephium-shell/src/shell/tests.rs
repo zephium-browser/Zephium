@@ -1228,6 +1228,26 @@ fn a_page_that_cannot_be_shown_leaves_the_keyboard_to_the_window() -> anyhow::Re
 }
 
 #[test]
+fn a_page_without_a_place_on_the_canvas_leaves_no_shortcut_behind() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        b.update(|s, w, cx| s.go_back(w, cx))?;
+        assert!(hears(b)?);
+        b.update(|s, w, cx| {
+            s.unlaid.insert(first);
+            assert!(s.canvas.read(cx).focus_handle(cx).is_focused(w));
+            page_fails(s, first, true, cx);
+            s.show_page(first, w, cx);
+        })?;
+        assert!(hears(b)?, "on a page that never came");
+        assert!(b.read(|s| s.place == Place::Open(first)));
+        b.update(|s, _, cx| page_fails(s, first, false, cx))?;
+        assert!(hears(b)?);
+        b.update(|s, w, cx| assert!(s.pages.borrow().has_keyboard(first, w, cx)))
+    })
+}
+
+#[test]
 fn two_new_pages_wait_for_the_divider_at_their_final_widths() -> anyhow::Result<()> {
     run(|b| {
         let ids = distant_pages(b, 2)?;
