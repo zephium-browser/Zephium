@@ -1,0 +1,13 @@
+# A page on the canvas takes the first press, where it was pressed.
+key secondary-t
+type {site}/squares
+key enter
+loads 10
+escape
+expect canvas
+wait 1500
+card 0.625 0.625
+expect named Square 2 2
+# What the page leaves is not the canvas's while the page is in use.
+key backspace
+expect cards 1

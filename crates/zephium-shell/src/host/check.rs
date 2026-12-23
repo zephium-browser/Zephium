@@ -191,6 +191,24 @@ impl crate::check::Capture for Surfaces {
         }
     }
 
+    fn press_at(&self, id: CardId, x: f64, y: f64) -> Result<Option<Press>> {
+        let (_, surface) = self.surfaces.get(&id).context("missing surface")?;
+        let Some(press) = surface.replay_press_at(x, y)? else {
+            return Ok(None);
+        };
+        #[cfg(target_os = "macos")]
+        {
+            Ok(Some(Box::new(move || {
+                press.send();
+                Ok(())
+            })))
+        }
+        #[cfg(target_os = "windows")]
+        {
+            Ok(Some(Box::new(move || press.send())))
+        }
+    }
+
     fn product(&self) -> Result<zephium_host::product::Fixture> {
         self.main
             .as_ref()

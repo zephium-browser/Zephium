@@ -1,0 +1,5 @@
+# After quitting the page is a picture. The press wakes it and still arrives.
+expect cards 1
+expect asleep
+card 0.375 0.375
+expect named Square 1 1

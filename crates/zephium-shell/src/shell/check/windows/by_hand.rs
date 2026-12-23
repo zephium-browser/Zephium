@@ -182,11 +182,48 @@ impl Walk<'_> {
                     let n = s.cards().iter().filter(has).count();
                     said(n == count, n.to_string())
                 }
+                // A card of the canvas that has this name, as pages give one.
+                "named" => {
+                    let names: Vec<_> = s.cards().iter().map(|c| c.title.clone()).collect();
+                    said(names.iter().any(|name| name == rest), names.join(", "))
+                }
                 "cards" => said(s.cards().len() == count, s.cards().len().to_string()),
                 "asks" => said(s.asking.len() == count, s.asking.len().to_string()),
                 _ => anyhow::bail!("nothing to expect"),
             }
         })?
+    }
+
+    async fn press_card(&mut self, window: usize, x: f64, y: f64) -> Result<()> {
+        let (page, at, live) = self.at(window).update(move |s, _, cx| {
+            let cards = s.cards();
+            let card = cards.iter().find(|c| matches!(c.kind, CardKind::Page(_)));
+            let card = card.context("no page on the canvas")?;
+            let canvas = s.canvas.read(cx);
+            let (camera, view) = (canvas.camera(), canvas.viewport());
+            let at = camera.project(card.bounds.rect(), view);
+            let at = point(
+                px(at.origin.x + at.size.x * x as f32),
+                px(at.origin.y + at.size.y * y as f32),
+            );
+            anyhow::Ok((card.id, at, s.pages.borrow().presented(card.id)))
+        })??;
+        if !live {
+            return self.at(window).click(at).await;
+        }
+        let (x, y) = (f32::from(at.x).into(), f32::from(at.y).into());
+        let start = Instant::now();
+        loop {
+            let press = self.at(window).host()?.borrow().press_at(page, x, y)?;
+            if let Some(press) = press {
+                return press();
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(4),
+                "the page did not paint"
+            );
+            self.pause(35).await;
+        }
     }
 
     async fn expects(&mut self, window: usize, what: &str) -> Result<()> {
@@ -231,6 +268,9 @@ impl Walk<'_> {
             "wait" => self.pause(number()? as u64).await,
             "photo" => self.at(here).stand_for(rest).await?,
             "stands" => self.stands(here)?,
+            // A press on the first page card, at shares of its width and
+            // height: into its page where that is live, else on its picture.
+            "card" => self.press_card(here, number()?, number()?).await?,
             "click" | "over" => {
                 let at = point(px(number()? as f32), px(number()? as f32));
                 self.at(here).point_at(at)?;

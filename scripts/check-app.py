@@ -296,6 +296,16 @@ class Site(http.server.BaseHTTPRequestHandler):
                 gaps = [];
             };
             </script>"""
+        elif self.path == "/squares":
+            # Four by four, each a little other: a press names the one it hit.
+            data = (b"<!doctype html><title>Squares</title><style>body{margin:0;height:100vh;"
+                    b"display:grid;grid:repeat(4,1fr)/repeat(4,1fr)}p{margin:0;padding:12px;"
+                    b"font:32px sans-serif;color:white}</style>"
+                    + b"".join(b"<p data-at='%d %d' style='background:%s'>%d</p>"
+                               % (n % 4, n // 4, (b"#174c42", b"#2c6a5d", b"#8a4b2a")[n % 3], n)
+                               for n in range(16))
+                    + b"<script>onclick = e => { const at = e.target.dataset.at;"
+                      b" if (at) document.title = `Square ${at}`; }</script>")
         elif self.path == "/dialog":
             data = b"""<!doctype html><title>Dialog</title><dialog>Keep this walk?</dialog>
             <script>document.querySelector('dialog').showModal()</script>"""
