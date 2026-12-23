@@ -133,7 +133,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 ..
             } => things.get(pick).map(|thing| {
                 let read = |p: &answer::Place| matches!(p, answer::Place::Known(k) if k.basis() != answer::Basis::Worked);
-                thing.places.iter().any(|(_, p)| read(p))
+                // One a page speaks of only lacks its proof, which is asked for
+                // while the answer stands.
+                let named = |s: &Source| s.page.is_some() && s.text.contains(&thing.name);
+                thing.places.iter().any(|(_, p)| read(p)) || self.state.sources.iter().any(named)
             }),
             _ => None,
         };

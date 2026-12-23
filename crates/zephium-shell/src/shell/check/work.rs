@@ -338,7 +338,7 @@ impl<H: Capture> Check<'_, H> {
         );
         ensure!(
             self.wait("workspace named from the question", |s| {
-                s.store.state.canvas.workspace.name == "Compare the A7C II and A7 III"
+                s.store.state.canvas.workspace.name == "A7C II, A7 III"
             })
             .await?
         );

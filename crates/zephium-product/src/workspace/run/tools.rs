@@ -385,8 +385,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
 
-    /// A cookie wall may hide a separately verified public source.
-    pub(super) async fn covered(&mut self, id: CardId, n: Citation) -> Result<()> {
+    /// Takes a page off the canvas that is nothing to look at: a cookie wall
+    /// lies over it, or it stays empty. What was read of it elsewhere remains
+    /// a source.
+    pub(super) async fn unseen(&mut self, id: CardId, n: Citation, walled: bool) -> Result<()> {
         let scope = self.key().scope();
         let mut search = None;
         let from = card(&self.product, scope, id).await.ok().map(|c| c.origin);
@@ -428,7 +430,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.events
                 .push(Event::Result(search.id, url, Fetch::Read(n)));
         }
-        self.log(Activity::Declining);
+        if walled {
+            self.log(Activity::Declining);
+        }
         // Gone already is as good.
         let _ = self.submit(Intent::Remove(id)).await;
         Ok(())

@@ -211,8 +211,9 @@ impl AnswerLayer {
     }
 
     /// The mark each goes by, that of a site of its own. The shop or the test
-    /// it was read at is not what it is.
-    pub(super) fn marks_of(&self, things: &[Thing], on: On) -> Vec<Option<Arc<RenderImage>>> {
+    /// it was read at is not what it is. Where one has none, a letter in its
+    /// place says nothing, so none is shown.
+    pub(super) fn marks_of(&self, things: &[Thing], on: On) -> Vec<Arc<RenderImage>> {
         let plain = |s: &str| -> String {
             let letters = s.chars().filter(|c| c.is_alphanumeric());
             letters.flat_map(char::to_lowercase).collect()
@@ -233,9 +234,8 @@ impl AnswerLayer {
             all.find(named)
         };
         let marks = things.iter().map(own);
-        marks
-            .map(|s| s.and_then(|s| self.tuned(&s.icon, &on.sight.look)))
-            .collect()
+        let marks = marks.map(|s| s.and_then(|s| self.tuned(&s.icon, &on.sight.look)));
+        marks.collect::<Option<_>>().unwrap_or_default()
     }
 
     /// All of them in the order they were named: beside each other with what
@@ -285,22 +285,20 @@ impl AnswerLayer {
             rows.push((SharedString::from(label.clone()), cells.collect()));
         }
         let mut heads = Vec::with_capacity(things.len());
-        let marks = self.marks_of(things, on);
-        // Letters stand in for a mark that is missing beside others only.
-        let marked = marks.iter().any(Option::is_some);
+        let mut marks = self.marks_of(things, on).into_iter();
         let mut photos = match abreast {
             true => self.photos_of(things, (table, &room, f32::MAX), on, cx),
             false => vec![],
         }
         .into_iter();
-        for (i, (thing, mark)) in things.iter().zip(marks).enumerate() {
+        for (i, thing) in things.iter().enumerate() {
             let choice = (pick == Some(i)).then(|| match chosen {
                 true => "Your pick".into(),
                 false => "My choice".into(),
             });
             let head = Held::head(
                 named(&thing.name),
-                marked.then_some(mark),
+                marks.next().map(Some),
                 choice,
                 &room,
                 &look,

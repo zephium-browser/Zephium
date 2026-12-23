@@ -267,7 +267,7 @@ impl Host {
             match self.runs.refuse_cookies(key, s.card, page).await? {
                 pages::Banner::Stays => return Err(Error::Consent),
                 pages::Banner::Shut => return Err(Error::Invalid),
-                pages::Banner::None | pages::Banner::Refused => {}
+                pages::Banner::None | pages::Banner::Refused | pages::Banner::Empty => {}
             }
         }
         // A site opened as the person is read. Acting on it needs a page

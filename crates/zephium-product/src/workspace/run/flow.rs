@@ -698,7 +698,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .map(|h| (evidence::site(&h.url), &*h.title, &*h.said));
         let boundary = zephium_agentic::PageDataBoundary::for_run(self.key().run.bytes());
         let results = boundary.evidence(model::early::results(given));
-        let request = model::early::request(model, words, results);
+        let today = jiff::Zoned::now().strftime("%A, %-d %B %Y").to_string();
+        let request = model::early::request(model, (words, &today), results);
         let lead = model.clone();
         (self.work.early).spawn(async move { (hits, told(lead, request, EARLY).await) });
     }
@@ -726,8 +727,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     async fn looked(&mut self, card: CardId, n: Citation, shown: Shown) -> Result<()> {
         match shown {
             Shown::Refused => self.log(Activity::Refusing),
-            Shown::Covered => self.covered(card, n).await?,
-            Shown::Clear | Shown::Blank => {}
+            // What a person can't see is no page to show them.
+            Shown::Covered | Shown::Blank => self.unseen(card, n, shown == Shown::Covered).await?,
+            Shown::Clear => {}
         }
         Ok(())
     }

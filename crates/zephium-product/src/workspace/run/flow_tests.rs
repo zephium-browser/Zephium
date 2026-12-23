@@ -18,6 +18,8 @@ struct Web {
     read: Mutex<Vec<String>>,
     /// How opened pages come to stand, the first one first.
     stands: Mutex<Vec<Shown>>,
+    /// How the next page that stood clear turns out later.
+    turns: Mutex<Option<Shown>>,
     /// Sites the person lets be opened as them when they name them.
     enters: Mutex<Vec<String>>,
 }
@@ -57,6 +59,10 @@ impl Host for Web {
             tokio::time::sleep(Duration::from_millis(400)).await;
             shown.unwrap_or(Shown::Clear)
         }
+    }
+    fn watch(&self, _: Key, _: CardId) -> impl Future<Output = Shown> + Send + 'static {
+        let shown = self.turns.lock().unwrap().take();
+        async move { shown.unwrap_or(Shown::Clear) }
     }
     async fn read_result(&self, _: Key, _: Option<CardId>, url: String) -> Result<Found> {
         self.read.lock().unwrap().push(url.clone());
@@ -234,6 +240,7 @@ async fn run(
             most: AtomicUsize::new(0),
             read: Mutex::default(),
             stands: Mutex::default(),
+            turns: Mutex::default(),
             enters: Mutex::default(),
         }),
     );
@@ -690,6 +697,34 @@ async fn a_page_under_a_consent_wall_leaves_the_canvas_and_stays_a_source() {
     }
     run.save().await.unwrap();
     service.load(run.key()).await.unwrap();
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_page_that_turns_empty_leaves_the_canvas_and_stays_a_source() {
+    let (_dir, service, mut run, lead, _script) = run(vec![look()]).await;
+    *run.host.turns.lock().unwrap() = Some(Shown::Blank);
+    let scope = run.key().scope();
+    let mut read = vec![];
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let gone = 'gone: loop {
+        assert!(std::time::Instant::now() < until, "it stayed");
+        for event in run.advance(&lead).await.unwrap() {
+            match event {
+                Event::Step(Activity::Read(id, _)) => read.push(id),
+                Event::Step(Activity::Declining) => panic!("it asked for nothing"),
+                _ => {}
+            }
+        }
+        for id in &read {
+            if card(&service.product, scope, *id).await.is_err() {
+                break 'gone *id;
+            }
+        }
+    };
+    assert!(run.state.sources.iter().all(|s| s.card != gone));
+    let pages = run.state.sources.iter().filter(|s| s.page.is_some());
+    assert!(pages.count() >= read.len());
     service.product.close().await.unwrap();
 }
 
