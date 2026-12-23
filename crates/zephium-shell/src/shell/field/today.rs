@@ -169,7 +169,8 @@ impl Shell {
             .flex_col()
             .w(wide)
             .on_hover(cx.listener(|this, over: &bool, _, cx| {
-                if !over && this.field.tile.take().is_some() {
+                // What the keys chose stays, wherever the pointer is.
+                if !over && !this.field.by_keys && this.field.tile.take().is_some() {
                     cx.notify();
                 }
             }))
