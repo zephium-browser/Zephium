@@ -90,6 +90,7 @@ pub trait Capture {
     fn previews(&self, except: Option<CardId>) -> Result<Vec<PixelsReady>>;
     /// Only whether the agent reader and workflow recorder got access.
     fn access(&self, id: CardId) -> Result<[tokio::sync::oneshot::Receiver<bool>; 2]>;
+    fn shown(&self, except: Option<CardId>) -> Vec<(CardId, Option<NavigationPresentationId>)>;
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
@@ -329,8 +330,21 @@ impl<H: Capture> Check<'_, H> {
         }
         Ok(())
     }
-    /// The pages on screen now. One still loading has no picture yet.
+    /// The pages on screen now. While an agent reads, one can leave or come
+    /// as its picture is taken, and then all of them are looked at again.
     async fn held(&self, except: Option<CardId>) -> Result<Vec<Held>> {
+        let mut pages = self.held_now(except).await?;
+        for _ in 0..2 {
+            let shown = self.host()?.borrow().shown(except);
+            let have = pages.iter().map(|p| (p.id, Some(p.navigation)));
+            if shown == have.collect::<Vec<_>>() {
+                break;
+            }
+            pages = self.held_now(except).await?;
+        }
+        Ok(pages)
+    }
+    async fn held_now(&self, except: Option<CardId>) -> Result<Vec<Held>> {
         let mut pages = vec![];
         // A page on its way to the screen has no picture until it is there.
         let since = std::time::Instant::now();
