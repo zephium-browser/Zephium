@@ -9,7 +9,7 @@ use zephium_core::search::SearchEngine;
 const STILLS: &str = "https://i.ytimg.com/vi/";
 
 impl Clip {
-    /// Its still at more than twice the size a row shows it.
+    /// Its still sharp enough for a card.
     pub fn sharper(&self) -> Option<Url> {
         still_of(&self.url)
     }
@@ -34,7 +34,9 @@ pub fn still_of(film: &Url) -> Option<Url> {
     };
     let mut bytes = id.bytes();
     let is_id = id.len() == 11 && bytes.all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
-    is_id.then(|| Url::parse(&format!("{STILLS}{id}/mqdefault.jpg")).ok())?
+    // Kept for every film. It is 480 wide, with a black band over and under
+    // the film's own shape, which a place in that shape cuts off.
+    is_id.then(|| Url::parse(&format!("{STILLS}{id}/hqdefault.jpg")).ok())?
 }
 
 /// Whether a still that is in view may be asked for there. The engine of the
@@ -52,13 +54,15 @@ fn only_a_known_film_has_a_sharper_still() {
             url: Url::parse(url).unwrap(),
             title: "How to tie a tie".into(),
             by: "Ada Moor".into(),
+            site: "YouTube".into(),
+            icon: None,
             when: None,
             length: None,
             picture: None,
         };
         clip.sharper().map(|url| url.to_string())
     };
-    let there = Some("https://i.ytimg.com/vi/aB3-_fgHiJk/mqdefault.jpg".to_owned());
+    let there = Some("https://i.ytimg.com/vi/aB3-_fgHiJk/hqdefault.jpg".to_owned());
     assert_eq!(
         still("https://www.youtube.com/watch?v=aB3-_fgHiJk&t=9"),
         there

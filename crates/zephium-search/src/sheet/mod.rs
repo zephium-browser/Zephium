@@ -229,6 +229,9 @@ pub struct Clip {
     pub url: Url,
     pub title: String,
     pub by: String,
+    /// Where it is shown, and that site's mark where a page gave one.
+    pub site: String,
+    pub icon: Option<Url>,
     pub when: Option<String>,
     pub length: Option<String>,
     pub picture: Option<Picture>,
@@ -276,6 +279,9 @@ pub struct Sheet {
     pub jumps: Vec<Jump>,
     pub shots: Vec<Shot>,
     pub clips: Vec<Clip>,
+    /// The engine put something to watch among its first, so the films are
+    /// much of what was asked for and stand over the pages.
+    pub films_lead: bool,
     /// What people say of the thing.
     pub voices: Vec<Page>,
     pub offers: Vec<Offer>,
@@ -527,6 +533,10 @@ impl Sheet {
         if sheet.clips.iter().filter(|c| c.picture.is_some()).count() > 1 {
             sheet.clips.retain(|c| c.picture.is_some());
         }
+        let watched = subject.hits().iter().take(2);
+        let watched = watched.filter(|hit| hit.first.item.kind == Kind::Video);
+        let pictured = sheet.clips.iter().filter(|c| c.picture.is_some());
+        sheet.films_lead = watched.count() > 0 && pictured.count() > 1;
         // Where people talk, more is said than where they show themselves.
         sheet.voices.sort_by_key(|p| names::is_posts(&p.site));
         sheet
@@ -883,6 +893,8 @@ impl Sheet {
                             .map(|g| g.by.clone())
                             .or(by)
                             .unwrap_or_else(|| site.clone()),
+                        site: site.clone(),
+                        icon: None,
                         when: glued.as_ref().map(|g| g.when.clone()),
                         title: glued.map_or_else(|| names::title(&v.title, &site), |g| g.title),
                         length: v.duration.clone(),
@@ -953,6 +965,10 @@ impl Sheet {
             if there.by.is_empty() {
                 there.by = clip.by;
             }
+            if there.site.is_empty() {
+                there.site = clip.site;
+            }
+            there.icon = there.icon.take().or(clip.icon);
         } else if !clip.title.is_empty() {
             self.clips.push(clip);
         }
@@ -1009,6 +1025,8 @@ impl Sheet {
                 url: item.url.clone(),
                 title,
                 by,
+                site: site.clone(),
+                icon: item.site.icon.clone(),
                 when,
                 length,
                 picture: item.picture.clone(),

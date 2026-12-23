@@ -540,6 +540,8 @@ fn told(name: &str) -> anyhow::Result<zephium_search::Known> {
             url: url(&c["url"])?,
             title: text(&c["title"])?,
             by: text(&c["by"])?,
+            site: "YouTube".into(),
+            icon: None,
             when: text(&c["when"]),
             length: None,
             picture: url(&c["picture"]).map(|url| Picture {

@@ -372,6 +372,31 @@ async fn sheet_from(query: &str, html: String) -> Sheet {
 }
 
 #[tokio::test]
+async fn films_lead_only_where_the_engine_put_one_among_its_first() {
+    let still = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==";
+    let film = |n: u8| {
+        format!(
+            "<article><h2><a href=\"https://video.example/{n}\" data-result-kind=\"video\" \
+             data-result-line=\"Video Place · Shore Films\" data-result-duration=\"2:24\" \
+             data-result-still=\"{still}\">The Long Shore, part {n}</a></h2></article>"
+        )
+    };
+    let page = |n: u8| {
+        format!(
+            "<article><h2><a href=\"https://words.example/{n}\">About the long shore, {n}</a></h2>\
+             <p>What there is to know about it.</p></article>"
+        )
+    };
+    let first = format!("<main>{}{}{}</main>", page(1), film(1), film(2));
+    let sheet = sheet_from("the long shore", first).await;
+    assert!(sheet.films_lead);
+    assert_eq!(sheet.clips.len(), 2);
+    assert!(sheet.clips.iter().all(|clip| clip.site == "Video Place"));
+    let later = format!("<main>{}{}{}{}</main>", page(1), page(2), film(1), film(2));
+    assert!(!sheet_from("the long shore", later).await.films_lead);
+}
+
+#[tokio::test]
 async fn a_row_keeps_everything_the_page_says_of_it() {
     let sheet = sheet_of("page").await;
     let [film, bare] = &sheet.pages[..] else {
