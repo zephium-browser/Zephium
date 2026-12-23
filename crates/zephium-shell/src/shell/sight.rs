@@ -208,6 +208,7 @@ impl Shell {
         let all = self
             .cards()
             .iter()
+            .filter(|c| self.laid(c))
             .map(|c| c.bounds.rect())
             .fold(world, join)
             .expand(air);
@@ -315,6 +316,7 @@ impl Shell {
         let all = self
             .cards()
             .iter()
+            .filter(|c| self.laid(c))
             .map(|c| c.bounds.rect())
             .chain(self.day_rect())
             .reduce(crate::model::union);
@@ -325,7 +327,8 @@ impl Shell {
         if whole.zoom() >= min {
             return whole;
         }
-        let latest = self.cards().iter().max_by_key(|c| c.changed);
+        let laid = self.cards().iter().filter(|c| self.laid(c));
+        let latest = laid.max_by_key(|c| c.changed);
         match latest.and_then(|c| self.surroundings(c.id)) {
             Some((_, near)) => camera::fit(near, area, min, 1.),
             None => whole,

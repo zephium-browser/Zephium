@@ -394,6 +394,41 @@ impl Shell {
         format!("{read}; {kept}")
     }
 
+    /// A page the person's own agent opened to read, which they never went to
+    /// themselves. It belongs to the answer and is no card of theirs.
+    pub(crate) fn read_for_answer(&self, card: &crate::model::Card) -> bool {
+        let canvas = &self.store.state.canvas;
+        if !canvas.bindings.anonymous.contains(&card.id) {
+            return false;
+        }
+        let of = |id: CardId| canvas.run_cards.get(&id);
+        let Some(from) = card.origin.parent().and_then(of) else {
+            return false;
+        };
+        let session = match (&from.kind, from.origin) {
+            (p::CardKind::AgentSession(_), _) => Some(from),
+            (_, p::Origin::Agent(session)) => of(session),
+            _ => None,
+        };
+        let Some(p::CardKind::AgentSession(run)) = session.map(|s| s.kind.clone()) else {
+            return false;
+        };
+        // A program from outside has no answer its pages could belong to.
+        match self.store.state.runs.entries.get(&run) {
+            Some(row) => row.by.is_none(),
+            None => canvas.run_cards.values().any(|c| {
+                matches!(c.kind, p::CardKind::Answer(_))
+                    && c.origin == p::Origin::Agent(session.map_or(from.id, |s| s.id))
+            }),
+        }
+    }
+
+    /// Whether the canvas shows this card: what an agent read stands there
+    /// only while the answer gives it a place.
+    pub(crate) fn laid(&self, card: &crate::model::Card) -> bool {
+        self.store.seats.contains_key(&card.id) || !self.read_for_answer(card)
+    }
+
     /// The address of a card the run opened.
     pub(in crate::shell) fn card_url(&self, card: p::CardId) -> Option<String> {
         self.board.borrow().faces.get(&card)?.url.clone()
@@ -790,7 +825,9 @@ impl Shell {
         for step in &row.activity {
             let Activity::Search(id) = step else { continue };
             let planned = row.serves.get(id).and_then(|n| row.plan.get(*n));
-            let name = planned.cloned().or_else(|| {
+            // A sentence is no heading. What was asked for says it shorter.
+            let short = |name: &&String| name.split_whitespace().count() <= 6;
+            let name = planned.filter(short).cloned().or_else(|| {
                 let subject = self.store.search_results(*id)?;
                 Some(subject.request().query.clone())
             });
@@ -989,6 +1026,12 @@ impl Shell {
             drop(board);
             self.canvas.update(cx, |_, cx| cx.notify());
         }
+        // What it began was taken back, and it goes on looking.
+        let withdrawn = row.live && row.document.is_none();
+        let stands = self.answer_layer.read(cx).place();
+        if withdrawn && stands.is_some_and(|(card, _)| Some(card) == row.answer) {
+            self.show_answer(None, cx);
+        }
         if answer.is_some() && answer == row.answer {
             let wide = |this: &Self, cx: &gpui::App| Some(this.answer_bounds(cx)?.size.x);
             let was = wide(self, cx);
@@ -1012,6 +1055,7 @@ impl Shell {
             let cards = self
                 .cards()
                 .iter()
+                .filter(|c| self.laid(c))
                 .map(|c| (c.id, c.bounds.rect()))
                 .collect();
             self.answer_layer.update(cx, |l, cx| l.set_cards(cards, cx));

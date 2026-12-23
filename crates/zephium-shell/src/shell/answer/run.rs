@@ -143,7 +143,8 @@ impl Shell {
         let search = self.search.read(cx);
         let mut taken = search.taken();
         taken.extend(search.bounds());
-        taken.extend(self.cards().iter().map(|c| c.bounds.rect()));
+        let laid = self.cards().iter().filter(|c| self.laid(c));
+        taken.extend(laid.map(|c| c.bounds.rect()));
         // Only what lies beside it is in the way.
         taken.retain(|r| r.origin.y < at.y + from.size.y.max(BESIDE));
         Some(clear_place(at, taken))
@@ -222,6 +223,7 @@ impl Shell {
         let rects: HashMap<CardId, Rect> = self
             .cards()
             .iter()
+            .filter(|c| self.laid(c))
             .map(|c| (c.id, c.bounds.rect()))
             .collect();
         let held = self.answer_layer.read(cx).place();

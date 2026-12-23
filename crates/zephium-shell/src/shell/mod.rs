@@ -404,6 +404,8 @@ pub struct Shell {
     captures: HashMap<CardId, Task<()>>,
     decoding: HashMap<CardId, Task<()>>,
     visible: Vec<CardId>,
+    /// Pages an agent read, which the canvas doesn't show.
+    unlaid: std::collections::HashSet<CardId>,
     details_at_rest: Option<gpui::Subscription>,
     details: Vec<CardId>,
     focus_note: Option<CardId>,
@@ -714,6 +716,7 @@ impl Shell {
             captures: Default::default(),
             decoding: Default::default(),
             visible: Vec::new(),
+            unlaid: Default::default(),
             details_at_rest: None,
             details: Vec::new(),
             focus_note: None,
@@ -1047,7 +1050,8 @@ impl Shell {
     /// A free place on the canvas to the right of every card, for something
     /// new that should sit beside them: a search, pieces, a run's board.
     pub fn free_spot(&self) -> Point {
-        match self.cards().iter().map(|c| c.bounds.rect()).reduce(join) {
+        let laid = self.cards().iter().filter(|c| self.laid(c));
+        match laid.map(|c| c.bounds.rect()).reduce(join) {
             Some(all) => Point::new(all.end().x + 160., all.origin.y),
             None => Point::new(0., 0.),
         }

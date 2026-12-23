@@ -326,7 +326,7 @@ impl AnswerLayer {
         self.turning = zephium_ui::parts::Turning::Caught(seconds);
     }
 
-    pub(super) fn place(&self) -> Option<(CardId, Point)> {
+    pub(in crate::shell) fn place(&self) -> Option<(CardId, Point)> {
         self.doc.as_ref().map(|(v, at)| (v.card, *at))
     }
 
