@@ -32,6 +32,11 @@ paint order decides what covers a page on both platforms.
   draw them. The frame can answer native queries during a nested update.
   The test platform can query controls independently of the current pointer.
   Both paths reject stale geometry. Other platforms keep their hover callback.
+  Windows hitboxes carry pointer ownership through layer replay. Client
+  targets, including disabled controls and individual link spans, mask the
+  caption beneath them. A pointer blocker covers earlier drag areas, leaving
+  drag areas on the blocker itself or above it free. Group styling and
+  outside listeners leave the caption free.
 - `src/elements/div.rs` shows a left press on Windows caption buttons only
   while hovered and clears it on cancellation. The window exposes contrast
   colours and caption invocation. A backdrop cutout uses the existing eraser

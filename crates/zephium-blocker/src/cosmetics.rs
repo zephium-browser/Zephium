@@ -948,22 +948,16 @@ impl<'a> CosmeticDecoder<'a> {
         }
         let data = CosmeticPolicy::parse(&bytes)?;
         CosmeticPolicy::check_structure(&data)?;
-        #[cfg(all(windows, feature = "measure"))]
-        crate::cache::decode_step("structure");
         Ok(Self { data, bytes })
     }
 
     pub(crate) fn program(&self) -> Option<Option<crate::scriptlets::Program>> {
         let program = crate::scriptlets::build(&self.data.scriptlets).ok()?;
-        #[cfg(all(windows, feature = "measure"))]
-        crate::cache::decode_step("program");
         Some(program)
     }
 
     pub(crate) fn selectors(&self) -> Option<Vec<usize>> {
         let generic = CosmeticPolicy::validate_styles(&self.data).ok()?;
-        #[cfg(all(windows, feature = "measure"))]
-        crate::cache::decode_step("selectors");
         Some(generic)
     }
 
