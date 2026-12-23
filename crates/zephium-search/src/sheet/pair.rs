@@ -1,5 +1,7 @@
 //! Two answers held against each other: what both have, and where they differ.
 
+mod traits;
+
 use super::{Figure, Page, Sheet};
 use crate::words::joined;
 use regex::Regex;
@@ -38,6 +40,9 @@ pub struct Told {
 }
 
 const LOWEST: &str = "Lowest price";
+const SHOPS: &str = "In shops";
+/// So many shops of each are named.
+const NAMED: usize = 3;
 /// More rows than this are a table, and nobody reads them.
 const ROWS: usize = 9;
 
@@ -57,6 +62,9 @@ impl Pair {
                 if name == LOWEST {
                     pair.prices = [one, other].map(|told| Some(told.value.clone()));
                 }
+                continue;
+            }
+            if name == SHOPS && pair.prices[0].is_some() {
                 continue;
             }
             let mut values = [one.clone(), other.clone()];
@@ -79,7 +87,7 @@ impl Pair {
             let share = shares(&one.value, &other.value).filter(|_| from_a_page);
             pair.rows.push(Held {
                 name: name.clone(),
-                amounts: share.is_some() || amounts(&one.value, &other.value),
+                amounts: name != SHOPS && (share.is_some() || amounts(&one.value, &other.value)),
                 share,
                 values,
             });
@@ -116,7 +124,7 @@ fn in_shops(sheet: &Sheet) -> impl Iterator<Item = (&Page, f32, String)> {
 }
 
 /// What a thing costs and how it is rated, from all the shops that have it,
-/// and then what it costs in each.
+/// what they say makes it different from others, and what each asks for it.
 fn sold(sheet: &Sheet) -> Vec<(String, Told)> {
     let mut out = Vec::new();
     let mut push = |name: &str, value: String, page: &Page, whose: bool| {
@@ -149,15 +157,50 @@ fn sold(sheet: &Sheet) -> Vec<(String, Told)> {
     if let Some((page, (value, _))) = rated.max_by_key(|(_, (_, votes))| *votes) {
         push("Rating", format!("{value}/5"), page, true);
     }
-    for (page, ..) in same {
-        push(
-            &page.site,
-            page.price.clone().unwrap_or_default(),
-            page,
-            false,
-        );
+    for (name, value, page) in traits::of(sheet) {
+        push(name, value, page, true);
     }
+    // Each shop is named once, with the least it asks. The most one of them
+    // asks is for something else that it also has.
+    let mut least: Vec<_> = same.collect();
+    least.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut named: Vec<&str> = Vec::new();
+    let mut each = Vec::new();
+    for (page, ..) in least {
+        if named.len() < NAMED && !named.contains(&&*page.site) {
+            named.push(&page.site);
+            let price = page.price.as_deref().unwrap_or_default();
+            each.push(format!("{} {}", in_whole(price), page.site).replace(' ', "\u{a0}"));
+        }
+    }
+    let told = Told {
+        value: each.join(", "),
+        ..Told::default()
+    };
+    out.push((SHOPS.to_owned(), told));
     out
+}
+
+/// The least of a price, without the small change that decides nothing.
+fn in_whole(price: &str) -> String {
+    static NUMBER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\d(?:[\d\s,.\u{a0}\u{202f}]*\d)?").expect("a pattern"));
+    /// Under this it does.
+    const SMALL: f32 = 20.;
+    let least = price.split(" to ").next().unwrap_or(price);
+    let much = NUMBER.find(least).and_then(|n| plain(n.as_str()));
+    let Some(much) = much.filter(|much| *much >= SMALL) else {
+        return least.to_owned();
+    };
+    let digits = format!("{much:.0}");
+    let mut whole = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            whole.push(',');
+        }
+        whole.push(digit);
+    }
+    NUMBER.replace(least, whole).into_owned()
 }
 
 /// All that is known of one, the figures first. What is in its line stands
@@ -458,7 +501,7 @@ mod tests {
         };
         let a = shops(&[
             ("Moor", "$250", "4.6", 7000),
-            ("Fenn", "$200 to $400", "4.1", 90),
+            ("Fenn", "$1,200.49 to $2,400", "4.1", 90),
             ("Lund", "80 €", "4.9", 2),
         ]);
         let b = shops(&[("Moor", "$400", "4.3", 40), ("Ostra", "$500", "4.4", 965)]);
@@ -471,12 +514,20 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("Lowest price", "$200", "$400"),
+                ("Lowest price", "$250", "$400"),
                 ("Rating", "4.6/5", "4.4/5"),
-                ("Moor", "$250", "$400"),
+                (
+                    "In shops",
+                    "$250\u{a0}Moor, $1,200\u{a0}Fenn",
+                    "$400\u{a0}Moor, $500\u{a0}Ostra"
+                ),
             ]
         );
-        assert_eq!(pair.rows[0].values[0].whose.as_deref(), Some("Fenn"));
+        assert_eq!(pair.rows[0].values[0].whose.as_deref(), Some("Moor"));
+        assert!(!pair.rows[2].amounts);
+        assert_eq!(in_whole("1,018.98 zł to 4,482.60 zł"), "1,019 zł");
+        assert_eq!(in_whole("1 444,22 zł"), "1,444 zł");
+        assert_eq!(in_whole("€8.50"), "€8.50");
         assert!(a.compares());
     }
 
