@@ -47,7 +47,6 @@ pub(in crate::shell) struct Everyday {
     pub(super) asked: Option<String>,
     /// The next part of a long list is on its way.
     pub(super) more: bool,
-    pub(super) older: Option<String>,
     pub(super) address: bool,
     pub(super) at: Option<usize>,
     /// The one folder all bookmarks are in: the place opens inside it.
@@ -61,6 +60,7 @@ pub(in crate::shell) struct Everyday {
     pub(super) start: Option<super::start::Start>,
     pub(super) halt: super::halt::Known,
     pub(super) lines: std::cell::RefCell<super::history::Lines>,
+    pub(super) library: super::library::Library,
     /// Sites whose kept icon was looked for.
     icons: std::cell::RefCell<std::collections::HashSet<String>>,
     /// Taken off the list, and forgotten once it can't be taken back.
@@ -123,11 +123,8 @@ impl Shell {
             }
             cx.notify();
         }
-        if !same(|v| std::sync::Arc::as_ptr(&v.history).cast()) {
-            self.everyday.more = false;
-            cx.notify();
-        }
-        if !same(|v| std::sync::Arc::as_ptr(&v.bookmarks).cast())
+        if !same(|v| std::sync::Arc::as_ptr(&v.history).cast())
+            || !same(|v| std::sync::Arc::as_ptr(&v.bookmarks).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.profiles).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.bringing).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.credentials).cast())
@@ -226,7 +223,6 @@ impl Shell {
         let day = &mut self.everyday;
         day.asked = None;
         day.more = false;
-        day.older = None;
         day.address = false;
         day.at = None;
         day.sole = None;
@@ -235,6 +231,8 @@ impl Shell {
         day.people.leave();
         day.passwords.leave();
         day.settings.turn();
+        *day.lines.get_mut() = Default::default();
+        self.leave_library(cx);
         self.unsay(cx);
         // It keeps nothing, and its settings are its owner's.
         if self.store.link.private {
@@ -267,6 +265,10 @@ impl Shell {
         }
         if self.leave_setting(window, cx) {
             self.focus_place(window, cx);
+            return true;
+        }
+        if self.library_escape(cx) {
+            cx.notify();
             return true;
         }
         let extension = self.places.open == Some(Panel::Extensions)
@@ -345,7 +347,6 @@ impl Shell {
     /// The line a place is searched on.
     pub(super) fn find_line(
         &mut self,
-        placeholder: &'static str,
         rows: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -378,14 +379,13 @@ impl Shell {
                         .size(ButtonSize::Small)
                         .on_press(act(cx, |s, w, cx| s.dismiss_address(w, cx))),
                 );
-            return (
-                editor.into_any_element(),
-                self.everyday.asked.clone().unwrap_or_default(),
-            );
+            return (editor.into_any_element(), String::new());
         }
+        let placeholder = self.places.open.map_or("", super::library::placeholder);
         let line = self.line(At::Middle, placeholder, Self::open_at_cursor, window, cx);
         let words = line.read(cx).value().trim().to_owned();
         let mut compose = Compose::new(&line, placeholder).sign(Sign::Search);
+        let empty = line.read(cx).value().is_empty();
         if !words.is_empty() && rows > 0 {
             compose = compose.end(KeyHint("↩".into()));
         }
@@ -395,6 +395,11 @@ impl Shell {
                     this.focus_place(window, cx);
                     this.step(1, cx);
                     cx.stop_propagation();
+                }
+                // What narrows the list stands before the words.
+                if e.keystroke.key == "backspace" && empty && this.library_escape(cx) {
+                    cx.stop_propagation();
+                    cx.notify();
                 }
             }))
             .child(compose)
@@ -417,11 +422,12 @@ impl Shell {
             None => 0,
         };
         self.everyday.at = Some(rows[next]);
+        let across = self.everyday.library.across.max(1);
         self.places
             .hands
             .middle
             .list
-            .scroll_to_item(rows[next], ScrollStrategy::Nearest);
+            .scroll_to_item(rows[next] / across, ScrollStrategy::Nearest);
         cx.notify();
     }
 
@@ -435,7 +441,12 @@ impl Shell {
     }
 
     /// Return on the search line opens the first thing found.
-    fn open_at_cursor(&mut self, new: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_at_cursor(
+        &mut self,
+        new: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.everyday.at.is_none() {
             self.everyday.at = self.rows_to_choose(cx).first().copied();
         }
@@ -470,18 +481,26 @@ impl Shell {
             return;
         }
         let k = &e.keystroke;
+        let across = self.everyday.library.across.max(1);
         match k.key.as_str() {
-            "up" | "down" if k.modifiers.alt => {
-                self.shift_bookmark(if k.key == "up" { -1 } else { 1 }, cx);
+            "up" | "down" | "left" | "right" if k.modifiers.alt => {
+                let back = matches!(k.key.as_str(), "up" | "left");
+                self.shift_bookmark(if back { -1 } else { 1 }, cx);
             }
-            "down" => self.step(1, cx),
+            "left" if across > 1 => self.step(-1, cx),
+            "right" if across > 1 => self.step(1, cx),
+            "down" => self.step(across as isize, cx),
             "up" => {
-                let first = self.rows_to_choose(cx).first().copied();
-                if self.everyday.at == first {
+                let rows = self.rows_to_choose(cx);
+                if self
+                    .everyday
+                    .at
+                    .is_none_or(|at| rows.iter().take(across).any(|r| *r == at))
+                {
                     self.focus_line(At::Middle, window, cx);
                     self.everyday.at = None;
                 } else {
-                    self.step(-1, cx);
+                    self.step(-(across as isize), cx);
                 }
             }
             "enter" => self.open_row_here(k.modifiers.secondary(cx), window, cx),
@@ -514,31 +533,6 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn visit_address(
-        &mut self,
-        url: String,
-        title: String,
-        new: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !zephium_core::product::valid_url(&url) {
-            return self.notice("This address can’t be opened", cx);
-        }
-        if !new
-            && let Some(id) = self.front_card()
-            && self.store.state.pages.cards.contains_key(&id)
-        {
-            if self.pages.borrow_mut().navigate(id, &url) {
-                self.show_panel(None, cx);
-                self.return_focus(w, cx)
-            } else {
-                self.notice("Couldn’t open this page. Try opening a new page.", cx)
-            }
-        } else {
-            self.open_from_place(url, title, w, cx)
-        }
-    }
     /// Opens an address from one of these places and leaves the place.
     pub(in crate::shell) fn open_from_place(
         &mut self,
@@ -622,16 +616,8 @@ impl Shell {
         let said = self.render_said(cx);
         self.place_frame(At::Middle, name, cx)
             .on_key_down(cx.listener(Self::list_key))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .gap(space::s16())
-                    .w(wide)
-                    .mx_auto()
-                    .child(head),
-            )
+            .gap(space::s4())
+            .child(div().flex_none().w(wide).mx_auto().child(head))
             .child(
                 div()
                     .id((name, 1usize))

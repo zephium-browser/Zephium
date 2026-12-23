@@ -1630,6 +1630,7 @@ fn render(
                                     total,
                                     got,
                                     insecure: false,
+                                    at: 0,
                                 }
                             };
                         s.set_downloads(
@@ -3289,6 +3290,7 @@ fn suggestions() -> Vec<places::Suggestion> {
         from: s("Read on flats.example"),
         holds: s("for “Trip to Lisbon” only"),
         watches: false,
+        steps: vec![],
     }]
 }
 

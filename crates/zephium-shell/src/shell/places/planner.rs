@@ -16,10 +16,12 @@ mod draw;
 mod lines;
 mod menus;
 mod opened;
+pub(super) mod who;
 
 pub(super) use calendar::{hour_from_now, now};
 use lines::{Group, Line};
 pub(in crate::shell) use menus::TaskMenu;
+pub(super) use menus::{planner_month, week_letters};
 use opened::Editor;
 
 // The window's attention feed contains only a sample of planned tasks.
@@ -1357,7 +1359,12 @@ impl Shell {
                 let done = row.is_some_and(|r| r.state.closed());
                 return self.tick_task(id, done, cx);
             }
-            "a" => return self.give_task(id, window, cx),
+            "a" => {
+                if self.about(id).is_some_and(|t| t.free()) {
+                    self.task_menu(TaskMenu::Who(id), window, cx);
+                }
+                return;
+            }
             "t" => Change::Day(Some(self.today())),
             "1" => Change::Priority(Priority::Low),
             "2" => Change::Priority(Priority::Medium),
@@ -1383,21 +1390,6 @@ impl Shell {
             _ => return,
         };
         self.change_tasks(id, change, cx);
-    }
-
-    /// An agent takes it from here.
-    fn give_task(&mut self, id: ResourceId, window: &mut Window, cx: &mut Context<Self>) {
-        self.fold_task(cx);
-        let row = self
-            .places
-            .planner
-            .rows()
-            .iter()
-            .find(|r| r.id == id && r.run.is_none() && r.state == p::TaskState::Ready);
-        if let Some(row) = row {
-            let intent = super::PlaceIntent::Start(id, row.title.clone(), row.workspace);
-            self.place_intent(intent, window, cx);
-        }
     }
 }
 

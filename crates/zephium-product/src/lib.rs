@@ -485,6 +485,43 @@ impl ProductService {
             .await
     }
 
+    /// Forgets pages closed lately; what was taken can be put back.
+    pub async fn forget_closed(&self, which: Forgotten) -> Result<Vec<ClosedStep>, Error> {
+        self.on_worker(move |w| {
+            let (taken, changed) = w.store.forget_closed(&which)?;
+            w.changes.extend(changed);
+            Ok(taken)
+        })
+        .await
+    }
+    pub async fn restore_closed(&self, steps: Vec<ClosedStep>) -> Result<(), Error> {
+        self.on_worker(move |w| {
+            let changed = w.store.restore_closed(steps)?;
+            w.changes.extend(changed);
+            Ok(())
+        })
+        .await
+    }
+    /// Where an address was left last.
+    pub async fn position_of(&self, url: String) -> Result<Option<PagePosition>, Error> {
+        self.on_worker(move |w| w.store.position_of(&url)).await
+    }
+    pub async fn picture_wanted(&self, url: String, since: i64) -> Result<bool, Error> {
+        self.on_worker(move |w| w.store.picture_wanted(&url, since))
+            .await
+    }
+    pub async fn keep_picture(&self, url: String, seen: i64, body: Vec<u8>) -> Result<(), Error> {
+        self.on_worker(move |w| w.store.keep_picture(&url, seen, &body))
+            .await
+    }
+    pub async fn kept_picture(&self, url: String) -> Result<Option<Vec<u8>>, Error> {
+        self.on_worker(move |w| w.store.kept_picture(&url)).await
+    }
+    pub async fn forget_pictures(&self, urls: Vec<String>) -> Result<(), Error> {
+        self.on_worker(move |w| w.store.forget_pictures(&urls))
+            .await
+    }
+
     /// What the clock has to say, after the one that was just dealt with.
     pub async fn take_reminders(
         &self,

@@ -138,6 +138,15 @@ impl Shell {
             self.open_task(id, window, cx)
         }
     }
+    /// The programs that were let in here and may work, by the name they gave.
+    pub(super) fn programs(
+        &self,
+    ) -> impl Iterator<Item = (crate::model::ResourceId, SharedString)> + '_ {
+        let space = self.store.state.canvas.scope.space;
+        let grants = self.connected.grants.iter();
+        let may = grants.filter(move |g| g.change && g.space == space);
+        may.filter_map(|g| Some((g.id, g.label.clone()?.into())))
+    }
     pub fn connect_outside(&mut self, outside: outside::Outside, cx: &mut Context<Self>) {
         let mut changed = outside.changes();
         self.connected.outside = Some(outside.clone());
@@ -187,6 +196,7 @@ impl Shell {
             total: d.total.as_ref().and_then(|v| v.parse().ok()),
             got,
             insecure: d.insecure,
+            at: d.created_at.parse().unwrap_or_default(),
         }
     }
     fn receive_downloads(&mut self, response: &DownloadResponse, cx: &mut Context<Self>) {

@@ -240,10 +240,21 @@ impl RenderOnce for MenuItem {
                     .w(size::icon_m())
                     .child(lead)
             }))
-            .child(div().min_w_0().one_line().child(self.name))
+            .child(
+                div()
+                    // The name is whole before what stands at the end.
+                    .map(|el| match self.end {
+                        Some(_) => el.flex_none().max_w(gpui::relative(0.7)),
+                        None => el.min_w_0(),
+                    })
+                    .one_line()
+                    .child(self.name),
+            )
             .child(div().flex_1().min_w(space::s16()))
             .children(self.end.map(|end| {
                 div()
+                    .min_w_0()
+                    .one_line()
                     .step(text::small())
                     .text_color(look.ink.tertiary)
                     .child(end)

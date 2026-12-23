@@ -8,6 +8,7 @@ use zephium_core::{product::*, resources::ResourceContent};
 use zephium_product::CanvasEdit;
 
 use crate::owner;
+mod library;
 mod services;
 pub use crate::settings::SettingChange;
 pub use zephium_product::workspace::SkillInfo;
@@ -158,7 +159,7 @@ pub struct Attention {
 
 #[derive(Clone)]
 pub struct CanvasView {
-    pub closed: Arc<[(CardId, Revision, String)]>,
+    pub closed: Arc<[zephium_core::product::ClosedPage]>,
     pub revision: Revision,
     pub scope: Scope,
     pub workspace: Workspace,
@@ -405,6 +406,7 @@ impl Drop for Slot {
 }
 pub struct Window {
     export_store: std::sync::Weak<zephium_store::SqliteStore>,
+    downloaded: std::sync::Weak<crate::downloads::Library>,
     slot: u8,
     credentials: std::sync::Weak<crate::credentials::CredentialOwner>,
     passwords: owner::Line<crate::passwords::PasswordAsk>,

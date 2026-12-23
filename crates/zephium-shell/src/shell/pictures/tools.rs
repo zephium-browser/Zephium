@@ -11,7 +11,7 @@ use zephium_core::product::{
 };
 use zephium_core::tasks::{Date, TaskPriority as Weight, TaskStep};
 
-fn task(title: &str, due: Option<Date>) -> Task {
+pub(super) fn task(title: &str, due: Option<Date>) -> Task {
     Task {
         plan: Box::default(),
         id: ResourceId::generate(),
@@ -35,7 +35,7 @@ fn task(title: &str, due: Option<Date>) -> Task {
     }
 }
 
-fn steps(done: usize, names: &[&str]) -> Vec<TaskStep> {
+pub(super) fn steps(done: usize, names: &[&str]) -> Vec<TaskStep> {
     let steps = names.iter().enumerate();
     steps
         .map(|(i, name)| TaskStep {
@@ -594,7 +594,10 @@ pub(super) fn notebook(shots: &mut Shots) -> anyhow::Result<()> {
 }
 
 /// Presses each key as a person does, and lets the window follow.
-fn press(shots: &mut Shots, keys: impl Iterator<Item = gpui::Keystroke>) -> anyhow::Result<()> {
+pub(super) fn press(
+    shots: &mut Shots,
+    keys: impl Iterator<Item = gpui::Keystroke>,
+) -> anyhow::Result<()> {
     let bench = &mut *shots.bench;
     for key in keys {
         bench.cx.update_window(bench.window, |_, w, cx| {
@@ -606,7 +609,7 @@ fn press(shots: &mut Shots, keys: impl Iterator<Item = gpui::Keystroke>) -> anyh
     Ok(())
 }
 
-fn keys(key: &'static str, times: usize) -> impl Iterator<Item = gpui::Keystroke> {
+pub(super) fn keys(key: &'static str, times: usize) -> impl Iterator<Item = gpui::Keystroke> {
     (0..times).filter_map(move |_| gpui::Keystroke::parse(key).ok())
 }
 
@@ -727,6 +730,7 @@ pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
             text: "You like to sit at the window".into(),
             from: "Read on osteria.it".into(),
             holds: "for this space".into(),
+            steps: vec![],
             watches: false,
         }], cx);
         let today = s.today();
@@ -756,6 +760,7 @@ pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
             total: Some(4_200_000),
             got,
             insecure: false,
+            at: jiff::Timestamp::now().as_second(),
         };
         let coming = vec![
             file("3", "Catalogue proofs.pdf", "ateliernord.com", Got::Coming),

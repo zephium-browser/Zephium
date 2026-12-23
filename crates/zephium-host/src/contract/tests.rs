@@ -1925,6 +1925,90 @@ async fn individual_reopen_preserves_the_rest_of_a_bulk_close_and_rejects_replay
 }
 
 #[tokio::test]
+async fn clearing_history_also_forgets_the_pages_closed_in_that_time() {
+    use crate::history::HistoryAsk;
+    let (dir, temp) = ProfileDirectory::throwaway().unwrap();
+    drop(dir);
+    let dir = ProfileDirectory::open(temp.path().to_owned()).unwrap();
+    let profile = Profile::prepare(dir).await.unwrap();
+    let (mut link, writer) = Window::connect(&profile).await.unwrap();
+    let page = done(&mut link, page()).await.card.unwrap();
+    done(&mut link, Ask::Remove(vec![page])).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let visit = zephium_core::ports::store::ImportedVisit {
+        url: "https://example.org/".into(),
+        title: String::new(),
+        visited_at: now,
+    };
+    let store = profile.fixture_store();
+    zephium_core::ports::store::Store::import_history(&*store, profile.id(), vec![visit]);
+    let settles = async |link: &mut Window, count: usize| {
+        for _ in 0..200 {
+            link.advance();
+            if link.current().canvas.closed.len() == count {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        false
+    };
+    let ask = async |ask| profile.history.ask(ask).unwrap().await.unwrap().unwrap();
+    // It was closed later than that.
+    let (start, end) = (now - 7200, now - 3600);
+    ask(HistoryAsk::Range { start, end }).await;
+    link.advance();
+    assert_eq!(link.current().canvas.closed.len(), 1);
+    let (start, end) = (now - 60, now + 60);
+    ask(HistoryAsk::Range { start, end }).await;
+    assert!(settles(&mut link, 0).await);
+    ask(HistoryAsk::Restore).await;
+    assert!(settles(&mut link, 1).await);
+    ask(HistoryAsk::Clear).await;
+    assert!(settles(&mut link, 0).await);
+    assert!(writer.finish().await);
+}
+
+#[tokio::test]
+async fn only_bookmarks_keep_a_picture_and_it_goes_with_the_last_of_them() {
+    use crate::bookmarks::BookmarkAsk;
+    let (_temp, profile, mut link, writer) = open().await;
+    let url = || "https://example.org/".to_owned();
+    let picture = || Some(image::RgbaImage::from_pixel(960, 700, [9; 4].into()));
+    assert!(!link.picture_bookmark(url(), picture).await);
+    let ask = async |ask| profile.bookmarks.ask(ask).unwrap().await.unwrap().unwrap();
+    let add = |parent| BookmarkAsk::Add {
+        parent,
+        title: String::new(),
+        url: url(),
+    };
+    ask(add(None)).await;
+    let row = profile.bookmarks.latest().value.rows[0].id;
+    assert!(link.picture_bookmark(url(), picture).await);
+    // Not taken again on every visit.
+    assert!(!link.picture_bookmark(url(), || panic!()).await);
+    link.forget_pictures(vec![url()]).await;
+    let kept = link.bookmark_picture(url()).await.unwrap();
+    assert_eq!(kept.dimensions(), (480, 300));
+    ask(BookmarkAsk::Remove(row)).await;
+    assert_eq!(*profile.bookmarks.latest().value.gone, [url()]);
+    link.forget_pictures(vec![url()]).await;
+    assert!(link.bookmark_picture(url()).await.is_none());
+
+    let card = done(&mut link, page()).await.card.unwrap();
+    let at = PagePosition {
+        scroll: 721,
+        zoom_percent: 100,
+    };
+    let item = link.current().canvas.positions[&card].0;
+    done(&mut link, Ask::Position(item, url(), at)).await;
+    assert_eq!(link.position_of(url()).await, Some(at));
+    assert!(writer.finish().await);
+}
+
+#[tokio::test]
 async fn a_removed_space_restores_its_order_and_workspaces_once() {
     let (_temp, _profile, mut link, writer) = open().await;
     let original = link.current().places.space;

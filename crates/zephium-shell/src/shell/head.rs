@@ -151,6 +151,11 @@ impl Shell {
                     .text_color(cx.look().ink.primary)
                     .child(Name::new(name))
             }));
+            // Where it stands, once there is room for that as well.
+            if fits && room > size::control_l() * 6. && self.dock.target() > 0.5 {
+                let stands = self.standing_short(cx);
+                head = head.children(stands.map(|el| div().opacity(beside).child(el)));
+            }
         }
         let shown = self.top.value().clamp(0., 1.);
         let card = self.front_card().and_then(|id| Some((id, self.card(id)?)));

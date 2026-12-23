@@ -39,6 +39,7 @@ pub mod search;
 mod services;
 mod side;
 mod sight;
+mod standing;
 mod status;
 mod store_page;
 mod switcher;
@@ -194,6 +195,7 @@ pub mod check;
 #[cfg(feature = "measure")]
 pub mod measure;
 mod voice;
+mod work;
 
 /// The window's keys. Pages on macOS hand these to the shell first.
 pub fn bind_keys(cx: &mut gpui::App) {
@@ -470,6 +472,7 @@ pub struct Shell {
     flow_layer: Entity<flow::FlowLayer>,
     answer_layer: Entity<answer::AnswerLayer>,
     day_layer: Entity<day::DayLayer>,
+    work: work::Work,
     sight: day::Sight,
     running: Option<answer::Running>,
     places: places::PlacesState,
@@ -546,6 +549,7 @@ impl Shell {
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 let active = window.is_window_active();
                 this.account_time(window);
+                this.came_or_went(active);
                 zephium_ui::theme::set_caret_live(active, cx);
                 #[cfg(windows)]
                 if active {
@@ -676,8 +680,8 @@ impl Shell {
         let owner = cx.weak_entity();
         let window_layer = cx.new(|_| view::WindowLayer(owner));
         let side = SideState::new(cx, settings.value(Preference::SidebarRows));
-        let pins = settings.value(Preference::Tools);
         let mut resolution = None;
+        let pins = settings.value(Preference::Tools);
         subs.push(cx.observe_in(
             &canvas,
             window,
@@ -773,6 +777,7 @@ impl Shell {
             flow_layer,
             answer_layer,
             day_layer,
+            work: Default::default(),
             sight: None,
             running: None,
             places: Default::default(),
@@ -1766,6 +1771,7 @@ impl Shell {
                 }
                 // Supersede the last capture instead of queuing another encoded image.
                 self.decoding.remove(&id);
+                self.picture_kept(id, bytes.clone(), cx);
                 let limit = self.read_limit.clone();
                 let decode = cx.background_executor().spawn(async move {
                     let _permit = limit.acquire().await.ok()?;

@@ -436,7 +436,7 @@ pub fn small_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
-fn pixels(bytes: &[u8], side: u32) -> Option<RgbaImage> {
+pub(crate) fn pixels(bytes: &[u8], side: u32) -> Option<RgbaImage> {
     zephium_canvas::thumbnail(bytes, side, 16384, 256 << 20)
 }
 

@@ -220,6 +220,32 @@ impl Product {
     pub(crate) async fn resume(&self) -> Result<Option<(SpaceId, WorkspaceId)>, Error> {
         self.writer.resume().await
     }
+    pub(crate) async fn forget_closed(&self, which: Forgotten) -> Result<Vec<ClosedStep>, Error> {
+        self.writer.forget_closed(which).await
+    }
+    pub(crate) async fn restore_closed(&self, steps: Vec<ClosedStep>) -> Result<(), Error> {
+        self.writer.restore_closed(steps).await
+    }
+    pub(crate) async fn position_of(&self, url: String) -> Result<Option<PagePosition>, Error> {
+        self.writer.position_of(url).await
+    }
+    pub(crate) async fn picture_wanted(&self, url: String, since: i64) -> Result<bool, Error> {
+        self.writer.picture_wanted(url, since).await
+    }
+    pub(crate) async fn keep_picture(
+        &self,
+        url: String,
+        seen: i64,
+        body: Vec<u8>,
+    ) -> Result<(), Error> {
+        self.writer.keep_picture(url, seen, body).await
+    }
+    pub(crate) async fn kept_picture(&self, url: String) -> Result<Option<Vec<u8>>, Error> {
+        self.writer.kept_picture(url).await
+    }
+    pub(crate) async fn forget_pictures(&self, urls: Vec<String>) -> Result<(), Error> {
+        self.writer.forget_pictures(urls).await
+    }
     pub(crate) async fn take_reminders(
         &self,
         day: Date,

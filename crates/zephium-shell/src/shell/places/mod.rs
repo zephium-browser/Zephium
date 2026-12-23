@@ -21,7 +21,7 @@ use hands::{At, Hand, Hands};
 
 // Only reads and receipt-backed creation may be replayed. A full writer
 // queue or a lost reply must not leave the first frame permanently empty.
-async fn load<T, F: Future<Output = Result<T, crate::model::Error>>>(
+pub(super) async fn load<T, F: Future<Output = Result<T, crate::model::Error>>>(
     weak: &gpui::WeakEntity<Shell>,
     cx: &gpui::AsyncApp,
     scope: zephium_core::product::Scope,
@@ -62,10 +62,12 @@ mod hours;
 pub(super) mod keyboard;
 pub(super) mod keys;
 mod lexicon;
+mod library;
 mod needs;
 mod passwords;
 pub(super) mod people;
 mod person;
+mod plan;
 pub(super) mod planner;
 pub(super) mod settings;
 mod settings_owned;
@@ -99,8 +101,8 @@ fn week_start() -> u8 {
 
 pub mod words;
 
-pub(super) use needs::DayNeed;
 pub use needs::Suggestion;
+pub(super) use needs::{Act, DayNeed, Need};
 pub use settings::Group as SettingsGroup;
 pub use start::Step as StartStep;
 pub use system::{Fact, Known, Outside};
@@ -233,6 +235,9 @@ type Line = (Entity<InputState>, gpui::Subscription);
 pub struct PlacesState {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) control: crate::shell::check::Target,
+    /// Time can stand in the sidebar while the bell is open.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) answer: crate::shell::check::Target,
     scope: Option<zephium_core::product::Scope>,
     trail: Vec<Panel>,
     /// Where each place in the middle was left, on the way back to it.
@@ -335,6 +340,9 @@ impl Shell {
     }
 
     pub fn set_suggestions(&mut self, suggestions: Vec<Suggestion>, cx: &mut Context<Self>) {
+        if suggestions.iter().any(|s| !s.steps.is_empty()) {
+            self.find_coders(cx);
+        }
         self.places.suggestions = suggestions;
         cx.notify();
     }
@@ -388,6 +396,9 @@ impl Shell {
         if let Some(panel) = panel {
             self.card_gives(panel, cx);
             self.read_line(At::of(panel), cx);
+        }
+        if panel == Some(Panel::Needs) {
+            self.quiet_bell(cx);
         }
         self.everyday_turned(panel, cx);
         cx.notify();
@@ -685,11 +696,9 @@ impl Shell {
             Panel::Time => self.render_hours(width, side, window, cx),
             Panel::Knows => self.render_system(wide, window, cx),
             Panel::Settings => self.render_settings(width - space::s24() * 2., window, cx),
-            Panel::History => self.render_history(wide, window, cx),
-            Panel::Bookmarks => {
-                self.render_bookmarks(zephium_ui::parts::place::content_width(width), window, cx)
-            }
-            Panel::Downloads => self.render_downloaded(wide, window, cx),
+            Panel::History => self.render_history(width, window, cx),
+            Panel::Bookmarks => self.render_bookmarks(width, window, cx),
+            Panel::Downloads => self.render_downloaded(width, window, cx),
             Panel::Extensions if side => self.extensions_beside(cx),
             Panel::Extensions => self.render_extensions(wide, window, cx),
         }

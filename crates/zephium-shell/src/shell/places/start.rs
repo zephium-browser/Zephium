@@ -433,7 +433,7 @@ impl Shell {
     /// The sites among the last pages that came over, most seen first.
     fn offer_often_seen(&mut self, cx: &mut Context<Self>) {
         self.browse_then(
-            Ask::History(HistoryAsk::Search(String::new())),
+            Ask::History(HistoryAsk::Find(Default::default())),
             |this, _, cx| {
                 let Some(view) = this.everyday.view.as_ref() else {
                     return;

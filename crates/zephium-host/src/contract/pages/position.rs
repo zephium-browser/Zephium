@@ -13,6 +13,8 @@ struct Entry {
 pub(super) struct Positions {
     cards: HashMap<CardId, Entry>,
     writer: Option<crate::contract::Positions>,
+    /// Pages about to open that go to where they were left before.
+    expected: Option<(CardId, String, PagePosition)>,
 }
 
 impl Positions {
@@ -47,6 +49,11 @@ impl Positions {
     }
 
     pub(super) fn restore(&mut self, id: CardId, url: &str) -> Option<(String, PagePosition)> {
+        if let Some((_, expected, at)) = self.expected.take_if(|e| e.0 == id)
+            && expected == url
+        {
+            return Some((expected, at));
+        }
         let entry = self.entry(id)?;
         entry.read = None;
         let mut current = entry.latest.lock().ok()?;
@@ -105,6 +112,15 @@ impl Positions {
 }
 
 impl MainThread {
+    /// The page goes to where it was left once this address is shown in it.
+    /// Asked before it opens, or right after it was sent there.
+    pub fn return_to(&mut self, id: CardId, url: String, at: PagePosition) {
+        match self.pages.get_mut(&id) {
+            Some(page) => page.restore = Some((url, at)),
+            None => self.positions.expected = Some((id, url, at)),
+        }
+    }
+
     pub fn sample(&mut self, id: CardId) {
         if let Some(page) = self.pages.get(&id) {
             self.positions.sample(&self.engine, id, page);
