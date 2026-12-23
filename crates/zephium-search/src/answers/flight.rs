@@ -32,14 +32,25 @@ fn own(raw: &str, host: &str, path: &str) -> Option<Url> {
     is_own.then_some(url)
 }
 
+/// Where the engine keeps the marks of airlines.
+const MARKS: &str = "/flights/airline_logos/";
+
 /// A mark the engine draws from its own server, or one that lay in its page.
 fn mark(raw: &str) -> Option<Url> {
     let drawn = format!("data:{};base64,", zephium_core::icon::RGBA32_MIME);
     if raw.starts_with(&drawn) && raw.len() <= 8192 {
         return Url::parse(raw).ok();
     }
-    let at = |host| own(raw, host, "/flights/airline_logos/");
-    at("www.gstatic.com").or_else(|| at("ssl.gstatic.com"))
+    let at = |host| own(raw, host, MARKS);
+    let mut url = at("www.gstatic.com").or_else(|| at("ssl.gstatic.com"))?;
+    // Those made for a dark page have a ground of their own, and are seen on
+    // a light one as well.
+    let file = url.path().strip_prefix(MARKS)?.strip_prefix("70px/");
+    if let Some(file) = file.filter(|file| !file.contains('/')) {
+        let path = format!("{MARKS}70px/dark/{file}");
+        url.set_path(&path);
+    }
+    Some(url)
 }
 
 /// The engine's address of an airline's own page, which only leads there.

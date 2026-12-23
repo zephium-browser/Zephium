@@ -558,7 +558,9 @@ async fn flights_name_their_days_and_marks_of_the_engine_alone() {
     let gull = &sheet.pages[0];
     assert_eq!((&*gull.site, &*gull.title), ("gullair.example", "Gull Air"));
     assert_eq!(gull.text.as_deref(), Some("Nonstop, from 4h 20m"));
-    assert!(gull.icon.is_some() && sheet.pages[1].icon.is_none());
+    let mark = "https://ssl.gstatic.com/flights/airline_logos/70px/dark/GU.png";
+    assert_eq!(gull.icon.as_ref().map(|icon| icon.as_str()), Some(mark));
+    assert!(sheet.pages[1].icon.is_none());
     // Nobody but the engine is asked for them.
     let away = fixtures(ROWS)["flights"].replace("www.google.com", "flights.example");
     assert!(answers(&away).is_empty());
