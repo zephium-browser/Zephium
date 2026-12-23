@@ -6,6 +6,7 @@ mod alike;
 mod asked;
 mod film;
 mod good;
+mod guide;
 mod known;
 mod list;
 mod names;
@@ -15,8 +16,9 @@ mod seen;
 pub use alike::{alike, beyond, thing_name};
 pub(crate) use alike::{asks, Asks};
 pub use asked::day_of;
-pub use film::may_sharpen;
+pub use film::{may_sharpen, still_of};
 pub use good::Good;
+pub use guide::guide;
 pub use known::{Figure, Known};
 pub use pair::{times, without_length, Held, Pair};
 

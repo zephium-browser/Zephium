@@ -11,27 +11,30 @@ const STILLS: &str = "https://i.ytimg.com/vi/";
 impl Clip {
     /// Its still at more than twice the size a row shows it.
     pub fn sharper(&self) -> Option<Url> {
-        let host = self.url.host_str()?;
-        let host = host.strip_prefix("www.").unwrap_or(host);
-        let path = self.url.path();
-        let id = match host {
-            "youtu.be" => path.strip_prefix('/')?.to_owned(),
-            "youtube.com" | "m.youtube.com" => match path.strip_prefix("/shorts/") {
-                Some(id) => id.to_owned(),
-                None if path == "/watch" => {
-                    let mut pairs = self.url.query_pairs();
-                    pairs.find(|(key, _)| key == "v")?.1.into_owned()
-                }
-                None => return None,
-            },
-            _ => return None,
-        };
-        let is_id = id.len() == 11
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
-        is_id.then(|| Url::parse(&format!("{STILLS}{id}/mqdefault.jpg")).ok())?
+        still_of(&self.url)
     }
+}
+
+/// Where the still of the film at `film` is, if its site keeps one.
+pub fn still_of(film: &Url) -> Option<Url> {
+    let host = film.host_str()?;
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let path = film.path();
+    let id = match host {
+        "youtu.be" => path.strip_prefix('/')?.to_owned(),
+        "youtube.com" | "m.youtube.com" => match path.strip_prefix("/shorts/") {
+            Some(id) => id.to_owned(),
+            None if path == "/watch" => {
+                let mut pairs = film.query_pairs();
+                pairs.find(|(key, _)| key == "v")?.1.into_owned()
+            }
+            None => return None,
+        },
+        _ => return None,
+    };
+    let mut bytes = id.bytes();
+    let is_id = id.len() == 11 && bytes.all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
+    is_id.then(|| Url::parse(&format!("{STILLS}{id}/mqdefault.jpg")).ok())?
 }
 
 /// Whether a still that is in view may be asked for there. The engine of the

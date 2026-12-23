@@ -77,16 +77,33 @@ impl Pictures {
         if crate::is_result_redirect(&picture.url) {
             return Err(Error::Refused);
         }
-        let bytes = media::read_raster(
+        let read = media::read_raster(
             &self.io,
             &self.io,
             &self.robots,
             &picture.url,
             media::MAX_PICTURE_BYTES,
             media::PICTURE_READ_TIMEOUT,
-        )
-        .await
-        .map_err(|e| match e {
+        );
+        Self::fetched(&picture.url, read.await).await
+    }
+
+    /// One picture of a page the person opened, as it would be loaded there.
+    pub async fn of_visited(&self, url: &url::Url) -> Result<Fetched> {
+        let read = media::read_visited(
+            &self.io,
+            url,
+            media::MAX_PICTURE_BYTES,
+            media::PICTURE_READ_TIMEOUT,
+        );
+        Self::fetched(url, read.await).await
+    }
+
+    async fn fetched(
+        url: &url::Url,
+        read: std::result::Result<Vec<u8>, media::MediaRefusal>,
+    ) -> Result<Fetched> {
+        let bytes = read.map_err(|e| match e {
             media::MediaRefusal::NotPublic | media::MediaRefusal::Robots => Error::Refused,
             media::MediaRefusal::Bound => Error::Limit,
             _ => Error::Unavailable,
@@ -98,7 +115,7 @@ impl Pictures {
         .await
         .map_err(|_| Error::Unavailable)?;
         Ok(Fetched {
-            url: picture.url.clone(),
+            url: url.clone(),
             image,
         })
     }
