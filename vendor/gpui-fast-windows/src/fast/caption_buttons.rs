@@ -605,6 +605,19 @@ mod tests {
     }
 
     #[test]
+    fn client_targets_end_at_the_painted_pixel_even_at_fractional_scale() {
+        let rect = |l, r| Bounds::from_corners(point(px(l), px(0.)), point(px(r), px(40.)));
+        let regions = [(rect(10., 30.), None), (rect(-20., 90.), Some(Area::Drag))];
+        for (scale, left, right) in [(1., 10, 30), (1.25, 12, 37), (1.5, 15, 45)] {
+            let at = |x| hit(&regions, POINT { x, y: 20 }, scale);
+            assert_eq!(at(left - 1), Some(Area::Drag));
+            assert_eq!(at(left), None);
+            assert_eq!(at(right - 1), None);
+            assert_eq!(at(right), Some(Area::Drag));
+        }
+    }
+
+    #[test]
     fn first_hit_uses_the_supplied_point_at_the_current_scale() {
         let rect = |x, y, r, b| Bounds::from_corners(point(px(x), px(y)), point(px(r), px(b)));
         let regions = [

@@ -144,6 +144,15 @@ pub(super) fn run_on(
     stage: Stage,
     test: impl FnOnce(&mut Bench) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
+    run_window(stage, Chrome::Mac, false, test)
+}
+
+pub(super) fn run_window(
+    stage: Stage,
+    chrome: Chrome,
+    private: bool,
+    test: impl FnOnce(&mut Bench) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -155,6 +164,13 @@ pub(super) fn run_on(
         directory = ProfileDirectory::open(temp.path().to_owned())?;
     }
     let profile = runtime.block_on(Profile::prepare(directory))?;
+    let (owner, profile, _private_dir) = if private {
+        let (dir, guard) = ProfileDirectory::throwaway()?;
+        let child = runtime.block_on(profile.private(dir))?;
+        (Some(profile), child, Some(guard))
+    } else {
+        (None, profile, None)
+    };
     let (product, writer) = runtime
         .block_on(Product::connect(&profile))
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
@@ -175,7 +191,7 @@ pub(super) fn run_on(
         .open_window(
             size(stage.wide, stage.high).map(gpui::Pixels::from),
             |window, cx| {
-                let shell = cx.new(|cx| Shell::new(product, pages, Chrome::Mac, window, cx));
+                let shell = cx.new(|cx| Shell::new(product, pages, chrome, window, cx));
                 made = Some(shell.clone());
                 cx.new(|cx| gpui_component::Root::new(shell, window, cx))
             },
@@ -195,8 +211,9 @@ pub(super) fn run_on(
     drop(bench);
     let saved = runtime.block_on(writer.finish());
     let closed = runtime.block_on(profile.close());
+    let owner_closed = owner.is_none_or(|owner| runtime.block_on(owner.close()));
     result?;
-    anyhow::ensure!(saved && closed, "could not finish saves");
+    anyhow::ensure!(saved && closed && owner_closed, "could not finish saves");
     Ok(())
 }
 
