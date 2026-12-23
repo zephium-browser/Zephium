@@ -268,7 +268,7 @@ impl Shell {
                 .iter()
                 .map(|w| self.workspace_row(w, self.name_of(w), None))
                 .collect();
-            self.distinguish(&mut rows, list);
+            outline::distinguish(&mut rows, list);
         }
         if !rows.iter().any(|r| !r.moves) {
             rows.insert(

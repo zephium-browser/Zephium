@@ -249,6 +249,9 @@ impl Shell {
         });
         cx.notify();
     }
+    pub(super) fn plans_watch(&self) -> bool {
+        self.connected.watch.sheet.is_some()
+    }
     pub(super) fn close_watch(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.connected.watch.sheet.take().is_none() {
             return false;

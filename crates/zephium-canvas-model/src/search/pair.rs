@@ -15,9 +15,8 @@ const UNDER: f32 = 18.;
 /// Pictures that take this much of their column are widened to fill it.
 const NEARLY: f32 = 0.8;
 const APART: f32 = 24.;
-/// How high small pictures are, and what is between them.
-const SMALL: f32 = 112.;
-const CLOSE: f32 = 8.;
+/// How large the one picture is that a shop has of what it sells.
+const SOLD: f32 = 168.;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PairPlan {
@@ -30,8 +29,8 @@ pub struct PairPlan {
     /// them are sharp enough to stand alone.
     pub shots: [Vec<f32>; 2],
     pub large: [usize; 2],
-    /// How many small ones, of what is sold, has one without any other.
-    pub small: [usize; 2],
+    /// Each has one picture, as a shop shows it, and no others.
+    pub sold: bool,
     /// Pictures are on their way. Their place is there.
     pub awaited: bool,
     /// How high the values of each row are, and its name.
@@ -127,9 +126,9 @@ pub fn pair(plan: &PairPlan) -> PairPlace {
     place.heads = at.map(|x| column(x, top, head));
     let mut y = top + head;
     let has_large = plan.shots.iter().any(|shots| !shots.is_empty());
-    let has_small = plan.small.iter().any(|small| *small > 0);
-    if plan.awaited || has_large || has_small {
+    if plan.awaited || has_large || plan.sold {
         y += UNDER;
+        let sold = wide.min(SOLD);
         for (i, x) in at.into_iter().enumerate() {
             let all = stills(&plan.shots[i], plan.large[i], wide).into_iter();
             let mut shots: Vec<_> = all.collect();
@@ -141,15 +140,15 @@ pub fn pair(plan: &PairPlan) -> PairPlace {
                     shot.size.x *= wide / end;
                 }
             }
-            let fit = ((wide + CLOSE) / (SMALL + CLOSE)) as usize;
-            let small = (0..plan.small[i].min(fit)).map(|n| n as f32 * (SMALL + CLOSE));
-            shots.extend(small.map(|x| Rect::new(x, 0., SMALL, SMALL)));
+            if plan.sold {
+                shots.push(Rect::new(0., 0., sold, sold));
+            }
             let here = Point::new(x, y);
             place.shots[i] = shots.into_iter().map(|r| r.translated(here)).collect();
         }
         y += match plan.awaited || has_large {
             true => stills_high(wide),
-            false => SMALL,
+            false => sold,
         };
     }
     place.sides = at.map(|x| column(x, top, y - top));
@@ -185,20 +184,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_is_sold_stands_small_over_the_rows() {
+    fn what_is_sold_has_one_picture_each_over_the_rows() {
         let place = pair(&PairPlan {
             breadth: Breadth::of(1200.),
             heads: [64.; 2],
-            small: [3, 1],
+            sold: true,
             rows: vec![44.],
             names: vec![24.],
             ..PairPlan::default()
         });
-        assert_eq!([place.shots[0].len(), place.shots[1].len()], [3, 1]);
+        assert_eq!([place.shots[0].len(), place.shots[1].len()], [1, 1]);
         let (row, ..) = place.rows[0];
         for (side, shots) in place.sides.iter().zip(&place.shots) {
             assert!(shots.iter().all(|r| side.overlaps(*r)));
-            assert!(shots.windows(2).all(|two| !two[0].overlaps(two[1])));
             assert!(side.end().y < row.origin.y);
         }
     }

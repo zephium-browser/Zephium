@@ -1,0 +1,21 @@
+# Zooming faster than the page answers, and while it still loads.
+key secondary-t
+type {site}/long
+key enter
+expect page
+key secondary-=
+key secondary-=
+key secondary-=
+expect zoom 150
+key secondary--
+key secondary--
+expect zoom 110
+key secondary-0
+expect zoom 100
+key secondary--
+key secondary--
+key secondary--
+key secondary--
+expect zoom 67
+key secondary-0
+expect zoom 100

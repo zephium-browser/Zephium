@@ -52,7 +52,14 @@ impl<H: Capture> Check<'_, H> {
         self.pause(700).await;
         self.picture(&format!("live-{n:02}-a-field"), None).await?;
         let start = Instant::now();
-        self.submit(words, |p| matches!(p, Pick::Search { .. }))?;
+        // A site that is known stands first and would open; this goes on down
+        // to the search.
+        self.update(|s, w, cx| {
+            let mut rows = s.field.rows.iter();
+            let search = rows.position(|r| matches!(r.pick, Pick::Search { .. }));
+            s.field.highlight = search.unwrap_or_default();
+            s.accept_field(w, cx);
+        })?;
         self.came_of(n, start).await
     }
 
@@ -155,6 +162,11 @@ impl<H: Capture> Check<'_, H> {
                 Some((words, other)) => (words, Some(other)),
                 None => (words, None),
             };
+            // "-words" are such that nobody wrote.
+            let (words, meant) = match words.strip_prefix('-') {
+                Some(words) => (words, Met::Nothing),
+                None => (words, Met::Results),
+            };
             let mut came = self.look_up(n, words).await?;
             // It asks about cookies on a page of its own or over the results,
             // and only once.
@@ -162,14 +174,18 @@ impl<H: Capture> Check<'_, H> {
                 self.pause(1500).await;
                 self.picture(&format!("live-{n:02}-b-asked"), None).await?;
                 ensure!(reject_all(), "the engine's page is not there");
-                self.pause(6000).await;
-                self.picture(&format!("live-{n:02}-c-page"), None).await?;
                 // The search goes on by itself.
-                self.back().await?;
-                came = self.came_of(n, Instant::now()).await?;
+                let start = Instant::now();
+                let on = self.until(20, |s, _| s.place == Place::Canvas).await;
+                println!(
+                    "SEARCH_MS {n} after the answer {}",
+                    start.elapsed().as_millis()
+                );
+                record("live search goes on after the answer", on);
+                came = self.came_of(n, start).await?;
             }
             println!("SEEN search {n} {came:?}");
-            record(&format!("live search {n}"), came == Met::Results);
+            record(&format!("live search {n}"), came == meant);
             self.pause(1200).await;
             self.picture(&format!("live-{n:02}-d-found"), None).await?;
             match came {
@@ -232,7 +248,12 @@ impl<H: Capture> Check<'_, H> {
             .await;
         record("live page beside", opened);
         self.pause(3000).await;
-        self.picture(&format!("live-{n:02}-f-beside"), None).await
+        self.picture(&format!("live-{n:02}-f-beside"), None).await?;
+        // Without room beside the list it stands whole.
+        if self.update(|s, _, _| s.place != Place::Canvas)? {
+            self.back().await?;
+        }
+        Ok(())
     }
 }
 

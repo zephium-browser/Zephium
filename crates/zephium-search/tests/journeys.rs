@@ -228,7 +228,8 @@ async fn journeys() {
                     .iter()
                     .any(|shot| shot.picture.url.domain() == Some("race.example"))),
                 "gpui" => assert_eq!(first, Some("gpui.rs")),
-                "GitHub" => assert!(s.official && ways.contains(&"GitHub")),
+                // Its own name is no way into it.
+                "GitHub" => assert!(s.official && !ways.contains(&"GitHub")),
                 "lunar eclipse" => assert!(!s.official),
                 "sony a7c II" | "rust programming language" => assert!(!s.pages.is_empty()),
                 "Stripe" | "Linear" | "Notion" | "Figma" | "Discord" => {

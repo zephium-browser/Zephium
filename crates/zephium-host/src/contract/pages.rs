@@ -10,8 +10,8 @@ use std::time::Instant;
 use zephium_core::geometry::Rect;
 use zephium_core::ids::{CardId, ItemId, WindowId};
 use zephium_core::ports::engine::{
-    Engine, EngineEvent, NativeTabAdoption, NavigationFailureReason, NavigationPresentationId,
-    NavigationRequestId, TabPreviewTarget, TabPreviewTiming,
+    Engine, EngineEvent, NativeDispatch, NativeTabAdoption, NavigationFailureReason,
+    NavigationPresentationId, NavigationRequestId, TabPreviewTarget, TabPreviewTiming,
 };
 use zephium_engine::WebviewEngine;
 /// A page another page opened, waiting to be given a card.
@@ -144,6 +144,8 @@ pub struct PageState {
     pub refused: Option<String>,
     pub gone: bool,
     pub audible: bool,
+    /// Turned silent, by hand, by its app or by an extension. It still plays.
+    pub muted: bool,
     /// Something on it asks for the whole screen, and the window has to give
     /// it. Never set where the page's engine has a window of its own for that.
     pub fills_screen: bool,
@@ -244,6 +246,8 @@ struct Playback {
 
 pub struct Page {
     playback: Playback,
+    /// Where its icon may be, best first, while none has been drawn.
+    named_icons: Vec<String>,
     app: Option<AppLease>,
     scope: zephium_core::product::Scope,
     state: Arc<PageState>,
@@ -264,6 +268,8 @@ pub struct Page {
     /// A page read without the person's session names its card once, from
     /// the title it first shows, so it reads as itself and not as its site.
     titled: bool,
+    /// Where it was when its title last came.
+    titled_at: String,
     used: Instant,
 }
 
@@ -346,6 +352,8 @@ pub struct MainThread {
     held: bool,
     positions: position::Positions,
     stopped: HashMap<CardId, Arc<PageState>>,
+    /// Turned silent by hand. A page that rests comes back silent.
+    muted: std::collections::HashSet<CardId>,
     thread: std::marker::PhantomData<*const ()>,
     canvas: Arc<CanvasView>,
     current: super::Feed<CanvasView>,
@@ -381,6 +389,7 @@ impl MainThread {
             held: false,
             positions: Default::default(),
             stopped: Default::default(),
+            muted: Default::default(),
             thread: Default::default(),
             canvas: window.issued.canvas.clone(),
             current: window.feeds.canvas.clone(),
@@ -458,6 +467,9 @@ impl MainThread {
         self.children.retain(|_, c| c.opener != item);
         let _ = self.engine.release_window(stage);
         to.stopped.remove(&id);
+        if self.muted.remove(&id) {
+            to.muted.insert(id);
+        }
         to.items.insert(item, id);
         self.publish();
         to.publish();
@@ -559,6 +571,7 @@ impl MainThread {
                     && self.canvas.app(id).is_none_or(|old| old.muted != app.muted)
                 {
                     let _ = self.engine.set_muted(p.item, app.muted);
+                    Arc::make_mut(&mut p.state).muted = app.muted;
                 }
                 p.scope = canvas.scope;
             }
@@ -572,7 +585,10 @@ impl MainThread {
                 .copied()
                 .collect();
             for id in removed {
-                self.close(id)
+                match (canvas.moved.get(&id), self.pages.get_mut(&id)) {
+                    (Some(to), Some(page)) => page.scope = *to,
+                    _ => self.close(id),
+                }
             }
         }
         let removed = self
@@ -804,7 +820,11 @@ impl MainThread {
         let Some(item) = self.core.open(id, url, viewport) else {
             return false;
         };
-        if self.canvas.app(id).is_some_and(|p| p.muted) {
+        let muted = match self.canvas.app(id) {
+            Some(app) => app.muted,
+            None => self.muted.contains(&id),
+        };
+        if muted {
             let _ = self.engine.set_muted(item, true);
         }
         let stage = self.stage();
@@ -813,11 +833,13 @@ impl MainThread {
             id,
             Page {
                 playback: Default::default(),
+                named_icons: vec![],
                 app,
                 item,
                 stage,
                 scope: self.canvas.scope,
                 state: Arc::new(PageState {
+                    muted,
                     url: self.canvas.addresses.get(&id).cloned().unwrap_or_default(),
                     title: self
                         .canvas
@@ -839,6 +861,7 @@ impl MainThread {
                 foreground: false,
                 adopted: false,
                 titled: false,
+                titled_at: String::new(),
                 used: Instant::now(),
             },
         );
@@ -872,6 +895,7 @@ impl MainThread {
             id,
             Page {
                 playback: Default::default(),
+                named_icons: vec![],
                 app: None,
                 item,
                 stage,
@@ -894,6 +918,7 @@ impl MainThread {
                 foreground,
                 adopted: true,
                 titled: false,
+                titled_at: String::new(),
                 used: Instant::now(),
             },
         );
@@ -924,8 +949,7 @@ impl MainThread {
         if !Arc::ptr_eq(&p.state, stopped) || self.core.anonymous(id) {
             return false;
         }
-        self.engine.allow_blocked_navigation(p.item, url.to_owned())
-            == zephium_core::ports::engine::NativeDispatch::Scheduled
+        self.engine.allow_blocked_navigation(p.item, url.to_owned()) == NativeDispatch::Scheduled
             && self.navigate(id, url)
     }
 
@@ -989,6 +1013,24 @@ impl MainThread {
             let _ = self.engine.hard_reload(item);
         }
     }
+    /// Silent or not. An app is asked itself, it keeps this for good.
+    pub fn mute(&mut self, id: CardId, muted: bool) -> NativeDispatch {
+        let Some(p) = self.pages.get_mut(&id) else {
+            return NativeDispatch::Rejected;
+        };
+        let sent = self.engine.set_muted(p.item, muted);
+        if sent == NativeDispatch::Scheduled {
+            Arc::make_mut(&mut p.state).muted = muted;
+            if !muted {
+                self.muted.remove(&id);
+            } else if p.app.is_none() {
+                self.muted.insert(id);
+            }
+            self.publish();
+        }
+        sent
+    }
+
     pub fn reload(&mut self, id: CardId) {
         if !self.canvas.bindings.pages.contains(&id) {
             return;
@@ -1078,6 +1120,7 @@ impl MainThread {
     fn close(&mut self, id: CardId) {
         self.positions.forget(id);
         self.stopped.remove(&id);
+        self.muted.remove(&id);
         self.release(id);
     }
 
@@ -1091,6 +1134,27 @@ impl MainThread {
         } else {
             self.core.close(id)
         }
+    }
+
+    /// Whether a dialog the site put over the page may be what a picture of it
+    /// shows. Only a page that was read and has nothing over it is clear.
+    pub fn covered(&self, id: CardId) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        let page = self.resident(id).filter(|p| p.shown)?;
+        let (send, reply) = tokio::sync::oneshot::channel();
+        self.engine.read_page_frame(
+            TabPreviewTarget {
+                scroll_y: 0,
+                window: page.stage,
+                id: page.item,
+                url: page.url.clone(),
+                navigation: Some(page.presented?),
+                timing: TabPreviewTiming::BeforeLayout,
+            },
+            Box::new(move |read| {
+                let _ = send.send(read.veiled || read.scroll.is_none());
+            }),
+        );
+        Some(reply)
     }
 
     pub fn capture(&mut self, id: CardId) -> bool {
@@ -1525,6 +1589,7 @@ fn moving_a_live_document_keeps_its_item_and_navigation_but_retires_its_stage() 
         id,
         Page {
             playback: Default::default(),
+            named_icons: vec![],
             app: None,
             scope,
             item,
@@ -1539,6 +1604,7 @@ fn moving_a_live_document_keeps_its_item_and_navigation_but_retires_its_stage() 
             foreground: true,
             adopted: false,
             titled: true,
+            titled_at: String::new(),
             used: Instant::now(),
         },
     )]);

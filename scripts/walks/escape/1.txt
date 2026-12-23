@@ -1,0 +1,37 @@
+# Escape closes what opened last, whatever it is.
+key secondary-t
+type {site}/words
+key enter
+expect page
+key secondary-f
+key secondary-shift-j
+expect downloads open
+key escape
+expect downloads shut
+expect finding
+key escape
+expect not-finding
+expect page
+# The other way round.
+key secondary-shift-j
+expect downloads open
+key secondary-f
+expect finding
+key escape
+expect not-finding
+expect downloads open
+# The list of downloads goes when somebody goes somewhere else.
+key secondary-y
+expect panel
+expect downloads shut
+key escape
+expect page
+expect typing
+key secondary-shift-j
+expect downloads open
+key secondary-t
+type {site}/long
+key enter
+expect title Long walk
+expect downloads shut
+expect shortcuts

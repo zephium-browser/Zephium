@@ -217,6 +217,8 @@ pub struct Snippet {
     pub id: u16,
     pub language: SharedString,
     pub words: SharedString,
+    /// Long lines go on below, where there is no room to move it across.
+    pub wraps: bool,
     pub scale: Scale,
 }
 
@@ -251,7 +253,7 @@ impl RenderOnce for Snippet {
             .child(
                 div()
                     .id(("code", self.id as usize))
-                    .overflow_x_scroll()
+                    .when(!self.wraps, |el| el.overflow_x_scroll())
                     .px(s.of(space::s16()))
                     .pb(s.of(space::s12()))
                     .font_family(mono())
@@ -260,7 +262,7 @@ impl RenderOnce for Snippet {
                     .text_color(look.ink.primary)
                     .children(self.words.lines().map(|line| {
                         div()
-                            .whitespace_nowrap()
+                            .when(!self.wraps, |el| el.whitespace_nowrap())
                             .min_h(step.line)
                             .child(line.to_owned())
                     })),

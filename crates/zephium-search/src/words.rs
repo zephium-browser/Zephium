@@ -201,6 +201,13 @@ pub fn label(url: &Url) -> &str {
     }
 }
 
+pub(crate) fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}
+
 pub fn clipped(title: &str) -> bool {
     let title = title.trim_end();
     title.ends_with('…') || title.ends_with("...")

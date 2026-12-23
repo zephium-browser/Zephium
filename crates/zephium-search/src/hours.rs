@@ -4,7 +4,7 @@
 
 use std::sync::LazyLock;
 
-use jiff::civil::{Date, Weekday};
+use jiff::civil::{Date, DateTime, Weekday};
 use jiff::{ToSpan as _, Zoned};
 use regex::Regex;
 
@@ -444,40 +444,13 @@ impl Hours {
 
     /// The usual week in one line: "Mon–Sat 09:00–21:00, Sun closed".
     pub fn week(&self, person: Person) -> String {
-        let usual: Vec<Option<&Vec<Span>>> = self
-            .days
-            .iter()
-            .map(|day| {
-                let day = day.as_ref().filter(|day| day.note.is_none());
-                day.map(|day| &day.spans)
-            })
-            .collect();
-        let short = |day: usize| short(at(day));
-        let mut out: Vec<(String, &Vec<Span>)> = Vec::new();
-        let mut day = 0;
-        while day < 7 {
-            let Some(spans) = usual[day] else {
-                day += 1;
-                continue;
-            };
-            let end = (day..7).take_while(|d| usual[*d] == Some(spans)).last();
-            let end = end.unwrap_or(day);
-            let days = match end - day {
-                6 => "Every day".to_owned(),
-                0 => short(day),
-                1 => format!("{}, {}", short(day), short(end)),
-                _ => format!("{}–{}", short(day), short(end)),
-            };
-            // Those that are alike are told once.
-            match out.iter_mut().find(|(_, there)| *there == spans) {
-                Some((there, _)) => *there = format!("{there}, {days}"),
-                None => out.push((days, spans)),
+        let mut runs: Vec<Run> = Vec::new();
+        for (i, day) in self.days.iter().enumerate() {
+            if let Some(day) = day.as_ref().filter(|day| day.note.is_none()) {
+                Run::add(&mut runs, i, day);
             }
-            day = end + 1;
         }
-        let hours = out
-            .into_iter()
-            .map(|(days, spans)| format!("{days} {}", told(spans, person)));
+        let hours = runs.iter().map(|run| run.told(person));
         hours.collect::<Vec<_>>().join(", ")
     }
 
@@ -486,54 +459,171 @@ impl Hours {
         self.days.iter().all(Option::is_some)
     }
 
-    /// The week with the days in it that are not like the others, as long as
-    /// they are to come: "Mon–Wed 10:00–21:00 · Thu–Sat closed, Christmas".
+    /// The seven days from `today` on, in their order: "Today 10:00–21:00 ·
+    /// Thu 09:00–14:00, Christmas Eve · Fri, Sat closed, Christmas".
     pub fn week_of(&self, today: Date, person: Person) -> String {
-        struct Run<'a> {
-            days: (Date, Date),
-            spans: &'a [Span],
-            notes: Vec<&'a str>,
-        }
-        let mut all: Vec<Run> = Vec::new();
-        for i in 0..7i32 {
-            let Ok(date) = self.read.checked_add(i.days()) else {
-                break;
-            };
-            let day = self.on(date).filter(|_| date >= today);
-            let Some((day, note)) = day.and_then(|day| Some((day, day.note.as_deref()?))) else {
-                continue;
-            };
-            match all.last_mut() {
-                Some(run) if run.spans == day.spans && run.days.1.tomorrow().ok() == Some(date) => {
-                    run.days.1 = date;
-                    run.notes.push(note);
-                }
-                _ => all.push(Run {
-                    days: (date, date),
-                    spans: &day.spans,
-                    notes: vec![note],
-                }),
+        let first = index(today.weekday());
+        let mut runs: Vec<Run> = Vec::new();
+        for i in 0..7usize {
+            let date = today.checked_add((i as i32).days());
+            if let Some(day) = date.ok().and_then(|date| self.on(date)) {
+                Run::add(&mut runs, first + i, day);
             }
         }
-        let runs = all.into_iter().map(|run| {
-            let (from, end) = run.days;
-            let days = match (end - from).get_days() {
-                0 => short(from.weekday()),
-                1 => format!("{}, {}", short(from.weekday()), short(end.weekday())),
-                _ => format!("{}–{}", short(from.weekday()), short(end.weekday())),
-            };
-            format!(
-                "{days} {}, {}",
-                told(run.spans, person),
-                occasion(&run.notes)
-            )
+        let told = runs.iter().map(|run| {
+            let hours = run.told(person);
+            match run.days {
+                (from, end) if from == first && end == first => {
+                    hours.replacen(&short(at(first)), "Today", 1)
+                }
+                _ => hours,
+            }
         });
-        let week = Some(self.week(person)).filter(|week| !week.is_empty());
-        week.into_iter().chain(runs).collect::<Vec<_>>().join(" · ")
+        told.collect::<Vec<_>>().join(" · ")
     }
 
     pub fn read(&self) -> Date {
         self.read
+    }
+}
+
+/// What a list says of a place in passing: whether it is open, and when that
+/// ends. It holds until then and no longer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Passing {
+    is_open: bool,
+    ends: Ends,
+    read: DateTime,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ends {
+    Never,
+    /// From one minute to another on the day it was read.
+    Day(Span),
+    At(u16),
+    /// On another day than the one it was read on, or at a time nobody told.
+    Later,
+}
+
+impl Passing {
+    /// From the parts of a line that begins with it: "Closed", "Opens 10 am".
+    pub fn told(parts: &[&str], now: &Zoned) -> Option<Self> {
+        static STATE: LazyLock<Regex> = LazyLock::new(|| {
+            // What opens is closed, and what closes is open.
+            let shut = "opens|otwarcie|öffnet|ouvre|abre|apre|opent";
+            let open = "open|closes|otwarte|zamknięcie|geöffnet|schließt|ouvert|ferme|abierto|cierra|aperto|chiude|geopend|sluit|aberto|fecha|відчинено";
+            Regex::new(&format!(
+                r"(?i)^(?:({CLOSED}|temporarily closed|{shut})|({open}))\b"
+            ))
+            .expect("a pattern")
+        });
+        static ONE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(&format!("(?i){CLOCK}")).expect("a pattern"));
+        static WHOLE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(&format!("(?i)^{CLOCK}{TO}{CLOCK}$")).expect("a pattern"));
+        let first = *parts.first()?;
+        if WHOLE.is_match(first) {
+            let span = *spans(first, false).first()?;
+            return Some(Self {
+                is_open: true,
+                ends: Ends::Day(span),
+                read: now.datetime(),
+            });
+        }
+        let is_open = STATE.captures(first)?.get(2).is_some();
+        let said = parts.join(" ");
+        let read = now.datetime();
+        let clock = ONE.captures(&said).and_then(|c| {
+            let part = |i: usize| c.get(i).map(|m| m.as_str());
+            minute(&c[1], part(2), part(3).and_then(|half| half.chars().next()))
+        });
+        let mut days = said.split(' ').filter_map(weekday);
+        let ends = match clock {
+            _ if is_open && said.contains("24") && !said.contains([':', '.']) => Ends::Never,
+            _ if days.any(|day| day != index(now.weekday())) => Ends::Later,
+            Some(minute) => Ends::At(minute % DAY),
+            None => Ends::Later,
+        };
+        Some(Self {
+            is_open,
+            ends,
+            read,
+        })
+    }
+
+    pub fn now(&self, now: &Zoned, person: Person) -> Option<String> {
+        let word = if self.is_open { "Open" } else { "Closed" };
+        let (end, said) = match self.ends {
+            Ends::Never => return Some(word.to_owned()),
+            Ends::Day((from, end)) => {
+                let minute = now.hour() as u16 * 60 + now.minute() as u16;
+                let said = match minute {
+                    _ if (from, end) == (0, DAY) => "Open".to_owned(),
+                    _ if minute < from => format!("Closed until {}", person.minutes(from)),
+                    _ if minute < end => format!("Open until {}", person.minutes(end % DAY)),
+                    _ => "Closed now".to_owned(),
+                };
+                return (now.date() == self.read.date()).then_some(said);
+            }
+            Ends::At(minute) => {
+                let (hour, rest) = ((minute / 60) as i8, (minute % 60) as i8);
+                let at = self.read.date().at(hour, rest, 0, 0);
+                // A time that is over today is one of tomorrow.
+                let is_over = at <= self.read;
+                let end = if is_over { at.tomorrow().ok()? } else { at };
+                (end, format!("{word} until {}", person.minutes(minute)))
+            }
+            Ends::Later => {
+                let end = self.read.checked_add(1.hour()).ok()?;
+                (end, format!("{word} now"))
+            }
+        };
+        (self.read..end).contains(&now.datetime()).then_some(said)
+    }
+}
+
+/// Days in a row with the same hours, a holiday among others like it.
+struct Run<'a> {
+    /// The first and the last, counted on past Sunday.
+    days: (usize, usize),
+    spans: &'a [Span],
+    notes: Vec<&'a str>,
+}
+
+impl<'a> Run<'a> {
+    fn add(all: &mut Vec<Self>, at: usize, day: &'a Day) {
+        let note = day.note.as_deref();
+        match all.last_mut() {
+            Some(run)
+                if run.days.1 + 1 == at
+                    && run.spans == day.spans
+                    && run.notes.is_empty() == note.is_none() =>
+            {
+                run.days.1 = at;
+                run.notes.extend(note);
+            }
+            _ => all.push(Self {
+                days: (at, at),
+                spans: &day.spans,
+                notes: note.into_iter().collect(),
+            }),
+        }
+    }
+
+    fn told(&self, person: Person) -> String {
+        let (from, end) = self.days;
+        let days = match end - from {
+            6 => "Every day".to_owned(),
+            0 => short(at(from)),
+            1 => format!("{}, {}", short(at(from)), short(at(end))),
+            _ => format!("{}–{}", short(at(from)), short(at(end))),
+        };
+        let hours = told(self.spans, person);
+        match self.notes.is_empty() {
+            true => format!("{days} {hours}"),
+            false => format!("{days} {hours}, {}", occasion(&self.notes)),
+        }
     }
 }
 
@@ -642,12 +732,12 @@ mod tests {
         let from = |at: &str| hours.week_of(moment(at).date(), de);
         assert_eq!(
             from("2026-12-22T12:00:00"),
-            "Mon–Wed 10:00–21:00, Sun 10:00–20:00 · Thu 09:00–14:00, Christmas Eve · Fri, Sat closed, Christmas"
+            "Tue, Wed 10:00–21:00 · Thu 09:00–14:00, Christmas Eve · Fri, Sat closed, Christmas · Sun 10:00–20:00 · Mon 10:00–21:00"
         );
         // What is over is not said any more.
         assert_eq!(
             from("2026-12-27T12:00:00"),
-            "Mon–Wed 10:00–21:00, Sun 10:00–20:00"
+            "Today 10:00–20:00 · Mon–Wed 10:00–21:00"
         );
         let shut = ["Christmas Eve", "Christmas Day", "2nd Day of Christmas"];
         assert_eq!(occasion(&shut), "Christmas");
@@ -661,6 +751,48 @@ mod tests {
                 "Today, their time".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn what_a_list_says_holds_until_it_ends() {
+        let de = Person::of("de-DE");
+        let read = moment("2026-12-22T05:20:00");
+        for (said, after, want) in [
+            (
+                &["Closed", "Opens 10 am"][..],
+                1,
+                Some("Closed until 10:00"),
+            ),
+            (&["Closed", "Opens 10 am"], 5, None),
+            (&["Open", "Closes 9 pm"], 9, Some("Open until 21:00")),
+            (&["Open", "Closes 1 am"], 9, Some("Open until 01:00")),
+            (&["Closes soon", "6 am"], 0, Some("Open until 06:00")),
+            (&["Opens soon", "6 am"], 0, Some("Closed until 06:00")),
+            (&["Open 24 hours"], 30, Some("Open")),
+            (&["Closed", "Opens 10 am Thu"], 0, Some("Closed now")),
+            (&["Temporarily closed"], 0, Some("Closed now")),
+            (
+                &["Zamknięte", "Otwarcie o 10:00"],
+                0,
+                Some("Closed until 10:00"),
+            ),
+            (
+                &["Otwarte", "Zamknięcie o 21:30"],
+                0,
+                Some("Open until 21:30"),
+            ),
+            (&["9 am–9 pm"], 0, Some("Closed until 09:00")),
+            (&["9 am–9 pm"], 5, Some("Open until 21:00")),
+            (&["09:00–21:00"], 17, Some("Closed now")),
+            (&["9 am–9 pm"], 24, None),
+        ] {
+            let passing = Passing::told(said, &read).unwrap();
+            let now = read.checked_add(i64::from(after).hours()).unwrap();
+            assert_eq!(passing.now(&now, de).as_deref(), want, "{said:?}");
+        }
+        for street in ["Openlaan 3", "Bridge Street 24", "93-570 Harbour City"] {
+            assert!(Passing::told(&[street], &read).is_none(), "{street}");
+        }
     }
 
     #[test]

@@ -10,6 +10,7 @@ use gpui::{
 };
 use zephium_canvas::model::{Point, Rect};
 use zephium_canvas::{CardFrame, Shape};
+use zephium_ui::maker::MakerMark;
 use zephium_ui::material::{mix, round_off, Edge, Outline, Reach, Relief};
 use zephium_ui::parts::ground::paint_link;
 use zephium_ui::parts::{
@@ -222,7 +223,7 @@ fn ground(plan: &Plan, frame: &CardFrame, look: &Look, window: &mut Window) {
     window.paint_quad(fill(plan.card, tone).corner_radii(plan.corner));
 }
 
-fn edge(plan: &Plan, frame: &CardFrame, look: &Look, window: &mut Window) {
+fn edge(plan: &Plan, frame: &CardFrame, written: bool, look: &Look, window: &mut Window) {
     let lies = 1. - plan.open;
     if lies <= 0. {
         return;
@@ -231,7 +232,7 @@ fn edge(plan: &Plan, frame: &CardFrame, look: &Look, window: &mut Window) {
     let over = if frame.over { look.edge.hover_gain } else { 1. };
     let lit = look.edge(Relief::Raised, Reach::Panel);
     Outline::rounded(plan.card, plan.corner).paint(&lit.gain(held.max(over) * lies), window);
-    if plan.open > 0. || !(frame.selected || frame.focused) {
+    if plan.open > 0. || written || !(frame.selected || frame.focused) {
         return;
     }
     let out = line::focus() + line::focus_gap();
@@ -299,30 +300,56 @@ fn name(
     .paint(window, cx);
 }
 
-/// What stands where a page has no picture yet.
-pub(super) fn plate(
-    at: Bounds<Pixels>,
-    corner: Pixels,
+/// A page of which there is no picture yet: its site's icon on the site's
+/// colour, or the first letter of the site.
+pub(super) struct Unseen {
     icon: Option<Arc<RenderImage>>,
-    near: f32,
-    look: &Look,
-    window: &mut Window,
-    cx: &App,
-) {
-    window.paint_quad(fill(at, look.fill.quiet).corner_radii(corner));
-    let side = (size::control_s() * near).clamp(space::s12(), size::control_s());
-    let place = Bounds::new(at.center() - point(side / 2., side / 2.), area(side, side));
-    match icon {
-        Some(icon) => site_mark(icon, place, window),
-        None => {
-            let (x, middle) = (place.left(), place.center().y);
-            Sign::Page.paint(x, middle, side, look.ink.tertiary, window, cx);
+    colour: Option<Hsla>,
+    letter: Option<SharedString>,
+}
+
+impl Unseen {
+    pub fn of(board: &Board, id: CardId, face: &Face) -> Self {
+        let icon = board.icon(id, face.site.as_deref());
+        let first = |site: &String| site.chars().find(|c| c.is_alphanumeric());
+        Self {
+            colour: icon.as_ref().and_then(|icon| board.icons.colour(icon)),
+            letter: (face.site.as_ref().and_then(first))
+                .map(|c| c.to_uppercase().to_string().into()),
+            icon,
         }
+    }
+
+    /// `near` is how large the card is drawn against its own size.
+    pub fn paint(
+        self,
+        at: Bounds<Pixels>,
+        corner: Pixels,
+        near: f32,
+        look: &Look,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let ground = match self.colour {
+            Some(colour) => mix(look.tone.raised, colour, look.accent.wash.a),
+            None => mix(look.tone.raised, look.ink.primary, look.fill.quiet.a),
+        };
+        window.paint_quad(fill(at, ground).corner_radii(corner));
+        let side = (size::control_l() * near).clamp(space::s12(), size::control_l());
+        let place = Bounds::new(at.center() - point(side / 2., side / 2.), area(side, side));
+        if let Some(icon) = self.icon {
+            return site_mark(icon, place, window);
+        }
+        let Some(letter) = self.letter else {
+            let (x, middle) = (place.left(), place.center().y);
+            return Sign::Page.paint(x, middle, side, look.ink.tertiary, window, cx);
+        };
+        paint::letter(window, cx, letter, at.center(), side, look.ink.secondary);
     }
 }
 
 fn note(plan: &Plan, face: &Face, look: &Look, window: &mut Window, cx: &mut App) {
-    let pad = (space::s16() * plan.near).max(space::s6());
+    let pad = (plan.card.size.width * crate::shell::note::MARGIN).max(space::s6());
     let room = plan.card.size.width - pad * 2.;
     let (x, foot) = (plan.card.left() + pad, plan.card.bottom() - pad);
     let title = if face.body.as_ref().is_some_and(|p| p.heading) {
@@ -434,7 +461,10 @@ fn picture(
     cx: &App,
 ) {
     let Some(shown) = shown else {
-        plate(plan.card, plan.corner, None, plan.near, look, window, cx);
+        window.paint_quad(fill(plan.card, look.fill.quiet).corner_radii(plan.corner));
+        let side = (size::control_s() * plan.near).clamp(space::s12(), size::control_s());
+        let (x, middle) = (plan.card.center().x - side / 2., plan.card.center().y);
+        Sign::Picture.paint(x, middle, side, look.ink.tertiary, window, cx);
         return;
     };
     if plan.open > 0. {
@@ -448,13 +478,13 @@ fn picture(
 }
 
 /// Paints a card. `live` paints its page and says whether it did; `writes`
-/// says that a note draws its own words.
+/// says that a note draws its own words, `written` that the keyboard is in it.
 pub(super) fn paint_card(
     frame: &CardFrame,
     face: &Face,
     board: &Board,
     live: impl FnOnce(&mut Window, &mut App) -> bool,
-    writes: bool,
+    (writes, written): (bool, bool),
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -466,7 +496,7 @@ pub(super) fn paint_card(
         Kind::Page => {
             let icon = board.icon(id, face.site.as_deref());
             let state = (board.loading.contains(&id), board.crashed.contains(&id));
-            name(&plan, face, icon.clone(), state, &look, window, cx);
+            name(&plan, face, icon, state, &look, window, cx);
             let corner = plan.pane_corner;
             if live(window, cx) {
                 // Its upper corners are square; the card closes over them.
@@ -476,7 +506,10 @@ pub(super) fn paint_card(
             } else {
                 match board.media.picture(id) {
                     Some(shown) => paint::cover(window, plan.pane, Corners::all(corner), shown),
-                    None => plate(plan.pane, corner, icon, plan.near, &look, window, cx),
+                    None => {
+                        let unseen = Unseen::of(board, id, face);
+                        unseen.paint(plan.pane, corner, plan.near, &look, window, cx);
+                    }
                 }
             }
             let lies = card::pane_edge(&look).gain(1. - plan.open);
@@ -489,7 +522,7 @@ pub(super) fn paint_card(
         Kind::Image => picture(&plan, board.media.picture(id), &look, window, cx),
         Kind::File { size } => file(&plan, face, size, &look, window, cx),
     }
-    edge(&plan, frame, &look, window);
+    edge(&plan, frame, written, &look, window);
 }
 
 /// What lies over a card and moves by itself: a page on its way, and what an
@@ -518,7 +551,8 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
         && plan.head >= size::badge()
         && (used || frame.over && run.is_none());
     let watching = board.watches.get(&id).filter(|_| run.is_none() && !tools);
-    if watching.is_none() && !loads && run.is_none() && !tools {
+    let maker = board.makers.get(&id).filter(|_| run.is_none() && !tools);
+    if watching.is_none() && maker.is_none() && !loads && run.is_none() && !tools {
         return None;
     }
     let rise = px(motion::lift_by() * frame.lift);
@@ -555,6 +589,11 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
                         .text_color(look.ink.secondary)
                         .child(value.clone()),
                 )
+        }))
+        .children(maker.map(|maker| {
+            // The card's name goes on under it.
+            let ground = div().flex_none().bg(look.tone.raised).pl(space::s8());
+            ground.child(MakerMark::new(*maker).size(plan.mark()))
         }))
         .children(tools.then(|| tools_for(id, used, plan.head, board, &look)))
         .children(run.map(|(state, words)| {

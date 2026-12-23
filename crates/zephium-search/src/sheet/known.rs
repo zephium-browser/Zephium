@@ -3,17 +3,19 @@
 //! that comes with the app, and whatever else is asked one day. A sheet takes
 //! what it lacks, and never lets go of what it has.
 
-use super::{Clip, Jump, Page, Sheet, Shot};
+use super::{same, Clip, Jump, Page, Sheet, Shot};
 use url::Url;
 
 /// One figure worth seeing before anything is read.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Figure {
     pub value: String,
     /// What it counts, or who gives it.
     pub note: String,
     /// The site it is from.
     pub of: Option<Url>,
+    /// The words that find what it is told of.
+    pub ask: Option<String>,
 }
 
 /// Every part may be missing. One that is not sure is left out.
@@ -89,7 +91,10 @@ impl Sheet {
             }
         }
         // Parts of its own place stand before what is said elsewhere.
-        self.jumps.sort_by_key(|jump| jump.at.is_some());
+        let is_outside = |jump: &Jump| jump.at.is_some() || super::names::is_posts(&jump.name);
+        self.jumps.sort_by_key(is_outside);
+        let name = &self.name;
+        self.jumps.retain(|jump| !same(&jump.name, name));
         if self.shots.is_empty() {
             self.shots = known.shots;
         }
@@ -110,7 +115,7 @@ fn what_is_there_stays_and_only_gaps_are_filled() {
     let figure = |value: &str| Figure {
         value: value.into(),
         note: "Rating".into(),
-        of: None,
+        ..Figure::default()
     };
     let jump = |name: &str, at: Option<Url>| Jump {
         id: name.into(),

@@ -3839,6 +3839,7 @@ fn failure_reason(failure: wry::NavigationFailure) -> NavigationFailureReason {
         wry::NavigationFailure::Blocked => NavigationFailureReason::Blocked(
             zephium_core::ports::engine::NavigationBlockReason::FilterLists,
         ),
+        wry::NavigationFailure::SignIn => NavigationFailureReason::SignIn,
         wry::NavigationFailure::Other => NavigationFailureReason::Other,
     }
 }

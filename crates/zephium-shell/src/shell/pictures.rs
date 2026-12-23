@@ -14,12 +14,14 @@ use super::*;
 use zephium_ui::Appearance;
 
 mod answers;
+mod blank;
 mod evening;
 mod extensions;
 mod field;
 mod first;
 mod library;
 mod search;
+mod sessions;
 mod settings;
 mod tools;
 mod window;
@@ -61,6 +63,7 @@ const SCENES: &[(&str, Play)] = &[
     ("bell", tools::bell),
     ("evening", evening::evening),
     ("morning", evening::morning),
+    ("names", evening::names),
     ("given", evening::given),
     ("library-history", library::history),
     ("library-downloads", library::downloads),
@@ -79,8 +82,10 @@ const SCENES: &[(&str, Play)] = &[
     ("looks", settings::looks),
     ("moves", settings::moves),
     ("settings", settings::scenes),
+    ("blank", blank::scenes),
     ("window", window::scenes),
     ("extensions", extensions::scenes),
+    ("sessions", sessions::scenes),
     ("added", extensions::places),
 ];
 

@@ -15,8 +15,11 @@ const WIDE: f32 = 1028.;
 /// The pages, in one column with one edge for the eye to follow.
 const LIST: f32 = 664.;
 /// A narrower search has no room for anything beside its pages.
-const BOTH: f32 = 820.;
+const BOTH: f32 = 780.;
 const LEAST: f32 = 420.;
+/// What is known of a thing stands beside its words with this much room, and
+/// else under them.
+const KNOWN: f32 = 280.;
 /// The most a card is wide, and the least before a row holds fewer.
 const CARD: f32 = 508.;
 const THIN: f32 = 220.;
@@ -104,6 +107,12 @@ impl Breadth {
     /// Nothing stands beside the pages.
     pub fn is_one(self) -> bool {
         self.columns == 2
+    }
+
+    /// How wide what is known of a thing is beside its words. Without it that
+    /// stands under them, in all the width.
+    pub fn known(self) -> Option<f32> {
+        (!self.is_one() && self.side >= KNOWN).then_some(self.side)
     }
 
     /// How many cards stand in a row, and how wide each is, when there are
@@ -317,7 +326,7 @@ fn spread(plan: &SheetPlan, of: Cards, mut y: f32, place: &mut SheetPlace) {
         // Under a card it is that near, and under the ways not so near.
         y += if plan.pages.len() > own { 8. } else { PAD + 8. };
         place.foot = line(&plan.foot, -PAD, y, width, 4., FOOT);
-        y += FOOT;
+        y = place.foot.last().map_or(y, |r| r.end().y);
     }
     let Breadth { side, columns, .. } = plan.breadth;
     let mut ends = vec![y + APART - PAD; columns];
@@ -450,10 +459,9 @@ fn thing(plan: &SheetPlan, mut y: f32, place: &mut SheetPlace) -> f32 {
             None => place.words = at,
         }
         let end = y + words;
-        let (x, top, wide) = if breadth.is_one() {
-            (0., end + 14., width)
-        } else {
-            (width - breadth.side, y, breadth.side)
+        let (x, top, wide) = match breadth.known() {
+            Some(known) => (width - known, y, known),
+            None => (0., end + 14., width),
         };
         y = end;
         if plan.facts > 0. {
@@ -532,8 +540,8 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
     if !plan.foot.is_empty() {
         left += 8.;
         let x = if plan.pages.is_empty() { 0. } else { MARK } - PAD;
-        place.foot = line(&plan.foot, x, left, breadth.list, 4., FOOT);
-        left += FOOT;
+        place.foot = line(&plan.foot, x, left, list, 4., FOOT);
+        left = place.foot.last().map_or(left, |r| r.end().y);
     }
     if open {
         let at = Point::new(SLIM + BESIDE, top);
@@ -933,7 +941,17 @@ mod tests {
         let foot = seen.foot[0].end().y;
         let under = seen.shots.iter().chain([&seen.words, &seen.facts]);
         assert!(under.clone().all(|r| r.origin.y > foot && r.size.x <= SLIM));
-        for sheet in [&open, &seen] {
+        // More of what can be done with it takes a second line there.
+        let many = sheet(&SheetPlan {
+            beside: Point::new(928., 696.),
+            shots: vec![1.5; 5],
+            foot: vec![90.; 6],
+            ..plan()
+        });
+        let last = many.foot[5];
+        assert!(last.origin.y > many.foot[0].origin.y && last.end().x <= SLIM);
+        assert!(many.shots.iter().all(|r| r.origin.y > last.end().y));
+        for sheet in [&open, &seen, &many] {
             let rects = all(sheet).into_iter().map(|(_, r)| r);
             for rect in rects.chain([sheet.words, sheet.facts]) {
                 assert!(!rect.overlaps(sheet.beside));

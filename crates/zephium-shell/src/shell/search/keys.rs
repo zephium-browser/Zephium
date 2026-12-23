@@ -203,6 +203,16 @@ impl SearchLayer {
                     cx.emit(Again(next, zephium_search::Depth::Engine));
                 }
             }
+            // What has no page here is looked for by its name.
+            Spot::Page(_) | Spot::Mark(_) | Spot::Side(..) if self.ask_of(spot).is_some() => {
+                if let Some(query) = self.ask_of(spot) {
+                    let next = Search {
+                        query: query.into(),
+                        mode: Mode::Everything,
+                    };
+                    cx.emit(Again(next, zephium_search::Depth::Engine));
+                }
+            }
             // A picture whose page is not known leads to the engine's own.
             Spot::Shot(_) if !self.has_page(spot) => {
                 if let Some(page) = self.engine_pictures() {
@@ -302,6 +312,20 @@ impl SearchLayer {
         }
     }
 
+    /// The words that find what is told of without a page.
+    fn ask_of(&self, spot: Spot) -> Option<String> {
+        let sheet = self.sheet()?;
+        match spot {
+            Spot::Page(i) => sheet.pages.get(i)?.ask.clone(),
+            Spot::Mark(i) => sheet.figures.get(i)?.ask.clone(),
+            Spot::Side(g, i) => match self.laid.sides.get(g)?.0 {
+                Beside::Wares => sheet.wares.get(i)?.ask.clone(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The page behind something, if it has one.
     pub(super) fn thing(&self, spot: Spot) -> Option<Thing<'_>> {
         if let Spot::Held(row, i) = spot {
@@ -311,7 +335,7 @@ impl SearchLayer {
         let sheet = self.sheet()?;
         Some(match spot {
             Spot::Page(i) => {
-                let page = sheet.pages.get(i)?;
+                let page = sheet.pages.get(i).filter(|page| page.ask.is_none())?;
                 (key(&page.id), &page.url, page.title.clone().into(), None)
             }
             Spot::Meet(i) => {
@@ -348,7 +372,7 @@ impl SearchLayer {
                     let offer = sheet.offers.get(i)?;
                     (key(&offer.id), &offer.url, offer.shop.clone().into(), None)
                 }
-                Beside::Asks => return None,
+                Beside::Wares | Beside::Asks => return None,
             },
             Spot::Name
             | Spot::Foot(_)

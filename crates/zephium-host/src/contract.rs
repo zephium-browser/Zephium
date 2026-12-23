@@ -122,6 +122,8 @@ pub struct ShownWorkspace {
 #[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceRow {
     pub site: Option<String>,
+    /// What its first pages are called.
+    pub pages: Vec<Arc<str>>,
     pub opened_ms: Option<i64>,
     pub hint: Option<Arc<str>>,
     pub id: WorkspaceId,
@@ -134,6 +136,7 @@ impl From<&Workspace> for WorkspaceRow {
     fn from(w: &Workspace) -> Self {
         Self {
             site: w.site.clone(),
+            pages: w.pages.clone(),
             opened_ms: w.opened_ms,
             id: w.id,
             space: w.space,
@@ -159,6 +162,9 @@ pub struct Attention {
 
 #[derive(Clone)]
 pub struct CanvasView {
+    /// Cards that went to another workspace while this one was open. Their
+    /// pages live on there.
+    pub(crate) moved: Arc<BTreeMap<CardId, Scope>>,
     pub closed: Arc<[zephium_core::product::ClosedPage]>,
     pub revision: Revision,
     pub scope: Scope,
@@ -279,6 +285,11 @@ pub enum Ask {
     Draft(FieldPlace, String),
     Position(ItemId, String, PagePosition),
     Place(Vec<(CardId, Bounds)>),
+    /// A note takes the room its words need, which is no step to undo.
+    Grow(CardId, u16),
+    /// Pages of other workspaces move into the open one, which takes this
+    /// name if it has none.
+    TakeIn(Vec<(WorkspaceId, CardId)>, String),
     Background(String),
     Reopen(CardId, Revision),
     Remove(Vec<CardId>),
@@ -604,6 +615,7 @@ impl Window {
                     | Ask::RenameRow(..)
                     | Ask::ReorderRow { .. }
                     | Ask::Place(_)
+                    | Ask::Grow(..)
                     | Ask::Remove(_)
                     | Ask::Undo
                     | Ask::BringBack(_)

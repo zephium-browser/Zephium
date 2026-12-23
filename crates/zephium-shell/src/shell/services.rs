@@ -51,12 +51,12 @@ pub(super) struct Services {
     pub(super) anchors: Vec<(Option<zephium_core::ids::ExtensionInstallId>, Mark)>,
     closing: Vec<(ExtensionBrowserRequestId, CardId)>,
     pub(super) own: super::extension_pages::Known,
-    consent: Option<Consent>,
+    pub(super) consent: Option<Consent>,
     pub(super) actions: Option<Arc<ExtensionActionSnapshot>>,
     pub(super) store: super::store_page::StorePage,
 }
 
-struct Consent {
+pub(super) struct Consent {
     request: u64,
     title: String,
     details: String,

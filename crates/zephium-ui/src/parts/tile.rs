@@ -5,16 +5,16 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderImage, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled,
-    StyledImage as _, Window,
+    div, img, px, AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, RenderImage, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled, StyledImage as _, Window,
 };
 
 use super::place::apart;
 use super::{Handler, Held, Pointer, Touch, Typed as _};
 use crate::material::{edge_layer, focus_ring, Lit as _, Reach, Relief};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{radius, size, space, text, ActiveLook as _, Depth};
+use crate::tokens::{radius, size, space, text, ActiveLook as _, Depth, Look};
 
 /// The least width of one.
 fn least() -> Pixels {
@@ -119,6 +119,53 @@ fn fill(picture: Arc<RenderImage>, round: Pixels) -> impl IntoElement {
         .rounded(round)
 }
 
+/// The colour of a site's icon, where it has one.
+fn colour(icon: &RenderImage) -> Option<Hsla> {
+    let (mut sum, mut all) = ([0u32; 3], 0);
+    // Its pixels are blue, green, red and how much is seen.
+    for pixel in icon.as_bytes(0)?.as_chunks::<4>().0.iter().step_by(3) {
+        let [b, g, r, seen] = [pixel[0], pixel[1], pixel[2], pixel[3]].map(u32::from);
+        let strong = r.max(g).max(b) - r.min(g).min(b);
+        if seen > 200 && strong > 60 {
+            sum = [sum[0] + r, sum[1] + g, sum[2] + b];
+            all += 1;
+        }
+    }
+    (all > 12).then(|| crate::tokens::met(sum.map(|part| (part / all) as u8)))
+}
+
+/// What stands for a page as long as there is no picture of it: its site's
+/// icon on the icon's own colour, in the middle of all but what is `under`.
+pub fn stand_in(
+    icon: Option<Arc<RenderImage>>,
+    name: &str,
+    (round, under): (Pixels, Pixels),
+    look: &Look,
+) -> AnyElement {
+    div()
+        .size_full()
+        .pb(under)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(round)
+        .when_some(icon.as_deref().and_then(colour), |el, ink| {
+            el.bg(ink.opacity(0.14))
+        })
+        .child(match icon {
+            Some(icon) => img(icon)
+                .size(size::control_m())
+                .rounded(radius::row())
+                .into_any_element(),
+            None => div()
+                .step(text::heading())
+                .text_color(look.ink.tertiary)
+                .child(super::marks::first_letter(name))
+                .into_any_element(),
+        })
+        .into_any_element()
+}
+
 impl RenderOnce for Tile {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
@@ -140,19 +187,7 @@ impl RenderOnce for Tile {
                 picture: Some(picture),
                 ..
             } => fill(picture, round).into_any_element(),
-            Shown::Page { icon, name, .. } => middle()
-                .child(match icon {
-                    Some(icon) => img(icon)
-                        .size(size::control_m())
-                        .rounded(radius::row())
-                        .into_any_element(),
-                    None => div()
-                        .step(text::heading())
-                        .text_color(look.ink.tertiary)
-                        .child(super::marks::first_letter(&name))
-                        .into_any_element(),
-                })
-                .into_any_element(),
+            Shown::Page { icon, name, .. } => stand_in(icon, &name, (round, px(0.)), &look),
             Shown::Folder(inside) if inside.is_empty() => middle()
                 .child(
                     Glyph::new(Sign::Folder)
@@ -170,7 +205,12 @@ impl RenderOnce for Tile {
                         .min_w_0()
                         .rounded(radius::row())
                         .when(picture.is_some(), |el| el.bg(look.fill.quiet))
-                        .children(picture.flatten().map(|p| fill(p, radius::row())))
+                        .relative()
+                        .children(picture.flatten().map(|p| {
+                            // Its own height never stretches the line.
+                            let seen = div().absolute().inset_0();
+                            seen.child(fill(p, radius::row()))
+                        }))
                 };
                 let lines = [(); 2].map(|()| {
                     let line = div().flex().flex_1().min_h_0().gap(space::s6());
@@ -213,17 +253,20 @@ impl RenderOnce for Tile {
                     .when(self.ring, |el| el.child(focus_ring(round, &look)))
                     .when(here && !self.actions.is_empty(), |el| {
                         el.child(
-                            apart(div())
-                                .absolute()
-                                .top(space::s6())
-                                .right(space::s6())
-                                .flex()
-                                .gap(space::s2())
-                                .p(space::s2())
-                                .bg(look.tone.overlay)
-                                .shadow(look.shadow(Depth::Control))
-                                .lit(radius::groove(), look.edge(Relief::Raised, Reach::Control))
-                                .children(self.actions),
+                            // What is lit places itself, so its place is around it.
+                            div().absolute().top(space::s6()).right(space::s6()).child(
+                                apart(div())
+                                    .flex()
+                                    .gap(space::s2())
+                                    .p(space::s2())
+                                    .bg(look.tone.overlay)
+                                    .shadow(look.shadow(Depth::Control))
+                                    .lit(
+                                        radius::groove(),
+                                        look.edge(Relief::Raised, Reach::Control),
+                                    )
+                                    .children(self.actions),
+                            ),
                         )
                     }),
             )

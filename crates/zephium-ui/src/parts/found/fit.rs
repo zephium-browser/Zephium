@@ -92,7 +92,9 @@ fn fitted(
 }
 
 const GOES_ON: char = '…';
-const LOOSE: [char; 12] = [' ', ',', ';', ':', '-', '–', '—', '(', '·', '•', '&', '.'];
+const LOOSE: [char; 13] = [
+    ' ', ',', ';', ':', '-', '–', '—', '(', '·', '•', '&', '.', '|',
+];
 
 /// One word less. False when only one is left.
 fn shorten(text: &mut String) -> bool {
@@ -112,7 +114,8 @@ fn shorten(text: &mut String) -> bool {
 /// `text` as far as `end`, or all of it. `None` when it can stay as it is.
 fn cut(text: &str, end: Option<usize>, prose: bool) -> Option<String> {
     // Prose that ends without a stop was cut before it came here.
-    let open = !text.ends_with(['.', '!', '?', '"', '”', '»', '’', ')', ':']);
+    let open =
+        text.ends_with("...") || !text.ends_with(['.', '!', '?', '"', '”', '»', '’', ')', ':']);
     if end.is_none() && !(open && prose) {
         return None;
     }
@@ -123,7 +126,11 @@ fn cut(text: &str, end: Option<usize>, prose: bool) -> Option<String> {
     {
         return Some(text[..at].to_owned());
     }
-    end?;
+    if end.is_none() {
+        let mut out = text.trim_end_matches([GOES_ON, '.', ' ']).to_owned();
+        out.push(GOES_ON);
+        return leave_begun(&mut out).then_some(out);
+    }
     let whole =
         text[room.len()..].starts_with(char::is_whitespace) || room.ends_with(char::is_whitespace);
     let mut out = room.trim_end_matches(LOOSE).to_owned();
@@ -139,7 +146,22 @@ fn cut(text: &str, end: Option<usize>, prose: bool) -> Option<String> {
         // A single word longer than the place is all there is to show.
         shorten(&mut out);
     }
+    if prose {
+        leave_begun(&mut out);
+    }
     Some(out)
+}
+
+/// A clause that has only begun says nothing: "…, founded by". False when
+/// there is none.
+fn leave_begun(out: &mut String) -> bool {
+    let begun = |at: &usize| out.len() - at < 28 && at * 4 >= out.len() * 3;
+    let Some(at) = out.rfind(", ").filter(begun) else {
+        return false;
+    };
+    out.truncate(at);
+    out.push(GOES_ON);
+    true
 }
 
 /// Where the last sentence that ends within `most` bytes ends.
@@ -205,11 +227,17 @@ fn a_text_ends_with_a_sentence_or_a_whole_word() {
     assert_eq!(cut(stopped, None, true).as_deref(), want);
     let stopped = "The tower is open every day. Its last lift leaves at";
     assert_eq!(cut(stopped, None, true).as_deref(), want);
-    let one = "Its last lift leaves at half past ten, and…";
+    let one = "Its last lift leaves at half past ten…";
     assert_eq!(cut(one, None, true), None);
+    // A clause had only begun, whoever cut it.
+    let begun = "It makes and sells furniture, lamps and food in many countries, founded by a boy";
+    let want = Some("It makes and sells furniture, lamps and food in many countries…");
+    assert_eq!(cut(begun, end(begun, "by a"), true).as_deref(), want);
+    let stopped = "It makes and sells furniture, lamps and food in many countries, founded by...";
+    assert_eq!(cut(stopped, None, true).as_deref(), want);
     // None of these ends anything.
     let names = "It was built by G. Eiffel for St. Denis, e.g. Paris, in two years and more";
-    let want = Some("It was built by G. Eiffel for St. Denis, e.g. Paris, in two…");
+    let want = Some("It was built by G. Eiffel for St. Denis, e.g. Paris…");
     assert_eq!(cut(names, end(names, "two ye"), true).as_deref(), want);
     let said = "He called it “the basis of all progress.” Later he went home again";
     let want = Some("He called it “the basis of all progress.”");

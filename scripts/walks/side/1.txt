@@ -1,0 +1,40 @@
+# Every page has its row, in an order that stays.
+key secondary-t
+type {site}/long
+key enter
+expect title Long walk
+key secondary-t
+type {site}/words?1
+key enter
+expect title Words
+key secondary-t
+type {site}/words?2
+key enter
+expect rows 3
+key secondary-t
+type {site}/words?3
+key enter
+expect rows 4
+key secondary-t
+type {site}/words?4
+key enter
+expect rows 5
+key secondary-t
+type {site}/words?5
+key enter
+expect rows 6
+key secondary-t
+type {site}/words?6
+key enter
+expect rows 7
+key secondary-t
+type {site}/words?7
+key enter
+expect rows 8
+key secondary-t
+type {site}/words?8
+key enter
+expect rows 9
+expect first-row Long walk
+wait 600
+photo nine

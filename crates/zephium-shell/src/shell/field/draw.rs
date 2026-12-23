@@ -28,6 +28,7 @@ use crate::shell::{view, Place, Shell};
 const HINT: &str = "Search, open or ask";
 const PRIVATE_HINT: &str = "Search or open";
 const ASK_HINT: &str = "Ask or hand over anything";
+const GOES_ON: &str = "Your search goes on once you answer";
 
 /// The most rows it shows at once.
 const ROWS: usize = 9;
@@ -154,7 +155,7 @@ impl Shell {
         };
         let (rest, end) = self.rest(over_page, cx);
         let extensions = self.extension_buttons(hang.bounds(), cx);
-        let end = match (self.private_mark(cx).or(extensions), end) {
+        let end = match (extensions, end) {
             (Some(mark), end) => Some(
                 div()
                     .flex()
@@ -525,6 +526,8 @@ impl Shell {
         let own = info
             .filter(|_| page)
             .and_then(|i| zephium_core::navigation::extension_page(&i.url));
+        // The engine wanted something first, and this is why its page is here.
+        let waits = self.waits_on(id);
         let (words, detail) = match address {
             _ if own.is_some() => (board.site_words(&own.unwrap_or_default()).to_string(), None),
             Some(address) => {
@@ -535,11 +538,12 @@ impl Shell {
             }
             None => (card.title.clone(), None),
         };
+        let goes_on = waits.then(|| GOES_ON.to_owned());
         Some(Rest {
             lead,
             words: words.into(),
-            detail: detail.map(SharedString::from),
-            aside: page,
+            detail: goes_on.or(detail).map(SharedString::from),
+            aside: page && !waits,
             hint: false,
             keys: None,
         })

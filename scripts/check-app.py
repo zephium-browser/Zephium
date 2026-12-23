@@ -16,6 +16,7 @@ import time
 # Other scripts run this file by its path, without its folder to import from.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_outside
+import check_sessions
 import check_windows
 import check_quit
 
@@ -37,6 +38,22 @@ color:#174c42;border:0;border-radius:8px;font:18px/48px system-ui;text-align:cen
 <button style="top:260px" onclick="window.open('/window')">Open the map</button>
 <button style="top:320px" onclick="document.title=confirm('Keep this walk?')?'Kept':'Discarded'">Keep walk</button>
 <button style="top:380px" onclick="document.title=prompt('Name this walk','Cliffs')??'Skipped'">Name walk</button>"""
+
+
+def paper():
+    """The least a reader takes for a document, one line of it for each mile."""
+    lines = b"".join(b"(Mile %d, and then the coast.) Tj T* " % n for n in range(1, 13))
+    words = b"BT /F 14 Tf 60 720 Td 40 TL " + lines + b"ET"
+    parts = (b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+             b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>",
+             b"<</Length %d>>stream\n%s\nendstream" % (len(words), words),
+             b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>")
+    data, at = b"%PDF-1.4\n", []
+    for n, part in enumerate(parts, 1):
+        at.append(len(data))
+        data += b"%d 0 obj%s endobj\n" % (n, part)
+    table = b"".join(b"%010d 00000 n \n" % n for n in at)
+    return data + b"xref\n0 6\n0000000000 65535 f \n%strailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % (table, len(data))
 
 
 # Only fake values. The browser reports fixed outcomes, never form contents.
@@ -134,6 +151,21 @@ class Site(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == "/locked":
+            # Opens for nobody, and has nothing to say to who leaves again.
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="Fixture"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/paper.pdf":
+            data = paper()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path == "/quit/loading/0":
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
@@ -219,6 +251,16 @@ class Site(http.server.BaseHTTPRequestHandler):
             <button id="listen" style="top:230px" onclick="sample.play().catch(e => document.title = e.name)">Play recording</button>
             <aside id="banner" style="padding:24px 48px;background:white">Weekly bulletin</aside>
             <audio id="sample" loop src="data:audio/wav;base64,""" + recording() + b""""></audio>"""
+        elif self.path.split("?")[0] == "/words":
+            # The page itself says which of its words is selected.
+            data = b"<!doctype html><title>Words</title><style>p{margin:0;padding:24px}</style>" + b"".join(
+                b"<p data-n='%d'>Mile %d, and then the coast.</p>" % (n, n) for n in range(1, 13)) + b"""<script>
+                document.onselectionchange = () => {
+                    const at = getSelection();
+                    const mile = at.rangeCount && !at.isCollapsed && at.anchorNode.parentElement.dataset.n;
+                    if (mile) document.title = `Mile ${mile} ${at}`;
+                };
+                </script>"""
         elif self.path == "/long":
             # Tall enough to scroll, with the place written down its side.
             data = (SITE.split(b"<a ")[0].replace(b"Field notes", b"Long walk")
@@ -399,7 +441,10 @@ PARTS = {
     ),
     "evening": (
         "programs let in", "work given away", "work reported", "work is one day",
-        "only the question waits", "looked at and done", "taken back",
+        "only the question waits", "answered from the task", "looked at and done", "taken back",
+    ),
+    "start": (
+        "taken in",
     ),
     "watch": (
         "watch saved", "watch baseline", "watch changed", "watch seen",
@@ -434,6 +479,16 @@ PARTS = {
     ),
     "map": (
         "search map", "searches come back",
+    ),
+    "sessions": (
+        "agents found", "it asks", "early key is no answer", "answered with a key", "it is ready", "changes told",
+        "its page is found", "its page is on the canvas", "back with one key", "can be taken back", "taken back",
+        "no change is left",
+        "works again", "stopped", "a question", "chosen", "asks to delete", "refused",
+        "asks to test", "the same is not asked again", "more than the same is asked", "asks to change",
+        "no yes to what is not shown", "answered where all is shown", "many steps done", "limit reached",
+        "it quit", "goes on after it quit", "five at once", "all ready",
+        "the first is at work", "the second waits", "the second starts after the first", "the agent has what was given", "still there",
     ),
     "live": (
         "live search 1",
@@ -493,6 +548,7 @@ def report(out, log, status, samples, windows, *, camera=True):
     elapsed = "missing"
     # WebKit prints this once when a download is refused: no destination means
     # an empty path. The check refuses one download, so a second line counts.
+    only = os.getenv("ZEPHIUM_CHECK_ONLY")
     log = log.replace("sandbox_extension_issue_file failed for : 2 (No such file or directory)\n", "", 1)
     # A list that asks for a page that fails has its two lines about it, no more.
     for _ in range(log.count("\nPASS failed\n")):
@@ -509,12 +565,13 @@ def report(out, log, status, samples, windows, *, camera=True):
             steps.setdefault(run, []).append(f"{what} {int(ms) / 1000:.1f} s")
         elif re.match(r"extension [a-p]{32} ", line):
             continue  # What an extension writes about itself.
+        elif only == "sessions" and re.fullmatch(r"agent session=\w+ provider=\w+ (phase=|exit |handshake_ms=|failed step=|stderr=).*", line):
+            continue  # Two of them fail on purpose, and the steps tell which.
         elif any(s in line.lower() for s in TROUBLE):
             # Keep diagnostics categorical. Never persist URLs, paths or arbitrary site text.
             errors.append(next((term for term in ("panic", "shutdown", "cleanup", "workspace", "policy", "page", "window", "profile") if term in line.lower()), "other"))
     if status != 0:
         failures.append(f"process exit {status}")
-    only = os.getenv("ZEPHIUM_CHECK_ONLY")
     if only and only != "quit" and only not in PARTS:
         failures.append("no such part")
         required = ()
@@ -729,6 +786,8 @@ def environment(out, *, camera=True, quit_kind=None, site_type=Site):
         # What asks the real web goes the way an ordinary window goes.
         if "ZEPHIUM_CHECK_ERRANDS" in env or env.get("ZEPHIUM_CHECK_ONLY") in ("live", "asks"):
             env.pop("ZEPHIUM_SEARCH_ORIGIN")
+        if env.get("ZEPHIUM_CHECK_ONLY") == "sessions":
+            env.update(check_sessions.prepare(out))
         for server in (other, site):
             threading.Thread(target=server.serve_forever, args=(0.05 if quit_kind else 0.5,), daemon=True).start()
         try:

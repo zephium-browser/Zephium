@@ -2,7 +2,7 @@ mod date;
 mod health;
 mod languages;
 mod page;
-mod row;
+pub(crate) mod row;
 mod server;
 pub(crate) mod shown;
 mod stream;

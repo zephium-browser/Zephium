@@ -308,6 +308,12 @@ impl Surfaces {
             m.borrow_mut().reload(id)
         }
     }
+    /// Whether the page could be turned silent, or loud again.
+    pub fn mute(&mut self, id: CardId, muted: bool) -> bool {
+        let main = self.main.as_ref();
+        let done = zephium_core::ports::engine::NativeDispatch::Scheduled;
+        main.is_some_and(|m| m.borrow_mut().mute(id, muted) == done)
+    }
     pub fn leave_screen(&self, id: CardId, request: u64) {
         if let Some(m) = &self.main {
             m.borrow().leave_screen(id, request)
@@ -365,6 +371,10 @@ impl Surfaces {
             Some(m) => link.fill_password(&mut m.borrow_mut(), id, filling),
             None => Err("This page can’t be filled in."),
         }
+    }
+    /// The page of a card that is open in this window.
+    pub fn item(&self, id: CardId) -> Option<zephium_core::ids::ItemId> {
+        Some(self.main.as_ref()?.borrow().resident(id)?.item)
     }
     pub(crate) fn owns_item(&self, id: CardId, item: zephium_core::ids::ItemId) -> bool {
         self.main
@@ -432,6 +442,10 @@ impl Surfaces {
                 .resident(id)
                 .is_some_and(|p| p.stage == stage && p.presented == Some(nav))
         })
+    }
+    /// See [`Surfaces::covered`].
+    pub fn covered(&self, id: CardId) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        self.main.as_ref()?.borrow().covered(id)
     }
     pub fn capture(&self, id: CardId) -> bool {
         self.main

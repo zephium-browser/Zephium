@@ -3,8 +3,6 @@ use indexmap::IndexMap;
 use zephium_core::preferences::{Preference as P, PreferenceValue as V};
 use zephium_host::contract::SettingChange;
 
-pub(super) const SHORT: usize = 6;
-pub(super) const MORE: RowKey = RowKey::Item(OutlineKey::Slot(1));
 pub(super) const SYMBOLS: [(&str, Sign); 5] = [
     ("Folder", Sign::Folder),
     ("Book", Sign::Book),
@@ -16,7 +14,6 @@ pub(super) const SYMBOLS: [(&str, Sign); 5] = [
 #[derive(Default, Clone, Copy)]
 struct Choice {
     closed: bool,
-    all: bool,
     symbol: usize,
 }
 
@@ -38,7 +35,8 @@ impl Outline {
                         key.parse().ok()?,
                         Choice {
                             closed: n & 1 != 0,
-                            all: n & 2 != 0,
+                            // The second bit once told a list cut short from
+                            // a whole one.
                             symbol: n >> 2,
                         },
                     ))
@@ -76,12 +74,7 @@ impl Shell {
         if !self.store.link.private {
             let value = rows
                 .iter()
-                .map(|(key, c)| {
-                    format!(
-                        "{key} {}",
-                        c.symbol * 4 + usize::from(c.all) * 2 + usize::from(c.closed)
-                    )
-                })
+                .map(|(key, c)| format!("{key} {}", c.symbol * 4 + usize::from(c.closed)))
                 .collect::<Vec<_>>()
                 .join("\n");
             self.enqueue(m::Ask::Set(SettingChange::Set(
@@ -102,99 +95,14 @@ impl Shell {
         if key == workspace_key(id) {
             self.side.cursor = Some(key);
             self.choose(id, |c| c.closed = !c.closed, cx);
-        } else if key == MORE {
-            self.side.cursor = if self.side.outline.choice(id).all {
-                Some(MORE)
-            } else {
-                self.store
-                    .state
-                    .canvas
-                    .outline
-                    .get(SHORT)
-                    .copied()
-                    .map(card_key)
-            };
-            self.choose(
-                id,
-                |c| {
-                    c.closed = false;
-                    c.all = !c.all
-                },
-                cx,
-            );
         }
     }
 
-    /// What lies in the workspace in front, in its order. A program from
-    /// outside is here while it works; what it left stands for itself.
-    fn outline(&self) -> std::borrow::Cow<'_, [CardId]> {
-        let all = &self.store.state.canvas.outline;
-        let gone = |id: &CardId| self.guest(*id).is_some_and(|guest| guest.is_none());
-        if all.iter().any(gone) {
-            all.iter().copied().filter(|id| !gone(id)).collect()
-        } else {
-            all.as_ref().into()
+    pub(super) fn fill_outline(&self, row: &mut SidebarRow, id: WorkspaceId) {
+        row.inside = self.outline_rows(&self.store.state.canvas.outline);
+        if !row.inside.is_empty() {
+            row.arrow = Some(!self.side.outline.choice(id).closed);
         }
-    }
-
-    pub(super) fn more_label(&self, id: WorkspaceId) -> Option<String> {
-        let len = self.outline().len();
-        (len > SHORT).then(|| {
-            if self.side.outline.choice(id).all {
-                "Show fewer".to_owned()
-            } else {
-                format!("{} more", len - SHORT)
-            }
-        })
-    }
-
-    pub(super) fn fill_outline(
-        &self,
-        row: &mut SidebarRow,
-        id: WorkspaceId,
-        active: Option<CardId>,
-    ) {
-        let choice = self.side.outline.choice(id);
-        let outline = &self.outline();
-        if outline.is_empty() {
-            return;
-        }
-        let open = !choice.closed;
-        row.arrow = Some(open);
-        if outline.len() <= SHORT {
-            row.inside = self.outline_rows(outline, &row.name);
-            return;
-        }
-        if choice.all {
-            row.inside = self.outline_rows(outline, &row.name);
-        } else {
-            // Choose by recency, then keep the person's manual order.
-            let mut ids = Vec::with_capacity(SHORT);
-            for &key in active
-                .iter()
-                .chain(self.recent.iter())
-                .chain(outline.iter())
-            {
-                if !ids.contains(&key) && outline.contains(&key) {
-                    ids.push(key);
-                }
-                if ids.len() == SHORT {
-                    break;
-                }
-            }
-            ids.sort_by_key(|key| outline.iter().position(|v| v == key));
-            row.inside = self.outline_rows(&ids, &row.name);
-        }
-        let Some(label) = self.more_label(id) else {
-            return;
-        };
-        let mut more = SidebarRow::new(
-            MORE,
-            label,
-            Lead::Sign(if choice.all { Sign::Up } else { Sign::Down }),
-        );
-        more.described = true;
-        row.inside.push(more);
     }
 
     pub(super) fn workspace_lead(&self, w: &WorkspaceRow, name: &SharedString) -> Lead {
@@ -223,39 +131,77 @@ impl Shell {
         icon.or(current)
             .map_or_else(|| Lead::Letter(name.clone()), Lead::Picture)
     }
+}
 
-    pub(super) fn distinguish(&self, rows: &mut [SidebarRow], workspaces: &[WorkspaceRow]) {
-        let mut groups: HashMap<SharedString, Vec<usize>> = HashMap::new();
-        for (i, row) in rows.iter().enumerate() {
-            groups.entry(row.name.clone()).or_default().push(i);
-        }
-        for group in groups.values().filter(|v| v.len() > 1) {
-            let details: Vec<_> = group
-                .iter()
-                .map(|&i| {
-                    let w = &workspaces[i];
-                    let date = w
-                        .opened_ms
-                        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-                        .and_then(|t| {
-                            short_day(&t.to_zoned(jiff::tz::TimeZone::system()).date().to_string())
-                        });
-                    (w.site.clone(), date)
-                })
-                .collect();
-            for (at, &i) in group.iter().enumerate() {
-                let (site, date) = &details[at];
-                let detail = if site.is_some()
-                    && details.iter().filter(|v| v.0 == *site).count() == 1
-                {
-                    site.as_ref().map(|v| self.board.borrow().site_words(v))
-                } else if date.is_some() && details.iter().filter(|v| v.1 == *date).count() == 1 {
-                    date.clone()
-                } else {
-                    Some(format!("{} of {}", at + 1, group.len()).into())
-                };
-                rows[i].end = detail;
-            }
+/// Workspaces that are called the same get the name of a page only one of
+/// them has, or else the day they were opened. What is the same in both is
+/// not counted out.
+pub(super) fn distinguish(rows: &mut [SidebarRow], workspaces: &[WorkspaceRow]) {
+    let mut groups: HashMap<SharedString, Vec<usize>> = HashMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        groups.entry(row.name.clone()).or_default().push(i);
+    }
+    let day = |w: &WorkspaceRow| {
+        let opened = jiff::Timestamp::from_millisecond(w.opened_ms?).ok()?;
+        let day = opened.to_zoned(jiff::tz::TimeZone::system()).date();
+        short_day(&day.to_string())
+    };
+    for (name, group) in groups.iter().filter(|(_, group)| group.len() > 1) {
+        let same = || group.iter().map(|&i| &workspaces[i]);
+        for &i in group {
+            let w = &workspaces[i];
+            let alone = |title: &Arc<str>| {
+                **title != **name && same().filter(|w| w.pages.contains(title)).count() == 1
+            };
+            let page = w.pages.iter().find(|title| alone(title));
+            let own_day =
+                || day(w).filter(|own| same().filter_map(day).filter(|d| d == own).count() == 1);
+            rows[i].end = page.map(|title| title.to_string().into()).or_else(own_day);
         }
     }
+}
+
+#[test]
+fn workspaces_called_the_same_are_told_apart_by_their_pages_and_never_counted() {
+    let day = 86_400_000;
+    let workspace = |pages: &[&str], opened_ms: i64| WorkspaceRow {
+        site: Some("example.com".into()),
+        pages: pages.iter().map(|&page| page.into()).collect(),
+        opened_ms: Some(opened_ms),
+        hint: None,
+        id: WorkspaceId::generate(),
+        space: zephium_core::ids::SpaceId::generate(),
+        name: "Trip".into(),
+        day: None,
+        changed: Default::default(),
+    };
+    let ends = |workspaces: &[WorkspaceRow]| {
+        let row = |w: &WorkspaceRow| {
+            SidebarRow::new(
+                workspace_key(w.id),
+                w.name.clone(),
+                Lead::Sign(Sign::Folder),
+            )
+        };
+        let mut rows: Vec<_> = workspaces.iter().map(row).collect();
+        distinguish(&mut rows, workspaces);
+        rows.into_iter().map(|r| r.end).collect::<Vec<_>>()
+    };
+    let both = [
+        workspace(&["Trip", "Trains", "Lisbon"], day * 400),
+        workspace(&["Trains", "Porto"], day * 400),
+    ];
+    assert_eq!(ends(&both), [Some("Lisbon".into()), Some("Porto".into())]);
+    // Without a page of its own, the day says it, if it says anything.
+    let days = ends(&[
+        workspace(&["Trains"], day * 400),
+        workspace(&["Trains"], day * 404),
+    ]);
+    assert!(days.iter().all(Option::is_some) && days[0] != days[1]);
+    let same = ends(&[
+        workspace(&["Trains"], day * 400),
+        workspace(&["Trains"], day * 400),
+    ]);
+    assert_eq!(same, [None, None]);
+    assert_eq!(ends(&both[..1]), [None]);
 }

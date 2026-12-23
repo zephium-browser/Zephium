@@ -85,15 +85,45 @@ impl Shell {
         }
     }
 
-    /// The same while the side slides.
+    /// The same while the side slides. A window that changes its size keeps
+    /// what is in its middle, and a search somebody reads its first words.
     pub(super) fn hold_sides(&mut self, resized: bool, cx: &mut Context<Self>) {
-        let wide = self.well().size.width;
-        let was = std::mem::replace(&mut self.held, wide);
-        if was == wide || resized || was <= gpui::px(0.) {
+        let now = self.well().size;
+        let was = std::mem::replace(&mut self.held, now);
+        if was == now || was.width <= gpui::px(0.) || resized && !self.reads_search(cx) {
             return;
         }
-        let by = zephium_canvas::model::Point::new(f32::from(wide - was) / 2., 0.);
+        let half = |now: gpui::Pixels, was: gpui::Pixels| f32::from(now - was) / 2.;
+        let high = if resized {
+            half(now.height, was.height)
+        } else {
+            0.
+        };
+        let by = zephium_canvas::model::Point::new(half(now.width, was.width), high);
         self.canvas.update(cx, |c, cx| c.lean(by, cx));
+    }
+
+    /// Whether the search that is open lies in the view from side to side.
+    fn reads_search(&self, cx: &Context<Self>) -> bool {
+        /// So far to the side is still the same place.
+        const NEAR: f32 = 24.;
+        let camera = self.canvas.read(cx).camera();
+        let first = self.search.read(cx).first_view();
+        self.place == Place::Canvas
+            && first.is_some_and(|first| {
+                (first.center().x - camera.center.x).abs() * camera.zoom() < NEAR
+            })
+    }
+
+    /// `to` as it has to be now, so that it is `to` once the sides that move
+    /// lie still.
+    pub(super) fn before_sides(&self, to: Camera) -> Camera {
+        if self.held.width <= gpui::px(0.) {
+            return to;
+        }
+        let rest = f32::from(self.settled_well().size.width - self.held.width) / 2.;
+        let off = zephium_canvas::model::Point::new(rest / to.zoom(), 0.);
+        Camera::new(to.center - off, to.zoom())
     }
 
     /// The canvas without the sides that are on their way: as wide as it gets
@@ -383,6 +413,11 @@ impl Shell {
     }
 
     /// Goes to one card: framed at a size you can read, centred in the free area.
+    /// The view with this card in the middle.
+    pub(super) fn over_card(&self, card: Rect) -> Camera {
+        camera::fit(card.expand(Point::new(24., 24.)), self.area(), 0.3, 1.)
+    }
+
     pub(super) fn go_to(&mut self, id: CardId, cx: &mut Context<Self>) {
         self.canvas.update(cx, |canvas, _| canvas.touch());
         // A search is shown by its map, never by a card of its own.
@@ -397,7 +432,7 @@ impl Shell {
         let Some(card) = self.card(id).map(|c| c.bounds.rect()) else {
             return;
         };
-        let to = camera::fit(card.expand(Point::new(24., 24.)), self.area(), 0.3, 1.);
+        let to = self.over_card(card);
         self.canvas.update(cx, |c, cx| {
             c.selection.select(canvas_id(id), false);
             c.glide(to, cx);

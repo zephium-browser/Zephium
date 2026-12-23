@@ -62,6 +62,7 @@ impl SearchLayer {
         Some(Head {
             name: row.name(),
             grand: false,
+            next: SharedString::default(),
             icon: None,
             about: SharedString::default(),
             words: SharedString::default(),
@@ -106,7 +107,7 @@ impl SearchLayer {
             said,
             sign: self.sky(),
             meanings,
-            state,
+            state: sheet.note.clone().map_or(state, Into::into),
             ..bare
         })
     }
@@ -364,12 +365,21 @@ impl SearchLayer {
                 .iter()
                 .map(|(name, value)| Fact {
                     name: name.clone().into(),
-                    value: regional(value).into(),
+                    value: match (&sheet.hours, &**name) {
+                        // Its days stand under each other.
+                        (Some(_), "Hours") => value.replace(" · ", "\n").into(),
+                        _ => regional(value).into(),
+                    },
                     page: None,
                 })
                 .collect(),
-            // One alone, such as where a word comes from, is told in full.
-            lines: if facts.len() == 1 { 6 } else { Facts::LINES },
+            // One alone, such as where a word comes from, is told in full,
+            // and the hours of a week to its last day.
+            lines: match (facts.len(), &sheet.hours) {
+                (1, _) => 6,
+                (_, Some(_)) => 7,
+                _ => Facts::LINES,
+            },
             open: None,
             trace: None,
             scale,
@@ -456,10 +466,18 @@ impl SearchLayer {
                 page.text.clone().unwrap_or_default(),
             )
         };
-        // Where a match or a chain is the answer, no page is.
+        // Where a match, a chain or a list is the answer, no page is.
         let is_led = self
             .sheet()
-            .is_some_and(|sheet| sheet.is_chain || !sheet.meets.is_empty());
+            .is_some_and(|sheet| sheet.is_chain || !sheet.meets.is_empty() || sheet.led > 0);
+        // The first of a list that was asked for, all of one kind.
+        let led = self.sheet().map(|sheet| &sheet.pages[..sheet.led]);
+        let led = led.filter(|led| i < led.len()).unwrap_or_default();
+        // A place has no site, and how people rate it stands there.
+        let site = match page.rated().filter(|_| page.ask.is_some()) {
+            Some(rated) => regional(&rated),
+            None => site,
+        };
         PageRow {
             first: i == 0 && !is_led && !(site.is_empty() && page.site.is_empty()),
             title: title.into(),
@@ -471,7 +489,9 @@ impl SearchLayer {
             },
             words: words.into(),
             icon,
+            sign: page.ask.is_some().then_some(Sign::Pin),
             picture,
+            keeps: led.iter().any(|page| page.picture.is_some()),
             slight: page.is_story,
             wide: 0.,
             slim_from: self.is_beside().then_some(self.breadth.list),
@@ -495,6 +515,20 @@ impl SearchLayer {
         }
     }
 
+    /// What something costs, and how people rate it.
+    pub(super) fn ware_row(ware: &Page, picture: Still, shelf: Shelf, scale: Scale) -> ClipRow {
+        let price = ware.price.as_deref().map(regional);
+        let rated = ware.rated().map(|rated| regional(&rated));
+        ClipRow {
+            title: ware.title.clone().into(),
+            by: price.into_iter().chain(rated).map(Into::into).collect(),
+            picture,
+            wide: 0.,
+            shelf,
+            scale,
+        }
+    }
+
     pub(super) fn short(
         sheet: &Sheet,
         kind: Beside,
@@ -508,7 +542,7 @@ impl SearchLayer {
                 let offer = sheet.offers.get(i)?;
                 (offer.shop.clone(), regional(&offer.price))
             }
-            Beside::Clips | Beside::Voices | Beside::About => return None,
+            Beside::Wares | Beside::Clips | Beside::Voices | Beside::About => return None,
         };
         Some(Short {
             words: words.into(),

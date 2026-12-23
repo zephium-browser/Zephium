@@ -86,6 +86,7 @@ async fn main() {
                 name,
                 values: [a, b],
                 share,
+                ..
             } in pair.rows
             {
                 println!("  held {name} | {} | {} | {share:?}", a.value, b.value);
