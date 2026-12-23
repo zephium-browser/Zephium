@@ -803,8 +803,8 @@ function results(engine, tileLimit) {
       // Places with a site of their own stand there before the others, which
       // tell that they are places.
       const named = ":has(.ZhosBf):has(.oYQBg)";
-      // The marks of the first airlines are put into their rows a moment later.
-      const early = state !== "complete" && (apply(test, /"logo":""/, [answers]) ||
+      // Airlines come one after another, and their marks after them.
+      const early = state !== "complete" && (apply(test, /"airline":/, [answers]) ||
         find('#search a.ngTNl[href^="/goto?"]' + named) && !find("#search [role=button]" + named));
       if (state === "loading" || undrawn || early || apply(test, /"(?:hourly|week)":\[\]/, [answers])) return "0<!--filling-->" + html + "</main>" + answers;
     } else if (state === "loading" || !told) pending = 1;
