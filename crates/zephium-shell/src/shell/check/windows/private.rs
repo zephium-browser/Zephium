@@ -181,6 +181,8 @@ impl Walk<'_> {
         let private = self.at(window).update(|s, _, _| s.store.link.private)?;
         ensure!(observed("it is private", private, private));
         self.front(window).await?;
+        #[cfg(windows)]
+        scene("private band", self.at(window).check_band("private").await);
         self.at(window).picture("31-private", None).await?;
         let mark = std::env::var("ZEPHIUM_CHECK_MARK")?;
         ensure!(mark.len() == 21 && mark.bytes().all(|b| b.is_ascii_alphanumeric()));

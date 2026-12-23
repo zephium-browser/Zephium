@@ -137,6 +137,29 @@ impl HeadlessAppContext {
         test_window(&self.app, window).simulate_scale_factor_change(scale_factor);
     }
 
+    /// Simulates a screen reader connecting before the next draw.
+    #[cfg(windows)]
+    pub fn simulate_accessibility_activation(&self, window: AnyWindowHandle) {
+        test_window(&self.app, window).simulate_accessibility_activation();
+        self.run_until_parked();
+    }
+
+    /// Sets the frame state independently of the test viewport size.
+    #[cfg(windows)]
+    pub fn simulate_window_maximized(&self, window: AnyWindowHandle, maximized: bool) {
+        test_window(&self.app, window).0.lock().is_maximized = maximized;
+    }
+
+    /// Queries the rendered caption without moving the test pointer.
+    #[cfg(windows)]
+    pub fn simulate_window_control_hit_test(
+        &self,
+        window: AnyWindowHandle,
+        at: crate::Point<Pixels>,
+    ) -> Option<crate::WindowControlArea> {
+        test_window(&self.app, window).hit_test_window_control(Some(at))
+    }
+
     /// Advances the simulated clock.
     pub fn advance_clock(&self, duration: Duration) {
         self.dispatcher.advance_clock(duration);

@@ -944,6 +944,80 @@ fn draw(b: &mut Bench) -> anyhow::Result<()> {
     })
 }
 
+#[cfg(windows)]
+#[test]
+fn every_control_in_the_windows_band_keeps_the_pointer() -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use gpui::WindowControlArea::{Close, Drag, Max, Min};
+
+    fn check(b: &mut Bench, state: &str) -> anyhow::Result<()> {
+        draw(b)?;
+        let band = b.update(|_, w, _| captions::band::Band::read(w))?;
+        band.check(|at| {
+            Ok(match b.cx.simulate_window_control_hit_test(b.window, at) {
+                None => 1,
+                Some(Drag) => 2,
+                Some(Min) => 8,
+                Some(Max) => 9,
+                Some(Close) => 20,
+            })
+        })
+        .with_context(|| format!("Windows band with {state}"))
+    }
+
+    for private in [false, true] {
+        bench::run_window(bench::Stage::default(), Chrome::Windows, private, |b| {
+            b.cx.simulate_accessibility_activation(b.window);
+            b.cx.simulate_window_scale_factor_change(b.window, 1.25);
+            if private {
+                assert!(b.read(|s| s.store.link.private));
+                return check(b, "private window");
+            }
+            for shown in [true, false] {
+                b.update(|s, _, cx| {
+                    s.tools.kept.jump(shown);
+                    s.tools.out.jump(shown);
+                    cx.notify();
+                })?;
+                check(
+                    b,
+                    if shown {
+                        "sidebar shown"
+                    } else {
+                        "sidebar hidden"
+                    },
+                )?;
+            }
+            let id = distant_pages(b, 1)?[0];
+            b.update(|s, w, cx| {
+                s.set_travel(Duration::ZERO, cx);
+                s.open(id, w, cx);
+                s.top.jump(1.);
+            })?;
+            draw(b)?;
+            b.settle(|_| true, |s| s.place == Place::Open(id))?;
+            check(b, "open page")?;
+            b.update(|s, w, cx| {
+                s.open_talk(w, cx);
+                s.tools.aside.jump(true);
+            })?;
+            check(b, "page beside agent")?;
+            assert!(b.read(|s| s.aside_part() == 1. && s.open_page_id() == Some(id)));
+            b.cx.simulate_window_maximized(b.window, true);
+            b.update(|_, w, cx| {
+                w.refresh();
+                cx.notify();
+            })?;
+            check(b, "maximized window")?;
+            assert!(b.update(|_, w, _| w
+                .debug_accessible_elements()
+                .any(|(_, name, _)| name == Some("Restore")))?);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 #[test]
 fn a_canvas_page_loads_at_the_destination_zoom() -> anyhow::Result<()> {
     run(|b| {

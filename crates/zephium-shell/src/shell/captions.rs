@@ -1,5 +1,8 @@
 //! The window's own buttons, where the program draws them.
 
+#[cfg(all(windows, any(test, all(debug_assertions, feature = "check-app"))))]
+pub(super) mod band;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
@@ -135,6 +138,59 @@ mod tests {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child(captions(window, cx))
         }
+    }
+
+    #[gpui::test]
+    fn caption_drag_line_on_a_blocking_card_keeps_its_button(cx: &mut TestAppContext) {
+        struct Card;
+
+        impl Render for Card {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let unit = size::field_bar();
+                let page = gpui::canvas(
+                    |bounds, w, _| w.insert_hitbox(bounds, gpui::HitboxBehavior::BlockMouse),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0();
+                let button = div()
+                    .id("card-button")
+                    .role(gpui::Role::Button)
+                    .absolute()
+                    .left(unit)
+                    .size(unit)
+                    .on_click(|_, _, _| {});
+                let line = div()
+                    .id("side-line-of-card")
+                    .w_full()
+                    .h(unit)
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(button);
+                let card = div().size(unit * 4.).occlude().child(line);
+                let menu = div()
+                    .absolute()
+                    .top_0()
+                    .left(unit * 3.)
+                    .size(unit)
+                    .occlude();
+                div().size_full().child(page).child(card).child(menu)
+            }
+        }
+
+        let handle = AnyWindowHandle::from(cx.add_window(|_, _| Card));
+        let unit = size::field_bar();
+        let at = |x| point(unit * x, unit / 2.);
+        cx.update_window(handle, |_, w, cx| {
+            w.draw(cx).clear(cx);
+            assert!(w.debug_pointer_targets().any(|b| b.contains(&at(1.5))));
+            assert!(!w.debug_pointer_targets().any(|b| b.contains(&at(0.5))));
+        })
+        .unwrap();
+        let hit = |x| cx.simulate_window_control_hit_test(handle, Some(at(x)));
+        assert_eq!(hit(0.5), Some(WindowControlArea::Drag));
+        assert_eq!(hit(1.5), None);
+        assert_eq!(hit(2.5), Some(WindowControlArea::Drag));
+        assert_eq!(hit(3.5), None);
     }
 
     #[gpui::test]

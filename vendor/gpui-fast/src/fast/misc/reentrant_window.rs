@@ -222,6 +222,10 @@ impl ReentrantWindowCallbacks {
         }
         this.update_window("hit-testing window controls", |window, _| {
             let platform = &window.platform_window;
+            #[cfg(windows)]
+            let position = position.or_else(|| {
+                (!window.mouse_hit_test.ids.is_empty()).then(|| window.mouse_position())
+            });
             if position.is_some()
                 && window.rendered_frame.window_control_geometry
                     != (platform.content_size(), platform.scale_factor())

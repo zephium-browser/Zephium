@@ -734,11 +734,13 @@ pub(crate) fn with_caption_regions<R>(
             .iter()
             .find(|(_, h)| h.id == hitbox.id)
             .map(|(area, _)| *area);
-        // A non-blocking descendant (for example a group-hover icon)
-        // leaves its parent button hovered in ordinary pointer dispatch.
-        if area.is_none() && hitbox.behavior == HitboxBehavior::Normal {
-            return None;
-        }
+        // Front to back, a blocker covers only what is behind it. A drag
+        // band on the blocker itself stays free unless it is a control.
+        let area = match (area, hitbox.caption_target) {
+            (None, crate::CaptionTarget::Ignore) => return None,
+            (Some(crate::WindowControlArea::Drag), crate::CaptionTarget::Control) => None,
+            (area, _) => area,
+        };
         let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
         (!bounds.is_empty()
             && (area.is_some() || controls.iter().any(|(_, h)| h.bounds.intersects(&bounds))))
@@ -758,6 +760,33 @@ pub(crate) fn with_caption_regions<R>(
                     .filter_map(region),
             )
         }))
+    }
+}
+
+#[cfg(all(windows, feature = "test-support"))]
+impl Window {
+    /// Client targets in the displayed frame, including those without an
+    /// accessibility node. Inspect the input before caption filtering.
+    pub fn debug_pointer_targets(&self) -> impl Iterator<Item = Bounds<Pixels>> {
+        let frame = &self.rendered_frame;
+        let input = &frame.fast_composition_input;
+        let plain = input.order.is_empty().then_some(&frame.hitboxes);
+        plain
+            .into_iter()
+            .flatten()
+            .chain(input.hitboxes.values().flatten())
+            .filter_map(move |h| {
+                if h.caption_target != crate::CaptionTarget::Control
+                    || frame
+                        .window_control_hitboxes
+                        .iter()
+                        .any(|(area, c)| c.id == h.id && *area != crate::WindowControlArea::Drag)
+                {
+                    return None;
+                }
+                let bounds = h.bounds.intersect(&h.content_mask.bounds);
+                (!bounds.is_empty()).then_some(bounds)
+            })
     }
 }
 
@@ -1976,6 +2005,144 @@ pub(crate) mod tests {
     };
     use anyhow::Result;
     use std::{any::Any, cell::Cell, rc::Rc};
+
+    #[cfg(windows)]
+    fn caption_at(
+        frame: &crate::window::Frame,
+        x: f32,
+        y: f32,
+    ) -> Option<crate::WindowControlArea> {
+        super::with_caption_regions(frame, |regions| {
+            for (bounds, area) in regions {
+                if bounds.contains(&crate::point(px(x), px(y))) {
+                    return area;
+                }
+            }
+            None
+        })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn caption_drag_line_on_a_blocking_sidebar_card_over_a_live_page() -> Result<()> {
+        use crate::{
+            CaptionTarget::{Blocker, Control, Ignore},
+            Hitbox, HitboxBehavior, HitboxId,
+            WindowControlArea::Drag,
+            point,
+        };
+
+        let mut frame = crate::window::Frame::new(crate::key_dispatch::DispatchTree::new(
+            Default::default(),
+            Default::default(),
+        ));
+        let mut tree = CompositionTree::new();
+        let page = tree.insert(CompositionSurfaceKind::Native, None)?;
+        let base = tree.insert(CompositionSurfaceKind::Gpui, None)?;
+        let overlay = tree.insert(CompositionSurfaceKind::Gpui, None)?;
+        let rect = |x, w, h| Bounds::new(point(px(x), px(0.)), size(px(w), px(h)));
+        let viewport = rect(0., 320., 200.);
+        let mut id = HitboxId::placeholder();
+        let mut target = |bounds, behavior, caption_target| {
+            id = id.next();
+            Hitbox {
+                id,
+                bounds,
+                content_mask: ContentMask { bounds: viewport },
+                behavior,
+                caption_target,
+            }
+        };
+        let anchor = target(viewport, HitboxBehavior::BlockMouse, Blocker);
+        let card = target(rect(0., 160., 180.), HitboxBehavior::BlockMouse, Blocker);
+        let button = target(rect(40., 32., 40.), HitboxBehavior::Normal, Control);
+        let menu = target(rect(100., 40., 80.), HitboxBehavior::BlockMouse, Blocker);
+        let input = &mut frame.fast_composition_input;
+        input.order = vec![(page, Some(viewport)), (base, None), (overlay, None)];
+        input.anchors.insert(anchor.id, page);
+        input.hitboxes.insert(overlay, vec![menu]);
+
+        // The line can sit on the card or block the page itself.
+        for (behavior, kind) in [
+            (HitboxBehavior::Normal, Ignore),
+            (HitboxBehavior::BlockMouse, Blocker),
+            (HitboxBehavior::BlockMouseExceptScroll, Blocker),
+        ] {
+            let line = target(rect(0., 160., 40.), behavior, kind);
+            frame.window_control_hitboxes = vec![(Drag, line.clone())];
+            frame.fast_composition_input.hitboxes.insert(
+                base,
+                vec![anchor.clone(), card.clone(), line, button.clone()],
+            );
+            assert_eq!(caption_at(&frame, 20., 20.), Some(Drag));
+            assert_eq!(caption_at(&frame, 40., 20.), None);
+            assert_eq!(caption_at(&frame, 72., 20.), Some(Drag));
+            assert_eq!(caption_at(&frame, 120., 20.), None);
+            assert_eq!(caption_at(&frame, 20., 60.), None);
+            assert_eq!(caption_at(&frame, 180., 20.), None);
+        }
+        frame.window_control_hitboxes.push((Drag, button));
+        assert_eq!(caption_at(&frame, 56., 20.), None);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn caption_follows_clipped_targets_and_composed_popovers() -> Result<()> {
+        use crate::{
+            CaptionTarget::{Control, Ignore},
+            Hitbox, HitboxBehavior, HitboxId,
+            WindowControlArea::{Drag, Max},
+            point,
+        };
+
+        let mut frame = crate::window::Frame::new(crate::key_dispatch::DispatchTree::new(
+            Default::default(),
+            Default::default(),
+        ));
+        let rect = |x, width| Bounds::new(point(px(x), px(0.)), size(px(width), px(40.)));
+        let mut id = HitboxId::placeholder();
+        let mut target = |bounds, clip, caption_target| {
+            id = id.next();
+            Hitbox {
+                id,
+                bounds,
+                content_mask: ContentMask { bounds: clip },
+                behavior: HitboxBehavior::Normal,
+                caption_target,
+            }
+        };
+        let band = rect(0., 160.);
+        let behind = target(band, band, Control);
+        let drag = target(band, band, Ignore);
+        let nested = target(rect(20., 60.), rect(30., 30.), Control);
+        let max = target(rect(100., 40.), band, Control);
+        let icon = target(rect(110., 20.), band, Ignore);
+        frame.window_control_hitboxes = vec![(Drag, drag.clone()), (Max, max.clone())];
+        frame.hitboxes = vec![behind, drag, nested, max, icon];
+        let at = |frame: &crate::window::Frame, x| caption_at(frame, x, 20.);
+        assert_eq!(at(&frame, 29.), Some(Drag));
+        assert_eq!(at(&frame, 30.), None);
+        assert_eq!(at(&frame, 60.), Some(Drag));
+        assert_eq!(at(&frame, 120.), Some(Max));
+
+        let mut tree = CompositionTree::new();
+        let base = tree.insert(CompositionSurfaceKind::Gpui, None)?;
+        let overlay = tree.insert(CompositionSurfaceKind::Gpui, None)?;
+        let popover = target(rect(75., 80.), rect(85., 40.), Control);
+        let input = &mut frame.fast_composition_input;
+        input.order = vec![(base, None), (overlay, None)];
+        input.hitboxes.insert(base, frame.hitboxes.clone());
+        input.hitboxes.insert(overlay, vec![popover]);
+        assert_eq!(at(&frame, 80.), Some(Drag));
+        assert_eq!(at(&frame, 90.), None);
+        assert_eq!(at(&frame, 120.), None);
+        assert_eq!(at(&frame, 125.), Some(Max));
+        frame.fast_composition_input.order.reverse();
+        assert_eq!(at(&frame, 90.), Some(Drag));
+        assert_eq!(at(&frame, 120.), Some(Max));
+        Ok(())
+    }
 
     #[test]
     fn composition_surfaces_have_stable_identity_and_explicit_order() -> Result<()> {

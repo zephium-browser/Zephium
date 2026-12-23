@@ -31,8 +31,12 @@ impl Walk<'_> {
 
     pub(super) async fn two(&mut self) -> Result<()> {
         self.at(0).fresh().await?;
+        #[cfg(windows)]
+        scene("canvas band", self.at(0).check_band("canvas").await);
         let page = format!("{}state", self.url);
         let page = self.at(0).enter(&page).await?;
+        #[cfg(windows)]
+        scene("page band", self.at(0).check_band("page").await);
         self.at(0).back().await?;
         self.at(0).update(|s, _, _| s.new_note("Bread".into()))?;
         let cards = |s: &Shell| s.cards().len() == 2;

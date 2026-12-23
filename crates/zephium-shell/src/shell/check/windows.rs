@@ -8,6 +8,8 @@ use std::io::{Read, Write};
 use zephium_core::preferences::{Preference, PreferenceValue};
 use zephium_host::{contract::Ask, settings::SettingChange};
 
+#[cfg(windows)]
+mod band;
 mod extensions;
 mod leaving;
 #[cfg(windows)]
@@ -25,6 +27,7 @@ impl<H: Capture> Check<'_, H> {
         use gpui::{point, px};
         use zephium_ui::tokens::size;
 
+        self.check_band("window controls").await?;
         let (width, maximized) = self
             .cx
             .update(|w, _| (w.viewport_size().width, w.is_maximized()))?;
@@ -164,9 +167,10 @@ async fn walk_part(cx: &mut AsyncApp) -> Result<()> {
     }
     match part().as_deref() {
         #[cfg(windows)]
-        Some(which @ ("resume" | "private" | "notices" | "limits")) => {
+        Some(which @ ("resume" | "private" | "notices" | "limits" | "band")) => {
             walk.front(0).await?;
             match which {
+                "band" => walk.band().await?,
                 "resume" => walk.two().await?,
                 "private" => walk.private_close().await?,
                 "notices" => walk.notifications(port).await?,
