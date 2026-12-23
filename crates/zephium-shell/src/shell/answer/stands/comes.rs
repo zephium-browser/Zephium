@@ -315,8 +315,8 @@ impl AnswerLayer {
         let early = early.map(|early| self.early(early, q, sight, cx));
         let leans = q.leans.clone().filter(|_| !q.done);
         let early = early.or_else(|| {
-            // Quieter than what is settled.
-            let said = look::words(leans.clone()?, text::heading(), 3, look.ink.secondary, s);
+            // It is said, and not yet a headline.
+            let said = look::words(leans.clone()?, text::lead(), 3, look.ink.primary, s);
             Some(self.opening(("leans", &leans?), said))
         });
         let asks = q.asks.clone().filter(|_| !q.done);
