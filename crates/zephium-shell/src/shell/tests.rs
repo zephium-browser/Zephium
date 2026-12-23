@@ -715,6 +715,9 @@ fn a_page_the_canvas_does_not_show_opens_and_closes_at_once() -> anyhow::Result<
             s.enter_card(read, w, cx);
             // It must never wait for a way that leads nowhere.
             assert_eq!(s.place, Place::Open(read));
+        })?;
+        draw(b)?;
+        b.update(|s, w, cx| {
             // Nor leave the keyboard with the canvas, which isn't drawn now.
             let canvas = s.canvas.read(cx).focus_handle(cx);
             assert!(!canvas.contains_focused(w, cx));
