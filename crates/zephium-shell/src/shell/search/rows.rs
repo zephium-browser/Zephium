@@ -3,6 +3,7 @@
 
 use super::*;
 use gpui::IntoElement as _;
+use url::Url;
 use zephium_ui::parts::found::{Scale, Shelf, Strip};
 
 /// A page opened from a search, as its line tells of it.
@@ -197,6 +198,13 @@ impl SearchLayer {
         let both = || std::iter::once(row).chain(twin.and_then(|i| self.trail.get(i)));
         for page in both().flat_map(|row| self.opened_from(row)) {
             let mut title = page.title.clone();
+            let url = page.url.as_ref().and_then(|url| Url::parse(url).ok());
+            if let Some(host) = url.as_ref().and_then(Url::host_str) {
+                let own = zephium_core::item::title_without_site(&title, host);
+                if own.len() < title.len() {
+                    title = own.to_owned().into();
+                }
+            }
             if zephium_search::same(&title, &name)
                 && let Some(found) = row.sheet.pages.iter().find(|p| key(&p.id) == page.key)
                 && !found.site.is_empty()

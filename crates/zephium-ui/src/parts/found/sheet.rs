@@ -784,10 +784,12 @@ impl RenderOnce for Strip {
             .items_center()
             .gap(s.at(12.))
             .min_w_0()
+            // It ends where the line does, and never under what lies beside it.
             .child(
-                say(self.name, name, 1, look.ink.primary, s)
+                div()
                     .flex_none()
-                    .max_w(s.at(460.)),
+                    .max_w(gpui::relative(1.))
+                    .child(say(self.name, name, 1, look.ink.primary, s).max_w(s.at(460.))),
             )
             .when(!self.said.is_empty(), |el| {
                 el.child(say(self.said, text::body(), 1, look.ink.secondary, s).figures())

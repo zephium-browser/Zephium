@@ -28,6 +28,8 @@ const NOTE: Point = Point::new(2. * SEAT.x + SEAT_GAP, 96.);
 const OPEN_NOTE: Point = Point::new(320., 168.);
 /// More than these lie on the last one.
 const SEATS: usize = 3;
+/// What the words of a folded search need beside them.
+const WORDS: f32 = 200.;
 /// How far the plain ground reaches beyond the words.
 const CLEAR: f32 = 48.;
 /// How many other times two sides met are told of.
@@ -803,14 +805,22 @@ impl SearchLayer {
             };
             let y = top + (height - SEAT.y) / 2.;
             let note = rows().find_map(|row| self.note_of(row));
-            let from = if note.is_some() { 2 } else { 0 };
             let pages = rows().flat_map(|row| self.opened_from(row));
-            let pages = pages.filter(|p| !p.placed).map(|p| p.card);
-            let pages = pages.enumerate().map(|(n, card)| {
-                let x = left + (SEAT.x + SEAT_GAP) * (from + n).min(SEATS - 1) as f32;
+            let pages: Vec<_> = pages.filter(|p| !p.placed).map(|p| p.card).collect();
+            // With little room and a page beside it a note has one place.
+            let most = self.seats_there();
+            let wide = if most == SEATS || pages.is_empty() {
+                2
+            } else {
+                1
+            };
+            let from = note.map_or(0, |_| wide);
+            let pages = pages.into_iter().enumerate().map(|(n, card)| {
+                let x = left + (SEAT.x + SEAT_GAP) * (from + n).min(most - 1) as f32;
                 (card, Rect::new(x, y, SEAT.x, SEAT.y))
             });
-            let note = note.map(|card| (card, Rect::new(left, y, NOTE.x, NOTE.y)));
+            let size = if wide == 2 { NOTE } else { SEAT };
+            let note = note.map(|card| (card, Rect::new(left, y, size.x, size.y)));
             let seats: Vec<(CardId, Rect)> = note.into_iter().chain(pages).collect();
             self.laid.seats.extend(seats);
             self.laid.folded.push(Folded {
@@ -901,8 +911,19 @@ impl SearchLayer {
 
     /// How much of the end of a folded search its pages take.
     pub(super) fn seats_width(&self) -> f32 {
-        let least = SEATS as f32 * (SEAT.x + SEAT_GAP) - SEAT_GAP;
-        self.breadth.side.max(least)
+        let most = self.seats_there();
+        let least = most as f32 * (SEAT.x + SEAT_GAP) - SEAT_GAP;
+        if most == SEATS {
+            self.breadth.side.max(least)
+        } else {
+            least
+        }
+    }
+
+    /// How many of them stand beside each other there.
+    fn seats_there(&self) -> usize {
+        let room = self.breadth.whole - WORDS + SEAT_GAP;
+        ((room / (SEAT.x + SEAT_GAP)) as usize).clamp(2, SEATS)
     }
 
     /// Where the ground of the canvas is plain, so that nothing stands between
