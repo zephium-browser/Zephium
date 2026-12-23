@@ -3,7 +3,6 @@
 //! outside, and judges only what a line expects.
 use super::*;
 use gpui::{point, px};
-use zephium_host::page_tools::PageAsk;
 
 impl Walk<'_> {
     /// The keys a person strikes one after the other.
@@ -116,6 +115,10 @@ impl Walk<'_> {
                         .collect();
                     said(dead.is_empty(), format!("{dead:?}"))
                 }
+                "field" if rest == "empty" => {
+                    let text = s.field.text(cx);
+                    said(text.is_empty(), text)
+                }
                 "field" => said(s.field.open == (rest == "open"), s.field.open.to_string()),
                 "page" => {
                     let there =
@@ -132,9 +135,6 @@ impl Walk<'_> {
                     let holds = |id| s.pages.borrow().has_keyboard(id, w, cx);
                     said(front.is_some_and(holds), "elsewhere".into())
                 }
-                "cards" => said(s.cards().len() == count, s.cards().len().to_string()),
-                "asks" => said(s.asking.len() == count, s.asking.len().to_string()),
-                _ => anyhow::bail!("nothing to expect"),
                 "title" => {
                     let title = front.and_then(|id| s.card(id)).map(|c| c.title.clone());
                     let title = title.unwrap_or_default();
@@ -170,6 +170,9 @@ impl Walk<'_> {
                         said(first == rest, first)
                     }
                 }
+                "cards" => said(s.cards().len() == count, s.cards().len().to_string()),
+                "asks" => said(s.asking.len() == count, s.asking.len().to_string()),
+                _ => anyhow::bail!("nothing to expect"),
             }
         })?
     }
@@ -271,7 +274,9 @@ impl Walk<'_> {
             }
             "quiet" => {
                 let quiet = |s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
-                    s.ask_page(PageAsk::Mute(true), cx)
+                    s.open_page_id()
+                        .inspect(|id| s.mute(*id, true, cx))
+                        .is_some()
                 };
                 ensure!(self.at(here).update(quiet)?, "no page to make quiet");
             }

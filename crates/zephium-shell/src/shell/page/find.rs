@@ -13,7 +13,7 @@ use zephium_ui::tokens::{size, space};
 use super::PageAsk;
 use crate::shell::Shell;
 
-pub(super) struct Find {
+pub(in crate::shell) struct Find {
     input: Entity<InputState>,
     /// What was looked for last.
     asked: String,

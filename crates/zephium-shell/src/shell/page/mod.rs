@@ -37,7 +37,7 @@ pub(super) struct Front {
     follows: Option<Task<()>>,
     pub tools: Arc<Tools>,
     coming: Coming,
-    find: Option<find::Find>,
+    pub(super) find: Option<find::Find>,
     site: site::Site,
     read: reading::Read,
     pub talk: Option<talk::Talk>,
