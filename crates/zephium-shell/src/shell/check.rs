@@ -611,6 +611,14 @@ impl<H: Capture> Check<'_, H> {
     /// Presses at the first point, goes over the others with the button down,
     /// and lets go at the last, a frame after every step as by hand.
     async fn drag(&mut self, way: &[gpui::Point<gpui::Pixels>]) -> Result<()> {
+        self.drag_seen(way, None).await
+    }
+    /// The same, with a picture after every step.
+    async fn drag_seen(
+        &mut self,
+        way: &[gpui::Point<gpui::Pixels>],
+        mut film: Option<&mut Vec<image::RgbaImage>>,
+    ) -> Result<()> {
         let (Some(&first), Some(&last)) = (way.first(), way.last()) else {
             return Ok(());
         };
@@ -641,6 +649,10 @@ impl<H: Capture> Check<'_, H> {
                 w.dispatch_event(event, cx);
             })?;
             self.pause(80).await;
+            if let Some(film) = &mut film {
+                self.pause(400).await;
+                film.push(self.cx.update(|w, _| w.render_to_image())??);
+            }
         }
         Ok(())
     }
