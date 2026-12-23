@@ -85,13 +85,20 @@ impl Shell {
         let width = size::ask().min(px(cw) - space::s24());
         let foot = if self.flow.grab.is_some() {
             size::table_row() + space::s32() + space::s12()
+        } else if self.place == super::Place::Canvas
+            && (self.working.chosen.is_some() || self.working.new.is_some())
+        {
+            // What is said to an agent stands there, and stays to be read.
+            self.island.settled() + space::s8()
         } else {
             space::s16()
         };
         let shell = cx.entity().downgrade();
         let tall = self.notices.height.clone();
         let height = px(tall.get()).max(size::control_l());
-        let at = point((px(cw) - width) / 2., px(ch) - foot - height);
+        let left = self.whole_talk(px(cw), cx).unwrap_or_default();
+        let left = left.min(px(cw) - width - space::s24());
+        let at = point(left + (px(cw) - left - width) / 2., px(ch) - foot - height);
         let el = div()
             .absolute()
             .left(at.x)

@@ -84,13 +84,25 @@ impl<H: Capture> Check<'_, H> {
                 _ => layer
                     .works
                     .iter()
-                    .filter_map(|w| layer.bounds(w.card))
+                    .flat_map(|w| {
+                        let page = w.page.and_then(|p| s.card(p));
+                        let page = page.map(|p| p.bounds.rect());
+                        layer.bounds(w.card).into_iter().chain(page)
+                    })
                     .collect(),
             };
             let Some(whole) = each.into_iter().reduce(|a, b| a.union(b)) else {
                 return;
             };
-            let center = Point::new(whole.center().x, whole.center().y);
+            let area = s.area();
+            let fits = (area.free.size.x / (whole.size.x + 64.))
+                .min(area.free.size.y / (whole.size.y + 64.));
+            let zoom = if all { zoom.min(fits) } else { zoom };
+            let off = area.free.center() - area.view.center();
+            let center = Point::new(
+                whole.center().x - off.x / zoom,
+                whole.center().y - off.y / zoom,
+            );
             s.canvas
                 .update(cx, |c, cx| c.glide(Camera::new(center, zoom), cx));
         })
@@ -189,34 +201,36 @@ impl<H: Capture> Check<'_, H> {
         .await?;
         self.picture("sessions-4-done", None).await?;
         self.update(|s, w, cx| s.session_intent(&SessionIntent::Serve(a), w, cx))?;
-        self.sees("its page is on the canvas", 10, |s, cx| {
+        let shown = |s: &Shell, cx: &gpui::App| {
             let page = s.session_layer.read(cx).work(a).and_then(|w| w.page);
             page.is_some_and(|p| s.pages.borrow().presented(p))
-        })
-        .await?;
+        };
+        self.sees("its page is beside the talk", 12, shown).await?;
         let page = self.shell.read_with(self.cx, |s, cx| {
             let page = s.session_layer.read(cx).work(a).and_then(|w| w.page)?;
             let state = s.store.state.pages.cards.get(&page)?;
             Some(format!(
-                "{} {:?} {:?}",
-                state.failed, state.failure, state.refused
+                "loading {} {} {:?} {:?}",
+                state.loading, state.failed, state.failure, state.refused
             ))
         })?;
         println!("SEEN page {page:?}");
-        self.pause(1200).await;
-        self.look_at(0.7, false)?;
-        self.pause(700).await;
-        self.picture("sessions-5-page", None).await?;
-
-        // In full.
+        self.pause(900).await;
+        self.picture("sessions-7-beside", None).await?;
         self.update(|s, w, cx| s.open_whole(a, Some(0), w, cx))?;
         self.picture("sessions-6-changes", None).await?;
         self.update(|s, w, cx| {
-            s.close_whole(w, cx);
-            s.open_whole(a, None, w, cx);
+            let page = s.session_layer.read(cx).work(a).and_then(|w| w.page);
+            if let Some(page) = page {
+                s.session_intent(&SessionIntent::Find(page), w, cx);
+            }
         })?;
+        self.sees("its page is on the canvas", 10, shown).await?;
+        self.look_at(0.62, true)?;
+        self.pause(900).await;
+        self.picture("sessions-5-page", None).await?;
+        self.update(|s, w, cx| s.open_whole(a, None, w, cx))?;
         self.pause(700).await;
-        self.picture("sessions-7-beside", None).await?;
         self.key("escape")?;
         self.sees("back with one key", 3, |s, cx| {
             s.session_layer.read(cx).whole.is_none()

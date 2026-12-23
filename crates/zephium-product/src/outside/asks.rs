@@ -102,7 +102,8 @@ pub fn read(request: &Request, project: &Path) -> Asks {
             reason,
         } => {
             asks.about = About::Files;
-            asks.exact = files.join("\n");
+            let here: Vec<_> = files.iter().map(|f| within(f, project)).collect();
+            asks.exact = here.join("\n");
             if let Some(diff) = diff {
                 asks.exact = format!("{}\n\n{}", asks.exact, diff.trim_end());
             }
@@ -164,7 +165,7 @@ fn tool(asks: &mut Asks, name: &str, input: &str, project: &Path) {
             asks.facts.push(Fact::Outside);
         }
     } else if let Some(path) = path {
-        let mut lines = vec![path.to_owned()];
+        let mut lines = vec![within(path, project).to_owned()];
         let mut said = |sign: char, words: &str| {
             lines.extend(words.lines().map(|l| format!("{sign} {l}")));
         };
@@ -195,6 +196,17 @@ fn tool(asks: &mut Asks, name: &str, input: &str, project: &Path) {
             asks.facts.push(Fact::Network);
         }
     }
+}
+
+/// A file of the project by its way from there. Any other keeps its whole one.
+fn within<'a>(path: &'a str, project: &Path) -> &'a str {
+    let whole = Path::new(path);
+    let short = whole
+        .strip_prefix(project)
+        .ok()
+        .filter(|_| !outside(path, project, project));
+    let short = short.and_then(Path::to_str);
+    short.filter(|s| !s.is_empty()).unwrap_or(path)
 }
 
 fn tidy(given: &str) -> String {
