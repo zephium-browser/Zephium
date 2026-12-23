@@ -703,6 +703,22 @@ fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
 }
 
 #[test]
+fn a_page_the_canvas_does_not_show_opens_and_closes_at_once() -> anyhow::Result<()> {
+    run(|b| {
+        let (read, _) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.leave_card(true, w, cx);
+            s.unlaid.insert(read);
+            s.enter_card(read, w, cx);
+            // It must never wait for a way that leads nowhere.
+            assert_eq!(s.place, Place::Open(read));
+            s.leave_card(false, w, cx);
+            assert_eq!(s.place, Place::Canvas);
+        })
+    })
+}
+
+#[test]
 fn a_press_reaches_either_page_side_by_side() -> anyhow::Result<()> {
     use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
     run(|b| {
@@ -1444,7 +1460,10 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
             Ok(b.read(|s| {
                 let t = s.front.talk.as_ref().unwrap();
                 let at = t.citation.get().unwrap();
-                assert!(s.well().contains(&at) && at.y < t.keep.get().unwrap().y);
+                // The talk stands beside the page, never over it.
+                let card = s.aside_at(gpui::size(s.size.0.into(), s.size.1.into()));
+                assert!(card.contains(&at) && !s.well().contains(&at));
+                assert!(at.y < t.keep.get().unwrap().y);
                 at
             }))
         };

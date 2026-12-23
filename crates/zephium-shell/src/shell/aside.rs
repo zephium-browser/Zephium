@@ -151,25 +151,29 @@ impl Shell {
         )
     }
 
-    pub(super) fn render_aside(
-        &mut self,
-        whole: gpui::Size<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let part = self.tools.aside.part();
-        if part <= 0. {
-            return None;
-        }
+    /// Where the card stands in a window this large, as far as it is out.
+    pub(super) fn aside_at(&self, whole: gpui::Size<Pixels>) -> Bounds<Pixels> {
         let top = match self.chrome {
             Chrome::Mac => size::rim(),
             // The system's buttons stand above it.
             Chrome::Windows => size::rim() + size::field_bar(),
         };
-        let left = (whole.width - room() * part).round();
-        let card = Bounds::new(
+        let left = (whole.width - room() * self.tools.aside.part()).round();
+        Bounds::new(
             point(left, top),
             gpui::size(size::agent(), whole.height - size::rim() - top),
-        );
+        )
+    }
+
+    pub(super) fn render_aside(
+        &mut self,
+        whole: gpui::Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.tools.aside.part() <= 0. {
+            return None;
+        }
+        let card = self.aside_at(whole);
         let content = self.aside_card(card.size, cx);
         let el = div().absolute().inset_0().child(
             div()
