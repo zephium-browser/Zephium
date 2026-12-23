@@ -198,8 +198,7 @@ mod mac {
             page.evaluateJavaScript_completionHandler(&NSString::from_str(script), Some(&told))
         };
         wait(script, || answer.borrow().is_some());
-        let said = answer.borrow().clone().unwrap_or_default();
-        said
+        answer.take().unwrap_or_default()
     }
 
     fn turn() {
