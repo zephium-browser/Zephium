@@ -587,6 +587,7 @@ impl SearchLayer {
                     0 => regional(value).into(),
                     _ => "The same".into(),
                 },
+                amount: false,
                 share: None,
                 same: i > 0,
                 whose: None,
@@ -598,6 +599,7 @@ impl SearchLayer {
         let told = &differs.values[i];
         Some(Held {
             value: regional(&told.value).into(),
+            amount: differs.amounts,
             share: differs.share.map(|share| share[i]),
             same: false,
             // The name of the row is that of the site where it is of one.

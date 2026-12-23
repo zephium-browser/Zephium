@@ -431,7 +431,7 @@ fn two_searches_stay_together_until_they_are_taken_apart() -> anyhow::Result<()>
         assert_eq!(both, Some([Some(second), Some(first)]));
         assert_eq!(layer.pairs, [[second, first]]);
         let rows = &layer.laid.halves.as_ref().unwrap().pair.rows;
-        assert_eq!(rows[0].share, Some([0.5, 1.]));
+        assert_eq!((rows[0].amounts, rows[0].share), (true, None));
         // One of them alone, and back.
         layer.look_at(1, cx);
         assert_eq!((layer.card(), layer.both().is_none()), (Some(first), true));

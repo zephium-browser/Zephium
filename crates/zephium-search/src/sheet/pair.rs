@@ -19,7 +19,10 @@ pub struct Pair {
 pub struct Held {
     pub name: String,
     pub values: [Told; 2],
-    /// How long each is drawn, where both are amounts of the same kind.
+    /// Both are amounts of the same kind.
+    pub amounts: bool,
+    /// How much of the most there can be each has. Only where more of it is
+    /// better: a rating is that, a price or the length of a film is not.
     pub share: Option<[f32; 2]>,
 }
 
@@ -47,14 +50,29 @@ impl Pair {
                 pair.both.push((name.clone(), one.value.clone()));
                 continue;
             }
+            let mut values = [one.clone(), other.clone()];
+            if let Some(years) = elsewhere(&one.value, &other.value) {
+                // One came out here and the other there, so no more than the
+                // year can be held against the other. It is often said before.
+                let said = |i: usize, of: &Sheet| {
+                    let mut about = of.about.iter().flat_map(|about| about.split(" · "));
+                    about.any(|part| part.trim() == years[i])
+                };
+                if said(0, a) && said(1, b) {
+                    continue;
+                }
+                for (told, year) in values.iter_mut().zip(years) {
+                    told.value = year.to_owned();
+                }
+            }
+            let [one, other] = &values;
+            let from_a_page = one.of.is_some() && other.of.is_some();
+            let share = shares(&one.value, &other.value).filter(|_| from_a_page);
             pair.rows.push(Held {
                 name: name.clone(),
-                share: shares(&one.value, &other.value).or_else(|| {
-                    one.of
-                        .as_ref()
-                        .and_then(|_| rated(&one.value, &other.value))
-                }),
-                values: [one.clone(), other.clone()],
+                amounts: share.is_some() || alike(&one.value, &other.value),
+                share,
+                values,
             });
         }
         pair.rows.truncate(ROWS);
@@ -201,28 +219,47 @@ fn minutes(text: &str) -> Option<f32> {
     Some(hours.unwrap_or(0.) * 60. + minutes.unwrap_or(0.))
 }
 
-/// How the amounts of two values stand to each other. A year is no amount,
-/// and two currencies cannot be held against each other.
-fn shares(a: &str, b: &str) -> Option<[f32; 2]> {
-    let ((a, of), (b, other)) = (amount(a)?, amount(b)?);
-    if of != other {
-        return None;
-    }
-    let whole = match &*of {
-        "/10" => 10.,
-        "/5" => 5.,
-        "%" => 100.,
-        _ => a.max(b),
-    };
-    (whole > 0.).then(|| [a, b].map(|part| (part / whole).clamp(0., 1.)))
+/// Amounts of the same kind. A year is no amount, and two currencies are two
+/// kinds.
+fn alike(a: &str, b: &str) -> bool {
+    let of = |text| amount(text).map(|(_, of)| of);
+    of(a).is_some_and(|kind| of(b) == Some(kind))
 }
 
-/// Two ratings without what the most is. They are of five, or of ten.
-fn rated(a: &str, b: &str) -> Option<[f32; 2]> {
-    let both = [plain(a)?, plain(b)?];
-    let most = both[0].max(both[1]);
-    let whole = [5., 10.].into_iter().find(|whole| most <= *whole)?;
-    Some(both.map(|part| part / whole))
+/// How two ratings stand to the best there can be. Without a word of what
+/// that is, they are of five, or of ten.
+fn shares(a: &str, b: &str) -> Option<[f32; 2]> {
+    let (both, whole) = match (amount(a), amount(b)) {
+        (Some((a, of)), Some((b, other))) if of == other => {
+            let whole = match &*of {
+                "/10" => 10.,
+                "/5" => 5.,
+                "%" | "/100" => 100.,
+                _ => return None,
+            };
+            ([a, b], whole)
+        }
+        (None, None) => {
+            let number = |text: &str| text.trim().parse::<f32>().ok();
+            let both = [number(a)?, number(b)?];
+            let most = both[0].max(both[1]);
+            (both, [5., 10.].into_iter().find(|whole| most <= *whole)?)
+        }
+        _ => return None,
+    };
+    Some(both.map(|part| (part / whole).clamp(0., 1.)))
+}
+
+/// The years of two days that are each of another country, or where only one
+/// says which.
+fn elsewhere<'a>(a: &'a str, b: &'a str) -> Option<[&'a str; 2]> {
+    static DAY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:.*[^\d])?((?:1[89]|20)\d{2})(?:\s*\((\p{L}[^\d()]*)\))?$")
+            .expect("a pattern")
+    });
+    let (a, b) = (DAY.captures(a.trim())?, DAY.captures(b.trim())?);
+    let of = |day: &regex::Captures| day.get(2).map(|of| joined(of.as_str()));
+    (of(&a) != of(&b)).then(|| [a, b].map(|day| day.get(1).map_or("", |year| year.as_str())))
 }
 
 /// A number and what it counts: "160 million USD", "8.8/10", "2h 28m".
@@ -356,15 +393,16 @@ mod tests {
             .iter()
             .map(|row| (&*row.name, row.share))
             .collect();
-        let long = 140. / 168.;
+        // More is better only for what is rated.
         assert_eq!(
             rows,
             [
                 ("Critics", Some([0.88, 0.84])),
-                ("Length", Some([long, 1.])),
-                ("Cost", Some([1., 0.5])),
+                ("Length", None),
+                ("Cost", None),
             ]
         );
+        assert!(pair.rows.iter().all(|row| row.amounts));
         assert_eq!(without_length("2010 · Heist · 2h 20m"), "2010 · Heist");
     }
 
@@ -406,22 +444,52 @@ mod tests {
     }
 
     #[test]
-    fn only_amounts_of_one_kind_have_a_length() {
-        for (a, b, want) in [
-            ("330 m", "165 m (with its mast)", Some([1., 0.5])),
-            ("$1,600", "$800.00", Some([1., 0.5])),
-            ("1 600,00 zł", "800 zł", Some([1., 0.5])),
-            ("2.4 million", "600 thousand", Some([1., 0.25])),
-            ("4.5/5", "4/5", Some([0.9, 0.8])),
-            ("300 m, 330 m to tip", "150 m", Some([1., 0.5])),
-            ("$200 to $399.99", "$100", Some([1., 0.5])),
-            // A year, a day, another currency, words.
-            ("1889", "2026", None),
-            ("30 July 2010", "7 November 2014", None),
-            ("$100", "100 €", None),
-            ("Every day 09:00–23:00", "Sun closed", None),
+    fn days_of_two_countries_are_only_two_years() {
+        let film = |about: &str, day: &str| sheet(about, &[], &[("Release date", day)]);
+        let rows = |a: &Sheet, b: &Sheet| -> Vec<[String; 2]> {
+            let rows = Pair::of(a, b).rows.into_iter();
+            rows.map(|row| row.values.map(|told| told.value)).collect()
+        };
+        let a = film("Heist", "13 July 2010 (USA)");
+        for (day, want) in [
+            ("7 November 2014 (Poland)", ["2010", "2014"]),
+            ("2014 (Poland)", ["2010", "2014"]),
+            ("7 November 2014", ["2010", "2014"]),
+            (
+                "7 November 2014 (USA)",
+                ["13 July 2010 (USA)", "7 November 2014 (USA)"],
+            ),
         ] {
-            assert_eq!(shares(a, b), want, "{a} and {b}");
+            assert_eq!(rows(&a, &film("Voyage", day)), [want], "{day}");
         }
+        // The years stand under their names already.
+        let b = film("2014 · Voyage", "2014 (Poland)");
+        assert!(rows(&film("2010 · Heist", "13 July 2010 (USA)"), &b).is_empty());
+        // How high something is has no year in it.
+        assert_eq!(elsewhere("1900 m (tip)", "1950 m (roof)"), None);
+        assert_eq!(elsewhere("1889", "2026"), None);
+    }
+
+    #[test]
+    fn amounts_of_one_kind_are_told_from_the_rest() {
+        for (a, b, want) in [
+            ("330 m", "165 m (with its mast)", true),
+            ("$1,600", "$800.00", true),
+            ("1 600,00 zł", "800 zł", true),
+            ("2.4 million", "600 thousand", true),
+            ("300 m, 330 m to tip", "150 m", true),
+            ("$200 to $399.99", "$100", true),
+            // A year, a day, another currency, words.
+            ("1889", "2026", false),
+            ("30 July 2010", "7 November 2014", false),
+            ("$100", "100 €", false),
+            ("Every day 09:00–23:00", "Sun closed", false),
+        ] {
+            assert_eq!(alike(a, b), want, "{a} and {b}");
+            assert_eq!(shares(a, b), None, "{a} and {b}");
+        }
+        assert_eq!(shares("4.5/5", "4/5"), Some([0.9, 0.8]));
+        assert_eq!(shares("4.5", "4"), Some([0.9, 0.8]));
+        assert_eq!(shares("90%", "73%"), Some([0.9, 0.73]));
     }
 }
