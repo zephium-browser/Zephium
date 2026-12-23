@@ -28,6 +28,8 @@ pub(crate) mod browsing_data;
 mod cdp;
 mod certificates;
 mod content_filter;
+mod escape;
+pub(crate) use escape::script as escape_script;
 mod find;
 mod leftover_processes;
 mod starting;
@@ -194,7 +196,7 @@ use windows::Win32::{
 };
 use windows_core::{IUnknown, Interface, HSTRING, PWSTR};
 use wry::WebViewExtWindows;
-use zephium_core::ports::engine::{EngineEvent, Shortcut};
+use zephium_core::ports::engine::{EngineEvent, Shortcut, PAGE_ESCAPE};
 
 const PAGE_URL_UTF16_LIMIT: usize = zephium_core::navigation::MAX_URL_BYTES;
 const PAGE_URL_UTF8_LIMIT: usize = zephium_core::navigation::MAX_URL_BYTES;
@@ -2404,6 +2406,25 @@ pub fn install_accelerators(
                 at,
             });
             return Ok(());
+        }
+        // The page has its turn with Escape; asked afterwards, it says whether
+        // it took it. A held key is one press.
+        if key == u32::from(VK_ESCAPE.0) && !ctrl && !shift && !alt {
+            let mut flags = 0;
+            unsafe { args.KeyEventLParam(&mut flags)? };
+            let core = controller
+                .as_ref()
+                .and_then(|controller| unsafe { controller.CoreWebView2() }.ok());
+            if let Some(core) = core.filter(|_| flags & (1 << 30) == 0) {
+                let (sink, item) = (sink.clone(), item());
+                escape::ask(&core, move || {
+                    sink(EngineEvent::ShortcutPressed {
+                        item,
+                        command: PAGE_ESCAPE.to_owned(),
+                        at,
+                    });
+                });
+            }
         }
         forward_caption_key(controller.as_ref(), &args, key, (ctrl, shift, alt))
     }));

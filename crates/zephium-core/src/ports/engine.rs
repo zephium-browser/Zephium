@@ -1710,6 +1710,10 @@ impl std::fmt::Debug for PageNotice {
     }
 }
 
+/// The command of a [`EngineEvent::ShortcutPressed`] that says a page had an
+/// Escape and did nothing with it.
+pub const PAGE_ESCAPE: &str = "page.escape";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineEvent {
     PageNotification {
