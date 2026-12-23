@@ -38,11 +38,17 @@ pub(super) struct Work {
     cards: std::collections::HashSet<CardId>,
     urls: std::collections::HashSet<String>,
     since: Option<Instant>,
+    /// Pages that were read and are still looked at. Nobody waits for them.
+    looks: JoinSet<(CardId, Citation, Shown)>,
 }
 
 impl Work {
     pub(super) fn clear(&mut self) {
-        *self = Self::default();
+        let looks = std::mem::take(&mut self.looks);
+        *self = Self {
+            looks,
+            ..Self::default()
+        };
     }
 }
 
@@ -52,6 +58,7 @@ enum Next {
     Text(String),
     End(Result<model::Ended>),
     Landed(Box<Landed>),
+    Looked(CardId, Citation, Shown),
     Late,
 }
 
@@ -98,10 +105,10 @@ async fn reread(
 pub(super) fn patience(pages: usize, searching: bool) -> Duration {
     let seconds = match pages {
         6.. => 3,
-        4.. => 5,
-        1.. => 10,
+        3.. => 5,
+        1.. => 7,
         // A page that has to be watched to be read needs longer.
-        _ => 40,
+        _ => 25,
     };
     Duration::from_secs(if searching { seconds.max(10) } else { seconds })
 }
@@ -232,6 +239,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     Ok(landed) => Next::Landed(Box::new(landed)),
                     Err(_) => Next::Late,
                 },
+                Some(Ok((card, n, shown))) = self.work.looks.join_next() => {
+                    Next::Looked(card, n, shown)
+                }
                 () = async {
                     match late {
                         Some(at) => tokio::time::sleep_until(at.into()).await,
@@ -254,6 +264,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             Next::Call(call) => self.call(*call).await,
             Next::End(end) => self.end_turn(end).await,
             Next::Landed(landed) => self.land(*landed).await,
+            Next::Looked(card, n, shown) => self.looked(card, n, shown).await,
             Next::Late => self.give_up_waiting().await,
         }
     }
@@ -565,17 +576,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 };
                 match self.keep(item, url, found) {
                     Ok(n) => {
-                        if shown == Shown::Refused {
-                            self.log(Activity::Refusing);
-                        }
                         let read = Activity::Read(s.card, n);
                         self.state.record.push(read);
-                        if shown == Shown::Covered {
-                            self.covered(s.card, n).await?;
-                        } else {
+                        if shown != Shown::Covered {
                             self.events.push(Event::Step(read));
                         }
-                        Ok(())
+                        if shown == Shown::Clear {
+                            let look = self.host.watch(self.key(), s.card);
+                            let card = s.card;
+                            let looks = &mut self.work.looks;
+                            looks.spawn(async move { (card, n, look.await) });
+                        }
+                        self.looked(s.card, n, shown).await
                     }
                     Err(Error::Invalid | Error::Capacity) => {
                         self.close_unread(s.card).await;
@@ -629,6 +641,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 Ok(())
             }
         }
+    }
+
+    /// What a look at a page it read has shown.
+    async fn looked(&mut self, card: CardId, n: Citation, shown: Shown) -> Result<()> {
+        match shown {
+            Shown::Refused => self.log(Activity::Refusing),
+            Shown::Covered => self.covered(card, n).await?,
+            Shown::Clear | Shown::Blank => {}
+        }
+        Ok(())
     }
 
     /// Keeps a page as evidence: the part of it the question is about.

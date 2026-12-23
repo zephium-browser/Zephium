@@ -568,14 +568,22 @@ impl Search {
             SearchEngine::Bing,
             SearchEngine::Brave,
         ];
-        let mut why = None;
-        for engine in std::iter::once(own).chain(next.into_iter().filter(|e| *e != own)) {
-            if let Ok(mut shut) = self.hidden.1.shut.lock() {
-                shut.retain(|(_, at)| at.elapsed() < SHUT_OUT);
-                if shut.iter().any(|(e, _)| *e == engine) {
-                    continue;
-                }
+        let mut order: Vec<_> = std::iter::once(own)
+            .chain(next.into_iter().filter(|e| *e != own))
+            .collect();
+        if let Ok(mut shut) = self.hidden.1.shut.lock() {
+            shut.retain(|(_, at)| at.elapsed() < SHUT_OUT);
+            let open = |engine: &SearchEngine| !shut.iter().any(|(e, _)| e == engine);
+            if order.iter().any(open) {
+                order.retain(open);
+            } else if let Some((engine, _)) = shut.first() {
+                // Shut out everywhere: the one that did so first may have
+                // changed its mind, and nothing is found without asking.
+                order = vec![*engine];
             }
+        }
+        let mut why = None;
+        for engine in order {
             let found = self
                 .results_of(&reader, engine, request.clone(), &mut update)
                 .await;
@@ -594,6 +602,7 @@ impl Search {
                     Wall::Consent | Wall::Challenge | Wall::LoginRequired | Wall::Denied,
                 ) => {
                     if let Ok(mut shut) = self.hidden.1.shut.lock() {
+                        shut.retain(|(e, _)| *e != engine);
                         shut.push((engine, tokio::time::Instant::now()));
                     }
                 }

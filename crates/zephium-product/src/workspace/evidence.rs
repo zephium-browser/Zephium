@@ -191,11 +191,16 @@ fn ranked(passages: &[Passage], terms: &Terms, room: usize, mut remaining: usize
 
 /// The one sentence of a page that says most about what was looked for.
 pub(super) fn finding(text: &str, terms: &Terms) -> String {
+    // Lines of a program say nothing to whoever reads along.
+    let code = |l: &str| {
+        let signs = ["//", "`", "{", "}", "=>", "</", "/>", "()", "::", "_"];
+        signs.iter().any(|s| l.contains(s)) || l.ends_with(';')
+    };
     let best = text
         .lines()
         .flat_map(|line| line.split_inclusive(". "))
         .map(str::trim)
-        .filter(|l| !l.contains("://") && l.len() >= 8)
+        .filter(|l| l.len() >= 8 && !code(l))
         .max_by_key(|l| {
             let says = 2 * terms.within(l).len();
             let counts = l.bytes().any(|b| b.is_ascii_digit());
@@ -498,6 +503,16 @@ mod tests {
             + &"A good 404 page tells people where to go next. ".repeat(30);
         assert!(!says_nothing("What a 404 is", &long));
         assert!(!says_nothing("Metro", "A ride costs €1.90"));
+    }
+
+    #[test]
+    fn what_is_shown_of_a_page_is_a_sentence_and_no_line_of_a_program() {
+        let page = "Cookieless tracking\n// On Flutter web, set `opt_out_cookies` in your snippet instead\nCounts visits without cookies and costs $9 a month.";
+        let terms = Terms::new(["visits without cookies"].into_iter());
+        assert_eq!(
+            finding(page, &terms),
+            "Counts visits without cookies and costs $9 a month."
+        );
     }
 
     #[test]

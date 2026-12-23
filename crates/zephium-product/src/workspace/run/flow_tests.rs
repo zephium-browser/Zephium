@@ -598,7 +598,7 @@ fn a_bad_table_leaves_the_other_one_intact() {
 fn a_search_under_way_is_not_cut_off_by_the_pages_already_read() {
     let seconds = |pages, searching| flow::patience(pages, searching).as_secs();
     assert_eq!((seconds(9, false), seconds(9, true)), (3, 10));
-    assert_eq!((seconds(0, false), seconds(0, true)), (40, 40));
+    assert_eq!((seconds(0, false), seconds(0, true)), (25, 25));
 }
 
 fn page(text: &str) -> Source {

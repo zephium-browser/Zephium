@@ -316,19 +316,20 @@ fn offers(records: &[String]) -> Vec<String> {
 
 impl Runs {
     /// Brings a page the run opened into view and clears its cookie banner,
-    /// so the person sees the page and not the banner. Says how it stands,
-    /// or nothing when a read needs the view first or a page is held in it.
+    /// so the person sees the page and not the banner. Says how it stands as
+    /// soon as that is known, or goes on looking where `stays`. Says nothing
+    /// when a read needs the view first or a page is held in it.
     async fn show(
         &self,
         key: Key,
         card: CardId,
         events: &mpsc::Sender<Update>,
-        wanted: &AtomicUsize,
+        (wanted, stays): (Option<&AtomicUsize>, bool),
         held: &Held,
     ) -> Option<Shown> {
         let started = Instant::now();
         let mut asked = None::<Instant>;
-        let way = || wanted.load(Ordering::SeqCst) > 0 || held.bars(card);
+        let way = || wanted.is_some_and(|n| n.load(Ordering::SeqCst) > 0) || held.bars(card);
         let gone = || self.check(key).is_err() || events.is_closed();
         while started.elapsed() < Duration::from_secs(10) {
             if gone() {
@@ -369,6 +370,7 @@ impl Runs {
                             {
                                 now = Shown::Blank
                             }
+                            Ok(Banner::None) if !stays => return Some(Shown::Clear),
                             Ok(Banner::None) => now = Shown::Clear,
                             Ok(Banner::Shut) => now = Shown::Blank,
                             // Seen twice: it was tried and does not go.
@@ -403,7 +405,24 @@ impl Runs {
         })
     }
 
-    /// Shows a page in its turn, and again after what it gave way to.
+    /// Goes on looking at a page that stands clear: its banner often comes
+    /// a while after the page.
+    pub(super) async fn watch(
+        &self,
+        key: Key,
+        card: CardId,
+        events: mpsc::Sender<Update>,
+        held: Held,
+    ) -> Shown {
+        if self.visible.page(key.scope(), card, None).is_none() {
+            return Shown::Clear;
+        }
+        let shown = self.show(key, card, &events, (None, true), &held).await;
+        shown.unwrap_or(Shown::Clear)
+    }
+
+    /// Shows a page as soon as it lies in view with others, or in its turn,
+    /// and again after what it gave way to.
     pub(super) async fn show_in_turn(
         &self,
         key: Key,
@@ -413,14 +432,30 @@ impl Runs {
         wanted: Arc<AtomicUsize>,
         held: Held,
     ) -> Shown {
+        /// How long the page may take to come into view by itself.
+        const COMES: Duration = Duration::from_millis(1500);
         let mut started = Instant::now();
+        let _ = events.try_send(Update::Show(card));
+        while started.elapsed() < COMES {
+            let page = self.visible.page(key.scope(), card, None);
+            if page.is_some_and(|p| p.anonymous) {
+                if let Some(shown) = self.show(key, card, &events, (None, false), &held).await {
+                    return shown;
+                }
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
         while started.elapsed() < Duration::from_secs(60) {
             // A person may take as long as they like to answer.
             let waiting = Instant::now();
             held.until_free(card).await;
             started += waiting.elapsed();
             let turn = watched.lock().await;
-            if let Some(shown) = self.show(key, card, &events, &wanted, &held).await {
+            if let Some(shown) = self
+                .show(key, card, &events, (Some(&wanted), false), &held)
+                .await
+            {
                 return shown;
             }
             drop(turn);

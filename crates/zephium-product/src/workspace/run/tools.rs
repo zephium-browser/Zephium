@@ -419,7 +419,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.actions.clear();
         self.turn = None;
         self.closing = false;
-        self.work.clear();
+        self.work = flow::Work::default();
     }
 
     async fn use_action(&mut self, offer: Offer, approved: bool) -> Result<()> {

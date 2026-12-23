@@ -317,6 +317,11 @@ pub trait Host: Send + Sync {
     fn present(&self, _key: Key, _card: CardId) -> impl Future<Output = Shown> + Send + 'static {
         async { Shown::Clear }
     }
+    /// Keep looking for a while at a page that stood clear: its cookie banner
+    /// may come after it. Nobody waits for what this says.
+    fn watch(&self, _key: Key, _card: CardId) -> impl Future<Output = Shown> + Send + 'static {
+        async { Shown::Clear }
+    }
 }
 
 /// How a page the person should see stands in the window.

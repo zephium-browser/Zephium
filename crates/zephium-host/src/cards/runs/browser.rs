@@ -164,6 +164,7 @@ impl Host {
         let revision = (mode == ReadMode::Workspace).then_some(s.changed);
         let current = || visible.page(key.scope(), s.card, revision);
         let mut started = Instant::now();
+        let mut settled = started;
         let mut asked = None::<Instant>;
         let mut waiting = None;
         let page = loop {
@@ -211,7 +212,17 @@ impl Host {
             if waiting.is_some() {
                 started = Instant::now();
             }
-            if started.elapsed() > Duration::from_secs(25) {
+            // It went on to another address, and stays there.
+            let elsewhere = current().is_some_and(|page| {
+                page_reader::readable(page.item)
+                    && !page_reader::matches_document(page.item, page.epoch, &url)
+            });
+            if !elsewhere {
+                settled = Instant::now();
+            }
+            if started.elapsed() > Duration::from_secs(25)
+                || mode != ReadMode::Workspace && settled.elapsed() > Duration::from_secs(4)
+            {
                 return Err(Error::Unavailable);
             }
             tokio::time::sleep(Duration::from_millis(60)).await;
@@ -767,6 +778,11 @@ impl w::Host for Host {
             runs.show_in_turn(key, card, events, watched, wanted, held)
                 .await
         }
+    }
+    fn watch(&self, key: Key, card: CardId) -> impl Future<Output = w::Shown> + Send + 'static {
+        let (runs, events) = (self.runs.clone(), self.events.clone());
+        let held = self.web.held.clone();
+        async move { runs.watch(key, card, events, held).await }
     }
     async fn read(&self, key: Key, mode: ReadMode, s: Selection) -> Result<Reading> {
         self.offers.lock().map_err(|_| Error::Unavailable)?.clear();
