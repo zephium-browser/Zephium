@@ -139,6 +139,20 @@ impl<H: Capture> Check<'_, H> {
         ))
     }
 
+    /// How long the app itself has worked so far, in thousandths of a second.
+    fn worked() -> Result<u64> {
+        let own = std::process::id().to_string();
+        let told = std::process::Command::new("ps")
+            .args(["-o", "time=", "-p", &own])
+            .output()?;
+        let told = String::from_utf8(told.stdout)?;
+        let mut seconds = 0.;
+        for part in told.trim().split(':') {
+            seconds = seconds * 60. + part.parse::<f64>()?;
+        }
+        Ok((seconds * 1000.) as u64)
+    }
+
     pub(super) async fn sessions(&mut self) -> Result<()> {
         self.fresh().await?;
         self.host()?.borrow_mut().hold_active();
@@ -210,8 +224,8 @@ impl<H: Capture> Check<'_, H> {
             let page = s.session_layer.read(cx).work(a).and_then(|w| w.page)?;
             let state = s.store.state.pages.cards.get(&page)?;
             Some(format!(
-                "loading {} {} {:?} {:?}",
-                state.loading, state.failed, state.failure, state.refused
+                "gone {} loading {} {} {:?} {:?}",
+                state.gone, state.loading, state.failed, state.failure, state.refused
             ))
         })?;
         println!("SEEN page {page:?}");
@@ -433,7 +447,14 @@ impl<H: Capture> Check<'_, H> {
         })
         .await?;
         println!("REST");
-        self.pause(12_000).await;
+        self.update(|s, w, cx| s.focus_canvas(w, cx))?;
+        self.pause(6_000).await;
+        let before = Self::worked()?;
+        self.pause(6_000).await;
+        let worked = Self::worked()? - before;
+        println!("SEEN {worked} ms of work in six seconds at rest");
+        // Drawing it once a frame takes far more.
+        record("nothing drawn at rest", worked < 120);
         Ok(())
     }
 }

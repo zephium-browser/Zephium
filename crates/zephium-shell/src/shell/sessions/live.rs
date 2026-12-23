@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui::{Task, Window};
 use zephium_host::cards::outside::protocol::{
-    self as agent, Answer, NativeId, RequestKind, SessionEvent, State,
+    self as agent, Answer, NativeId, SessionEvent, State,
 };
 use zephium_host::cards::outside::{
     Action, Attachment, Launch, Message, Outside, Permission, Review, Selected, TurnChanges,
@@ -182,26 +182,41 @@ impl Shell {
         }
     }
 
-    /// The place nearest to the middle of the view where nothing lies.
+    /// The nearest place where nothing lies: beside the others that are in
+    /// reach, so that all of them are seen at once, or in the middle.
     fn free_place(&self, card: CardId, cx: &gpui::App) -> Point {
+        /// Many in a row make the view wide before it is high.
+        const FLAT: f32 = 1.6;
         let (wide, high) = (super::layer::WIDE, super::layer::HIGH);
         let layer = self.session_layer.read(cx);
+        let others: Vec<Rect> = layer.places(card).collect();
+        let middle = self.canvas.read(cx).camera().center;
+        let far = |r: &Rect| (r.center().x - middle.x).hypot(r.center().y - middle.y);
+        let near: Vec<&Rect> = others.iter().filter(|r| far(r) < wide * 4.).collect();
+        let nearest = near.iter().min_by(|a, b| far(a).total_cmp(&far(b)));
+        let (first, middle, step) = match nearest {
+            Some(at) => {
+                let many = near.len() as f32;
+                let x = near.iter().map(|r| r.origin.x).sum::<f32>() / many;
+                let y = near.iter().map(|r| r.origin.y).sum::<f32>() / many;
+                (at.origin, Point::new(x, y), 1.)
+            }
+            None => {
+                let at = Point::new(middle.x - wide / 2., middle.y - high / 2.);
+                (at, at, 0.5)
+            }
+        };
         let taken: Vec<Rect> = self
             .cards()
             .iter()
             .map(|c| c.bounds.rect())
-            .chain(layer.places(card))
+            .chain(others.iter().copied())
             .collect();
-        let middle = self.canvas.read(cx).camera().center;
-        let first = Point::new(middle.x - wide / 2., middle.y - high / 2.);
         let mut ways: Vec<(f32, Point)> = (-6..=6)
-            .flat_map(|x| (-6..=6).map(move |y| (x as f32, y as f32)))
+            .flat_map(|x| (-6..=6).map(move |y| (x as f32 * step, y as f32 * step)))
             .map(|(x, y)| {
-                let at = Point::new(
-                    first.x + x * (wide + BESIDE) / 2.,
-                    first.y + y * (high + BESIDE) / 2.,
-                );
-                (x.hypot(y), at)
+                let at = Point::new(first.x + x * (wide + BESIDE), first.y + y * (high + BESIDE));
+                (((at.x - middle.x) / FLAT).hypot(at.y - middle.y), at)
             })
             .collect();
         ways.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -442,10 +457,9 @@ impl Shell {
             l.change(
                 card,
                 |w| {
-                    if let Some(RequestKind::Question { .. }) = w.request().map(|r| &r.kind) {
-                        took = true;
-                        answer = w.picked(words);
-                    }
+                    took = w.asks_words();
+                    let asking = w.asking.as_mut().filter(|_| took);
+                    answer = asking.and_then(|a| a.picked(super::asks::Pick::Words(words)));
                 },
                 cx,
             );
@@ -846,6 +860,8 @@ impl Shell {
             };
             l.change(here, told, cx);
         });
+        let titled = old.and_then(|old| self.session_layer.read(cx).work(old));
+        let titled = titled.map(|w| w.title.to_string());
         let again = super::New {
             provider: provider.clone(),
             folder: Some(folder.clone()),
@@ -889,7 +905,14 @@ impl Shell {
                     access: None,
                 };
                 let made = outside.converse_reviewed(launch, files, review).await;
-                made.map_err(|_| "It did not start. Is it installed, and its folder still there?")
+                let made = made.map_err(|_| {
+                    "It did not start. Is it installed, and its folder still there?"
+                })?;
+                // What goes on is still the same work.
+                if let Some(title) = titled {
+                    let _ = outside.rename(made, title).await;
+                }
+                Ok(made)
             }
             .await;
             let _ = this.update(cx, |s, cx| {
@@ -1087,10 +1110,54 @@ impl Shell {
         let (Some(at), Some(mut bounds)) = (at, self.card(page).map(|c| c.bounds)) else {
             return false;
         };
-        bounds.x = (at.end().x + BESIDE).round() as i32;
-        bounds.y = at.origin.y.round() as i32;
+        let own = bounds.rect().size;
+        let taken: Vec<Rect> = self
+            .cards()
+            .iter()
+            .filter(|c| c.id != page)
+            .map(|c| c.bounds.rect())
+            .chain(self.session_layer.read(cx).places(page))
+            .collect();
+        let free = |to: &Point| {
+            let here = Rect::new(to.x, to.y, own.x, own.y);
+            !taken.iter().any(|t| t.overlaps(here))
+        };
+        let right = Point::new(at.end().x + BESIDE, at.origin.y);
+        let to = [
+            right,
+            Point::new(at.origin.x, at.end().y + BESIDE),
+            Point::new(at.origin.x - BESIDE - own.x, at.origin.y),
+            Point::new(at.origin.x, at.origin.y - BESIDE - own.y),
+        ];
+        let to = to.into_iter().find(free).unwrap_or(right);
+        (bounds.x, bounds.y) = (to.x.round() as i32, to.y.round() as i32);
+        self.visit_served(page);
         self.enqueue(crate::model::Ask::Place(vec![(page, bounds)]));
         true
+    }
+
+    /// The person asked to see it, so it is their own page from now on, as
+    /// with every page of an agent they open. An agent's own pages never
+    /// reach an address on this computer.
+    fn visit_served(&self, page: CardId) {
+        let bindings = &self.store.state.canvas.bindings;
+        let Some(changed) = bindings.cards.get(&page) else {
+            return;
+        };
+        if !bindings.anonymous.contains(&page) {
+            return;
+        }
+        self.then(
+            crate::model::Ask::Visit(page, *changed),
+            move |this, done, _, cx| {
+                if done.is_some() {
+                    this.board.borrow_mut().crashed.remove(&page);
+                    this.pages.borrow_mut().reload(page);
+                    this.canvas.update(cx, |_, cx| cx.notify());
+                    cx.notify();
+                }
+            },
+        );
     }
 }
 

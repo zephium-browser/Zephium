@@ -6,7 +6,7 @@ use gpui::SharedString;
 use zephium_host::cards::outside::protocol::{
     self as agent, FileChangeKind, Item, ItemBody, ItemStatus, SessionEvent, State, TurnId,
 };
-use zephium_host::cards::outside::{read_words, Feed};
+use zephium_host::cards::outside::{read_begun, read_words, Feed};
 use zephium_host::cards::runs::Section;
 use zephium_ui::maker::Maker;
 use zephium_ui::parts::session::{Changed, Counts};
@@ -58,8 +58,6 @@ pub(in crate::shell) struct Work {
     pub queued: Vec<SharedString>,
     /// On its way to it, and seen at once.
     pub sending: Option<SharedString>,
-    /// The answers given so far, where it asks more than one thing at once.
-    pub picks: Vec<String>,
     /// The person answered, and it has not said yet that it heard.
     pub answered: bool,
     /// What it changed in its last turn can be taken back.
@@ -74,7 +72,7 @@ pub(in crate::shell) struct Work {
     /// Since when each thing it is at now goes on.
     pub since: HashMap<agent::ItemId, Instant>,
     /// What was read of each message, by how much of it there was.
-    read: HashMap<agent::ItemId, (usize, Rc<Vec<Section>>)>,
+    read: HashMap<agent::ItemId, (usize, bool, Rc<Vec<Section>>)>,
     /// How much of the message it writes now is on the screen, in bytes.
     shown: Option<(agent::ItemId, f32, Instant)>,
     /// Counts up with everything that is told.
@@ -212,7 +210,6 @@ impl Work {
             seen: false,
             asking: None,
             queued: vec![],
-            picks: vec![],
             answered: false,
             undoes: false,
             sending: None,
@@ -230,7 +227,6 @@ impl Work {
 
     /// Something it wants to know or to do.
     pub fn asks(&mut self, request: agent::Request, project: Option<&std::path::Path>) {
-        self.picks.clear();
         self.answered = false;
         self.asking = Some(Asking::new(request, project));
     }
@@ -278,17 +274,6 @@ impl Work {
             });
         }
         self.count += 1;
-    }
-
-    /// The same in words of their own.
-    pub fn picked(&mut self, words: String) -> Option<agent::Answer> {
-        let agent::RequestKind::Question { questions } = &self.request()?.kind else {
-            return None;
-        };
-        let many = questions.len();
-        self.picks.push(words);
-        (self.picks.len() == many)
-            .then(|| agent::Answer::Answers(self.picks.iter().map(|p| vec![p.clone()]).collect()))
     }
 
     pub fn configured(&mut self, change: &agent::ConfigChange) {
@@ -658,11 +643,16 @@ impl Work {
             return Rc::default();
         };
         let end = self.written(id, markdown);
+        let begun = end < markdown.len() || item.is_some_and(|i| i.status == ItemStatus::Running);
         match self.read.get(id) {
-            Some((long, read)) if *long == end => read.clone(),
+            Some((long, was, read)) if (*long, *was) == (end, begun) => read.clone(),
             _ => {
-                let read = Rc::new(read_words(&markdown[..end]));
-                self.read.insert(id.clone(), (end, read.clone()));
+                let words = &markdown[..end];
+                let read = Rc::new(match begun {
+                    true => read_begun(words),
+                    false => read_words(words),
+                });
+                self.read.insert(id.clone(), (end, begun, read.clone()));
                 read
             }
         }

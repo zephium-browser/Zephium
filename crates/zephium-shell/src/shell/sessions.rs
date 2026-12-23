@@ -71,6 +71,8 @@ pub(super) struct Working {
     set: Vec<(protocol::Provider, Set)>,
     names: files::Names,
     earlier: Vec<menu::Earlier>,
+    /// Those that were put away, or gone on from.
+    pub(super) away: std::collections::HashSet<CardId>,
     /// One that comes back and is shown once it is there.
     pub(super) shows: Option<zephium_core::product::ResourceId>,
     starting: bool,

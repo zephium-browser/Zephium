@@ -20,9 +20,28 @@ pub(in crate::shell) enum Reading {
     Whole,
 }
 
+/// A question in plain words, whoever puts it: a session in the middle of its
+/// work, or a program about the task it was given. A person sees one kind.
+#[derive(Clone)]
+pub(in crate::shell) struct Question {
+    pub words: SharedString,
+    /// Each with what it means, where that is said.
+    pub choices: Vec<(SharedString, SharedString)>,
+}
+
+/// What a person answered to one.
+#[derive(Clone)]
+pub(in crate::shell) enum Pick {
+    Choice(usize),
+    Words(String),
+}
+
 pub(in crate::shell) struct Asking {
     pub request: Request,
     asks: asks::Asks,
+    /// It asks this in turn. None where it wants to do something.
+    questions: Vec<Question>,
+    picks: Vec<Pick>,
     since: Instant,
 }
 
@@ -50,11 +69,36 @@ pub(super) struct Choice {
 
 impl Asking {
     pub fn new(request: Request, project: Option<&Path>) -> Self {
+        let questions = match &request.kind {
+            RequestKind::Question { questions } => questions.iter().map(Question::of).collect(),
+            _ => vec![],
+        };
         Self {
             asks: asks::read(&request, project.unwrap_or(Path::new(""))),
             request,
+            questions,
+            picks: vec![],
             since: Instant::now(),
         }
+    }
+
+    /// The question that waits for an answer now.
+    fn question(&self) -> Option<&Question> {
+        self.questions.get(self.picks.len())
+    }
+
+    /// What is to be said to it, once everything it asked is answered.
+    pub fn picked(&mut self, pick: Pick) -> Option<agent::Answer> {
+        self.question()?;
+        self.picks.push(pick);
+        let each = self.questions.iter().zip(&self.picks);
+        let said = each.map(|(question, pick)| match pick {
+            Pick::Choice(n) => question.choices.get(*n).map(|c| c.0.to_string()),
+            Pick::Words(words) => Some(words.clone()),
+        });
+        let said = said.collect::<Option<Vec<_>>>()?;
+        (said.len() == self.questions.len())
+            .then(|| agent::Answer::Answers(said.into_iter().map(|a| vec![a]).collect()))
     }
 
     pub fn settled(&self) -> bool {
@@ -76,6 +120,29 @@ impl Asking {
                 self.asks.about == About::Command && self.asks.told && self.lines() <= 2
             }
         }
+    }
+}
+
+impl Question {
+    fn of(asked: &agent::Question) -> Self {
+        let choice = |o: &agent::QuestionChoice| {
+            let note = o.description.clone().unwrap_or_default();
+            (o.label.clone().into(), note.into())
+        };
+        Self {
+            words: asked.text.clone().into(),
+            choices: asked.options.iter().map(choice).collect(),
+        }
+    }
+
+    fn offered(&self) -> Vec<Choice> {
+        let each = self.choices.iter().enumerate();
+        each.map(|(at, (name, note))| Choice {
+            at,
+            name: name.clone(),
+            note: note.clone(),
+        })
+        .collect()
     }
 }
 
@@ -111,11 +178,8 @@ impl Work {
     pub(super) fn tells(&self, reading: Reading) -> Option<Told> {
         let asking = self.asking.as_ref()?;
         let asks = &asking.asks;
-        let title = match (&asking.request.kind, &asks.about) {
-            (RequestKind::Question { questions }, _) => questions
-                .get(self.picks.len())
-                .map(|q| q.text.clone())
-                .unwrap_or_default(),
+        let title = match (asking.question(), &asks.about) {
+            (Some(question), _) => question.words.to_string(),
             (_, About::Command) => format!("{} wants to run this", self.who),
             (_, About::Files) => format!("{} wants to change this", self.who),
             (_, About::Tool(name)) => format!("{} wants to use {name}", self.who),
@@ -186,18 +250,8 @@ impl Work {
         else {
             return vec![];
         };
-        if let RequestKind::Question { questions } = &asking.request.kind {
-            let Some(one) = questions.get(self.picks.len()) else {
-                return vec![];
-            };
-            let each = one.options.iter().enumerate();
-            return each
-                .map(|(at, o)| Choice {
-                    at,
-                    name: o.label.clone().into(),
-                    note: o.description.clone().unwrap_or_default().into(),
-                })
-                .collect();
+        if !asking.questions.is_empty() {
+            return asking.question().map(Question::offered).unwrap_or_default();
         }
         let offers = &asking.asks.offers;
         // Stopping it is at hand anyway, next to where one speaks to it.
@@ -227,17 +281,20 @@ impl Work {
         .collect()
     }
 
-    /// The person chose the `n`th of what the program offers. What is to be
-    /// said to it, once everything it asked is answered.
+    /// The person chose the `n`th of what the program offers.
     pub fn pick(&mut self, n: usize) -> Option<agent::Answer> {
-        let asking = self.asking.as_ref().filter(|a| a.settled())?;
-        if let RequestKind::Question { questions } = &asking.request.kind {
-            let one = questions.get(self.picks.len())?;
-            let label = one.options.get(n)?.label.clone();
-            return self.picked(label);
+        let asking = self.asking.as_mut().filter(|a| a.settled())?;
+        if !asking.questions.is_empty() {
+            asking.question()?.choices.get(n)?;
+            return asking.picked(Pick::Choice(n));
         }
         let option = asking.request.options.get(n)?;
         Some(agent::Answer::Option(option.native.clone()))
+    }
+
+    /// It asks something that can be answered in words of their own.
+    pub fn asks_words(&self) -> bool {
+        self.asking.as_ref().is_some_and(|a| a.question().is_some())
     }
 }
 

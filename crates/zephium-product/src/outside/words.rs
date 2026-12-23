@@ -26,7 +26,47 @@ struct Reader {
     cells: Vec<Words>,
 }
 
-/// Reads one message. It may end in the middle, as one that is still written.
+/// Reads a message that is still written. What has only begun, as the first
+/// line of a table or a word's emphasis, never stands there as signs.
+pub fn read_begun(markdown: &str) -> Vec<Section> {
+    read(&begun(markdown))
+}
+
+fn begun(markdown: &str) -> String {
+    let at = markdown.rfind('\n').map_or(0, |n| n + 1);
+    let (before, last) = markdown.split_at(at);
+    let fences = before.lines().filter(|l| l.trim_start().starts_with("```"));
+    if fences.count() % 2 == 1 {
+        return markdown.into();
+    }
+    // A row is shown once it is whole, a table once its second line is there.
+    if last.is_empty() || last.trim_start().starts_with('|') {
+        let row = |l: &&str| l.trim_start().starts_with('|');
+        let table = before.split_inclusive('\n').rev().take_while(row);
+        let (rows, long) = table.fold((0, 0), |(n, long), l| (n + 1, long + l.len()));
+        let kept = if rows == 1 { long } else { 0 };
+        return before[..before.len() - kept].into();
+    }
+    let lone = |c: char| "#*-_`~>+=".contains(c) || c.is_whitespace();
+    if last.chars().all(lone) {
+        return before.into();
+    }
+    let mut last = last.trim_end_matches(['*', '`', '[']).to_owned();
+    if let Some(open) = last.rfind('[')
+        && !last[open..].contains(')')
+    {
+        last.truncate(open);
+    }
+    for sign in ["`", "**"] {
+        if last.matches(sign).count() % 2 == 1 {
+            last.truncate(last.trim_end().len());
+            last.push_str(sign);
+        }
+    }
+    format!("{before}{last}")
+}
+
+/// Reads one message. It may end in the middle.
 pub fn read(markdown: &str) -> Vec<Section> {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
     let mut reader = Reader::default();
@@ -238,6 +278,23 @@ mod tests {
             matches!(&parts[2], Section::Code { language, text } if language == "rust" && text == "fn a() {}")
         );
         assert!(matches!(&parts[3], Section::Grid { rows, .. } if rows.len() == 1));
+    }
+
+    #[test]
+    fn a_message_that_is_still_written_shows_no_signs() {
+        let whole = "It is **done** in `list.ts`, see [the page](https://example.org/a).\n\n| Entry | Saved |\n|---|---|\n| **One** | today |\n\n## Next\n\n- the archive\n";
+        for end in (0..=whole.len()).filter(|n| whole.is_char_boundary(*n)) {
+            let shown = format!("{:?}", read_begun(&whole[..end]));
+            for sign in ["|", "**", "`", "](", "##", "--"] {
+                assert!(!shown.contains(sign), "{sign} in {shown}");
+            }
+        }
+        assert_eq!(
+            format!("{:?}", read_begun(whole)),
+            format!("{:?}", read(whole))
+        );
+        let code = "```sh\na | b `c` **";
+        assert!(format!("{:?}", read_begun(code)).contains("a | b `c` **"));
     }
 
     #[test]

@@ -106,13 +106,7 @@ impl Shell {
             self.side.cursor = if self.side.outline.choice(id).all {
                 Some(MORE)
             } else {
-                self.store
-                    .state
-                    .canvas
-                    .outline
-                    .get(SHORT)
-                    .copied()
-                    .map(card_key)
+                self.outlined().get(SHORT).copied().map(card_key)
             };
             self.choose(
                 id,
@@ -125,8 +119,19 @@ impl Shell {
         }
     }
 
+    /// What is kept here. An agent that was put away, or that another went on
+    /// from, is not.
+    fn outlined(&self) -> std::borrow::Cow<'_, [CardId]> {
+        let outline = &*self.store.state.canvas.outline;
+        let away = |id: &CardId| self.working.away.contains(id);
+        match outline.iter().any(away) {
+            true => outline.iter().filter(|id| !away(id)).copied().collect(),
+            false => outline.into(),
+        }
+    }
+
     pub(super) fn more_label(&self, id: WorkspaceId) -> Option<String> {
-        let len = self.store.state.canvas.outline.len();
+        let len = self.outlined().len();
         (len > SHORT).then(|| {
             if self.side.outline.choice(id).all {
                 "Show fewer".to_owned()
@@ -143,7 +148,7 @@ impl Shell {
         active: Option<CardId>,
     ) {
         let choice = self.side.outline.choice(id);
-        let outline = &self.store.state.canvas.outline;
+        let outline = &*self.outlined();
         if outline.is_empty() {
             return;
         }

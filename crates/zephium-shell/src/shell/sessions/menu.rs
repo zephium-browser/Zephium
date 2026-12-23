@@ -28,6 +28,7 @@ impl Working {
             .filter_map(|(.., c)| c.native.clone())
             .collect();
         let mut away: Vec<_> = rows.iter().filter(|(.., c)| c.archived).collect();
+        self.away = away.iter().map(|(key, ..)| key.card).collect();
         away.sort_by_key(|(key, ..)| std::cmp::Reverse(key.run.bytes()));
         self.earlier.clear();
         for (key, provider, told) in away {

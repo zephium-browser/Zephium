@@ -247,7 +247,11 @@ impl SessionLayer {
             exact,
             facts,
             changes: changes.filter(|_| !waits),
-            width: width.max(zephium_ui::tokens::size::menu_choices()),
+            // What it wants has to be read. Any other keeps off its neighbour.
+            width: match waits {
+                true => width.max(zephium_ui::tokens::size::menu_choices()),
+                false => width.max(zephium_ui::tokens::size::control_l() * 3.),
+            },
             answers,
         };
         self.opens(work.card, "plate", plate, cx)
