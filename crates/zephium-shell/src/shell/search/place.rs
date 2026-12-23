@@ -173,6 +173,8 @@ pub(super) struct Laid {
     fit: Option<model::Fit>,
     /// Two that stand beside each other, where they do.
     pub halves: Option<super::pair::Halves>,
+    /// The names of their rows stand before the columns, or over them.
+    pub before: bool,
     /// The pictures of the band by their place in the sheet, and after them
     /// those that can stand in for one that does not come.
     pub band: Vec<usize>,
@@ -210,6 +212,9 @@ pub(super) fn row_key(row: &Row) -> u64 {
     key("search") ^ key(&row.search.query) ^ (row.time as u64)
 }
 
+/// What is over the open search at the least.
+pub(super) const AIR: f32 = 24.;
+
 /// The room beside the column, where the hours stand.
 fn around() -> f32 {
     zephium_ui::parts::found::MARGIN + model::PAD
@@ -242,8 +247,6 @@ impl SearchLayer {
     /// The open search down to its last row, with as much of it as has room in
     /// the window. Beside a page and once more was asked for all of it stands.
     fn fitted(&mut self, beside: bool, cx: &App) -> SheetPlace {
-        /// What is over it at the least.
-        const AIR: f32 = 24.;
         let mut plan = self.plan(beside, cx);
         let more = self.now.as_ref().is_some_and(|now| now.more);
         if beside || more || self.is_wall() || self.sheet().is_none() {

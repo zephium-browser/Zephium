@@ -3,7 +3,7 @@
 //! stay together until they are taken apart. Folded they are one line, and
 //! each can be looked at alone and gone back from.
 
-use super::place::Below;
+use super::place::{Below, AIR};
 use super::*;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{div, px, AnyElement, App, IntoElement as _, ParentElement as _, Styled as _};
@@ -476,8 +476,19 @@ impl SearchLayer {
         self.laid.kept = kept.chain(sold).cloned().collect();
         self.laid.awaited = awaited;
         self.laid.halves = Some(halves);
-        let plan = self.plan_both(cx)?;
-        let place = model::pair(&plan);
+        let high = self.room.y - AIR;
+        let mut stands: Option<(bool, PairPlace)> = None;
+        for before in self.breadth.ways() {
+            self.laid.before = *before;
+            let place = model::pair_in(self.plan_both(cx)?, high);
+            let better =
+                |(_, other): &(bool, PairPlace)| other.size.y > high && place.size.y < other.size.y;
+            if stands.as_ref().is_none_or(better) {
+                stands = Some((*before, place));
+            }
+        }
+        let (before, place) = stands?;
+        self.laid.before = before;
         let around = SheetPlace {
             name: place.name,
             foot: place.foot.clone(),
@@ -499,10 +510,15 @@ impl SearchLayer {
             .cloned()
     }
 
+    /// Where its two columns are.
+    fn columns(&self) -> model::Halves {
+        self.breadth.halves(self.laid.before)
+    }
+
     fn plan_both(&self, cx: &App) -> Option<PairPlan> {
         let (one, still) = (Scale(1.), Shelf::default());
         let halves = self.laid.halves.as_ref()?;
-        let wide = self.breadth.halves().wide;
+        let wide = self.columns().wide;
         let head = |i| {
             self.half_head(i, still, one)
                 .map_or(0., |head| head.height(wide, cx))
@@ -527,9 +543,11 @@ impl SearchLayer {
         };
         Some(PairPlan {
             breadth: self.breadth,
+            before: self.laid.before,
+            low: 0.,
             name: self
                 .names(still, one)
-                .map_or(0., |head| head.height(self.breadth.halves().names, cx)),
+                .map_or(0., |head| head.height(self.columns().names, cx)),
             heads: [head(0), head(1)],
             shots: [shapes(0), shapes(1)],
             large: [large(0), large(1)],
@@ -551,7 +569,7 @@ impl SearchLayer {
     pub(super) fn names(&self, shelf: Shelf, scale: Scale) -> Option<Head> {
         let mut head = self.bare_head(shelf, scale)?;
         head.name = "Compared".into();
-        head.wide = self.breadth.halves().names;
+        head.wide = self.columns().names;
         Some(head)
     }
 
@@ -562,7 +580,7 @@ impl SearchLayer {
             grand: true,
             next: both[1 - i].thing(),
             time: SharedString::default(),
-            wide: self.breadth.halves().wide,
+            wide: self.columns().wide,
             leads: true,
             ..self.bare_head(shelf, scale)?
         };
@@ -595,7 +613,7 @@ impl SearchLayer {
             words: words.into(),
             whose: None,
             grand: false,
-            wide: self.breadth.halves().wide,
+            wide: self.columns().wide,
             shelf: Shelf::default(),
             scale,
         })
@@ -604,7 +622,7 @@ impl SearchLayer {
     /// What a row says of one of them.
     fn held(&self, row: usize, i: usize, shelf: Shelf, scale: Scale) -> Option<Held> {
         let halves = self.laid.halves.as_ref()?;
-        let wide = self.breadth.halves().wide;
+        let wide = self.columns().wide;
         let pair = &halves.pair;
         let Some(differs) = pair.rows.get(row) else {
             let (_, value) = pair.both.get(row - pair.rows.len())?;
@@ -745,7 +763,7 @@ impl SearchLayer {
             return Vec::new();
         };
         let mut out = Vec::new();
-        let all = self.breadth.halves();
+        let all = self.columns();
         let names = halves.pair.rows.iter().map(|row| &row.name);
         let names = names.chain(halves.pair.both.iter().map(|(name, _)| name));
         for ((row, name), (whole, _, values)) in names.enumerate().zip(&halves.place.rows) {

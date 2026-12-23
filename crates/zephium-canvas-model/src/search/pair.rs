@@ -17,10 +17,19 @@ const NEARLY: f32 = 0.8;
 const APART: f32 = 24.;
 /// How large the one picture is that a shop has of what it sells.
 const SOLD: f32 = 168.;
+/// The lowest it and other pictures stand where the window is low.
+const SMALL: f32 = 104.;
+const LOW: f32 = 132.;
+/// The names of the rows have room before the columns from here on.
+const ROOM: f32 = 560.;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PairPlan {
     pub breadth: Breadth,
+    /// The names of the rows stand before the columns, or over them.
+    pub before: bool,
+    /// How much lower than usual the pictures stand.
+    pub low: f32,
     /// How high what folds both away is.
     pub name: f32,
     /// How high the name of each is, with what it is.
@@ -97,8 +106,17 @@ impl Columns {
 }
 
 impl Breadth {
-    pub fn halves(self) -> Halves {
-        let columns = Columns::of(self.whole, !self.is_one(), 2);
+    /// How two things may stand here, the better way first.
+    pub fn ways(self) -> &'static [bool] {
+        match self.is_one() {
+            false => &[true],
+            true if self.whole >= ROOM => &[false, true],
+            true => &[false],
+        }
+    }
+
+    pub fn halves(self, before: bool) -> Halves {
+        let columns = Columns::of(self.whole, before, 2);
         Halves {
             before: columns.before,
             names: columns.names,
@@ -108,6 +126,16 @@ impl Breadth {
     }
 }
 
+/// The same with its pictures as much lower as it takes to stand in `high`.
+pub fn pair_in(mut plan: PairPlan, high: f32) -> PairPlace {
+    let place = pair(&plan);
+    let tall = |r: &Rect| r.size.y;
+    let shown = place.shots.iter().flatten().map(tall).fold(0., f32::max);
+    let least = if plan.sold { SMALL } else { LOW };
+    plan.low = (place.size.y - high).clamp(0., (shown - least).max(0.));
+    pair(&plan)
+}
+
 pub fn pair(plan: &PairPlan) -> PairPlace {
     let width = plan.breadth.whole;
     let Halves {
@@ -115,7 +143,7 @@ pub fn pair(plan: &PairPlan) -> PairPlace {
         names,
         at,
         wide,
-    } = plan.breadth.halves();
+    } = plan.breadth.halves(plan.before);
     let column = |x: f32, y: f32, high: f32| Rect::new(x, y, wide, high);
     let mut place = PairPlace {
         name: Rect::new(0., 0., names, plan.name),
@@ -128,9 +156,9 @@ pub fn pair(plan: &PairPlan) -> PairPlace {
     let has_large = plan.shots.iter().any(|shots| !shots.is_empty());
     if plan.awaited || has_large || plan.sold {
         y += UNDER;
-        let sold = wide.min(SOLD);
+        let sold = wide.min(SOLD) - plan.low;
+        let high = stills_high(wide) - plan.low;
         for (i, x) in at.into_iter().enumerate() {
-            let high = stills_high(wide);
             let all = stills(&plan.shots[i], plan.large[i], wide, high).into_iter();
             let mut shots: Vec<_> = all.collect();
             // A little short of the column's end looks like a mistake.
@@ -148,7 +176,7 @@ pub fn pair(plan: &PairPlan) -> PairPlace {
             place.shots[i] = shots.into_iter().map(|r| r.translated(here)).collect();
         }
         y += match plan.awaited || has_large {
-            true => stills_high(wide),
+            true => high,
             false => sold,
         };
     }
@@ -188,6 +216,7 @@ mod tests {
     fn what_is_sold_has_one_picture_each_over_the_rows() {
         let place = pair(&PairPlan {
             breadth: Breadth::of(1200.),
+            before: true,
             heads: [64.; 2],
             sold: true,
             rows: vec![44.],
@@ -203,10 +232,35 @@ mod tests {
     }
 
     #[test]
+    fn its_last_row_stands_in_a_low_window() {
+        let plan = PairPlan {
+            breadth: Breadth::of(616.),
+            before: true,
+            heads: [64.; 2],
+            sold: true,
+            rows: vec![44.; 4],
+            names: vec![24.; 4],
+            foot: vec![120., 90.],
+            ..PairPlan::default()
+        };
+        let whole = pair(&plan).size.y;
+        assert_eq!(pair_in(plan.clone(), whole + 9.).size.y, whole);
+        assert_eq!(pair_in(plan.clone(), whole - 40.).size.y, whole - 40.);
+        assert!(pair_in(plan, 100.).shots[0][0].size.y >= SMALL);
+    }
+
+    #[test]
     fn both_stand_level_and_nothing_covers_anything_else() {
-        for room in [1200., 900., 560., 420.] {
+        for (room, before) in [
+            (1200., true),
+            (900., true),
+            (560., true),
+            (560., false),
+            (420., false),
+        ] {
             let place = pair(&PairPlan {
                 breadth: Breadth::of(room),
+                before,
                 name: 24.,
                 heads: [64., 104.],
                 shots: [vec![1.5, 0.7, 1.2], vec![0.7]],
