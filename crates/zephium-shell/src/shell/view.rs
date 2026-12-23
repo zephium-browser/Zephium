@@ -213,6 +213,10 @@ impl Shell {
                 board.stopped = replaced;
                 let canvas = self.canvas.clone();
                 cx.defer(move |cx| canvas.update(cx, |_, cx| cx.notify()));
+                // The window had the keyboard for a page that is there again.
+                if self.focus.is_focused(window) && self.switcher.is_none() {
+                    cx.defer_in(window, Self::return_focus);
+                }
             }
         }
         if settled {

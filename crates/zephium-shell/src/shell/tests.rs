@@ -1175,6 +1175,62 @@ fn the_same_page_appears_on_the_first_frame_at_rest() -> anyhow::Result<()> {
     })
 }
 
+/// Whether the window's own shortcuts are heard, a few frames later.
+fn hears(b: &mut Bench) -> anyhow::Result<bool> {
+    for _ in 0..3 {
+        draw(b)?;
+    }
+    b.cx.update_window(b.window, |_, w, cx| {
+        w.is_action_available(&actions::FocusField, cx)
+    })
+}
+
+fn page_fails(s: &mut Shell, id: CardId, failed: bool, cx: &mut Context<Shell>) {
+    let pages = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).pages);
+    let page = Arc::make_mut(pages.cards.entry(id).or_default());
+    page.failed = failed;
+    cx.notify();
+}
+
+#[test]
+fn a_window_that_comes_back_hears_its_shortcuts() -> anyhow::Result<()> {
+    run(|b| {
+        pages(b)?;
+        b.update(|s, w, cx| s.go_back(w, cx))?;
+        b.cx.update_window(b.window, |_, w, cx| w.blur(cx))?;
+        assert!(hears(b)?);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_page_that_cannot_be_shown_leaves_the_keyboard_to_the_window() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, second) = pages(b)?;
+        let holds =
+            |b: &mut Bench, id| b.update(move |s, w, cx| s.pages.borrow().has_keyboard(id, w, cx));
+        // It fails before it was ever there, opened from the field.
+        b.update(|s, w, cx| {
+            page_fails(s, first, true, cx);
+            s.command(Command::Field, w, cx);
+            s.field.close(w, cx);
+            s.show_page(first, w, cx);
+        })?;
+        assert!(hears(b)?, "a page that never came");
+        // It is there after all.
+        b.update(|s, _, cx| page_fails(s, first, false, cx))?;
+        assert!(hears(b)?);
+        assert!(holds(b, first)?, "the page came and has no keyboard");
+        // One that was there and had the keyboard.
+        b.update(|s, w, cx| s.open(second, w, cx))?;
+        assert!(hears(b)?);
+        assert!(holds(b, second)?);
+        b.update(|s, _, cx| page_fails(s, second, true, cx))?;
+        assert!(hears(b)?, "a page that went");
+        Ok(())
+    })
+}
+
 #[test]
 fn two_new_pages_wait_for_the_divider_at_their_final_widths() -> anyhow::Result<()> {
     run(|b| {
