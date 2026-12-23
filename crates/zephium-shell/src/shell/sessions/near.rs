@@ -284,7 +284,16 @@ impl SessionLayer {
         let look = cx.look();
         let card = work.card;
         let on = self.tells(move || SessionIntent::GoOn(card), cx);
-        let mut ways = vec![Button::new(("session-on", card_number(card)), "Go on")
+        // Something has to be put right first, and then it is tried again.
+        let again = matches!(
+            failure,
+            agent::Failure::BelowFloor
+                | agent::Failure::NotInstalled
+                | agent::Failure::SignedOut
+                | agent::Failure::FolderMissing
+        );
+        let name = if again { "Try again" } else { "Go on" };
+        let mut ways = vec![Button::new(("session-on", card_number(card)), name)
             .size(ButtonSize::Small)
             .kind(ButtonKind::Main)
             .on_press(move |w, cx| on(w, cx))];
@@ -294,6 +303,8 @@ impl SessionLayer {
             agent::Failure::UsageLimit { .. }
                 | agent::Failure::SignedOut
                 | agent::Failure::Overloaded
+                | agent::Failure::BelowFloor
+                | agent::Failure::NotInstalled
         );
         if blocked {
             for (i, other) in self.others.iter().enumerate() {
@@ -395,7 +406,11 @@ impl SessionLayer {
             scale: s,
         };
         let room = HIGH - HEAD;
-        let asked = work.asked().map(|(words, _)| page.asked(words, 2));
+        // Its name is often what was asked, and once is enough.
+        let asked = work
+            .asked()
+            .filter(|(words, _)| words.trim() != work.title.trim())
+            .map(|(words, _)| page.asked(words, 2));
         let said = work.said().map(|i| (i.id.clone(), i.seq));
         let said = said.map(|(id, seq)| {
             let sections = work.sections(&id);

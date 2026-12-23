@@ -154,6 +154,21 @@ pub(in crate::shell) struct Turn<'a> {
     pub parts: Vec<Stretch<'a>>,
 }
 
+/// When a limit ends, told in seconds by the program. None once that is over
+/// or cannot be read.
+fn until(at: &str, now: &jiff::Zoned) -> Option<String> {
+    let at = jiff::Timestamp::from_second(at.parse().ok()?).ok()?;
+    let at = at.to_zoned(now.time_zone().clone());
+    let left = at.duration_since(now).as_secs();
+    let form = match left {
+        ..=0 => return None,
+        _ if at.date() == now.date() => "%H:%M",
+        ..518_400 => "%A, %H:%M",
+        _ => "%-d %B, %H:%M",
+    };
+    Some(at.strftime(form).to_string())
+}
+
 impl Work {
     pub fn new(card: CardId, provider: &agent::Provider, title: &str, folder: &str) -> Self {
         let (maker, who) = known(provider);
@@ -444,14 +459,19 @@ impl Work {
         use agent::Failure as F;
         let who = &self.who;
         match failure {
-            F::SignedOut => format!("{who} is signed out").into(),
+            F::SignedOut => format!("{who} is signed out. Sign in to it, then try again").into(),
             F::UsageLimit {
                 resets_at: Some(at),
-            } => format!("The limit of {who} is reached until {at}").into(),
+            } => match until(at, &jiff::Zoned::now()) {
+                Some(at) => format!("The limit of {who} is reached until {at}").into(),
+                None => format!("The limit of {who} was reached").into(),
+            },
             F::UsageLimit { .. } => format!("The limit of {who} is reached").into(),
-            F::Offline => "There is no connection. It goes on once you are back online".into(),
+            F::Offline => "There is no connection. Go on once you are back online".into(),
             F::NotInstalled => format!("{who} is not on this computer").into(),
-            F::BelowFloor => format!("{who} is too old for this").into(),
+            F::BelowFloor => {
+                format!("{who} on this computer is too old. Update it, then try again").into()
+            }
             F::FolderMissing => "Its folder is no longer where it was".into(),
             F::Exited { .. } => "It ended in the middle. What it did so far is kept".into(),
             F::Storage => "This could not be saved. Is there room on the disk?".into(),
@@ -654,5 +674,24 @@ impl Work {
             }
         }
         files
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_limit_ends_at_a_time_and_not_at_a_number() {
+        let now: jiff::Zoned = "2026-12-23T10:00[Europe/Berlin]".parse().unwrap();
+        let after = |hours: i64| (now.timestamp().as_second() + hours * 3600).to_string();
+        assert_eq!(until(&after(4), &now).as_deref(), Some("14:00"));
+        assert_eq!(until(&after(28), &now).as_deref(), Some("Thursday, 14:00"));
+        assert_eq!(
+            until(&after(240), &now).as_deref(),
+            Some("2 January, 10:00")
+        );
+        assert_eq!(until(&after(-1), &now), None);
+        assert_eq!(until("soon", &now), None);
     }
 }

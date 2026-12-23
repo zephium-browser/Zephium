@@ -691,6 +691,17 @@ impl Shell {
                 .sign(Sign::Agent)
                 .keys("A"),
             );
+            for (i, provider) in self.working.installed.iter().enumerate() {
+                let (maker, who) = crate::shell::sessions::known(provider);
+                let provider = provider.clone();
+                let give = move |s: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+                    s.begin_task(id, provider.clone(), w, cx)
+                };
+                work.push(
+                    self.item(("give-to", i), format!("Give to {who}"), cx, give)
+                        .lead(zephium_ui::maker::MakerMark::new(maker).size(size::icon_s())),
+                );
+            }
         }
         if many == 1 && !done {
             work.push(

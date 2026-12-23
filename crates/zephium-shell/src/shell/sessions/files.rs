@@ -258,9 +258,14 @@ mod tests {
 
     #[test]
     fn the_nearest_names_come_first() {
-        let all: Vec<String> = ["src/lists/index.ts", "src/list.ts", "docs/old-list.md", "a.ts"]
-            .map(String::from)
-            .into();
+        let all: Vec<String> = [
+            "src/lists/index.ts",
+            "src/list.ts",
+            "docs/old-list.md",
+            "a.ts",
+        ]
+        .map(String::from)
+        .into();
         let fit = fitting(&all, "List");
         assert_eq!(
             fit,
