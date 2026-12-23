@@ -2504,6 +2504,31 @@ fn escape_closes_what_opened_last() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_page_that_comes_back_shows_what_was_seen_of_it() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, second) = pages(b)?;
+        let seen = image::RgbaImage::from_pixel(960, 700, [180, 60, 40, 255].into());
+        let keep = b.read(|s| {
+            let url = s.store.address(first).unwrap().to_owned();
+            s.store.link.keep_page_picture(url, || Some(seen))
+        });
+        assert!(tokio::runtime::Handle::current().block_on(keep));
+        // As after a start: neither has drawn itself yet.
+        b.update(|s, w, cx| {
+            for id in [first, second] {
+                s.board.borrow_mut().media.forget(id, cx);
+                s.reads.remove(&id);
+                s.read_card(id, w, cx);
+            }
+        })?;
+        b.settle(|_| true, |s| s.reads.is_empty())?;
+        let mut has = |id| b.read(|s| s.board.borrow().media.picture(id).is_some());
+        assert!(has(first) && !has(second));
+        Ok(())
+    })
+}
+
+#[test]
 fn every_page_has_its_row_in_an_order_that_stays() -> anyhow::Result<()> {
     run(|b| {
         b.update(|s, _, cx| {

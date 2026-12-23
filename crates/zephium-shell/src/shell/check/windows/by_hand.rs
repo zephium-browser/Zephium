@@ -170,6 +170,18 @@ impl Walk<'_> {
                         said(first == rest, first)
                     }
                 }
+                "asleep" => {
+                    let pages = s.pages.borrow();
+                    let awake = s.cards().iter().filter(|c| pages.presented(c.id)).count();
+                    said(awake == 0, awake.to_string())
+                }
+                // Pages on the canvas that show what they look like.
+                "pictures" => {
+                    let board = s.board.borrow();
+                    let has = |c: &&std::sync::Arc<m::Card>| board.media.picture(c.id).is_some();
+                    let n = s.cards().iter().filter(has).count();
+                    said(n == count, n.to_string())
+                }
                 "cards" => said(s.cards().len() == count, s.cards().len().to_string()),
                 "asks" => said(s.asking.len() == count, s.asking.len().to_string()),
                 _ => anyhow::bail!("nothing to expect"),

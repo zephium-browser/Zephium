@@ -318,6 +318,37 @@ impl Shell {
         self.sync(Some(&old), window, cx);
     }
 
+    /// A page that comes back shows what was seen of it last, until it has
+    /// drawn itself.
+    fn remember_page(&mut self, id: CardId, cx: &mut Context<Self>) {
+        if self.board.borrow().media.picture(id).is_some() {
+            return;
+        }
+        let Some(url) = self.store.address(id).map(str::to_owned) else {
+            return;
+        };
+        let read = self.store.link.page_picture(url.clone());
+        let task = cx.spawn(async move |this, cx| {
+            let picture = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.reads.remove(&id);
+                let mut board = this.board.borrow_mut();
+                let still = this.store.address(id) == Some(&*url);
+                if let Some(picture) = picture
+                    && still
+                    && board.media.picture(id).is_none()
+                {
+                    let picture = media::Snapshot::small(picture);
+                    board.media.set_snapshot(id, picture, &this.visible, cx);
+                    // One with a question of its site over it is never kept.
+                    board.media.set_clear(id, true);
+                    cx.notify();
+                }
+            });
+        });
+        self.reads.insert(id, task);
+    }
+
     pub(super) fn read_card(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
         if self.reads.contains_key(&id) {
             return;
@@ -334,6 +365,7 @@ impl Shell {
                 }
                 None
             }
+            CardKind::Page(_) => return self.remember_page(id, cx),
             _ => return,
         };
         let read = self.store.link.content(id);
