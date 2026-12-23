@@ -1860,7 +1860,7 @@ mod tests {
             b.settle(|_| true, |s| !s.notes.is_empty() && s.focus_note.is_none())?;
             let id = b.update(|s, w, cx| {
                 let (&id, (note, _)) = s.notes.iter().next().unwrap();
-                note.update(cx, |v, cx| v.write(" two".into(), w, cx));
+                note.update(cx, |v, cx| v.write("two".into(), w, cx));
                 id
             })?;
             b.cx.run_until_parked();
@@ -1871,7 +1871,7 @@ mod tests {
             )?;
             assert_eq!(
                 b.read(|s| s.places.books.doc.as_ref().unwrap().body.to_string()),
-                "# Proof two"
+                "# Proof\n\ntwo"
             );
             Ok(())
         })

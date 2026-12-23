@@ -101,11 +101,17 @@ impl WorkModelClient for Script {
         events: &'a (dyn Fn(WorkModelEvent) + Send + Sync),
     ) -> WorkModelFuture<'a> {
         Box::pin(async move {
-            // The first look at what was found is beside the conversation.
+            // Quick looks at what was found, and at each page, are beside the
+            // conversation.
             if request.tools.is_empty() && request.max_output_tokens <= 256 {
+                let looks = if request.system[0].text.contains("a page was just read") {
+                    "glance"
+                } else {
+                    "early"
+                };
                 let early =
                     self.0.lock().unwrap().iter().position(|(_, calls)| {
-                        calls.first().is_some_and(|(name, _)| *name == "early")
+                        calls.first().is_some_and(|(name, _)| *name == looks)
                     });
                 let early = early.map(|i| self.0.lock().unwrap().remove(i).1.remove(0).1);
                 let said = early.unwrap_or(json!({})).to_string();
@@ -725,6 +731,52 @@ async fn a_page_that_turns_empty_leaves_the_canvas_and_stays_a_source() {
     assert!(run.state.sources.iter().all(|s| s.card != gone));
     let pages = run.state.sources.iter().filter(|s| s.page.is_some());
     assert!(pages.count() >= read.len());
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_short_answer_stands_early_only_where_a_second_site_says_it_too() {
+    let costs = |n: u8| format!("Kettle {n} costs ${n}9.50 and boils in {n} minutes.");
+    let glance = |line: String, answer: &str| -> Reply {
+        (0, vec![("glance", json!({"line":line,"answer":answer}))])
+    };
+    let (_dir, service, mut run, lead, script) = run(vec![look()]).await;
+    run.state.request.words = "What does Kettle 2 cost?".into();
+    let made = glance("Kettle 2 is the best of all.".into(), "$29.50");
+    script.0.lock().unwrap().push(made);
+    script.0.lock().unwrap().push(glance(costs(2), "$29.50"));
+    script.0.lock().unwrap().push(glance(costs(3), "$39.50"));
+    let (mut lines, mut early) = (vec![], vec![]);
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < until && !script.0.lock().unwrap().is_empty() {
+        for event in run.advance(&lead).await.unwrap() {
+            match event {
+                Event::Finding(_, _, _, line) if !line.is_empty() => lines.push(line),
+                Event::Early(words, ..) => early.push(words),
+                _ => {}
+            }
+        }
+    }
+    // Which page is read first is chance; a line only ever stands in its own.
+    for line in &lines {
+        assert!(run.state.sources.iter().any(|s| s.text.contains(line)));
+    }
+    assert!(!lines.iter().any(|line| line.contains("best of all")));
+    assert!(early.is_empty(), "one page alone: {early:?}");
+    let n = source_of(&run, "Kettle 2");
+    let source = run.state.sources[n - 1].clone();
+    let at = |run: &mut Run<Web>| {
+        let said = json!({"line":costs(2),"answer":"$29.50"}).to_string();
+        run.events.clear();
+        run.glanced(flow::Glance::Page(source.card, n as Citation), &said);
+        run.events.iter().any(|e| matches!(e, Event::Early(..)))
+    };
+    assert!(!at(&mut run));
+    let mut second = source.clone();
+    second.page = Some(("https://other.example.org/kettles".into(), "Prices".into()));
+    run.state.sources.push(second);
+    assert!(at(&mut run));
+    assert!(!at(&mut run), "it stands already");
     service.product.close().await.unwrap();
 }
 

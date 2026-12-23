@@ -3686,6 +3686,8 @@ pub enum NavigationFailure {
   Certificate(CertificateProblem),
   /// macOS: the view's content rules refused the page.
   Blocked,
+  /// The server wants a name and a password, and got none it takes.
+  SignIn,
   /// Any other failure.
   Other,
 }

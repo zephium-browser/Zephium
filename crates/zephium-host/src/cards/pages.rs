@@ -778,12 +778,24 @@ impl Icons {
         if let Some(rgba) = self.stored(url).await {
             return Some(rgba);
         }
-        let url = Url::parse(url).ok()?;
+        let icon = Url::parse(url).ok()?.join("/favicon.ico").ok()?;
+        self.ask(url, icon).await
+    }
+    /// The first of these addresses that answers with a picture.
+    pub async fn first_of(&self, url: &str, icons: &[String]) -> Option<Vec<u8>> {
+        for icon in icons.iter().filter_map(|icon| Url::parse(icon).ok()) {
+            if let Some(rgba) = self.ask(url, icon).await {
+                return Some(rgba);
+            }
+        }
+        None
+    }
+    async fn ask(&self, url: &str, icon: Url) -> Option<Vec<u8>> {
         self.routes.settled().await;
         let body = self
             .reader
             .read(ReadRequest {
-                url: url.join("/favicon.ico").ok()?,
+                url: icon,
                 expect: Expect::Raster,
                 max_bytes: 256 * 1024,
                 deadline: Instant::now() + Duration::from_secs(5),
@@ -793,11 +805,7 @@ impl Icons {
         if body.truncated {
             return None;
         }
-        let rgba = tokio::task::spawn_blocking(move || crate::raster::icon(&body.bytes))
-            .await
-            .ok()??;
-        self.save(url.as_str(), &rgba);
-        Some(rgba)
+        self.decode(url, body.bytes).await
     }
 }
 

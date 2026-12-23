@@ -12,8 +12,13 @@ fn there(cx: &AsyncApp) -> Vec<Opened> {
 }
 
 impl<H: Capture> Check<'_, H> {
+    /// How many windows there are.
+    pub(super) fn windows(&self) -> usize {
+        there(self.cx).len()
+    }
+
     /// The window that comes after the `before` there were.
-    async fn arrives(&self, label: &str, before: usize) -> Result<Opened> {
+    pub(super) async fn arrives(&self, label: &str, before: usize) -> Result<Opened> {
         let start = Instant::now();
         loop {
             let now = there(self.cx);
@@ -34,7 +39,7 @@ impl<H: Capture> Check<'_, H> {
     }
 
     /// The same check, acting in another window.
-    async fn within<'a>(
+    pub(super) async fn within<'a>(
         &self,
         opened: &Opened,
         cx: &'a mut AsyncWindowContext,

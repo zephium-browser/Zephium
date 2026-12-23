@@ -185,6 +185,27 @@ fn signal(token: &[u32; 8], sig: i32) -> io::Result<bool> {
     }
 }
 
+/// Whether anything of the group still runs, one of it left aside. If that
+/// cannot be told, it does.
+pub(super) fn runs(group: i32, besides: Option<i32>) -> bool {
+    let mut members = [0i32; 64];
+    let count = unsafe {
+        libc::proc_listpgrppids(
+            group,
+            members.as_mut_ptr().cast(),
+            size_of_val(&members) as i32,
+        )
+    };
+    let Some(members) = usize::try_from(count).ok().and_then(|n| members.get(..n)) else {
+        return true;
+    };
+    members.len() == 64
+        || members.iter().any(|&pid| {
+            let live = |info: libc::proc_bsdinfo| info.pbi_status != libc::SZOMB;
+            pid > 1 && Some(pid) != besides && !bsd_info(pid).is_ok_and(|i| !i.is_some_and(live))
+        })
+}
+
 fn reap(group: &Group) -> io::Result<()> {
     if identity(group.pid)?.as_ref() != Some(group) {
         return Ok(());

@@ -14,6 +14,9 @@ use super::{camera, Place, Shell};
 
 /// The least over the first line, where the last one takes all the room.
 const NEAR: f32 = 12.;
+/// So much smaller an answer may stand to be seen whole. Below it one that is
+/// longer begins at its first line and at its full size.
+pub(super) const LEAST: f32 = 0.9;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Asked {
@@ -212,17 +215,17 @@ mod tests {
             assert!(rect.end().y <= free.end().y + 0.01, "{high}: {rect:?}");
         }
         // It may become a little smaller for that.
-        let (rect, zoom) = seen(&stand(600., 0.88, false), 24.);
-        assert!((0.88..1.).contains(&zoom));
+        let (rect, zoom) = seen(&stand(600., LEAST, false), 24.);
+        assert!((LEAST..1.).contains(&zoom));
         assert!(rect.end().y <= free.end().y + 0.01);
     }
 
     #[test]
     fn a_longer_one_begins_at_its_first_line_or_ends_with_its_last() {
         let free = area().free;
-        let (rect, _) = seen(&stand(900., 0.88, false), 24.);
+        let (rect, _) = seen(&stand(900., LEAST, false), 24.);
         assert_eq!(rect.origin.y.round(), free.origin.y + 24.);
-        let (rect, _) = seen(&stand(900., 0.88, true), 24.);
+        let (rect, _) = seen(&stand(900., LEAST, true), 24.);
         assert_eq!(rect.end().y.round(), free.end().y);
     }
 }

@@ -7,7 +7,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Over, Option<AnyElement>) {
-        let (over, run) = self.over_island(wide, cx);
+        let (over, run) = self.over_island(wide, window, cx);
         if over == Over::Voice {
             return (over, run);
         }

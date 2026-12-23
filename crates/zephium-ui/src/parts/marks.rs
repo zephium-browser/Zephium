@@ -291,7 +291,7 @@ impl RenderOnce for RunMark {
 
 /// A ring with a light going round it. It is drawn once and turned where it
 /// lies in the finished window, so nothing is drawn again while it goes.
-fn working_ring(side: Pixels, turning: Turning) -> Svg {
+pub(super) fn working_ring(side: Pixels, turning: Turning) -> Svg {
     let ring = svg().path(sign::ring(side)).size(side).flex_none();
     match turning {
         Turning::Going => ring.with_timed_transformation(
@@ -413,6 +413,8 @@ pub enum Lead {
     Picture(Arc<RenderImage>),
     Letter(SharedString),
     Run(RunState),
+    /// An agent somebody else made.
+    Maker(crate::maker::Maker),
     /// The same with the picture of who does it.
     By(RunState, Arc<RenderImage>),
 }
@@ -432,6 +434,13 @@ impl Lead {
                 .color(ink)
                 .into_any_element(),
             Self::Picture(picture) => slot.child(site(picture)).into_any_element(),
+            Self::Maker(maker) => slot
+                .child(
+                    crate::maker::MakerMark::new(maker)
+                        .size(size::icon_s())
+                        .ink(ink),
+                )
+                .into_any_element(),
             Self::Letter(name) => slot
                 .child(letter(&name, size::favicon(), look).text_size(size::favicon() * LETTER))
                 .into_any_element(),

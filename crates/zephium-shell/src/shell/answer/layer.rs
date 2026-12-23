@@ -433,6 +433,11 @@ impl AnswerLayer {
         earlier.chain(self.paper()).reduce(crate::model::union)
     }
 
+    /// Its height has been seen, and is no guess.
+    pub(in crate::shell) fn is_measured(&self) -> bool {
+        self.extent.get().is_some()
+    }
+
     /// They said something to it, and it is gone through again.
     pub(in crate::shell) fn has_reply(&self) -> bool {
         self.doc.as_ref().is_some_and(|(doc, _)| doc.said.is_some())

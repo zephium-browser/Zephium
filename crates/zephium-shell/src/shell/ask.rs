@@ -785,6 +785,10 @@ impl Shell {
         request: zephium_host::cards::outside::Permission,
         cx: &mut Context<Self>,
     ) {
+        // What an agent of this workspace asks is answered where it works.
+        let Some(request) = self.keep_request(request, cx) else {
+            return;
+        };
         if self.store.scope().0 == request.scope && self.outside.len() < 16 {
             self.question_serial += 1;
             self.stop_live(cx);

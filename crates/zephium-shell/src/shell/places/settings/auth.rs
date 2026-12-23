@@ -135,6 +135,10 @@ impl Shell {
         }
     }
 
+    pub(in crate::shell) fn signs_in(&self) -> bool {
+        self.everyday.settings.auth.is_some()
+    }
+
     pub(in crate::shell) fn cancel_account(
         &mut self,
         w: &mut Window,

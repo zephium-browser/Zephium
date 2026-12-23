@@ -22,7 +22,7 @@ use zephium_ui::tokens::{radius, ActiveLook as _};
 use zephium_ui::parts::RunState;
 
 pub(super) use face::{highest, run_state};
-use face::{paint_card, plate, Plan};
+use face::{paint_card, Plan, Unseen};
 
 use crate::media::Media;
 use crate::motion::Fade;
@@ -125,6 +125,8 @@ pub struct Face {
 pub struct Board {
     pub faces: HashMap<CardId, Face>,
     pub watches: HashMap<CardId, gpui::SharedString>,
+    /// What a coding agent put here, by the mark of its maker.
+    pub makers: HashMap<CardId, zephium_ui::maker::Maker>,
     pub media: Media,
     pub look: Look,
     /// Width a page is laid out at: the open card's width.
@@ -166,10 +168,14 @@ pub struct Board {
     pub shell: gpui::WeakEntity<super::Shell>,
     pub tiles: Vec<Beside>,
     pub beside: Option<Beside>,
+    /// The one tile is what an agent serves, beside its words.
+    pub staged: bool,
     /// How the first of them is laid out while they are on their way.
     pub first_laid: Option<FirstLaid>,
     /// Where words stand on the ground itself, which has no dots there.
     pub clear: Vec<Rect>,
+    /// Its only card is still on its way here and drawn by somebody else.
+    pub waits: bool,
     /// Live pages that reach beyond the canvas, from back to front.
     beyond: Vec<AnyElement>,
 }
@@ -223,7 +229,7 @@ impl Board {
             opening: 0.,
             image: None,
         };
-        paint_card(&frame, face, self, |_, _| false, false, w, cx);
+        paint_card(&frame, face, self, |_, _| false, (false, false), w, cx);
     }
 
     pub fn new(look: Look, shell: gpui::WeakEntity<super::Shell>) -> Self {
@@ -243,17 +249,20 @@ impl Board {
             crashed: HashSet::new(),
             stopped: Vec::new(),
             notes: HashMap::new(),
+            waits: false,
             highest: None,
             reduce_motion: false,
             icons: Default::default(),
             extensions: HashMap::new(),
             runs: HashMap::new(),
             watches: HashMap::new(),
+            makers: HashMap::new(),
             needed: None,
             in_use: None,
             shell,
             tiles: Vec::new(),
             beside: None,
+            staged: false,
             first_laid: None,
             clear: Vec::new(),
             beyond: Vec::new(),
@@ -338,7 +347,9 @@ impl Cards for Painter {
     }
 
     fn full(&mut self, id: Id, _: &mut Window, _: &mut App) -> Option<AnyView> {
-        self.board.borrow().notes.get(&CardId::from(id)).cloned()
+        let board = self.board.borrow();
+        let note = board.notes.get(&CardId::from(id));
+        note.filter(|_| !board.waits).cloned()
     }
 
     fn page(&self, frame: &CardFrame) -> Option<Rect> {
@@ -436,7 +447,7 @@ impl Cards for Painter {
         let tiles: Vec<_> = board
             .tiles
             .iter()
-            .filter(|_| entered.is_some())
+            .filter(|_| entered.is_some() || board.staged)
             .enumerate()
             .map(|(i, t)| PagePlacement {
                 id: crate::shell::canvas_id(t.id),
@@ -621,7 +632,11 @@ impl Cards for Painter {
                 bounds: slot,
                 clip,
                 within: Some(board.seen),
-                radius: entered.map_or(0., |e| e.corner),
+                radius: match entered {
+                    Some(e) => e.corner,
+                    None if board.staged => zephium_ui::tokens::radius::card().into(),
+                    None => 0.,
+                },
                 foot: entered.is_some(),
                 scale,
                 laid,
@@ -692,7 +707,7 @@ impl Cards for Painter {
                                     img(picture).w_full().h_full().object_fit(ObjectFit::Cover),
                                 ),
                                 None => {
-                                    let icon = board.icon(id, face.site.as_deref());
+                                    let unseen = Unseen::of(&board, id, &face);
                                     let near = p.scale;
                                     // Only without a picture: under one, the
                                     // ground would darken the page as both fade.
@@ -701,7 +716,7 @@ impl Cards for Painter {
                                             |_, _, _| (),
                                             move |at, _, window, cx| {
                                                 let look = cx.look();
-                                                plate(at, px(0.), icon, near, &look, window, cx)
+                                                unseen.paint(at, px(0.), near, &look, window, cx)
                                             },
                                         )
                                         .size_full(),
@@ -734,7 +749,7 @@ impl Cards for Painter {
     fn paint(&self, frame: &CardFrame, window: &mut Window, cx: &mut App) {
         let id = CardId::from(frame.id);
         let board = self.board.borrow();
-        let Some(face) = board.faces.get(&id) else {
+        let Some(face) = board.faces.get(&id).filter(|_| !board.waits) else {
             return;
         };
         let live = |window: &mut Window, cx: &mut App| {
@@ -748,13 +763,24 @@ impl Cards for Painter {
             true
         };
         // A note that is open, or near enough to write in, is a view.
-        let writes = frame.detail == Detail::Full && board.notes.contains_key(&id);
-        paint_card(frame, face, &board, live, writes, window, cx);
+        let note = board
+            .notes
+            .get(&id)
+            .filter(|_| frame.detail == Detail::Full);
+        let writes = note.is_some();
+        // Where one writes, the cursor says enough.
+        let written = note
+            .and_then(|view| view.clone().downcast::<super::note::NoteView>().ok())
+            .is_some_and(|view| view.read(cx).is_written(window, cx));
+        paint_card(frame, face, &board, live, (writes, written), window, cx);
     }
 
     fn over(&self, frame: &CardFrame, cx: &mut App) -> Option<AnyElement> {
         let board = self.board.borrow();
         let face = board.faces.get(&CardId::from(frame.id))?;
+        if board.waits {
+            return None;
+        }
         face::over(frame, face, &board, cx)
     }
 

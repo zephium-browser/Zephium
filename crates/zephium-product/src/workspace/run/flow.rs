@@ -34,8 +34,13 @@ pub(super) enum Landed {
     Checked(Option<(WorkUsage, Vec<model::review::Fix>)>),
 }
 
-/// The first results, and what was made of them.
-type Early = (Vec<evidence::Hit>, Option<(WorkUsage, String)>);
+/// What a quick look was at, and what was made of it.
+type Early = (Glance, Option<(WorkUsage, String)>);
+
+pub(super) enum Glance {
+    Results(Vec<evidence::Hit>),
+    Page(CardId, Citation),
+}
 
 /// What is in the air. Dropping it stops it; the journal names what to
 /// start again.
@@ -50,6 +55,8 @@ pub(super) struct Work {
     /// The search whose results may already say it, and the look at them.
     /// Nobody waits for that either.
     glance: Option<CardId>,
+    /// Pages just read, whose best line is still to be found.
+    pub(super) fresh: Vec<(CardId, Citation)>,
     early: JoinSet<Early>,
 }
 
@@ -57,8 +64,10 @@ impl Work {
     pub(super) fn clear(&mut self) {
         let looks = std::mem::take(&mut self.looks);
         let early = std::mem::take(&mut self.early);
+        let fresh = std::mem::take(&mut self.fresh);
         *self = Self {
             early,
+            fresh,
             looks,
             ..Self::default()
         };
@@ -211,6 +220,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if let Some(search) = self.work.glance.take() {
             self.first_look(search, model);
         }
+        for (card, n) in std::mem::take(&mut self.work.fresh) {
+            self.glance_at(card, n, model);
+        }
         if self.turn.is_none() && self.work.jobs.is_empty() {
             self.work.clear();
             if std::mem::take(&mut self.closing) && self.execute(Tool::Finish {}).await.is_ok() {
@@ -293,8 +305,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             Next::End(end) => self.end_turn(end).await,
             Next::Landed(landed) => self.land(*landed).await,
             Next::Looked(card, n, shown) => self.looked(card, n, shown).await,
-            Next::Early((hits, said)) => {
-                self.said_early(&hits, said);
+            Next::Early((at, said)) => {
+                if let Some((usage, said)) = said {
+                    self.log(Activity::Model(usage));
+                    self.glanced(at, &said);
+                }
                 Ok(())
             }
             Next::Late => self.give_up_waiting().await,
@@ -699,28 +714,116 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let boundary = zephium_agentic::PageDataBoundary::for_run(self.key().run.bytes());
         let results = boundary.evidence(model::early::results(given));
         let today = jiff::Zoned::now().strftime("%A, %-d %B %Y").to_string();
-        let request = model::early::request(model, (words, &today), results);
+        let request = model::early::of_results(model, (words, &today), results);
         let lead = model.clone();
-        (self.work.early).spawn(async move { (hits, told(lead, request, EARLY).await) });
+        (self.work.early).spawn(async move {
+            let said = told(lead, request, EARLY).await;
+            (Glance::Results(hits), said)
+        });
     }
 
-    /// Shows what one of the first results says outright, where its figures
-    /// and names stand in it.
-    fn said_early(&mut self, hits: &[evidence::Hit], said: Option<(WorkUsage, String)>) {
-        let Some((usage, said)) = said else {
+    /// Looks for the line of a page that tells most of what was asked.
+    fn glance_at(&mut self, card: CardId, n: Citation, model: &LeadModel) {
+        /// More than these nobody reads along with.
+        const MOST: usize = 12;
+        if self.glances >= MOST {
+            return;
+        }
+        let Ok(source) = self.state.source(n) else {
             return;
         };
-        self.log(Activity::Model(usage));
+        let title = source.page.as_ref().map_or("", |(_, title)| title);
+        let boundary = zephium_agentic::PageDataBoundary::for_run(self.key().run.bytes());
+        let page = boundary.evidence(model::early::page(title, &source.text));
+        let today = jiff::Zoned::now().strftime("%A, %-d %B %Y").to_string();
+        let words = self.state.words();
+        let request = model::early::of_page(model, (&words, &today), page);
+        let lead = model.clone();
+        (self.work.early).spawn(async move {
+            let said = told(lead, request, EARLY).await;
+            (Glance::Page(card, n), said)
+        });
+        self.glances += 1;
+    }
+
+    /// Shows what a quick look found.
+    pub(super) fn glanced(&mut self, at: Glance, said: &str) {
+        let (words, url, title, from) = match at {
+            Glance::Results(hits) => {
+                let Some((words, n)) = model::early::read(said) else {
+                    return;
+                };
+                let Some(hit) = hits.get(n - 1) else {
+                    return;
+                };
+                let from = format!("{} {}", hit.title, hit.said);
+                (words, hit.url.to_string(), hit.title.clone(), from)
+            }
+            Glance::Page(card, n) => {
+                let Ok(source) = self.state.source(n) else {
+                    return;
+                };
+                let Some((line, answer)) = model::early::line(said, &source.text) else {
+                    return;
+                };
+                let Some((url, title)) = source.page.clone() else {
+                    return;
+                };
+                // Two pages with the same words tell it once.
+                if !self.found.iter().any(|(_, said)| *said == line) {
+                    self.found.push((n, line.clone()));
+                    let found = Event::Finding(card, url.clone(), title.clone(), line.clone());
+                    self.events.push(found);
+                }
+                let Some(words) = answer else {
+                    return;
+                };
+                (words, url, title, line)
+            }
+        };
         let asked = &self.state.request.words;
-        if !self.has_answer()
-            && let Some((words, n)) = model::early::read(&said)
-            && let Some(hit) = hits.get(n - 1)
-            && answer::stated(&words, &format!("{} {}", hit.title, hit.said), asked)
+        if self.has_answer()
+            || asked.chars().count() > SMALL
+            || !answer::stated(&words, &from, asked)
         {
-            self.trace(|| "a result says it outright".into());
-            let (url, title) = (hit.url.to_string(), hit.title.clone());
+            return;
+        }
+        // One page alone can be wrong or old. Whoever decides it is believed,
+        // and so is what a second site says too.
+        let own = self.owns(&url);
+        if (own || self.seconded(&words, &url)) && (own || !self.early) {
+            self.trace(|| "a page says it outright".into());
+            self.early = true;
             self.events.push(Event::Early(words, url, title));
         }
+    }
+
+    fn owns(&self, url: &str) -> bool {
+        let terms = Terms::new(std::iter::once(self.state.request.words.as_str()));
+        url::Url::parse(url).is_ok_and(|url| terms.own(&url))
+    }
+
+    /// Whether another site says the same, with every figure and name.
+    fn seconded(&self, words: &str, url: &str) -> bool {
+        let asked = &self.state.request.words;
+        let Ok(url) = url::Url::parse(url) else {
+            return false;
+        };
+        let site = evidence::site(&url);
+        // Without a figure or a name anything would agree.
+        if answer::stated(words, "", asked) {
+            return false;
+        }
+        let says = |text: &str| answer::stated(words, text, asked);
+        self.state.sources.iter().any(|s| match &s.page {
+            Some((at, title)) => {
+                url::Url::parse(at).is_ok_and(|at| evidence::site(&at) != site)
+                    && says(&format!("{title} {}", s.text))
+            }
+            None => (evidence::hits(&s.text).iter()).any(|h| {
+                evidence::site(&h.url) != site && says(&format!("{} {}", h.title, h.said))
+            }),
+        })
     }
 
     /// What a look at a page it read has shown.

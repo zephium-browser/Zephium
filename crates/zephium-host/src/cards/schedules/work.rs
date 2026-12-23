@@ -1,6 +1,6 @@
 use super::*;
 use crate::cards::{
-    outside::Outside,
+    outside::{handed, Outside},
     runs::{Key, Request, RunAsk, Selection},
 };
 use std::collections::HashSet;
@@ -89,13 +89,20 @@ impl Schedules {
             _ => None,
         };
         let own = task(job.item.task).await.ok_or(Refusal::Stale)?;
+        // The person saw what goes to another agent, and left out what they wished.
+        let without = &job.item.assignment.without;
+        let another = matches!(job.item.assignment.doer, Doer::Coding { .. });
         let mut words = own.title.clone();
-        if !own.notes.trim().is_empty() {
+        if another {
+            words = handed::words(&own, without);
+        } else if !own.notes.trim().is_empty() {
             words.push_str("\n\n");
             words.push_str(own.notes.trim());
         }
         let mut before = vec![];
-        if let Some(from) = own.context.source.as_ref().filter(|p| !p.quote.is_empty()) {
+        if another {
+            before.extend(handed::noted(&own, without));
+        } else if let Some(from) = own.context.source.as_ref().filter(|p| !p.quote.is_empty()) {
             before.push(format!("Noted from {}: “{}”", from.url, from.quote));
         }
         let snapshot = self.service.snapshot(job.scope).await.map_err(stale)?;
@@ -105,7 +112,9 @@ impl Schedules {
             Ok(WorkView::Plan(page, _)) => page.rows,
             _ => vec![],
         };
-        for step in done.iter().filter(|s| job.item.after.contains(&s.task)) {
+        let told = !without.contains(&Along::Before);
+        let earlier = |s: &&WorkItem| told && job.item.after.contains(&s.task);
+        for step in done.iter().filter(earlier) {
             let notes = task(step.task).await;
             cards.extend(notes.iter().flat_map(|t| t.context.cards.clone()));
             let notes = notes.map(|t| t.notes.trim().to_owned()).unwrap_or_default();
@@ -128,7 +137,7 @@ impl Schedules {
         let mut seen = HashSet::new();
         let cards = cards
             .into_iter()
-            .filter(|id| seen.insert(*id))
+            .filter(|id| seen.insert(*id) && !without.contains(&Along::Card(*id)))
             .filter_map(|id| canvas.cards.iter().find(|c| c.id == id))
             .map(|c| (c.id, c.changed))
             .take(MAX_CONTEXT_ITEMS)
@@ -193,7 +202,7 @@ impl Schedules {
             }
             Doer::Coding { .. } => {
                 if !self.jobs.guests() {
-                    return Err(Refusal::Off);
+                    return Err(Refusal::Said("Outside agents are turned off in Settings"));
                 }
                 let outside = outside.ok_or(Refusal::NotSetUp)?;
                 let brief = self.brief(&job).await?;
@@ -215,6 +224,9 @@ impl Schedules {
                     .map(|_| ())
                     .map_err(|e| match e {
                         Error::Capacity => Refusal::Busy,
+                        Error::Conflict => {
+                            Refusal::Said("There may be a key in its notes. Leave them out")
+                        }
                         Error::Invalid => Refusal::Said("Check the agent and its working folder"),
                         _ => Refusal::Said("The coding agent could not start"),
                     })

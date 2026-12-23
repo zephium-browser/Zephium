@@ -131,6 +131,8 @@ pub(super) struct Tree {
     record: Option<std::path::PathBuf>,
     release: Option<std::sync::mpsc::Sender<()>>,
     reaped: tokio::sync::oneshot::Receiver<()>,
+    /// Watches over the others and only ends with them.
+    reader: Option<i32>,
     exited: tokio::sync::oneshot::Receiver<io::Result<ExitStatus>>,
 }
 // A suspended agent starts in its own group. Join a reader to that group
@@ -229,6 +231,7 @@ impl Tree {
             exited,
             release: Some(release),
             reaped,
+            reader: reader_pid,
         })
     }
     pub(super) async fn exited(&mut self) -> Result<ExitStatus, Failure> {
@@ -238,11 +241,21 @@ impl Tree {
             .map_err(|_| Failure::Spawn)
     }
     pub(super) async fn stop(mut self) {
-        tokio::time::sleep(super::GRACE).await;
+        self.over().await;
         unsafe { libc::kill(-self.pid, libc::SIGTERM) };
-        tokio::time::sleep(super::GRACE).await;
+        self.over().await;
         self.kill_group();
         let _ = (&mut self.reaped).await;
+    }
+    /// Until nothing of the group runs any more, or its time is up. The
+    /// first of it is not reaped before `release`, so the number stays ours.
+    async fn over(&self) {
+        let _ = tokio::time::timeout(super::GRACE, async {
+            while self.release.is_some() && super::groups::runs(self.pid, self.reader) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await;
     }
     fn kill_group(&mut self) {
         if let Some(release) = self.release.take() {

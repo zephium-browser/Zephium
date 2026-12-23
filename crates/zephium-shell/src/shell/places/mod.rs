@@ -62,7 +62,7 @@ mod hours;
 pub(super) mod keyboard;
 pub(super) mod keys;
 mod lexicon;
-mod library;
+pub(super) mod library;
 mod needs;
 mod passwords;
 pub(super) mod people;
@@ -270,6 +270,11 @@ pub struct PlacesState {
 }
 
 impl PlacesState {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) fn task_open(&self) -> bool {
+        self.planner.task_open()
+    }
+
     fn move_to(&mut self, panel: Option<Panel>, cx: &Context<Shell>) {
         if let Some(old) = self.open {
             if At::of(old) == At::Middle {

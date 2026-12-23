@@ -214,7 +214,7 @@ impl Shell {
     }
 
     /// Brings things over any time later.
-    pub(super) fn show_bringing(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn show_bringing(&mut self, cx: &mut Context<Self>) {
         self.show_panel(None, cx);
         self.begin_start(Start::new(Step::Bring, true), cx);
     }

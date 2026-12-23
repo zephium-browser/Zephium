@@ -1,7 +1,7 @@
 //! A run at work, as the rest of the window knows it.
 
 use super::*;
-use crate::shell::rest::{Asked, Stand};
+use crate::shell::rest::{Asked, Stand, LEAST};
 
 /// Where a run stands, as the field says it.
 #[derive(Clone)]
@@ -294,12 +294,14 @@ impl Shell {
         const MOST: f32 = 72.;
         // One that stands on the canvas began as its question, and stays.
         const OPEN: f32 = 40.;
-        let area = self.area();
+        let (area, layer) = (self.area(), self.answer_layer.read(cx));
         let stand = Stand {
             whole: answer,
-            least: 0.88,
+            // A little smaller where all of it fits then, once its height is
+            // known and no guess.
+            least: if layer.is_measured() { LEAST } else { 1. },
             // What they said to it stands at its end.
-            ends: self.answer_layer.read(cx).has_reply(),
+            ends: layer.has_reply(),
         };
         stand.view(area, |left| match answer.size.x {
             wide if wide <= sheet::FACT => left * ABOVE,

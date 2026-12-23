@@ -19,6 +19,32 @@ pub struct Text {
     pub max: f32,
 }
 
+/// One letter that stands for something, in the middle of its place.
+pub fn letter(
+    window: &mut Window,
+    cx: &mut App,
+    letter: SharedString,
+    middle: gpui::Point<Pixels>,
+    size: Pixels,
+    color: Hsla,
+) {
+    let mut f = font(text::family());
+    f.weight = FontWeight::MEDIUM;
+    let run = TextRun {
+        len: letter.len(),
+        font: f,
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let system = window.text_system();
+    let line = system.shape_line(letter, size, &[run], None);
+    let high = size * 1.3;
+    let from = point(middle.x - line.width() / 2., middle.y - high / 2.);
+    let _ = line.paint(from, high, gpui::TextAlign::Left, None, window, cx);
+}
+
 pub fn line(
     window: &mut Window,
     cx: &mut App,

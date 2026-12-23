@@ -289,6 +289,35 @@ impl Shell {
             .max(media::PREVIEW)
     }
 
+    /// The card of a note that is written in keeps up with the words.
+    fn grow_note(
+        &mut self,
+        id: CardId,
+        high: gpui::Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let zoom = self.canvas.read(cx).camera().zoom();
+        let old = self.store.state.canvas.clone();
+        let Some(card) = old.card(id) else { return };
+        // Longer than this it scrolls, and is read in the notes.
+        let most = f32::from(card.bounds.width) * 1.6;
+        let height = (f32::from(high) / zoom).ceil().min(most) as u16;
+        if height <= card.bounds.height {
+            return;
+        }
+        let bounds = m::Bounds {
+            height,
+            ..card.bounds
+        };
+        let ticket = self.enqueue(m::Ask::Grow(id, height));
+        self.store
+            .placing
+            .insert((old.workspace.id, id), (ticket, bounds));
+        self.store.show_placing();
+        self.sync(Some(&old), window, cx);
+    }
+
     pub(super) fn read_card(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
         if self.reads.contains_key(&id) {
             return;
@@ -358,7 +387,7 @@ impl Shell {
                             let replace = this.notes.get(&id).is_none_or(|(view, _)| {
                                 !this.store.state.pending.entries.iter().any(|entry| {
                                     entry.target == zephium_host::contract::Target::Note(note)
-                                }) && view.read(cx).state.read(cx).text() != body.as_ref()
+                                }) && view.read(cx).text(cx) != body.as_ref()
                             });
                             if replace {
                                 let view = cx.new(|cx| NoteView::new(body, window, cx));
@@ -371,6 +400,14 @@ impl Shell {
                                         });
                                         cx.notify();
                                     });
+                                let grown = cx.subscribe_in(
+                                    &view,
+                                    window,
+                                    move |this, _, e: &note::Grown, window, cx| {
+                                        this.grow_note(id, e.0, window, cx)
+                                    },
+                                );
+                                let sub = gpui::Subscription::join(sub, grown);
                                 this.board
                                     .borrow_mut()
                                     .notes

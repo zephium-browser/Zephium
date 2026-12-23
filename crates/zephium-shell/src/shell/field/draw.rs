@@ -155,7 +155,7 @@ impl Shell {
         };
         let (rest, end) = self.rest(over_page, cx);
         let extensions = self.extension_buttons(hang.bounds(), cx);
-        let end = match (self.private_mark(cx).or(extensions), end) {
+        let end = match (extensions, end) {
             (Some(mark), end) => Some(
                 div()
                     .flex()

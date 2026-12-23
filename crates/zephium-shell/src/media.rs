@@ -69,7 +69,7 @@ impl<K: Eq + std::hash::Hash, V, const LIMIT: usize> Cache<K, V, LIMIT> {
             release(old);
         }
     }
-    fn retain(&mut self, keep: impl Fn(&K) -> bool, mut release: impl FnMut(V)) {
+    pub(crate) fn retain(&mut self, keep: impl Fn(&K) -> bool, mut release: impl FnMut(V)) {
         for (_, (value, size)) in self.entries.extract_if(.., |key, _| !keep(key)) {
             self.bytes -= size;
             release(value);
@@ -149,21 +149,26 @@ pub struct Snapshot {
     small: Arc<RenderImage>,
 }
 
+/// What a page looked like. The small one is all that stays of it once its
+/// workspace is left, and is still a picture where it is shown there.
 pub fn snapshot(bytes: &[u8]) -> Option<Snapshot> {
-    card_image(bytes, 960)
+    two_sizes(bytes, 960, 336)
 }
 
 pub fn card_image(bytes: &[u8], side: u32) -> Option<Snapshot> {
+    two_sizes(bytes, side, PREVIEW)
+}
+
+fn two_sizes(bytes: &[u8], side: u32, least: u32) -> Option<Snapshot> {
     let image = pixels(bytes, side)?;
     let side = image.width().max(image.height());
-    const SMALL: u32 = PREVIEW;
-    if side <= SMALL {
+    if side <= least {
         return Some(Snapshot {
             detail: None,
             small: Arc::new(render(image)),
         });
     }
-    let scale = |n: u32| ((n * SMALL + side / 2) / side).max(1);
+    let scale = |n: u32| ((n * least + side / 2) / side).max(1);
     let small = image::imageops::thumbnail(&image, scale(image.width()), scale(image.height()));
     Some(Snapshot {
         detail: Some(Arc::new(render(image))),
@@ -178,8 +183,22 @@ pub struct Media {
     small: Cache<CardId, Arc<RenderImage>, SMALL_BYTES>,
     icons: Cache<CardId, Arc<RenderImage>, { 2 << 20 }>,
     sites: Cache<String, Arc<RenderImage>, { 1 << 20 }>,
+    /// Pages whose last picture shows them and not a question of their site.
+    clear: std::collections::HashSet<CardId>,
 }
 impl Media {
+    pub fn set_clear(&mut self, id: CardId, clear: bool) {
+        if clear {
+            self.clear.insert(id);
+        } else {
+            self.clear.remove(&id);
+        }
+    }
+    /// The small picture of a page, when nothing lay over it.
+    pub fn clear_picture(&self, id: CardId) -> Option<Arc<RenderImage>> {
+        let clear = self.clear.contains(&id);
+        self.small.get(&id).filter(|_| clear).cloned()
+    }
     pub fn picture(&self, id: CardId) -> Option<Arc<RenderImage>> {
         self.pictures
             .get(&id)
@@ -285,7 +304,6 @@ impl Media {
         }
     }
 
-    #[cfg(any(test, feature = "check-app"))]
     pub fn set_picture(&mut self, id: CardId, picture: Arc<RenderImage>, cx: &mut App) {
         let size = bytes(&picture);
         self.small
@@ -314,6 +332,7 @@ impl Media {
             .insert(site, icon, size, |old| cx.drop_image(old, None));
     }
     pub fn forget(&mut self, id: CardId, cx: &mut App) {
+        self.clear.remove(&id);
         if let Some((old, _)) = self.pictures.remove(&id) {
             cx.drop_image(old, None);
         }

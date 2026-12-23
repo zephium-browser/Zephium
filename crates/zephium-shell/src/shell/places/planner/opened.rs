@@ -71,6 +71,8 @@ impl Shell {
     pub(in crate::shell) fn fold_task(&mut self, cx: &mut Context<Self>) -> bool {
         let plan = &mut self.places.planner;
         plan.opening = None;
+        let open = plan.editor.as_ref().map(|e| e.task.id);
+        plan.giving.take_if(|g| Some(g.task) == open);
         if plan.editor.is_none() {
             return false;
         }
@@ -793,7 +795,9 @@ impl Shell {
             .rows()
             .iter()
             .find(|r| r.id == e.task.id);
-        if let Some(line) = self.who_line(e.task.id, cx) {
+        if let Some(card) = self.giving_card(e, cx) {
+            about.push(card);
+        } else if let Some(line) = self.who_line(e.task.id, cx) {
             about.push(line);
         } else if let Some((run, state)) = row.and_then(|r| r.run) {
             let (mark, doing) = self.say_work(run, state);

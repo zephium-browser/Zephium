@@ -409,13 +409,25 @@ impl<H: Capture> Check<'_, H> {
     }
 
     /// Someone who asked and touched nothing sees the whole width of the
-    /// answer at a size that can be read, without asking for it.
+    /// answer without asking for it: at its full size, or a little smaller
+    /// where all of it is seen for that, down to its last row.
     async fn answer_shown(&mut self, name: &str) -> Result<()> {
         self.pause(1200).await;
-        let shown = self.update(|s, _, cx| {
-            s.answer_in_sight(cx) && s.canvas.read(cx).camera().zoom() >= 0.99
+        let (shown, how) = self.update(|s, _, cx| {
+            let canvas = s.canvas.read(cx);
+            let (camera, area) = (canvas.camera(), s.area());
+            let at = s.answer_bounds(cx).map(|r| camera.project(r, area.view));
+            let whole = at.is_some_and(|at| {
+                at.origin.y >= area.free.origin.y - 1. && at.end().y <= area.free.end().y + 1.
+            });
+            let zoom = camera.zoom();
+            let shown = s.answer_in_sight(cx)
+                && (zoom >= 0.99 || whole && zoom >= crate::shell::rest::LEAST);
+            let (free, touched) = (area.free, canvas.touched());
+            let how = format!("zoom {zoom} at {at:?} in {free:?}, touched {touched}");
+            (shown, how)
         })?;
-        ensure!(record(name, shown), "{name}");
+        ensure!(record(name, shown), "{name}: {how}");
         Ok(())
     }
 
