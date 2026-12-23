@@ -36,9 +36,12 @@ impl Shell {
             .find(|p| p.app == id);
         let mut items = Vec::new();
         if let Some(page) = page.filter(|p| p.open) {
-            items.push(self.item("close", "Close page", cx, move |s, _, _| {
-                s.enqueue(m::Ask::App(AppAction::Close(id)));
-            }));
+            items.push(
+                self.item("close", "Close page", cx, move |s, _, _| {
+                    s.enqueue(m::Ask::App(AppAction::Close(id)));
+                })
+                .sign(Sign::Close),
+            );
             let muted = page.muted;
             items.push(
                 self.item(
@@ -54,10 +57,11 @@ impl Shell {
         }
         let apps = &self.store.state.places.apps;
         let index = apps.iter().position(|app| app.id == id)?;
-        for (key, name, to) in neighbours(index, apps.len()) {
-            items.push(self.item(key, name, cx, move |s, _, _| {
+        for (key, name, sign, to) in neighbours(index, apps.len()) {
+            let to = self.item(key, name, cx, move |s, _, _| {
                 s.enqueue(m::Ask::App(AppAction::Reorder(id, to)));
-            }));
+            });
+            items.push(to.sign(sign));
         }
         let url = tile.url.clone();
         items.push(
@@ -108,6 +112,7 @@ impl Shell {
                             cx,
                             move |s, _, cx| s.fold_row(key, cx),
                         )
+                        .sign(if closed { Sign::Down } else { Sign::Up })
                         .keys(if closed { "→" } else { "←" }),
                     );
                 }
@@ -120,16 +125,18 @@ impl Shell {
                 first.push(rename.sign(Sign::Rename).keys("F2"));
                 let list: Vec<_> = active.iter().filter(|w| w.day.is_none()).collect();
                 let index = list.iter().position(|w| w.id == id)?;
-                for (key, name, to) in neighbours(index, list.len()) {
-                    first.push(self.item(key, name, cx, move |s, _, _| {
+                for (key, name, sign, to) in neighbours(index, list.len()) {
+                    let to = self.item(key, name, cx, move |s, _, _| {
                         s.enqueue(m::Ask::Reorder {
                             workspace: id,
                             to: to + 1,
                         });
-                    }));
+                    });
+                    first.push(to.sign(sign));
                 }
-                let mut symbols =
-                    vec![self.item("auto", "Automatic", cx, move |s, _, cx| s.symbol(id, 0, cx))];
+                let mut symbols = vec![self
+                    .item("auto", "Automatic", cx, move |s, _, cx| s.symbol(id, 0, cx))
+                    .sign(Sign::Tune)];
                 for (i, (name, sign)) in super::outline::SYMBOLS.into_iter().enumerate() {
                     symbols.push(
                         self.item(("symbol", i), name, cx, move |s, _, cx| {
@@ -140,6 +147,7 @@ impl Shell {
                 }
                 first.push(
                     MenuItem::new("symbol", "Symbol")
+                        .sign(Sign::Picture)
                         .opens(Menu::new("symbols", size::menu_wide()).group(symbols)),
                 );
                 let remove = self.item("remove", "Remove", cx, move |this, window, cx| {
@@ -191,42 +199,47 @@ impl Shell {
             });
             first.push(copy.sign(Sign::Link));
         }
-        if self
+        let page = self
             .card(id)
-            .is_some_and(|card| matches!(card.kind, m::CardKind::Page(_)))
-        {
+            .is_some_and(|card| matches!(card.kind, m::CardKind::Page(_)));
+        let mut last = vec![];
+        if page {
             first.push(
                 self.item("duplicate-page", "Duplicate page", cx, move |s, _, _| {
                     if let Some(url) = s.store.address(id).map(str::to_owned) {
                         s.open_page(url, m::Origin::Card(id));
                     }
-                }),
+                })
+                .sign(Sign::Copy),
             );
             for (below, key, label) in [
                 (false, "others", "Close other pages"),
                 (true, "below", "Close pages below"),
             ] {
                 if !self.page_neighbours(id, below).is_empty() {
-                    first.push(self.item(key, label, cx, move |s, w, cx| {
+                    let close = self.item(key, label, cx, move |s, w, cx| {
                         let ids = s.page_neighbours(id, below);
                         s.remove(ids, w, cx);
-                    }));
+                    });
+                    last.push(close.sign(Sign::Close));
                 }
             }
-            first.push(self.item("make-app", "Add to apps", cx, move |s, _, _| {
+            let keep = self.item("make-app", "Add to apps", cx, move |s, _, _| {
                 s.enqueue(m::Ask::App(zephium_core::product::AppAction::Make(id)));
-            }));
+            });
+            first.push(keep.sign(Sign::Pushpin));
         }
         let rows = &self.store.state.canvas.outline;
         if let Some(index) = rows.iter().position(|c| *c == id) {
-            for (key, name, to) in neighbours(index, rows.len()) {
+            for (key, name, sign, to) in neighbours(index, rows.len()) {
                 let after = to
                     .checked_sub(1)
                     .and_then(|i| rows.iter().filter(|c| **c != id).nth(i))
                     .copied();
-                first.push(self.item(key, name, cx, move |s, _, _| {
+                let to = self.item(key, name, cx, move |s, _, _| {
                     s.enqueue(m::Ask::ReorderRows(vec![id], after));
-                }));
+                });
+                first.push(to.sign(sign));
             }
         }
         let here = self.workspace();
@@ -239,6 +252,7 @@ impl Shell {
                 self.item(("move", i), self.name_of(w), cx, move |this, _, cx| {
                     this.move_cards(vec![id], to.clone(), cx)
                 })
+                .sign(Sign::Canvas)
             })
             .collect();
         let new = self.item("move-new", UNNAMED, cx, move |this, _, cx| {
@@ -261,14 +275,23 @@ impl Shell {
                     .opens(into),
             );
         }
-        let remove = self.item("remove", "Remove", cx, move |this, window, cx| {
-            this.remove_row(super::card_key(id), window, cx)
-        });
-        let remove = remove
-            .sign(Sign::Delete)
-            .keys(keys(if cfg!(windows) { "Delete" } else { "⌫" }))
-            .danger();
-        Some(menu.group(first).group(vec![remove]))
+        // A page is closed, and comes back by undo. Anything else is a thing
+        // somebody made.
+        let name = if page { "Close" } else { "Remove" };
+        let remove = self
+            .item("remove", name, cx, move |this, window, cx| {
+                this.remove_row(super::card_key(id), window, cx)
+            })
+            .keys(keys(if cfg!(windows) { "Delete" } else { "⌫" }));
+        last.insert(
+            0,
+            if page {
+                remove.sign(Sign::Close)
+            } else {
+                remove.sign(Sign::Delete).danger()
+            },
+        );
+        Some(menu.group(first).group(last))
     }
 
     fn move_cards(&mut self, cards: Vec<CardId>, to: Destination, cx: &mut Context<Self>) {
@@ -362,10 +385,11 @@ impl Shell {
         let p = &self.store.state.places;
         if let Some((index, space)) = p.spaces.iter().enumerate().find(|(_, s)| s.id == current) {
             use zephium_core::spaces::SpaceIcon;
-            for (key, name, to) in neighbours(index, p.spaces.len()) {
-                actions.push(self.item(key, name, cx, move |s, _, _| {
+            for (key, name, sign, to) in neighbours(index, p.spaces.len()) {
+                let to = self.item(key, name, cx, move |s, _, _| {
                     s.enqueue(m::Ask::OrderSpace(current, to));
-                }));
+                });
+                actions.push(to.sign(sign));
             }
             let icons = super::outline::SYMBOLS
                 .iter()
@@ -408,10 +432,12 @@ impl Shell {
                 .collect();
             actions.push(
                 MenuItem::new("space-icon-menu", "Icon")
+                    .sign(Sign::Picture)
                     .opens(Menu::new("space-icons", size::menu_wide()).group(icons)),
             );
             actions.push(
                 MenuItem::new("space-color-menu", "Colour")
+                    .sign(Sign::Palette)
                     .opens(Menu::new("space-colors", size::menu_wide()).group(colors)),
             );
         }
@@ -438,10 +464,12 @@ impl Shell {
 fn neighbours(
     index: usize,
     count: usize,
-) -> impl Iterator<Item = (&'static str, &'static str, usize)> {
+) -> impl Iterator<Item = (&'static str, &'static str, Sign, usize)> {
     [
-        index.checked_sub(1).map(|p| ("earlier", "Move earlier", p)),
-        (index + 1 < count).then_some(("later", "Move later", index + 1)),
+        index
+            .checked_sub(1)
+            .map(|p| ("earlier", "Move earlier", Sign::Up, p)),
+        (index + 1 < count).then_some(("later", "Move later", Sign::Down, index + 1)),
     ]
     .into_iter()
     .flatten()

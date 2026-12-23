@@ -10,8 +10,8 @@ use std::time::Instant;
 use zephium_core::geometry::Rect;
 use zephium_core::ids::{CardId, ItemId, WindowId};
 use zephium_core::ports::engine::{
-    Engine, EngineEvent, NativeTabAdoption, NavigationFailureReason, NavigationPresentationId,
-    NavigationRequestId, TabPreviewTarget, TabPreviewTiming,
+    Engine, EngineEvent, NativeDispatch, NativeTabAdoption, NavigationFailureReason,
+    NavigationPresentationId, NavigationRequestId, TabPreviewTarget, TabPreviewTiming,
 };
 use zephium_engine::WebviewEngine;
 /// A page another page opened, waiting to be given a card.
@@ -144,6 +144,8 @@ pub struct PageState {
     pub refused: Option<String>,
     pub gone: bool,
     pub audible: bool,
+    /// Turned silent, by hand, by its app or by an extension. It still plays.
+    pub muted: bool,
     /// Something on it asks for the whole screen, and the window has to give
     /// it. Never set where the page's engine has a window of its own for that.
     pub fills_screen: bool,
@@ -244,10 +246,10 @@ struct Playback {
 
 pub struct Page {
     playback: Playback,
-    app: Option<AppLease>,
-    scope: zephium_core::product::Scope,
     /// Where its icon may be, best first, while none has been drawn.
     named_icons: Vec<String>,
+    app: Option<AppLease>,
+    scope: zephium_core::product::Scope,
     state: Arc<PageState>,
     pub item: ItemId,
     pub stage: WindowId,
@@ -350,6 +352,8 @@ pub struct MainThread {
     stopped: HashMap<CardId, Arc<PageState>>,
     thread: std::marker::PhantomData<*const ()>,
     canvas: Arc<CanvasView>,
+    /// Turned silent by hand. A page that rests comes back silent.
+    muted: std::collections::HashSet<CardId>,
     current: super::Feed<CanvasView>,
     runs: Option<super::Feed<super::RunsView>>,
     pub(super) queue: Queue,
@@ -385,6 +389,7 @@ impl MainThread {
             stopped: Default::default(),
             thread: Default::default(),
             canvas: window.issued.canvas.clone(),
+            muted: Default::default(),
             current: window.feeds.canvas.clone(),
             runs: (!window.private).then(|| window.runs.views.subscribe()),
             queue: window.queue.clone(),
@@ -462,6 +467,9 @@ impl MainThread {
         to.stopped.remove(&id);
         to.items.insert(item, id);
         self.publish();
+        if self.muted.remove(&id) {
+            to.muted.insert(id);
+        }
         to.publish();
         true
     }
@@ -563,6 +571,7 @@ impl MainThread {
                     let _ = self.engine.set_muted(p.item, app.muted);
                 }
                 p.scope = canvas.scope;
+                    Arc::make_mut(&mut p.state).muted = app.muted;
             }
         }
         if self.canvas.scope == canvas.scope {
@@ -806,7 +815,11 @@ impl MainThread {
         let Some(item) = self.core.open(id, url, viewport) else {
             return false;
         };
-        if self.canvas.app(id).is_some_and(|p| p.muted) {
+        let muted = match self.canvas.app(id) {
+            Some(app) => app.muted,
+            None => self.muted.contains(&id),
+        };
+        if muted {
             let _ = self.engine.set_muted(item, true);
         }
         let stage = self.stage();
@@ -817,11 +830,13 @@ impl MainThread {
                 playback: Default::default(),
                 app,
                 item,
+                named_icons: vec![],
                 stage,
                 scope: self.canvas.scope,
                 state: Arc::new(PageState {
                     url: self.canvas.addresses.get(&id).cloned().unwrap_or_default(),
                     title: self
+                    muted,
                         .canvas
                         .card(id)
                         .map(|c| c.title.clone())
@@ -830,7 +845,6 @@ impl MainThread {
                 }),
                 url: if self.core.anonymous(id) {
                     crate::cards::runs::page_url(url)
-                named_icons: vec![],
                 } else {
                     String::new()
                 },
@@ -878,6 +892,7 @@ impl MainThread {
                 app: None,
                 item,
                 stage,
+                named_icons: vec![],
                 scope: self.canvas.scope,
                 state: Arc::new(PageState {
                     url: self.canvas.addresses.get(&id).cloned().unwrap_or_default(),
@@ -892,7 +907,6 @@ impl MainThread {
                 pending: None,
                 presented: None,
                 restore: None,
-                named_icons: vec![],
                 shown: false,
                 frames: 0,
                 foreground,
@@ -928,8 +942,7 @@ impl MainThread {
         if !Arc::ptr_eq(&p.state, stopped) || self.core.anonymous(id) {
             return false;
         }
-        self.engine.allow_blocked_navigation(p.item, url.to_owned())
-            == zephium_core::ports::engine::NativeDispatch::Scheduled
+        self.engine.allow_blocked_navigation(p.item, url.to_owned()) == NativeDispatch::Scheduled
             && self.navigate(id, url)
     }
 
@@ -997,6 +1010,24 @@ impl MainThread {
         if !self.canvas.bindings.pages.contains(&id) {
             return;
         }
+    /// Silent or not. An app is asked itself, it keeps this for good.
+    pub fn mute(&mut self, id: CardId, muted: bool) -> NativeDispatch {
+        let Some(p) = self.pages.get_mut(&id) else {
+            return NativeDispatch::Rejected;
+        };
+        let sent = self.engine.set_muted(p.item, muted);
+        if sent == NativeDispatch::Scheduled {
+            Arc::make_mut(&mut p.state).muted = muted;
+            if !muted {
+                self.muted.remove(&id);
+            } else if p.app.is_none() {
+                self.muted.insert(id);
+            }
+            self.publish();
+        }
+        sent
+    }
+
         self.stopped.remove(&id);
         self.publish();
         if let Some(item) = self.resident(id).map(|p| p.item) {
@@ -1086,6 +1117,7 @@ impl MainThread {
     }
 
     fn release(&mut self, id: CardId) {
+        self.muted.remove(&id);
         self.cancel_icon(id);
         if let Some(p) = self.pages.remove(&id) {
             self.items.remove(&p.item);
@@ -1533,6 +1565,7 @@ fn moving_a_live_document_keeps_its_item_and_navigation_but_retires_its_stage() 
             scope,
             item,
             stage,
+            named_icons: vec![],
             state: state.clone(),
             url: "https://example.org/".into(),
             pending: None,
@@ -1565,7 +1598,6 @@ fn moving_a_live_document_keeps_its_item_and_navigation_but_retires_its_stage() 
 }
 
 #[test]
-            named_icons: vec![],
 fn list_exception_requires_the_exact_refusal_and_a_web_target() {
     use zephium_core::ports::engine::NavigationBlockReason;
     let mut page = PageState {

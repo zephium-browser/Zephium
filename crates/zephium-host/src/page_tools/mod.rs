@@ -45,7 +45,6 @@ pub enum PageAsk {
     PictureInPicture,
     /// Only in response to a person's explicit request in the focused page.
     PasswordSuggestions,
-    Mute(bool),
 }
 #[derive(Clone, Default)]
 pub struct PageState {
@@ -59,7 +58,6 @@ pub struct PageState {
     )>,
     pub matches: Option<(u32, Option<u32>)>,
     pub zoom: Option<u16>,
-    pub requested_mute: Option<bool>,
     pub in_picture: Option<bool>,
     pub reading: Option<Reading>,
     pub error: Option<&'static str>,
@@ -69,16 +67,16 @@ pub struct PageState {
     pub passage: Option<PassageResult>,
     about_id: Option<u64>,
     passage_id: Option<u64>,
-    /// What the person asked for and the page doesn't show yet.
-    zoom_wanted: Option<u16>,
     pending: Option<u64>,
     zoom_request: Option<(ZoomRequestId, bool)>,
+    /// What the person asked for and the page doesn't show yet.
+    zoom_wanted: Option<u16>,
+}
+impl PageState {
     /// Where the next step starts. Presses come faster than the page answers.
     fn zoom_from(&self, usual: u16) -> u16 {
         self.zoom_wanted.or(self.zoom).unwrap_or(usual)
     }
-}
-impl PageState {
     pub fn needs_about(&self) -> bool {
         self.presented && self.about.is_none() && self.about_id.is_none()
     }
@@ -419,7 +417,6 @@ impl Tools {
         update(&self.tx, |s| {
             *s = PageState {
                 revision: s.revision,
-                requested_mute: s.requested_mute,
                 ..Default::default()
             }
         });
@@ -639,10 +636,6 @@ impl Tools {
                 scheduled(engine.watch_media(id))?;
                 scheduled(engine.media_action(id, MediaAction::PictureInPicture))?
             }
-            PageAsk::Mute(muted) => {
-                scheduled(engine.set_muted(id, muted))?;
-                update(&self.tx, |s| s.requested_mute = Some(muted));
-            }
             PageAsk::Source | PageAsk::Reader => {
                 if self.tx.borrow().pending.is_some() {
                     return Err(crate::owner::BUSY);
@@ -787,7 +780,6 @@ fn finish_zoom(tx: &Sender, request: ZoomRequestId, scale: f64, succeeded: bool)
     tx.send_if_modified(|state| {
         let Some((expected, manual)) = state.zoom_request else {
             return false;
-        state.zoom_wanted = None;
         };
         if request != expected {
             return false;
@@ -795,6 +787,7 @@ fn finish_zoom(tx: &Sender, request: ZoomRequestId, scale: f64, succeeded: bool)
         let state = Arc::make_mut(state);
         state.revision += 1;
         state.zoom_request = None;
+        state.zoom_wanted = None;
         let percent = zoom::percent(scale);
         state.zoom = Some(percent);
         if succeeded {
@@ -884,6 +877,13 @@ fn following_zoom_respects_navigation_and_manual_changes() {
         epoch: 8,
         ..Default::default()
     }));
+    assert_eq!(follow_zoom(&tx, 7, &mut None, 150), None);
+    let manual = ZoomRequestId(serial());
+    update(&tx, |s| s.zoom_request = Some((manual, true)));
+    assert_eq!(follow_zoom(&tx, 8, &mut None, 100), None);
+    assert_eq!(finish_zoom(&tx, manual, 1.25, true), Some(125));
+    assert_eq!(tx.borrow().zoom, Some(125));
+}
 
 #[test]
 fn quick_zoom_steps_go_on_from_what_was_asked() {
@@ -903,11 +903,4 @@ fn quick_zoom_steps_go_on_from_what_was_asked() {
     // The page holds less than was asked for: the next step starts there.
     finish_zoom(&tx, request, 1.25, false);
     assert_eq!(tx.borrow().zoom_from(110), 125);
-}
-    assert_eq!(follow_zoom(&tx, 7, &mut None, 150), None);
-    let manual = ZoomRequestId(serial());
-    update(&tx, |s| s.zoom_request = Some((manual, true)));
-    assert_eq!(follow_zoom(&tx, 8, &mut None, 100), None);
-    assert_eq!(finish_zoom(&tx, manual, 1.25, true), Some(125));
-    assert_eq!(tx.borrow().zoom, Some(125));
 }

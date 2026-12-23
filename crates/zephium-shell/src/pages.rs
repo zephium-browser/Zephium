@@ -308,6 +308,12 @@ impl Surfaces {
             m.borrow_mut().reload(id)
         }
     }
+    /// Whether the page could be turned silent, or loud again.
+    pub fn mute(&mut self, id: CardId, muted: bool) -> bool {
+        let main = self.main.as_ref();
+        let done = zephium_core::ports::engine::NativeDispatch::Scheduled;
+        main.is_some_and(|m| m.borrow_mut().mute(id, muted) == done)
+    }
     pub fn leave_screen(&self, id: CardId, request: u64) {
         if let Some(m) = &self.main {
             m.borrow().leave_screen(id, request)

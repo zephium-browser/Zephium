@@ -165,6 +165,17 @@ impl Shell {
         asked.is_ok()
     }
 
+    pub(in crate::shell) fn mute(&mut self, id: CardId, muted: bool, cx: &mut Context<Self>) {
+        if let Some(app) = self.store.state.canvas.app(id).map(|page| page.app) {
+            self.enqueue(crate::model::Ask::App(
+                zephium_core::product::AppAction::Mute(app, muted),
+            ));
+        } else if !self.pages.borrow_mut().mute(id, muted) {
+            self.notice("The sound couldn’t be changed. Try again.", cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn copy_link(&mut self, cx: &mut Context<Self>) {
         let url = self.open_page_id().and_then(|id| self.page_address(id));
         match url {
@@ -241,8 +252,9 @@ impl Shell {
         let id = self.open_page_id()?;
         let url = self.page_address(id)?;
         let look = cx.look();
-        let audible = self.page_state(id).is_some_and(|p| p.audible);
-        let muted = self.front.tools.requested_mute == Some(true);
+        let (audible, muted) = self
+            .page_state(id)
+            .map_or((false, false), |p| (p.audible, p.muted));
         let sound = (audible || muted).then(|| {
             let (sign, name) = if muted {
                 (Sign::SoundOff, "Turn the sound on")
@@ -252,7 +264,7 @@ impl Shell {
             Button::icon("page-sound", sign, name)
                 .size(ButtonSize::Small)
                 .on_press(self.on_shell(cx, move |this, _, cx| {
-                    this.ask_page(PageAsk::Mute(!muted), cx);
+                    this.mute(id, !muted, cx);
                 }))
         });
         let percent = self.page_zoom();

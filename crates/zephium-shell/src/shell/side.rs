@@ -218,7 +218,14 @@ impl Shell {
                         .app_pages
                         .iter()
                         .any(|p| p.app == app.id && p.open),
-                    sound: sound.get(&app.id) == Some(&true),
+                    sound: sound.get(&app.id) == Some(&true)
+                        && !self
+                            .store
+                            .state
+                            .canvas
+                            .app_pages
+                            .iter()
+                            .any(|p| p.app == app.id && p.muted),
                     key: u128::from_be_bytes(app.id.bytes()),
                     news: false,
                 }
@@ -378,8 +385,13 @@ impl Shell {
         };
         let mut row = SidebarRow::new(card_key(id), name, lead);
         row.described = described;
-        if self.page_state(id).is_some_and(|p| p.audible) {
-            row.lead = Lead::Sign(Sign::Sound);
+        if let Some(page) = self.page_state(id).filter(|p| p.audible) {
+            let sign = if page.muted {
+                Sign::SoundOff
+            } else {
+                Sign::Sound
+            };
+            row.lead = Lead::Sign(sign);
         }
         row.kind = match card.kind {
             CardKind::Page(_) => "page",
