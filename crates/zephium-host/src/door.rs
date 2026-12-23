@@ -177,6 +177,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         }
         Ask::Position(page, ..) => c.positions.values().any(|v| v.0 == *page),
         Ask::Place(moves) => moves.len() <= MAX_SELECTION && moves.iter().all(|(id, _)| has(id)),
+        Ask::Grow(id, _) => has(id),
         // Only from workspaces this window shows in its own space.
         Ask::TakeIn(cards, name) => {
             !cards.is_empty()

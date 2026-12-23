@@ -222,7 +222,7 @@ fn ground(plan: &Plan, frame: &CardFrame, look: &Look, window: &mut Window) {
     window.paint_quad(fill(plan.card, tone).corner_radii(plan.corner));
 }
 
-fn edge(plan: &Plan, frame: &CardFrame, look: &Look, window: &mut Window) {
+fn edge(plan: &Plan, frame: &CardFrame, written: bool, look: &Look, window: &mut Window) {
     let lies = 1. - plan.open;
     if lies <= 0. {
         return;
@@ -231,7 +231,7 @@ fn edge(plan: &Plan, frame: &CardFrame, look: &Look, window: &mut Window) {
     let over = if frame.over { look.edge.hover_gain } else { 1. };
     let lit = look.edge(Relief::Raised, Reach::Panel);
     Outline::rounded(plan.card, plan.corner).paint(&lit.gain(held.max(over) * lies), window);
-    if plan.open > 0. || !(frame.selected || frame.focused) {
+    if plan.open > 0. || written || !(frame.selected || frame.focused) {
         return;
     }
     let out = line::focus() + line::focus_gap();
@@ -322,7 +322,7 @@ pub(super) fn plate(
 }
 
 fn note(plan: &Plan, face: &Face, look: &Look, window: &mut Window, cx: &mut App) {
-    let pad = (space::s16() * plan.near).max(space::s6());
+    let pad = (plan.card.size.width * crate::shell::note::MARGIN).max(space::s6());
     let room = plan.card.size.width - pad * 2.;
     let (x, foot) = (plan.card.left() + pad, plan.card.bottom() - pad);
     let title = if face.body.as_ref().is_some_and(|p| p.heading) {
@@ -448,13 +448,13 @@ fn picture(
 }
 
 /// Paints a card. `live` paints its page and says whether it did; `writes`
-/// says that a note draws its own words.
+/// says that a note draws its own words, `written` that the keyboard is in it.
 pub(super) fn paint_card(
     frame: &CardFrame,
     face: &Face,
     board: &Board,
     live: impl FnOnce(&mut Window, &mut App) -> bool,
-    writes: bool,
+    (writes, written): (bool, bool),
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -489,7 +489,7 @@ pub(super) fn paint_card(
         Kind::Image => picture(&plan, board.media.picture(id), &look, window, cx),
         Kind::File { size } => file(&plan, face, size, &look, window, cx),
     }
-    edge(&plan, frame, &look, window);
+    edge(&plan, frame, written, &look, window);
 }
 
 /// What lies over a card and moves by itself: a page on its way, and what an

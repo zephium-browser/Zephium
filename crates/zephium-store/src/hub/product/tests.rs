@@ -1011,6 +1011,15 @@ fn card_undo_after_reopen_restores_the_original_placement_as_one_step() {
         ..original.bounds
     };
     edit(&mut store, CanvasEdit::Place(vec![(id, moved)]));
+    // Growing with its words is no step of its own, and undoing the move
+    // leaves the height the words need.
+    edit(&mut store, CanvasEdit::Grow(id, moved.height + 90));
+    edit(&mut store, CanvasEdit::Grow(id, 10));
+    let moved = Bounds {
+        height: moved.height + 90,
+        ..moved
+    };
+    assert_eq!(read(&store).unwrap().bounds, moved);
     edit(&mut store, CanvasEdit::Remove(vec![id]));
     drop(store);
     let mut store = ProductStore::open(dir.path(), scope.profile, None).unwrap();
@@ -1021,7 +1030,13 @@ fn card_undo_after_reopen_restores_the_original_placement_as_one_step() {
     let restored = read(&store).unwrap();
     assert_eq!(
         (restored.bounds, restored.placed_by),
-        (original.bounds, original.placed_by)
+        (
+            Bounds {
+                height: moved.height,
+                ..original.bounds
+            },
+            original.placed_by
+        )
     );
     edit(&mut store, CanvasEdit::Undo);
     assert!(read(&store).is_none());
@@ -1079,9 +1094,9 @@ fn pages_taken_into_an_empty_workspace_go_back_with_one_undo() {
     edit(&mut store, here, CanvasEdit::TakeIn(all, "Trip".into()));
     let lie = cards(&store, here);
     assert_eq!(lie.len(), 3);
-    assert!(lie
-        .iter()
-        .all(|c| c.bounds.y == lie[0].bounds.y && c.group == lie[0].group));
+    // Beside each other, and each can be moved alone.
+    assert!(lie.iter().all(|c| c.bounds.y == lie[0].bounds.y));
+    assert!(lie[1..].iter().all(|c| c.group != lie[0].group));
     assert_eq!(cards(&store, day_scope).len(), 1);
     assert!(cards(&store, other).is_empty());
     let name = |store: &ProductStore| canvas::workspace(&store.db, at(here), None).unwrap().name;

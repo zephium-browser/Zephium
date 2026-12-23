@@ -282,6 +282,8 @@ pub enum Ask {
     Draft(FieldPlace, String),
     Position(ItemId, String, PagePosition),
     Place(Vec<(CardId, Bounds)>),
+    /// A note takes the room its words need, which is no step to undo.
+    Grow(CardId, u16),
     /// Pages of other workspaces move into the open one, which takes this
     /// name if it has none.
     TakeIn(Vec<(WorkspaceId, CardId)>, String),
@@ -610,6 +612,7 @@ impl Window {
                     | Ask::RenameRow(..)
                     | Ask::ReorderRow { .. }
                     | Ask::Place(_)
+                    | Ask::Grow(..)
                     | Ask::Remove(_)
                     | Ask::Undo
                     | Ask::BringBack(_)

@@ -66,6 +66,7 @@ pub enum CanvasEdit {
     Reopen(CardId, Revision),
     Remove(Vec<CardId>),
     RemovePrivate(Vec<CardId>),
+    Grow(CardId, u16),
     Place(Vec<(CardId, Bounds)>),
     /// Pages of other workspaces of this space move here, in one step. A
     /// workspace without a name takes this one.
@@ -385,6 +386,18 @@ impl Edit<'_> {
             Step::Moved(moves) => {
                 limit(moves.len() <= MAX_SELECTION)?;
                 for (id, bounds, by, expected) in moves.into_iter().rev() {
+                    // One that grew since keeps its height.
+                    let now = canvas::card(db, w, id)?.ok_or(DbError::QueryReturnedNoRows)?;
+                    let now = now.bounds;
+                    let grown = now.height > expected.height;
+                    let expected = Bounds {
+                        height: if grown { now.height } else { expected.height },
+                        ..expected
+                    };
+                    let bounds = Bounds {
+                        height: if grown { now.height } else { bounds.height },
+                        ..bounds
+                    };
                     require(bounds.valid())?;
                     found(
                         db.execute(
@@ -443,16 +456,17 @@ impl Edit<'_> {
         if !name.trim().is_empty() {
             home::suggest(db, w, &name)?;
         }
-        let group = GroupId::generate();
-        canvas::group(db, w, group, "")?;
-        let mut rows = canvas::Rows::new(canvas::corner(db, w, group)?, cards.len());
+        let corner = canvas::corner(db, w, GroupId::generate())?;
+        let mut rows = canvas::Rows::new(corner, cards.len());
         for (src, ids) in &from {
             self.scope.workspace = Some(*src);
             self.move_cards(ids.clone(), Destination::Existing(w), None)?;
         }
         self.scope.workspace = Some(w);
-        // They lie as if they had been opened here together.
+        // They lie beside each other, and each can be moved alone.
         for (_, id) in cards {
+            let group = GroupId::generate();
+            canvas::group(db, w, group, "")?;
             db.execute(
                 "UPDATE placements SET grouping=?3,bounds=?4 WHERE workspace=?1 AND card=?2",
                 params![
@@ -814,6 +828,23 @@ impl Edit<'_> {
                 }
                 self.remember(w, Step::Moved(before))
             }
+            // Only taller, and wherever it is by now: written in, a note takes
+            // the room it needs.
+            CanvasEdit::Grow(card, height) => {
+                let old = canvas::card(db, w, card)?.ok_or(DbError::QueryReturnedNoRows)?;
+                require(matches!(old.kind, CardKind::Note(_)))?;
+                let bounds = Bounds {
+                    height: height.max(old.bounds.height),
+                    ..old.bounds
+                };
+                require(bounds.valid())?;
+                db.execute(
+                    "UPDATE placements SET bounds=?3,changed=?4 WHERE workspace=?1 AND card=?2",
+                    params![w.to_string(), card.to_string(), json(&bounds)?, self.next],
+                )?;
+                self.changes.push(Change::Card(w, card));
+                self.touch(w)
+            }
             CanvasEdit::TakeIn(cards, name) => self.take_in(w, cards, name),
             CanvasEdit::Undo => self.undo(w, None),
             CanvasEdit::BringBack(ids) => {
@@ -1014,6 +1045,12 @@ impl Edit<'_> {
             .chars()
             .take(100)
             .collect::<String>();
+        // One with only the sign of a heading is not written yet.
+        let title = if title.is_empty() {
+            "Note".into()
+        } else {
+            title
+        };
         let lines = body
             .lines()
             .filter(|line| !line.trim().is_empty())
