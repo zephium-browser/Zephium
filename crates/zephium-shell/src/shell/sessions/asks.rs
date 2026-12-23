@@ -138,6 +138,12 @@ impl Asking {
             .then(|| agent::Answer::Answers(said.into_iter().map(|a| vec![a]).collect()))
     }
 
+    /// It has waited for as long as anybody lets it.
+    pub fn outlasts(&self) -> bool {
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60 - 60);
+        self.since.elapsed() >= DAY
+    }
+
     pub fn settled(&self) -> bool {
         self.since.elapsed() >= zephium_ui::tokens::motion::settles()
     }

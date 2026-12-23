@@ -290,9 +290,30 @@ impl SessionLayer {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         use zephium_ui::parts::{Button, ButtonKind, ButtonSize};
-        let failure = work.failure()?;
         let look = cx.look();
         let card = work.card;
+        if work.outlasted && !work.works() {
+            let on = self.tells(move || SessionIntent::GoOn(card), cx);
+            let words = format!(
+                "{} waited a day for your answer and stopped. Nothing it asked for was done",
+                work.who
+            );
+            let go = Button::new(("session-on", card_number(card)), "Go on")
+                .size(ButtonSize::Small)
+                .kind(ButtonKind::Main)
+                .on_press(move |w, cx| on(w, cx));
+            return Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(s.of(space::s8()))
+                    .child(look::words(words, text::title(), 3, look.ink.primary, s))
+                    .child(go)
+                    .into_any_element(),
+            );
+        }
+        let failure = work.failure()?;
         let on = self.tells(move || SessionIntent::GoOn(card), cx);
         // Something has to be put right first, and then it is tried again.
         let again = matches!(
@@ -483,7 +504,8 @@ impl SessionLayer {
             .when(!files.is_empty(), |el| {
                 el.child(self.changed(work, &files, 5, s, cx))
             })
-            .children(serves);
+            .children(serves)
+            .children(self.next(work, s, cx));
         let _ = window;
         let body = div()
             .w(s.at(WIDE))

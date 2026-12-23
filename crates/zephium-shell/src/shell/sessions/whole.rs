@@ -185,6 +185,7 @@ impl SessionLayer {
         told.drain(..hidden);
         let trouble = self.trouble(work, s, cx);
         told.extend(self.after(work, cx).filter(|_| trouble.is_none()));
+        told.extend(self.next(work, s, cx));
         let wide = talk(view.size.x);
         let files = work.files();
         let served_by = work.page;

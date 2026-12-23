@@ -119,7 +119,13 @@ impl Shell {
     }
 
     /// Starts it with the words in the field.
-    pub(super) fn start_said(&mut self, words: String, given: Vec<Given>, cx: &mut Context<Self>) {
+    pub(super) fn start_said(
+        &mut self,
+        words: String,
+        given: Vec<Given>,
+        beside: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(new) = self.working.new.clone() else {
             return;
         };
@@ -130,20 +136,22 @@ impl Shell {
         };
         self.working.folder = Some(folder.clone());
         self.working.new = None;
-        self.launch_session(
-            Starting {
-                provider: new.provider,
-                folder,
-                launch: agent::Launch::New { prompt: None },
-                model: None,
-                effort: None,
-                words,
-                given,
-                instead: None,
-                at: None,
-            },
-            cx,
-        );
+        let first = self.works_in(&folder, cx).filter(|_| !beside);
+        let start = Starting {
+            provider: new.provider,
+            folder,
+            launch: agent::Launch::New { prompt: None },
+            model: None,
+            effort: None,
+            words,
+            given,
+            instead: None,
+            at: None,
+        };
+        match first {
+            Some((card, ..)) => self.hold_start(start, card, cx),
+            None => self.launch_session(start, cx),
+        }
     }
 
     /// Lets another one look over what this one did, in the same folder.

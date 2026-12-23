@@ -55,6 +55,10 @@ pub(in crate::shell) struct Work {
     pub seen: bool,
     pub(super) asking: Option<Asking>,
     pub(super) kept: super::asks::Kept,
+    /// It waited so long for an answer that it gave up.
+    pub(super) outlasted: bool,
+    /// What starts in the same folder once this is done.
+    pub(super) next: Vec<super::turns::Next>,
     /// What it is told once it is done with this.
     pub queued: Vec<SharedString>,
     /// On its way to it, and seen at once.
@@ -278,6 +282,8 @@ impl Work {
             seen: false,
             asking: None,
             kept: Default::default(),
+            outlasted: false,
+            next: vec![],
             queued: vec![],
             answered: false,
             undoes: false,
@@ -389,7 +395,7 @@ impl Work {
             }
             SessionEvent::State(state) => {
                 if !matches!(state, State::NeedsYou { .. }) {
-                    self.asking = None;
+                    self.asked_out();
                 }
                 self.state = state.clone();
             }
@@ -399,6 +405,7 @@ impl Work {
                     self.queued.remove(0);
                 }
                 self.began = Some(Instant::now());
+                self.outlasted = false;
                 self.ended = None;
                 self.seen = false;
             }
@@ -441,7 +448,7 @@ impl Work {
             SessionEvent::RequestOpened(_) => {}
             SessionEvent::RequestSettled { id, .. } => {
                 if self.request().is_some_and(|r| r.id == *id) {
-                    self.asking = None;
+                    self.asked_out();
                 }
             }
             SessionEvent::Usage {
@@ -455,6 +462,13 @@ impl Work {
             }
             SessionEvent::LinkedInput { .. } | SessionEvent::TurnDiff { .. } => {}
         }
+    }
+
+    /// It asks no longer.
+    fn asked_out(&mut self) {
+        let answered = self.answered;
+        let asked = self.asking.take();
+        self.outlasted |= asked.is_some_and(|a| !answered && a.outlasts());
     }
 
     /// What the sidebar says of it.
@@ -518,6 +532,7 @@ impl Work {
             State::Working { .. } => self.doing(),
             State::NeedsYou { .. } => self.wants(),
             State::Failed(failure) => self.failed(failure),
+            _ if self.outlasted => "Waited a day for your answer".into(),
             State::Stopped(agent::StopReason::Person) => "Stopped by you".into(),
             State::Ready { .. } | State::Stopped(_) => match &self.ended {
                 Some(agent::TurnOutcome::Interrupted) => "Stopped by you".into(),

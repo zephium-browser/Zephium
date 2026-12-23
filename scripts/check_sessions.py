@@ -131,6 +131,12 @@ class Role:
                 self.read(f"entries/{n:03}.md", 0.01)
             self.words(LONG, 0)
         elif "stream" in said:
+            about = said.strip().split()[-1]
+            self.read(f"src/{about}.ts", 0.2)
+            self.change(f"src/{about}.ts", f"export const {about} = [];\n")
+            if about == "authors":
+                self.change("src/names.ts", "export const names = [];\n")
+                self.change("src/order.ts", "export const order = 1;\n")
             for _ in range(12):
                 self.words(LONG)
         elif "delete" in said:

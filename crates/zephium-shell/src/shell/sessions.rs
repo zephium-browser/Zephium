@@ -11,6 +11,7 @@ mod menu;
 pub(super) mod model;
 mod near;
 mod start;
+mod turns;
 mod whole;
 mod words;
 
@@ -67,6 +68,8 @@ pub(super) struct Working {
     /// How each stands in the sidebar.
     pub(super) rows: HashMap<CardId, Told>,
     folder: Option<std::path::PathBuf>,
+    /// Those that wait until another is done in their folder.
+    held: Vec<turns::Held>,
     /// How the last one of each maker was set, for the next.
     set: Vec<(protocol::Provider, Set)>,
     names: files::Names,
@@ -150,6 +153,7 @@ impl Shell {
             return false;
         }
         self.working.rows = rows;
+        self.start_held(cx);
         gpui::App::notify(cx, self.side.layer.entity_id());
         true
     }
@@ -208,8 +212,17 @@ impl Shell {
             }
             SessionIntent::GoOn(card) => {
                 self.choose_session(Some(*card), window, cx);
-                self.open_words(window, cx);
+                let work = self.session_layer.read(cx).work(*card);
+                match work.is_some_and(|w| w.outlasted) {
+                    true => {
+                        let words = "I was away and did not answer in time. Go on from there, \
+                                     and ask me again if you still need to know.";
+                        self.tell_session(*card, words.into(), vec![], false, cx);
+                    }
+                    false => self.open_words(window, cx),
+                }
             }
+            SessionIntent::Next(card, n, begins) => self.settle_held(*card, *n, *begins, cx),
         }
     }
 

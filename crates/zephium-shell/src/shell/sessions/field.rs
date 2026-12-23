@@ -319,7 +319,7 @@ impl Shell {
                 self.tell_session(card, words, given, later, cx);
             }
         } else {
-            self.start_said(words, given, cx);
+            self.start_said(words, given, later, cx);
         }
         if let Some(field) = &mut self.working.field
             && self.working.unsent.is_none()
@@ -510,6 +510,8 @@ impl Shell {
             }
         });
         let send = self.on_shell(cx, |s, w, cx| s.say_words(false, w, cx));
+        let beside = self.on_shell(cx, |s, w, cx| s.say_words(true, w, cx));
+        let meets = new.and_then(|new| self.meets_line(new, cx));
         let later = self.on_shell(cx, |s, w, cx| s.say_words(true, w, cx));
         let files = self.on_shell(cx, |s, _, cx| s.pick_files(cx));
         let words = div()
@@ -544,7 +546,26 @@ impl Shell {
                         .on_press(later),
                 )
             })
-            .child(if stops && !typed {
+            .when(meets.is_some(), |el| {
+                el.child(
+                    Button::new("session-beside", "Start anyway")
+                        .size(ButtonSize::Small)
+                        .kind(ButtonKind::Bare)
+                        .disabled(!typed)
+                        .on_press(beside),
+                )
+            })
+            .child(if meets.is_some() {
+                Button::new("session-after", "Start after it")
+                    .kind(if typed {
+                        ButtonKind::Main
+                    } else {
+                        ButtonKind::Usual
+                    })
+                    .size(ButtonSize::Small)
+                    .disabled(!typed)
+                    .on_press(send)
+            } else if stops && !typed {
                 Button::icon("session-stop", Sign::Stop, "Stop")
                     .kind(ButtonKind::Usual)
                     .size(ButtonSize::Medium)
@@ -604,6 +625,7 @@ impl Shell {
                     el.child(div().flex().flex_wrap().gap(space::s4()).children(along))
                 })
                 .children(names)
+                .children(meets)
                 .child(words)
                 .child(foot)
                 .into_any_element(),

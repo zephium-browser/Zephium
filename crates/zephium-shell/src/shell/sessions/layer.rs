@@ -45,6 +45,8 @@ pub enum SessionIntent {
     /// Lets another one look over it, or go on with it.
     Over(CardId, protocol::Provider),
     GoOn(CardId),
+    /// The one that waits for this one, from 0, starts now or not at all.
+    Next(CardId, usize, bool),
     /// Speaks of a place in a file.
     Point(String),
     /// Takes back what it changed in its last turn.
