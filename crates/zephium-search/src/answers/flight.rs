@@ -38,8 +38,8 @@ const MARKS: &str = "/flights/airline_logos/";
 /// A mark the engine draws from its own server, or one that lay in its page.
 fn mark(raw: &str) -> Option<Url> {
     let drawn = format!("data:{};base64,", zephium_core::icon::RGBA32_MIME);
-    if raw.starts_with(&drawn) && raw.len() <= 8192 {
-        return Url::parse(raw).ok();
+    if let Some(pixels) = raw.strip_prefix(&drawn).filter(|_| raw.len() <= 8192) {
+        return Url::parse(&(drawn + &on_white(pixels)?)).ok();
     }
     let at = |host| own(raw, host, MARKS);
     let mut url = at("www.gstatic.com").or_else(|| at("ssl.gstatic.com"))?;
@@ -51,6 +51,21 @@ fn mark(raw: &str) -> Option<Url> {
         url.set_path(&path);
     }
     Some(url)
+}
+
+/// The mark as it is painted on an aircraft, which is seen on any ground.
+fn on_white(pixels: &str) -> Option<String> {
+    let plain = base64::engine::general_purpose::STANDARD;
+    let mut pixels = plain.decode(pixels).ok()?;
+    for pixel in pixels.chunks_exact_mut(4) {
+        let there = u32::from(pixel[3]);
+        for part in pixel.iter_mut() {
+            let over = u32::from(*part) * there + 255 * (255 - there);
+            *part = u8::try_from(over / 255).unwrap_or(u8::MAX);
+        }
+        pixel[3] = u8::MAX;
+    }
+    Some(plain.encode(pixels))
 }
 
 /// The engine's address of an airline's own page, which only leads there.

@@ -561,6 +561,18 @@ async fn flights_name_their_days_and_marks_of_the_engine_alone() {
     let mark = "https://ssl.gstatic.com/flights/airline_logos/70px/dark/GU.png";
     assert_eq!(gull.icon.as_ref().map(|icon| icon.as_str()), Some(mark));
     assert!(sheet.pages[1].icon.is_none());
+    // One that lay in the page is seen on any ground: what was clear is white.
+    let drawn = |three: &str| format!("data:application/x-zephium-rgba32;base64,{three}");
+    let page = fixtures(ROWS)["airlines"].replace(
+        "https://ssl.gstatic.com/flights/airline_logos/70px/GU.png",
+        &drawn("AAAAAAAAAAAAAAAA"),
+    );
+    let read = answers(&page);
+    let [Answer::Flights(flights)] = &read[..] else {
+        panic!("missing flights in {read:?}")
+    };
+    let logo = flights.all[0].logo.as_ref().map(url::Url::as_str);
+    assert_eq!(logo, Some(&*drawn("////////////////")));
     // Nobody but the engine is asked for them.
     let away = fixtures(ROWS)["flights"].replace("www.google.com", "flights.example");
     assert!(answers(&away).is_empty());
