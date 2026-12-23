@@ -1449,6 +1449,16 @@ impl Shell {
         self.store.state.canvas.app(id).is_some() || self.unlaid.contains(&id)
     }
 
+    /// A page on its way may be left out of the canvas from now on. The way
+    /// to it then leads nowhere, and it is there at once.
+    fn open_without_way(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Place::Opening(id) = self.place
+            && self.unlaid.contains(&id)
+        {
+            self.show_page(id, window, cx);
+        }
+    }
+
     fn enter_card(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
         if self.has_no_place(id) {
             return self.show_page(id, window, cx);
