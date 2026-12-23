@@ -9,6 +9,9 @@ pub enum Now {
     Starting,
     /// Working: what it does right now, in words.
     Working(SharedString),
+    /// A program from outside between two steps: what it did. It can still be
+    /// stopped.
+    Rests(SharedString),
     NeedsPage(CardId),
     /// Asked to stop; the host has not said it has.
     Stopping,
@@ -140,7 +143,8 @@ impl Shell {
         let search = self.search.read(cx);
         let mut taken = search.taken();
         taken.extend(search.bounds());
-        taken.extend(self.cards().iter().map(|c| c.bounds.rect()));
+        let laid = self.cards().iter().filter(|c| self.laid(c));
+        taken.extend(laid.map(|c| c.bounds.rect()));
         // Only what lies beside it is in the way.
         taken.retain(|r| r.origin.y < at.y + from.size.y.max(BESIDE));
         Some(clear_place(at, taken))
@@ -181,7 +185,10 @@ impl Shell {
             (Some(mut r), Some(mut v)) if r.view.id == v.id => {
                 // A run asked to stop says so until the host says it has.
                 if matches!(r.view.now, Now::Stopping)
-                    && matches!(v.now, Now::Starting | Now::Working(_) | Now::NeedsPage(_))
+                    && matches!(
+                        v.now,
+                        Now::Starting | Now::Working(_) | Now::Rests(_) | Now::NeedsPage(_)
+                    )
                 {
                     v.now = Now::Stopping;
                 }
@@ -216,6 +223,7 @@ impl Shell {
         let rects: HashMap<CardId, Rect> = self
             .cards()
             .iter()
+            .filter(|c| self.laid(c))
             .map(|c| (c.id, c.bounds.rect()))
             .collect();
         let held = self.answer_layer.read(cx).place();
@@ -270,6 +278,13 @@ impl Shell {
         }
     }
 
+    /// The view at a question. What comes of it is no wider, so the view can
+    /// stay as it is until the end.
+    pub(in crate::shell) fn face_question(&mut self, at: Point, cx: &mut Context<Self>) {
+        let wide = sheet::across(self.area().view.size.x);
+        self.face(Rect::new(at.x, at.y, wide, 420.), cx);
+    }
+
     /// The view at an answer, or at the question it will stand in place of.
     pub(in crate::shell) fn face(&mut self, answer: Rect, cx: &mut Context<Self>) {
         const ABOVE: f32 = 0.4;
@@ -285,7 +300,7 @@ impl Shell {
             (room.x - answer.size.x).max(0.) / 2.,
             match (room.y - answer.size.y).max(0.) * ABOVE {
                 above if answer.size.x <= sheet::FACT => above,
-                above if answer.size.x >= WIDE => above.min(OPEN),
+                _ if answer.size.x >= sheet::across(area.view.size.x) => OPEN,
                 above => above.min(MOST),
             },
         );
@@ -332,7 +347,9 @@ impl Shell {
         {
             match r.view.now {
                 Now::Stopping => return,
-                Now::Starting | Now::Working(_) | Now::NeedsPage(_) => r.view.now = Now::Stopping,
+                Now::Starting | Now::Working(_) | Now::Rests(_) | Now::NeedsPage(_) => {
+                    r.view.now = Now::Stopping
+                }
                 _ => {}
             }
         }

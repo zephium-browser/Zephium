@@ -38,11 +38,17 @@ pub(super) struct Work {
     cards: std::collections::HashSet<CardId>,
     urls: std::collections::HashSet<String>,
     since: Option<Instant>,
+    /// Pages that were read and are still looked at. Nobody waits for them.
+    looks: JoinSet<(CardId, Citation, Shown)>,
 }
 
 impl Work {
     pub(super) fn clear(&mut self) {
-        *self = Self::default();
+        let looks = std::mem::take(&mut self.looks);
+        *self = Self {
+            looks,
+            ..Self::default()
+        };
     }
 }
 
@@ -52,6 +58,7 @@ enum Next {
     Text(String),
     End(Result<model::Ended>),
     Landed(Box<Landed>),
+    Looked(CardId, Citation, Shown),
     Late,
 }
 
@@ -62,8 +69,10 @@ pub(super) struct Turn {
     lead: Option<LeadModel>,
     replies: Vec<Reply>,
     waiting: Vec<(usize, Block)>,
+    /// The way there, offered before anything was written.
+    offer: Option<(usize, WorkModelToolCall)>,
     alone: Option<Tool>,
-    received: usize,
+    pub(super) received: usize,
     /// It asked for something to answer from, so its words are not the answer.
     gathers: bool,
     /// A part it showed was refused.
@@ -98,10 +107,10 @@ async fn reread(
 pub(super) fn patience(pages: usize, searching: bool) -> Duration {
     let seconds = match pages {
         6.. => 3,
-        4.. => 5,
-        1.. => 10,
+        3.. => 5,
+        1.. => 7,
         // A page that has to be watched to be read needs longer.
-        _ => 40,
+        _ => 25,
     };
     Duration::from_secs(if searching { seconds.max(10) } else { seconds })
 }
@@ -232,6 +241,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     Ok(landed) => Next::Landed(Box::new(landed)),
                     Err(_) => Next::Late,
                 },
+                Some(Ok((card, n, shown))) = self.work.looks.join_next() => {
+                    Next::Looked(card, n, shown)
+                }
                 () = async {
                     match late {
                         Some(at) => tokio::time::sleep_until(at.into()).await,
@@ -254,6 +266,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             Next::Call(call) => self.call(*call).await,
             Next::End(end) => self.end_turn(end).await,
             Next::Landed(landed) => self.land(*landed).await,
+            Next::Looked(card, n, shown) => self.looked(card, n, shown).await,
             Next::Late => self.give_up_waiting().await,
         }
     }
@@ -437,8 +450,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                         host.read_result(key, from, url.clone()),
                     )
                     .await;
-                    let Ok(Ok(found)) = result else {
-                        return Err(Error::Unavailable);
+                    let found = match result {
+                        Ok(Ok(found)) => found,
+                        // The site says there is no such page, so nobody
+                        // has to look at its excuse.
+                        Ok(Err(Error::Missing)) => return Err(Error::Invalid),
+                        _ => return Err(Error::Unavailable),
                     };
                     if found.blocked() {
                         return Err(Error::Invalid);
@@ -563,12 +580,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     Ok(n) => {
                         let read = Activity::Read(s.card, n);
                         self.state.record.push(read);
-                        if shown == Shown::Covered {
-                            self.covered(s.card, n).await?;
-                        } else {
+                        if shown != Shown::Covered {
                             self.events.push(Event::Step(read));
                         }
-                        Ok(())
+                        if shown == Shown::Clear {
+                            let look = self.host.watch(self.key(), s.card);
+                            let card = s.card;
+                            let looks = &mut self.work.looks;
+                            looks.spawn(async move { (card, n, look.await) });
+                        }
+                        self.looked(s.card, n, shown).await
                     }
                     Err(Error::Invalid | Error::Capacity) => {
                         self.close_unread(s.card).await;
@@ -624,6 +645,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
     }
 
+    /// What a look at a page it read has shown.
+    async fn looked(&mut self, card: CardId, n: Citation, shown: Shown) -> Result<()> {
+        match shown {
+            Shown::Refused => self.log(Activity::Refusing),
+            Shown::Covered => self.covered(card, n).await?,
+            Shown::Clear | Shown::Blank => {}
+        }
+        Ok(())
+    }
+
     /// Keeps a page as evidence: the part of it the question is about.
     fn keep(&mut self, item: Card, url: String, found: Found) -> Result<Citation> {
         let parsed = url::Url::parse(&url).map_err(|_| Error::Invalid)?;
@@ -642,14 +673,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         // The same article under another address is one source.
         let opening = |t: &str| t.lines().take(6).collect::<String>();
-        if self
-            .state
-            .sources
-            .iter()
-            .any(|s| s.page.is_some() && opening(&s.text) == opening(&text))
-        {
-            return Err(Error::Invalid);
-        }
+        let same = (self.state.sources.iter())
+            .position(|s| s.page.is_some() && opening(&s.text) == opening(&text));
         let host = parsed.host_str().ok_or(Error::Invalid)?;
         let title = truncate(
             &zephium_search::page_title(&found.title),
@@ -661,6 +686,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         } else {
             host.to_owned()
         };
+        if let Some(at) = same {
+            // The one they can watch stands for both.
+            let source = &mut self.state.sources[at];
+            let page = |kind: &CardKind| matches!(kind, CardKind::Page(_));
+            require(page(&item.kind) && !page(&source.kind))?;
+            (source.card, source.changed, source.kind) = (item.id, item.changed, item.kind);
+            source.page = Some((url.clone(), title.clone()));
+            let n = Citation::try_from(at + 1).map_err(|_| Error::Capacity)?;
+            if let Some((_, found)) = self.found.iter().find(|f| f.0 == n) {
+                let found = Event::Finding(item.id, url, title, found.clone());
+                self.events.push(found);
+            }
+            return Ok(n);
+        }
         let n = self.evidence(item, text, Some((url, title)), None)?;
         if let Some(source) = self.state.sources.last_mut() {
             source.dated = found.dated.filter(|d| safe(d, 16));
@@ -833,6 +872,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }),
             replies: vec![],
             waiting: vec![],
+            offer: None,
             alone: None,
             received: 0,
             gathers: false,
@@ -883,8 +923,22 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             call.arguments["id"] = json!(id);
         }
         let shows = call.name.starts_with("show_");
+        let offers = call.name == "propose_plan";
+        if offers
+            && !self.state.chat.early
+            && !self.has_answer()
+            && turn.offer.is_none()
+            && turn.model.text.borrow().trim().is_empty()
+        {
+            // Whether the answer comes after it shows once the turn is over.
+            turn.offer = Some((turn.replies.len(), call));
+            turn.replies.push(reply);
+            self.turn = Some(turn);
+            return Ok(());
+        }
         // What stood there so far was a word on the way to it.
-        if !shows && call.name != "name_workspace" && !std::mem::replace(&mut turn.gathers, true) {
+        let beside = shows || offers || call.name == "name_workspace";
+        if !beside && !std::mem::replace(&mut turn.gathers, true) {
             self.unwrite()?;
         }
         let complete = shows
@@ -929,6 +983,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     async fn carry(&mut self, tool: Tool, r: &mut Reply) -> Result<()> {
+        let name = tool.name();
+        let done = self.carried(tool, r).await;
+        self.trace(|| match r.error {
+            true => format!("{name} refused: {}", r.body),
+            false => format!("{name} taken"),
+        });
+        done
+    }
+
+    async fn carried(&mut self, tool: Tool, r: &mut Reply) -> Result<()> {
         let at = self.state.record.len();
         let name = tool.name();
         let mut inspect = false;
@@ -936,6 +1000,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         match &tool {
             Tool::Skill { .. } | Tool::Recall { .. } => inspect = true,
             Tool::WebSearch { query, .. } => {
+                self.trace(|| format!("looks for {query}"));
                 r.site = query
                     .split_whitespace()
                     .find_map(|s| s.strip_prefix("site:"))
@@ -944,6 +1009,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             Tool::Read { card } => r.card = Some(*card),
             Tool::VisitSite { .. } => r.visit = true,
+            Tool::ProposePlan { .. } => {
+                r.body = json!("The steps stand beside your answer now. Repeat none of them there, and write no list of things to do.");
+            }
             Tool::ReadResults { urls } => r.more = urls.clone(),
             Tool::Publish { block } => {
                 if !matches!(block.part, Part::Control { .. })
@@ -1135,9 +1203,24 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         // Words beside a search announce it. The answer is what is written
         // once nothing more is asked for.
         let answers = !turn.gathers && !text.trim().is_empty();
-        if answers {
+        let bare = answers && !turn.last && self.unread() && speech::composes(text);
+        if answers && !bare {
             self.write(text).await?;
             self.state.chat.page = answer::written::whole(text, 32 * 1024).to_owned();
+        }
+        if let Some((i, call)) = turn.offer.take() {
+            let reply = &mut turn.replies[i];
+            if !answers || bare {
+                // Before the answer stands, it would only repeat it.
+                self.trace(|| "the way there came before the answer".into());
+                self.state.chat.early = true;
+                reply.refuse("Too early. Look up and write the whole answer first, and offer this in the same turn right after its last word: only what is still to do then, nothing the answer already holds.");
+            } else {
+                match model::parse(call) {
+                    Ok(tool) => self.carry(tool, reply).await?,
+                    Err(reason) => reply.refuse(&reason),
+                }
+            }
         }
         let mut seen = std::collections::HashSet::new();
         let parts: Vec<_> = ended
@@ -1185,6 +1268,22 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         if ended.cut && !turn.last {
             self.state.chat.conclude = true;
+            return Ok(());
+        }
+        if bare {
+            self.unwrite()?;
+            self.look_first();
+            return Ok(());
+        }
+        if answers
+            && !turn.last
+            && !asked
+            && let Some(ask) = self.too_little()
+        {
+            self.unwrite()?;
+            self.state.chat.thin = true;
+            let ask = vec![WorkModelPart::Text(ask)];
+            (self.state.chat.messages).push(WorkModelMessage::User(ask));
             return Ok(());
         }
         if turn.last || (!asked && self.has_answer()) {

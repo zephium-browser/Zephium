@@ -21,13 +21,20 @@ pub enum RunAsk {
     Allow(Key, ResourceId),
     Refuse(Key, ResourceId),
     Adjust(Key, u16, i64),
+    /// The person changes something in the answer themselves.
+    Hand(Key, Hand),
+    /// They change the way there, or start it.
+    Road(Key, Travel),
+    /// Put an answer into the page's own field, for the person to send: the
+    /// page's card, its address, the words.
+    Answer(CardId, String, String),
     #[cfg(debug_assertions)]
     Script(replay::Scripted, Request, Option<Key>),
 }
 impl RunAsk {
     pub(crate) fn key(&self) -> Option<Key> {
         match self {
-            Self::Workflow(_) | Self::Start(_) => None,
+            Self::Workflow(_) | Self::Start(_) | Self::Answer(..) => None,
             #[cfg(debug_assertions)]
             Self::Script(_, _, key) => *key,
             Self::Continue(k)
@@ -37,13 +44,16 @@ impl RunAsk {
             | Self::Stop(k)
             | Self::Allow(k, _)
             | Self::Refuse(k, _)
-            | Self::Adjust(k, ..) => Some(*k),
+            | Self::Adjust(k, ..)
+            | Self::Hand(k, _)
+            | Self::Road(k, _) => Some(*k),
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Fate {
+    #[default]
     Found,
     Reading,
     Read,
@@ -66,6 +76,9 @@ pub struct RunView {
     pub client: Option<ResourceId>,
     pub state: TaskState,
     pub live: bool,
+    /// Live, with nothing asked of it: a program from outside between two
+    /// steps.
+    pub rests: bool,
     pub error: Option<Error>,
     pub plan: Vec<String>,
     pub activity: Vec<Activity>,
@@ -281,6 +294,10 @@ impl Book {
                     .map(|()| None);
             }
             Workflow(other) => return self.playback.answer(scope, other).map(|()| None),
+            Answer(card, url, words) => {
+                let written = runs.answer_on(card, &url, &words).await;
+                return written.map(|()| None).map_err(refusal);
+            }
             Start(_) | Continue(_) => {}
             #[cfg(debug_assertions)]
             Script(..) => {}
@@ -303,6 +320,16 @@ impl Book {
                 } else {
                     runs.adjust(k, id, n).await.map_err(refusal)?;
                 }
+                self.refresh(&runs, k).await?;
+                return Ok(Some(k));
+            }
+            Road(k, change) => {
+                runs.on_road(k, change).await.map_err(refusal)?;
+                self.refresh(&runs, k).await?;
+                return Ok(Some(k));
+            }
+            Hand(k, hand) => {
+                runs.by_hand(k, &hand).await.map_err(refusal)?;
                 self.refresh(&runs, k).await?;
                 return Ok(Some(k));
             }
@@ -534,6 +561,9 @@ impl Book {
                     {
                         row.page(url);
                     }
+                    if let Update::Agent(Event::Finding(card, _, _, words)) = &other {
+                        runs.point_out(row.key.scope(), *card, words);
+                    }
                     if let Update::Agent(Event::Permission(q)) = &other
                         && let Ok(mut drivers) = self.drivers.lock()
                         && let Some(d) = drivers.get_mut(&row.key.run)
@@ -545,6 +575,7 @@ impl Book {
             }
             if refresh && let Some(id) = row.answer {
                 match runs.document(id).await {
+                    Ok(d) if d.answer.blocks().is_empty() => row.document = None,
                     Ok(d) => row.document = Some(Arc::new(d)),
                     Err(e) if !row.live => row.error = Some(e),
                     _ => {}
@@ -663,6 +694,7 @@ impl RunView {
             client: None,
             state: TaskState::Running,
             live: false,
+            rests: false,
             error: None,
             plan: vec![],
             activity: vec![],
@@ -782,9 +814,17 @@ impl RunView {
         p::connected::work_summary(pages, notes, self.answer.is_some(), self.live)
     }
     fn fold(&mut self, update: Update) {
+        self.rests = match &update {
+            Update::Resting(still) => *still,
+            // The last a program from outside is told of each of these.
+            Update::Agent(Event::Step(
+                Activity::Note(_) | Activity::Answer(_) | Activity::Arranged(_),
+            )) => self.by.is_some(),
+            _ => false,
+        };
         match update {
             Update::Responding => self.status = "Working".into(),
-            Update::Resting => {
+            Update::Resting(_) => {
                 if self.permission.is_none() && self.reading.is_none() {
                     self.status = self.guest_summary();
                 }
@@ -808,11 +848,19 @@ impl RunView {
                 }
             }
             Update::Agent(Event::Finding(card, url, title, words)) => {
+                // The same words again are the same page, now where it is seen.
+                (self.findings).retain(|_, (_, _, said)| said.is_empty() || *said != words);
                 self.findings.insert(url, (card, title, words));
             }
             Update::Agent(Event::Text(text)) => {
+                if !text.is_empty() {
+                    self.status = "Writing the answer".into();
+                }
                 self.streaming = text.into();
-                self.status = "Writing the answer".into();
+            }
+            Update::Agent(Event::Unwritten) => {
+                self.document = None;
+                self.streaming = Default::default();
             }
             Update::Agent(Event::Plan(plan)) => {
                 self.plan = plan;

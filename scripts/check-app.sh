@@ -4,7 +4,15 @@ cd "$(dirname "$0")/.."
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$PWD/target"
 jobs=${CARGO_BUILD_JOBS:-4}
 features=check-app
-if [ "${1:-}" = memory ]; then
+if [ "${ZEPHIUM_CHECK_ONLY:-}" = asks ]; then set -- asks; fi
+if [ "${1:-}" = asks ]; then
+    # Real questions, one on each line. The model behind the local service costs money.
+    : "${ZEPHIUM_CHECK_ASK:?a question on each line}"
+    unset ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES ZEPHIUM_SEARCH_ORIGIN
+    export ZEPHIUM_CHECK_ONLY=asks ZEPHIUM_CHECK_LIVE_ONLY=1 ZEPHIUM_MODEL_ORIGIN=http://127.0.0.1:8787
+    export ZEPHIUM_CHECK_ROOT="${ZEPHIUM_CHECK_ROOT:-$PWD/target/asks-check}"
+    jobs=2
+elif [ "${1:-}" = memory ]; then
     unset ZEPHIUM_CHECK_ONLY ZEPHIUM_MODEL_ORIGIN ZEPHIUM_SEARCH_ORIGIN ZEPHIUM_CHECK_LIVE_ONLY ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES
     export ZEPHIUM_CHECK_MEMORY=1 ZEPHIUM_CHECK_ROOT="$PWD/target/memory"
     features=measure,check-app

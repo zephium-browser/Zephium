@@ -30,6 +30,8 @@ pub struct Bars {
     pub bars: Vec<Bar>,
     /// What the amounts are, in words.
     pub unit: SharedString,
+    /// Lines closer together, where several of these stand on one sheet.
+    pub dense: bool,
     pub trace: Trace,
     pub scale: Scale,
 }
@@ -39,13 +41,15 @@ fn evened(value: &str) -> String {
     value.replace(|c: char| c.is_ascii_digit(), "0")
 }
 
-const ROW: f32 = 34.;
-const THICK: f32 = 10.;
+/// How high a line is, and how thick what lies in it.
+const ROOMY: (f32, f32) = (34., 10.);
+const DENSE: (f32, f32) = (24., 8.);
 
 impl RenderOnce for Bars {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
+        let (row, thick) = if self.dense { DENSE } else { ROOMY };
         let longs = || self.bars.iter().map(|b| b.long);
         let (low, high) = (longs().fold(0f32, f32::min), longs().fold(0f32, f32::max));
         let span = (high - low).max(f32::EPSILON);
@@ -86,12 +90,12 @@ impl RenderOnce for Bars {
                     look.ink.primary.opacity(0.34)
                 };
                 let spoken = format!("{}: {}", bar.name, bar.value).into();
-                let round = s.at(THICK * 0.4);
+                let round = s.at(thick * 0.4);
                 let el = div()
                     .id(("bar", (self.id as usize) << 8 | i))
                     .flex()
                     .items_center()
-                    .h(s.at(ROW))
+                    .h(s.at(row))
                     .gap(s.of(space::s12()))
                     .child(
                         words(
@@ -116,12 +120,12 @@ impl RenderOnce for Bars {
                         div()
                             .relative()
                             .flex_1()
-                            .h(s.at(THICK))
+                            .h(s.at(thick))
                             .child(
                                 div()
                                     .absolute()
-                                    .top(-s.at((ROW - THICK) / 2.))
-                                    .bottom(-s.at((ROW - THICK) / 2.))
+                                    .top(-s.at((row - thick) / 2.))
+                                    .bottom(-s.at((row - thick) / 2.))
                                     .left(relative(zero))
                                     .w(line::edge())
                                     .bg(look.link),

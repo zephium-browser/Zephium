@@ -589,6 +589,30 @@ impl Canvas {
         }
     }
 
+    /// Where the view heads for lies this much further along, because what
+    /// stands beside the canvas is about to take room from it or give it back.
+    pub fn bear(&mut self, by: Point) {
+        let on = |camera: &mut Camera| {
+            let center = camera.center + by.scaled(1. / camera.zoom());
+            *camera = Camera::new(center, camera.zoom());
+        };
+        if let Some((_, home)) = &mut self.opened {
+            on(home);
+        } else if let Some(travel) = &mut self.travel {
+            on(&mut travel.heading().camera);
+        }
+    }
+
+    /// The same for what is seen now, a frame at a time while that happens, so
+    /// that everything on the canvas lies still on the screen.
+    pub fn lean(&mut self, by: Point, cx: &mut Context<Self>) {
+        if self.opened.is_none() {
+            let center = self.camera.center + by.scaled(1. / self.camera.zoom());
+            self.camera = Camera::new(center, self.camera.zoom());
+            self.publish(cx);
+        }
+    }
+
     /// How far a card is open over the canvas: 0 not at all, 1 all the way.
     pub fn opening(&self) -> f32 {
         self.progress

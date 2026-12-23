@@ -52,9 +52,11 @@ impl Shell {
         }));
     }
 
-    fn suggestion(&self, pending: &records::Pending) -> Suggestion {
+    fn suggestion(&self, pending: &records::Pending) -> Option<Suggestion> {
         let state = &self.store.state;
-        match &pending.proposal {
+        Some(match &pending.proposal {
+            // It stands with the answer it belongs to, and is started there.
+            records::Proposal::Plan(_) if pending.client.is_none() => return None,
             records::Proposal::Plan(steps) => Suggestion {
                 id: pending.id,
                 text: steps
@@ -106,7 +108,7 @@ impl Shell {
                 watches: true,
                 steps: vec![],
             },
-        }
+        })
     }
 
     /// The name of any workspace, as the sidebar says it.
@@ -423,7 +425,7 @@ impl Shell {
             .attention
             .suggestions
             .values()
-            .map(|s| self.suggestion(s))
+            .filter_map(|s| self.suggestion(s))
             .collect();
         self.set_suggestions(suggestions, cx);
     }

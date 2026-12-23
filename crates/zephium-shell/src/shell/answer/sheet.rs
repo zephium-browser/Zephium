@@ -123,6 +123,17 @@ pub(super) fn wide(view: &AnswerView) -> f32 {
     }
 }
 
+/// The room for an answer on a canvas this wide.
+fn room(view: f32) -> f32 {
+    (view - AIR).max(FACT)
+}
+
+/// How wide a question stands on a canvas this wide, and most of what comes
+/// of it.
+pub(super) fn across(view: f32) -> f32 {
+    super::stands::BROAD.min(room(view))
+}
+
 /// How large an answer will be, before it has been drawn.
 pub(super) fn guess(view: &AnswerView) -> Point {
     let parts: f32 = view.blocks.iter().map(|b| high(&b.part)).sum();
@@ -215,7 +226,7 @@ impl AnswerLayer {
             .doc
             .as_ref()
             .map_or(super::stands::BROAD, |(doc, _)| wide(doc));
-        let room = (view - AIR).max(FACT);
+        let room = room(view);
         self.room = room;
         let now = match self.wide {
             Some((from, to, at)) if to != wants => {
@@ -287,7 +298,10 @@ impl AnswerLayer {
             Some(doc) => doc.name(),
             None => "A question being answered".into(),
         };
+        // Over pages that lie on the canvas itself there is no ground.
         let bare = doc.as_ref().is_none_or(|doc| doc.stands.is_some());
+        let bare = bare && self.clearing().is_none();
+        self.settle_seats(window, cx);
         let sheet = self.laid(paper.origin, width, bare, sheet, sight);
         kids.push(
             self.holds(sheet, cx)
@@ -928,6 +942,7 @@ mod tests {
             sources: vec![],
             next: None,
             stands: None,
+            road: None,
         }
     }
     fn text(letters: usize) -> Part {

@@ -7,6 +7,7 @@ use gpui::{
     div, img, AnyElement, Context, ImageSource, IntoElement, ParentElement as _, Pixels,
     RenderImage, SharedString, Styled, StyledImage as _,
 };
+use zephium_ui::maker::{Maker, MakerMark};
 use zephium_ui::parts::{RunMark, RunState, Turning};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::Look;
@@ -50,6 +51,18 @@ impl Doer {
             .find(|(word, _)| name.contains(word))
             .map(|(_, site)| site)
     }
+}
+
+/// Who makes an agent, where that is known.
+fn maker(name: &str) -> Option<Maker> {
+    let name = name.to_lowercase();
+    let known = [
+        ("claude", Maker::Anthropic),
+        ("codex", Maker::OpenAi),
+        ("gemini", Maker::Google),
+    ];
+    let known = known.into_iter().find(|(word, _)| name.contains(word));
+    known.map(|(_, maker)| maker)
 }
 
 /// Where a piece of work stands.
@@ -130,13 +143,14 @@ pub(super) fn mark(doer: &Face, at: At, side: Pixels, look: &Look) -> AnyElement
             .size(side)
             .color(look.ink.secondary)
             .into_any_element(),
-        Doer::Agent(name) => match image {
-            Some(mark) => img(ImageSource::Render(mark.clone()))
+        Doer::Agent(name) => match (image, maker(name)) {
+            (Some(mark), _) => img(ImageSource::Render(mark.clone()))
                 .size(side)
                 .rounded(side * 0.28)
                 .object_fit(gpui::ObjectFit::Contain)
                 .into_any_element(),
-            None => tile()
+            (None, Some(maker)) => MakerMark::new(maker).size(side).into_any_element(),
+            (None, None) => tile()
                 .bg(look.fill.quiet_on)
                 .text_size(side * 0.62)
                 .text_color(look.ink.secondary)

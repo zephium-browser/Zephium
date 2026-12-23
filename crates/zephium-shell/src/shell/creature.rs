@@ -86,6 +86,14 @@ impl Kin {
     pub fn all() -> impl Iterator<Item = Kin> {
         (0..KNOWN.len()).map(Kin)
     }
+    /// The one a program from outside comes as: always the same, and never the
+    /// one that works for the person.
+    pub fn guest(client: zephium_core::product::ResourceId) -> Kin {
+        let mine = chosen().who();
+        let others: Vec<_> = Self::all().filter(|kin| kin.who() != mine).collect();
+        let n = client.bytes().iter().fold(0, |n, b| n + usize::from(*b));
+        others[n % others.len()]
+    }
     pub fn named(id: &str) -> Option<Kin> {
         Self::all().find(|kin| kin.id() == id)
     }
@@ -214,6 +222,11 @@ fn picture(kin: Kin, state: State, what: u16) -> Option<Arc<RenderImage>> {
         KEPT.with_borrow_mut(|kept| kept.insert(key, picture.clone()));
         Some(picture)
     })
+}
+
+/// The small one, for a place that draws pictures itself.
+pub fn face(kin: Kin, state: State) -> Option<Arc<RenderImage>> {
+    picture(kin, state, SMALL)
 }
 
 fn kept(kin: Kin, state: State, what: u16, side: Pixels) -> gpui::Div {

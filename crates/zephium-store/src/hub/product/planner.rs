@@ -294,7 +294,8 @@ impl Edit<'_> {
                 require(valid_plan(&steps))?;
                 let mut ids = vec![];
                 for step in steps {
-                    let task = self.new_task(step.title)?;
+                    let mut task = self.new_task(step.title)?;
+                    task.due = step.due;
                     let deps = step
                         .after
                         .into_iter()

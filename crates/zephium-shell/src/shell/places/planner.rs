@@ -16,7 +16,7 @@ mod draw;
 mod lines;
 mod menus;
 mod opened;
-pub(super) mod who;
+pub(in crate::shell) mod who;
 
 pub(super) use calendar::{hour_from_now, now};
 use lines::{Group, Line};

@@ -37,7 +37,7 @@ pub struct Living {
     bar_chart: bool,
 }
 
-fn amount(s: &str) -> Option<(f64, &str, &str)> {
+pub(super) fn amount(s: &str) -> Option<(f64, &str, &str)> {
     let s = s.trim();
     let start = s.find(|c: char| c.is_ascii_digit() || c == '-' || c == '+')?;
     let end = start
