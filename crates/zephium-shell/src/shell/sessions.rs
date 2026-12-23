@@ -109,11 +109,9 @@ impl Working {
             protocol::ConfigChange::Model(id) => set.model = Some(id.clone()),
             protocol::ConfigChange::Effort(effort) => set.effort = Some(effort.clone()),
             protocol::ConfigChange::Mode(mode) => {
-                let open = matches!(
-                    mode.0.as_str(),
-                    "full_access" | "bypassPermissions" | "yolo"
-                );
-                set.mode = (!open).then(|| mode.clone());
+                // More than asking is allowed to one session, never to the next.
+                let careful = matches!(mode.0.as_str(), "plan" | "read_only");
+                set.mode = careful.then(|| mode.clone());
             }
         }
         self.set.retain(|(p, _)| p != provider);

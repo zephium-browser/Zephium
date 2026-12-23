@@ -729,8 +729,9 @@ impl Shell {
             .iter()
             .map(|m| {
                 let to = agent::ConfigChange::Mode(m.id.clone());
-                let on = m.label == *work.mode;
-                change(format!("mode-{}", m.id.0), m.label.clone(), on, to, cx)
+                let name = super::model::mode_name(&work.can, &m.id.0);
+                let on = name == work.mode;
+                change(format!("mode-{}", m.id.0), name.to_string(), on, to, cx)
             })
             .collect();
         let mind: Vec<&str> = [&work.model, &work.effort]

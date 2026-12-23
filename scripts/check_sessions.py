@@ -118,6 +118,7 @@ class Role:
 
     def play(self, said):
         """What it is told decides what happens. True where it went well."""
+        said = said.lower()
         if "leave" in said:
             self.words("I start with the list.")
             os._exit(3)

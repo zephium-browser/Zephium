@@ -764,6 +764,7 @@ impl Shell {
             };
             agent::ModeId(asks.into())
         });
+        let begins = SharedString::from(mode.0.clone());
         // It is there with the words before the agent itself is.
         let shown = SharedString::from(words.clone());
         let old = instead.as_ref().map(|(key, _)| key.card);
@@ -787,7 +788,11 @@ impl Shell {
             }
         };
         self.session_layer.update(cx, |l, cx| {
-            l.change(here, |w| w.sending = Some(shown), cx);
+            let told = |w: &mut Work| {
+                w.sending = Some(shown);
+                w.mode = begins;
+            };
+            l.change(here, told, cx);
         });
         let again = super::New {
             provider: provider.clone(),

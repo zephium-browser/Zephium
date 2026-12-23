@@ -154,6 +154,22 @@ pub(in crate::shell) struct Turn<'a> {
     pub parts: Vec<Stretch<'a>>,
 }
 
+/// How a way of working is called. The usual ones have the same plain name for
+/// every maker.
+pub fn mode_name(can: &agent::Capabilities, id: &str) -> SharedString {
+    match id {
+        "ask" => "Ask first".into(),
+        "edits" => "Edit freely".into(),
+        "plan" => "Plan only".into(),
+        "read_only" => "Read only".into(),
+        "full_access" => "Full access".into(),
+        _ => {
+            let named = can.modes.iter().find(|m| m.id.0 == id);
+            named.map_or(id, |m| &m.label).to_owned().into()
+        }
+    }
+}
+
 /// When a limit ends, told in seconds by the program. None once that is over
 /// or cannot be read.
 fn until(at: &str, now: &jiff::Zoned) -> Option<String> {
@@ -275,8 +291,7 @@ impl Work {
             }
             agent::ConfigChange::Effort(effort) => self.effort = capital(effort),
             agent::ConfigChange::Mode(mode) => {
-                let named = self.can.modes.iter().find(|m| m.id == *mode);
-                self.mode = named.map_or(&mode.0, |m| &m.label).clone().into();
+                self.mode = mode_name(&self.can, &mode.0);
             }
         }
     }
@@ -294,6 +309,15 @@ impl Work {
                     self.model = named.map_or(id, |m| &m.label).clone().into();
                 }
                 self.can = capabilities.clone();
+                // One that comes back asks first, whatever it was told before.
+                let begun = match (self.mode.is_empty(), &self.can.modes[..]) {
+                    (true, modes) => modes
+                        .iter()
+                        .find(|m| matches!(m.id.0.as_str(), "ask" | "default"))
+                        .map(|m| m.id.0.clone()),
+                    (false, _) => Some(self.mode.to_string()),
+                };
+                self.mode = begun.map_or_else(Default::default, |m| mode_name(&self.can, &m));
             }
             SessionEvent::State(state) => {
                 if !matches!(state, State::NeedsYou { .. }) {
