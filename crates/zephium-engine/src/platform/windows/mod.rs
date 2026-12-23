@@ -2874,6 +2874,9 @@ pub(crate) mod tab_preview {
     pub(crate) struct ResultsCapture;
     impl ResultsCapture {
         pub(crate) fn cancel(&self) {}
+        pub(crate) fn is_open(&self) -> bool {
+            false
+        }
     }
     pub(crate) fn capture_results(
         _view: &wry::WebView,
