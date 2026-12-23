@@ -151,7 +151,7 @@ impl Element for Settles {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let cut = bounds.size.height + gpui::px(0.5) < own.height;
+        let cut = f32::from(own.height - bounds.size.height) > 0.5;
         let mask = cut.then_some(ContentMask { bounds });
         window.with_content_mask(mask, |window| self.child.paint(window, cx));
     }
