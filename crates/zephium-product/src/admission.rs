@@ -29,6 +29,73 @@ pub fn folder(path: &Path) -> Result<PathBuf, Error> {
     Ok(canonical)
 }
 
+/// A folder nobody edits freely in: a disk, the home folder or one around it,
+/// and one with somebody's keys in it. What cannot be read counts as one.
+pub fn guarded(folder: &Path) -> bool {
+    let Ok(folder) = folder.canonicalize() else {
+        return true;
+    };
+    guarded_from(&folder, std::env::home_dir())
+}
+
+fn guarded_from(folder: &Path, home: Option<PathBuf>) -> bool {
+    let Some(home) = home.and_then(|h| h.canonicalize().ok()) else {
+        return true;
+    };
+    if home.starts_with(folder) || folder.parent().is_none() || disk(folder) {
+        return true;
+    }
+    // One with a dot in the home folder, or the system's own for programs.
+    if let Ok(inside) = folder.strip_prefix(&home)
+        && let Some(first) = inside.components().next()
+    {
+        let first = first.as_os_str().to_string_lossy();
+        if first.starts_with('.') || ["Library", "AppData"].contains(&&*first) {
+            return true;
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return true;
+    };
+    for (n, entry) in entries.enumerate() {
+        let Ok(entry) = entry else { return true };
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        let ends = |end: &&str| name.ends_with(end);
+        if n >= 20_000
+            || [".ssh", ".gnupg", ".aws", ".kube", "keychains"].contains(&&*name)
+            || (name.starts_with("id_") && !name.contains('.'))
+            || [
+                ".pem",
+                ".key",
+                ".p8",
+                ".p12",
+                ".pfx",
+                ".ppk",
+                ".jks",
+                ".keystore",
+                ".kdbx",
+            ]
+            .iter()
+            .any(ends)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether another disk begins here.
+#[cfg(unix)]
+fn disk(folder: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let on = |p: &Path| p.metadata().ok().map(|m| m.dev());
+    folder.parent().is_none_or(|above| on(above) != on(folder))
+}
+#[cfg(not(unix))]
+fn disk(_: &Path) -> bool {
+    false
+}
+
 #[cfg(target_os = "macos")]
 fn local(path: &Path) -> bool {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
@@ -61,4 +128,40 @@ fn local(path: &Path) -> bool {
 #[cfg(not(any(windows, target_os = "macos")))]
 fn local(_: &Path) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nobody_edits_freely_at_home_or_beside_keys() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let home = root.join("people/ada");
+        let make = |path: &str| {
+            let folder = home.join(path);
+            std::fs::create_dir_all(&folder).unwrap();
+            folder
+        };
+        let project = make("code/list");
+        make("code/list/.git");
+        std::fs::write(project.join("main.rs"), "").unwrap();
+        let guarded = |folder: &Path| guarded_from(folder, Some(home.clone()));
+        assert!(!guarded(&project));
+        for wide in [&home, &root.join("people"), &root, Path::new("/")] {
+            assert!(guarded(wide), "{wide:?}");
+        }
+        for own in [".ssh", ".config/tool", "Library/Notes", "AppData/Roaming"] {
+            assert!(guarded(&make(own)), "{own}");
+        }
+        for key in ["id_ed25519", "Server.PEM", "sign.p12", "all.kdbx"] {
+            let folder = make(&format!("keys/{key}"));
+            assert!(!guarded(&folder));
+            std::fs::write(folder.join(key), "").unwrap();
+            assert!(guarded(&folder), "{key}");
+        }
+        assert!(guarded(&home.join("gone")));
+        assert!(guarded_from(&project, None));
+    }
 }

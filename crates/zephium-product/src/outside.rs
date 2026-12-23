@@ -208,9 +208,32 @@ pub mod handed;
 pub use conversation::*;
 pub mod words;
 
+/// Whether it still asks before it changes anything.
+fn careful(mode: &agent::ModeId) -> bool {
+    matches!(mode.0.as_str(), "ask" | "default" | "plan" | "read_only")
+}
+
+/// Where nobody edits freely it is not offered, nor is a yes that lasts.
+fn narrow(event: &mut SessionEvent) {
+    match event {
+        SessionEvent::Started { capabilities, .. } => {
+            capabilities.modes.retain(|m| careful(&m.id));
+        }
+        SessionEvent::RequestOpened(request) => request.options.retain(|o| {
+            !matches!(
+                o.kind,
+                agent::OptionKind::AllowSession | agent::OptionKind::AllowAlways
+            )
+        }),
+        _ => {}
+    }
+}
+
 struct Live {
     terminals: tokio::sync::watch::Sender<()>,
     folder: PathBuf,
+    /// Nobody edits freely in this folder.
+    guarded: bool,
     staging: PathBuf,
     _scratch: Option<tempfile::TempDir>,
     last_entry: Option<u64>,
@@ -916,10 +939,15 @@ impl Sessions {
             return Err(Error::Invalid);
         }
         spec.own_setup = agent::kind(&spec.provider).is_some_and(|k| self.own.contains(k));
-        spec.folder = tokio::task::spawn_blocking(move || admission::folder(&spec.folder))
-            .await
-            .map_err(|_| Error::Unavailable)?
-            .map_err(|_| Error::Invalid)?;
+        let (folder, guarded) = tokio::task::spawn_blocking(move || {
+            let folder = admission::folder(&spec.folder)?;
+            let guarded = admission::guarded(&folder);
+            Ok::<_, Error>((folder, guarded))
+        })
+        .await
+        .map_err(|_| Error::Unavailable)?
+        .map_err(|_| Error::Invalid)?;
+        spec.folder = folder;
         if review
             .as_ref()
             .is_some_and(|r| r.key.is_some() || r.folder != spec.folder)
@@ -1032,6 +1060,7 @@ impl Sessions {
             Live {
                 terminals: tokio::sync::watch::channel(()).0,
                 folder: spec.folder.clone(),
+                guarded,
                 staging,
                 _scratch: scratch,
                 last_entry: None,
@@ -1342,12 +1371,15 @@ impl Sessions {
             let Some(event) = event else {
                 return Err(Error::Unavailable);
             };
-            let HostEvent::Session { id, event } = event else {
+            let HostEvent::Session { id, mut event } = event else {
                 continue;
             };
-            let Some(key) = self.live.get(&id).map(|s| s.key) else {
+            let Some((key, guarded)) = self.live.get(&id).map(|s| (s.key, s.guarded)) else {
                 continue;
             };
+            if guarded {
+                narrow(&mut event);
+            }
             match self.receive(&id, key, &event).await {
                 Ok(()) => return Ok(Ok((key, event))),
                 Err(error) => {
