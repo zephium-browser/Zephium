@@ -689,6 +689,9 @@ impl Shell {
         let Some(undo) = self.working.live.get_mut(&card).and_then(|l| l.undo.take()) else {
             return;
         };
+        let layer = self.session_layer.read(cx);
+        let turn = layer.work(card).and_then(|w| w.items.last());
+        let turn = turn.map(|i| i.turn.clone());
         self.session_layer
             .update(cx, |l, cx| l.change(card, |w| w.undoes = false, cx));
         cx.spawn(async move |this, cx| {
@@ -697,11 +700,17 @@ impl Shell {
                 undo.restore().map(|()| many).map_err(|e| e.reason())
             })
             .await;
-            let _ = this.update(cx, |s, cx| match done {
-                Ok(Ok(1)) => s.confirmed("One file is as it was before.", cx),
-                Ok(Ok(_)) => s.confirmed("The files are as they were before.", cx),
-                Ok(Err(why)) => s.notice(why, cx),
-                Err(_) => s.notice("This could not be taken back.", cx),
+            let _ = this.update(cx, |s, cx| {
+                if matches!(done, Ok(Ok(_))) {
+                    s.session_layer
+                        .update(cx, |l, cx| l.change(card, |w| w.undone.extend(turn), cx));
+                }
+                match done {
+                    Ok(Ok(1)) => s.confirmed("One file is as it was before.", cx),
+                    Ok(Ok(_)) => s.confirmed("The files are as they were before.", cx),
+                    Ok(Err(why)) => s.notice(why, cx),
+                    Err(_) => s.notice("This could not be taken back.", cx),
+                }
             });
         })
         .detach();

@@ -415,6 +415,7 @@ PARTS = {
     "sessions": (
         "agents found", "it asks", "early key is no answer", "answered with a key", "it is ready", "changes told",
         "its page is found", "its page is on the canvas", "back with one key", "can be taken back", "taken back",
+        "no change is left",
         "works again", "stopped", "a question", "chosen", "asks to delete", "refused", "asks to change",
         "no yes to what is not shown", "answered where all is shown", "many steps done", "limit reached",
         "it quit", "goes on after it quit", "five at once", "all ready", "still there",

@@ -62,6 +62,8 @@ pub(in crate::shell) struct Work {
     pub answered: bool,
     /// What it changed in its last turn can be taken back.
     pub undoes: bool,
+    /// The turns of which the changes were taken back.
+    pub undone: Vec<TurnId>,
     /// What was said before this one went on.
     pub older: Vec<Item>,
     /// Where it serves a page, and the card that page is on.
@@ -226,6 +228,7 @@ impl Work {
             queued: vec![],
             answered: false,
             undoes: false,
+            undone: vec![],
             sending: None,
             older: vec![],
             serves: None,
@@ -707,7 +710,9 @@ impl Work {
                 continue;
             };
             // What it only wants to change is no change yet.
-            if !matches!(item.status, ItemStatus::Done | ItemStatus::Interrupted) {
+            if !matches!(item.status, ItemStatus::Done | ItemStatus::Interrupted)
+                || self.undone.contains(&item.turn)
+            {
                 continue;
             }
             for f in changed {

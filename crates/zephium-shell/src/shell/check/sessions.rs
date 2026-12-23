@@ -270,6 +270,11 @@ impl<H: Capture> Check<'_, H> {
             self.pause(50).await;
         };
         record("taken back", back);
+        self.sees("no change is left", 3, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            layer.work(a).is_some_and(|w| w.files().is_empty())
+        })
+        .await?;
 
         // It is told something while it works, and stopped.
         self.update(|s, w, cx| s.choose_session(Some(a), w, cx))?;
