@@ -190,7 +190,7 @@ impl Shell {
         view.map_or(zoom::DEFAULT_PERCENT, |v| v.settings.value.zoom())
     }
 
-    fn page_zoom(&self) -> u16 {
+    pub(super) fn page_zoom(&self) -> u16 {
         self.front.tools.zoom.unwrap_or_else(|| self.usual_zoom())
     }
 
@@ -208,7 +208,7 @@ impl Shell {
 
     fn zoom_page(&mut self, larger: Option<bool>, cx: &mut Context<Self>) {
         let ask = match larger {
-            Some(up) => PageAsk::Zoom(zoom::step(self.page_zoom(), up)),
+            Some(up) => PageAsk::ZoomStep(up),
             None => PageAsk::ResetZoom,
         };
         self.ask_page(ask, cx);
