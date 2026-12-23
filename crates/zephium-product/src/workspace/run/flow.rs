@@ -673,14 +673,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         // The same article under another address is one source.
         let opening = |t: &str| t.lines().take(6).collect::<String>();
-        if self
-            .state
-            .sources
-            .iter()
-            .any(|s| s.page.is_some() && opening(&s.text) == opening(&text))
-        {
-            return Err(Error::Invalid);
-        }
+        let same = (self.state.sources.iter())
+            .position(|s| s.page.is_some() && opening(&s.text) == opening(&text));
         let host = parsed.host_str().ok_or(Error::Invalid)?;
         let title = truncate(
             &zephium_search::page_title(&found.title),
@@ -692,6 +686,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         } else {
             host.to_owned()
         };
+        if let Some(at) = same {
+            // The one they can watch stands for both.
+            let source = &mut self.state.sources[at];
+            let page = |kind: &CardKind| matches!(kind, CardKind::Page(_));
+            require(page(&item.kind) && !page(&source.kind))?;
+            (source.card, source.changed, source.kind) = (item.id, item.changed, item.kind);
+            source.page = Some((url.clone(), title.clone()));
+            let n = Citation::try_from(at + 1).map_err(|_| Error::Capacity)?;
+            if let Some((_, found)) = self.found.iter().find(|f| f.0 == n) {
+                let found = Event::Finding(item.id, url, title, found.clone());
+                self.events.push(found);
+            }
+            return Ok(n);
+        }
         let n = self.evidence(item, text, Some((url, title)), None)?;
         if let Some(source) = self.state.sources.last_mut() {
             source.dated = found.dated.filter(|d| safe(d, 16));

@@ -603,6 +603,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             events: vec![],
             failed: false,
             dropped: None,
+            found: vec![],
             noted: std::collections::HashSet::new(),
             told: false,
             written: false,
@@ -883,6 +884,9 @@ pub struct Run<H> {
     broken: u8,
     /// What the last publish left out, told to the lead next turn.
     dropped: Option<String>,
+    /// What was taken from each page for the person to see, so that no two
+    /// of them say the same.
+    found: Vec<(Citation, String)>,
     /// Blocks already told what was left out of them; telling twice only
     /// starts a loop of republishing.
     noted: std::collections::HashSet<u16>,

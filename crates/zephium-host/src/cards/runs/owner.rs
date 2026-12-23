@@ -848,6 +848,8 @@ impl RunView {
                 }
             }
             Update::Agent(Event::Finding(card, url, title, words)) => {
+                // The same words again are the same page, now where it is seen.
+                (self.findings).retain(|_, (_, _, said)| said.is_empty() || *said != words);
                 self.findings.insert(url, (card, title, words));
             }
             Update::Agent(Event::Text(text)) => {

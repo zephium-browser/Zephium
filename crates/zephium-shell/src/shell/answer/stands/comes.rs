@@ -121,15 +121,21 @@ fn between((from, to, since): &(Rect, Rect, Instant)) -> Rect {
 
 /// What a run looks for, by the thing it is about: searches that set out from
 /// the same name belong together. Says each thing once, and which of them
-/// each search is for.
-pub(in crate::shell) fn subjects(asked: &[SharedString]) -> (Vec<SharedString>, Vec<usize>) {
+/// each search is for. `named` tells whether a word is a name at all: many
+/// headings begin with "What".
+pub(in crate::shell) fn subjects(
+    asked: &[SharedString],
+    named: impl Fn(&str) -> bool,
+) -> (Vec<SharedString>, Vec<usize>) {
     let first = |s: &str| {
         let word = s.split_whitespace().next().unwrap_or_default();
         let word = word.trim_matches(|c: char| !c.is_alphanumeric());
         word.chars()
             .next()
             .is_some_and(|c| c.is_uppercase() || c.is_ascii_digit())
-            .then(|| word.to_lowercase())
+            .then(|| word)
+            .filter(|w| named(w))
+            .map(str::to_lowercase)
     };
     let firsts: Vec<_> = asked.iter().map(|s| first(s)).collect();
     let all = |w: &Option<String>| w.is_some() && firsts.iter().all(|f| f == w);
@@ -707,7 +713,7 @@ mod tests {
             "best small bike",
             "Umami self hosting",
         ];
-        let (names, of) = subjects(&asked.map(SharedString::from));
+        let (names, of) = subjects(&asked.map(SharedString::from), |_| true);
         let first = "Best folding bike";
         assert_eq!(names, ["Plausible", "Umami", first, "Best small bike"]);
         assert_eq!(of, [0, 1, 0, 2, 3, 1]);
@@ -715,8 +721,12 @@ mod tests {
         assert_eq!(page, Some(1));
         assert_eq!(belongs(&names, "https://a.example/", "Bikes"), None);
         // All about one thing: what sets them apart is the rest.
-        let (names, _) = subjects(&["GPUI layout".into(), "GPUI text".into()]);
+        let (names, _) = subjects(&["GPUI layout".into(), "GPUI text".into()], |_| true);
         assert_eq!(names, ["GPUI layout", "GPUI text"]);
+        // "What" is no name, however often a heading begins with it.
+        let asked = ["What it is", "What it costs", "How it feels"].map(SharedString::from);
+        let (names, _) = subjects(&asked, |w| w == "GPUI");
+        assert_eq!(names, asked);
     }
 
     #[test]

@@ -189,8 +189,9 @@ fn ranked(passages: &[Passage], terms: &Terms, room: usize, mut remaining: usize
     )
 }
 
-/// The one sentence of a page that says most about what was looked for.
-pub(super) fn finding(text: &str, terms: &Terms) -> String {
+/// The one sentence of a page that says most about what was looked for, and
+/// that no page before it said.
+pub(super) fn finding(text: &str, title: &str, terms: &Terms, said: &[&str]) -> String {
     // Lines of a program say nothing to whoever reads along.
     let code = |l: &str| {
         let signs = ["//", "`", "{", "}", "=>", "</", "/>", "()", "::", "_"];
@@ -201,13 +202,22 @@ pub(super) fn finding(text: &str, terms: &Terms) -> String {
         .flat_map(|line| line.split_inclusive(". "))
         .map(str::trim)
         .filter(|l| l.len() >= 8 && !code(l))
+        // Its name stands over it already.
+        .filter(|l| !title.contains(*l) && !said.contains(l))
         .max_by_key(|l| {
             let says = 2 * terms.within(l).len();
             let counts = l.bytes().any(|b| b.is_ascii_digit());
             // A heading or a button names a thing and says nothing of it.
             let whole = l.split_whitespace().count() >= 5;
-            let score =
-                says + usize::from(counts) + usize::from(priced(l)) + 2 * usize::from(whole);
+            let ends = l.ends_with(['.', '!', '?', '。']);
+            // It is read in passing.
+            let short = l.len() <= 140;
+            let score = says
+                + [counts, priced(l), ends, short]
+                    .map(usize::from)
+                    .iter()
+                    .sum::<usize>()
+                + 2 * usize::from(whole);
             (score, l.len().min(120))
         });
     let line = best.unwrap_or_default();
@@ -524,8 +534,18 @@ mod tests {
         let page = "Cookieless tracking\n// On Flutter web, set `opt_out_cookies` in your snippet instead\nCounts visits without cookies and costs $9 a month.";
         let terms = Terms::new(["visits without cookies"].into_iter());
         assert_eq!(
-            finding(page, &terms),
+            finding(page, "Cookieless tracking", &terms, &[]),
             "Counts visits without cookies and costs $9 a month."
+        );
+        let two = "Counts visits without cookies.\nCounts visits without cookies in the EU.";
+        assert_eq!(
+            finding(
+                two,
+                "",
+                &terms,
+                &["Counts visits without cookies in the EU."]
+            ),
+            "Counts visits without cookies."
         );
     }
 

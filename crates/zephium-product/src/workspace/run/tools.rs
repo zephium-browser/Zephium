@@ -282,7 +282,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         {
             let queries = self.queries.iter().map(String::as_str);
             let words = std::iter::once(self.state.request.words.as_str());
-            let line = evidence::finding(&text, &evidence::Terms::new(words.chain(queries)));
+            let terms = evidence::Terms::new(words.chain(queries));
+            let said: Vec<&str> = self.found.iter().map(|f| f.1.as_str()).collect();
+            let line = evidence::finding(&text, title, &terms, &said);
+            self.found.push((source, line.clone()));
             self.events
                 .push(Event::Finding(item.id, url.clone(), title.clone(), line));
         }

@@ -822,15 +822,16 @@ impl Shell {
         // simply what it was asked.
         let mut threads: Vec<SharedString> = Vec::new();
         let mut thread_of: HashMap<CardId, usize> = HashMap::new();
+        let mut queries: Vec<&str> = Vec::new();
         for step in &row.activity {
             let Activity::Search(id) = step else { continue };
+            let subject = self.store.search_results(*id);
+            queries.extend(subject.map(|s| s.request().query.as_str()));
             let planned = row.serves.get(id).and_then(|n| row.plan.get(*n));
             // A sentence is no heading. What was asked for says it shorter.
             let short = |name: &&String| name.split_whitespace().count() <= 6;
-            let name = planned.filter(short).cloned().or_else(|| {
-                let subject = self.store.search_results(*id)?;
-                Some(subject.request().query.clone())
-            });
+            let name = planned.filter(short).cloned();
+            let name = name.or_else(|| Some(subject?.request().query.clone()));
             let name = SharedString::from(name.unwrap_or_default());
             let at = threads.iter().position(|t| *t == name);
             let at = at.unwrap_or_else(|| {
@@ -839,7 +840,12 @@ impl Shell {
             });
             thread_of.insert(*id, at);
         }
-        let (threads, about) = answer::subjects(&threads);
+        // What something is called was looked for too, not only said over it.
+        let named = |word: &str| {
+            let mut words = (queries.iter()).flat_map(|q| q.split(|c: char| !c.is_alphanumeric()));
+            words.any(|w| w.eq_ignore_ascii_case(word))
+        };
+        let (threads, about) = answer::subjects(&threads, named);
         // A page that no search led to stands with what it is about, or with
         // the next that comes.
         let loose = std::cell::Cell::new(0);
@@ -913,7 +919,10 @@ impl Shell {
             for (id, results) in &row.results {
                 let subject = self.store.search_results(*id);
                 for (url, fate) in results {
-                    if hits.iter().any(|h| h.url == *url) {
+                    // What was read has said what it gave. One that did not
+                    // is known by another address.
+                    let read = row.live && matches!(fate, answer::Fate::Read);
+                    if read || hits.iter().any(|h| h.url == *url) {
                         continue;
                     }
                     let hit = subject
