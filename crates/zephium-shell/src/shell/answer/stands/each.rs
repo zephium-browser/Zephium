@@ -4,7 +4,7 @@
 use zephium_host::cards::runs::{Place, Thing, Words};
 use zephium_ui::parts::answer::{Each, EachTold, Held, Room};
 use zephium_ui::parts::found::{Pane, Still};
-use zephium_ui::tokens::radius;
+use zephium_ui::tokens::{radius, size};
 
 use super::super::pictures::Shot;
 use super::choice::{chosen_by, named};
@@ -12,8 +12,11 @@ use super::*;
 
 /// So many pages are asked for a photograph of a thing.
 const SHOTS: usize = 3;
-/// A photograph that has another row below it.
-const LOW: f32 = 128.;
+/// How high a photograph is to its width where another row stands below. Any
+/// lower, and it would no longer fill its place.
+const LOW: f32 = 0.5;
+/// A reason is about this many letters long, before it is written.
+const REASON: f32 = 75.;
 
 /// The words of a name or a title. A short one says something only with a
 /// figure in it, such as S8.
@@ -148,7 +151,16 @@ impl AnswerLayer {
             false => text::reading(),
         };
         // In several rows the words of each are to be seen with it.
-        let most = if across < things.len() { LOW } else { f32::MAX };
+        let most = match across < things.len() {
+            true => room.each * LOW,
+            false => f32::MAX,
+        };
+        let wide = room.each - f32::from(size::icon_s() + space::s8());
+        let letters = wide / (f32::from(step.size) * 0.5);
+        let rows = ((REASON / letters).ceil() as usize).clamp(1, 3);
+        // They keep that room until all are written, and what they don't need
+        // of it goes as the choice comes.
+        let kept = rows as f32 * f32::from(step.line) * (1. - self.taken(table, on));
         let photos = self.photos_of(things, (table, &room, most), on, cx);
         let mut photos = photos.into_iter();
         let mut told = Vec::with_capacity(things.len());
@@ -171,7 +183,10 @@ impl AnswerLayer {
                 let place = thing.places.get(at).map(|(_, place)| place);
                 place
                     .filter(|place| !matches!(place, Place::Empty))
-                    .map(|_| self.value(thing, (table, at, i), (step, ink, 3), on, cx))
+                    .map(|_| {
+                        let said = self.value(thing, (table, at, i), (step, ink, rows), on, cx);
+                        div().min_h(s.at(kept)).child(said).into_any_element()
+                    })
             };
             let (good, bad) = (reason(0, look.ink.primary), reason(1, look.ink.secondary));
             told.push(EachTold {

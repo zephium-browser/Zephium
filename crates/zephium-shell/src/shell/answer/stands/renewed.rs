@@ -44,7 +44,7 @@ impl Renewed {
     pub(super) fn filled(&mut self, place: impl Hash, says: impl Hash) -> f32 {
         let on = std::mem::replace(&mut self.on, true);
         let place = key(place);
-        let new = !self.said.contains_key(&place);
+        let new = !self.said.contains_key(&key(place));
         let part = self.part(place, says);
         self.on = on;
         if new && !on {
@@ -58,4 +58,15 @@ impl Renewed {
         let body = self.body;
         self.part(place, body)
     }
+}
+
+#[test]
+fn a_value_comes_in_when_it_takes_an_empty_place() {
+    let mut renewed = Renewed::default();
+    // What was there from the first moment only stands there.
+    assert_eq!(renewed.filled("price", "9 zł"), 1.);
+    assert_eq!(renewed.filled("weight", ""), 1.);
+    assert!(!renewed.moves());
+    assert!(renewed.filled("weight", "3 kg") < 1.);
+    assert!(renewed.moves());
 }

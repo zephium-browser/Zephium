@@ -441,6 +441,11 @@ fn fills(shots: &mut Shots, dir: &Path, kept: &mut Kept) -> anyhow::Result<()> {
         .bench
         .update(|s, w, cx| put(s, kept, At::Reading, w, cx))?;
     shots.rest()?;
+    // The side has folded away by now where the window is narrow.
+    shots
+        .bench
+        .update(|s, _, cx| s.face_question(Point::new(0., 0.), cx))?;
+    shots.rest()?;
     let done = kept.view.clone();
     for (n, (written, blocks)) in steps.iter().enumerate() {
         let mut view = kept.view.clone();
