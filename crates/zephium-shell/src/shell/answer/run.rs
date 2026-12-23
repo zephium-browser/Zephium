@@ -292,18 +292,12 @@ impl Shell {
         const MOST: f32 = 72.;
         // One that stands on the canvas began as its question, and stays.
         const OPEN: f32 = 40.;
-        self.followed = None;
-        // Its end rests over what lies at the foot of the canvas, where that
-        // takes no more than this.
         const NEAR: f32 = 12.;
-        const LEAST: f32 = 0.88;
+        self.followed = None;
         let area = self.area();
+        // Only its width says how near it is seen: how high it gets is not
+        // known before all of it has been drawn.
         let zoom = (area.free.size.x / answer.size.x).min(1.);
-        let whole = area.free.size.y / (answer.size.y + NEAR);
-        let zoom = match (zoom * LEAST..zoom).contains(&whole) {
-            true => whole,
-            false => zoom,
-        };
         let room = area.free.size.scaled(1. / zoom);
         let free = Point::new(
             (room.x - answer.size.x).max(0.) / 2.,
