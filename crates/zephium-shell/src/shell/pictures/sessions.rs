@@ -515,7 +515,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.settle(|_| true, |s| s.cards().len() == 3)?;
     let note = shots.bench.read(|s| {
         let ids = s.cards().iter().map(|c| c.id);
-        ids.filter(|id| *id != served && *id != poster).last()
+        ids.rev().find(|id| *id != served && *id != poster)
     });
     if let Some(note) = note {
         shots

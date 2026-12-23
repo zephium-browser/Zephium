@@ -183,7 +183,7 @@ fn until(at: &str, now: &jiff::Zoned) -> Option<String> {
     let form = match left {
         ..=0 => return None,
         _ if at.date() == now.date() => "%H:%M",
-        ..518_400 => "%A, %H:%M",
+        1..518_400 => "%A, %H:%M",
         _ => "%-d %B, %H:%M",
     };
     Some(at.strftime(form).to_string())
@@ -658,7 +658,7 @@ impl Work {
         }
     }
 
-    fn from_root<'a>(&self, path: &'a str) -> &'a str {
+    fn in_project<'a>(&self, path: &'a str) -> &'a str {
         let root = self.root.as_deref();
         let short = root.and_then(|root| std::path::Path::new(path).strip_prefix(root).ok());
         short.and_then(|p| p.to_str()).unwrap_or(path)
@@ -705,7 +705,7 @@ impl Work {
                     FileChangeKind::Delete => Changed::Gone,
                     FileChangeKind::Update | FileChangeKind::Move { .. } => Changed::Different,
                 };
-                let path = self.from_root(&f.path);
+                let path = self.in_project(&f.path);
                 match files.iter_mut().find(|known| known.path == path) {
                     Some(known) => {
                         known.counts = known.counts + counts;

@@ -439,16 +439,16 @@ impl<H: Capture> Check<'_, H> {
         self.pause(1500).await;
 
         // They are still there after going away and coming back.
-        let many = self.shell.read_with(self.cx, |s, cx| {
-            s.session_layer.read(cx).works.iter().count()
-        })?;
+        let many = self
+            .shell
+            .read_with(self.cx, |s, cx| s.session_layer.read(cx).works.len())?;
         self.update(|s, _, cx| {
             s.leave_sessions(cx);
             s.read_sessions(cx);
         })?;
         self.sees("still there", 10, |s, cx| {
             let layer = s.session_layer.read(cx);
-            layer.works.iter().count() == many
+            layer.works.len() == many
         })
         .await?;
         println!("REST");

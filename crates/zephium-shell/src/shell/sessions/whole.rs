@@ -526,7 +526,7 @@ impl SessionLayer {
         let shut: Vec<_> = files.iter().map(|f| whole.shut(f)).collect();
         let widest = whole.read.values().map(|r| r.widest).max().unwrap_or(0);
         let across = px(whole.across);
-        let look = look.clone();
+        let look = *look;
         let drawn = list(whole.show.clone(), move |n, _, _| {
             let Some(row) = rows.get(n) else {
                 return div().into_any_element();
