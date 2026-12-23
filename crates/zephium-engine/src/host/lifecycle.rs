@@ -449,6 +449,8 @@ impl EngineHost {
     }
 
     fn shutdown_common(&mut self) {
+        #[cfg(all(feature = "agentic-browser", any(target_os = "macos", windows)))]
+        self.temporary_reader.clear();
         #[cfg(target_os = "macos")]
         {
             self.webext.cancel_auth_flows();

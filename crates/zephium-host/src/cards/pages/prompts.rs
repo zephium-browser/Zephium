@@ -17,6 +17,21 @@ impl CardPages {
         // The engine also uses ephemeral storage for ordinary temporary
         // sessions. Only the owning window knows whether it is private.
         #[cfg(windows)]
+        if let Panel::Notifications { origin } = &request.panel {
+            let catalog = self.permissions.borrow();
+            let Some(catalog) = catalog.as_ref() else {
+                return;
+            };
+            if self.private
+                || p.anonymous
+                || catalog.decision(origin, PagePermissionKind::Notifications)
+                    == Some(RememberedPagePermission::Deny)
+            {
+                return;
+            }
+            p.permission_revision = Some(catalog.revision());
+        }
+        #[cfg(windows)]
         if let Panel::Location { origin } = &request.panel {
             let catalog = self.permissions.borrow();
             let Some(revision) =
@@ -141,12 +156,14 @@ impl CardPages {
             return self.deny(item, &q) && matches!(answer, Answer::Deny);
         }
         #[cfg(windows)]
-        if matches!(&q, Question::Panel(Panel::Location { .. }))
-            && self
-                .permissions
-                .borrow()
-                .as_ref()
-                .is_none_or(|c| Some(c.revision()) != p.permission_revision)
+        if matches!(
+            &q,
+            Question::Panel(Panel::Location { .. } | Panel::Notifications { .. })
+        ) && self
+            .permissions
+            .borrow()
+            .as_ref()
+            .is_none_or(|c| Some(c.revision()) != p.permission_revision)
         {
             return false;
         }

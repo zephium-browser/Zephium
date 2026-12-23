@@ -127,6 +127,8 @@ pub struct FieldState {
     /// The window's material over a page it opens on, once there was one.
     #[cfg(target_os = "macos")]
     veil: Option<Option<zephium_page_surface::Veil>>,
+    #[cfg(windows)]
+    pub(super) frame: Option<zephium_page_surface::MaterialCard>,
     /// The one site the words go to.
     site: Option<String>,
     /// The answer that what is found is to stand beside.
@@ -177,6 +179,8 @@ impl FieldState {
             came: Opening::new(motion::fold(), motion::fold()).opened(),
             #[cfg(target_os = "macos")]
             veil: None,
+            #[cfg(windows)]
+            frame: None,
             site: None,
             against: None,
             models,

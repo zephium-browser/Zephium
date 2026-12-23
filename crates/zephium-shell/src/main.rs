@@ -219,6 +219,8 @@ fn main() -> Result<()> {
         let _ = reopen.try_send(Request::Show(vec![]));
     });
     application.run(move |cx| {
+        #[cfg(windows)]
+        cx.set_app_identity(zephium_host::launch::identifier(), "Zephium");
         #[cfg(feature = "measure")]
         println!("MEASURE launched");
         gpui_component::init(cx);
@@ -596,6 +598,10 @@ impl App {
         if self.quit_when_ready {
             self.close(cx);
             return;
+        }
+        #[cfg(all(windows, feature = "measure"))]
+        if self.measure.is_none() && std::env::var_os("ZEPHIUM_MEASURE_PAIR").is_some() {
+            println!("MEASURE policy_ready");
         }
         self.shell.update(cx, |s, cx| s.work_ready(window, cx));
         window.refresh();

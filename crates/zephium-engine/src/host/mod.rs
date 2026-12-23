@@ -598,6 +598,8 @@ pub(crate) struct EngineHost {
     private_runtime: zephium_core::webview2::RuntimeGeneration,
     #[cfg(feature = "agentic-browser")]
     pub(crate) public_cards: std::collections::HashSet<ProfileId>,
+    #[cfg(all(feature = "agentic-browser", any(target_os = "macos", windows)))]
+    pub(crate) temporary_reader: page_reader::TemporaryReader,
     views: HashMap<ItemId, ObservedView>,
     // Run-owned agent pages are intentionally absent from ordinary tab,
     // session, stage, navigation-snapshot, and extension-principal maps. The

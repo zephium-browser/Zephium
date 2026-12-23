@@ -705,6 +705,62 @@ pub(crate) fn finish_input(window: &mut Window) {
     }
 }
 
+/// Keep a synchronous hit map even when a nested window message arrives
+/// during layout. Use the same stacking and clipping as pointer dispatch.
+#[cfg(windows)]
+pub(crate) fn publish_caption(window: &Window) {
+    let frame = &window.rendered_frame;
+    with_caption_regions(frame, |regions| {
+        window
+            .platform_window
+            .set_caption_regions(frame.window_control_geometry, regions);
+    });
+}
+
+#[cfg(windows)]
+pub(crate) fn with_caption_regions<R>(
+    frame: &crate::window::Frame,
+    visit: impl FnOnce(
+        &mut dyn Iterator<Item = (Bounds<Pixels>, Option<crate::WindowControlArea>)>,
+    ) -> R,
+) -> R {
+    let controls = &frame.window_control_hitboxes;
+    if controls.is_empty() {
+        return visit(&mut std::iter::empty());
+    }
+    let input = &frame.fast_composition_input;
+    let region = |hitbox: &Hitbox| {
+        let area = controls
+            .iter()
+            .find(|(_, h)| h.id == hitbox.id)
+            .map(|(area, _)| *area);
+        // A non-blocking descendant (for example a group-hover icon)
+        // leaves its parent button hovered in ordinary pointer dispatch.
+        if area.is_none() && hitbox.behavior == HitboxBehavior::Normal {
+            return None;
+        }
+        let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
+        (!bounds.is_empty()
+            && (area.is_some() || controls.iter().any(|(_, h)| h.bounds.intersects(&bounds))))
+        .then_some((bounds, area))
+    };
+    if input.order.is_empty() {
+        visit(&mut frame.hitboxes.iter().rev().filter_map(region))
+    } else {
+        visit(&mut input.order.iter().rev().flat_map(|(id, native)| {
+            native.iter().map(|bounds| (*bounds, None)).chain(
+                input
+                    .hitboxes
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .rev()
+                    .filter_map(region),
+            )
+        }))
+    }
+}
+
 /// Native content blocks GPUI hover and click targets behind it, while keeping
 /// the existing GPUI scroll blockers and capture dispatch unchanged.
 pub(crate) fn hit_test(
@@ -958,6 +1014,34 @@ impl WindowCompositionSurface {
 }
 
 impl Window {
+    /// Expose the system material through the already painted base, without
+    /// registering a native input target. A page directly below the base
+    /// must never show through a window control.
+    #[cfg(windows)]
+    pub fn paint_caption_backdrop(&mut self, hitbox: &Hitbox, solid: crate::Hsla) {
+        self.invalidator.debug_assert_paint();
+        if !matches!(
+            self.platform_window.background_appearance(),
+            crate::WindowBackgroundAppearance::MicaBackdrop
+                | crate::WindowBackgroundAppearance::MicaAltBackdrop
+                | crate::WindowBackgroundAppearance::Blurred
+        ) {
+            self.paint_quad(crate::fill(hitbox.bounds, solid));
+            return;
+        }
+        self.paint_cutout(hitbox, crate::NativeViewId::BACKDROP);
+        // Only the intersection needs an opaque backing. The rest of the
+        // strip still sees DWM even if one page corner crosses its bounds.
+        for index in 0..self.next_frame.fast_composition_input.order.len() {
+            if let Some(page) = self.next_frame.fast_composition_input.order[index].1 {
+                let overlap = page.intersect(&hitbox.bounds);
+                if !overlap.is_empty() {
+                    self.paint_quad(crate::fill(overlap, solid));
+                }
+            }
+        }
+    }
+
     /// Shows a native `surface` placed below the base surface (see
     /// [`WindowComposition::place_below`]) through the window's content, as a
     /// [`NativeView`](crate::NativeView) shows: what was painted so far within
@@ -967,7 +1051,19 @@ impl Window {
     ///
     /// Call during paint, with the hitbox the element inserted in prepaint.
     /// Renderers that cannot erase draw nothing for the cutout.
-    pub fn paint_composition_cutout(&mut self, surface: &WindowCompositionSurface, hitbox: &Hitbox) {
+    pub fn paint_composition_cutout(
+        &mut self,
+        surface: &WindowCompositionSurface,
+        hitbox: &Hitbox,
+    ) {
+        self.paint_cutout(hitbox, crate::NativeViewId::for_cutout(surface.id()));
+        self.next_frame
+            .fast_composition_input
+            .anchors
+            .insert(hitbox.id, surface.id());
+    }
+
+    fn paint_cutout(&mut self, hitbox: &Hitbox, id: crate::NativeViewId) {
         self.invalidator.debug_assert_paint();
         let bounds = self.snap_bounds(hitbox.bounds);
         let content_mask = self.snapped_content_mask();
@@ -975,16 +1071,12 @@ impl Window {
             .scene
             .insert_primitive(crate::PaintNativeView {
                 order: 0,
-                id: crate::NativeViewId::for_cutout(surface.id()),
+                id,
                 hitbox_id: hitbox.id,
                 bounds,
                 content_mask,
                 background: crate::Hsla::transparent_black(),
             });
-        self.next_frame
-            .fast_composition_input
-            .anchors
-            .insert(hitbox.id, surface.id());
     }
 }
 
@@ -2607,10 +2699,16 @@ pub(crate) mod tests {
     impl Render for Button {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             self.builds.set(self.builds.get() + 1);
-            div()
+            let button = div()
                 .size(px(20.))
                 .bg(crate::red())
-                .cursor(crate::CursorStyle::PointingHand)
+                .cursor(crate::CursorStyle::PointingHand);
+            #[cfg(windows)]
+            let button = crate::InteractiveElement::window_control_area(
+                button,
+                crate::WindowControlArea::Max,
+            );
+            button
         }
     }
 
@@ -2674,6 +2772,15 @@ pub(crate) mod tests {
             cx.update_window(window.into(), |_, window, cx| {
                 window.draw(cx).clear(cx);
                 let overlay = window.fast_composition.0.borrow().overlay_surface;
+                #[cfg(windows)]
+                super::with_caption_regions(&window.rendered_frame, |regions| {
+                    let center = crate::point(px(10.), px(10.));
+                    let (button, area) = regions.next().expect("caption over the page");
+                    assert_eq!(area, Some(crate::WindowControlArea::Max));
+                    assert!(button.contains(&center));
+                    let (page, area) = regions.next().expect("page below the caption");
+                    assert!(area.is_none() && page.contains(&center));
+                });
                 let hit = super::hit_test(&window.rendered_frame, crate::point(px(10.), px(10.)))
                     .unwrap();
                 let painted = surface_of_each_operation(window)
