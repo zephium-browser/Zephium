@@ -16,6 +16,8 @@ pub enum RunAsk {
     Continue(Key),
     Inspect(Key),
     Steer(Key, String),
+    /// They reply to what a finished answer asked. It changes in place.
+    Reply(Key, String),
     Pause(Key),
     Stop(Key),
     Allow(Key, ResourceId),
@@ -40,6 +42,7 @@ impl RunAsk {
             Self::Continue(k)
             | Self::Inspect(k)
             | Self::Steer(k, _)
+            | Self::Reply(k, _)
             | Self::Pause(k)
             | Self::Stop(k)
             | Self::Allow(k, _)
@@ -303,7 +306,7 @@ impl Book {
                 let written = runs.answer_on(card, &url, &words).await;
                 return written.map(|()| None).map_err(refusal);
             }
-            Start(_) | Continue(_) => {}
+            Start(_) | Continue(_) | Reply(..) => {}
             #[cfg(debug_assertions)]
             Script(..) => {}
             Inspect(k) => {
@@ -415,7 +418,11 @@ impl Book {
             if let Some(error) = old.error {
                 return Err(refusal(error));
             }
-            if old.state.closed() {
+            let open = match ask {
+                Reply(..) => old.state == TaskState::Done,
+                _ => !old.state.closed(),
+            };
+            if !open {
                 return Err(Refusal::Stale);
             }
         }
@@ -435,7 +442,8 @@ impl Book {
                 runs.start_request(request, base.ok_or(Refusal::Scope)?)
                     .await,
             ),
-            Continue(k) => (String::new(), runs.continue_run(k).await),
+            Continue(k) => (String::new(), runs.continue_run(k, None).await),
+            Reply(k, words) => (String::new(), runs.continue_run(k, Some(words)).await),
             #[cfg(debug_assertions)]
             Script(script, request, resume) => (
                 request.words.clone(),

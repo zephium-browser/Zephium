@@ -107,6 +107,10 @@ pub enum Section {
         /// The pages of the things in the head, one for each column.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         heads: Vec<Citation>,
+        /// They are told and not measured, a reason for and one against each,
+        /// and this is true of all of them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        told: Option<Words>,
     },
     Items {
         items: Vec<Item>,
@@ -778,6 +782,10 @@ fn fenced(info: &str, body: &str, pages: &Pages) -> Vec<Part> {
             }
             Some(Section::Parts { parts })
         }
+        "each" => match each::read(body, pages) {
+            Some(each) => Some(each),
+            None => return read(body, pages),
+        },
         "note" => {
             let text = unpaged(body);
             (!text.trim().is_empty()).then(|| Section::Note {
@@ -1212,6 +1220,7 @@ impl Page {
                         rows,
                         pick,
                         heads,
+                        told: None,
                     });
                 }
             }
@@ -1410,12 +1419,13 @@ fn grounded(mut section: Section, pages: &Pages) -> Option<Section> {
             rows,
             heads,
             pick,
+            told: of_all,
         } => {
             if columns.len() < 2 {
                 return Some(section);
             }
             let places = pages.places(rows, heads);
-            let proves = pages.speak_of(rows, heads, *pick);
+            let proves = of_all.is_none() && pages.speak_of(rows, heads, *pick);
             let mut told = vec![false; columns.len()];
             for (row, places) in rows.iter_mut().zip(places) {
                 for (i, mut place) in (1..).zip(places) {
@@ -1433,7 +1443,7 @@ fn grounded(mut section: Section, pages: &Pages) -> Option<Section> {
             if !told.contains(&true) {
                 return None;
             }
-            if pages.settled {
+            if pages.settled && of_all.is_none() {
                 lone(&mut told, rows, pick.is_some() || !heads.is_empty());
             }
             // What was asked of every thing and answered for none goes. A
@@ -1441,10 +1451,12 @@ fn grounded(mut section: Section, pages: &Pages) -> Option<Section> {
             if pick.is_some() || !heads.is_empty() {
                 rows.retain(|r| r.cells[1..].iter().any(|c| !c.is_empty()));
             } else {
-                let mut kept = told.iter().enumerate().map(|(i, told)| i == 0 || *told);
+                // What speaks for a thing and what against keep their places.
+                let keeps = |(i, told): (usize, &bool)| i == 0 || *told || of_all.is_some();
+                let mut kept = told.iter().enumerate().map(keeps);
                 columns.retain(|_| kept.next().unwrap_or(true));
                 for row in rows.iter_mut() {
-                    let mut kept = told.iter().enumerate().map(|(i, told)| i == 0 || *told);
+                    let mut kept = told.iter().enumerate().map(keeps);
                     row.cells.retain(|_| kept.next().unwrap_or(true));
                 }
                 // A line that is no thing says nothing without its value, and
@@ -1511,9 +1523,11 @@ impl Section {
                 rows,
                 pick,
                 heads,
+                told,
             } => {
                 let heads = heads.is_empty() || heads.len() == columns.len();
                 heads
+                    && told.as_ref().is_none_or(|w| w.is_empty() || line(w))
                     && (1..=8).contains(&columns.len())
                     && pick.is_none_or(|i| (1..columns.len()).contains(&usize::from(i)))
                     && columns.iter().all(|c| maybe(c, 64))
@@ -1573,6 +1587,25 @@ impl Section {
                 .map(|f| format!("{}: {}", f.label, plainly(&f.value)))
                 .collect::<Vec<_>>()
                 .join("\n"),
+            Self::Grid {
+                rows,
+                told: Some(all),
+                ..
+            } => {
+                let one = |r: &Row| {
+                    let [name, good, bad] = [0, 1, 2].map(|i| r.cells.get(i).map(|c| plainly(c)));
+                    let of = |says: &str, words: Option<String>| {
+                        let words = words.filter(|w| !w.is_empty());
+                        words.map(|w| format!("\n{says}: {w}")).unwrap_or_default()
+                    };
+                    let picked = if r.picked { " (recommended)" } else { "" };
+                    let name = name.unwrap_or_default();
+                    format!("{name}{picked}{}{}", of("For", good), of("Against", bad))
+                };
+                let all = (!all.is_empty()).then(|| format!("All of them: {}", plainly(all)));
+                let lines = rows.iter().map(one).chain(all);
+                lines.collect::<Vec<_>>().join("\n")
+            }
             Self::Grid {
                 columns,
                 rows,
@@ -1675,7 +1708,7 @@ pub(crate) fn doubtful(words: &str, pages: &Pages) -> Vec<String> {
 }
 
 /// A name set in bold, whatever pages stand behind it.
-fn is_bold(name: &[Span]) -> bool {
+pub(super) fn is_bold(name: &[Span]) -> bool {
     name.iter().any(|s| matches!(s, Span::Strong(_)))
         && (name.iter()).all(|s| matches!(s, Span::Strong(_)) || s.page().is_some())
 }

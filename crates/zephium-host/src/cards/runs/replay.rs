@@ -364,7 +364,7 @@ impl Scripted {
         let input = resume.map_or(Ok(request), Err);
         Ok(runs
             .launch(
-                input.map(|request| (request, 0)),
+                input.map(|request| (request, 0)).map_err(|key| (key, None)),
                 model(self.0.clone()),
                 selected,
             )

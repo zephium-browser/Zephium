@@ -32,6 +32,8 @@ pub enum Stands {
         drawn: Option<u16>,
         /// The table they are from.
         table: u16,
+        /// They are told and not measured, and this is true of all of them.
+        each: Option<Words>,
     },
     /// One thing to see: a film, a book, a place.
     Work {
@@ -201,7 +203,9 @@ impl Layout {
                     Section::Title { text } if out.head.is_none() => out.head = Some(text.clone()),
                     // What it asks at its end is no part of what it says.
                     Section::Text { words }
-                        if Some(block.id) == last && !out.words.is_empty() && asks(words) =>
+                        if Some(block.id) == last
+                            && !out.words.is_empty()
+                            && ends_asking(words) =>
                     {
                         out.asks = Some(words.clone());
                     }
@@ -259,6 +263,7 @@ struct Found {
     pick: Option<usize>,
     /// The table the things are from.
     table: u16,
+    each: Option<Words>,
     shows: Vec<Shows>,
     facts: Vec<(String, Known)>,
     further: Vec<Item>,
@@ -317,6 +322,7 @@ impl Found {
                 rows,
                 pick: None,
                 heads,
+                told: None,
             } if self.facts.is_empty()
                     && columns.len() > 2
                     // Two things of which one value is left are still two.
@@ -355,6 +361,9 @@ impl Found {
             }
             Section::Grid { .. } if self.things.is_empty() => {
                 (self.things, self.pick) = things(section, pages);
+                if let Section::Grid { told, .. } = section {
+                    self.each.clone_from(told);
+                }
                 self.table = id;
                 return !self.things.is_empty();
             }
@@ -509,6 +518,7 @@ impl Found {
                 things: telling(things),
                 drawn: self.drawn,
                 table: self.table,
+                each: self.each,
             }
         } else if !self.days.is_empty() {
             left(&[&shows, &facts, &further, &drawn, &fact]);
@@ -606,6 +616,17 @@ fn repeats(known: &Known, head: &str) -> Option<String> {
 fn asks(words: &Words) -> bool {
     let said = spoken(words);
     said.trim_end().ends_with(['?', '？', '؟'])
+}
+
+/// The same of its last words, where a short one on why it asks may follow.
+fn ends_asking(words: &Words) -> bool {
+    const WHY: usize = 60;
+    let said = spoken(words);
+    let (question, why) = said.split_once(['?', '？', '؟']).unwrap_or_default();
+    asks(words)
+        || question.split_whitespace().count() > 3
+            && !question.contains(". ")
+            && why.chars().count() <= WHY
 }
 
 /// Whether a table lists what waits for them on pages of their own.
@@ -769,6 +790,7 @@ fn things(section: &Section, pages: &Pages) -> (Vec<Thing>, Option<usize>) {
         rows,
         pick,
         heads,
+        told,
     } = section
     else {
         return Default::default();
@@ -809,7 +831,7 @@ fn things(section: &Section, pages: &Pages) -> (Vec<Thing>, Option<usize>) {
         .or_else(|| rows.iter().position(|r| r.picked));
     // A table of anything else, such as hours or costs, is no choice.
     let paged = things.iter().filter(|t| t.page.is_some()).count();
-    if things.len() < 2 || picked.is_none() && paged < 2 {
+    if things.len() < 2 || picked.is_none() && paged < 2 && told.is_none() {
         return Default::default();
     }
     for i in 0..things.len() {
@@ -1088,6 +1110,12 @@ mod tests {
         assert!(matches!(got.stands, Stands::Choice { .. }));
         assert_eq!(got.rest, [102, 104]);
         assert_eq!(spoken(&got.asks.unwrap()), "What is your budget?");
+        let asked = |end: &str| {
+            let words = format!("# Take it\n\nIt is quiet.\n\n{end}");
+            laid(&words, &cards(), "").asks.is_some()
+        };
+        assert!(asked("Do you play at night? That would change my choice."));
+        assert!(!asked("Not sure? Take the small one."));
     }
 
     #[test]

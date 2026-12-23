@@ -1213,7 +1213,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             Ok(e) => e,
             Err(e) => {
                 let interrupted = turn.received == 0 && safe(&partial, 32768);
-                if interrupted && !partial.is_empty() {
+                let whole = !self.state.chat.renews;
+                if interrupted && whole && !partial.is_empty() {
                     self.write(&partial).await?;
                     self.state.chat.page = partial.clone();
                     self.state
@@ -1245,7 +1246,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.state.chat.conclude = true;
                     return Ok(());
                 }
-                if self.has_answer() {
+                // The one from before their reply is no answer to it.
+                let stale = self.state.chat.renews && !self.written;
+                if self.has_answer() && !stale {
                     return self.complete().await;
                 }
                 return Err(e);
@@ -1287,7 +1290,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let answers = !turn.gathers && !text.trim().is_empty();
         let bare = answers && !turn.last && self.unread() && speech::composes(text);
         // What was only to be completed stays, unless all of it came again.
-        let kept = self.state.chat.filling && !speech::composes(text);
+        let chat = &self.state.chat;
+        let kept = chat.filling && !chat.renews && !speech::composes(text);
         if answers && !bare && !kept {
             self.write(text).await?;
             self.state.chat.page = answer::written::whole(text, 32 * 1024).to_owned();

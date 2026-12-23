@@ -37,6 +37,7 @@ pub fn taken<'a>(sections: impl IntoIterator<Item = &'a Section>) -> BTreeMap<Ci
                 rows,
                 pick,
                 heads,
+                ..
             } => {
                 let across = pick.is_some() || !heads.is_empty();
                 for row in rows {

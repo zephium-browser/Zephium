@@ -50,6 +50,9 @@ struct Before {
     block: Block,
     chose: bool,
     gone: bool,
+    /// All of it, where their reply had the whole answer written again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    all: Vec<Block>,
 }
 
 const BACK: usize = 12;
@@ -105,11 +108,40 @@ impl Answer {
         out.into()
     }
 
+    /// Keeps it as it is, since all of it is about to be written again. What
+    /// they changed or settled on was in the one before.
+    pub(crate) fn turns(&mut self) {
+        if let Some(block) = self.blocks.first().cloned() {
+            self.hands.before = vec![Before {
+                at: 0,
+                block,
+                chose: std::mem::take(&mut self.hands.chose),
+                gone: false,
+                all: self.blocks.clone(),
+            }];
+        }
+    }
+
+    /// Whether nothing was written since [`Self::turns`].
+    pub(crate) fn unturned(&self) -> bool {
+        self.earlier().is_some_and(|before| *before == *self.blocks)
+    }
+
+    /// As it was before all of it was written again, while it still can be.
+    pub(crate) fn earlier(&self) -> Option<&[Block]> {
+        let mut before = self.hands.before.iter().rev();
+        before.find_map(|b| (!b.all.is_empty()).then_some(b.all.as_slice()))
+    }
+
     pub(crate) fn by_hand(&mut self, change: &Hand) -> Result<()> {
         let (id, chose) = match change {
             Hand::Back => {
                 let was = self.hands.before.pop().ok_or(Error::Missing)?;
                 self.hands.chose = was.chose;
+                if !was.all.is_empty() {
+                    self.blocks = was.all;
+                    return Ok(());
+                }
                 match self.blocks.iter_mut().find(|b| b.id == was.block.id) {
                     Some(block) => *block = was.block,
                     None if was.gone => {
@@ -153,6 +185,7 @@ impl Answer {
             block: was,
             chose: self.hands.chose,
             gone: !keeps,
+            all: vec![],
         });
         self.hands.chose = chose;
         let over = self.hands.before.len().saturating_sub(BACK);
@@ -283,6 +316,7 @@ impl Section {
                 rows,
                 pick,
                 heads,
+                ..
             } => {
                 if let Some(at) = rows.iter().position(|r| is(&r.cells[0], name)) {
                     rows.remove(at);

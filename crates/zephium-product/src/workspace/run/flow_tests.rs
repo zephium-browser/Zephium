@@ -910,6 +910,71 @@ async fn a_text_they_asked_for_is_a_note_of_theirs() {
 }
 
 #[tokio::test]
+async fn a_reply_to_what_it_asks_changes_the_answer_where_it_stands() {
+    let said = |head: &str, text: &str, end: &str| {
+        let said = format!("# {head}\n\n```note Kettle talk\n{text}\n```\n\n{end}");
+        (0, vec![("say", json!(said))])
+    };
+    let first = said(
+        "Your talk",
+        "Good morning to all of you.",
+        "How long is it?",
+    );
+    let (_dir, service, mut run, lead, script) = run(vec![first]).await;
+    run.state.sources = vec![page("Kettle 1 costs $19.50.")];
+    through(&mut run, &lead).await;
+    let (key, card) = (run.key(), run.state.card);
+    let first = run.answer().blocks().to_vec();
+    drop(run);
+
+    // Until there is another, the one they had stands.
+    let mut run = service.reply(key, "Half a minute".into()).await.unwrap();
+    assert!(!run.state.status.closed() && *run.answer().blocks() == *first);
+    run.command(Command::Pause).await.unwrap();
+    run.save().await.unwrap();
+    assert_eq!(run.state.status, TaskState::Done);
+    assert!(*run.answer().blocks() == *first && !run.answer().goes_back());
+    drop(run);
+
+    let second = said("Your short talk", "Good morning.", "");
+    script.0.lock().unwrap().push(second);
+    let mut run = service.reply(key, "Half a minute".into()).await.unwrap();
+    through(&mut run, &lead).await;
+    assert!(run.state.card == card && *run.answer().blocks() != *first);
+    let told = {
+        let turns = script.1.lock().unwrap();
+        serde_json::to_string(&turns.last().unwrap().messages).unwrap()
+    };
+    assert!(told.contains("Your talk") && told.contains("Half a minute"));
+    // The text lies in the same note, and all of it can be had back.
+    let scope = key.scope();
+    let canvas = service.product.snapshot(scope).await.unwrap().canvas;
+    let notes = canvas
+        .unwrap()
+        .cards
+        .into_iter()
+        .filter_map(|c| match c.kind {
+            CardKind::Note(id) => Some(id),
+            _ => None,
+        });
+    let notes: Vec<_> = notes.collect();
+    let View::Resource(note) = (service.product.read(scope, Query::Resource(notes[0])))
+        .await
+        .unwrap()
+    else {
+        panic!("no note")
+    };
+    let zephium_core::resources::ResourceContent::Note { document } = &note.draft.content else {
+        panic!("no text")
+    };
+    let text = document.plain_text();
+    assert!(notes.len() == 1 && text.contains("Good morning.") && !text.contains("all of you"));
+    run.state.answer.by_hand(&answer::Hand::Back).unwrap();
+    assert!(*run.answer().blocks() == *first);
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn what_only_they_know_is_asked_while_the_work_goes_on() {
     let (_dir, service, mut run, lead, script) = run(vec![
         (

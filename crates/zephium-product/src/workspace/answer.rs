@@ -1,6 +1,7 @@
 //! An ordered, revisable document. A formula is a short postfix program over
 //! exact decimals, without jumps, recursion or calls.
 mod days;
+mod each;
 mod hands;
 mod known;
 pub(crate) mod layout;

@@ -16,7 +16,7 @@ pub(in crate::workspace) fn ask(
     unsold: &[String],
     unmarked: bool,
 ) -> String {
-    let mut text = "Read your page once more, as someone who will act on it, against what you read. Wrong is a figure, name, date or condition nobody states and you do not know for certain, a feature given to the wrong thing, a value that does not answer its column or label, a claim turned around, a choice that what you read speaks against. A sum from their figures is right if the arithmetic is.".to_owned();
+    let mut text = "Read your page once more, as someone who will act on it, against what you read. Wrong is a figure, name, date or condition nobody states and you do not know for certain, a feature given to the wrong thing, a value that does not answer its column or label, your own opinion where a value belongs, a claim turned around, a choice that what you read speaks against. A sum from their figures is right if the arithmetic is.".to_owned();
     if !doubtful.is_empty() {
         text.push_str(" These lines hold figures found nowhere you looked; what you know for certain may stand:\n");
         for line in doubtful {

@@ -154,7 +154,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         let blocks = self.answer().blocks();
         let words = &self.state.request.words;
-        let layout::Stands::Choice { things, .. } =
+        let layout::Stands::Choice { things, each, .. } =
             layout::Layout::of(blocks, &self.state.sources, words).stands
         else {
             return None;
@@ -165,6 +165,28 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             places.map(|(label, _)| format!("{}: {label}", thing.name))
         });
         let empty: Vec<String> = empty.take(MOST_GAPS).collect();
+        if each.is_some() {
+            return (!empty.is_empty()).then(|| {
+                format!(
+                    "One side of these is missing, or a figure in it stands on no page you named for it:\n- {}\nThere is something for and something against everything, and they have to see both. Look up what you need for it, all at once, then write the whole answer again. They see only what you write then, so not a word about this.",
+                    empty.join("\n- ")
+                )
+            });
+        }
+        // A table of sentences is none.
+        let said = things.iter().flat_map(|t| &t.places);
+        let said: Vec<usize> = said
+            .filter_map(|(_, place)| match place {
+                answer::Place::Known(known) => Some(answer::spoken(known.words())),
+                answer::Place::Said(words) => Some(answer::spoken(words)),
+                answer::Place::Empty => None,
+            })
+            .map(|words| words.split_whitespace().count())
+            .collect();
+        let long = said.iter().filter(|n| **n > VALUE).count();
+        if long * 2 > said.len() {
+            return Some("Most of your table are sentences, so it is no table. Write the whole answer again and tell each of them instead, with ```each: its name and page, the one reason for it, the one against it, and in one line what is true of all of them. If a few figures decide after all, keep the table, with those alone. They see only what you write then, so not a word about this.".into());
+        }
         // A value or two is put right in the second look.
         let pages = self.paper();
         written::read(&self.state.chat.page, &pages);
@@ -226,6 +248,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 /// pages nobody has read.
 const HELD: usize = 600;
 const MOST_GAPS: usize = 8;
+/// A value has no more words than these.
+const VALUE: usize = 6;
 const FEW_GUESSES: usize = 3;
 const MOST_GUESSES: usize = 24;
 const LOOK_FIRST: &str = "Not yet. What you began rests on nothing you read, and nobody has seen it. Look first, as far as this needs: at those who make it, those who use it, those who measured it. Then write it whole. Only if they gave you all it takes, or it cannot be found, write it as it is, and say what you could not find out.";
@@ -233,7 +257,7 @@ const LOOK_FIRST: &str = "Not yet. What you began rests on nothing you read, and
 /// Whether this lays out what is on sale, on the way, due or to be shown:
 /// forms whose every value is a page's.
 pub(super) fn composes(text: &str) -> bool {
-    const FORMS: [&str; 5] = ["parts", "days", "costs", "facts", "waits"];
+    const FORMS: [&str; 6] = ["parts", "days", "costs", "facts", "waits", "each"];
     let form = |line: &str| {
         let fence = line.strip_prefix("```");
         let name = fence.and_then(|f| f.split_whitespace().next());

@@ -28,6 +28,10 @@ pub(super) struct Conversation {
     /// It was told once to answer before it offers a way there.
     #[serde(default)]
     pub early: bool,
+    /// They replied to what the finished answer asked, and it is gone through
+    /// again with that. Until it is written whole, it stands as it was.
+    #[serde(default)]
+    pub renews: bool,
     /// The answer as it was written.
     #[serde(default)]
     pub page: String,
@@ -360,7 +364,36 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         chat.corrections = self.state.corrections.len();
         chat.bound(150 * 1024)
     }
+
+    /// Takes in the reply to what the answer asked at its end.
+    pub(super) fn take_reply(&mut self, words: String) -> Result<()> {
+        use WorkModelPart::Text;
+        // What they changed in it themselves was never told.
+        let now = match self.answer().goes_back() {
+            true => Some(self.state.lines(AS_IT_STANDS.into())?),
+            false => None,
+        };
+        let boundary = PageDataBoundary::for_run(self.key().run.bytes());
+        let mut parts = vec![Text(words.clone())];
+        parts.extend(now.map(|now| Text(boundary.evidence(now))));
+        parts.push(Text(REPLIED.into()));
+        self.state.corrections.push(words);
+        self.append_results()?;
+        let chat = &mut self.state.chat;
+        // It came as one message with what it is for.
+        if matches!(chat.messages.last(), Some(WorkModelMessage::User(_))) {
+            chat.messages.pop();
+        }
+        chat.messages.push(WorkModelMessage::User(parts));
+        (chat.renews, chat.filling, chat.conclude) = (true, true, false);
+        self.state.answer.turns();
+        Ok(())
+    }
 }
+
+const AS_IT_STANDS: &str =
+    "The answer as it stands now, with what they changed in it themselves:\n";
+const REPLIED: &str = "That is their reply to what you asked at the end. Go through the answer with it: look up what it changes and what you do not have yet, and keep what still holds, with its pages. Then write the whole answer again as if you had known it from the start, in the same form if that still fits. It takes the place of the one that stands there, so say nothing of a change, and do not ask the same again.";
 
 #[cfg(test)]
 mod tests {
