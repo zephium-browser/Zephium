@@ -315,6 +315,9 @@ impl Walk<'_> {
         let mut quiet = true;
         for n in 0..3 {
             quiet &= self.at(n).update(|s, _, _| s.notices.quiet())?;
+            // The inventory above was taken while covered. Only presenting a
+            // live document and sampling its scroll need a visible window.
+            self.front(n).await?;
             let name = format!("33-restored-{n}");
             self.at(n).picture(&name, None).await?;
         }
@@ -322,11 +325,25 @@ impl Walk<'_> {
         let read = (0..3).find_map(|n| {
             let found = self.at(n).update(|s, _, _| {
                 let id = s.place.card()?;
-                s.page_state(id)?.url.ends_with("/long").then_some(id)
+                s.store
+                    .state
+                    .canvas
+                    .addresses
+                    .get(&id)?
+                    .ends_with("/long")
+                    .then_some(id)
             });
             Some((n, found.ok()??))
         });
         if let Some((n, page)) = read {
+            self.front(n).await?;
+            self.at(n)
+                .wait("restored live page", |s| {
+                    s.page_state(page)
+                        .is_some_and(|p| p.url.ends_with("/long") && !p.loading)
+                        && s.pages.borrow().presented(page)
+                })
+                .await?;
             let at = self.at(n).host()?.borrow().position(page)?;
             let at = tokio::time::timeout(Duration::from_secs(5), at).await??;
             observed(

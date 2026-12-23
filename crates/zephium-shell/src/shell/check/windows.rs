@@ -230,6 +230,28 @@ impl Walk<'_> {
         Ok(window)
     }
 
+    async fn cover(&mut self, from: usize, to: usize) -> Result<()> {
+        // Put the source entirely behind our own destination, including
+        // its rounded corners. Windows may keep composing a covered HWND.
+        system::place(self.eyes[from].handle, [40., 40., 920., 620.], self.cx)?;
+        system::place(self.eyes[to].handle, [0., 0., 1200., 900.], self.cx)?;
+        self.front(to).await?;
+        #[cfg(target_os = "macos")]
+        {
+            let start = Instant::now();
+            while self.at(from).update(|_, w, _| w.is_visible())?
+                && start.elapsed() < Duration::from_secs(3)
+            {
+                self.pause(35).await;
+            }
+            record(
+                "source fully covered",
+                !self.at(from).update(|_, w, _| w.is_visible())?,
+            );
+        }
+        Ok(())
+    }
+
     /// Brings a window to the front, as a press on it does.
     async fn front(&mut self, window: usize) -> Result<()> {
         let handle = self.eyes[window].handle;

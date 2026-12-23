@@ -405,6 +405,7 @@ pub struct Shell {
     captures: HashMap<CardId, Task<()>>,
     decoding: HashMap<CardId, Task<()>>,
     visible: Vec<CardId>,
+    window_visible: bool,
     details_at_rest: Option<gpui::Subscription>,
     details: Vec<CardId>,
     focus_note: Option<CardId>,
@@ -535,12 +536,10 @@ impl Shell {
             cx.new(|cx| Canvas::new(Scene::default(), painter, style, 96 << 20, window, cx));
         let mut subs = vec![cx.subscribe_in(&canvas, window, Self::canvas_intent)];
         subs.push(cx.subscribe_in(&canvas, window, Self::visible_cards));
-        #[cfg(windows)]
         subs.push(
-            cx.observe_window_visibility(window, |s: &mut Self, visibility, _, cx| {
-                if !visibility.is_visible() {
-                    s.voice_blur(cx);
-                }
+            cx.observe_window_visibility(window, |s: &mut Self, visibility, window, cx| {
+                s.set_window_visible(visibility.is_visible(), cx);
+                s.account_time(window);
             }),
         );
         // A covered or inactive window may lose its live pages for a while:
@@ -719,6 +718,7 @@ impl Shell {
             captures: Default::default(),
             decoding: Default::default(),
             visible: Vec::new(),
+            window_visible: window.is_visible(),
             details_at_rest: None,
             details: Vec::new(),
             focus_note: None,
@@ -1049,8 +1049,27 @@ impl Shell {
         }
     }
 
+    fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.window_visible = visible;
+        self.canvas
+            .update(cx, |c, cx| c.set_window_visible(visible, cx));
+        if !visible {
+            self.top.jump(self.top.target());
+            self.dock.jump(self.dock.target());
+            for opening in [
+                &mut self.tools.kept,
+                &mut self.tools.out,
+                &mut self.tools.aside,
+            ] {
+                opening.jump(opening.heads_open());
+            }
+            #[cfg(windows)]
+            self.voice_blur(cx);
+        }
+    }
+
     fn reduce(&self) -> bool {
-        self.look.reduce_motion
+        !self.window_visible || self.look.reduce_motion
     }
 
     /// How long the canvas takes to travel, for slowed-down previews.

@@ -864,7 +864,7 @@ async fn offers_and_reports_are_bound_to_the_granted_client() {
         .await,
         "run",
     );
-    call(
+    let first = call(
         &owner,
         Name::Report,
         json!({"state":"needs","run":run,"line":"Which language?"}),
@@ -881,6 +881,32 @@ async fn offers_and_reports_are_bound_to_the_granted_client() {
         panic!()
     };
     assert_eq!(page.rows[0].line, "Which language?");
+    let task = page.rows[0].task;
+    let q = p.task_question(s, task).await.unwrap().unwrap();
+    assert_eq!(q.id.to_string(), named(&first, "question"));
+    assert!(owner
+        .call(
+            Name::Report,
+            json!({"state":"needs","run":run,"line":"Which dialect?"})
+        )
+        .await
+        .is_err());
+    call(
+        &owner,
+        Name::Collect,
+        json!({"run":run,"question":q.id,"withdraw":true}),
+    )
+    .await;
+    assert!(p.task_question(s, task).await.unwrap().is_none());
+    let WorkView::Standing(standing) = p.work(s, WorkRead::Standing).await.unwrap() else {
+        panic!()
+    };
+    assert!(standing.rows.iter().all(|row| row
+        .happened
+        .iter()
+        .chain(&row.waits)
+        .chain(&row.moves)
+        .all(|fact| !fact.line.contains("Which language?"))));
     call(
         &owner,
         Name::Report,
@@ -891,7 +917,26 @@ async fn offers_and_reports_are_bound_to_the_granted_client() {
         panic!()
     };
     assert_eq!(page.rows[0].line, "Which dialect?");
+    let late = PersonalAnswer::Words("The previous one".into());
+    assert_eq!(
+        p.answer_task(s, task, q.id, late).await,
+        Err(AnswerError::Closed)
+    );
+    let q = p.task_question(s, task).await.unwrap().unwrap();
+    p.answer_task(
+        s,
+        task,
+        q.id,
+        PersonalAnswer::Words("The second one".into()),
+    )
+    .await
+    .unwrap();
     f.control.revoke(&id.to_string(), s.space).unwrap();
+    assert!(p.task_question(s, task).await.unwrap().is_none());
+    assert!(owner
+        .call(Name::Collect, json!({"run":run,"question":q.id}))
+        .await
+        .is_err());
     assert!(owner
         .call(
             Name::Report,
@@ -1336,4 +1381,95 @@ async fn workspace_turn(
     assert_eq!(plan.rows[0].state, WorkState::Review);
     assert!(f.product.session_results(key).await.is_ok());
     f.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn only_the_owner_collects_a_personal_answer_once() {
+    let f = Fixture::new().await;
+    let grant = f.grant(true);
+    let owner = f.program("Editor", grant.clone(), None).await;
+    let other = f.program("Other", f.grant(true), None).await;
+    let run = named(
+        &call(
+            &owner,
+            Name::Report,
+            json!({"state":"working","line":"Preparing"}),
+        )
+        .await,
+        "run",
+    );
+    let id = ResourceId::parse(&run).unwrap();
+    let ask =
+        json!({"state":"needs","run":run,"line":"Publish everything?","choices":["No","Yes"]});
+    assert!(other.call(Name::Report, ask.clone()).await.is_err());
+    let first = call(&owner, Name::Report, ask.clone()).await;
+    assert_eq!(first, call(&owner, Name::Report, ask).await);
+    let q = f.product.task_question(f.scope, id).await.unwrap().unwrap();
+    let poll = json!({"run":run,"question":q.id});
+    assert_eq!(
+        named(&call(&owner, Name::Collect, poll.clone()).await, "pending"),
+        q.id.to_string()
+    );
+    let answer = |a| f.product.answer_task(f.scope, id, q.id, a);
+    for invalid in [
+        PersonalAnswer::Choice(2),
+        PersonalAnswer::Words(" ".into()),
+        PersonalAnswer::Words("a".repeat(4097)),
+        PersonalAnswer::Words("a\u{202e}".into()),
+    ] {
+        assert_eq!(answer(invalid).await, Err(AnswerError::Invalid));
+    }
+    answer(PersonalAnswer::Choice(1)).await.unwrap();
+    assert_eq!(
+        answer(PersonalAnswer::Choice(0)).await,
+        Err(AnswerError::AlreadyAnswered)
+    );
+    assert!(
+        f.product
+            .task_question(f.scope, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .answered
+    );
+    assert!(other.call(Name::Collect, poll.clone()).await.is_err());
+    assert!(owner
+        .call(
+            Name::Collect,
+            json!({"run":run,"question":q.id,"withdraw":true})
+        )
+        .await
+        .is_err());
+    let got = call(&owner, Name::Collect, poll.clone()).await;
+    assert_eq!(named(&got, "personal_choice"), "1");
+    assert_eq!(got.text.as_deref(), Some("Yes"));
+    assert!(got
+        .render(4096)
+        .split_once(zephium_control::reply::BELOW)
+        .unwrap()
+        .1
+        .contains("> Yes"));
+    assert!(owner.call(Name::Collect, poll).await.is_err());
+    assert!(f.screen.asks.lock().unwrap().is_none());
+    let next = call(
+        &owner,
+        Name::Report,
+        json!({"state":"needs","run":run,"line":"What should I change?"}),
+    )
+    .await;
+    let q = named(&next, "question");
+    let words = "  Keep   both.\nDon't publish.";
+    f.product
+        .answer_task(
+            f.scope,
+            id,
+            ResourceId::parse(&q).unwrap(),
+            PersonalAnswer::Words(words.into()),
+        )
+        .await
+        .unwrap();
+    let got = call(&owner, Name::Collect, json!({"run":run,"question":q})).await;
+    assert_eq!(got.text.as_deref(), Some(words));
+    assert!(got.said.iter().all(|s| !s.contains(words)));
+    assert_eq!(got.items[0].kind, "personal_words");
 }
