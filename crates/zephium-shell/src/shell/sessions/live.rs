@@ -471,19 +471,27 @@ impl Shell {
         change: agent::ConfigChange,
         cx: &mut Context<Self>,
     ) {
-        if let Some(live) = self.working.live.get(&card) {
-            let provider = live.provider.clone();
-            self.working.keep_set(&provider, &change);
-        }
-        self.session_layer.update(cx, |l, cx| {
-            l.change(card, |w| w.configured(&change), cx);
-        });
-        self.session_act(
-            card,
-            Action::Configure(change),
-            "This can be changed once it has its answer.",
-            cx,
-        );
+        let (Some(outside), Some(live)) =
+            (self.connected.outside.clone(), self.working.live.get(&card))
+        else {
+            return;
+        };
+        let (key, provider) = (live.key, live.provider.clone());
+        // The field says how it works, so it says it only once that is so.
+        cx.spawn(async move |this, cx| {
+            let done = outside.act(key, Action::Configure(change.clone())).await;
+            let _ = this.update(cx, |s, cx| {
+                if done.is_err() {
+                    return s.notice("This can be changed once it has its answer.", cx);
+                }
+                s.working.keep_set(&provider, &change);
+                s.session_layer.update(cx, |l, cx| {
+                    l.change(card, |w| w.configured(&change), cx);
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn session_act(

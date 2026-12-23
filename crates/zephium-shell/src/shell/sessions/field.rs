@@ -429,6 +429,7 @@ impl Shell {
             mode: w.mode.clone(),
         });
         let works = work.is_some_and(Work::works);
+        let stops = works || work.is_some_and(|w| w.request().is_some());
         let steers = work.is_some_and(|w| w.can.steer);
         let queued: Vec<_> = work.map(|w| w.queued.clone()).unwrap_or_default();
         let given = field.given.clone();
@@ -542,7 +543,7 @@ impl Shell {
                         .on_press(later),
                 )
             })
-            .child(if works && !typed {
+            .child(if stops && !typed {
                 Button::icon("session-stop", Sign::Stop, "Stop")
                     .kind(ButtonKind::Usual)
                     .size(ButtonSize::Medium)
