@@ -1184,7 +1184,28 @@ impl Host {
     }
 }
 
-#[cfg(any(feature = "measure", all(debug_assertions, feature = "check-app")))]
+/// A press on a page and its release, ready to be sent.
+pub struct Tap {
+    page: Rc<Page>,
+    x: f64,
+    y: f64,
+}
+
+impl Tap {
+    pub fn send(self) {
+        let _ = Page::click(&self.page, self.x, self.y, true);
+    }
+}
+
+impl Host {
+    /// `x` and `y` are from the top left of the page as it is drawn. A page in
+    /// a window of its own takes only the pointer the system gives it.
+    pub(super) fn tap(&self, x: f64, y: f64, _: Placement) -> Option<Tap> {
+        let page = self.page.clone()?;
+        Some(Tap { page, x, y })
+    }
+}
+
 impl Page {
     fn click(page: &Rc<Self>, x: f64, y: f64, focus: bool) -> Result<()> {
         use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};

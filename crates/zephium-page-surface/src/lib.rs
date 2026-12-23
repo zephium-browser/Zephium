@@ -26,6 +26,7 @@ pub use platform::configure_frame;
 pub use platform::trace_press;
 #[cfg(all(windows, feature = "measure-overlay"))]
 pub use platform::OverlayState;
+pub use platform::Tap;
 #[cfg(target_os = "macos")]
 pub use platform::Veil;
 #[cfg(windows)]
@@ -556,6 +557,28 @@ impl PageSurface for Surface {
     }
 }
 
+impl Surface {
+    /// Whether a pinch over the page zooms the page. On the canvas it is the
+    /// canvas's. Elsewhere a page is never handed one.
+    pub fn pinch_zooms(&self, zooms: bool) {
+        #[cfg(target_os = "macos")]
+        self.native.pinch_zooms(zooms);
+        #[cfg(windows)]
+        let _ = zooms;
+    }
+
+    /// A press where the person pressed a picture of this page, at shares of
+    /// its width and height. Send it outside any borrow of the pages.
+    pub fn tap(&self, x: f64, y: f64) -> Option<Tap> {
+        let p = self.laid().filter(|_| self.shown)?;
+        let (x, y) = (x * p.bounds.width, y * p.bounds.height);
+        if !p.contains(p.bounds.x + x, p.bounds.y + y, &[]) {
+            return None;
+        }
+        self.native.tap(x, y, p)
+    }
+}
+
 #[cfg(feature = "measure")]
 impl Surface {
     #[cfg(target_os = "macos")]
@@ -600,6 +623,20 @@ impl Surface {
             .placement
             .ok_or_else(|| anyhow::anyhow!("missing placement"))?;
         ensure!(self.shown && p.scale == 1. && p.contains(p.bounds.x + x, p.bounds.y + y, &[]));
+        self.native.press(x, y)
+    }
+
+    /// Prepare a window press at a point of the window, however the page lies
+    /// there and however large it is drawn.
+    pub fn replay_press_at(&self, x: f64, y: f64) -> Result<Option<platform::Sent>> {
+        let p = self
+            .placement
+            .ok_or_else(|| anyhow::anyhow!("missing placement"))?;
+        ensure!(self.shown && p.contains(x, y, &[]), "no page there");
+        #[cfg(target_os = "macos")]
+        let (x, y) = self.native.from_window(x, y)?;
+        #[cfg(windows)]
+        let (x, y) = (x - p.bounds.x, y - p.bounds.y);
         self.native.press(x, y)
     }
 
