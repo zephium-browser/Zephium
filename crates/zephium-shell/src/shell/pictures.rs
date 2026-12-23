@@ -21,6 +21,7 @@ mod field;
 mod first;
 mod library;
 mod search;
+mod sessions;
 mod settings;
 mod tools;
 mod window;
@@ -84,6 +85,7 @@ const SCENES: &[(&str, Play)] = &[
     ("blank", blank::scenes),
     ("window", window::scenes),
     ("extensions", extensions::scenes),
+    ("sessions", sessions::scenes),
     ("added", extensions::places),
 ];
 

@@ -106,13 +106,7 @@ impl Shell {
             self.side.cursor = if self.side.outline.choice(id).all {
                 Some(MORE)
             } else {
-                self.store
-                    .state
-                    .canvas
-                    .outline
-                    .get(SHORT)
-                    .copied()
-                    .map(card_key)
+                self.outlined().get(SHORT).copied().map(card_key)
             };
             self.choose(
                 id,
@@ -126,19 +120,21 @@ impl Shell {
     }
 
     /// What lies in the workspace in front, in its order. A program from
-    /// outside is here while it works; what it left stands for itself.
-    fn outline(&self) -> std::borrow::Cow<'_, [CardId]> {
-        let all = &self.store.state.canvas.outline;
-        let gone = |id: &CardId| self.guest(*id).is_some_and(|guest| guest.is_none());
-        if all.iter().any(gone) {
-            all.iter().copied().filter(|id| !gone(id)).collect()
-        } else {
-            all.as_ref().into()
+    /// outside is here while it works; what it left stands for itself. An agent
+    /// that was put away, or that another went on from, is not here.
+    fn outlined(&self) -> std::borrow::Cow<'_, [CardId]> {
+        let all = &*self.store.state.canvas.outline;
+        let gone = |id: &CardId| {
+            self.working.away.contains(id) || self.guest(*id).is_some_and(|guest| guest.is_none())
+        };
+        match all.iter().any(gone) {
+            true => all.iter().filter(|id| !gone(id)).copied().collect(),
+            false => all.into(),
         }
     }
 
     pub(super) fn more_label(&self, id: WorkspaceId) -> Option<String> {
-        let len = self.outline().len();
+        let len = self.outlined().len();
         (len > SHORT).then(|| {
             if self.side.outline.choice(id).all {
                 "Show fewer".to_owned()
@@ -155,7 +151,7 @@ impl Shell {
         active: Option<CardId>,
     ) {
         let choice = self.side.outline.choice(id);
-        let outline = &self.outline();
+        let outline = &*self.outlined();
         if outline.is_empty() {
             return;
         }
@@ -168,10 +164,16 @@ impl Shell {
         if choice.all {
             row.inside = self.outline_rows(outline, &row.name);
         } else {
-            // Choose by recency, then keep the person's manual order.
+            // Whoever waits for an answer is never folded away. Then choose by
+            // recency, and keep the person's manual order.
             let mut ids = Vec::with_capacity(SHORT);
-            for &key in active
+            let waits = outline.iter().filter(|id| self.working.waits(**id));
+            let works = outline
                 .iter()
+                .filter(|id| self.working.chosen == Some(**id));
+            for &key in waits
+                .chain(works)
+                .chain(active.iter())
                 .chain(self.recent.iter())
                 .chain(outline.iter())
             {

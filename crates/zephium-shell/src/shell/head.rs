@@ -135,7 +135,9 @@ impl Shell {
             let room = room - private;
             // Less than this says nothing.
             let fits = room > size::control_l() * 2.;
-            let mut name = (fits && self.dock.target() > 0.5).then(|| self.workspace_name());
+            let over = self.session_layer.read(cx).whole.is_some();
+            let mut name =
+                (fits && !over && self.dock.target() > 0.5).then(|| self.workspace_name());
             let pad = space::s8();
             let step = text::title();
             // Alone it goes on until just before the field.
@@ -155,7 +157,9 @@ impl Shell {
             if name.is_some() {
                 head = head.bg(cx.look().tone.well.opacity(beside));
             }
-            head = head.children(name.map(|name| {
+            // What stands beside the name takes of its room, not of the field's.
+            let mut names = div().flex().items_center().min_w_0().max_w(room);
+            names = names.children(name.map(|name| {
                 div()
                     .opacity(beside)
                     .min_w_0()
@@ -167,7 +171,18 @@ impl Shell {
                     .text_color(cx.look().ink.primary)
                     .child(Name::new(name))
             }));
-            head = head.children(stands);
+            if over && self.dock.target() > 0.5 {
+                names = names.child(
+                    tool(
+                        "from-session",
+                        Sign::Canvas,
+                        "Back to the canvas",
+                        Command::Escape,
+                    )
+                    .help_keys("Esc"),
+                );
+            }
+            head = head.child(names).children(stands);
         }
         let shown = self.top.value().clamp(0., 1.);
         let card = self.front_card().and_then(|id| Some((id, self.card(id)?)));

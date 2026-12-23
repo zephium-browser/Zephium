@@ -712,6 +712,7 @@ impl AnswerLayer {
                 id,
                 language: language.clone().into(),
                 words: code.clone().into(),
+                wraps: false,
                 scale: s,
             }
             .into_any_element(),

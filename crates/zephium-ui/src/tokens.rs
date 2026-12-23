@@ -157,6 +157,19 @@ pub struct Status {
     pub bad: Tint,
 }
 
+/// What tells the parts of written code apart. Quiet on purpose: code is
+/// read, and most of it is words.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodeInks {
+    #[serde(deserialize_with = "colour")]
+    pub word: Hsla,
+    #[serde(deserialize_with = "colour")]
+    pub string: Hsla,
+    #[serde(deserialize_with = "colour")]
+    pub value: Hsla,
+}
+
 /// How an edge takes the light, as opacities of its two inks.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -238,6 +251,7 @@ pub struct Look {
     pub accent: Tint,
     /// What falls from the sky, and nothing else.
     pub water: Tint,
+    pub code: CodeInks,
     /// The ring around what the keyboard is on.
     #[serde(deserialize_with = "colour")]
     pub focus: Hsla,
@@ -722,6 +736,7 @@ numbers! {
         menu_light: f32,
         menu_next: Duration,
         fresh: Duration,
+        settles: Duration,
         pen: Duration,
         takes_long: Duration,
         peek: Duration,

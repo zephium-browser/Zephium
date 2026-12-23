@@ -13,6 +13,7 @@ use zephium_ui::parts::inline::{InputEvent, InputState, TextareaState};
 
 mod calendar;
 mod draw;
+mod gives;
 mod lines;
 mod menus;
 mod opened;
@@ -103,6 +104,8 @@ pub(super) struct Planner {
     board: bool,
     /// They do now.
     on_board: bool,
+    /// What is about to go to an agent, until the person says so.
+    pub(in crate::shell) giving: Option<gives::Giving>,
     board_scroll: gpui::ScrollHandle,
     lines: Vec<Line>,
     /// Groups that are not as they start: open, or folded.
@@ -199,6 +202,11 @@ impl Shell {
 }
 
 impl Planner {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) fn task_open(&self) -> bool {
+        self.editor.is_some()
+    }
+
     pub(super) fn read(&mut self, text: &str, today: Date) -> Written {
         if self.command.is_some() {
             return words::parse(text, today, week_start(), None);

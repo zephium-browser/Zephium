@@ -207,6 +207,10 @@ pub struct HandoffRef {
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 pub struct TurnInput {
     pub text: String,
+    /// What goes along with the words and is not a part of them. It is sent and
+    /// never shown as if the person had said it.
+    #[serde(default)]
+    pub about: String,
     pub attachments: Vec<AttachmentRef>,
     pub handoff: Option<HandoffRef>,
 }

@@ -111,6 +111,7 @@ impl Shell {
         self.show_panel(None, cx);
         self.connected.permission_reply = None;
         self.expire_outside(cx);
+        self.leave_sessions(cx);
     }
     pub fn work_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.connected.agent.document.is_none() {
@@ -124,6 +125,7 @@ impl Shell {
         self.project_workflow(window, cx);
     }
     pub(super) fn project_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.read_sessions(cx);
         self.load_watches(cx);
         self.project_places(cx);
         self.project_pieces(cx);
@@ -157,6 +159,8 @@ impl Shell {
     pub fn connect_outside(&mut self, outside: outside::Outside, cx: &mut Context<Self>) {
         let mut changed = outside.changes();
         self.connected.outside = Some(outside.clone());
+        self.find_agents(cx);
+        self.read_sessions(cx);
         self.connected.listener = Some(cx.spawn(async move |this, cx| loop {
             if let Ok(rows) = outside.grants().await
                 && this

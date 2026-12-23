@@ -633,6 +633,9 @@ impl Shell {
         {
             return false;
         }
+        if self.session_key(&text, window, cx) {
+            return true;
+        }
         let chosen = self.canvas.read(cx).selection.focus.map(CardId::from);
         // Nor in a note of the workspace they are leaving.
         if let Some(note) = chosen

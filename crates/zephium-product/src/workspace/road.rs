@@ -82,6 +82,7 @@ impl Road {
                 doer,
                 review: code,
                 start_ms: None,
+                without: vec![],
             };
             Ok(Leg {
                 step: PlanStep {

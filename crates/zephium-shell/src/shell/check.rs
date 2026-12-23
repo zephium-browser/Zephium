@@ -22,6 +22,7 @@ mod quit;
 mod resize;
 mod searches;
 mod services;
+mod sessions;
 mod stand;
 mod start;
 mod talk;
@@ -1356,7 +1357,7 @@ pub async fn run<H: Capture>(
     // One part alone, for work on it.
     if let Ok(
         only @ ("browse" | "card" | "stand" | "workflow" | "agent" | "morning" | "places" | "map"
-        | "outside" | "evening" | "start" | "feel"),
+        | "outside" | "evening" | "start" | "sessions" | "feel"),
     ) = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
@@ -1370,6 +1371,7 @@ pub async fn run<H: Capture>(
             "browse" => check.browse(false).await,
             "agent" => check.agent(port, today).await,
             "outside" => check.outside(port).await,
+            "sessions" => check.sessions().await,
             #[cfg(feature = "measure")]
             "feel" => check.feel().await,
             #[cfg(not(feature = "measure"))]

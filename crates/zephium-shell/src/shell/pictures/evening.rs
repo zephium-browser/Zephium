@@ -326,6 +326,7 @@ pub(super) fn given(shots: &mut Shots) -> anyhow::Result<()> {
             review: doer != p::Doer::Person,
             doer,
             start_ms: None,
+            without: vec![],
         },
         after,
     };

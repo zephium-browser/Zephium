@@ -228,6 +228,20 @@ pub struct Message {
     pub queue: bool,
     /// What the steps before it came to. Data, as the cards are.
     pub before: Vec<String>,
+    /// The files whose last change the person took back since. No agent finds
+    /// that out by itself: it goes on with what it wrote.
+    pub undone: Vec<String>,
+}
+
+fn took_back(files: &[String]) -> Option<String> {
+    let files: Vec<_> = files.iter().filter(|f| safe(f, 4096)).take(64).collect();
+    let named = serde_json::to_string(&files).ok()?;
+    (!files.is_empty()).then(|| {
+        format!(
+            "The person took back your last change of the files named here. They are as they were \
+             before it. Read them again before you rely on them: {named}\n"
+        )
+    })
 }
 
 /// Subscribe before reading the current tail. On lag replace the tail from
@@ -474,6 +488,7 @@ impl Sessions {
             attachments,
             queue,
             review,
+            undone,
             before,
         } = message;
         let draft = (!words.contains("://")).then(|| words.clone());
@@ -487,6 +502,9 @@ impl Sessions {
                 w.input(key.scope, words, (&selected, &before), None)
             })
             .await?;
+        if let Some(told) = took_back(&undone) {
+            input.about.insert_str(0, &told);
+        }
         let root = self.live.get(&id).ok_or(Error::Missing)?.staging.clone();
         let leases = attach(
             &mut input,
@@ -554,6 +572,26 @@ impl Sessions {
         }
         live.paused = false;
         Ok(sent)
+    }
+
+    /// Takes back the last message that still waits. False once all were sent.
+    pub async fn take_back(&mut self, key: Session) -> Result<bool, Error> {
+        let id = self.id(key)?;
+        let live = self.live.get_mut(&id).ok_or(Error::Missing)?;
+        let Some(last) = live.queue.pop_back() else {
+            return Ok(false);
+        };
+        if last.saved {
+            self.product
+                .on_worker(move |w| {
+                    w.session(key)?;
+                    let session = w.records.sessions.get_mut(&key.run);
+                    session.ok_or(Error::Missing)?.conversation.unsent.pop();
+                    Ok(())
+                })
+                .await?;
+        }
+        Ok(true)
     }
 
     pub async fn finish(&mut self, key: Session) -> Result<(), Error> {

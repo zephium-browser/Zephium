@@ -2,6 +2,7 @@
 //! Never invoke repository hooks, write Git's index or resolve paths from a patch.
 use super::*;
 mod git;
+mod proof;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, Permissions},
@@ -100,7 +101,9 @@ fn identity(root: &Path) -> io::Result<String> {
 /// Evidence can veto a restore. It is never a source of replacement bytes.
 #[derive(Default)]
 pub struct Reports {
-    patches: BTreeMap<PathBuf, String>,
+    /// Each file, with what was reported of it in its order.
+    patches: BTreeMap<PathBuf, Vec<String>>,
+    count: usize,
     bytes: usize,
     ambiguous: bool,
 }
@@ -108,7 +111,7 @@ impl Reports {
     pub fn record(&mut self, file: &crate::FileDiff) {
         if self.ambiguous
             || file.path.len() > 4096
-            || self.patches.len() >= bounds::FILES
+            || self.count >= bounds::FILES
             || file.diff.len() >= bounds::TEXT
             || self.bytes + file.diff.len() > bounds::TURN_DIFF
         {
@@ -116,13 +119,9 @@ impl Reports {
             return;
         }
         self.bytes += file.diff.len();
-        if self
-            .patches
-            .insert(file.path.clone().into(), file.diff.clone())
-            .is_some()
-        {
-            self.ambiguous = true;
-        }
+        self.count += 1;
+        let of = self.patches.entry(file.path.clone().into()).or_default();
+        of.push(file.diff.clone());
     }
 }
 
@@ -238,34 +237,9 @@ impl Repository {
     }
 }
 impl Edit {
-    fn matches(&self, patch: &str) -> bool {
+    fn matches(&self, reports: &[String]) -> bool {
         let (old, new) = self.texts();
-        let (old, new) = (old.unwrap_or_default(), new.unwrap_or_default());
-        if old == new || patch.is_empty() {
-            return false;
-        }
-        if crate::protocol::replacement(old, new) == patch {
-            return true;
-        }
-        if self.before.is_none() && patch == new || self.after.is_none() && patch == old {
-            return true;
-        }
-        // Providers may send a standard unified patch, including file labels.
-        let Some(start) = patch.find("@@ -") else {
-            return false;
-        };
-        let diff = similar::TextDiff::configure()
-            .timeout(Duration::from_millis(25))
-            .diff_lines(old, new);
-        let mut actual = String::new();
-        for group in diff.unified_diff().iter_hunks() {
-            use std::fmt::Write;
-            let _ = write!(actual, "{group}");
-            if actual.len() > bounds::TEXT {
-                return false;
-            }
-        }
-        actual == patch[start..]
+        proof::explains(old.unwrap_or_default(), reports, new.unwrap_or_default())
     }
     pub fn path(&self) -> &Path {
         &self.path
