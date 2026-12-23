@@ -110,6 +110,27 @@ pub struct Asking {
 }
 
 impl Shell {
+    #[cfg(windows)]
+    pub fn quit_questions(&self) -> (bool, bool, bool) {
+        let latest = self.store.link.latest();
+        let leaving = self
+            .asking
+            .iter()
+            .any(|ask| matches!(ask.question, Question::Dialog { leaving: true, .. }));
+        let downloading = latest
+            .downloads
+            .value
+            .rows
+            .iter()
+            .any(|row| !row.state.terminal());
+        let unsaved = self.unsaved_note()
+            || latest.pending.warning.is_some()
+            || !latest.pending.entries.is_empty()
+            || !self.waiting_edits.borrow().is_empty()
+            || self.side.renaming.is_some();
+        (leaving, downloading, unsaved)
+    }
+
     /// Shows `question` on the page `card`. The newest question waits behind
     /// one already showing on that page.
     pub fn ask(

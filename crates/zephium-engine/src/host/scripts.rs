@@ -498,15 +498,16 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
     // can therefore produce at most four ASCII bytes and never traverses a
     // page-controlled toJSON. Media inside child frames is covered natively.
     var at = apply(now, performance, []);
-    // Many sites register beforeunload unconditionally. It guards something
-    // only once the user has entered input into this document.
+    // Discard requires user input. An explicit quit also checks for handlers
+    // that guard state beyond the document's form controls.
+    var quitting = arguments[0] === true;
     // A script-filled field or an editor the user never typed into reloads
     // to the same state, so user-data facts all require input first.
     return (callGetter(readyState, document) === 'complete' ? 1 : 0) |
-      ((editedEver && (beforeUnload.length !== 0 || typeof globalThis.onbeforeunload === 'function')) ? 2 : 0) |
+      (((editedEver || quitting) && (beforeUnload.length !== 0 || typeof globalThis.onbeforeunload === 'function')) ? 2 : 0) |
       ((editedEver && dirtyForm) ? 4 : 0) | ((editedEver && editable) ? 8 : 0) | (media ? 16 : 0) |
       (audioContext ? 32 : 0) | (capture ? 64 : 0) | (frameInput ? 128 : 0) |
-      ((localUncertain || (editedEver && localIncomplete)) ? 256 : 0) |
+      ((localUncertain || ((editedEver || quitting) && localIncomplete)) ? 256 : 0) |
       (at - lastActivity < 1000 ? 512 : 0) | (mutedOnly ? 1024 : 0) |
       (at - lastEdit < EDIT_GRACE_MS ? 2048 : 0);
   }

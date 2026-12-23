@@ -2746,6 +2746,16 @@ impl WebviewEngine {
         );
     }
 
+    /// Ask about the same committed document that the window is closing.
+    #[cfg(windows)]
+    pub fn check_leaving(&self, target: TabPreviewTarget, done: Box<dyn FnOnce(bool) + Send>) {
+        self.answer_on_host(
+            done,
+            |done| done(true),
+            move |host, done| host.check_leaving(target, done),
+        );
+    }
+
     /// Read the committed document only, in page coordinates.
     pub fn read_position(
         &self,

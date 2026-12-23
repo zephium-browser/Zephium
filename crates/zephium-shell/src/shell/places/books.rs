@@ -649,6 +649,12 @@ impl Shell {
         }
     }
 
+    #[cfg(windows)]
+    pub fn unsaved_note(&self) -> bool {
+        let books = &self.places.books;
+        books.receipt.is_some() || books.doc.as_ref().is_some_and(|doc| doc.dirty)
+    }
+
     pub fn finish_note(&mut self) -> Option<BoxFuture<'static, bool>> {
         let b = &mut self.places.books;
         let d = b.doc.as_mut()?;

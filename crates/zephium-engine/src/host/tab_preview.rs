@@ -9,6 +9,26 @@ use zephium_core::ports::engine::{
 /// a human check covers it: a frame taken then would picture the overlay.
 const PAGE_FRAME_SCRIPT: &str = include_str!("page_frame.js");
 
+#[cfg(windows)]
+fn needs_leave_confirmation(report: Option<i32>) -> bool {
+    // The tracker reports beforeunload, edited controls, rich text, child
+    // frame input and uncertainty. Playback and recent scrolling are safe.
+    const AT_RISK: i32 = 2 | 4 | 8 | 128 | 256;
+    !matches!(report, Some(mask @ 0..=4095) if mask & AT_RISK == 0)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn quitting_protects_edits_and_unreadable_documents_without_blocking_playback() {
+    for mask in [2, 4, 8, 128, 256] {
+        assert!(needs_leave_confirmation(Some(1 | mask)));
+    }
+    for bad in [None, Some(-1), Some(4096)] {
+        assert!(needs_leave_confirmation(bad));
+    }
+    assert!(!needs_leave_confirmation(Some(1 | 16 | 512)));
+}
+
 /// The page script's answer: a scroll, or the overlay's -1.
 pub(crate) fn page_frame_read(value: Option<i32>) -> PageFrameRead {
     match value {
@@ -141,6 +161,21 @@ impl EngineHost {
         self.read_scroll(target, PAGE_FRAME_SCRIPT, move |read, _| {
             done(page_frame_read(read))
         })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn check_leaving(
+        &self,
+        target: TabPreviewTarget,
+        done: Box<dyn FnOnce(bool) + Send>,
+    ) {
+        // Closing the native controller does not run beforeunload. Read the
+        // document-start tracker without navigating or dismissing the page.
+        self.read_scroll(
+            target,
+            "(()=>{try{return globalThis.__zephium_discard_safety_v1__(true)}catch(_){return 256}})()",
+            move |mask, _| done(needs_leave_confirmation(mask)),
+        );
     }
 
     pub(crate) fn read_position(

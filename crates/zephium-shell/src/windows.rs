@@ -9,6 +9,10 @@ use zephium_host::launch::Target;
 #[derive(Clone)]
 pub(super) struct Desktop(Rc<RefCell<State>>);
 struct State {
+    #[cfg(windows)]
+    deciding: bool,
+    #[cfg(windows)]
+    launches: u64,
     session: Option<Session>,
     closing: Option<Closing>,
     requests: async_channel::Receiver<Request>,
@@ -192,6 +196,10 @@ impl Desktop {
         let (core, events) = CardHost::start(profile, window, dispatch, advisories)?;
         let core = Rc::new(core);
         let desktop = Self(Rc::new(RefCell::new(State {
+            #[cfg(windows)]
+            deciding: false,
+            #[cfg(windows)]
+            launches: 0,
             session: Some(Session {
                 profiles: vec![OpenProfile {
                     core: core.clone(),
@@ -287,12 +295,16 @@ impl Desktop {
             let Some(front) = cx.active_window() else {
                 return;
             };
-            owner.close(front, cx);
+            owner.request_close(front, cx);
             #[cfg(target_os = "macos")]
             let _ = front.update(cx, |_, window, _| host::platform::hide_on_close(window));
         });
         #[cfg(windows)]
-        desktop.install_quit(cx, host::platform::hide_on_quit);
+        desktop.install_quit(
+            cx,
+            async |owner: Desktop, cx: &mut AsyncApp| owner.accept_close(None, cx).await,
+            host::platform::hide_on_quit,
+        );
         // GPUI starts its 200 ms timer *after* collecting these callbacks.
         // WM_ENDSESSION may terminate us immediately on return.
         cx.on_app_quit(move |cx| {
@@ -406,6 +418,10 @@ impl Desktop {
     }
 
     async fn request(&self, request: Request, saved: Option<SavedWindow>, cx: &mut AsyncApp) {
+        #[cfg(windows)]
+        if saved.is_none() && matches!(request, Request::Show(_) | Request::NewWindow) {
+            self.0.borrow_mut().launches += 1;
+        }
         // Quit cancels this task. Keep an already acknowledged launch in
         // the desktop before the first await so the quit drain can take it.
         let request = match request {
@@ -806,6 +822,13 @@ impl Desktop {
             .and_then(|s| s.windows.iter().rev().find(|v| !v.private))
             .cloned();
         if let Some(link) = link {
+            // A launch can arrive while the restored window is still waiting
+            // for native receipts. Keep its targets until that window can
+            // actually present them, or the quit writer takes ownership.
+            #[cfg(windows)]
+            if !link.host.borrow().core.ready() {
+                return;
+            }
             let _ = link.app.update(cx, |app, cx| {
                 app.shell.update(cx, |shell, cx| {
                     for target in state.pending.drain(..) {
@@ -918,6 +941,10 @@ impl Desktop {
         }
         let mut links = links.into_iter().cloned().collect::<Vec<_>>();
         drop(state);
+        #[cfg(windows)]
+        if matches!(&event, Event::Page(EngineEvent::ContentRulesSettled { .. })) {
+            self.deliver_pending(cx);
+        }
         let Some(last) = links.pop() else { return };
         for link in links {
             let copy = match &event {
@@ -970,7 +997,28 @@ impl Desktop {
         });
     }
 
-    pub(super) fn close(&self, id: AnyWindowHandle, cx: &mut gpui::App) {
+    pub(super) fn request_close(&self, id: AnyWindowHandle, cx: &mut gpui::App) {
+        #[cfg(windows)]
+        if self
+            .0
+            .borrow()
+            .session
+            .as_ref()
+            .is_some_and(|s| s.windows.len() > 1 && s.windows.iter().any(|w| w.handle == id))
+        {
+            let owner = self.clone();
+            cx.spawn(async move |cx| {
+                if owner.accept_close(Some(id), cx).await {
+                    cx.update(|cx| owner.close(id, cx));
+                }
+            })
+            .detach();
+            return;
+        }
+        self.close(id, cx);
+    }
+
+    fn close(&self, id: AnyWindowHandle, cx: &mut gpui::App) {
         let mut state = self.0.borrow_mut();
         let Some(s) = state.session.as_mut() else {
             return;
@@ -1054,9 +1102,45 @@ impl Desktop {
     }
 
     #[cfg(windows)]
+    async fn accept_close(&self, only: Option<AnyWindowHandle>, cx: &mut AsyncApp) -> bool {
+        let (links, launches) = {
+            let mut state = self.0.borrow_mut();
+            if state.deciding {
+                return false;
+            }
+            let Some(session) = &state.session else {
+                return state.closing.is_some();
+            };
+            let links: Vec<_> = session
+                .windows
+                .iter()
+                .filter(|link| only.is_none_or(|id| id == link.handle))
+                .cloned()
+                .collect();
+            state.deciding = true;
+            (links, state.launches)
+        };
+        let accepted = confirm_close(&links, only.is_none(), cx).await;
+        let mut state = self.0.borrow_mut();
+        state.deciding = false;
+        // A launch while the question was up belongs to this visible
+        // session. Never dismiss the window that just accepted it.
+        accepted
+            && state.launches == launches
+            && state.requests.is_empty()
+            && state.session.as_ref().is_some_and(|session| {
+                (only.is_some() || session.windows.len() == links.len())
+                    && links
+                        .iter()
+                        .all(|link| session.windows.iter().any(|w| w.handle == link.handle))
+            })
+    }
+
+    #[cfg(windows)]
     fn install_quit(
         &self,
         cx: &mut gpui::App,
+        approve: impl AsyncFn(Desktop, &mut AsyncApp) -> bool + Clone + 'static,
         hide: impl Fn(AnyWindowHandle, &mut AsyncApp) + Clone + 'static,
     ) {
         // PostQuitMessage stops the STA pump. Both final position reads
@@ -1064,15 +1148,35 @@ impl Desktop {
         let owner = self.clone();
         cx.on_action(move |_: &zephium_shell::actions::Quit, cx| {
             let owner = owner.clone();
+            let approve = approve.clone();
             let hide = hide.clone();
             cx.spawn(async move |cx| {
-                // Quit has been accepted. Include windows still opening and
-                // those already draining. Leave native dialogs to their owners.
-                for window in cx.update(|cx| cx.windows()) {
-                    hide(window, cx);
+                if !approve(owner.clone(), cx).await {
+                    return;
                 }
                 let closing = cx.update(|cx| owner.quit(cx));
                 if let Some(closing) = closing {
+                    // Close admission before SW_HIDE can pump a second launch.
+                    for window in cx.update(|cx| cx.windows()) {
+                        hide(window, cx);
+                    }
+                    #[cfg(all(debug_assertions, feature = "check-app"))]
+                    if flags().any(|a| a == "--check-app")
+                        && std::env::var("ZEPHIUM_CHECK_REOPEN").as_deref() == Ok("first")
+                    {
+                        println!("PASS quit hidden");
+                        if tokio::time::timeout(
+                            Duration::from_secs(4),
+                            zephium_host::launch::CHECK_WAITING.notified(),
+                        )
+                        .await
+                        .is_ok()
+                        {
+                            println!("PASS launch waiting");
+                        } else {
+                            println!("FAIL launch did not reach closing owner");
+                        }
+                    }
                     closing.exit().await;
                     cx.update(|cx| cx.quit());
                 }
@@ -1159,6 +1263,123 @@ impl Desktop {
         Some(closing)
     }
 }
+#[cfg(windows)]
+#[derive(Default, Clone, Copy)]
+struct Questions {
+    pages: bool,
+    downloads: bool,
+    work: bool,
+}
+
+#[cfg(windows)]
+impl Questions {
+    fn message(self) -> String {
+        let mut lines = Vec::new();
+        if self.pages {
+            lines.push("A page may have changes you’ll lose if you leave.");
+        }
+        if self.downloads {
+            lines.push("Downloads in progress will stop.");
+        }
+        if self.work {
+            lines.push("Some changes haven’t been saved yet.");
+        }
+        lines.join("\n")
+    }
+}
+
+#[cfg(windows)]
+async fn close_questions(links: &[Link], quit: bool, cx: &mut AsyncApp) -> Option<Questions> {
+    // Start every document read before waiting. A lost, stale or slow
+    // reply requires confirmation, never permission to discard changes.
+    let reads: Vec<_> = links
+        .iter()
+        .flat_map(|link| link.host.borrow().leave_checks())
+        .collect();
+    let mut questions = Questions {
+        pages: tokio::time::timeout(Duration::from_secs(1), async {
+            for read in reads {
+                if read.await.unwrap_or(true) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(true),
+        ..Default::default()
+    };
+    for link in links {
+        let Ok((leaving, downloading, unsaved)) = link
+            .app
+            .update(cx, |app, cx| app.shell.read(cx).quit_questions())
+        else {
+            return None;
+        };
+        if leaving {
+            // The page already owns a native leave decision. Keep the
+            // existing Stay/Leave sheet, including its original completion.
+            let _ = link.handle.update(cx, |_, w, _| w.activate_window());
+            return None;
+        }
+        questions.downloads |= downloading && (quit || link.private);
+        questions.work |= unsaved;
+    }
+    Some(questions)
+}
+
+#[cfg(windows)]
+async fn confirm_close(links: &[Link], quit: bool, cx: &mut AsyncApp) -> bool {
+    let mut approved = Questions::default();
+    loop {
+        let Some(questions) = close_questions(links, quit, cx).await else {
+            return false;
+        };
+        if (!questions.pages || approved.pages)
+            && (!questions.downloads || approved.downloads)
+            && (!questions.work || approved.work)
+        {
+            return true;
+        }
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if flags().any(|a| a == "--check-app") {
+            if questions.downloads
+                && std::env::var("ZEPHIUM_CHECK_REOPEN").as_deref() == Ok("first")
+            {
+                println!("PASS stop downloads confirmed");
+            }
+            return true;
+        }
+        let Some(front) = links.last() else {
+            return false;
+        };
+        let Ok(choice) = front.handle.update(cx, |_, window, cx| {
+            let (title, action) = if quit {
+                ("Quit Zephium?", "Quit")
+            } else {
+                ("Close this window?", "Close")
+            };
+            window.prompt(
+                gpui::PromptLevel::Warning,
+                title,
+                Some(&questions.message()),
+                &["Stay", action],
+                cx,
+            )
+        }) else {
+            return false;
+        };
+        if choice.await != Ok(1) {
+            return false;
+        }
+        // A transfer or a page question can arrive while a different warning
+        // is on screen. Each pass approves at least one new kind of loss.
+        approved.pages |= questions.pages;
+        approved.downloads |= questions.downloads;
+        approved.work |= questions.work;
+    }
+}
+
 impl Link {
     fn deliver(&self, event: Event, cx: &mut gpui::App) {
         let _ = self.handle.update(cx, |_, window, cx| {
@@ -1483,18 +1704,26 @@ fn quit_keeps_the_foreground_executor_available_for_the_browser_reply() {
         }
     });
     let desktop = Desktop(Rc::new(RefCell::new(State {
+        deciding: false,
+        launches: 0,
         session: None,
         closing: Some(closing),
         requests: async_channel::bounded(1).1,
         opening: None,
         pending: Vec::new(),
     })));
+    let (answer, decision) = async_channel::bounded(1);
     app.update(|cx| {
-        desktop.install_quit(cx, move |window, cx| {
-            // The close callback must have released its window first.
-            window.update(cx, |_, _, _| ()).unwrap();
-            hidden.set(hidden.get() + 1);
-        })
+        let hidden = hidden.clone();
+        desktop.install_quit(
+            cx,
+            async move |_: Desktop, _: &mut AsyncApp| decision.recv().await.unwrap(),
+            move |window, cx| {
+                // The close callback must have released its window first.
+                window.update(cx, |_, _, _| ()).unwrap();
+                hidden.set(hidden.get() + 1);
+            },
+        )
     });
     let other = app
         .open_window(size(px(800.), px(600.)), |_, cx| {
@@ -1510,11 +1739,20 @@ fn quit_keeps_the_foreground_executor_available_for_the_browser_reply() {
     app.update_window(window.into(), |_, _, cx| zephium_shell::request_quit(cx))
         .unwrap();
     app.run_until_parked();
+    assert_eq!(hidden.get(), 0);
+    answer.try_send(false).unwrap();
+    app.run_until_parked();
+    assert_eq!(hidden.get(), 0);
+    assert!(!started.get());
+    answer.try_send(true).unwrap();
+    app.update(|cx| cx.dispatch_action(&zephium_shell::actions::Quit));
+    app.run_until_parked();
     assert!(started.get() && !finished.get());
     app.update_window(other.into(), |_, _, _| ()).unwrap();
     app.update_window(window.into(), |_, _, _| ()).unwrap();
     app.update(|cx| {
         // A second quit joins the same drain while the reply is queued.
+        answer.try_send(true).unwrap();
         cx.dispatch_action(&zephium_shell::actions::Quit);
         cx.spawn(async move |_| reply.send(()).await.unwrap())
             .detach();

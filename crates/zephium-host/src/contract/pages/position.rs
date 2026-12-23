@@ -112,6 +112,30 @@ impl Positions {
 }
 
 impl MainThread {
+    #[cfg(windows)]
+    pub fn leave_checks(&self) -> Vec<oneshot::Receiver<bool>> {
+        self.pages
+            .values()
+            .map(|p| {
+                let (send, read) = oneshot::channel();
+                self.engine.check_leaving(
+                    TabPreviewTarget {
+                        window: p.stage,
+                        id: p.item,
+                        url: p.url.clone(),
+                        navigation: p.presented,
+                        scroll_y: 0,
+                        timing: TabPreviewTiming::Background,
+                    },
+                    Box::new(move |ask| {
+                        let _ = send.send(ask);
+                    }),
+                );
+                read
+            })
+            .collect()
+    }
+
     /// The page goes to where it was left once this address is shown in it.
     /// Asked before it opens, or right after it was sent there.
     pub fn return_to(&mut self, id: CardId, url: String, at: PagePosition) {

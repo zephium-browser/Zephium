@@ -140,7 +140,7 @@ impl Downloads {
         let private = matches!(partition, Partition::Ephemeral(_));
         match call {
             DownloadCall::List { before, limit } => {
-                if private {
+                if volatile_history(partition) {
                     self.ui_reply(token, DownloadStoreReply::Page(Vec::new()));
                 } else {
                     self.ui_store(

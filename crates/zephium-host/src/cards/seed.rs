@@ -109,13 +109,8 @@ pub fn prepare_blocker_cache(bundle: BundledBlocker) -> Result<()> {
         if _persisted {
             policy_step!("seed_persisted");
         }
-        // The Windows browser now does the full decode as soon as we exit.
-        // Keep the source compiler here for unpackaged builds and misses.
-        #[cfg(windows)]
-        if _persisted {
-            return Ok(());
-        }
     }
+    // Validate even a freshly written package and retain source fallback.
     if zephium_blocker::preparation_cancelled() {
         return Ok(());
     }
