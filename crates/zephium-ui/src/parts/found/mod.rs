@@ -14,6 +14,7 @@ mod picture;
 mod read;
 mod sheet;
 mod spans;
+mod steps;
 mod things;
 mod versus;
 
@@ -29,6 +30,7 @@ pub use sheet::{
     heading, width, ClipRow, Foot, Head, PageRow, Shelf, Short, Shot, Strip, Told, MARGIN,
 };
 pub use spans::Span;
+pub use steps::{Film, Needs, OneStep, StepCard};
 pub use things::{Mark, PageCard, Way, Whose};
 pub use versus::{Party, Versus, VersusRow};
 

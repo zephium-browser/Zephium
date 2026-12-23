@@ -320,7 +320,11 @@ impl RenderOnce for Way {
             )
             .child(say(self.name, text::label(), 1, ink, s))
             .when(!self.note.is_empty(), |el| {
-                el.child(say(self.note, text::label(), 1, look.ink.tertiary, s).flex_none())
+                let ink = match self.main {
+                    true => look.ink.on_ink.opacity(0.64),
+                    false => look.ink.tertiary,
+                };
+                el.child(say(self.note, text::label(), 1, ink, s).flex_none())
             })
             .when(self.shelf.focused, |el| el.child(focus_ring(corner, &look)))
     }
