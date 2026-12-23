@@ -11,7 +11,7 @@ use zephium_ui::tokens::{space, text};
 
 use super::asks::Reading;
 use super::layer::{SessionIntent, SessionLayer, HIGH, WIDE};
-use super::model::{said, File, Stretch};
+use super::model::{File, Stretch};
 use super::words::fading;
 use super::*;
 
@@ -84,8 +84,8 @@ impl Work {
                         }),
                 };
                 let words = match all.as_slice() {
-                    [_] => said(last),
-                    _ if live => said(last),
+                    [_] => self.did(last),
+                    _ if live => self.did(last),
                     many => tally(many),
                 };
                 Some(Step {
@@ -93,7 +93,7 @@ impl Work {
                     words: words.into(),
                     end,
                     now: live.then_some(turning),
-                    failed: last.status == ItemStatus::Failed,
+                    failed: last.status == ItemStatus::Failed && !self.refused.contains(&last.id),
                     press: None,
                 })
             })
@@ -174,6 +174,7 @@ impl SessionLayer {
             who: work.who.clone(),
             claims: told.claims,
             listed: told.listed,
+            tall: whole.then(zephium_ui::tokens::size::peek),
             answers,
             scale,
         })
@@ -743,10 +744,13 @@ impl Work {
             && items
                 .last()
                 .is_some_and(|i| i.status == ItemStatus::Running);
-        let failed = items.iter().any(|i| i.status == ItemStatus::Failed);
+        let failed = |i: &&agent::Item| {
+            i.status == ItemStatus::Failed && !self.refused.contains(&i.id)
+        };
+        let failed = items.iter().copied().any(|i| failed(&i));
         let words = match (live, items) {
-            (true, [.., last]) => said(last),
-            (_, [one]) => said(one),
+            (true, [.., last]) => self.did(last),
+            (_, [one]) => self.did(one),
             _ => tally(items),
         };
         Step {

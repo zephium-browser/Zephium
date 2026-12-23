@@ -100,6 +100,7 @@ impl Shell {
             let folder = told.folder.as_deref().and_then(|f| f.file_name());
             let folder = folder.map(|f| f.to_string_lossy().into_owned());
             let mut work = Work::new(key.card, &provider, &title, folder.as_deref().unwrap_or(""));
+            work.root = told.folder.clone();
             work.queued = told.unsent.iter().cloned().map(Into::into).collect();
             work.state = State::Ready { awake: false };
             work.seen = true;
@@ -278,6 +279,9 @@ impl Shell {
                 return;
             };
             let told = this.update(cx, |s, cx| {
+                if let Some(start) = &feed.start {
+                    s.session_named(key.card, start);
+                }
                 s.session_layer
                     .update(cx, |l, cx| l.change(key.card, |w| w.feed(&feed), cx));
                 cx.notify();
@@ -318,8 +322,20 @@ impl Shell {
         })
     }
 
+    /// What the program calls it, by which it can go on later.
+    fn session_named(&mut self, card: CardId, event: &SessionEvent) {
+        if let (SessionEvent::Started { native, .. }, Some(live)) =
+            (event, self.working.live.get_mut(&card))
+        {
+            live.native = Some(native.clone());
+        }
+    }
+
     fn session_told(&mut self, key: Key, events: &[Arc<SessionEvent>], cx: &mut Context<Self>) {
         let card = key.card;
+        for event in events {
+            self.session_named(card, event);
+        }
         // Words alone change nothing around the canvas.
         let quiet = events
             .iter()
@@ -447,7 +463,17 @@ impl Shell {
             return;
         };
         let work = self.session_layer.read(cx).work(card);
-        let asked = work.and_then(Work::request).map(|r| r.id.clone());
+        let request = work.and_then(Work::request);
+        let refused = request.and_then(|r| {
+            let Answer::Option(chosen) = &answer else { return None };
+            let option = r.options.iter().find(|o| o.native == *chosen)?;
+            let no = matches!(
+                option.kind,
+                agent::OptionKind::Deny | agent::OptionKind::DenyAndStop
+            );
+            r.item.clone().filter(|_| no)
+        });
+        let asked = request.map(|r| r.id.clone());
         let same = |p: &&mut Permission| p.request().map(|r| &r.id) == asked.as_ref();
         let waits = live.permissions.iter_mut().find(same);
         let Some(receipt) = waits.and_then(|p| p.respond(answer)) else {
@@ -455,8 +481,11 @@ impl Shell {
             self.notice("It no longer waits for this answer.", cx);
             return;
         };
-        self.session_layer
-            .update(cx, |l, cx| l.change(card, |w| w.answered = true, cx));
+        let done = |w: &mut Work| {
+            w.answered = true;
+            w.refused.extend(refused);
+        };
+        self.session_layer.update(cx, |l, cx| l.change(card, done, cx));
         live_answering(self, card, receipt, cx);
     }
 
@@ -785,6 +814,7 @@ impl Shell {
                 let title = super::field::clip(words.lines().next().unwrap_or_default());
                 let name = folder.file_name().map(|f| f.to_string_lossy());
                 let mut work = Work::new(here, &provider, &title, name.as_deref().unwrap_or(""));
+                work.root = Some(folder.clone());
                 work.state = State::Starting(agent::Phase::Launching);
                 self.session_layer.update(cx, |l, cx| {
                     l.add(work, cx);
@@ -966,16 +996,32 @@ impl Shell {
         self.session_layer.update(cx, |l, cx| {
             l.change(card, |w| w.page = Some(page), cx);
         });
-        if let (Some(at), Some(bounds)) = (
-            self.session_layer.read(cx).bounds(card),
-            self.card(page).map(|c| c.bounds),
-        ) {
-            let mut bounds = bounds;
-            bounds.x = (at.end().x + BESIDE).round() as i32;
-            bounds.y = at.origin.y.round() as i32;
-            self.enqueue(crate::model::Ask::Place(vec![(page, bounds)]));
-        }
         cx.notify();
+        // The canvas hears of a new card a moment later.
+        cx.spawn(async move |this, cx| {
+            for _ in 0..40 {
+                match this.update(cx, |s, cx| s.place_served(card, page, cx)) {
+                    Ok(false) => {}
+                    _ => return,
+                }
+                cx.background_executor()
+                    .timer(zephium_ui::tokens::motion::warm())
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    /// Puts it beside what made it, once both are there.
+    fn place_served(&mut self, card: CardId, page: CardId, cx: &mut Context<Self>) -> bool {
+        let at = self.session_layer.read(cx).bounds(card);
+        let (Some(at), Some(mut bounds)) = (at, self.card(page).map(|c| c.bounds)) else {
+            return false;
+        };
+        bounds.x = (at.end().x + BESIDE).round() as i32;
+        bounds.y = at.origin.y.round() as i32;
+        self.enqueue(crate::model::Ask::Place(vec![(page, bounds)]));
+        true
     }
 }
 

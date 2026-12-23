@@ -107,6 +107,8 @@ pub struct Asked {
     pub claims: SharedString,
     /// One answer below the other, each with its note beside it.
     pub listed: bool,
+    /// How high what it would do may stand before it is turned through.
+    pub tall: Option<gpui::Pixels>,
     pub answers: Vec<Answered>,
     pub scale: Scale,
 }
@@ -174,6 +176,10 @@ impl RenderOnce for Asked {
                         .py(s.of(space::s8()))
                         .child(
                             div()
+                                .id("asked-exact")
+                                .when_some(self.tall, |el, tall| {
+                                    el.max_h(tall).overflow_y_scroll().occlude()
+                                })
                                 .font_family(mono())
                                 .text_size(step.size)
                                 .line_height(step.line)

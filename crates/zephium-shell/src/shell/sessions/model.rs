@@ -39,6 +39,10 @@ pub(in crate::shell) struct Work {
     pub who: SharedString,
     pub title: SharedString,
     pub folder: SharedString,
+    /// The folder in full. Paths are told from there.
+    pub root: Option<std::path::PathBuf>,
+    /// What the person did not allow.
+    pub refused: HashSet<agent::ItemId>,
     pub model: SharedString,
     pub effort: SharedString,
     pub mode: SharedString,
@@ -106,8 +110,10 @@ impl File {
 /// What it does or did with `item`, in a few words.
 pub(in crate::shell) fn said(item: &Item) -> String {
     let words = item.summary();
-    let ItemBody::Command { command, .. } = &item.body else {
-        return words;
+    let command = match &item.body {
+        ItemBody::Command { command, .. } => command,
+        ItemBody::Tool { name, .. } if name == "AskUserQuestion" => return "Asked you".into(),
+        _ => return words,
     };
     let Some(name) = plain_name(command) else {
         return words;
@@ -194,6 +200,8 @@ impl Work {
             who,
             title: title.to_owned().into(),
             folder: folder.to_owned().into(),
+            root: None,
+            refused: HashSet::new(),
             model: SharedString::default(),
             effort: SharedString::default(),
             mode: SharedString::default(),
@@ -461,7 +469,7 @@ impl Work {
         let live = |i: &&Item| i.status == ItemStatus::Running;
         match self.items.iter().rfind(live).map(|i| (&i.body, i)) {
             Some((ItemBody::Agent { .. }, _)) => "Writing".into(),
-            Some((_, item)) => said(item).into(),
+            Some((_, item)) => self.did(item).into(),
             None => "Thinking".into(),
         }
     }
@@ -560,6 +568,7 @@ impl Work {
                 }
                 ItemBody::Notice { text, .. } => turn.parts.push(Stretch::Notice(text)),
                 ItemBody::Reasoning { .. } => {}
+                _ if self.is_asked(item) => {}
                 _ => match turn.parts.last_mut() {
                     Some(Stretch::Did(items)) => items.push(item),
                     _ => turn.parts.push(Stretch::Did(vec![item])),
@@ -659,6 +668,33 @@ impl Work {
         }
     }
 
+    fn from_root<'a>(&self, path: &'a str) -> &'a str {
+        let root = self.root.as_deref();
+        let short = root.and_then(|root| std::path::Path::new(path).strip_prefix(root).ok());
+        short.and_then(|p| p.to_str()).unwrap_or(path)
+    }
+
+    /// What it does or did, as one line.
+    pub fn did(&self, item: &Item) -> String {
+        if !self.refused.contains(&item.id) {
+            return said(item);
+        }
+        let name = match &item.body {
+            ItemBody::Command { command, .. } => plain_name(command),
+            _ => None,
+        };
+        match name {
+            Some(name) => format!("You didn’t allow {name}"),
+            None => "You didn’t allow this".into(),
+        }
+    }
+
+    /// It stands in what it asks for until that is answered.
+    fn is_asked(&self, item: &Item) -> bool {
+        let asked = self.request().filter(|_| !self.answered);
+        asked.is_some_and(|r| r.item.as_ref() == Some(&item.id))
+    }
+
     /// The files it changed in all of its turns, each once, the newest last.
     pub fn files(&self) -> Vec<File> {
         let mut files: Vec<File> = Vec::new();
@@ -679,7 +715,8 @@ impl Work {
                     FileChangeKind::Delete => Changed::Gone,
                     FileChangeKind::Update | FileChangeKind::Move { .. } => Changed::Different,
                 };
-                match files.iter_mut().find(|known| known.path == f.path) {
+                let path = self.from_root(&f.path);
+                match files.iter_mut().find(|known| known.path == path) {
                     Some(known) => {
                         known.counts = known.counts + counts;
                         // A file it made is new, however often it goes back.
@@ -689,7 +726,7 @@ impl Work {
                         known.diff = format!("{}\n{}", known.diff, f.diff).into();
                     }
                     None => files.push(File {
-                        path: f.path.clone().into(),
+                        path: path.to_owned().into(),
                         how,
                         counts,
                         diff: f.diff.clone().into(),

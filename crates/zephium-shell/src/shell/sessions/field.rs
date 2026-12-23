@@ -166,12 +166,13 @@ impl Shell {
             self.end_begin(window, cx);
             return true;
         }
-        if typing {
+        let whole = self.session_layer.read(cx).whole.is_some();
+        if typing && !(whole && self.typed_words(cx).is_empty()) {
             self.focus_canvas(window, cx);
             cx.notify();
             return true;
         }
-        if self.session_layer.read(cx).whole.is_some() {
+        if whole {
             self.close_whole(window, cx);
             return true;
         }

@@ -194,6 +194,12 @@ impl<H: Capture> Check<'_, H> {
             page.is_some_and(|p| s.pages.borrow().presented(p))
         })
         .await?;
+        let page = self.shell.read_with(self.cx, |s, cx| {
+            let page = s.session_layer.read(cx).work(a).and_then(|w| w.page)?;
+            let state = s.store.state.pages.cards.get(&page)?;
+            Some(format!("{} {:?} {:?}", state.failed, state.failure, state.refused))
+        })?;
+        println!("SEEN page {page:?}");
         self.pause(1200).await;
         self.look_at(0.7, false)?;
         self.pause(700).await;
