@@ -278,6 +278,7 @@ impl Shell {
             corners: (None, None),
             over: None,
             tall: tall(size::control_l() * rows),
+            below: px(0.),
         };
         let rest = Rest {
             lead: Lead::Sign(Sign::Search),

@@ -64,6 +64,8 @@ pub struct Hang {
     pub open: f32,
     /// Its height when it is open.
     pub tall: Pixels,
+    /// How far its sheet goes on below that, for what the words lead to.
+    pub below: Pixels,
     /// What stays free on each side of it while it is closed.
     pub beside: Pixels,
     /// Where it lies closed when that isn't the middle: its left and right
@@ -82,6 +84,7 @@ impl Hang {
             whole,
             open,
             tall,
+            below,
             beside,
             over,
             corners,
@@ -118,7 +121,7 @@ impl Hang {
             radius: radius::well(),
             field_left: mix(closed.0, left, wide),
             field_right: mix(closed.1, left + opened, wide),
-            field_bottom: well.top() + mix(size::field_bar(), tall, open),
+            field_bottom: well.top() + mix(size::field_bar(), tall, open) + below,
             field_radius: radius::window(),
             shoulder: radius::well(),
             left: corners.0,
@@ -131,8 +134,15 @@ impl Hang {
         self.cut().field_radius
     }
 
-    /// Where it lies in the window.
+    /// Where it lies in the window, without what is under it.
     pub fn bounds(&self) -> Bounds<Pixels> {
+        let mut line = self.sheet();
+        line.size.height -= self.below;
+        line
+    }
+
+    /// All of the sheet.
+    pub fn sheet(&self) -> Bounds<Pixels> {
         let cut = self.cut();
         Bounds::from_corners(
             point(cut.field_left, self.well.top()),
@@ -164,7 +174,7 @@ pub fn body(hang: Hang, under: Under) -> impl IntoElement {
             let look = cx.look();
             let Hang { well, open, .. } = hang;
             let cut = hang.cut();
-            let hung = hang.bounds();
+            let hung = hang.sheet();
             // What is under the open field falls into its shadow.
             window.with_content_mask(Some(gpui::ContentMask { bounds: well }), |window| {
                 let mut shadow = look.shadow(Depth::Overlay);
@@ -196,7 +206,7 @@ pub fn body(hang: Hang, under: Under) -> impl IntoElement {
             Outline::Cut(hang.cut()).paint(&look.edge(Relief::Raised, Reach::Window), window);
         },
     );
-    let at = hang.bounds();
+    let at = hang.sheet();
     layer()
         .child(ground.absolute().size_full())
         .children(veil.map(|veil| {

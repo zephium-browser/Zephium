@@ -1,5 +1,5 @@
-//! The field as it is drawn: one line, what it opens into, and the card under
-//! it.
+//! The field as it is drawn: one line, what it opens into, and what the words
+//! lead to, all on one sheet.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -9,7 +9,7 @@ use gpui::{
 use zephium_ui::movement::{self, Opening};
 use zephium_ui::parts::field::models::Models;
 use zephium_ui::parts::field::sites::initial;
-use zephium_ui::parts::field::under::{self, Glances, Hit, Hits};
+use zephium_ui::parts::field::under::{pad, under, Glances, Hit, Hits};
 use zephium_ui::parts::field::{
     body, controls, controls_height, Field, Hang, Rest, Under, Writing,
 };
@@ -29,10 +29,10 @@ const HINT: &str = "Search, open or ask";
 const PRIVATE_HINT: &str = "Search or open";
 const ASK_HINT: &str = "Ask or hand over anything";
 
-/// The most rows the card shows at once.
+/// The most rows it shows at once.
 const ROWS: usize = 9;
 
-/// What lies in the card under the field.
+/// What lies under the line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shows {
     Nothing,
@@ -51,11 +51,12 @@ pub(in crate::shell) struct Drawn {
     pub covers: Bounds<Pixels>,
 }
 
-/// What of the field may lie over a page.
-#[derive(Clone, Copy)]
-enum Piece {
-    Field,
-    Card,
+/// What is under the line on its way: how much of it is seen, and how high
+/// the sheet is for it.
+struct Below {
+    content: AnyElement,
+    shown: f32,
+    high: Pixels,
 }
 
 impl Shell {
@@ -76,7 +77,7 @@ impl Shell {
         self.field.opening.part()
     }
 
-    /// What the card holds now.
+    /// What is under the line now.
     fn shows(&self, cx: &gpui::App) -> Shows {
         if !self.field.open || self.field.folded {
             Shows::Nothing
@@ -135,6 +136,7 @@ impl Shell {
             whole: well,
             open,
             tall: gpui::px(self.field.tall.value()),
+            below: gpui::px(0.),
             beside,
             corners: self.cut_corners(),
             over,
@@ -178,21 +180,26 @@ impl Shell {
             field = field.end(end);
         }
 
-        // The card has its place and its width from its first frame, so
-        // nothing in it is laid out anew while the field grows.
+        // What is under it has its width from its first frame, so nothing in
+        // it is laid out anew while the field grows.
         let settled = Hang {
             open: 1.,
             tall,
             ..hang
         };
-        let (under, under_moves) = self.under(settled, open, now, window, cx);
-        moving |= under_moves;
+        let (below, below_moves) = self.under_line(settled, open, now, cx);
+        moving |= below_moves;
+        let hang = Hang {
+            below: below.as_ref().map_or(gpui::px(0.), |b| b.high * b.shown),
+            ..hang
+        };
+        let under = below.map(|b| under(&hang, &settled, b.shown, b.content, window, cx));
         if moving {
             window.request_animation_frame();
         }
         let light = self.page_coming(window, cx);
         let covers = hang.bounds();
-        let on = self.lies_on(covers, Piece::Field, window, cx);
+        let on = self.lies_on(hang.sheet(), window, cx);
         #[cfg(feature = "measure")]
         super::super::measure::field(covers, cx);
         Drawn {
@@ -218,11 +225,10 @@ impl Shell {
         }
     }
 
-    /// Whether a live page lies under a piece of the field, and what covers it.
+    /// Whether a live page lies under the field, and what covers it.
     fn lies_on(
         &mut self,
         at: Bounds<Pixels>,
-        piece: Piece,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Under {
@@ -235,34 +241,28 @@ impl Shell {
         if !self.pages.borrow().lies_under(at.dilate(near)) {
             return Under::Own;
         }
-        Under::Page(self.veil(piece, window, cx))
+        Under::Page(self.veil(window, cx))
     }
 
     /// The window's own material over the page.
     #[cfg(target_os = "macos")]
-    fn veil(
-        &mut self,
-        piece: Piece,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn veil(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         use zephium_page_surface::{Round, Veil};
         use zephium_ui::tokens::radius;
         if cx.look().sidebar_cover != 0. {
             return None;
         }
-        let (radius, round) = match piece {
-            Piece::Field => (radius::window(), Round::Foot),
-            Piece::Card => (radius::card(), Round::All),
-        };
-        let veil = self.field.veils[piece as usize]
-            .get_or_insert_with(|| Veil::new(f32::from(radius).into(), round, window, cx));
+        let radius = f32::from(radius::window()).into();
+        let veil = self
+            .field
+            .veil
+            .get_or_insert_with(|| Veil::new(radius, Round::Foot, window, cx));
         let dark = cx.look().is_dark();
         veil.as_ref().map(|veil| veil.element(dark))
     }
 
     #[cfg(not(target_os = "macos"))]
-    fn veil(&mut self, _: Piece, _: &mut Window, _: &mut Context<Self>) -> Option<AnyElement> {
+    fn veil(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<AnyElement> {
         None
     }
 
@@ -291,21 +291,21 @@ impl Shell {
         }
     }
 
-    /// The card under the field at rest in `hang`, and whether it moves.
-    fn under(
+    /// What is under the line of the field at rest in `hang`, and whether it
+    /// moves.
+    fn under_line(
         &mut self,
         hang: Hang,
         open: f32,
         now: std::time::Instant,
-        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (Option<AnyElement>, bool) {
+    ) -> (Option<Below>, bool) {
         let reduce = self.reduce();
         let shows = self.shows(cx);
         let came = self.field.under.part() > 0.;
         self.field.under.turn(shows != Shows::Nothing, reduce);
         if shows != Shows::Nothing && shows != self.field.shows {
-            // Something else comes into the same card.
+            // Something else comes into the same place.
             self.field.came = Opening::new(motion::fold(), motion::fold());
             if !came {
                 self.field.came = self.field.came.opened();
@@ -327,7 +327,7 @@ impl Shell {
             return (None, moving);
         }
         let place = hang.bounds();
-        let room = hang.well.bottom() - place.bottom() - under::gap() - space::s32();
+        let room = hang.well.bottom() - place.bottom() - space::s32();
         let (content, high) = self.under_parts(self.field.shows, place.size.width, room, cx);
         // On its way out it keeps the size it had.
         if shows != Shows::Nothing {
@@ -336,8 +336,8 @@ impl Shell {
                 .aim(f32::from(high), motion::lead(), reduce || !came);
             moving |= self.field.under_tall.step(now);
         }
-        // What is in it has its whole height at once and comes into sight as
-        // the card grows.
+        // It has its whole height at once and comes into sight as the sheet
+        // grows.
         let whole = gpui::px(self.field.under_tall.target());
         let high = gpui::px(self.field.under_tall.value());
         let content = div()
@@ -345,10 +345,13 @@ impl Shell {
             .h(whole)
             .opacity(self.field.came.part())
             .child(content);
-        let place = under::on_its_way(&hang, high, shown);
-        let on = self.lies_on(place, Piece::Card, window, cx);
-        let card = under::card(place, shown, on, content, window, cx);
-        (Some(card.into_any_element()), moving)
+        let content = content.into_any_element();
+        let below = Below {
+            content,
+            shown,
+            high,
+        };
+        (Some(below), moving)
     }
 
     fn under_parts(
@@ -358,7 +361,7 @@ impl Shell {
         room: Pixels,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Pixels) {
-        let around = under::pad() * 2.;
+        let around = pad() * 2.;
         let look = cx.look();
         if shows == Shows::Models {
             let high = if self.without_models(cx).is_some() {
@@ -374,7 +377,7 @@ impl Shell {
         }) = self.field.rows.first()
         {
             let (card, high) = self.quick_card(answer, wide, cx);
-            let card = div().p(under::pad()).child(card);
+            let card = div().p(pad()).child(card);
             return (card.into_any_element(), high + around);
         }
         let mut high = around;
@@ -412,12 +415,7 @@ impl Shell {
             parts.push(found.into_any_element());
             high += rows;
         }
-        let card = div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .p(under::pad())
-            .children(parts);
+        let card = div().flex().flex_col().size_full().p(pad()).children(parts);
         (card.into_any_element(), high)
     }
 
