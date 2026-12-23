@@ -54,6 +54,8 @@ pub enum Answer {
     Pictures(Vec<Seen>),
     Meets(Vec<Meet>),
     RelatedQuestion(String),
+    /// The words the engine searched for in place of those it was given.
+    Instead(String),
 }
 
 impl Answer {
@@ -169,6 +171,7 @@ fn read(row: &Value, query: &str) -> Option<Answer> {
         "matches" => Answer::Meets(meet::read(row)?),
         "pictures" => Answer::Pictures(pictures::read(row)?),
         "question" => Answer::RelatedQuestion(question::read(row)?),
+        "instead" => Answer::Instead(text(row, "words", 512)?),
         _ => return None,
     })
 }

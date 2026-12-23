@@ -241,6 +241,8 @@ pub struct Offer {
 #[derive(Clone, Default)]
 pub struct Sheet {
     pub name: String,
+    /// What to know of all of it: that it answers other words than those.
+    pub note: Option<String>,
     pub said: Option<Said>,
     /// It is about one thing: a place of its own, or something with a face.
     /// The thing is what is looked at, and pages are ways to more of it.
@@ -358,6 +360,24 @@ impl Subject {
     }
 }
 
+/// The words that were answered, and what to say where they are not those that
+/// were typed.
+fn answered(subject: &Subject) -> (&str, Option<String>) {
+    let typed = subject.request().query.trim();
+    let instead = subject.answers().iter().find_map(|answer| match answer {
+        Answer::Instead(words) => Some(words.as_str()),
+        _ => None,
+    });
+    match instead {
+        None => (typed, None),
+        Some(words) if words::tokens(words) == words::tokens(typed) => {
+            let close = "Nothing has exactly these words. This comes close.";
+            (typed, Some(close.to_owned()))
+        }
+        Some(words) => (words, Some(format!("You typed “{typed}”."))),
+    }
+}
+
 impl Sheet {
     /// The marks of all who meet.
     pub fn badges(&self) -> impl Iterator<Item = &Url> {
@@ -374,9 +394,10 @@ impl Sheet {
 
     /// The same for somebody with their own measures and dates.
     pub fn told_to(subject: &Subject, person: Option<crate::Person>) -> Self {
-        let query = &subject.request().query;
+        let (query, note) = answered(subject);
         let mut sheet = Self {
             name: crate::search_name(query, ""),
+            note,
             ..Self::default()
         };
         sheet.read_answers(subject.answers());
@@ -452,6 +473,16 @@ impl Sheet {
         }
         let asks = asks(query);
         let known = person.unwrap_or_else(|| crate::Person::of(""));
+        // What only comes close is not the thing that was meant.
+        let is_close = sheet.note.is_some() && query == subject.request().query.trim();
+        if is_close {
+            let quoted = query.strip_prefix('"').and_then(|q| q.strip_suffix('"'));
+            sheet.name = match quoted {
+                Some(words) => format!("“{}”", crate::search_name(words, "")),
+                None => crate::search_name(query, ""),
+            };
+            sheet.shots.clear();
+        }
         let is_chain = asks == Some(Asks::Hours) && spot.is_none() && sheet.about.is_none();
         if is_chain {
             sheet.tell_chain(query, known);
@@ -896,6 +927,7 @@ impl Sheet {
                     self.asks.push(q.clone());
                     continue;
                 }
+                Answer::Instead(_) => continue,
             };
             self.said.get_or_insert(said);
         }
@@ -1126,7 +1158,7 @@ impl Sheet {
     }
 
     fn read_shown(&mut self, subject: &Subject, nameless: &mut [Page]) {
-        let query = &subject.request().query;
+        let (query, _) = answered(subject);
         let thing = alike::thing(query);
         let mut about = 0;
         let mut loose = Vec::new();

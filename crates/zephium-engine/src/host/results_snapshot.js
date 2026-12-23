@@ -774,6 +774,11 @@ function results(engine, tileLimit) {
     if (apply(test, /^(sign in|log in|login)( to continue)?$/i, [heading]))
       html += "<h1>" + escape(heading) + "</h1>";
     told = words(status, 2048);
+    // Where nothing matches, the engine can leave its list empty without a
+    // word. A list that holds something is only one not known here.
+    const list = !told && find("#topstuff") && find("#rso");
+    if (list && apply(ready, doc, []) === "complete" && !words(list, 64) && !select(list, "a[href],img"))
+      told = "No results found";
     html += "<p>" + escape(told) + "</p>";
     html += "<p>" + escape(words(find("title"), 300)) + "</p>";
   }

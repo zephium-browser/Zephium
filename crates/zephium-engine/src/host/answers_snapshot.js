@@ -39,6 +39,10 @@ function answerSnapshot(find, listed, sized, thumb, siteMark) {
     return result;
   };
   const search = find("#search, #rso, main");
+  // It searched for other words than these, and says so above the rows.
+  const instead = field(find("#fprsl"), 512) ||
+    field(find('#topstuff [role="heading"] + a[href^="/search?"]'), 512);
+  if (instead) add({ kind: "instead", words: instead });
   const oneVisible = (root, selector) => {
     if (!root) return;
     const nodes = apply(many, root, [selector]);

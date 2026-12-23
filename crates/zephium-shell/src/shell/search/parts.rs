@@ -107,7 +107,7 @@ impl SearchLayer {
             said,
             sign: self.sky(),
             meanings,
-            state,
+            state: sheet.note.clone().map_or(state, Into::into),
             ..bare
         })
     }

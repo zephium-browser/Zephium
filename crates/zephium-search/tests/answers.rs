@@ -565,6 +565,18 @@ async fn flights_name_their_days_and_marks_of_the_engine_alone() {
 }
 
 #[tokio::test]
+async fn an_answer_to_other_words_says_so() {
+    let sheet = sheet_for("habour musuem", "mended").await;
+    assert_eq!(sheet.name, "Harbour Museum");
+    assert_eq!(sheet.note.as_deref(), Some("You typed “habour musuem”."));
+    let sheet = sheet_for("\"old harbour lamp\"", "loosened").await;
+    let close = "Nothing has exactly these words. This comes close.";
+    assert_eq!(sheet.note.as_deref(), Some(close));
+    assert!(!sheet.thing);
+    assert_eq!(sheet_for("harbour pizza", "places").await.note, None);
+}
+
+#[tokio::test]
 async fn places_near_by_stand_first_and_are_found_by_name_and_street() {
     let read = answers(&fixtures(ROWS)["places"]);
     let [Answer::Places(all)] = &read[..] else {

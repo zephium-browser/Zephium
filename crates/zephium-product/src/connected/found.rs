@@ -213,6 +213,7 @@ fn answer(a: &Answer) -> Option<Item> {
         Answer::Video(_)
         | Answer::TopStory(_)
         | Answer::Pictures(_)
-        | Answer::RelatedQuestion(_) => None,
+        | Answer::RelatedQuestion(_)
+        | Answer::Instead(_) => None,
     }
 }
