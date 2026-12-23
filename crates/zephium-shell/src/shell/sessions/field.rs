@@ -25,6 +25,12 @@ pub(in crate::shell) struct Field {
 /// More things than this go along with nothing.
 const MOST: usize = 12;
 
+/// Said where it is chosen, so that nobody finds out later.
+const FREELY: &str = "Edit freely can delete files in this folder without asking, also some that \
+                      cannot be brought back.";
+const FREELY_READS: &str = "Edit freely can delete files in this folder without asking, also some \
+                            that cannot be brought back, and read files outside of it.";
+
 /// How one is set, and what else it could be set to.
 struct Settings {
     card: CardId,
@@ -32,6 +38,8 @@ struct Settings {
     model: SharedString,
     effort: SharedString,
     mode: SharedString,
+    /// It can only read what it works with until it asked.
+    reads_little: bool,
 }
 
 impl Shell {
@@ -428,6 +436,11 @@ impl Shell {
             model: w.model.clone(),
             effort: w.effort.clone(),
             mode: w.mode.clone(),
+            reads_little: self
+                .working
+                .live
+                .get(&w.card)
+                .is_some_and(|l| agent::reads_little(&l.provider)),
         });
         let works = work.is_some_and(Work::works);
         let stops = works || work.is_some_and(|w| w.request().is_some());
@@ -800,7 +813,19 @@ impl Shell {
                 el.child(pick("session-mind", mind, menu))
             })
             .when(!modes.is_empty(), |el| {
-                let menu = Menu::new("session-mode-menu", size::menu_choices()).group(modes);
+                let mut menu = Menu::new("session-mode-menu", size::menu_wide()).group(modes);
+                if work.can.modes.iter().any(|m| m.id.0 == "edits") {
+                    let (words, lines) = match work.reads_little {
+                        true => (FREELY, 4.),
+                        false => (FREELY_READS, 5.),
+                    };
+                    let words = div()
+                        .px(space::s8())
+                        .step(text::small())
+                        .text_color(cx.look().ink.tertiary)
+                        .child(words);
+                    menu = menu.foot(text::small().line * lines, words);
+                }
                 el.child(pick("session-mode", mode, menu))
             })
     }

@@ -651,6 +651,11 @@ impl<H: Capture> Check<'_, H> {
             layer.works.len() == many
         })
         .await?;
+        self.sees("still says what was taken back", 3, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            layer.works.iter().any(|w| !w.undone.is_empty())
+        })
+        .await?;
         println!("REST");
         self.update(|s, w, cx| s.focus_canvas(w, cx))?;
         self.pause(6_000).await;

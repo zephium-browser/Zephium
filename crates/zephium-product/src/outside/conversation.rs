@@ -514,6 +514,16 @@ impl Sessions {
             .await?;
         if let Some(told) = took_back(&undone) {
             input.about.insert_str(0, &told);
+            self.product
+                .on_worker(move |w| {
+                    let session = w.records.sessions.get_mut(&key.run);
+                    let back = &mut session.ok_or(Error::Missing)?.conversation.back;
+                    for back in back {
+                        back.untold.retain(|f| !undone.contains(f));
+                    }
+                    Ok(())
+                })
+                .await?;
         }
         let root = self.live.get(&id).ok_or(Error::Missing)?.staging.clone();
         let leases = attach(
@@ -582,6 +592,32 @@ impl Sessions {
         }
         live.paused = false;
         Ok(sent)
+    }
+
+    /// Remembers that the files of a turn are as they were before it.
+    pub async fn took_back(
+        &self,
+        key: Session,
+        turn: agent::TurnId,
+        mut files: Vec<String>,
+    ) -> Result<(), Error> {
+        files.retain(|f| safe(f, 4096));
+        files.truncate(64);
+        self.product
+            .on_worker(move |w| {
+                w.session(key)?;
+                let session = w.records.sessions.get_mut(&key.run);
+                let back = &mut session.ok_or(Error::Missing)?.conversation.back;
+                back.retain(|b| b.turn != turn);
+                back.push(TakenBack {
+                    turn,
+                    untold: files,
+                });
+                let old = back.len().saturating_sub(256);
+                back.drain(..old);
+                Ok(())
+            })
+            .await
     }
 
     /// Takes back the last message that still waits. False once all were sent.
