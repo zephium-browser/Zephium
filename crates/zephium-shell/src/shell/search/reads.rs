@@ -8,7 +8,7 @@ use super::*;
 use gpui::Hsla;
 use std::future::Future;
 use url::Url;
-use zephium_search::{Clip, Picture, Pictures};
+use zephium_search::{Clip, PageTile, Picture, Pictures};
 use zephium_ui::movement::arrival;
 use zephium_ui::parts::found::Still;
 use zephium_ui::tokens::motion;
@@ -32,7 +32,7 @@ const SLIMMEST: i32 = 40;
 const KEPT: usize = crate::media::PICTURE_BYTES;
 
 #[derive(Clone)]
-struct Ready {
+pub(in crate::shell) struct Ready {
     image: Arc<RenderImage>,
     ground: Option<Hsla>,
     /// When it came into a place that was kept for it.
@@ -62,6 +62,26 @@ impl Ready {
             since: None,
         }
     }
+
+    /// One that was taken as a page shows it.
+    fn of_page(tile: PageTile) -> Option<(Url, Self)> {
+        let image = image::RgbaImage::from_raw(tile.width, tile.height, tile.rgba)?;
+        Some((tile.url, Self::new(Arc::new(crate::media::render(image)))))
+    }
+
+    /// The same beside the interface, for a picture that is looked at large.
+    pub(in crate::shell) async fn drawn(tile: PageTile) -> Option<Self> {
+        let draws = move || {
+            let (_, ready) = Self::of_page(tile)?;
+            let size = ready.image.size(0);
+            is_large_enough(size.width.0, size.height.0).then_some(ready)
+        };
+        tokio::task::spawn_blocking(draws).await.ok()?
+    }
+}
+
+fn is_large_enough(width: i32, height: i32) -> bool {
+    width.max(height) >= SMALLEST && width.min(height) >= SLIMMEST
 }
 
 /// Prepared on the search worker. Only the open search owns these images.
@@ -72,18 +92,8 @@ pub(in crate::shell) struct Prepared {
 }
 impl Prepared {
     pub fn new(mut subject: Subject) -> Self {
-        let tiles = subject.take_tiles().into_iter().filter_map(|tile| {
-            let zephium_search::PageTile {
-                url,
-                width,
-                height,
-                rgba,
-            } = Arc::unwrap_or_clone(tile);
-            let image = Arc::new(crate::media::render(image::RgbaImage::from_raw(
-                width, height, rgba,
-            )?));
-            Some((url, Ready::new(image)))
-        });
+        let tiles = subject.take_tiles().into_iter();
+        let tiles = tiles.filter_map(|tile| Ready::of_page(Arc::unwrap_or_clone(tile)));
         let tiles = tiles.collect::<Vec<_>>().into_iter();
         let stills = subject.take_stills().into_iter().filter_map(|still| {
             let image = crate::media::decode(&still.bytes, STILL)?;
@@ -134,6 +144,54 @@ impl Reads {
             if self.ready.get(url).is_none() {
                 self.failed.insert(url.clone());
             }
+        }
+    }
+
+    /// A picture that only the page it is on can give. True if it still has to.
+    pub(super) fn expect(&mut self, url: &Url) -> bool {
+        self.failed.remove(url);
+        self.captured.insert(url.clone());
+        let is_there = self.ready.get(url).is_some();
+        if !is_there {
+            self.coming.insert(url.clone(), Task::ready(()));
+        }
+        !is_there
+    }
+
+    /// It came, or the page has none. False when nobody waits for it.
+    pub(super) fn comes(
+        &mut self,
+        url: Url,
+        picture: Option<Ready>,
+        cx: &mut Context<SearchLayer>,
+    ) -> bool {
+        let is_awaited = self.coming.remove(&url).is_some();
+        match picture.filter(|_| is_awaited) {
+            Some(mut ready) => {
+                ready.since = Some(Instant::now());
+                self.keep(url, ready, cx);
+            }
+            None if is_awaited => _ = self.failed.insert(url),
+            None => {}
+        }
+        is_awaited
+    }
+
+    /// Those that are nowhere are not waited for.
+    pub(super) fn give_up<'a>(&mut self, urls: impl Iterator<Item = &'a Url>) {
+        for url in urls {
+            if !self.awaits(url) {
+                self.failed.insert(url.clone());
+            }
+        }
+    }
+
+    /// Nothing holds on to these any more, and nobody waits for them.
+    pub(super) fn release<'a>(&mut self, urls: impl Iterator<Item = &'a Url>) {
+        for url in urls {
+            self.captured.remove(url);
+            self.coming.remove(url);
+            self.failed.remove(url);
         }
     }
 
@@ -393,15 +451,6 @@ impl SearchLayer {
     }
 
     pub(super) fn load(&mut self, url: &Url, side: u32, cx: &mut Context<Self>) {
-        self.load_from(url, side, false, cx);
-    }
-
-    /// The same for a picture of a page that the person opened.
-    pub(super) fn load_visited(&mut self, url: &Url, side: u32, cx: &mut Context<Self>) {
-        self.load_from(url, side, true, cx);
-    }
-
-    fn load_from(&mut self, url: &Url, side: u32, visited: bool, cx: &mut Context<Self>) {
         let Some(reader) = self.reads.reader.clone() else {
             return;
         };
@@ -422,19 +471,11 @@ impl SearchLayer {
         let there = url.clone();
         let task = cx.spawn(async move |this, cx| {
             let image = beside(PICTURE_TIME, async move {
-                let fetched = match visited {
-                    true => reader.of_visited(&picture.url).await,
-                    false => reader.fetch(&picture).await,
-                };
-                let fetched = fetched.ok()?.image();
+                let fetched = reader.fetch(&picture).await.ok()?.image();
                 tokio::task::spawn_blocking(move || {
                     let image = crate::media::decode(&fetched.bytes, side)?;
                     let size = image.size(0);
-                    let (long, short) = (
-                        size.width.0.max(size.height.0),
-                        size.width.0.min(size.height.0),
-                    );
-                    if side > ICON && (long < SMALLEST || short < SLIMMEST) {
+                    if side > ICON && !is_large_enough(size.width.0, size.height.0) {
                         return None;
                     }
                     Some(Ready::new(Arc::new(image)))

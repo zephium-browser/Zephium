@@ -69,20 +69,7 @@ pub(super) async fn capture(
     let Some(area) = region(&mut clips, count) else {
         return vec![];
     };
-    let (send, recv) = oneshot::channel();
-    read.search
-        .engine
-        .results_frame(read.id, url, navigation, area, move |frame| {
-            let _ = send.send(frame);
-        });
-    #[cfg(windows)]
-    let frame = recv.await.ok().flatten();
-    #[cfg(not(windows))]
-    let frame = tokio::time::timeout(Duration::from_millis(650), recv)
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .flatten();
+    let frame = frame(&read, url, navigation, area).await;
     // Cutting the tiles only needs the pixels. Release the hidden page now.
     #[cfg(windows)]
     drop(read);
@@ -94,6 +81,41 @@ pub(super) async fn capture(
         .ok()
         .flatten()
         .unwrap_or_default()
+}
+
+async fn frame(
+    read: &Read,
+    url: String,
+    navigation: NavigationPresentationId,
+    area: ResultsRegion,
+) -> Option<ResultsFrame> {
+    let (send, recv) = oneshot::channel();
+    let engine = &read.search.engine;
+    engine.results_frame(read.id, url, navigation, area, move |frame| {
+        let _ = send.send(frame);
+    });
+    #[cfg(windows)]
+    let frame = recv.await.ok();
+    #[cfg(not(windows))]
+    let frame = tokio::time::timeout(Duration::from_millis(650), recv)
+        .await
+        .ok()?
+        .ok();
+    frame.flatten()
+}
+
+/// One picture that lies at `place` in the page, at twice its size there.
+pub(super) async fn one(
+    read: &Read,
+    (url, navigation): (String, NavigationPresentationId),
+    picture: Url,
+    place: [u32; 6],
+) -> Option<PageTile> {
+    let mut clips = vec![(picture, place)];
+    let area = region(&mut clips, 1).filter(|_| !clips.is_empty())?;
+    let frame = frame(read, url, navigation, area).await?;
+    let cut = tokio::task::spawn_blocking(move || cut(frame, area, clips));
+    cut.await.ok()??.pop()
 }
 
 fn decode(frame: ResultsFrame) -> Option<DynamicImage> {

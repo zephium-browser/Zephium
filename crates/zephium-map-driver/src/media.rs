@@ -293,38 +293,6 @@ pub async fn read_raster(
     if !robots.allows(fetch, url).await {
         return Err(MediaRefusal::Robots);
     }
-    let (final_url, bytes) = raster(rasters, url, max_bytes, timeout).await?;
-    if final_url != *url && !robots.allows(fetch, &final_url).await {
-        return Err(MediaRefusal::Robots);
-    }
-    Ok(bytes)
-}
-
-/// One raster of a page that a person opened, under the same bounds. Rules for
-/// robots are not asked: any browser that shows the page loads it.
-pub async fn read_visited(
-    rasters: &dyn RasterFetcher,
-    url: &Url,
-    max_bytes: usize,
-    timeout: Duration,
-) -> Result<Vec<u8>, MediaRefusal> {
-    if !admitted(url) {
-        return Err(MediaRefusal::NotPublic);
-    }
-    let _permit = MEDIA_READS
-        .acquire()
-        .await
-        .map_err(|_| MediaRefusal::Bound)?;
-    let (_, bytes) = raster(rasters, url, max_bytes, timeout).await?;
-    Ok(bytes)
-}
-
-async fn raster(
-    rasters: &dyn RasterFetcher,
-    url: &Url,
-    max_bytes: usize,
-    timeout: Duration,
-) -> Result<(Url, Vec<u8>), MediaRefusal> {
     let read = tokio::time::timeout(
         timeout,
         rasters.raster(RasterRequest {
@@ -339,10 +307,10 @@ async fn raster(
     if bytes.len() > max_bytes {
         return Err(MediaRefusal::Read(Failure::Limit));
     }
-    if !admitted(&final_url) {
-        return Err(MediaRefusal::NotPublic);
+    if final_url != *url && !robots.allows(fetch, &final_url).await {
+        return Err(MediaRefusal::Robots);
     }
-    Ok((final_url, bytes))
+    Ok(bytes)
 }
 
 pub async fn read_article(

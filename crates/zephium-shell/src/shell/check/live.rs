@@ -133,11 +133,17 @@ impl<H: Capture> Check<'_, H> {
         let read = self.until(30, |s, cx| s.search.read(cx).has_steps()).await;
         println!("STEPS_MS {n} {}", start.elapsed().as_millis());
         record(&format!("live steps {n}"), read);
-        self.pause(4000).await;
+        self.until(12, |s, cx| !s.search.read(cx).awaits_steps())
+            .await;
+        let shown = start.elapsed().as_millis();
+        let (there, all) = self.update(|s, _, cx| s.search.read(cx).steps_pictured())?;
+        println!("STEPS_PICTURES {n} {there} of {all} by {shown}");
+        self.pause(1500).await;
         self.picture(&format!("live-{n:02}-l-steps"), None).await?;
         if !read {
             return Ok(());
         }
+        record(&format!("live pictures of steps {n}"), there == all);
         self.update(|s, _, cx| s.search.update(cx, |l, cx| l.look_alone(None, cx)))?;
         self.pause(700).await;
         self.key("space")?;

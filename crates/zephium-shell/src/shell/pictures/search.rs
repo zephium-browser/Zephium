@@ -137,12 +137,12 @@ fn looks(name: &str, subject: &Subject) -> Looks {
         .filter(|url| matches!(url.scheme(), "https") && url.fragment() != Some("still"))
         .cloned()
         .collect();
-    pictures_at(name, urls, false)
+    pictures_at(name, urls)
 }
 
 /// Pictures from their files, and those without one as the product reads them,
 /// kept in memory only.
-fn pictures_at(name: &str, urls: Vec<url::Url>, visited: bool) -> Looks {
+fn pictures_at(name: &str, urls: Vec<url::Url>) -> Looks {
     let list = std::fs::read_to_string(captures().join("pictures.tsv")).unwrap_or_default();
     let files: HashMap<&str, &str> = list.lines().filter_map(|l| l.split_once('\t')).collect();
     let decode = |bytes: &[u8]| crate::media::decode(bytes, 800);
@@ -173,13 +173,7 @@ fn pictures_at(name: &str, urls: Vec<url::Url>, visited: bool) -> Looks {
                     height: None,
                     shape: None,
                 };
-                let read = async {
-                    match visited {
-                        true => reader.of_visited(&picture.url).await,
-                        false => reader.fetch(&picture).await,
-                    }
-                };
-                let read = tokio::time::timeout(Duration::from_secs(8), read);
+                let read = tokio::time::timeout(Duration::from_secs(8), reader.fetch(&picture));
                 let bytes = read.await.ok()?.ok()?.image().bytes.to_vec();
                 Some((url, bytes, began.elapsed()))
             });
@@ -436,7 +430,7 @@ pub(super) fn guided(shots: &mut Shots) -> anyhow::Result<()> {
                 layer.step_pictures()
             })
         })?;
-        for (url, image) in pictures_at(name, pictures, true) {
+        for (url, image) in pictures_at(name, pictures) {
             shots.bench.update(|s, _, cx| {
                 s.search.update(cx, |layer, cx| layer.prime(url, image, cx));
             })?;

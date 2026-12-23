@@ -9,6 +9,7 @@ use gpui::{
 use std::time::Duration;
 use zephium_host::awake::Awake;
 
+use crate::shell::search::reads::Ready;
 use crate::shell::search::Learn;
 
 /// Whoever has not gone on for so long is not reading any more.
@@ -28,12 +29,29 @@ impl Shell {
     pub(in crate::shell) fn learn_steps(&mut self, learn: &Learn, cx: &mut Context<Self>) {
         let url = learn.0.clone();
         let Some(host) = self.search_source() else {
-            return self.search.update(cx, |l, cx| l.learned(None, cx));
+            self.search.update(cx, |l, cx| l.learned(None, cx));
+            return;
         };
         let search = self.search.downgrade();
         let reads = cx.spawn(async move |_, cx| {
-            let guide = host.steps(&url).await;
-            let _ = search.update(cx, |l, cx| l.learned(guide, cx));
+            let (guide, visit) = host.steps(&url).await.unzip();
+            let wanted = search.update(cx, |l, cx| l.learned(guide, cx));
+            let (Some(mut visit), Ok(wanted)) = (visit, wanted) else {
+                return;
+            };
+            visit.ask(wanted);
+            while let Some((url, tile)) = visit.next().await {
+                let picture = match tile {
+                    Some(tile) => Ready::drawn(tile).await,
+                    None => None,
+                };
+                if search
+                    .update(cx, |l, cx| l.step_picture(url, picture, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
         });
         self.search.update(cx, |l, _| l.learning(reads));
     }

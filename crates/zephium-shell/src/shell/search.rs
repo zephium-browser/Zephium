@@ -538,6 +538,7 @@ impl SearchLayer {
         if let Some(card) = row.card() {
             self.reads.restore(card);
         }
+        row.how.wake(|url| self.reads.still(url).is_some());
         self.now = Some(Now {
             row,
             run: false,

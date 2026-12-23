@@ -659,6 +659,107 @@ fn steps_stand_here_once_they_are_asked_for_and_go_again() -> anyhow::Result<()>
     })
 }
 
+/// The same with a picture of each step.
+fn a_shown_guide(ways: usize) -> zephium_host::cards::Guide {
+    let mut guide = a_guide(ways);
+    let Some(zephium_search::steps::Told::Steps(how)) = &mut guide.told else {
+        return guide;
+    };
+    for (i, way) in how.ways.iter_mut().enumerate() {
+        for (at, step) in way.steps.iter_mut().enumerate() {
+            step.picture = guide.url.join(&format!("/{i}-{at}.jpg")).ok();
+        }
+    }
+    guide
+}
+
+fn a_tile(url: &url::Url, width: u32, height: u32) -> zephium_search::PageTile {
+    zephium_search::PageTile {
+        url: url.clone(),
+        width,
+        height,
+        rgba: vec![90; (width * height * 4) as usize],
+    }
+}
+
+#[test]
+fn pictures_of_the_steps_come_from_the_page_or_not_at_all() -> anyhow::Result<()> {
+    let ready = |url: &url::Url, side| {
+        let drawn = reads::Ready::drawn(a_tile(url, side, side));
+        tokio::runtime::Builder::new_multi_thread()
+            .build()
+            .map(|on| on.block_on(drawn))
+    };
+    with_map(|layer, cx| {
+        look(layer, "how to descale a kettle", HOW, cx)?;
+        layer.press(Spot::Steps, cx);
+        let wanted = layer.learned(Some(a_shown_guide(2)), cx);
+        // Those of the way that stands here are taken first.
+        let names: Vec<&str> = wanted.iter().map(url::Url::path).collect();
+        let first = ["/0-0.jpg", "/0-1.jpg", "/0-2.jpg"];
+        assert_eq!((&names[..3], names.len()), (&first[..], 6));
+        assert!(layer.awaits_steps() && !layer.reads.is_lost(&wanted[0]));
+
+        // One that is too small says nothing, and one may never come.
+        assert!(ready(&wanted[1], 12)?.is_none());
+        layer.step_picture(wanted[0].clone(), ready(&wanted[0], 400)?, cx);
+        layer.step_picture(wanted[1].clone(), None, cx);
+        layer.step_picture(wanted[2].clone(), None, cx);
+        assert!(layer.reads.still(&wanted[0]).is_some());
+        assert!(layer.reads.is_lost(&wanted[1]) && !layer.awaits_steps());
+
+        // The pages stand here again, and what still comes is let go.
+        layer.leave_steps(cx);
+        layer.step_picture(wanted[3].clone(), ready(&wanted[3], 400)?, cx);
+        assert!(layer.reads.still(&wanted[3]).is_none() && !layer.reads.reading());
+        Ok(())
+    })
+}
+
+#[test]
+fn steps_that_lost_their_pictures_are_offered_again() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        for (guide, stays) in [(a_shown_guide(1), false), (a_guide(1), true)] {
+            look(layer, "how to descale a kettle", HOW, cx)?;
+            layer.press(Spot::Steps, cx);
+            layer.learned(Some(guide), cx);
+            assert!(layer.has_steps());
+            let how = layer.now.as_mut().map(|now| &mut now.row.how);
+            let how = how.expect("a search is open");
+            how.rest();
+            how.wake(|_| false);
+            assert_eq!(layer.has_steps(), stays);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn many_ways_to_do_it_stand_behind_one_more() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        look(layer, "how to descale a kettle", HOW, cx)?;
+        layer.press(Spot::Steps, cx);
+        layer.learned(Some(a_guide(12)), cx);
+        let kinds = |layer: &SearchLayer| {
+            let kind = |spot: &Spot| match spot {
+                Spot::Kind(i) => Some(*i),
+                _ => None,
+            };
+            let spots = layer.laid.spots.iter();
+            spots.filter_map(|(s, ..)| kind(s)).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(layer), [0, 1, 2, 3, 4]);
+        layer.press(Spot::Rest, cx);
+        assert_eq!(kinds(layer).len(), 12);
+        layer.press(Spot::Kind(9), cx);
+        layer.press(Spot::Rest, cx);
+        // The one that is told never hides.
+        assert_eq!(kinds(layer), [0, 1, 2, 3, 9]);
+        assert_eq!(steps(layer), 3);
+        Ok(())
+    })
+}
+
 #[test]
 fn a_page_without_steps_says_so_and_the_next_one_is_offered() -> anyhow::Result<()> {
     with_map(|layer, cx| {

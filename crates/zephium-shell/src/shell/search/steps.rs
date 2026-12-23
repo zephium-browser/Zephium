@@ -3,6 +3,7 @@
 //! all of them together or one at a time.
 
 use super::place::{within, Below, AIR};
+use super::reads::Ready;
 use super::*;
 use gpui::{AnyElement, App, IntoElement};
 use url::Url;
@@ -11,8 +12,10 @@ use zephium_host::cards::Guide;
 use zephium_search::steps::{Further, HowTo, Told, Way as Done};
 use zephium_ui::parts::found::{Film, Head, Needs, OneStep, Scale, Shelf, StepCard, Still, Way};
 
-/// How large the picture of a step is read.
+/// How large the still of the film is read.
 const SIDE: u32 = 800;
+/// So many ways to do it stand in a row, and the others behind one more.
+const WAYS: usize = 5;
 /// How high one is for its width until it is there, and the most of that.
 const SHAPE: f32 = 0.75;
 const SHAPES: (f32, f32) = (0.5, 1.1);
@@ -59,6 +62,8 @@ struct Known {
     way: usize,
     /// The one that is looked at by itself.
     at: Option<usize>,
+    /// Who takes its pictures. Dropping it closes the page.
+    _reads: Option<Task<()>>,
 }
 
 /// How the steps were laid out, for them to be drawn the same.
@@ -83,6 +88,20 @@ impl How {
         self.said = SharedString::default();
         if let Some(known) = &mut self.told {
             known.at = None;
+            known._reads = None;
+        }
+    }
+
+    /// Its search is open again. Steps that have lost all their pictures are
+    /// shown when somebody asks for them again.
+    pub(super) fn wake(&mut self, is_there: impl Fn(&Url) -> bool) {
+        let lost = |known: &Known| {
+            let mut all = known.pictures().peekable();
+            all.peek().is_some() && !all.any(&is_there)
+        };
+        if self.told.as_ref().is_some_and(lost) {
+            self.told = None;
+            self.led.clear();
         }
     }
 }
@@ -104,6 +123,23 @@ impl Known {
 
     fn pictures(&self) -> impl Iterator<Item = &Url> {
         self.way().steps.iter().filter_map(|s| s.picture.as_ref())
+    }
+
+    /// The pictures of every way, those of the one that is told first.
+    fn all_pictures(&self) -> Vec<Url> {
+        let others = self.how.ways.iter().enumerate();
+        let others = others.filter(|(i, _)| *i != self.way);
+        let others = others.flat_map(|(_, way)| &way.steps);
+        let mut all: Vec<Url> = vec![];
+        for url in self
+            .pictures()
+            .chain(others.filter_map(|s| s.picture.as_ref()))
+        {
+            if !all.contains(url) {
+                all.push(url.clone());
+            }
+        }
+        all
     }
 
     fn still(&self) -> Option<Url> {
@@ -228,6 +264,14 @@ impl SearchLayer {
         self.guide().is_some()
     }
 
+    /// How many of their pictures are there, and how many there may be.
+    #[cfg(feature = "check-app")]
+    pub(in crate::shell) fn steps_pictured(&self) -> (usize, usize) {
+        let all: Vec<&Url> = self.known().map_or(vec![], |k| k.pictures().collect());
+        let there = all.iter().filter(|url| self.reads.still(url).is_some());
+        (there.count(), all.len())
+    }
+
     /// Asks for the steps. Once more, and it is let be.
     pub(in crate::shell) fn ask_steps(&mut self, cx: &mut Context<Self>) {
         let page = self
@@ -257,20 +301,27 @@ impl SearchLayer {
         }
     }
 
-    /// Takes what the page says. Where it only leads on to a page for each
-    /// way, the one that is meant is read next.
-    pub(in crate::shell) fn learned(&mut self, guide: Option<Guide>, cx: &mut Context<Self>) {
+    /// Takes what the page says, and tells which of its pictures are wanted.
+    /// Where it only leads on to a page for each way, the one that is meant is
+    /// read next.
+    pub(in crate::shell) fn learned(
+        &mut self,
+        guide: Option<Guide>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Url> {
         let page = self
             .guide()
             .map(|page| (page.id.clone(), page.title.clone()));
         let (page, title) = page.unzip();
         let title = title.unwrap_or_default();
         let narrow = self.breadth.is_one();
-        let Some(now) = &mut self.now else { return };
+        let Some(now) = &mut self.now else {
+            return vec![];
+        };
         let query = now.row.search.query.clone();
         let how = &mut now.row.how;
-        let Some(Opening { site, way, .. }) = how.opening.take() else {
-            return;
+        let Some(Opening { site, way, _reads }) = how.opening.take() else {
+            return vec![];
         };
         let opened = guide.is_some();
         match guide.and_then(|guide| Some((guide.url, guide.told?))) {
@@ -279,15 +330,33 @@ impl SearchLayer {
                     apart(told.ways.iter_mut().map(|way| &mut way.name).collect());
                 }
                 how.read = way;
-                how.told = Some(Known {
-                    way: meant(&query, &told.title, told.ways.iter().map(|way| &*way.name)),
+                // The page may be read again for one of its own ways.
+                let is_same = how.led.is_empty() && how.told.is_some();
+                let old = how.told.take();
+                if old.is_none() {
+                    now.ways = false;
+                }
+                let names = told.ways.iter().map(|way| &*way.name);
+                let known = Known {
+                    way: match is_same {
+                        true => way.min(told.ways.len() - 1),
+                        false => meant(&query, &told.title, names),
+                    },
                     // All of them have no room beside each other.
                     at: narrow.then_some(0),
                     site,
                     url,
                     how: told,
-                });
+                    _reads,
+                };
+                let mut wanted = known.all_pictures();
+                how.told = Some(known);
+                let old = old.map(|old| old.all_pictures()).unwrap_or_default();
+                self.reads
+                    .release(old.iter().filter(|url| !wanted.contains(url)));
+                wanted.retain(|url| self.reads.expect(url));
                 self.steps_came(cx);
+                return wanted;
             }
             Some((_, Told::Further(mut led))) if how.led.is_empty() && !led.is_empty() => {
                 apart(led.iter_mut().map(|way| &mut way.name).collect());
@@ -314,6 +383,23 @@ impl SearchLayer {
                 self.lay(cx);
             }
         }
+        vec![]
+    }
+
+    /// One of the pictures that were wanted, or word that the page has none.
+    pub(in crate::shell) fn step_picture(
+        &mut self,
+        url: Url,
+        picture: Option<Ready>,
+        cx: &mut Context<Self>,
+    ) {
+        let is_lost = picture.is_none();
+        if self.reads.comes(url, picture, cx) {
+            if self.laid.awaited || is_lost {
+                self.lay(cx);
+            }
+            cx.notify();
+        }
     }
 
     /// Shows the steps that are there, with their pictures on the way.
@@ -329,15 +415,13 @@ impl SearchLayer {
         cx.emit(Alone);
     }
 
-    /// The page was opened for its steps, so its own pictures of them may be
-    /// asked for. The still of the film is asked for as any other.
+    /// Their pictures are taken from the page while it is open, and never asked
+    /// for by themselves. The still of the film is asked for as any other.
     pub(super) fn ask_for_steps(&mut self, cx: &mut Context<Self>) {
         let Some(known) = self.known() else { return };
         let pictures: Vec<Url> = known.pictures().cloned().collect();
         let still = known.still().filter(|_| self.may_ask_films(false));
-        for url in pictures {
-            self.load_visited(&url, SIDE, cx);
-        }
+        self.reads.give_up(pictures.iter());
         if let Some(url) = still {
             self.load(&url, SIDE, cx);
         }
@@ -353,7 +437,7 @@ impl SearchLayer {
     }
 
     /// Some of their pictures are on the way, and tell how high they are.
-    pub(super) fn awaits_steps(&self) -> bool {
+    pub(in crate::shell) fn awaits_steps(&self) -> bool {
         let known = self.known();
         known.is_some_and(|known| {
             let mut all = known.pictures();
@@ -377,10 +461,12 @@ impl SearchLayer {
         };
         let how = &mut now.row.how;
         how.said = SharedString::default();
-        if how.told.take().is_none() {
+        let Some(known) = how.told.take() else {
             return false;
-        }
+        };
         (how.opening, how.led, how.read) = Default::default();
+        now.ways = false;
+        self.reads.release(known.all_pictures().iter());
         self.over = None;
         self.cursor = None;
         self.laid.restart();
@@ -412,6 +498,29 @@ impl SearchLayer {
         }
     }
 
+    /// Those that stand there, and how many wait behind one more. The one that
+    /// is told is always among them.
+    fn ways_shown(&self) -> (Vec<usize>, usize) {
+        let (names, at) = self.ways();
+        let mut shown: Vec<usize> = (0..names.len()).collect();
+        let is_whole = self.now.as_ref().is_some_and(|now| now.ways);
+        if is_whole || shown.len() <= WAYS + 1 {
+            return (shown, 0);
+        }
+        let behind = shown.len() - WAYS;
+        shown.truncate(WAYS);
+        if at >= WAYS {
+            shown[WAYS - 1] = at;
+        }
+        (shown, behind)
+    }
+
+    /// What shows the others, or puts them away again.
+    fn ways_rest(&self, shelf: Shelf, scale: Scale) -> Option<Way> {
+        let (_, behind) = self.ways_shown();
+        (self.ways().0.len() > WAYS + 1).then(|| Self::rest(behind, shelf, scale))
+    }
+
     fn kind(&self, i: usize, shelf: Shelf, scale: Scale) -> Option<Way> {
         let (names, at) = self.ways();
         let opening = self.how().and_then(|how| how.opening.as_ref());
@@ -435,8 +544,18 @@ impl SearchLayer {
         let how = &mut now.row.how;
         how.said = SharedString::default();
         let Some(known) = &mut how.told else { return };
-        if let Some(way) = how.led.get(i) {
-            let (site, url) = (known.site.clone(), way.url.clone());
+        // Pictures that are not here any more need the page again.
+        let steps = known.how.ways.get(i).map_or(&[][..], |way| &way.steps);
+        let mut pictures = steps.iter().filter_map(|s| s.picture.as_ref()).peekable();
+        let is_gone = pictures.peek().is_some()
+            && pictures.all(|url| !self.reads.awaits(url) && !self.reads.is_lost(url));
+        let page = match how.led.get(i) {
+            Some(way) => Some(way.url.clone()),
+            None if how.led.is_empty() && is_gone => Some(known.url.clone()),
+            None => None,
+        };
+        if let Some(url) = page {
+            let site = known.site.clone();
             how.opening = Some(Opening {
                 site,
                 way: i,
@@ -548,13 +667,16 @@ impl SearchLayer {
         let has_needs = !known.way().needs.is_empty();
         let (main, side) = StepsPlan::parts(self.breadth, has_needs, shown, film);
         let width = self.breadth.whole;
-        let ways = 0..self.ways().0.len();
+        let (ways, _) = self.ways_shown();
         let below = self.laid.below.iter();
         let mut plan = StepsPlan {
             breadth: self.breadth,
             name: self.steps_head(still, one)?.height(width, cx),
             ways: ways
-                .filter_map(|i| Some(self.kind(i, still, one)?.width(cx)))
+                .into_iter()
+                .filter_map(|i| self.kind(i, still, one))
+                .chain(self.ways_rest(still, one))
+                .map(|way| way.width(cx))
                 .collect(),
             film,
             needs: self.needs(side, one).map_or(0., |needs| needs.height(cx)),
@@ -628,6 +750,11 @@ impl SearchLayer {
                 let name = way.name.clone();
                 (way.into_any_element(), name)
             }
+            Spot::Rest => {
+                let way = self.ways_rest(shelf, scale)?;
+                let name = way.name.clone();
+                (way.into_any_element(), name)
+            }
             Spot::Film => {
                 let still = known.still();
                 let film = Film {
@@ -664,7 +791,10 @@ impl SearchLayer {
         out.extend(
             steps.map(|(i, r)| (Spot::Step(i), salted("step", i + known.way * 64), here(r))),
         );
-        let kinds = place.jumps.iter().enumerate();
+        let (kinds, _) = self.ways_shown();
+        let rest = place.jumps.get(kinds.len());
+        out.extend(rest.map(|r| (Spot::Rest, own.rotate_left(21) ^ key("rest"), here(r))));
+        let kinds = kinds.into_iter().zip(&place.jumps);
         // They stay while another one of them is told.
         let kind = |i: usize| own.rotate_left(21) ^ key("kind") ^ (i as u64) << 7;
         out.extend(kinds.map(|(i, r)| (Spot::Kind(i), kind(i), here(r))));
