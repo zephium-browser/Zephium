@@ -469,10 +469,20 @@ impl Sessions {
             items: self.host.items(&id, None, agent::bounds::PAGE),
         })
     }
+    /// Where nobody edits freely it goes on asking.
+    pub(crate) fn allows(&self, key: Session, change: &agent::ConfigChange) -> bool {
+        let live = self.id(key).ok().and_then(|id| self.live.get(&id));
+        live.is_some_and(|l| !l.guarded)
+            || !matches!(change, agent::ConfigChange::Mode(m) if !careful(m))
+    }
+
     pub fn configure(&self, key: Session, change: agent::ConfigChange) -> Result<(), Error> {
         let id = self.id(key)?;
         if !self.live.get(&id).is_some_and(|s| s.pending.is_empty()) {
             return Err(Error::Conflict);
+        }
+        if !self.allows(key, &change) {
+            return Err(Error::Invalid);
         }
         self.host.configure(&id, change).map_err(|_| Error::Invalid)
     }

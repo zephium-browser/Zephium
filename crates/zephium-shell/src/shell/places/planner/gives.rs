@@ -17,6 +17,8 @@ pub(in crate::shell) struct Giving {
     pub task: ResourceId,
     pub doer: p::Doer,
     without: Vec<p::Along>,
+    /// The folder has a set-up of its own for this program.
+    brings: bool,
 }
 
 impl Shell {
@@ -30,9 +32,24 @@ impl Shell {
     ) {
         self.places.planner.giving = Some(Giving {
             task,
-            doer,
+            doer: doer.clone(),
             without: vec![],
+            brings: false,
         });
+        if let p::Doer::Coding { agent, folder } = doer {
+            cx.spawn(async move |this, cx| {
+                let look = async move { handed::brings(&agent, &folder) };
+                let brings = cx.background_spawn(look).await;
+                let _ = this.update(cx, |s, cx| {
+                    let giving = s.places.planner.giving.as_mut();
+                    if let Some(giving) = giving.filter(|g| g.task == task) {
+                        giving.brings = brings;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         let open = self.places.planner.editor.as_ref();
         if open.is_none_or(|e| e.task.id != task) {
             if !self.in_sight(Panel::Tasks) {
@@ -227,6 +244,15 @@ impl Shell {
                      each other."
                 ))
         });
+        let brings = giving.brings.then(|| {
+            div()
+                .step(text::label())
+                .text_color(look.ink.secondary)
+                .child(format!(
+                    "This project brings a setup of its own for {who}. Its servers and hooks stay \
+                     off."
+                ))
+        });
         let go = |key, name: &'static str, main, waits| {
             Button::new(key, name)
                 .kind(if main {
@@ -268,6 +294,7 @@ impl Shell {
                         .child(format!("{who} gets this and works in {place}")),
                 )
                 .children(rows)
+                .children(brings)
                 .children(meets)
                 .child(
                     div()

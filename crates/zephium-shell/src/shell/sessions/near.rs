@@ -323,6 +323,7 @@ impl SessionLayer {
                 | agent::Failure::NotInstalled
                 | agent::Failure::SignedOut
                 | agent::Failure::FolderMissing
+                | agent::Failure::BringsSetup
         );
         let name = if again { "Try again" } else { "Go on" };
         let mut ways = vec![Button::new(("session-on", card_number(card)), name)
@@ -337,6 +338,7 @@ impl SessionLayer {
                 | agent::Failure::Overloaded
                 | agent::Failure::BelowFloor
                 | agent::Failure::NotInstalled
+                | agent::Failure::BringsSetup
         );
         if blocked {
             for (i, other) in self.others.iter().enumerate() {
@@ -477,6 +479,7 @@ impl SessionLayer {
                             .gap(s.of(space::s12()))
                             .children(asked)
                             .children(said)
+                            .children(work.taken_back().then(|| page.asked(BACK, 2)))
                             .child(noted(high.clone(), s.0, true)),
                     )
                     .child(noted(high, s.0, false))
@@ -545,6 +548,13 @@ impl SessionLayer {
             .map(|id| (id.clone(), work.sections(&id)))
             .collect();
         let mut out: Vec<AnyElement> = Vec::new();
+        if work.brings {
+            let words = format!(
+                "This project brings a setup of its own for {}. Its servers and hooks stay off.",
+                work.who
+            );
+            out.push(page.asked(&words, 2).into_any_element());
+        }
         let turns = work.turns();
         for turn in turns {
             if let Some((words, _)) = turn.asked {
@@ -588,6 +598,9 @@ impl SessionLayer {
                     Stretch::Notice(words) => page.asked(words, 3).into_any_element(),
                 });
             }
+            if turn.id.is_some_and(|id| work.undone.contains(id)) {
+                out.push(page.asked(BACK, 2).into_any_element());
+            }
         }
         if let Some(asked) = self.asked(work, true, s, cx) {
             out.push(asked.into_any_element());
@@ -595,6 +608,9 @@ impl SessionLayer {
         out
     }
 }
+
+/// It stands where it happened, after what was said about it.
+const BACK: &str = "You took back what it changed here. The files are as they were before.";
 
 /// A card as a number, for what lies on it.
 fn card_number(card: CardId) -> u64 {

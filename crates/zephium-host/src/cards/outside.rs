@@ -16,8 +16,9 @@ use zephium_product::{
 
 pub use zephium_agents as protocol;
 pub use zephium_product::outside::{
-    asks, handed, words::read as read_words, words::read_begun, Attachment, Conversation, Entry,
-    Feed, Message, Registration, ResultItem, Review, Selected, Session, Settlement, TurnChanges,
+    asks, handed, named, words::read as read_words, words::read_begun, Attachment, Conversation,
+    Entry, Feed, Message, Registration, ResultItem, Review, Selected, Session, Settlement,
+    TurnChanges,
 };
 pub use zephium_product::{AnswerError, PersonalAnswer, TaskQuestion};
 
@@ -63,6 +64,10 @@ impl Coder {
             name,
             agent: agent.into(),
         })
+    }
+    /// The name its own set-up is turned on by.
+    pub fn kind(&self) -> Option<&'static str> {
+        agent::kind(&serde_json::from_str(&self.agent).ok()?)
     }
     /// Looks for them on disk and starts none of them. It blocks.
     pub fn installed() -> Vec<Self> {
@@ -447,6 +452,7 @@ impl Outside {
             effort: None,
             mode: agent::ModeId("ask".into()),
             mcp: None,
+            own_setup: false,
             attachments_dir: Default::default(),
             #[cfg(target_os = "macos")]
             group_record: None,
@@ -871,6 +877,7 @@ async fn pump(
             }
             Ok(Err(Input::Command(Command::Assigned(job, tx)))) => {
                 let (job, given) = *job;
+                sessions.own_setups(listener.own_setups());
                 if let Err(Ok(key)) = tx.send(sessions.assigned(job, given).await) {
                     let _ = sessions.stop(key).await;
                 }
@@ -947,6 +954,7 @@ async fn pump(
                     share_library,
                     access,
                 } = *launch;
+                sessions.own_setups(listener.own_setups());
                 if !visible.active_scope(scope) || selected.iter().any(|s| s.quote.is_some()) {
                     let _ = tx.send(Err(Error::Invalid));
                     continue;

@@ -437,6 +437,7 @@ mod tests {
             effort: None,
             mode: ModeId("ask".into()),
             mcp: None,
+            own_setup: false,
             #[cfg(target_os = "macos")]
             group_record: None,
             attachments_dir: dir.path().into(),
@@ -515,6 +516,7 @@ mod tests {
             effort: None,
             mode: ModeId("ask".into()),
             mcp: None,
+            own_setup: false,
             #[cfg(target_os = "macos")]
             group_record: None,
             attachments_dir: dir.path().into(),

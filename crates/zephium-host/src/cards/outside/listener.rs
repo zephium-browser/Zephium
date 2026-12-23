@@ -98,6 +98,13 @@ impl Local {
     pub(super) fn enabled(&self) -> bool {
         self.settings.borrow().value.enabled(Preference::Outside)
     }
+    /// The programs the person lets start with what they set up for them.
+    pub(super) fn own_setups(&self) -> std::collections::HashSet<String> {
+        match self.settings.borrow().value.value(Preference::OwnSetup) {
+            PreferenceValue::Text(all) => all.lines().map(str::to_owned).collect(),
+            _ => Default::default(),
+        }
+    }
     pub(super) fn listening(&self) -> bool {
         self.files()
             .is_some_and(|files| files.discovery().is_ok_and(|d| d.pid == std::process::id()))
