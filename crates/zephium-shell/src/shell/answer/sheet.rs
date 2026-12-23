@@ -947,6 +947,7 @@ mod tests {
                 .collect(),
             sources: vec![],
             next: None,
+            said: None,
             stands: None,
             road: None,
         }

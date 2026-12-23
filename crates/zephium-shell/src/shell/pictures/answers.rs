@@ -157,6 +157,7 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
                 })
                 .collect(),
             sources,
+            said: None,
             next: None,
             stands: answer::stands_as(Layout::of(&blocks, &pages, &asked)),
             road,

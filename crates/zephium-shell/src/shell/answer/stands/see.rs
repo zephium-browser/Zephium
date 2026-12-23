@@ -132,7 +132,6 @@ impl AnswerLayer {
         });
         let tall = (wide.unwrap_or(TALL) / shape).clamp(TALL * 0.6, TALL * 1.1);
         let plate = first.map(|(n, still, _)| {
-            self.large.push(n);
             let plate = self.plate(n, still, films.first(), on, cx);
             let part = self.came("plate");
             plate.opacity(part)

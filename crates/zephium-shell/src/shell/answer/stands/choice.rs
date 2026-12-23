@@ -6,21 +6,17 @@ use zephium_canvas::model::search::Columns;
 use zephium_host::cards::runs::{spoken, Basis, Hand, Known, Place, Spot, Thing};
 use zephium_ui::material::focus_ring;
 use zephium_ui::parts::answer::{Act, Below, Held, Measure, Room, Run};
-use zephium_ui::parts::found::{Pane, Still};
 use zephium_ui::parts::Tooltip;
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{line, radius, Depth};
 
 use super::super::hands::Where;
-use super::super::pictures::Shot;
 use super::*;
 
 /// A figure with more letters than these is words.
 const FIGURE: usize = 14;
 /// Amounts closer to each other than this look the same when they are drawn.
 const ALIKE: f32 = 0.85;
-/// So many pages are asked for a photograph of a thing.
-const SHOTS: usize = 3;
 /// The least a column is, with a value of a few words in it.
 const LEAST: f32 = 116.;
 
@@ -32,23 +28,6 @@ pub(super) struct One {
     pub url: String,
     /// The thing in words, to keep it.
     pub kept: String,
-}
-
-/// The words of a name or a title.
-fn letters(text: &str) -> Vec<String> {
-    let words = text.split(|c: char| !c.is_alphanumeric());
-    let words = words.filter(|w| w.chars().count() > 2);
-    words.map(str::to_lowercase).collect()
-}
-
-/// The word that is only in the name of each.
-fn names_of(things: &[Thing]) -> Option<Vec<String>> {
-    let all: Vec<_> = things.iter().map(|t| letters(&t.name)).collect();
-    let own = all.iter().enumerate().map(|(i, words)| {
-        let others = |w: &String| (all.iter().enumerate()).any(|(k, o)| k != i && o.contains(w));
-        words.iter().find(|w| !others(w)).cloned()
-    });
-    own.collect()
 }
 
 /// An amount and what it is an amount of: "100,000 events", "$9".
@@ -123,14 +102,14 @@ fn shares(said: &[String]) -> Vec<Option<f32>> {
 }
 
 /// What a thing is called, and what stands in brackets behind that.
-fn named(name: &str) -> (SharedString, SharedString) {
+pub(super) fn named(name: &str) -> (SharedString, SharedString) {
     let (name, more) = name.split_once(" (").unwrap_or((name, ""));
     let more = more.trim_end_matches(')');
     (name.trim().to_owned().into(), more.to_owned().into())
 }
 
 /// What is said of a thing in one of the rows.
-fn told(thing: &Thing, at: usize) -> String {
+pub(super) fn told(thing: &Thing, at: usize) -> String {
     match thing.places.get(at).map(|(_, p)| p) {
         Some(Place::Known(known)) => spoken(known.words()),
         Some(Place::Said(words)) => spoken(words),
@@ -168,7 +147,7 @@ fn measured_row(rows: &[Vec<String>]) -> Option<usize> {
 }
 
 impl AnswerLayer {
-    fn one(thing: &Thing) -> One {
+    pub(super) fn one(thing: &Thing) -> One {
         let places = thing.places.iter().filter_map(|(label, place)| {
             let words = match place {
                 Place::Known(known) => spoken(known.words()),
@@ -206,15 +185,18 @@ impl AnswerLayer {
             pick,
             drawn,
             table,
+            each,
         } = &layout.stands
         else {
             return div().into_any_element();
         };
-        let own = things.iter().filter(|t| t.own);
-        self.stood = own.filter_map(|t| t.page).collect();
         let explains = drawn.and_then(|id| on.doc.blocks.iter().find(|b| b.id == id));
         let (sight, s) = (on.sight, on.sight.scale);
-        let held = self.held(things, (*pick, layout.chosen), *table, on, cx);
+        let taken = (*pick, layout.chosen);
+        let held = match each {
+            Some(all) => self.each(things, taken, (*table, all), on, cx),
+            None => self.held(things, taken, *table, on, cx),
+        };
         let explains = explains.and_then(|b| {
             let width = on.width.min(super::super::written::MEASURE);
             self.said(on.doc, b, width, (sight, on.trace), true, cx)
@@ -230,7 +212,7 @@ impl AnswerLayer {
 
     /// The mark each goes by, that of a site of its own. The shop or the test
     /// it was read at is not what it is.
-    fn marks_of(&self, things: &[Thing], on: On) -> Vec<Option<Arc<RenderImage>>> {
+    pub(super) fn marks_of(&self, things: &[Thing], on: On) -> Vec<Option<Arc<RenderImage>>> {
         let plain = |s: &str| -> String {
             let letters = s.chars().filter(|c| c.is_alphanumeric());
             letters.flat_map(char::to_lowercase).collect()
@@ -254,58 +236,6 @@ impl AnswerLayer {
         marks
             .map(|s| s.and_then(|s| self.tuned(&s.icon, &on.sight.look)))
             .collect()
-    }
-
-    /// A photograph of each of them, from a page about that one alone, or of
-    /// none: a gap would say that something is missing.
-    fn photos_of(
-        &mut self,
-        things: &[Thing],
-        on: On,
-        cx: &mut Context<Self>,
-    ) -> Option<Vec<Still>> {
-        let own = names_of(things)?;
-        let mut pages: Vec<Vec<String>> = vec![vec![]; things.len()];
-        for source in on.doc.sources.iter().filter(|s| !s.entered) {
-            let Some(url) = source.url.as_ref() else {
-                continue;
-            };
-            let title = letters(&source.title);
-            let mut about = own.iter().enumerate().filter(|(_, n)| title.contains(*n));
-            if let (Some((i, _)), None) = (about.next(), about.next())
-                && pages[i].len() < SHOTS
-                && !pages[i].iter().any(|p| **p == **url)
-            {
-                pages[i].push(url.to_string());
-            }
-        }
-        if pages.iter().any(Vec::is_empty) {
-            return None;
-        }
-        let mut waits = false;
-        let mut shots = Vec::with_capacity(things.len());
-        let mut seen = Vec::with_capacity(things.len());
-        for pages in pages {
-            let mut found = None;
-            for url in &pages {
-                match self.shot_of(url, cx) {
-                    Shot::Photo(_, which) if seen.contains(&which) => continue,
-                    Shot::Photo(still, which) => {
-                        seen.push(which);
-                        found = Some(still);
-                    }
-                    Shot::Waits => waits = true,
-                    Shot::None => continue,
-                }
-                break;
-            }
-            match found {
-                Some(still) => shots.push(still),
-                None if waits => {}
-                None => return None,
-            }
-        }
-        (!waits).then_some(shots)
     }
 
     /// All of them in the order they were named: beside each other with what
@@ -349,7 +279,7 @@ impl AnswerLayer {
             };
             let step = Held::step(figures, &room);
             let cells = things.iter().enumerate().map(|(i, thing)| Measure {
-                said: self.value(thing, (table, at, i), step, on, cx),
+                said: self.value(thing, (table, at, i), (step, look.ink.primary), on, cx),
                 part: parts.get(i).copied().flatten(),
             });
             rows.push((SharedString::from(label.clone()), cells.collect()));
@@ -358,15 +288,11 @@ impl AnswerLayer {
         let marks = self.marks_of(things, on);
         // Letters stand in for a mark that is missing beside others only.
         let marked = marks.iter().any(Option::is_some);
-        let photos = match abreast {
-            true => self.photos_of(things, on, cx),
-            false => None,
-        };
-        let tall = match photos {
-            Some(_) => Held::shot(&room) * self.came(("photos", table)),
-            None => 0.,
-        };
-        let mut photos = photos.into_iter().flatten();
+        let mut photos = match abreast {
+            true => self.photos_of(things, (table, &room, f32::MAX), on, cx),
+            false => vec![],
+        }
+        .into_iter();
         for (i, (thing, mark)) in things.iter().zip(marks).enumerate() {
             let choice = (pick == Some(i)).then(|| match chosen {
                 true => "Your pick".into(),
@@ -380,23 +306,15 @@ impl AnswerLayer {
                 &look,
                 s,
             );
-            let photo = photos.next().map(|still| Pane {
-                still,
-                corner: radius::row(),
-                scale: s,
-            });
             let head = div()
                 .flex()
                 .flex_col()
-                .gap(s.at(12.))
-                .children(photo.map(|pane| div().h(s.at(tall)).child(pane)))
+                .gap(s.of(space::s12()))
+                .children(photos.next())
                 .child(head);
             heads.push(self.thing(i, &Self::one(thing), head.into_any_element(), on, cx));
         }
-        let pick = pick.map(|i| match self.pick_from(table) {
-            Some((from, part)) => from as f32 + (i as f32 - from as f32) * part,
-            None => i as f32,
-        });
+        let pick = self.pick_now(pick, table);
         let grown = self.came(("held", table));
         if !abreast {
             return Below {
@@ -421,6 +339,14 @@ impl AnswerLayer {
         .into_any_element()
     }
 
+    /// Which of them is taken, or how far it is on its way to another.
+    pub(super) fn pick_now(&self, pick: Option<usize>, table: u16) -> Option<f32> {
+        pick.map(|i| match self.pick_from(table) {
+            Some((from, part)) => from as f32 + (i as f32 - from as f32) * part,
+            None => i as f32,
+        })
+    }
+
     /// The site most of what is said of a thing is from.
     fn speaks_for<'a>(thing: &Thing, on: On<'a>) -> Option<&'a SharedString> {
         let site = |n: Cite| on.doc.source(n).map(|s| &s.site);
@@ -438,15 +364,15 @@ impl AnswerLayer {
 
     /// What is said of a thing in one of the rows. Where it is from is seen
     /// as soon as one asks for it.
-    fn value(
+    pub(super) fn value(
         &mut self,
         thing: &Thing,
         (table, at, i): (u16, usize, usize),
-        step: Step,
+        (step, ink): (Step, gpui::Hsla),
         on: On,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (s, ink) = (on.sight.scale, on.sight.look.ink.primary);
+        let s = on.sight.scale;
         let Some((label, place)) = thing.places.get(at) else {
             return div().into_any_element();
         };
@@ -487,6 +413,11 @@ impl AnswerLayer {
                 .child(drawn)
                 .into_any_element(),
             None => drawn,
+        };
+        let part = self.renewed.part(("value", at, i), spoken(words));
+        let drawn = match part < 1. {
+            true => div().opacity(part).child(drawn).into_any_element(),
+            false => drawn,
         };
         if !(on.free && self.theirs(on.doc, cx)) {
             return drawn;

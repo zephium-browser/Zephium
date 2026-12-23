@@ -172,9 +172,6 @@ impl AnswerLayer {
         let mut drawn = Vec::new();
         for (i, part) in parts.iter().enumerate() {
             let source = on.doc.source(part.picture).cloned();
-            if part.code.is_empty() && source.is_some() {
-                self.large.push(part.picture);
-            }
             let place = |what: &str, words: &str| Where {
                 block: block.unwrap_or_default(),
                 at: Spot::Cell {

@@ -179,6 +179,7 @@ impl Shell {
             blocks,
             sources,
             next: None,
+            said: None,
             stands: answer::stands_as(doc.layout()),
             road: None,
         }

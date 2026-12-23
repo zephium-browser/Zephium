@@ -1516,6 +1516,7 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                     card: page,
                     asked: "What’s included?".into(),
                     next: None,
+                    said: None,
                     stands: None,
                     road: None,
                     sources: vec![answer::Source {
@@ -1916,6 +1917,7 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
                 entered: false,
             }],
             next: None,
+            said: None,
             stands: None,
             road: None,
         };

@@ -103,7 +103,6 @@ impl AnswerLayer {
         if one.is_some() || seen < days.len() {
             views.iter_mut().for_each(|v| *v = None);
         }
-        self.stood.clone_from(&taken);
         let mut costs = costs;
         let (left, right) = match one.is_some() {
             true => (
@@ -135,7 +134,6 @@ impl AnswerLayer {
             .children(columns);
         let main = match one {
             Some((n, still)) => {
-                self.large.push(n);
                 let plate = self.plate(n, still, None, on, cx);
                 let part = self.came("plate");
                 // As high as the days beside it, as far as that shows a view.

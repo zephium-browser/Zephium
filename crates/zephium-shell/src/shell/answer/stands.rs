@@ -18,17 +18,20 @@ use gpui::canvas;
 mod choice;
 pub(super) mod comes;
 mod days;
+mod each;
 mod fact;
 mod foot;
 pub(super) mod glide;
 mod idea;
 mod note;
 mod parts;
+mod renewed;
 mod see;
 mod sheets;
 mod waits;
 
 use glide::Glide;
+pub(super) use renewed::Renewed;
 
 /// As wide as it stands where there is room, and from where on its things
 /// stand side by side.
@@ -235,7 +238,11 @@ impl AnswerLayer {
             div().pt(sight.scale.at(NEAR)).child(again)
         });
         let foot = match layout.stands {
-            Stands::Fact(_) | Stands::Said => self.small_foot(on, window, cx),
+            Stands::Fact(_) | Stands::Said => {
+                let foot = self.small_foot(on, window, cx);
+                let foot = div().pt(sight.scale.at(APART)).child(foot);
+                foot.into_any_element()
+            }
             _ => self.foot_of(small, on, window, cx),
         };
         let gone = match layout.stands {
@@ -245,7 +252,7 @@ impl AnswerLayer {
         self.stand(layout, on, reads, cx)
             .relative()
             .children(again)
-            .child(div().pt(sight.scale.at(APART)).child(foot))
+            .child(foot)
             .children(gone)
             .into_any_element()
     }
@@ -358,6 +365,21 @@ impl AnswerLayer {
             let shown = self.shows(shown, (wide, Some((wide * SEEN).round())), on, cx);
             shown.into_any_element()
         });
+        // Of things held against each other only the values come in again.
+        let whole = if choice {
+            1.
+        } else {
+            self.renewed.body("main")
+        };
+        let main = main.map(|el| match whole < 1. {
+            true => div().opacity(whole).child(el).into_any_element(),
+            false => el,
+        });
+        let part = self.renewed.body("rest");
+        let rest = rest.map(|el| match part < 1. {
+            true => div().opacity(part).child(el).into_any_element(),
+            false => el,
+        });
         let near = |el: AnyElement| div().pt(s.at(16.)).child(el);
         let below = |el: AnyElement| div().pt(s.at(APART)).child(el);
         // What parts are made from lies right under them.
@@ -396,7 +418,6 @@ impl AnswerLayer {
         }
         let plate = self.plate(n, still, None, on, cx);
         let part = self.came("shown");
-        self.large.push(n);
         div()
             .flex_none()
             .w(s.at(wide))
@@ -444,6 +465,7 @@ impl AnswerLayer {
             None => drawn.into_any_element(),
         };
         let head = div().max_w(s.at(wide)).child(head);
+        let head = head.opacity(self.renewed.part("head", &layout.head));
         let head = self.coming("head", head, on.sight);
         let words = self.told(layout, on, cx);
         div()
@@ -534,6 +556,8 @@ impl AnswerLayer {
             .flex_col()
             .gap(s.of(space::s8()))
             .children(told);
+        let says: Vec<String> = words.iter().map(|w| spoken(w)).collect();
+        let told = told.opacity(self.renewed.part("told", says));
         Some(self.coming("told", told, on.sight))
     }
 
