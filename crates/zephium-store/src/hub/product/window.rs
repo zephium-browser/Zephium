@@ -19,6 +19,8 @@ pub enum CanvasEdit {
     },
     KeepAnswer(CardId, bool),
     KeepNote(CardId, String),
+    /// Two searches stand beside each other, as these are from the left.
+    Compare([CardId; 2], bool),
     SuggestName(String),
     OpenAddress {
         url: String,
@@ -571,9 +573,22 @@ impl Edit<'_> {
                         params![search.to_string(), body.as_str()],
                     )? == 1,
                 )?;
+                let query: String = db.query_row(
+                    "SELECT query FROM searches WHERE id=?1",
+                    [search.to_string()],
+                    |r| r.get(0),
+                )?;
+                // What had to be asked a second time is called the same, and
+                // so is what was named after the bare words meanwhile.
                 db.execute(
-                    "UPDATE cards SET title=?2 WHERE id=?1",
-                    params![card.to_string(), title],
+                    "UPDATE cards SET title=?2 WHERE id=?1 OR title=?3
+                    AND kind ->> '$.Search' IS NOT NULL AND id IN (
+                        SELECT card FROM placements WHERE workspace=?4 AND removed=0)",
+                    params![card.to_string(), title, query, w.to_string()],
+                )?;
+                db.execute(
+                    "UPDATE workspaces SET name=?2 WHERE id=?1 AND name=?3",
+                    params![w.to_string(), title, query],
                 )?;
                 self.refresh(card)
             }
@@ -805,10 +820,26 @@ impl Edit<'_> {
             CanvasEdit::TypedNote(id, text) => self.note(w, Some(id), text, None, Origin::Field),
             CanvasEdit::Note { note, text } => self.note(w, note, text, None, Origin::Field),
             CanvasEdit::NoteBy(agent, text) => self.note(w, None, text, None, Origin::Agent(agent)),
+            // A search may have changed since it was seen: that it found more
+            // is no reason to take the two apart again.
+            CanvasEdit::Compare([from, to], on) => {
+                for card in [from, to] {
+                    let card = canvas::card(self.db, w, card)?;
+                    require(card.is_some_and(|c| matches!(c.kind, CardKind::Search(_))))?;
+                }
+                let edit = match on {
+                    true => "INSERT OR IGNORE INTO connections VALUES(?1,?2)",
+                    false => "DELETE FROM connections WHERE source=?1 AND target=?2",
+                };
+                self.db
+                    .execute(edit, params![from.to_string(), to.to_string()])?;
+                self.refresh(from)
+            }
             CanvasEdit::KeepNote(answer, text) => {
                 require(
-                    canvas::card(self.db, w, answer)?
-                        .is_some_and(|c| matches!(c.kind, CardKind::Answer(_))),
+                    canvas::card(self.db, w, answer)?.is_some_and(|c| {
+                        matches!(c.kind, CardKind::Answer(_) | CardKind::Search(_))
+                    }),
                 )?;
                 // Two presses before the first save returns keep just one note.
                 if self.db.query_row("SELECT EXISTS(SELECT 1 FROM placements p JOIN cards c ON p.card=c.id
@@ -892,6 +923,7 @@ impl Edit<'_> {
             .lines()
             .find(|line| !line.trim().is_empty())
             .unwrap_or("Note")
+            .trim_start_matches('#')
             .trim()
             .chars()
             .take(100)

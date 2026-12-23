@@ -215,7 +215,7 @@ near_ink = "white 1"
 far_ink = "black 1"
 base_ink = "black 1"
 raised = { near = 1, far = 0.07, base = 0.03 }
-sheet = { near = 0.7, far = 0.04, base = 0 }
+sheet = { near = 0.7, far = 0.11, base = 0 }
 level = { near = 0, far = 0.12, base = 0.09 }
 sunken = { near = 0, far = 0, base = 0.07 }
 hover_gain = 1.35

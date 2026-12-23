@@ -7,12 +7,15 @@ mod asked;
 mod good;
 mod known;
 mod names;
+mod pair;
 mod seen;
 
-pub use alike::{alike, beyond};
+pub use alike::{alike, beyond, thing_name};
 pub(crate) use alike::{asks, Asks};
+pub use asked::day_of;
 pub use good::Good;
 pub use known::{Figure, Known};
+pub use pair::{without_length, Held, Pair};
 
 /// Whether two names say the same.
 pub fn same(a: &str, b: &str) -> bool {
@@ -233,6 +236,8 @@ pub struct Sheet {
     pub home: Option<Url>,
     pub figures: Vec<Figure>,
     pub facts: Vec<(String, String)>,
+    /// What is known beside those, for whoever holds it against another.
+    pub more_facts: Vec<(String, String)>,
     /// How the weather is, and how it goes on.
     pub weather: Option<Weather>,
     /// Everyone who is named with it.
@@ -448,7 +453,7 @@ impl Sheet {
     }
 
     fn tell_to(&mut self, person: crate::Person) {
-        for (_, value) in &mut self.facts {
+        for (_, value) in self.facts.iter_mut().chain(&mut self.more_facts) {
             *value = person.value(value);
         }
         if let Some(weather) = &mut self.weather {

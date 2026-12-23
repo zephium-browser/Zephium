@@ -87,6 +87,30 @@ fn rounded_overflow_inside_scroll_tiles_matches_direct_pixels(cx: &mut gpui::Tes
     });
 }
 
+#[cfg(feature = "test-support")]
+#[test]
+fn caption_cutout_erases_the_ground_but_keeps_later_ink() {
+    let mut harness = Harness::new().expect("caption regression requires Direct3D or WARP");
+    let mut scene = Scene::default();
+    scene.insert_primitive(quad(sp(0., 0., 64., 32.), gpui::red()));
+    scene.insert_primitive(gpui::PaintNativeView {
+        order: 0,
+        id: gpui::NativeViewId::for_test(u64::MAX),
+        hitbox_id: gpui::HitboxId::placeholder(),
+        bounds: sp(30., 0., 34., 18.),
+        content_mask: no_mask(),
+        background: gpui::transparent_black(),
+    });
+    scene.insert_primitive(quad(sp(42., 7., 8., 2.), gpui::white()));
+    scene.finish();
+    let pixels = harness.render(&scene, device_size(64, 32), rgba(0xffffffff));
+    assert_eq!(pixel(&pixels, 64, 29, 0), [255, 0, 0, 255]);
+    assert_eq!(pixel(&pixels, 64, 30, 0), [0; 4]);
+    assert_eq!(pixel(&pixels, 64, 63, 17), [0; 4]);
+    assert_eq!(pixel(&pixels, 64, 45, 8), [255; 4]);
+    assert_eq!(pixel(&pixels, 64, 45, 18), [255, 0, 0, 255]);
+}
+
 #[test]
 fn harness_renders_a_quad_at_the_right_pixels() {
     let Some(mut harness) = Harness::new() else {

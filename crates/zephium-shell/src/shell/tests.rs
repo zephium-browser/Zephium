@@ -477,8 +477,19 @@ fn late_memory_keeps_the_selected_site_or_search() -> anyhow::Result<()> {
 #[test]
 fn refreshing_the_field_keeps_return_on_the_visible_destination() -> anyhow::Result<()> {
     use super::field::Pick;
+    use zephium_host::{memory::Memory, owner::State};
     run(|b| {
         b.update(|s, w, cx| {
+            // Start before the app matches arrive, even when the real reader
+            // has already delivered them without a frame.
+            let latest = s.store.link.latest();
+            let mut initial = latest.clone();
+            Arc::make_mut(&mut initial).memory = Arc::new(State {
+                revision: 0,
+                value: Arc::new(Memory::default()),
+                error: None,
+            });
+            s.browser_changed(&initial, w, cx);
             s.type_in_field("you", w, cx);
             assert!(matches!(s.field.rows[0].pick, Pick::Search { .. }));
             let site = s.field.rows[1].pick.clone();
@@ -491,6 +502,8 @@ fn refreshing_the_field_keeps_return_on_the_visible_destination() -> anyhow::Res
             assert!(s.field.folded);
             s.accept_field(w, cx);
             assert!(s.field.open && !s.field.folded);
+            assert_eq!(s.field.rows[s.field.highlight].pick, site);
+            s.browser_changed(&latest, w, cx);
             assert_eq!(s.field.rows[s.field.highlight].pick, site);
         })
     })
@@ -825,8 +838,11 @@ fn a_page_has_the_screen_until_it_or_the_person_ends_it() -> anyhow::Result<()> 
             s.place = Place::Open(first);
             s.put_beside(second, w, cx);
         })?;
-        // A save that comes back later would replace what the pages say here.
-        bench.settle(|_| true, |s| s.store.state.pending.entries.is_empty())?;
+        // Late news from the owner would take back what these pages say.
+        bench.settle(
+            |_| true,
+            |s| s.store.state.pending.entries.is_empty() && s.waiting_edits.borrow().is_empty(),
+        )?;
         let sidebar = bench.read(|s| s.tools.kept.goal());
         assert_eq!(frame(bench, None)?, (None, false));
         // Either of two pages, and the other is still beside it afterwards.
@@ -939,6 +955,80 @@ fn draw(b: &mut Bench) -> anyhow::Result<()> {
         w.simulate_next_frame(cx);
         w.draw(cx).clear(cx);
     })
+}
+
+#[cfg(windows)]
+#[test]
+fn every_control_in_the_windows_band_keeps_the_pointer() -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use gpui::WindowControlArea::{Close, Drag, Max, Min};
+
+    fn check(b: &mut Bench, state: &str) -> anyhow::Result<()> {
+        draw(b)?;
+        let band = b.update(|_, w, _| captions::band::Band::read(w))?;
+        band.check(|at| {
+            Ok(match b.cx.simulate_window_control_hit_test(b.window, at) {
+                None => 1,
+                Some(Drag) => 2,
+                Some(Min) => 8,
+                Some(Max) => 9,
+                Some(Close) => 20,
+            })
+        })
+        .with_context(|| format!("Windows band with {state}"))
+    }
+
+    for private in [false, true] {
+        bench::run_window(bench::Stage::default(), Chrome::Windows, private, |b| {
+            b.cx.simulate_accessibility_activation(b.window);
+            b.cx.simulate_window_scale_factor_change(b.window, 1.25);
+            if private {
+                assert!(b.read(|s| s.store.link.private));
+                return check(b, "private window");
+            }
+            for shown in [true, false] {
+                b.update(|s, _, cx| {
+                    s.tools.kept.jump(shown);
+                    s.tools.out.jump(shown);
+                    cx.notify();
+                })?;
+                check(
+                    b,
+                    if shown {
+                        "sidebar shown"
+                    } else {
+                        "sidebar hidden"
+                    },
+                )?;
+            }
+            let id = distant_pages(b, 1)?[0];
+            b.update(|s, w, cx| {
+                s.set_travel(Duration::ZERO, cx);
+                s.open(id, w, cx);
+                s.top.jump(1.);
+            })?;
+            draw(b)?;
+            b.settle(|_| true, |s| s.place == Place::Open(id))?;
+            check(b, "open page")?;
+            b.update(|s, w, cx| {
+                s.open_talk(w, cx);
+                s.tools.aside.jump(true);
+            })?;
+            check(b, "page beside agent")?;
+            assert!(b.read(|s| s.aside_part() == 1. && s.open_page_id() == Some(id)));
+            b.cx.simulate_window_maximized(b.window, true);
+            b.update(|_, w, cx| {
+                w.refresh();
+                cx.notify();
+            })?;
+            check(b, "maximized window")?;
+            assert!(b.update(|_, w, _| w
+                .debug_accessible_elements()
+                .any(|(_, name, _)| name == Some("Restore")))?);
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -1423,11 +1513,19 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                 s.front.talk.as_ref().unwrap().citation.set(None);
                 cx.notify();
             })?;
-            draw(b)?;
+            // Where the talk comes to rest, not on its way in.
+            for _ in 0..40 {
+                b.cx.advance_clock(std::time::Duration::from_secs_f64(1. / 60.));
+                b.cx.run_until_parked();
+                draw(b)?;
+            }
             Ok(b.read(|s| {
                 let t = s.front.talk.as_ref().unwrap();
                 let at = t.citation.get().unwrap();
-                assert!(s.well().contains(&at) && at.y < t.keep.get().unwrap().y);
+                // The talk stands beside the page, never over it.
+                let card = gpui::px(s.size.0) - size::agent() - size::rim()..gpui::px(s.size.0);
+                assert!(card.contains(&at.x) && !s.well().contains(&at));
+                assert!(at.y < t.keep.get().unwrap().y);
                 at
             }))
         };
@@ -2032,5 +2130,59 @@ fn a_hundred_hidden_cards_keep_a_preview_without_pinning_the_source() -> anyhow:
             }
         })?;
         Ok(())
+    })
+}
+
+#[test]
+fn covering_a_window_finishes_both_current_and_future_travel() -> anyhow::Result<()> {
+    run(|b| {
+        let id = moving_page(b)?;
+        b.update(|s, _, cx| {
+            assert!(s.canvas.read(cx).travelling());
+            s.set_window_visible(false, cx);
+        })?;
+        b.cx.run_until_parked();
+        assert!(b.read(|s| s.place == Place::Open(id)));
+        b.update(|s, w, cx| s.go_back(w, cx))?;
+        b.cx.run_until_parked();
+        assert!(b.read(|s| s.place == Place::Canvas));
+        Ok(())
+    })
+}
+
+#[test]
+fn a_page_can_arrive_and_leave_without_a_display_link() -> anyhow::Result<()> {
+    run(|b| {
+        let id = moving_page(b)?;
+        b.cx.run_until_parked();
+        b.cx.advance_clock(Duration::from_secs(1));
+        b.cx.run_until_parked();
+        assert!(b.read(|s| s.place == Place::Open(id)));
+        b.update(|s, w, cx| s.go_back(w, cx))?;
+        b.cx.run_until_parked();
+        b.cx.advance_clock(Duration::from_secs(1));
+        b.cx.run_until_parked();
+        assert!(b.read(|s| s.place == Place::Canvas));
+        assert!(b.update(|s, _, cx| !s.canvas.read(cx).travelling())?);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_save_settles_without_drawing() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, _, _| s.new_note("Behind".into()))?;
+        let start = std::time::Instant::now();
+        loop {
+            b.cx.run_until_parked();
+            if b.read(|s| s.cards().len() == 1 && s.waiting_edits.borrow().is_empty()) {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                start.elapsed() < Duration::from_secs(5),
+                "save still pending"
+            );
+            std::thread::sleep(zephium_ui::motion::LOADER_FRAME);
+        }
     })
 }

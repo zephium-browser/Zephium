@@ -24,8 +24,9 @@ use zephium_search::{
 /// How long rows that are there wait for what belongs to them.
 const FILLING: Duration = Duration::from_millis(900);
 
+/// What is read now, and word of each that ended.
 #[derive(Default, Clone)]
-pub(super) struct HiddenReads(Arc<Mutex<HashMap<ItemId, Slot>>>);
+pub(super) struct HiddenReads(Arc<Mutex<HashMap<ItemId, Slot>>>, Arc<tokio::sync::Notify>);
 
 struct Slot {
     events: async_channel::Sender<EngineEvent>,
@@ -127,6 +128,7 @@ impl Drop for Read {
         let _ = self.search.engine.close(self.id);
         if let Ok(mut reads) = self.search.hidden.0.lock() {
             reads.remove(&self.id);
+            self.search.hidden.1.notify_waiters();
         }
     }
 }
@@ -704,8 +706,19 @@ impl WorkspaceSearch {
         {
             return None;
         }
+        // Several opened at once are followed one after another.
+        let turn = async {
+            loop {
+                let ended = search.hidden.1.notified();
+                match Read::begin(search, link.as_str(), false).await {
+                    Err(PageFailure::Limit) if active() => ended.await,
+                    read => return read.ok(),
+                }
+            }
+        };
+        let read = tokio::time::timeout(Duration::from_secs(20), turn).await;
+        let (_lease, _send, recv) = read.ok()??;
         let follow = async {
-            let (_lease, _send, recv) = Read::begin(search, link.as_str(), false).await.ok()?;
             while let Ok(event) = recv.recv().await {
                 if !active() {
                     return None;

@@ -219,6 +219,8 @@ fn main() -> Result<()> {
         let _ = reopen.try_send(Request::Show(vec![]));
     });
     application.run(move |cx| {
+        #[cfg(windows)]
+        cx.set_app_identity(zephium_host::launch::identifier(), "Zephium");
         #[cfg(feature = "measure")]
         println!("MEASURE launched");
         gpui_component::init(cx);
@@ -405,6 +407,7 @@ impl App {
             if let Some(outside) = core.outside() {
                 shell.update(cx, |s, cx| s.connect_outside(outside, cx));
             }
+            let front = desktop.clone();
             let visibility =
                 cx.observe_window_visibility(window, move |this, visibility, window, cx| {
                     if !this.live {
@@ -417,9 +420,7 @@ impl App {
                     }
                     this.host.borrow_mut().visibility(visible);
                     pages.borrow_mut().visibility(visible);
-                    this.host
-                        .borrow_mut()
-                        .set_active(visible && window.is_window_active());
+                    this.sync_front(&front, window, cx);
                     if visible {
                         this.shell.update(cx, |_, cx| cx.notify());
                         window.refresh()
@@ -430,18 +431,7 @@ impl App {
                 if !this.live {
                     return;
                 }
-                this.host
-                    .borrow_mut()
-                    .set_active(window.is_window_active() && window.is_visible());
-                if window.is_window_active() && window.is_visible() {
-                    #[cfg(target_os = "macos")]
-                    zephium_host::extensions::extension_window(window, true);
-                    active.focus(id);
-                    this.shell.update(_cx, |s, cx| {
-                        s.activated(cx);
-                        s.work_ready(window, cx)
-                    });
-                }
+                this.sync_front(&active, window, _cx);
                 #[cfg(debug_assertions)]
                 this.try_replay(window, _cx);
             });
@@ -505,6 +495,21 @@ impl App {
                 _look: look_sub,
             }
         }))
+    }
+
+    // Becoming key and becoming visible arrive in either order.
+    fn sync_front(&mut self, desktop: &Desktop, window: &mut Window, cx: &mut Context<Self>) {
+        let front = window.is_window_active() && window.is_visible();
+        self.host.borrow_mut().set_active(front);
+        if front {
+            #[cfg(target_os = "macos")]
+            zephium_host::extensions::extension_window(window, true);
+            desktop.focus(window.window_handle());
+            self.shell.update(cx, |s, cx| {
+                s.activated(cx);
+                s.work_ready(window, cx)
+            });
+        }
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -593,6 +598,10 @@ impl App {
         if self.quit_when_ready {
             self.close(cx);
             return;
+        }
+        #[cfg(all(windows, feature = "measure"))]
+        if self.measure.is_none() && std::env::var_os("ZEPHIUM_MEASURE_PAIR").is_some() {
+            println!("MEASURE policy_ready");
         }
         self.shell.update(cx, |s, cx| s.work_ready(window, cx));
         window.refresh();

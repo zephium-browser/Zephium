@@ -37,24 +37,63 @@ impl Bench {
         done: impl Fn(&Shell) -> bool,
     ) -> anyhow::Result<()> {
         let start = std::time::Instant::now();
+        #[cfg(windows)]
+        let mut start = start;
+        // The Windows writer runs on real threads and commits each edit to a
+        // FULL synchronous WAL. Track only tickets present at entry. Neither
+        // repaints, retries nor new background work can renew the watchdog.
+        #[cfg(windows)]
+        let mut pending = self.read(|s| s.store.link.feeds().pending.clone());
+        #[cfg(windows)]
+        let mut outstanding: Vec<_> = pending
+            .borrow_and_update()
+            .entries
+            .iter()
+            .map(|p| p.ticket)
+            .collect();
         loop {
             self.cx.run_until_parked();
-            let callbacks = self
+            let _callbacks = self
                 .cx
                 .update_window(self.window, |_, w, cx| w.simulate_next_frame(cx))?;
             anyhow::ensure!(self.read(&always), "changed while saving");
             if self.read(&done) {
                 return Ok(());
             }
-            if start.elapsed() >= Duration::from_secs(20) {
-                let (cards, waiting) =
-                    self.read(|s| (s.cards().len(), s.waiting_edits.borrow().len()));
-                anyhow::bail!("did not settle ({cards} cards, {waiting} pending replies)");
+            #[cfg(windows)]
+            {
+                let before = outstanding.len();
+                {
+                    let state = pending.borrow();
+                    outstanding.retain(|ticket| state.entries.iter().any(|p| p.ticket == *ticket));
+                }
+                if outstanding.len() < before {
+                    start = std::time::Instant::now();
+                }
+                anyhow::ensure!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "did not settle ({} original saves left, {} cards, {} callbacks)",
+                    outstanding.len(),
+                    self.read(|s| s.cards().len()),
+                    self.read(|s| s.waiting_edits.borrow().len())
+                );
+                // Wake on a save, but keep pumping frames for unrelated UI work.
+                tokio::runtime::Handle::current().block_on(async {
+                    let _ = tokio::time::timeout(Duration::from_millis(4), pending.changed()).await;
+                });
             }
-            // The writer uses real threads and disk. Yielding can immediately
-            // reschedule this same loop, simulating frames faster than it can save.
-            if callbacks == 0 {
-                std::thread::sleep(zephium_ui::motion::LOADER_FRAME / 2);
+            #[cfg(not(windows))]
+            {
+                if start.elapsed() >= Duration::from_secs(20) {
+                    let (cards, waiting) =
+                        self.read(|s| (s.cards().len(), s.waiting_edits.borrow().len()));
+                    anyhow::bail!("did not settle ({cards} cards, {waiting} pending replies)");
+                }
+                // The writer uses real threads and disk. Yielding can immediately
+                // reschedule this same loop, simulating frames faster than it can save.
+                if _callbacks == 0 {
+                    std::thread::sleep(zephium_ui::motion::LOADER_FRAME / 2);
+                }
             }
         }
     }
@@ -105,6 +144,15 @@ pub(super) fn run_on(
     stage: Stage,
     test: impl FnOnce(&mut Bench) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
+    run_window(stage, Chrome::Mac, false, test)
+}
+
+pub(super) fn run_window(
+    stage: Stage,
+    chrome: Chrome,
+    private: bool,
+    test: impl FnOnce(&mut Bench) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -116,6 +164,13 @@ pub(super) fn run_on(
         directory = ProfileDirectory::open(temp.path().to_owned())?;
     }
     let profile = runtime.block_on(Profile::prepare(directory))?;
+    let (owner, profile, _private_dir) = if private {
+        let (dir, guard) = ProfileDirectory::throwaway()?;
+        let child = runtime.block_on(profile.private(dir))?;
+        (Some(profile), child, Some(guard))
+    } else {
+        (None, profile, None)
+    };
     let (product, writer) = runtime
         .block_on(Product::connect(&profile))
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
@@ -136,7 +191,7 @@ pub(super) fn run_on(
         .open_window(
             size(stage.wide, stage.high).map(gpui::Pixels::from),
             |window, cx| {
-                let shell = cx.new(|cx| Shell::new(product, pages, Chrome::Mac, window, cx));
+                let shell = cx.new(|cx| Shell::new(product, pages, chrome, window, cx));
                 made = Some(shell.clone());
                 cx.new(|cx| gpui_component::Root::new(shell, window, cx))
             },
@@ -156,8 +211,9 @@ pub(super) fn run_on(
     drop(bench);
     let saved = runtime.block_on(writer.finish());
     let closed = runtime.block_on(profile.close());
+    let owner_closed = owner.is_none_or(|owner| runtime.block_on(owner.close()));
     result?;
-    anyhow::ensure!(saved && closed, "could not finish saves");
+    anyhow::ensure!(saved && closed && owner_closed, "could not finish saves");
     Ok(())
 }
 

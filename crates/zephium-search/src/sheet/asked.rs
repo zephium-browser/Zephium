@@ -41,8 +41,8 @@ impl Sheet {
             facts.extend(rest);
             facts.splice(0..0, std::mem::take(&mut self.facts));
         }
-        facts.truncate(known::FACTS);
         self.facts = facts;
+        self.keep_facts();
         if let Some(address) = &spot.address {
             let to = format!("{}, {address}", self.name);
             let way = Url::parse_with_params(
@@ -294,6 +294,39 @@ enum Age {
     Minutes(u32),
     Since(std::cmp::Reverse<u32>),
     Unknown,
+}
+
+/// The day of "3 days ago", for words that are read again much later. The
+/// longer ago it is, the less of the date is known.
+pub fn day_of(when: &str, now: &jiff::Zoned) -> String {
+    let told = day(when, now);
+    crate::Person::here().map_or(told.clone(), |person| person.date(&told))
+}
+
+fn day(when: &str, now: &jiff::Zoned) -> String {
+    let Age::Minutes(ago) = age(when) else {
+        return when.to_owned();
+    };
+    let then = now.checked_sub(jiff::Span::new().minutes(i64::from(ago)));
+    let Ok(then) = then else {
+        return when.to_owned();
+    };
+    let form = match ago {
+        0..10_080 => "%B %-d, %Y",
+        10_080..525_600 => "%B %Y",
+        _ => "%Y",
+    };
+    then.strftime(form).to_string()
+}
+
+#[test]
+fn an_age_becomes_the_day_it_was() {
+    let now = "2026-12-23T10:00[UTC]".parse::<jiff::Zoned>().unwrap();
+    let day = |when: &str| day(when, &now);
+    assert_eq!(day("3 days ago"), "December 20, 2026");
+    assert_eq!(day("il y a 2 semaines"), "December 2026");
+    assert_eq!(day("2 years ago"), "2024");
+    assert_eq!(day("12 Jul 2026"), "12 Jul 2026");
 }
 
 fn age(when: &str) -> Age {

@@ -77,7 +77,8 @@ commands! {
     Arrange, "arrange", [Changes], "Create or name a workspace, connect cards, move or remove yours.", "Returns what changed.";
     Plan, "plan", [Reads], "Read the accepted workspace plan.", "Only tasks offered to you can be taken.";
     Take, "take", [Changes], "Take an offered task by id.", "Use the returned run id to report progress.";
-    Report, "report", [Changes], "Report working, needs, ready or failed. Start with working without a run.", "Repeat working at least every five minutes. Ready leaves review to the person.";
+    Report, "report", [Changes], "Report working, needs, ready or failed. Start with working without a run.", "Renew working within five minutes. Needs asks the person using line and up to four choices. Keep the question id for collect. No renewal while waiting.";
+    Collect, "collect", [Changes], "Check your question by run and question id, or withdraw it before it is answered.", "Returns pending immediately or the person's answer once. Retry pending after a few seconds. An answer never grants permission.";
     Task, "task", [Changes], "Add a task.", "Returns its id.";
     Run, "run", [Changes Leaves], "Start an offered workflow.", "Returns a receipt.";
     Ask, "ask", [Changes], "Ask Zephium's agent a self-contained question.", "Returns its answer.";
@@ -216,7 +217,16 @@ pub enum Progress {
     Ready,
     Failed,
 }
-fields!(Report { state:Progress, line:String, run:Option<String>,workspace:Option<String> });
+fields!(Report {
+    state:Progress, line:String, run:Option<String>,workspace:Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    choices:Vec<String>,
+});
+fields!(Collect {
+    run:String, question:String, workspace:Option<String>,
+    #[serde(default)]
+    withdraw:bool,
+});
 fields!(Task {
     /// What has to be done, in one line.
     title: String,
@@ -310,6 +320,7 @@ impl Action {
             Self::Plan(p) => p.workspace.as_deref(),
             Self::Take(p) => p.workspace.as_deref(),
             Self::Report(p) => p.workspace.as_deref(),
+            Self::Collect(p) => p.workspace.as_deref(),
             Self::Task(p) => p.workspace.as_deref(),
             Self::Run(p) => p.workspace.as_deref(),
             Self::Ask(p) => p.workspace.as_deref(),
@@ -347,7 +358,24 @@ impl Action {
             }
             Self::Time(_) | Self::Plan(_) => Ok(()),
             Self::Take(p) => text("Task", &p.task, 64),
+            Self::Collect(p) => {
+                text("Run", &p.run, 64)?;
+                text("Question id", &p.question, 64)
+            }
             Self::Report(p) => {
+                if p.choices.len() > 4
+                    || (!p.choices.is_empty() && !matches!(p.state, Progress::Needs))
+                {
+                    return Err(Error::say("Only needs takes choices. Give at most four."));
+                }
+                for (i, c) in p.choices.iter().enumerate() {
+                    text("Choice", c, 128)?;
+                    if crate::reply::line(c, 128) != *c || p.choices[..i].contains(c) {
+                        return Err(Error::say(
+                            "Give distinct choices, each on one line with plain spacing.",
+                        ));
+                    }
+                }
                 text("Progress", &p.line, 512)?;
                 if p.line.chars().any(char::is_control) {
                     return Err(Error::Invalid);

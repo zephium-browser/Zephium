@@ -895,6 +895,8 @@ impl EngineHost {
         self.forget_certificate_exceptions(profile);
         #[cfg(feature = "agentic-browser")]
         self.public_cards.remove(&profile);
+        #[cfg(all(feature = "agentic-browser", any(target_os = "macos", windows)))]
+        self.temporary_reader.forget(profile);
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(downloads) = self
             .downloads

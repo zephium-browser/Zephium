@@ -64,6 +64,8 @@ pub(crate) struct TestWindowState {
     text_input_configurations: Vec<TextInputConfiguration>,
     text_input_state_changes: Vec<TextInputStateChange>,
     is_fullscreen: bool,
+    #[cfg(windows)]
+    pub(crate) is_maximized: bool,
     scale_factor: f32,
     appearance: WindowAppearance,
     decorations: Decorations,
@@ -165,6 +167,8 @@ impl TestWindow {
             text_input_configurations: Vec::new(),
             text_input_state_changes: Vec::new(),
             is_fullscreen: false,
+            #[cfg(windows)]
+            is_maximized: false,
             // Preserve the test platform's historical 2x default.
             scale_factor: 2.0,
             appearance: WindowAppearance::Light,
@@ -454,7 +458,14 @@ impl PlatformWindow for TestWindow {
     }
 
     fn is_maximized(&self) -> bool {
-        false
+        #[cfg(windows)]
+        {
+            self.0.lock().is_maximized
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
     }
 
     fn content_size(&self) -> Size<Pixels> {

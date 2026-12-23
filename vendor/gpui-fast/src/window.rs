@@ -860,6 +860,14 @@ impl HitboxId {
     }
 }
 
+/// A blocker covers earlier caption regions but can itself be window ground.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CaptionTarget {
+    Ignore,
+    Blocker,
+    Control,
+}
+
 /// A rectangular region that potentially blocks hitboxes inserted prior.
 /// See [Window::insert_hitbox] for more details.
 #[derive(Clone, Debug, Deref)]
@@ -873,6 +881,9 @@ pub struct Hitbox {
     pub content_mask: ContentMask<Pixels>,
     /// Flags that specify hitbox behavior.
     pub behavior: HitboxBehavior,
+    /// How this hitbox participates in Windows caption hit testing.
+    #[cfg(windows)]
+    pub(crate) caption_target: CaptionTarget,
 }
 
 impl Hitbox {
@@ -2656,6 +2667,7 @@ impl Window {
                     .unwrap_or(DispatchEventResult::default())
             })
         });
+        #[cfg(not(windows))]
         platform_window.on_hit_test_window_control({
             let mut cx = cx.to_async();
             Box::new(move || {
@@ -3846,6 +3858,18 @@ impl Window {
             .set_background_appearance(background_appearance);
     }
 
+    /// Normal and highlighted system colours in high contrast.
+    #[cfg(windows)]
+    pub fn caption_contrast(&self) -> Option<[(Hsla, Hsla); 2]> {
+        self.platform_window.caption_contrast()
+    }
+
+    /// Invoke a caption control through the normal system command path.
+    #[cfg(windows)]
+    pub fn invoke_caption(&self, area: WindowControlArea) {
+        self.platform_window.invoke_caption(area);
+    }
+
     /// Mark the window as dirty at the platform level.
     pub fn set_window_edited(&mut self, edited: bool) {
         self.platform_window.set_edited(edited);
@@ -4421,6 +4445,8 @@ impl Window {
         let previous_focus_path = self.rendered_frame.focus_path();
         let previous_window_active = self.rendered_frame.window_active;
         mem::swap(&mut self.rendered_frame, &mut self.next_frame);
+        #[cfg(windows)]
+        crate::fast::composition::publish_caption(self);
         self.scene_animation_interval
             .set(self.rendered_frame.scene.animation_frame_interval());
         self.next_frame.clear();
@@ -6490,6 +6516,19 @@ impl Window {
     ///
     /// This method should only be called as part of the prepaint phase of element drawing.
     pub fn insert_hitbox(&mut self, bounds: Bounds<Pixels>, behavior: HitboxBehavior) -> Hitbox {
+        let target = match behavior {
+            HitboxBehavior::Normal => CaptionTarget::Control,
+            _ => CaptionTarget::Blocker,
+        };
+        self.insert_element_hitbox(bounds, behavior, target)
+    }
+
+    pub(crate) fn insert_element_hitbox(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        behavior: HitboxBehavior,
+        _caption_target: CaptionTarget,
+    ) -> Hitbox {
         self.invalidator.debug_assert_prepaint();
 
         let content_mask = crate::fast::layers::input::hitbox_mask(self);
@@ -6500,6 +6539,8 @@ impl Window {
             bounds,
             content_mask,
             behavior,
+            #[cfg(windows)]
+            caption_target: _caption_target,
         };
         self.next_frame.hitboxes.push(hitbox.clone());
         crate::fast::composition::record_input(self, id);
@@ -8308,6 +8349,22 @@ impl Window {
     /// Debug representation of the last frame's accessibility information.
     pub fn debug_a11y_tree_json(&self) -> Option<String> {
         crate::fast::a11y::debug_tree_json(self)
+    }
+
+    /// Logical bounds of elements in the last accessibility tree, independent
+    /// of whether they registered a hitbox.
+    #[cfg(all(windows, feature = "test-support"))]
+    pub fn debug_accessible_elements(
+        &self,
+    ) -> impl Iterator<Item = (accesskit::Role, Option<&str>, Bounds<Pixels>)> {
+        self.a11y
+            .debug
+            .last_tree_update
+            .iter()
+            .flat_map(|tree| &tree.nodes)
+            .filter_map(|(id, node)| {
+                Some((node.role(), node.label(), *self.a11y.node_bounds.get(id)?))
+            })
     }
 
     /// Register a listener for an accessibility action on a specific node.

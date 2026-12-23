@@ -3,6 +3,7 @@
 
 use super::*;
 use gpui::IntoElement as _;
+use url::Url;
 use zephium_ui::parts::found::{Scale, Shelf, Strip};
 
 /// A page opened from a search, as its line tells of it.
@@ -11,6 +12,8 @@ pub(in crate::shell) struct Opened {
     pub card: CardId,
     pub key: u64,
     pub title: SharedString,
+    /// Where it is now.
+    pub url: Option<SharedString>,
     pub mark: Option<Arc<RenderImage>>,
     /// The person put it somewhere, so it stays there.
     pub placed: bool,
@@ -19,14 +22,8 @@ pub(in crate::shell) struct Opened {
 impl PartialEq for Opened {
     fn eq(&self, other: &Self) -> bool {
         let mark = |o: &Self| o.mark.as_ref().map(|m| m.id);
-        (self.card, self.key, &self.title, self.placed, mark(self))
-            == (
-                other.card,
-                other.key,
-                &other.title,
-                other.placed,
-                mark(other),
-            )
+        let told = |o: &Self| (o.card, o.key, o.placed, mark(o));
+        told(self) == told(other) && (&self.title, &self.url) == (&other.title, &other.url)
     }
 }
 
@@ -126,6 +123,11 @@ impl Row {
         self.search.label(name).into()
     }
 
+    /// The thing itself, where it is held against another: not what it costs.
+    pub fn thing(&self) -> SharedString {
+        zephium_search::thing_name(&self.name()).into()
+    }
+
     /// The sites it found, the first of them by name.
     fn found(&self) -> String {
         let mut sites: Vec<&str> = Vec::new();
@@ -152,7 +154,21 @@ impl Row {
     }
 }
 
+/// A note about a search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub card: CardId,
+    /// The person laid it somewhere, so it is not laid with its search.
+    pub placed: bool,
+}
+
 impl SearchLayer {
+    /// The note about a search, where it lies with it.
+    pub(super) fn note_of(&self, row: &Row) -> Option<CardId> {
+        let mut notes = row.cards.iter().filter_map(|c| self.notes.get(c));
+        notes.find(|note| !note.placed).map(|note| note.card)
+    }
+
     /// The pages opened from a search, the last one first.
     pub(super) fn opened_from<'a>(&'a self, row: &'a Row) -> impl Iterator<Item = &'a Opened> {
         row.cards
@@ -161,13 +177,16 @@ impl SearchLayer {
             .flatten()
     }
 
+    /// Something came of it, so it was not only looked at.
     pub(super) fn has_opened(&self, row: &Row) -> bool {
-        self.opened_from(row).next().is_some()
+        let is_noted = row.cards.iter().any(|c| self.notes.contains_key(c));
+        is_noted || self.opened_from(row).next().is_some()
     }
 
     /// A folded search as it is drawn.
     pub(super) fn strip(&self, i: usize, follows: Option<usize>, scale: Scale) -> Option<Strip> {
         let row = self.trail.get(i)?;
+        let twin = self.twin(i);
         let name = match follows.and_then(|first| self.query_of(first)) {
             // Under the first of its kind only what is new about it is said.
             Some(first) if row.search.mode == Mode::Everything => {
@@ -176,8 +195,16 @@ impl SearchLayer {
             _ => row.name(),
         };
         let mut opened: Vec<(SharedString, Option<Arc<RenderImage>>)> = Vec::new();
-        for page in self.opened_from(row) {
+        let both = || std::iter::once(row).chain(twin.and_then(|i| self.trail.get(i)));
+        for page in both().flat_map(|row| self.opened_from(row)) {
             let mut title = page.title.clone();
+            let url = page.url.as_ref().and_then(|url| Url::parse(url).ok());
+            if let Some(host) = url.as_ref().and_then(Url::host_str) {
+                let own = zephium_core::item::title_without_site(&title, host);
+                if own.len() < title.len() {
+                    title = own.to_owned().into();
+                }
+            }
             if zephium_search::same(&title, &name)
                 && let Some(found) = row.sheet.pages.iter().find(|p| key(&p.id) == page.key)
                 && !found.site.is_empty()
@@ -188,8 +215,14 @@ impl SearchLayer {
                 opened.push((title, page.mark.clone()));
             }
         }
-        let seated = self.opened_from(row).any(|p| !p.placed);
+        let seated = both()
+            .any(|row| self.note_of(row).is_some() || self.opened_from(row).any(|p| !p.placed));
+        let noted = both().any(|row| row.cards.iter().any(|c| self.notes.contains_key(c)));
         let said = row.sheet.in_short().unwrap_or_default();
+        let (name, said) = match twin.and_then(|twin| self.names_of(i, twin)) {
+            Some(names) => (names.into(), "Compared".to_owned()),
+            None => (name, said),
+        };
         Some(Strip {
             name,
             found: if said.is_empty() {
@@ -200,6 +233,11 @@ impl SearchLayer {
             said: said.into(),
             marks: row.marks.clone(),
             opened,
+            noted: if noted {
+                "In a note".into()
+            } else {
+                SharedString::default()
+            },
             time: row.time(),
             follows: follows.is_some(),
             taken: if seated { self.seats_width() } else { 0. },

@@ -104,6 +104,24 @@ impl Product {
     pub(crate) async fn close(self) -> Result<(), Error> {
         self.writer.close().await
     }
+    pub(crate) async fn question(
+        &self,
+        scope: Scope,
+        task: ResourceId,
+    ) -> Result<Option<TaskQuestion>, Error> {
+        self.check(scope.profile)?;
+        self.writer.task_question(scope, task).await
+    }
+    pub(crate) async fn answer(
+        &self,
+        scope: Scope,
+        task: ResourceId,
+        question: ResourceId,
+        answer: PersonalAnswer,
+    ) -> Result<(), AnswerError> {
+        self.check(scope.profile).map_err(|_| AnswerError::Closed)?;
+        self.writer.answer_task(scope, task, question, answer).await
+    }
     pub(crate) async fn work(&self, scope: Scope, read: WorkRead) -> Result<WorkView, Error> {
         self.check(scope.profile)?;
         self.writer.work(scope, read).await
@@ -343,8 +361,16 @@ impl Product {
         rev: Revision,
         change: CanvasEdit,
     ) -> Result<Operation, Error> {
+        Ok(self.edit_report(scope, rev, change).await?.operation)
+    }
+    pub(crate) async fn edit_report(
+        &self,
+        scope: Scope,
+        rev: Revision,
+        change: CanvasEdit,
+    ) -> Result<EditReport, Error> {
         self.check(scope.profile)?;
-        self.writer.edit(scope, rev, change).await
+        self.writer.edit_report(scope, rev, change).await
     }
 }
 impl Checkpoints for Product {

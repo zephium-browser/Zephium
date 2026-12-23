@@ -5,6 +5,10 @@ use anyhow::{Context as _, Result};
 use gpui::{point, px, AsyncWindowContext, Keystroke, WeakEntity};
 use std::time::Instant;
 
+#[cfg(all(windows, feature = "measure-overlay"))]
+pub(super) mod overlay;
+mod saves;
+
 pub async fn run(shell: WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Result<()> {
     let (tx, rx) = async_channel::bounded::<String>(8);
     std::thread::spawn(move || {
@@ -120,6 +124,9 @@ pub async fn run(shell: WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Resul
                 let frames = divider(&shell, step.trim() == "split-drag", cx).await?;
                 println!("MEASURE {} {frames}", step.trim());
             }
+            #[cfg(all(windows, feature = "measure-overlay"))]
+            "overlay" => overlay::run(&shell, cx).await?,
+            "saves" => saves::run(&shell, cx).await?,
             "frames" => frames(&shell, cx).await?,
             "open" => {
                 let base = std::env::var("ZEPHIUM_MEASURE_URL")?;

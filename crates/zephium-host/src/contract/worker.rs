@@ -318,6 +318,8 @@ impl Worker {
             workspace: scope.workspace,
             revision: state.revision,
             preview: None,
+            #[cfg(feature = "measure")]
+            timing: None,
         };
         let ask = if let Ask::External(target) = ask {
             use crate::launch::{read_file, Target};
@@ -689,6 +691,7 @@ impl Worker {
                     Ask::Edit(intent) => CanvasEdit::Intent(intent),
                     Ask::DropText(text, bounds) => CanvasEdit::DropText(text, bounds),
                     Ask::KeepNote(answer, text) => CanvasEdit::KeepNote(answer, text),
+                    Ask::Compare(cards, on) => CanvasEdit::Compare(cards, on),
                     Ask::Note {
                         note: Some(id),
                         text,
@@ -754,10 +757,15 @@ impl Worker {
                     CanvasEdit::App(AppAction::Show(id) | AppAction::Home(id)) => Some(*id),
                     _ => None,
                 };
-                let op = self
+                let report = self
                     .service
-                    .edit(scope, base.unwrap_or(state.revision), edit)
+                    .edit_report(scope, base.unwrap_or(state.revision), edit)
                     .await?;
+                #[cfg(feature = "measure")]
+                {
+                    done.timing = report.timing;
+                }
+                let op = report.operation;
                 *committed = true;
                 done.workspace = op.workspace.or(scope.workspace);
                 done.card = op.changes.iter().find_map(|c| {
@@ -1049,6 +1057,8 @@ impl Worker {
                             workspace: entry.scope.workspace,
                             revision: state.revision,
                             preview: None,
+                            #[cfg(feature = "measure")]
+                            timing: None,
                         }),
                         Err(why) => Outcome::Refused(why),
                     };

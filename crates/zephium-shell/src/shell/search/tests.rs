@@ -87,6 +87,7 @@ fn opened(card: CardId, layer: &SearchLayer, title: &str) -> Opened {
         card,
         key: layer.key_of(title).unwrap_or_default(),
         title: title.to_owned().into(),
+        url: None,
         mark: None,
         placed: false,
     }
@@ -172,7 +173,7 @@ fn a_page_beside_the_list_leaves_every_row_where_it_was() -> anyhow::Result<()> 
         let before = pages(layer);
         let page = CardId::generate();
         let of = HashMap::from([(search, vec![opened(page, layer, "Citric acid")])]);
-        layer.set_cards(of.clone(), Vec::new(), cx);
+        layer.set_cards(of.clone(), Vec::new(), Vec::new(), HashMap::new(), cx);
         let place = |r: &Rect| (r.origin, r.size.y);
         let after = pages(layer);
         assert!(before.iter().map(place).eq(after.iter().map(place)));
@@ -396,7 +397,118 @@ fn an_empty_place_closes_only_before_anybody_looks_around() -> anyhow::Result<()
     })
 }
 
+/// A search for a thing this high.
+fn tower(
+    layer: &mut SearchLayer,
+    name: &str,
+    high: &str,
+    cx: &mut Context<SearchLayer>,
+) -> anyhow::Result<CardId> {
+    let site = format!("{name}.example/");
+    let card = look(layer, name, &[(&site, name)], cx)?;
+    if let Some(now) = &mut layer.now {
+        let mut sheet = (*now.row.sheet).clone();
+        sheet.thing = true;
+        sheet.facts = vec![("Height".into(), high.into())];
+        now.row.sheet = Arc::new(sheet);
+        layer.lay(cx);
+    }
+    Ok(card)
+}
+
+#[test]
+fn two_searches_stay_together_until_they_are_taken_apart() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        let first = tower(layer, "moor", "300 m", cx)?;
+        look(layer, "descale a kettle", KETTLES, cx)?;
+        let second = tower(layer, "fenn", "150 m", cx)?;
+        let kettle = layer.trail[1].card().unwrap();
+        // A list of pages is nothing to hold a tower against.
+        layer.compare(kettle, cx);
+        assert!(layer.both().is_none());
+        layer.compare(first, cx);
+        let both = layer.both().map(|both| both.map(Row::card));
+        assert_eq!(both, Some([Some(second), Some(first)]));
+        assert_eq!(layer.pairs, [[second, first]]);
+        let rows = &layer.laid.halves.as_ref().unwrap().pair.rows;
+        assert_eq!(rows[0].share, Some([0.5, 1.]));
+        // One of them alone, and back.
+        layer.look_at(1, cx);
+        assert_eq!((layer.card(), layer.both().is_none()), (Some(first), true));
+        assert!(layer.back_to_both(cx));
+        let both = layer.both().map(|both| both.map(Row::card));
+        assert_eq!(both, Some([Some(second), Some(first)]));
+        // They fold to one line, which brings both back.
+        layer.fold(cx);
+        assert_eq!(layer.laid.folded.len(), 2);
+        assert!(layer.reopen_card(first, cx) && layer.both().is_some());
+        // The workspace tells of them a moment later, and that is no news.
+        layer.set_cards(HashMap::new(), Vec::new(), Vec::new(), HashMap::new(), cx);
+        assert_eq!(layer.pairs, [[second, first]]);
+        let pairs = vec![[second, first]];
+        layer.set_cards(HashMap::new(), Vec::new(), pairs, HashMap::new(), cx);
+        assert!(layer.tied.is_empty() && layer.both().is_some());
+        layer.take_apart(cx);
+        assert!(layer.both().is_none() && layer.pairs.is_empty());
+        layer.fold(cx);
+        assert_eq!(layer.laid.folded.len(), 3);
+        Ok(())
+    })
+}
+
+#[test]
+fn the_next_search_comes_beside_the_one_it_is_for() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        tower(layer, "moor", "300 m", cx)?;
+        layer.compare_next();
+        begin(layer, "fenn", cx);
+        // The first one stands there while the other is looked for.
+        assert!(layer.both().is_some());
+        let card = CardId::generate();
+        layer.fill(Some(card), found("fenn", KETTLES)?, cx);
+        layer.finish(None, cx);
+        // Nothing of it can be held against a tower, so it stands alone.
+        assert!(layer.both().is_none() && layer.pairs.is_empty());
+        assert_eq!(layer.card(), Some(card));
+        assert_eq!(pages(layer).len(), 3);
+        Ok(())
+    })
+}
+
+#[test]
+fn chosen_pages_keep_their_order_until_another_search() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        look(layer, "descale a kettle", KETTLES, cx)?;
+        let order = |layer: &SearchLayer| [0, 1, 2].map(|i| layer.pick_of(Spot::Page(i)));
+        layer.pick_pages(&[2, 0, 1], cx);
+        assert_eq!(order(layer), [Some(1), Some(2), Some(0)]);
+        layer.pick(Spot::Page(2), cx);
+        assert_eq!(order(layer), [Some(0), Some(1), None]);
+        // What is not a page cannot be chosen.
+        layer.pick(Spot::Name, cx);
+        assert_eq!(layer.picked.len(), 2);
+        look(layer, "eiffel tower", &[("tower.example/", "Tower")], cx)?;
+        assert!(layer.picked.is_empty());
+        Ok(())
+    })
+}
+
 impl SearchLayer {
+    /// Chooses these of its pages, one after another.
+    pub(in crate::shell) fn pick_pages(&mut self, pages: &[usize], cx: &mut Context<Self>) {
+        for page in pages {
+            self.pick(Spot::Page(*page), cx);
+        }
+    }
+
+    /// Chooses the first of its figures that leads to a page.
+    pub(in crate::shell) fn pick_figure(&mut self, cx: &mut Context<Self>) {
+        let mut spots = self.laid.spots.iter().map(|(spot, ..)| *spot);
+        if let Some(spot) = spots.find(|spot| matches!(spot, Spot::Mark(_))) {
+            self.pick(spot, cx);
+        }
+    }
+
     /// What stands for the page whose title begins like this.
     pub(in crate::shell) fn key_of(&self, title: &str) -> Option<u64> {
         let mut pages = self.sheet()?.pages.iter();

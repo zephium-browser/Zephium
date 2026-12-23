@@ -938,7 +938,7 @@ impl Shell {
         let sure = self
             .render_sure(cx)
             .or_else(|| self.render_profile_sheet(cx));
-        let said = self.render_said(cx);
+        let said = self.render_said(gpui::px(0.), cx);
         self.place_frame(At::Middle, "settings", cx)
             .child(
                 div()

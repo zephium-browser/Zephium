@@ -24,7 +24,7 @@ use super::hands::At;
 use super::history::{more_button, page_name, with_menu};
 use super::{act, Panel};
 use crate::shell::menu::Subject;
-use crate::shell::Shell;
+use crate::shell::{Place, Shell};
 
 /// What is being carried to another place in the list.
 #[derive(Clone)]
@@ -291,20 +291,14 @@ impl Shell {
         if self.own_page().is_some() {
             return self.notice("An extension’s page can’t be a bookmark.", cx);
         }
-        let open = self.front_card().and_then(|id| {
-            let card = self.card(id)?;
-            let url = self
-                .store
-                .state
-                .pages
-                .cards
-                .get(&id)
-                .map(|p| p.url.clone())
-                .filter(|url| !url.is_empty())
-                .or_else(|| self.store.address(id).map(str::to_owned))?;
-            Some((url, card.title.clone()))
-        });
+        let open = self
+            .front_card()
+            .and_then(|id| Some((self.page_url(id)?, self.card(id)?.title.clone())));
         let Some((url, title)) = open else {
+            // What the person is on in a search is a page too.
+            if self.place == Place::Canvas && self.search.update(cx, |l, cx| l.bookmark(cx)) {
+                return;
+            }
             return self.notice("Open a page first, then bookmark it.", cx);
         };
         let card = self.front_card();
@@ -319,16 +313,7 @@ impl Shell {
                     if let Some(card) = card {
                         this.pages.borrow().capture(card);
                     }
-                    let show: Run = Rc::new(|this: &mut Shell, _, cx| {
-                        this.unsay(cx);
-                        this.show_panel(Some(Panel::Bookmarks), cx);
-                    });
-                    this.say(
-                        Sign::Bookmark,
-                        "In your bookmarks",
-                        Some(("Show", show)),
-                        cx,
-                    );
+                    this.say_bookmarked("In your bookmarks", cx);
                 }
                 Err(words) => this.notice(words, cx),
             },

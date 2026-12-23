@@ -12,6 +12,10 @@ const LOSS: f32 = 1.18;
 const SLIM: f32 = 84.;
 /// Fewer than these beside the first show little of a thing.
 const ENOUGH: usize = 5;
+/// How much of the first one is seen at least.
+const WHOLE: f32 = 0.97;
+/// How far the others are narrowed for that.
+const GIVES: f32 = 0.82;
 /// The most columns after the first picture.
 const COLUMNS: usize = 6;
 
@@ -46,8 +50,15 @@ pub fn stills(ratios: &[f32], large: usize, width: f32) -> Vec<Rect> {
     row.try_columns(rest, &mut columns, &mut best);
     let taken: f32 = best.columns.iter().map(|c| c.wide).sum();
     let gaps = TIGHT * best.columns.len() as f32;
-    let by = ((width - gaps) / (first + taken)).clamp(0.5, LOSS);
-    let mut out = vec![Rect::new(0., 0., first * by, high)];
+    let mut by = ((width - gaps) / (first + taken)).clamp(0.5, LOSS);
+    let mut front = first * by;
+    if by < WHOLE && taken > 0. {
+        // The first one is often a poster with a name from edge to edge, so
+        // the others give way for as long as they are still themselves.
+        by = ((width - gaps - first * WHOLE) / taken).max(by.min(GIVES));
+        front = width - gaps - taken * by;
+    }
+    let mut out = vec![Rect::new(0., 0., front, high)];
     let mut left = rest.iter();
     for column in &best.columns {
         let x = out.last().map_or(0., |r| r.end().x + TIGHT);

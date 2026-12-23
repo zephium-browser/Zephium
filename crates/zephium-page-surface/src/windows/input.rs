@@ -2,6 +2,24 @@ use super::*;
 use gpui::{DispatchEventResult, MouseButton, NavigationDirection, PlatformInput, ScrollDelta};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
 
+/// A cutout gets capture but deliberately skips GPUI bubbling. On entry,
+/// ask for one frame so GPUI's release_unhovered runs even for cached views.
+/// Never replay the move or change propagation. The composition dispatcher
+/// still owns delivery, capture and the matching native leave.
+pub(super) fn observe_entry(window: &mut Window, hitbox: gpui::Hitbox, mut inside: bool) {
+    let view = window.current_view();
+    window.on_mouse_event(move |e: &gpui::MouseMoveEvent, phase, window, cx| {
+        if phase != gpui::DispatchPhase::Capture || e.pressed_button.is_some() {
+            return;
+        }
+        let over = hitbox.is_hovered(window);
+        if over && !inside && window.captured_hitbox().is_none() {
+            cx.notify(view);
+        }
+        inside = over;
+    });
+}
+
 pub(super) fn mouse(weak: &Weak<Page>, event: &PlatformInput) -> DispatchEventResult {
     let handled = weak
         .upgrade()
@@ -142,6 +160,8 @@ impl Page {
             }
             PlatformInput::MouseMove(_) => {
                 send(WM_MOUSEMOVE, 0)?;
+                #[cfg(feature = "measure-overlay")]
+                self.moves_sent.set(self.moves_sent.get().wrapping_add(1));
                 self.cursor();
             }
             PlatformInput::Scroll(e) => {
@@ -170,6 +190,71 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::wheel;
+    use gpui::{
+        canvas, div, point, prelude::*, px, DispatchPhase, HitboxBehavior, MouseMoveEvent,
+        TestAppContext, VisualTestContext, Window,
+    };
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
+
+    #[derive(Clone, Default)]
+    struct Crossing {
+        hover: Rc<RefCell<Vec<bool>>>,
+        moves: Rc<Cell<usize>>,
+    }
+
+    impl Render for Crossing {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let hover = self.hover.clone();
+            let moves = self.moves.clone();
+            div()
+                .size_full()
+                .child(
+                    canvas(
+                        |bounds, w, _| w.insert_hitbox(bounds, HitboxBehavior::BlockMouse),
+                        move |_, hit, w, _| {
+                            super::observe_entry(w, hit.clone(), moves.get() > 0);
+                            // Stand in for a cutout: delivery after capture, no bubble.
+                            w.on_mouse_event(move |_: &MouseMoveEvent, phase, w, cx| {
+                                if phase == DispatchPhase::Capture && hit.is_hovered(w) {
+                                    moves.set(moves.get() + 1);
+                                    cx.stop_propagation();
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .child(
+                    div()
+                        .id("card")
+                        .absolute()
+                        .left(px(20.))
+                        .size(px(80.))
+                        .occlude()
+                        .on_hover(move |over, _, _| hover.borrow_mut().push(*over)),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn one_native_move_releases_gpui_hover_without_replay(cx: &mut TestAppContext) {
+        let state = Crossing::default();
+        let window = cx.add_window(|_, _| state.clone());
+        let mut view = VisualTestContext::from_window(window.into(), cx);
+        view.update(|w, _| w.refresh());
+        view.run_until_parked();
+        view.simulate_mouse_move(point(px(50.), px(40.)), None, Default::default());
+        assert_eq!(*state.hover.borrow(), [true]);
+        assert_eq!(state.moves.get(), 0);
+        view.simulate_mouse_move(point(px(140.), px(40.)), None, Default::default());
+        view.run_until_parked();
+        assert_eq!(*state.hover.borrow(), [true, false]);
+        assert_eq!(state.moves.get(), 1);
+    }
 
     #[test]
     fn a_page_scrolls_as_far_as_the_wheel_turned() {

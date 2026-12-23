@@ -174,6 +174,9 @@ impl Shell {
             if let Some((mark, token, _)) = self.site_token(cx) {
                 field = field.lead(mark).token(token);
             }
+            if let Some((mark, token)) = self.against_token(cx) {
+                field = field.lead(mark).token(token);
+            }
         }
         // What the closed line offers has no place beside words being typed.
         if let Some(end) = end.filter(|_| open == 0.) {
@@ -226,6 +229,7 @@ impl Shell {
     }
 
     /// Whether a live page lies under the field, and what covers it.
+    #[cfg(target_os = "macos")]
     fn lies_on(
         &mut self,
         at: Bounds<Pixels>,
@@ -261,9 +265,51 @@ impl Shell {
         veil.as_ref().map(|veil| veil.element(dark))
     }
 
-    #[cfg(not(target_os = "macos"))]
-    fn veil(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<AnyElement> {
-        None
+    #[cfg(windows)]
+    fn lies_on(
+        &mut self,
+        at: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Under {
+        // The base and native pages are separate visuals. An opening in just
+        // the base would show the document instead of the window's acrylic.
+        let caption = self.cut_corners().1.map(|left| {
+            Bounds::from_corners(
+                gpui::point(left, size::rim()),
+                gpui::point(
+                    window.viewport_size().width,
+                    size::rim() + size::field_bar(),
+                ),
+            )
+        });
+        let near = if self.place == Place::Canvas {
+            space::s24()
+        } else {
+            Pixels::ZERO
+        };
+        let under = |bounds: Bounds<Pixels>| self.pages.borrow().lies_under(bounds.dilate(near));
+        let needed = under(at) || caption.is_some_and(under);
+        if !needed || cx.look().sidebar_cover != 0. {
+            if let Some(frame) = &self.field.frame
+                && frame.hide().is_err()
+            {
+                self.field.frame = None;
+            }
+            return Under::Own;
+        }
+        if self.field.frame.is_none() {
+            self.field.frame = zephium_page_surface::MaterialCard::new(window, cx).ok();
+        }
+        if let Some(frame) = &self.field.frame
+            && frame
+                .cut_frame(window, at, caption, radius::window())
+                .is_ok()
+        {
+            return Under::Own;
+        }
+        self.field.frame = None;
+        Under::Page(None)
     }
 
     /// The mark before the words: a site they name, else what is done with
@@ -504,6 +550,8 @@ impl Shell {
         let writes = self.field.open || self.field_part() > 0.;
         if let Some(site) = self.field_site().filter(|_| writes) {
             format!("Search {}", site.name).into()
+        } else if writes && self.field.against.is_some() {
+            "what else?".into()
         } else if writes && self.agent_first() {
             ASK_HINT.into()
         } else if self.store.link.private {

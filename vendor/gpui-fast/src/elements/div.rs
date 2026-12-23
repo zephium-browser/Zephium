@@ -264,6 +264,10 @@ impl Interactivity {
         &mut self,
         listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     ) {
+        #[cfg(windows)]
+        {
+            self.outside_listeners += 1;
+        }
         self.mouse_down_listeners
             .push(Box::new(move |event, phase, hitbox, window, cx| {
                 if phase == DispatchPhase::Capture
@@ -285,6 +289,10 @@ impl Interactivity {
         button: MouseButton,
         listener: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
     ) {
+        #[cfg(windows)]
+        {
+            self.outside_listeners += 1;
+        }
         self.mouse_up_listeners
             .push(Box::new(move |event, phase, hitbox, window, cx| {
                 if phase == DispatchPhase::Capture
@@ -2295,6 +2303,8 @@ pub struct Interactivity {
     pub(crate) group_drag_over_styles: crate::fast::interactivity::LazyVec<(TypeId, GroupStyle)>,
     pub(crate) mouse_down_listeners: crate::fast::interactivity::LazyVec<MouseDownListener>,
     pub(crate) mouse_up_listeners: crate::fast::interactivity::LazyVec<MouseUpListener>,
+    #[cfg(windows)]
+    pub(crate) outside_listeners: usize,
     pub(crate) mouse_pressure_listeners: crate::fast::interactivity::LazyVec<MousePressureListener>,
     pub(crate) mouse_move_listeners: crate::fast::interactivity::LazyVec<MouseMoveListener>,
     pub(crate) mouse_exit_listeners: crate::fast::interactivity::LazyVec<MouseExitListener>,
@@ -2524,8 +2534,21 @@ impl Interactivity {
                     window.with_content_mask(
                         style.overflow_mask(bounds, window.rem_size()),
                         |window| {
-                            let hitbox = if self.should_insert_hitbox(&style, window, cx) {
-                                Some(window.insert_hitbox(bounds, self.hitbox_behavior))
+                            let target = self.caption_target(&style);
+                            let hitbox = if target != crate::CaptionTarget::Ignore
+                                || self.needs_hitbox(&style, window, cx)
+                            {
+                                Some(window.insert_element_hitbox(
+                                    bounds,
+                                    self.hitbox_behavior,
+                                    if style.display == Display::None
+                                        || style.visibility == Visibility::Hidden
+                                    {
+                                        crate::CaptionTarget::Ignore
+                                    } else {
+                                        target
+                                    },
+                                ))
                             } else {
                                 None
                             };
@@ -2556,31 +2579,85 @@ impl Interactivity {
         )
     }
 
-    fn should_insert_hitbox(&self, style: &Style, window: &Window, cx: &App) -> bool {
-        self.hitbox_behavior != HitboxBehavior::Normal
-            || self.window_control.is_some()
+    // Focus scopes, wheel and outside-click observers, and group styling can
+    // span a whole title bar. Only a target *here* should take it from Windows.
+    // Disabled controls still own their surface after their handlers are gone.
+    #[cfg(windows)]
+    fn is_client_control(&self, style: &Style) -> bool {
+        use accesskit::Role;
+
+        self.aria.disabled
+            || self.mouse_down_listeners.len() + self.mouse_up_listeners.len()
+                > self.outside_listeners
+            || style
+                .mouse_cursor
+                .is_some_and(|cursor| cursor != crate::CursorStyle::Arrow)
+            || matches!(
+                self.override_role,
+                Some(
+                    Role::Button
+                        | Role::DefaultButton
+                        | Role::Tab
+                        | Role::Link
+                        | Role::MenuItem
+                        | Role::MenuItemCheckBox
+                        | Role::MenuItemRadio
+                        | Role::TextInput
+                        | Role::MultilineTextInput
+                        | Role::SearchInput
+                        | Role::ComboBox
+                        | Role::EditableComboBox
+                        | Role::CheckBox
+                        | Role::RadioButton
+                        | Role::Switch
+                        | Role::Slider
+                        | Role::Splitter
+                )
+            )
+    }
+
+    fn caption_target(&self, _style: &Style) -> crate::CaptionTarget {
+        use crate::CaptionTarget;
+
+        let takes_pointer = self.has_pointer_handlers();
+        #[cfg(windows)]
+        let takes_pointer = takes_pointer || self.is_client_control(_style);
+        if takes_pointer {
+            CaptionTarget::Control
+        } else if self.hitbox_behavior != HitboxBehavior::Normal {
+            CaptionTarget::Blocker
+        } else {
+            CaptionTarget::Ignore
+        }
+    }
+
+    fn has_pointer_handlers(&self) -> bool {
+        self.hover_listener.is_some()
+            || !self.mouse_pressure_listeners.is_empty()
+            || !self.mouse_move_listeners.is_empty()
+            || !self.mouse_exit_listeners.is_empty()
+            || !self.click_listeners.is_empty()
+            || !self.aux_click_listeners.is_empty()
+            || self.has_pinch_listeners()
+            || self.drag_listener.is_some()
+            || !self.drop_listeners.is_empty()
+            || !self.drag_over_styles.is_empty()
+            || self.tooltip_builder.is_some()
+    }
+
+    fn needs_hitbox(&self, style: &Style, window: &Window, cx: &App) -> bool {
+        self.window_control.is_some()
             || style.mouse_cursor.is_some()
             || self.group.is_some()
             || self.scroll_offset.is_some()
             || self.tracked_focus_handle.is_some()
             || self.hover_style.is_some()
             || self.group_hover_style.is_some()
-            || self.hover_listener.is_some()
             || !self.mouse_up_listeners.is_empty()
-            || !self.mouse_pressure_listeners.is_empty()
             || !self.mouse_down_listeners.is_empty()
-            || !self.mouse_move_listeners.is_empty()
-            || !self.mouse_exit_listeners.is_empty()
             || !self.file_drop_exit_listeners.is_empty()
-            || !self.click_listeners.is_empty()
-            || !self.aux_click_listeners.is_empty()
             || !self.scroll_listeners.is_empty()
-            || self.has_pinch_listeners()
             || !self.back_gesture_listeners.is_empty()
-            || self.drag_listener.is_some()
-            || !self.drop_listeners.is_empty()
-            || !self.drag_over_styles.is_empty()
-            || self.tooltip_builder.is_some()
             || window.is_inspector_picking(cx)
     }
 
@@ -4802,6 +4879,34 @@ mod tests {
         WindowHandle, canvas, util::FluentBuilder as _,
     };
     use std::{cell::Cell, rc::Weak};
+
+    #[cfg(windows)]
+    #[test]
+    fn caption_ignores_decoration_and_outside_listeners_but_keeps_disabled_controls() {
+        use crate::CaptionTarget::{Blocker, Control, Ignore};
+
+        let target = |el: &Interactivity| el.caption_target(&Style::default());
+        let mut icon = div().group_hover("caption", |s| s);
+        assert_eq!(target(icon.interactivity()), Ignore);
+        let mut line = div()
+            .id("side-line-of-card")
+            .occlude()
+            .window_control_area(WindowControlArea::Drag);
+        assert_eq!(target(line.interactivity()), Blocker);
+        let mut button = line.on_mouse_down(MouseButton::Left, |_, _, _| {});
+        assert_eq!(target(button.interactivity()), Control);
+        let mut scope = div()
+            .on_scroll(|_, _, _| {})
+            .on_mouse_down_out(|_, _, _| {});
+        assert_eq!(target(scope.interactivity()), Ignore);
+        let mut menu = scope.on_mouse_down(MouseButton::Right, |_, _, _| {});
+        assert_eq!(target(menu.interactivity()), Control);
+        let mut disabled = div()
+            .id("back")
+            .role(accesskit::Role::Button)
+            .aria_disabled(true);
+        assert_eq!(target(disabled.interactivity()), Control);
+    }
 
     struct GroupHoverTestView {
         render_count: Rc<Cell<usize>>,
