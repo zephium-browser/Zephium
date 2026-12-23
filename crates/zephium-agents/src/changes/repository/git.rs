@@ -111,16 +111,31 @@ pub(in crate::changes) fn command(root: &Path) -> io::Result<Command> {
 
 // No inherited input, terminal, diagnostics or unbounded output. Blocking pool only.
 pub(in crate::changes) fn run(
-    mut cmd: Command,
+    cmd: Command,
     args: &[&str],
     input: &[u8],
     limit: usize,
 ) -> io::Result<Vec<u8>> {
     use std::io::Seek;
+    let mut output = tempfile::tempfile()?;
+    run_into(cmd, args, input, limit, &output)?;
+    output.rewind()?;
+    let mut bytes = vec![];
+    output.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub(in crate::changes) fn run_into(
+    mut cmd: Command,
+    args: &[&str],
+    input: &[u8],
+    limit: usize,
+    output: &std::fs::File,
+) -> io::Result<()> {
+    use std::io::Seek;
     let mut stdin = tempfile::tempfile()?;
     stdin.write_all(input)?;
     stdin.rewind()?;
-    let mut output = tempfile::tempfile()?;
     let mut child = cmd
         .args(args)
         .stdin(stdin)
@@ -148,10 +163,7 @@ pub(in crate::changes) fn run(
     if output.metadata()?.len() > limit as u64 {
         return Err(INVALID.into());
     }
-    output.rewind()?;
-    let mut bytes = vec![];
-    output.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-    Ok(bytes)
+    Ok(())
 }
 pub(super) fn linked_head(root: &Path) -> io::Result<String> {
     let output = run(

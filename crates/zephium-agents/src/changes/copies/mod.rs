@@ -10,6 +10,7 @@ use std::{
 };
 use tree::Tree;
 mod disk;
+mod links;
 mod repository;
 mod tree;
 
@@ -38,7 +39,11 @@ impl From<io::Error> for Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct Made {
+    pub links: usize,
+    pub history: bool,
+    pub shallow: bool,
     pub files: usize,
     pub bytes: u64,
     pub cloned: usize,
@@ -51,6 +56,8 @@ pub struct Made {
 
 #[derive(Serialize, Deserialize)]
 struct Origin {
+    #[serde(default)]
+    nested: BTreeSet<PathBuf>,
     folder: PathBuf,
     made: Made,
     tracked: BTreeSet<PathBuf>,
@@ -178,104 +185,106 @@ impl Shelf {
         };
         tick(0)?;
         room(available()?, 0)?;
-        let mut tree = Tree::scan(&folder, || tick(0))?;
+        let mut tree = Tree::inventory(&folder, || tick(0))?;
         if tree.bytes > 64 << 30 {
             return Err(Error::Limit);
         }
-        // Reserve room for directory entries, private metadata and Git's initial
-        // objects. Recheck on every real copy and before publishing the directory.
-        let overhead = 8192 * (tree.files.len() + tree.dirs.len()) as u64;
+        let overhead = 8192 * (tree.files.len() + tree.dirs.len() + tree.links.len()) as u64;
         room(available()?, overhead)?;
         let temp = tempfile::Builder::new()
             .prefix(".making-")
             .tempdir_in(&self.0)?;
         let base = temp.path().join("base");
         let work = temp.path().join("work");
-        fs::create_dir(&work)?;
-        fs::create_dir(&base)?;
-        let (git, tracked) = repository::prepare(&work, &folder)?;
-        let exclude = folder.join(".git/info/exclude");
-        if disk::check_dir(&folder.join(".git")).is_ok()
-            && disk::check_dir(&folder.join(".git/info")).is_ok()
-            && exclude.try_exists()?
-        {
+        let source = repository::source(&folder)?;
+        let mut made = Made::default();
+        let tracked = repository::prepare(
+            temp.path(),
+            source.as_ref(),
+            &mut made,
+            repository::HISTORY_LIMIT,
+            || tick(0),
+        )?;
+        if let Some(exclude) = source.as_ref().and_then(repository::Source::exclude) {
             disk::duplicate(&exclude, &temp.path().join("exclude"), false, || tick(0))?;
             tree.add_rules(Path::new("/"), &temp.path().join("exclude"))?;
         }
-        let mut made = Made {
-            git,
-            ..Default::default()
-        };
         let mut omitted = tree.excluded.clone();
-        let mut names = vec![];
-        let mut cost = 0u64;
-        for (path, len) in &tree.files {
-            if git && (tracked.contains(path) || !tree.ignored(path)) {
-                cost = cost.saturating_add(*len);
-                names.extend(
-                    path.to_str()
-                        .ok_or(Error::Invalid)?
-                        .replace('\\', "/")
-                        .as_bytes(),
-                );
-                names.push(0);
-                if names.len() > 32 << 20 {
-                    return Err(Error::Limit);
+        let bulk = bulk_clone(&tree, &folder, &base, &work, &mut tick)?;
+        if bulk {
+            made.cloned = tree.files.len();
+            made.files = made.cloned;
+            made.bytes = tree.bytes;
+        } else {
+            fs::create_dir(&work)?;
+            fs::create_dir(&base)?;
+            for dir in &tree.dirs {
+                tick(0)?;
+                if dir.ancestors().any(|p| omitted.contains(p)) {
+                    continue;
                 }
-            }
-        }
-        room(available()?, cost.saturating_add(overhead))?;
-        for dir in &tree.dirs {
-            tick(0)?;
-            if !tree.excluded.contains(dir) {
+                // Case-sensitive sources can live on a different volume.
+                if base.join(dir).try_exists()? {
+                    omitted.insert(dir.clone());
+                    continue;
+                }
                 fs::create_dir(base.join(dir))?;
                 fs::create_dir(work.join(dir))?;
             }
+            for (path, len) in &tree.files {
+                tick(made.files)?;
+                if made.files.is_multiple_of(256) {
+                    room(available()?, 0)?
+                }
+                let omit = cfg!(windows)
+                    && !tracked.contains(path)
+                    && tree.ignored(path)
+                    && (*len > 1 << 20
+                        || path.iter().any(|c| {
+                            ["node_modules", "target", "build", "dist", ".next"]
+                                .iter()
+                                .any(|s| c == *s)
+                        }));
+                let saved = base.join(path);
+                if path.ancestors().any(|p| omitted.contains(p)) || saved.try_exists()? {
+                    omitted.insert(path.clone());
+                    continue;
+                }
+                let Some(first) =
+                    disk::duplicate(&folder.join(path), &saved, omit, || tick(made.files))?
+                else {
+                    omitted.insert(path.clone());
+                    continue;
+                };
+                let second = disk::duplicate(&saved, &work.join(path), false, || tick(made.files))?;
+                if first && second == Some(true) {
+                    made.cloned += 1
+                } else {
+                    made.copied += 1
+                }
+                made.files += 1;
+                made.bytes += len;
+            }
+            made.links = links::copy(&tree, &folder, &base, &work, &mut omitted, || {
+                tick(made.files)
+            })?;
         }
-        for (path, len) in &tree.files {
-            tick(made.files)?;
-            if made.files.is_multiple_of(256) {
-                room(available()?, cost)?
-            }
-            let omit = cfg!(windows)
-                && !tracked.contains(path)
-                && tree.ignored(path)
-                && (*len > 1 << 20
-                    || path.iter().any(|c| {
-                        ["node_modules", "target", "build", "dist", ".next"]
-                            .iter()
-                            .any(|s| c == *s)
-                    }));
-            let saved = base.join(path);
-            let Some(first) =
-                disk::duplicate(&folder.join(path), &saved, omit, || tick(made.files))?
-            else {
-                omitted.insert(path.clone());
-                continue;
-            };
-            let second = disk::duplicate(&saved, &work.join(path), false, || tick(made.files))?;
-            if first && second == Some(true) {
-                made.cloned += 1
-            } else {
-                made.copied += 1
-            }
-            made.files += 1;
-            made.bytes += len;
+        for dir in &tree.nested {
+            omitted.insert(dir.join(".git"));
         }
         made.omitted = omitted.len();
         made.left_out = omitted.iter().take(16).cloned().collect();
         tick(made.files)?;
-        room(available()?, cost)?;
-        if git {
-            repository::start(&work, names)?
-        }
-        write(&temp.path().join("git"), &compare::git_images(&work)?)?;
+        room(available()?, 0)?;
+        fs::rename(temp.path().join(".git"), work.join(".git"))?;
+        write(&temp.path().join("git"), &compare::git_baseline(&work)?)?;
         tick(made.files)?;
         room(available()?, 0)?;
         write(
             &temp.path().join("origin"),
             &Origin {
                 folder,
+                nested: tree.nested,
                 made: made.clone(),
                 tracked,
                 omitted,
@@ -293,3 +302,54 @@ mod journal;
 mod tests;
 pub use compare::{Apart, FileChange, Preview, Seen};
 pub use journal::Listing;
+
+fn bulk_clone(
+    tree: &Tree,
+    folder: &Path,
+    base: &Path,
+    work: &Path,
+    tick: &mut impl FnMut(usize) -> Result<()>,
+) -> Result<bool> {
+    #[cfg(windows)]
+    {
+        let _ = (tree, folder, base, work, tick);
+        Ok(false)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if tree.files.len() < 256
+            || folder.metadata()?.permissions().readonly()
+            || !tree.links.is_empty()
+            || !tree.nested.is_empty()
+            || !tree.excluded.is_empty()
+            || folder.join(".git").is_dir()
+            || !disk::clone_dir(folder, base)
+        {
+            return Ok(false);
+        }
+        // The clone inherits mode bits. Make our private directories
+        // removable before any cancellation point and before cloning again.
+        for path in &tree.read_only_dirs {
+            disk::Parent::open(&base.join(path))?.allow_owner()?;
+        }
+        tick(tree.files.len() / 2)?;
+        // A linked worktree's marker is never part of either image.
+        if base.join(".git").symlink_metadata().is_ok() {
+            fs::remove_file(base.join(".git"))?;
+        }
+        let actual = Tree::inventory(base, || tick(tree.files.len() / 2))?;
+        if !actual.links.is_empty()
+            || !actual.nested.is_empty()
+            || !actual.excluded.is_empty()
+            || actual.files != tree.files
+            || actual.dirs != tree.dirs
+        {
+            return Err(Error::Changed(vec![folder.into()]));
+        }
+        if disk::clone_dir(base, work) {
+            return Ok(true);
+        }
+        fs::remove_dir_all(base)?;
+        Ok(false)
+    }
+}

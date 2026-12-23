@@ -46,27 +46,40 @@ pub(super) fn folded(path: &Path) -> Result<String> {
 pub(super) struct Tree {
     pub files: BTreeMap<PathBuf, u64>,
     pub dirs: BTreeSet<PathBuf>,
+    pub links: BTreeMap<PathBuf, PathBuf>,
+    pub nested: BTreeSet<PathBuf>,
     pub excluded: BTreeSet<PathBuf>,
     pub bytes: u64,
+    #[cfg(target_os = "macos")]
+    pub read_only_dirs: Vec<PathBuf>,
     pub rules: BTreeMap<PathBuf, Gitignore>,
     names: BTreeMap<String, PathBuf>,
+    collisions: BTreeSet<String>,
     rules_bytes: usize,
 }
 
 impl Tree {
-    pub fn scan(root: &Path, mut tick: impl FnMut() -> Result<()>) -> Result<Self> {
-        disk::check_dir(root)?;
+    pub fn scan(root: &Path, tick: impl FnMut() -> Result<()>) -> Result<Self> {
+        Self::walk(root, tick, true)
+    }
+
+    pub fn inventory(root: &Path, tick: impl FnMut() -> Result<()>) -> Result<Self> {
+        Self::walk(root, tick, false)
+    }
+
+    fn walk(root: &Path, mut tick: impl FnMut() -> Result<()>, review: bool) -> Result<Self> {
         let mut tree = Self::default();
         let mut names_bytes = 0;
+        let mut count = 0;
         let mut next = vec![PathBuf::new()];
         while let Some(dir) = next.pop() {
             let here = root.join(&dir);
             disk::check_dir(&here)?;
-            let nested = here.join(".git").symlink_metadata().is_ok()
-                || ["HEAD", "objects", "refs"]
+            if !dir.as_os_str().is_empty()
+                && ["HEAD", "objects", "refs"]
                     .iter()
-                    .all(|n| here.join(n).symlink_metadata().is_ok());
-            if !dir.as_os_str().is_empty() && nested {
+                    .all(|n| here.join(n).symlink_metadata().is_ok())
+            {
                 tree.excluded.insert(dir);
                 continue;
             }
@@ -75,36 +88,61 @@ impl Tree {
                 let entry = entry?;
                 let name = entry.file_name();
                 if name.eq_ignore_ascii_case(".git") {
-                    if !dir.as_os_str().is_empty() || name != ".git" {
-                        return Err(Error::Unsafe(dir.join(name)));
+                    if !dir.as_os_str().is_empty() {
+                        tree.nested.insert(dir.clone());
+                    } else if name != ".git" {
+                        tree.excluded.insert(dir.join(name));
                     }
                     continue;
                 }
                 let path = dir.join(name);
+                count += 1;
                 names_bytes += path.as_os_str().len();
-                if names_bytes > 32 << 20
-                    || tree.names.len() >= 500_000
-                    || path.components().count() > 128
-                {
+                if names_bytes > 32 << 20 || count > 500_000 || path.components().count() > 128 {
                     return Err(Error::Limit);
                 }
-                if tree.names.insert(folded(&path)?, path.clone()).is_some() {
-                    return Err(Error::Unsafe(path));
+                if path.to_str().is_none() {
+                    tree.excluded
+                        .insert(PathBuf::from(path.to_string_lossy().as_ref()));
+                    continue;
+                }
+                #[cfg(windows)]
+                if !review && folded(&path).is_err() {
+                    tree.excluded.insert(path);
+                    continue;
+                }
+                if review
+                    && let Ok(key) = folded(&path)
+                    && tree.names.insert(key.clone(), path.clone()).is_some()
+                {
+                    tree.collisions.insert(key);
                 }
                 let meta = entry.metadata()?;
                 if disk::link(&meta) {
-                    tree.excluded.insert(path);
+                    if let Ok(target) = fs::read_link(entry.path())
+                        && target.to_str().is_some()
+                        && target.as_os_str().len() <= 4096
+                    {
+                        names_bytes += target.as_os_str().len();
+                        tree.links.insert(path, target);
+                    } else {
+                        tree.excluded.insert(path);
+                    }
                 } else if meta.is_dir() {
+                    #[cfg(target_os = "macos")]
+                    if meta.permissions().readonly() {
+                        tree.read_only_dirs.push(path.clone());
+                    }
                     tree.dirs.insert(path.clone());
                     next.push(path);
                 } else if meta.is_file() {
                     tree.bytes = tree.bytes.checked_add(meta.len()).ok_or(Error::Limit)?;
-                    if path.ends_with(".gitignore") {
+                    if (review || cfg!(windows)) && path.ends_with(".gitignore") {
                         tree.add_rules(&dir, &entry.path())?;
                     }
                     tree.files.insert(path, meta.len());
                 } else {
-                    return Err(Error::Unsafe(path));
+                    tree.excluded.insert(path);
                 }
             }
         }
@@ -151,12 +189,14 @@ impl Tree {
         false
     }
 
-    pub fn compatible(&self, other: &Self) -> Result<()> {
-        for (k, v) in &self.names {
-            if other.names.get(k).is_some_and(|p| p != v) {
-                return Err(Error::Unsafe(v.clone()));
-            }
-        }
-        Ok(())
+    pub fn accepts(&self, path: &Path) -> bool {
+        path.ancestors()
+            .take_while(|p| !p.as_os_str().is_empty())
+            .all(|p| {
+                folded(p).is_ok_and(|key| {
+                    !self.collisions.contains(&key)
+                        && self.names.get(&key).is_none_or(|other| other == p)
+                })
+            })
     }
 }

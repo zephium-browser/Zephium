@@ -347,6 +347,7 @@ impl Sessions {
         if let Ok(p) = self.preview_discard(key).await
             && p.apart.files.is_empty()
             && p.apart.ignored == 0
+            && p.apart.links.is_empty()
             && p.apart.blocked.is_empty()
             && !p.apart.git_changed
             && let Err(error) = self.throw_away(key, p.seen).await

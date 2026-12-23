@@ -216,6 +216,13 @@ mod darwin {
                 .open(path)?;
             Ok(Self { fd })
         }
+        pub fn allow_owner(&self) -> Result<()> {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = self.fd.metadata()?.permissions().mode();
+            self.fd
+                .set_permissions(fs::Permissions::from_mode((mode & 0o777) | 0o700))?;
+            Ok(())
+        }
         pub fn create(&self, leaf: &str) -> Result<File> {
             let leaf = name(leaf)?;
             // A new file below the pinned parent. The returned descriptor has one owner.
@@ -327,4 +334,79 @@ pub(super) fn publish(from: &Path, to: &Path) -> Result<()> {
     #[cfg(unix)]
     fs::rename(from, to)?;
     sync_dir(to.parent().ok_or(Error::Invalid)?)
+}
+
+/// A single, atomic APFS operation. Never publish a bulk clone until its
+/// contents have been checked again in the private directory.
+#[cfg(target_os = "macos")]
+pub(super) fn clone_dir(from: &Path, to: &Path) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
+        .open(from)
+        .is_ok_and(|dir| clone_blocks(&dir, to))
+}
+
+/// Charge only the extents the filesystem says would be freed by removal.
+/// A missing answer is different from zero (all data shared).
+#[cfg(target_os = "macos")]
+pub(super) fn private_bytes(file: &File) -> Option<u64> {
+    use std::os::fd::AsRawFd;
+    let mut attrs = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: 0,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: libc::ATTR_CMNEXT_PRIVATESIZE,
+    };
+    // getattrlist packs its result to four bytes: length, then off_t.
+    let mut result = [0u8; 12];
+    let status = unsafe {
+        libc::fgetattrlist(
+            file.as_raw_fd(),
+            (&raw mut attrs).cast(),
+            result.as_mut_ptr().cast(),
+            result.len(),
+            libc::FSOPT_ATTR_CMN_EXTENDED,
+        )
+    };
+    if status != 0 || u32::from_ne_bytes(result[..4].try_into().ok()?) != 12 {
+        return None;
+    }
+    u64::try_from(i64::from_ne_bytes(result[4..].try_into().ok()?)).ok()
+}
+
+#[cfg(windows)]
+pub(super) fn private_bytes(_: &File) -> Option<u64> {
+    None
+}
+
+#[cfg(unix)]
+pub(super) fn allocated(_: &File, meta: &fs::Metadata) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    meta.blocks().checked_mul(512)
+}
+
+#[cfg(windows)]
+pub(super) fn allocated(file: &File, _: &fs::Metadata) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{FileStandardInfo, GetFileInformationByHandleEx, FILE_STANDARD_INFO},
+    };
+    let mut info = FILE_STANDARD_INFO::default();
+    // The buffer matches the requested class, and the handle is live.
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileStandardInfo,
+            (&raw mut info).cast(),
+            size_of_val(&info) as u32,
+        )
+    }
+    .ok()?;
+    u64::try_from(info.AllocationSize).ok()
 }

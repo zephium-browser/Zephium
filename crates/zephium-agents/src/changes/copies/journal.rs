@@ -63,10 +63,6 @@ fn parents(root: &Path, path: &Path) -> Result<BTreeSet<PathBuf>> {
         match here.symlink_metadata() {
             Ok(_) => {
                 disk::check_dir(&here)?;
-                match here.join(".git").symlink_metadata() {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                    _ => return Err(Error::Unsafe(path.into())),
-                }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 missing.insert(dir.to_owned());
@@ -247,15 +243,24 @@ fn clear_archive(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+// Release the advisory lock even when a concurrent fork briefly retains
+// another descriptor for this open file before exec.
+struct Writer(File);
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 impl Shelf {
-    fn lock(&self) -> Result<File> {
+    fn lock(&self) -> Result<Writer> {
         let file = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
             .open(self.0.join(".writer"))?;
         file.try_lock().map_err(|_| Error::Busy)?;
-        Ok(file)
+        Ok(Writer(file))
     }
 
     pub fn join(&self, key: &str, seen: Seen) -> Result<Apart> {
@@ -265,7 +270,7 @@ impl Shelf {
         if !preview.conflicts.is_empty() {
             return Err(Error::Conflicts(preview.conflicts));
         }
-        if let Some(path) = preview.apart.blocked.first() {
+        if let Some(path) = preview.seen.unsafe_links.first() {
             return Err(Error::Unsafe(path.clone()));
         }
         if preview.apart.files.is_empty() {
