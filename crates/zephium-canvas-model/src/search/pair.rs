@@ -130,7 +130,8 @@ pub fn pair(plan: &PairPlan) -> PairPlace {
         y += UNDER;
         let sold = wide.min(SOLD);
         for (i, x) in at.into_iter().enumerate() {
-            let all = stills(&plan.shots[i], plan.large[i], wide).into_iter();
+            let high = stills_high(wide);
+            let all = stills(&plan.shots[i], plan.large[i], wide, high).into_iter();
             let mut shots: Vec<_> = all.collect();
             // A little short of the column's end looks like a mistake.
             let end = shots.iter().map(|r| r.end().x).fold(0., f32::max);
