@@ -167,19 +167,25 @@ impl Walk<'_> {
         self.at(0).ask(words)?;
         let waits = |s: &Shell| s.flow.stop.is_some();
         ensure!(self.at(0).wait("run waits for the person", waits).await?);
+        // The work gets its name from its answer, and there is none yet.
         ensure!(
             self.at(0)
-                .wait("the plan names the workspace", |s| {
-                    s.store.state.canvas.workspace.name == "A7C II and A7 III"
+                .update(|s, _, _| s.store.state.canvas.workspace.name.is_empty())?,
+            "a workspace is named before there is an answer"
+        );
+        ensure!(
+            self.at(0)
+                .wait("the work stands in the sidebar", |s| {
+                    let open = s.workspace();
+                    s.workspace_names().any(|(w, _)| Some(w.id) == open)
                 })
                 .await?
         );
         ensure!(
             self.at(0).update(|s, w, cx| {
                 let model = s.sidebar_model(w, cx);
-                model.rows.iter().any(|row| {
-                    row.strong && row.name == "A7C II and A7 III" && row.name == s.workspace_name()
-                })
+                let mut rows = model.rows.iter();
+                rows.any(|row| row.strong && row.name == s.workspace_name())
             })?,
             "workspace name disagrees with sidebar"
         );
