@@ -162,11 +162,15 @@ impl<H: Capture> Check<'_, H> {
                 self.pause(1500).await;
                 self.picture(&format!("live-{n:02}-b-asked"), None).await?;
                 ensure!(reject_all(), "the engine's page is not there");
-                self.pause(6000).await;
-                self.picture(&format!("live-{n:02}-c-page"), None).await?;
                 // The search goes on by itself.
-                self.back().await?;
-                came = self.came_of(n, Instant::now()).await?;
+                let start = Instant::now();
+                let on = self.until(20, |s, _| s.place == Place::Canvas).await;
+                println!(
+                    "SEARCH_MS {n} after the answer {}",
+                    start.elapsed().as_millis()
+                );
+                record("live search goes on after the answer", on);
+                came = self.came_of(n, start).await?;
             }
             println!("SEEN search {n} {came:?}");
             record(&format!("live search {n}"), came == Met::Results);

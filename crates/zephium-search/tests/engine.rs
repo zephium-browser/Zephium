@@ -131,6 +131,53 @@ async fn engine_pages_distinguish_results_pictures_walls_and_empty_searches() {
     }
 }
 
+#[test]
+fn a_page_that_is_open_counts_once_it_shows_what_was_asked_for() {
+    let page = |url: &str, html: &str| ResultsPage {
+        url: url.parse().unwrap(),
+        html: html.into(),
+        truncated: false,
+    };
+    let google = "https://www.google.com/search?q=rust";
+    let rows = "<main><article><h3>Rust</h3></article></main>";
+    for (engine, url, html, want) in [
+        (Google, google, rows, Come::Whole),
+        (
+            Google,
+            google,
+            "<main><p>Before you continue</p></main>",
+            Come::Nothing,
+        ),
+        // They looked for something else there, or are signing in.
+        (
+            Google,
+            "https://www.google.com/search?q=go",
+            rows,
+            Come::Nothing,
+        ),
+        (
+            Google,
+            "https://accounts.google.com/signin?q=rust",
+            rows,
+            Come::Nothing,
+        ),
+        (
+            DuckDuckGo,
+            "https://duckduckgo.com/?q=rust",
+            fixture!("search/duckduckgo"),
+            Come::Whole,
+        ),
+        (
+            DuckDuckGo,
+            "https://duckduckgo.com/?q=rust",
+            fixture!("search/duckduckgo-anomaly"),
+            Come::Nothing,
+        ),
+    ] {
+        assert_eq!(come_open(&page(url, html), engine, "rust"), want, "{url}");
+    }
+}
+
 #[tokio::test]
 async fn the_place_searched_for_stands_first_with_the_ways_into_it() {
     let found = read(

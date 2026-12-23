@@ -14,8 +14,12 @@ pub(in crate::shell) struct Map {
     /// later, and until then it is not gone.
     coming: Option<p::CardId>,
     /// The engine wants an answer from the person first, on its own page.
-    /// Once they come back from there it is asked again.
+    /// Once they gave it, or come back from there, the search goes on.
     unanswered: Option<SearchAsked>,
+    /// Looks whether they gave it.
+    waits: Option<(CardId, Task<()>)>,
+    /// That page with everything it found, as it was after their answer.
+    answered: Option<zephium_search::ResultsPage>,
     /// Pressed twice before its page was there, so it is meant whole.
     whole: Option<u64>,
 }
@@ -23,6 +27,38 @@ pub(in crate::shell) struct Map {
 /// Searches put beside each other or taken apart, until the workspace has
 /// their cards.
 pub(in crate::shell) type Tied = Vec<([p::CardId; 2], bool)>;
+
+/// A page of the engine that is open, and what was asked there.
+type OpenPage = (
+    zephium_core::ids::ItemId,
+    zephium_host::cards::WorkspaceSearch,
+    Request,
+);
+
+/// Whether an engine shows on this page what it found for these words.
+fn shows(page: &str, words: &str) -> bool {
+    url::Url::parse(page).is_ok_and(|page| {
+        zephium_core::search::SearchEngine::of_results_url(&page)
+            .is_some_and(|engine| engine.shows_results_for(&page, words))
+    })
+}
+
+fn request_of(asked: &SearchAsked) -> Request {
+    let mode = match asked.mode {
+        Mode::Shopping => M::Shopping,
+        Mode::Research => M::Research,
+        Mode::Finance => M::Finance,
+        Mode::Companies => M::Companies,
+        Mode::People => M::People,
+        _ => M::Everything,
+    };
+    let mut request = Request::new(&asked.query, mode);
+    request.depth = asked.depth;
+    if asked.mode == Mode::Pictures {
+        request.parts = vec![Kind::Image]
+    }
+    request
+}
 
 /// What was searched for to find `subject`.
 pub(in crate::shell) fn asked(subject: &Subject) -> Search {
@@ -72,10 +108,7 @@ impl Shell {
     /// something. This is what they were searching for, if it shows it now.
     pub(in crate::shell) fn answered_engine(&mut self, page: &str) -> Option<SearchAsked> {
         let asked = self.connected.map.unanswered.take()?;
-        let page = url::Url::parse(page).ok()?;
-        zephium_core::search::SearchEngine::of_results_url(&page)
-            .is_some_and(|engine| engine.shows_results_for(&page, &asked.query))
-            .then_some(asked)
+        shows(page, &asked.query).then_some(asked)
     }
     /// What is still not answered is said on the canvas, so this never leads
     /// to the engine's page a second time.
@@ -97,6 +130,7 @@ impl Shell {
             self.open_page(url.into(), crate::model::Origin::Field);
             return;
         }
+        let answered = self.connected.map.answered.take();
         self.connected.map = Map::default();
         self.link_search(cx);
         let Some(host) = self.search_source() else {
@@ -105,22 +139,12 @@ impl Shell {
             });
             return;
         };
-        let mut request = Request::new(
-            &asked.query,
-            match asked.mode {
-                Mode::Shopping => M::Shopping,
-                Mode::Research => M::Research,
-                Mode::Finance => M::Finance,
-                Mode::Companies => M::Companies,
-                Mode::People => M::People,
-                _ => M::Everything,
-            },
-        );
-        request.depth = asked.depth;
-        if asked.mode == Mode::Pictures {
-            request.parts = vec![Kind::Image]
-        }
-        match host.start(request) {
+        let request = request_of(asked);
+        let started = match answered {
+            Some(page) => host.start_from(page, request),
+            None => host.start(request),
+        };
+        match started {
             Ok(ticket) => self.follow_map(ticket, may_leave.then(|| asked.clone()), cx),
             Err(error) => self.search.update(cx, |l, cx| l.finish(Some(error), cx)),
         }
@@ -228,7 +252,78 @@ impl Shell {
         self.connected.map.current = self.search.read(cx).card();
         self.connected.map.unanswered = waits;
         self.link_search(cx);
-        self.open_page(page.to_string(), crate::model::Origin::Field);
+        self.connected.map.waits = None;
+        let origin = crate::model::Origin::Field;
+        let open = Open::Page {
+            url: page.to_string(),
+            title: String::new(),
+        };
+        self.then(
+            m::Ask::Edit(Intent::Open {
+                content: open,
+                origin,
+            }),
+            move |this, done, window, cx| {
+                let page = done.as_ref().and_then(|done| done.card);
+                this.page_saved(origin, None, done, window, cx);
+                if let Some(page) = page {
+                    this.wait_for_answer(page, window, cx);
+                }
+            },
+        );
+    }
+
+    /// Whether `page` is where the engine waits for the person.
+    pub(in crate::shell) fn waits_on(&self, page: CardId) -> bool {
+        let map = &self.connected.map;
+        map.unanswered.is_some() && map.waits.as_ref().is_some_and(|(card, _)| *card == page)
+    }
+
+    /// Nobody has to find the way back: once the engine shows what was asked
+    /// for, its page gives way to the answer. Nothing is pressed there.
+    fn wait_for_answer(&mut self, page: CardId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.connected.map.unanswered.is_none() {
+            return;
+        }
+        let looks = cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(crate::motion::LOOKS).await;
+            let Ok(Some(look)) = this.update(cx, |this, _| this.engine_page_now(page)) else {
+                return;
+            };
+            let Some((item, host, request)) = look else {
+                continue;
+            };
+            let Some(found) = host.read_open(item, &request).await else {
+                continue;
+            };
+            let gone = this.update_in(cx, |this, window, cx| {
+                // Whoever looks at something else by now is not called away.
+                let is_here = this.waits_on(page) && this.place.card() == Some(page);
+                if is_here {
+                    this.connected.map.answered = Some(found);
+                    this.leave_card(true, window, cx);
+                }
+                is_here
+            });
+            if gone.unwrap_or(true) {
+                return;
+            }
+        });
+        self.connected.map.waits = Some((page, looks));
+        cx.notify();
+    }
+
+    /// What to read of the engine's page, where it is in front and shows
+    /// results. None once nobody waits for it there.
+    fn engine_page_now(&self, page: CardId) -> Option<Option<OpenPage>> {
+        let asked = self.connected.map.unanswered.as_ref()?;
+        let url = self.page_url(page)?;
+        if self.place.card() != Some(page) || !shows(&url, &asked.query) {
+            return Some(None);
+        }
+        let item = self.pages.borrow().item(page);
+        let there = item.zip(self.search_source());
+        Some(there.map(|(item, host)| (item, host, request_of(asked))))
     }
     pub(in crate::shell) fn fill_map(
         &mut self,

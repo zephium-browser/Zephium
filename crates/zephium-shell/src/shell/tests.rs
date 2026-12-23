@@ -355,6 +355,8 @@ fn a_search_goes_on_once_the_engine_was_answered() -> anyhow::Result<()> {
                 assert!(s.answered_engine(page).is_none(), "{page}");
             }
             leave(s, Some(asked()), cx);
+            // It waits only on the page that was opened for it.
+            assert!(!s.waits_on(CardId::generate()));
             let answered = s.answered_engine(results).expect("it was answered");
             s.ask_again(&answered, cx);
             assert!(s.search.read(cx).is_shown());
