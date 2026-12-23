@@ -3,6 +3,7 @@
 use super::*;
 mod a11y;
 mod card;
+mod evening;
 mod everyday_places;
 mod front;
 mod home;
@@ -1315,7 +1316,7 @@ pub async fn run<H: Capture>(
     // One part alone, for work on it.
     if let Ok(
         only @ ("browse" | "card" | "stand" | "workflow" | "agent" | "morning" | "places" | "map"
-        | "outside"),
+        | "outside" | "evening"),
     ) = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
@@ -1323,6 +1324,7 @@ pub async fn run<H: Capture>(
             "card" => check.card().await,
             "stand" => check.stand().await,
             "morning" => check.morning().await,
+            "evening" => check.evening().await,
             "map" => check.map().await,
             "browse" => check.browse(false).await,
             "agent" => check.agent(port, today).await,

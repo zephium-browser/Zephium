@@ -373,7 +373,14 @@ pub struct PlaceRow {
     ring: bool,
     quiet: bool,
     fresh: bool,
+    under: Option<SharedString>,
+    face: Option<AnyElement>,
     press: Option<Handler>,
+}
+
+/// The height of a row that says a second line under its name.
+pub fn tall_row() -> Pixels {
+    size::table_row() + space::s6()
 }
 
 impl PlaceRow {
@@ -395,8 +402,20 @@ impl PlaceRow {
             ring: false,
             quiet: false,
             fresh: false,
+            under: None,
+            face: None,
             press: None,
         }
+    }
+    /// A second line, which makes it a [`tall_row`].
+    pub fn under(mut self, under: impl Into<SharedString>) -> Self {
+        self.under = Some(under.into());
+        self
+    }
+    /// A picture of the thing itself, larger than an icon.
+    pub fn face(mut self, face: impl IntoElement) -> Self {
+        self.face = Some(face.into_any_element());
+        self
     }
     pub fn spoken(mut self, spoken: impl Into<SharedString>) -> Self {
         self.spoken = Some(spoken.into());
@@ -488,6 +507,7 @@ impl RenderOnce for PlaceRow {
         };
         let shown = here && !self.actions.is_empty() && self.editor.is_none();
         let editing = self.editor.is_some();
+        let tall = self.under.is_some();
         let name = match self.editor {
             Some(editor) => div().flex_1().min_w_0().child(editor),
             None => div()
@@ -521,6 +541,22 @@ impl RenderOnce for PlaceRow {
                     )
                 }),
         };
+        let name = match self.under {
+            Some(under) => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(name.flex_none().w_full())
+                .child(
+                    div()
+                        .one_line()
+                        .step(text::small())
+                        .text_color(look.ink.tertiary)
+                        .child(under),
+                ),
+            None => name,
+        };
         let el = div()
             .id(self.id)
             .role(Role::ListItem)
@@ -531,7 +567,7 @@ impl RenderOnce for PlaceRow {
             .flex_none()
             .items_center()
             .gap(space::s8() + space::s2())
-            .h(row())
+            .h(if tall { tall_row() } else { row() })
             .px(space::s12())
             .rounded(radius::groove())
             .bg(warm.tone(rest, over, look.fill.quiet_pressed))
@@ -550,6 +586,7 @@ impl RenderOnce for PlaceRow {
                     .w(size::icon_m())
                     .child(lead)
             }))
+            .children(self.face)
             .child(name)
             .when(shown, |el| {
                 el.child(

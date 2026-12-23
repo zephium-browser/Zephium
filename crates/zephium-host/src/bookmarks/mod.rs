@@ -18,6 +18,8 @@ pub struct BookmarkList {
     pub query: String,
     pub path: Arc<[BookmarkNode]>,
     pub rows: Arc<[BookmarkNode]>,
+    /// The first pages in each folder of `rows`, for its picture.
+    pub inside: Arc<HashMap<i64, Vec<String>>>,
     pub sources: Arc<[Source]>,
     pub added: Option<i64>,
     pub imported: Option<(u32, bool)>,
@@ -25,6 +27,8 @@ pub struct BookmarkList {
     pub pinned: Arc<[Essential]>,
     /// The name of what `Restore` brings back.
     pub kept: Option<String>,
+    /// The addresses that were removed just now.
+    pub gone: Arc<[String]>,
     /// The page last asked about, and its bookmark.
     pub current: Option<(String, Option<i64>)>,
 }
@@ -62,6 +66,10 @@ pub enum BookmarkAsk {
     },
     Html(PathBuf),
 }
+/// So many pages of a folder are shown on it, for so many folders at once.
+const SHOWN: usize = 4;
+const FOLDERS: usize = 60;
+
 pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId) -> Bookmarks {
     use BookmarkAsk as A;
     use BookmarkRequest as R;
@@ -86,6 +94,7 @@ pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId) -> Bookmarks {
         let mut list = old.clone();
         list.added = None;
         list.imported = None;
+        list.gone = Arc::default();
         if !matches!(
             ask,
             A::Folder(_) | A::Search(_) | A::Current(_) | A::Discover
@@ -147,6 +156,7 @@ pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId) -> Bookmarks {
                 };
                 call(R::Remove { id })?;
                 list.kept = gone.first().map(|top| top.title.clone());
+                list.gone = gone.iter().filter_map(|e| e.url.clone()).collect();
                 taken = gone;
                 None
             }
@@ -243,6 +253,15 @@ pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId) -> Bookmarks {
                 query: list.query.clone(),
             }
         })?;
+        let folders = list.rows.iter().filter(|n| n.is_folder() && n.children > 0);
+        let mut inside = HashMap::new();
+        for folder in folders.take(FOLDERS) {
+            let parent = Some(folder.id);
+            let pages = nodes(R::Children { parent })?;
+            let pages = pages.iter().filter_map(|n| n.url.clone());
+            inside.insert(folder.id, pages.take(SHOWN).collect());
+        }
+        list.inside = Arc::new(inside);
         Ok(list)
     })
 }

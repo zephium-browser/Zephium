@@ -58,6 +58,13 @@ impl Shell {
         cx.notify();
     }
 
+    /// The list that opened shows what this message was about.
+    pub(super) fn quiet_bell(&mut self, cx: &mut Context<Self>) {
+        if matches!(&self.notices.message, Some((_, Sign::Clock, _))) {
+            self.quiet(cx);
+        }
+    }
+
     pub(super) fn quiet(&mut self, cx: &mut Context<Self>) {
         self.notices.undo_space = None;
         self.notices.undo_seen = None;

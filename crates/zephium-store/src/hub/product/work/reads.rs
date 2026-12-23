@@ -219,7 +219,8 @@ fn time(db: &Connection, scope: Scope, from: i64, until: i64) -> Result<Vec<Work
         ("run_long","r.finished-started>86400000 AND r.finished>?2+86400000 AND r.started<?2 AND r.started<?3"),
     ] {
         let mut stmt=db.prepare_cached(&format!("SELECT w.id,r.id,r.title,r.state,r.started,r.finished,a.spec,r.workflow,coalesce(a.state,CASE WHEN r.review THEN 'review' END),
-            EXISTS(SELECT 1 FROM outside_runs WHERE id=r.id) OR EXISTS(SELECT 1 FROM remote_work WHERE run=r.id)
+            EXISTS(SELECT 1 FROM outside_runs WHERE id=r.id) OR EXISTS(SELECT 1 FROM remote_work WHERE run=r.id),
+            coalesce(nullif(a.line,''),(SELECT line FROM remote_work WHERE run=r.id),substr(r.result->>'$.summary',1,360),'')
             FROM runs r INDEXED BY {index} JOIN live_workspaces w ON w.id=r.context->>'$.workspace' LEFT JOIN assignments a ON a.run=r.id
             WHERE w.space_id=?1 AND {filter} ORDER BY r.started LIMIT 257"))?;
         for row in stmt.query_map(args, |r| {
@@ -237,6 +238,7 @@ fn time(db: &Connection, scope: Scope, from: i64, until: i64) -> Result<Vec<Work
                 workspace: Some(parse(r.get(0)?)?),
                 source: Proof::Run(id),
                 title: r.get(2)?,
+                line: plain(r.get_ref(10)?.as_str()?),
                 state: if let Some(s) = r.get::<_, Option<String>>(8)? {
                     parse(s)?
                 } else {
@@ -259,6 +261,7 @@ fn time(db: &Connection, scope: Scope, from: i64, until: i64) -> Result<Vec<Work
             workspace: Some(parse(r.get(0)?)?),
             source: Proof::Task(parse(r.get(1)?)?),
             title: r.get(2)?,
+            line: String::new(),
             state: Planned,
             start_ms,
             end_ms: r
@@ -284,6 +287,7 @@ fn time(db: &Connection, scope: Scope, from: i64, until: i64) -> Result<Vec<Work
             workspace: r.get::<_, Option<String>>(0)?.map(parse).transpose()?,
             source: Proof::Task(parse(r.get(1)?)?),
             title: r.get(2)?,
+            line: String::new(),
             state: state_of(parse(r.get(3)?)?),
             start_ms,
             end_ms: r
@@ -307,6 +311,7 @@ fn time(db: &Connection, scope: Scope, from: i64, until: i64) -> Result<Vec<Work
             workspace: r.get::<_, Option<String>>(0)?.map(parse).transpose()?,
             source: Proof::Focus(r.get(1)?),
             title: r.get(3)?,
+            line: String::new(),
             state: Done,
             start_ms: r.get(1)?,
             end_ms: Some(r.get(2)?),

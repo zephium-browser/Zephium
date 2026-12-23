@@ -373,6 +373,10 @@ PARTS = {
     "outside": (
         "outside listening", "outside asked to join",
     ),
+    "evening": (
+        "programs let in", "work given away", "work reported", "work is one day",
+        "only the question waits", "looked at and done", "taken back",
+    ),
     "watch": (
         "watch saved", "watch baseline", "watch changed", "watch seen",
     ),
@@ -724,9 +728,10 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
                             threading.Thread(target=rest, daemon=True).start()
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
-            if os.getenv("ZEPHIUM_CHECK_ONLY") == "outside":
+            drives = {"outside": check_outside.drive, "evening": check_outside.evening}
+            if drive := drives.get(os.getenv("ZEPHIUM_CHECK_ONLY")):
                 def errands():
-                    for label, passed in check_outside.drive(out):
+                    for label, passed in drive(out):
                         log.append(f"{'PASS' if passed else 'FAIL'} {label}\n")
                 threading.Thread(target=errands, daemon=True).start()
             try:

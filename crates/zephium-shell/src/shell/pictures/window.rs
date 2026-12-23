@@ -126,6 +126,7 @@ fn fill(shots: &mut Shots) -> anyhow::Result<()> {
         s.set_tasks(works(here), cx);
         s.set_downloads(
             vec![Downloading {
+                at: 0,
                 id: "a".into(),
                 name: "Flight to Tokyo.pdf".into(),
                 site: "ana.co.jp".into(),

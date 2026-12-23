@@ -35,6 +35,10 @@ impl Worker<'_> {
                 self.store.work_plan(scope)?,
                 self.store.slots()?,
             )),
+            WorkRead::Given(since) => Ok(WorkView::Plan(
+                self.store.work_given(scope, since)?,
+                self.store.slots()?,
+            )),
             WorkRead::Time(start, end) => {
                 Ok(WorkView::Time(self.store.work_time(scope, start, end)?))
             }
