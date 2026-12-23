@@ -647,6 +647,7 @@ mod tests {
                     review: true,
                 },
                 after: vec![],
+                due: None,
             }])),
         )
         .await
