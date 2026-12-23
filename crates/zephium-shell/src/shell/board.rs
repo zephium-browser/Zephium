@@ -142,6 +142,8 @@ pub struct Board {
     /// Live pages fading in over their picture.
     pub reveals: HashMap<CardId, Fade>,
     pub loading: HashSet<CardId>,
+    /// Pages a run has open and has found nothing on yet.
+    pub unread: HashSet<CardId>,
     pub crashed: HashSet<CardId>,
     /// A stop screen replaces the native view until Back or a retry.
     pub stopped: Vec<CardId>,
@@ -237,6 +239,7 @@ impl Board {
             opening: None,
             reveals: HashMap::new(),
             loading: HashSet::new(),
+            unread: HashSet::new(),
             crashed: HashSet::new(),
             stopped: Vec::new(),
             notes: HashMap::new(),
@@ -639,7 +642,7 @@ impl Cards for Painter {
             // Nothing is seen of a page on the canvas before it has loaded,
             // or it would flash white. What was seen once stays.
             let blank = entered.is_none()
-                && board.loading.contains(&id)
+                && (board.loading.contains(&id) || board.unread.contains(&id))
                 && !board.reveals.contains_key(&id);
             let presented = pages.presented(id) && !blank;
             // A page that comes beside another moves by itself, and a picture

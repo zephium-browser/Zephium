@@ -16,7 +16,7 @@ pub struct Passage {
 }
 
 /// The words a question turns on, with how often they were asked.
-pub(super) struct Terms(Vec<String>);
+pub(super) struct Terms(Vec<String>, HashSet<String>);
 
 /// The start of a word stands for its other forms.
 fn stem(word: &str) -> String {
@@ -39,10 +39,18 @@ impl Terms {
             "good", "find", "plan", "compare", "der", "die", "das", "und", "mit", "für", "von",
             "les", "des", "una", "para", "con", "que", "per", "not", "into",
         ];
+        let texts: Vec<Vec<String>> = texts.map(|text| split(text).collect()).collect();
+        // What a site would be called that is the thing's own.
+        let runs = texts.iter().flat_map(|words| {
+            let runs = |n: usize| words.windows(n).map(|run| run.concat());
+            runs(1).chain(runs(2)).chain(runs(3))
+        });
+        let names = runs.filter(|name| name.chars().count() > 3).collect();
         let mut seen = HashSet::new();
         Self(
             texts
-                .flat_map(split)
+                .into_iter()
+                .flatten()
                 .filter(|w| {
                     (w.chars().count() > 2 || w.bytes().any(|b| b.is_ascii_digit()))
                         && !PLAIN.contains(&w.as_str())
@@ -51,7 +59,21 @@ impl Terms {
                 .filter(|w| seen.insert(w.clone()))
                 .take(64)
                 .collect(),
+            names,
         )
+    }
+
+    /// Whether the site carries the name of what was asked about, so that
+    /// whoever makes or decides it speaks there.
+    fn own(&self, url: &Url) -> bool {
+        let mut labels = site(url).rsplit('.').skip(1);
+        let name = match labels.next() {
+            // co.uk, com.au
+            Some(short) if short.len() < 4 => labels.next().unwrap_or(short),
+            Some(name) => name,
+            None => return false,
+        };
+        self.1.contains(&name.replace('-', ""))
     }
 
     fn within(&self, text: &str) -> Vec<usize> {
@@ -247,7 +269,8 @@ fn joined<'a>(lines: impl Iterator<Item = &'a str>) -> String {
 pub(super) struct Hit {
     pub title: String,
     pub url: Url,
-    said: String,
+    /// What the search said of it.
+    pub said: String,
 }
 
 pub(super) fn hits(list: &str) -> Vec<Hit> {
@@ -329,6 +352,7 @@ pub(super) fn choose(
             score += terms.within(&words).len() as f32 * 0.35;
             score += if priced(&words) { 0.8 } else { 0. };
             score += if known(&h.url) { 4. } else { 0. };
+            score += if terms.own(&h.url) { 2. } else { 0. };
             let parts = || path.split('/');
             if parts().any(|p| {
                 matches!(
@@ -577,6 +601,24 @@ mod tests {
         assert!(beside.lines().count() <= 12 && beside.len() <= PAGE_ROOM);
         // A short page is kept whole.
         assert_eq!(cut(&page[..2], &terms, 600).lines().count(), 2);
+    }
+
+    #[test]
+    fn the_things_own_site_is_read_before_those_who_write_about_it() {
+        let list = "Everything about the first race https://formula1.fans.example.com/a | Formula 1 race\n\
+            F1 2027 first race https://racing.example.org/2027 | Formula 1 first race 2027\n\
+            Race calendar https://www.formula1.com/en/racing/2027 | Formula 1 race 2027\n";
+        let terms = Terms::new(["When is the first Formula 1 race of 2027?"].into_iter());
+        let first = choose(&hits(list), &terms, &[], &[], 1);
+        assert_eq!(site(&first[0]), "formula1.com");
+        let own =
+            |asked: &str, url: &str| Terms::new([asked].into_iter()).own(&Url::parse(url).unwrap());
+        assert!(own("Is Umami free?", "https://cloud.umami.is/pricing"));
+        assert!(own(
+            "Marks and Spencer returns",
+            "https://www.marks-and-spencer.co.uk/"
+        ));
+        assert!(!own("Is Umami free?", "https://umami.example.com/pricing"));
     }
 
     #[test]

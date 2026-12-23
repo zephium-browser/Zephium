@@ -714,6 +714,14 @@ fn a_page_the_canvas_does_not_show_opens_and_closes_at_once() -> anyhow::Result<
             assert_eq!(s.place, Place::Open(read));
             s.leave_card(false, w, cx);
             assert_eq!(s.place, Place::Canvas);
+            // Nor for one that went while it was on its way.
+            s.unlaid.remove(&read);
+            s.set_travel(zephium_ui::tokens::motion::open(), cx);
+            s.enter_card(read, w, cx);
+            assert_eq!(s.place, Place::Opening(read));
+            s.unlaid.insert(read);
+            s.open_without_way(w, cx);
+            assert_eq!(s.place, Place::Open(read));
         })
     })
 }

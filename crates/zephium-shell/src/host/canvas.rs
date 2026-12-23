@@ -164,6 +164,7 @@ impl Shell {
         } else {
             self.canvas.update(cx, |_, cx| cx.notify())
         }
+        self.open_without_way(window, cx);
         for note in changed_notes {
             self.canvas_note_changed(note, window, cx)
         }

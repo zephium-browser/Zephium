@@ -964,8 +964,15 @@ impl Shell {
             .filter(|h| h.fate != answer::Fate::Failed && h.icon.is_none())
             .map(|h| h.url.clone())
             .collect();
+        let early = row.early.as_ref().map(|(words, url, title)| answer::Early {
+            words: words.clone().into(),
+            url: url.clone(),
+            title: title.clone().into(),
+        });
         let question = answer::QuestionCard {
             hits,
+            early,
+            asks: row.asks.clone().map(Into::into),
             threads,
             pages: open.into_iter().map(|(id, url, _)| (id, url)).collect(),
             shows: row.show.filter(|_| row.live),
@@ -1084,6 +1091,31 @@ impl Shell {
             }
         }
     }
+    /// Tells the answer which note holds what it wrote.
+    pub(in crate::shell) fn link_note(&mut self, cx: &mut Context<Self>) {
+        let note = self.connected.agent.answer.and_then(|a| self.kept_note(a));
+        let lies = |id: &CardId| {
+            let card = self.card(*id);
+            card.is_some_and(|c| c.placed_by != crate::model::PlacedBy::Person)
+        };
+        let note = note.filter(lies);
+        for (id, (view, _)) in &self.notes {
+            let whole = note == Some(*id);
+            if view.read(cx).whole != whole {
+                view.update(cx, |view, cx| {
+                    view.whole = whole;
+                    cx.notify();
+                });
+            }
+        }
+        let note = note.map(|id| {
+            let view = self.notes.get(&id);
+            let words = view.map(|(view, _)| view.read(cx).state.read(cx).text().to_string());
+            (id, words.map(SharedString::from))
+        });
+        self.answer_layer.update(cx, |l, cx| l.set_note(note, cx));
+    }
+
     fn draw_answer(&mut self, cx: &mut Context<Self>) {
         let agent = &self.connected.agent;
         let Some(card) = agent
@@ -1111,6 +1143,12 @@ impl Shell {
         if agent.live {
             view.stands = answer::stands_as(doc.layout_so_far());
         }
+        // What they have not said yet is asked under the answer too.
+        let asked = agent.projected.as_ref().filter(|_| agent.done);
+        let asked = asked.and_then(|row| row.asks.clone());
+        if let (Some(asked), Some(layout)) = (asked, view.stands.as_mut().and_then(Arc::get_mut)) {
+            (layout.asks).get_or_insert_with(|| vec![runs::Span::Plain(asked)]);
+        }
         let written = doc
             .answer
             .written_for()
@@ -1130,6 +1168,7 @@ impl Shell {
         if agent.done {
             self.speak_answer(agent.serial, &view, cx);
         }
+        self.link_note(cx);
         self.ask_icons(missing);
         self.show_answer(Some(view), cx)
     }
@@ -1261,6 +1300,10 @@ impl Shell {
                 return;
             }
             AnswerIntent::Keep(words) => return self.new_note(words.clone()),
+            AnswerIntent::Said(text) => {
+                let (run, text) = (self.connected.agent.serial, text.clone());
+                return self.run_intent(RunIntent::Say { run, text }, w, cx);
+            }
             AnswerIntent::Further { card, words, typed } => {
                 let Some(&changed) =
                     self.store

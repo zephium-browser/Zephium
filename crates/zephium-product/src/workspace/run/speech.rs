@@ -17,6 +17,22 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return Ok(());
         }
         let parts = written::read(words, &self.paper());
+        self.put(parts).await
+    }
+
+    /// The last look at what is held against each other: a value that shows no
+    /// page is a guess, and none is drawn.
+    pub(super) async fn prove(&mut self) -> Result<()> {
+        let words = written::whole(&self.state.chat.page, 32 * 1024);
+        let pages = self.paper().settled();
+        let parts = written::read(words, &pages);
+        if pages.left().unproven.is_empty() {
+            return Ok(());
+        }
+        self.put(parts).await
+    }
+
+    async fn put(&mut self, parts: Vec<Part>) -> Result<()> {
         let mut answer = self.answer().clone();
         let Some(changed) = answer.write(parts)? else {
             return Ok(());
@@ -31,6 +47,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     /// Takes back what turned out to be a word on the way.
     pub(super) fn unwrite(&mut self) -> Result<()> {
+        // An answer that is only to be completed stays where it is.
+        if self.state.chat.filling {
+            return Ok(());
+        }
         self.state.answer.write(vec![])?;
         if std::mem::take(&mut self.written) {
             self.events.push(Event::Unwritten);
@@ -60,6 +80,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// The finished pieces go on the page, the line being written is said
     /// as it comes.
     pub(super) async fn stream(&mut self, text: &str) -> Result<()> {
+        if self.state.chat.filling {
+            return Ok(());
+        }
         if self.unread() {
             if composes(text) {
                 // Calls that came before it still want their replies.
@@ -101,7 +124,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) fn too_little(&self) -> Option<String> {
         let looked = (self.state.record.iter())
             .any(|a| matches!(a, Activity::Search(_) | Activity::Opened(_)));
-        if !looked || self.state.chat.thin || self.state.request.beside || self.state.acted() {
+        let told = self.state.chat.thin || self.state.chat.filling;
+        if !looked || told || self.state.request.beside || self.state.acted() {
             return None;
         }
         let blocks = self.answer().blocks();
@@ -126,6 +150,33 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Some(format!("{why} Go on looking before you answer: in other words, on the pages of those who make it, by their address, at others who write about it. Only if it cannot be found, write the answer again: say plainly what you could not find out, and settle on nothing that rests on it. They see only what you write then, so not a word about this one."))
     }
 
+    /// What the things to choose from do not say yet, though the table has a
+    /// place for it. Sends the writer for it, once.
+    pub(super) fn gaps(&self) -> Option<String> {
+        if self.state.chat.filling || self.state.request.beside || self.state.acted() {
+            return None;
+        }
+        let blocks = self.answer().blocks();
+        let words = &self.state.request.words;
+        let layout::Stands::Choice { things, .. } =
+            layout::Layout::of(blocks, &self.state.sources, words).stands
+        else {
+            return None;
+        };
+        let empty = things.iter().flat_map(|thing| {
+            let places = thing.places.iter();
+            let places = places.filter(|(_, place)| *place == answer::Place::Empty);
+            places.map(|(label, _)| format!("{}: {label}", thing.name))
+        });
+        let empty: Vec<String> = empty.take(MOST_GAPS).collect();
+        (!empty.is_empty()).then(|| {
+            format!(
+                "Nothing you read gives these places of your table their value:\n- {}\nLook up all of them now, at once: on the page where whoever makes it states it, its prices, its limits, its manual, or with visit_site where a number shows only once something is set there. Then write the whole answer again, with them. Where a maker keeps one to itself, the cell says so and shows its words for it, No public price [3 \"Talk to sales\"]. They see only what you write then, so not a word about this.",
+                empty.join("\n- ")
+            )
+        })
+    }
+
     /// Figures on the page that nothing read supports, or a choice someone
     /// will act on: both are worth a second look. Asks for it.
     pub(super) fn second_reading(&self) -> Option<String> {
@@ -135,7 +186,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let pages = self.paper();
         let mut doubtful = written::doubtful(&self.state.chat.page, &pages);
         written::read(&self.state.chat.page, &pages);
-        let missing = pages.missing();
+        let left = pages.left();
+        let missing = &left.missing;
         doubtful.retain(|line| !missing.iter().any(|m| m.contains(line.as_str())));
         let choice = self.answer().blocks().iter().any(|b| {
             matches!(&b.part, Part::Written { section: Section::Grid { rows, .. } } if rows.len() > 1)
@@ -146,7 +198,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             &self.state.request.words,
         );
         (choice || !doubtful.is_empty() || !missing.is_empty())
-            .then(|| model::review::ask(&doubtful, &missing, &unsold))
+            .then(|| model::review::ask(&doubtful, &left, &unsold))
     }
 
     pub(super) async fn amend(&mut self, fixes: &[model::review::Fix]) -> Result<()> {
@@ -163,6 +215,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 /// How much is written before it shows, while it may still turn out to need
 /// pages nobody has read.
 const HELD: usize = 600;
+const MOST_GAPS: usize = 8;
 const LOOK_FIRST: &str = "Not yet. What you began rests on nothing you read, and nobody has seen it. Look first, as far as this needs: at those who make it, those who use it, those who measured it. Then write it whole. Only if they gave you all it takes, or it cannot be found, write it as it is, and say what you could not find out.";
 
 /// Whether this lays out what is on sale, on the way, due or to be shown:

@@ -4,7 +4,8 @@
 
 use std::hash::{Hash, Hasher};
 
-use zephium_host::cards::runs::{spoken, Layout, Spot, Stands, Words};
+use gpui::prelude::FluentBuilder as _;
+use zephium_host::cards::runs::{spoken, Layout, Section, Spot, Stands, Words};
 use zephium_ui::parts::answer::{self as look, Hears, Prose, Run, Trace};
 use zephium_ui::parts::found::lines;
 use zephium_ui::tokens::{motion, space, text, Step};
@@ -21,6 +22,7 @@ mod fact;
 mod foot;
 pub(super) mod glide;
 mod idea;
+mod note;
 mod parts;
 mod see;
 mod sheets;
@@ -40,6 +42,8 @@ const NEAR: f32 = 12.;
 /// How much higher than it is a picture may be drawn, to end where the words
 /// beside it end. No more of it is cut than this.
 const STRETCH: f32 = 1.07;
+/// How high a page is shown of what stands alone, of its width.
+const SEEN: f32 = 0.6;
 /// How far a thing rises as it comes.
 const RISE: f32 = 10.;
 
@@ -83,6 +87,18 @@ fn key(what: impl Hash) -> u64 {
     let mut key = std::collections::hash_map::DefaultHasher::new();
     what.hash(&mut key);
     key.finish()
+}
+
+/// The page whose picture a block shows, and what is to be seen on it.
+fn picture_of(doc: &AnswerView, id: u16) -> Option<(Cite, String)> {
+    let block = doc.blocks.iter().find(|b| b.id == id)?;
+    match &block.part {
+        Part::Written(Section::Pictures { items }) => match &items[..] {
+            [one] => Some((one.source, one.text.clone())),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Where a line leaves an answer: at the thing that was asked about, or at
@@ -248,25 +264,32 @@ impl AnswerLayer {
             .road
             .clone()
             .filter(|_| !matches!(layout.stands, Stands::Coming));
-        // The steps stand beside what was held against each other, where both
-        // have their room.
-        let abreast =
-            road.is_some() && on.width >= super::road::ABREAST && self.flat(layout, on, cx);
-        let main = match abreast {
-            true => super::road::before(on.width),
-            false => on.width,
-        };
+        let choice = matches!(layout.stands, Stands::Choice { .. });
+        let shown = (layout.rest.iter().copied())
+            .find_map(|id| Some((id, picture_of(on.doc, id)?)))
+            .filter(|_| choice);
+        // The steps stand beside a picture of what they lead to, where both
+        // have their room. It is as high as they are, so one alone is too low.
+        let abreast = shown.is_some()
+            && on.width >= super::road::ABREAST
+            && road.as_ref().is_some_and(|road| road.legs.len() > 1);
         let (head, main) = match &layout.stands {
             Stands::Work { .. } => {
                 let (head, main) = self.see(layout, on, cx);
                 (head, Some(main))
             }
             Stands::Choice { .. } => {
-                let main = self.choice(layout, on.wide(main), cx);
+                let main = self.choice(layout, on, cx);
                 (self.verdict(layout, on, cx), Some(main))
             }
             Stands::Waits { .. } => {
                 let main = self.waits(layout, on, cx);
+                (self.verdict(layout, on, cx), Some(main))
+            }
+            Stands::Note {
+                title, text, parts, ..
+            } => {
+                let main = self.written_out((title, text, parts), on, cx);
                 (self.verdict(layout, on, cx), Some(main))
             }
             Stands::Parts(parts) => {
@@ -292,11 +315,16 @@ impl AnswerLayer {
             Stands::Coming | Stands::Page => (&layout.plain, false),
             _ => (&layout.rest, true),
         };
+        let below: Vec<u16> = (below.iter().copied())
+            .filter(|id| shown.as_ref().is_none_or(|(shown, _)| shown != id))
+            .collect();
         let rest = match layout.stands {
-            Stands::Parts(_) => self.sheets(below, on, cx),
-            _ => self.others(below, after, on, cx).map(Div::into_any_element),
+            Stands::Parts(_) | Stands::Note { .. } => self.sheets(&below, on, cx),
+            _ => self
+                .others(&below, after, on, cx)
+                .map(Div::into_any_element),
         };
-        let (mut main, mut places) = (main, None);
+        let mut places = None;
         let mut way = None;
         if let Some(road) = &road {
             let road = (on.doc.card, &**road);
@@ -307,27 +335,32 @@ impl AnswerLayer {
             let steps = self.road(road, width, on.sight, cx);
             let steps = self.coming("the-way", steps, on.sight);
             places = self.places(road, on.width, on.sight, cx);
-            main = match (main, abreast) {
-                (Some(main), true) => Some(
+            way = Some(match shown.clone().filter(|_| abreast) {
+                Some((_, (n, words))) => {
+                    let wide = super::road::before(on.width);
+                    let shown = self.shows((n, words), (wide, None), on, cx);
                     div()
                         .flex()
-                        .items_start()
+                        .items_stretch()
                         .justify_between()
-                        .child(main)
+                        .child(shown)
                         .child(steps)
-                        .into_any_element(),
-                ),
-                (main, _) => {
-                    way = Some(steps.into_any_element());
-                    main
+                        .into_any_element()
                 }
-            };
+                None => steps.into_any_element(),
+            });
         }
+        // Else it stands alone, as wide as the steps are.
+        let alone = shown.filter(|_| !abreast).map(|(_, shown)| {
+            let wide = on.width.min(super::road::beside(on.width));
+            let shown = self.shows(shown, (wide, Some((wide * SEEN).round())), on, cx);
+            shown.into_any_element()
+        });
         let near = |el: AnyElement| div().pt(s.at(16.)).child(el);
         let below = |el: AnyElement| div().pt(s.at(APART)).child(el);
         // What parts are made from lies right under them.
         let (under, rest) = match layout.stands {
-            Stands::Parts(_) => (rest.map(near), None),
+            Stands::Parts(_) | Stands::Note { .. } => (rest.map(near), None),
             _ => (None, rest.map(below)),
         };
         div()
@@ -339,7 +372,46 @@ impl AnswerLayer {
             .children(under)
             .children(way.map(below))
             .children(places.map(|places| near(places.into_any_element())))
+            .children(alone.map(below))
             .children(rest)
+    }
+
+    /// What the way leads to, with what it shows said under it. It is as high
+    /// as the steps beside it where no height is given.
+    fn shows(
+        &mut self,
+        (n, words): (Cite, String),
+        (wide, high): (f32, Option<f32>),
+        on: On,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (s, look) = (on.sight.scale, on.sight.look);
+        let source = on.doc.source(n).cloned();
+        let mut still = self.page_look(source.as_ref(), cx);
+        // It is where the steps lead, and no thing to be seen alone.
+        if let zephium_ui::parts::found::Still::Ready { ground, .. } = &mut still {
+            *ground = None;
+        }
+        let plate = self.plate(n, still, None, on, cx);
+        let part = self.came("shown");
+        self.large = Some(n);
+        div()
+            .flex_none()
+            .w(s.at(wide))
+            .flex()
+            .flex_col()
+            .gap(s.of(space::s8()))
+            .opacity(part)
+            .child(
+                div()
+                    .relative()
+                    .map(|el| match high {
+                        Some(high) => el.h(s.at(high)),
+                        None => el.flex_1(),
+                    })
+                    .child(plate.absolute().size_full()),
+            )
+            .child(look::words(words, text::body(), 1, look.ink.secondary, s))
     }
 
     /// What it comes to, and the few words that decide.

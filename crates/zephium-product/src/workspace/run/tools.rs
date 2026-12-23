@@ -1,5 +1,5 @@
 use super::*;
-use crate::workspace::evidence::same_page;
+use crate::workspace::{answer::layout, evidence::same_page};
 use zephium_core::{
     resources::{ResourceContent, ResourceDraft, WorkObjectV1},
     work::{
@@ -333,8 +333,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.turn = None;
                 self.closing = false;
                 self.written = false;
+                self.state.chat.filling = false;
                 self.events.push(Event::Text(String::new()));
                 self.state.corrections.push(words);
+                if self.state.asked.as_ref().is_some_and(|a| !a.is_empty()) {
+                    self.state.asked = Some(String::new());
+                    self.events.push(Event::Asks(String::new()));
+                }
                 if self.state.status != TaskState::Running {
                     self.status(TaskState::Running).await?;
                 }
@@ -542,6 +547,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 | Tool::Learned { .. }
                 | Tool::ProposePlan { .. }
                 | Tool::ProposeWatch { .. }
+                | Tool::AskPerson { .. }
                 | Tool::NameWorkspace { .. }
                 | Tool::Workflow { .. } => return Err(Error::Invalid),
                 _ => {}
@@ -884,6 +890,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let mut road = Road::proposed(steps, &self.state.request)?;
                 road.offer(&self.product, key.scope()).await?;
                 self.state.road = Some(road);
+            }
+            Tool::AskPerson { question } => {
+                let question = question.trim().to_owned();
+                require(self.state.asked.is_none() && safe(&question, 240))?;
+                self.events.push(Event::Asks(question.clone()));
+                self.state.asked = Some(question);
             }
             Tool::ProposeWatch {
                 source,
@@ -1284,7 +1296,42 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         });
     }
 
+    /// What it wrote for them to keep becomes a note of theirs, once.
+    async fn keep_note(&mut self) -> Result<()> {
+        let kept = |a: &Activity| matches!(a, Activity::Note(_));
+        let Some((answer, _)) = self.state.card else {
+            return Ok(());
+        };
+        if self.state.request.beside || self.state.record.iter().any(kept) {
+            return Ok(());
+        }
+        let words = self.answer().blocks().iter().find_map(|b| match &b.part {
+            Part::Written {
+                section: Section::Note { title, text },
+            } => Some(match title.is_empty() {
+                true => text.clone(),
+                false => format!("# {title}\n\n{text}"),
+            }),
+            _ => None,
+        });
+        let Some(words) = words else {
+            return Ok(());
+        };
+        let edit = CanvasEdit::KeepNote(answer, words);
+        let scope = self.key().scope();
+        let op = self.product.edit(scope, self.state.revision, edit).await?;
+        self.state.revision = op.revision;
+        let item = self.new_card(&op).await?;
+        self.log(Activity::Note(item.id));
+        Ok(())
+    }
+
     pub(super) async fn complete(&mut self) -> Result<()> {
+        if let Err(why) = self.keep_note().await {
+            // The words stand in the answer all the same.
+            self.trace(|| format!("the note was not kept: {why:?}"));
+        }
+        self.prove().await?;
         if self.state.named.is_none() {
             let snapshot = self.product.snapshot(self.key().scope()).await?;
             if let Some(canvas) = snapshot.canvas.as_ref()
@@ -1292,17 +1339,21 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 && canvas.workspace.name.is_empty()
             {
                 let question = self.state.request.words.trim();
-                let mut name: String = question
-                    .chars()
-                    .take_while(|c| !matches!(c, '/' | '\n' | '\r' | '?'))
-                    .take(40)
-                    .collect();
-                if question[name.len()..].starts_with(char::is_alphanumeric)
-                    && let Some((head, _)) = name.rsplit_once(char::is_whitespace)
-                {
-                    name.truncate(head.len());
-                }
-                let name = name.trim().to_owned();
+                let (blocks, sources) = (self.answer().blocks(), &self.state.sources);
+                let layout = layout::Layout::of(blocks, sources, question);
+                let name = layout.name(question).unwrap_or_else(|| {
+                    let mut name: String = question
+                        .chars()
+                        .take_while(|c| !matches!(c, '/' | '\n' | '\r' | '?'))
+                        .take(40)
+                        .collect();
+                    if question[name.len()..].starts_with(char::is_alphanumeric)
+                        && let Some((head, _)) = name.rsplit_once(char::is_whitespace)
+                    {
+                        name.truncate(head.len());
+                    }
+                    zephium_search::search_name(&name, "")
+                });
                 if safe(&name, 160)
                     && self
                         .submit(Intent::RenameWorkspace(name.clone()))

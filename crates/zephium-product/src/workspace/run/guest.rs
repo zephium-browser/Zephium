@@ -43,7 +43,7 @@ impl Worker<'_> {
         };
         let pages = Pages::new(&sources, "");
         let parts = written::read(words, &pages);
-        require(!parts.is_empty() && pages.missing().is_empty())?;
+        require(!parts.is_empty() && pages.left().missing.is_empty())?;
         let mut answer = Answer::default();
         answer.write(parts)?;
         let title = zephium_control::reply::line(

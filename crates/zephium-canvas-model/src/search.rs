@@ -7,7 +7,7 @@ mod pair;
 mod stills;
 
 use crate::{Point, Rect};
-pub use pair::{pair, Halves, PairPlace, PairPlan};
+pub use pair::{pair, Columns, Halves, PairPlace, PairPlan};
 pub use stills::{stills, stills_high};
 
 /// How wide a search is at most. Wider lines are harder to read.

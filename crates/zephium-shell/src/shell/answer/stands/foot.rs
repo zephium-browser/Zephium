@@ -1,7 +1,6 @@
 //! The foot of an answer: the pages it rests on, and at their end, where a
 //! search has its engine, the one who answered, with the way on from here.
 
-use gpui::prelude::FluentBuilder as _;
 use zephium_host::cards::runs::Span;
 use zephium_ui::material::{edge_layer, Reach, Relief};
 use zephium_ui::parts::found::{lines, PageCard, Shelf, Still, Whose};
@@ -152,6 +151,14 @@ impl AnswerLayer {
                 ..
             })
         );
+        // Beside a table the pages are where it is from, and not what it shows.
+        let held = matches!(
+            on.doc.stands.as_deref(),
+            Some(Layout {
+                stands: Stands::Choice { .. },
+                ..
+            })
+        );
         let mut leaves = reading.unwrap_or_else(|| {
             let mut pages = self.plan_of(on.doc).leaves.clone();
             // A thing is the way to its own page.
@@ -160,7 +167,7 @@ impl AnswerLayer {
             pages
                 .iter()
                 .take(LEAVES)
-                .filter_map(|n| self.page_leaf(*n, Some(*n) == large, on, cx))
+                .filter_map(|n| self.page_leaf(*n, held || Some(*n) == large, on, cx))
                 .collect()
         });
         let room = if both { on.width - OWN.0 } else { on.width };
@@ -227,9 +234,14 @@ impl AnswerLayer {
             }) => waits::place_of(items).is_some_and(|site| site == source.site.as_ref()),
             _ => false,
         };
-        let (title, name) = match (titled(&source), one) {
-            (title, true) if !title.is_empty() => (SharedString::default(), title),
-            (title, _) => (title, source.site.clone()),
+        // What was taken from it says more than what it calls itself.
+        let title = match words {
+            Some(_) => SharedString::default(),
+            None => titled(&source),
+        };
+        let (title, name) = match one && !title.is_empty() {
+            true => (SharedString::default(), title),
+            false => (title, source.site.clone()),
         };
         let card = PageCard {
             title,

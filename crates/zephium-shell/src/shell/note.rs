@@ -25,6 +25,8 @@ pub(super) fn note_step(source: &str) -> zephium_ui::tokens::Step {
 
 pub struct NoteView {
     pub state: gpui::Entity<TextareaState>,
+    /// It lies where all of it is to be read, and not only how it begins.
+    pub whole: bool,
     _sub: gpui::Subscription,
 }
 
@@ -47,7 +49,11 @@ impl NoteView {
                 let _ = this;
             }
         });
-        Self { state, _sub: sub }
+        Self {
+            state,
+            whole: false,
+            _sub: sub,
+        }
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -107,16 +113,17 @@ impl Render for NoteView {
         if words.len() == 0 {
             return note.text_color(look.ink.tertiary).child("Empty note");
         }
-        for i in 0..words.lines_len().min(16) {
+        let (rows, most) = if self.whole { (256, 64) } else { (16, 4) };
+        for i in 0..words.lines_len().min(rows) {
             let line = words.slice_line(i);
-            let line = line.chars().take(512).collect::<String>();
+            let line = line.chars().take(128 * most).collect::<String>();
             let step = note_step(&line);
             let mut row = div()
                 .w_full()
                 .lines(if i == 0 && line.starts_with("# ") {
                     2
                 } else {
-                    4
+                    most
                 })
                 .flex_none()
                 .text_size(step.size * near)

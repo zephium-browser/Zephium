@@ -98,9 +98,14 @@ pub struct AnswerLayer {
     pub(super) landed: HashMap<String, Instant>,
     /// The search as it branches out while it is read.
     pub(super) reads: super::stands::comes::Reads,
+    /// The note that holds what the answer wrote, while nobody put it
+    /// elsewhere, and its words once they are there.
+    pub(super) noted: Option<(CardId, Option<SharedString>)>,
     /// The person has had the finished answer before them.
     seen: bool,
     pub(super) further: Option<(Entity<InputState>, gpui::Subscription)>,
+    /// Where they answer what it asks while it works.
+    pub(super) reply: Option<(Entity<InputState>, gpui::Subscription)>,
     /// The place in it that is written in.
     pub(super) writing: Option<super::hands::Writing>,
     /// Where the light of a ring stands, for a still picture.
@@ -305,8 +310,10 @@ impl AnswerLayer {
             fold_high: Default::default(),
             landed: HashMap::new(),
             reads: Default::default(),
+            noted: None,
             seen: false,
             further: None,
+            reply: None,
             writing: None,
             turning: zephium_ui::parts::Turning::Going,
         }
@@ -344,6 +351,8 @@ impl AnswerLayer {
             self.writing = None;
             let next = QuestionCard {
                 hits: vec![],
+                early: None,
+                asks: None,
                 threads: vec![],
                 pages: vec![],
                 shows: None,
@@ -441,6 +450,17 @@ impl AnswerLayer {
             }
         });
         previous.update(cx, |layer, _| layer.prior_events = Some(events));
+    }
+
+    pub(in crate::shell) fn set_note(
+        &mut self,
+        noted: Option<(CardId, Option<SharedString>)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.noted != noted {
+            self.noted = noted;
+            cx.notify();
+        }
     }
 
     pub fn set_question(&mut self, question: Option<QuestionCard>, cx: &mut Context<Self>) {

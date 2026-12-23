@@ -15,7 +15,7 @@ pub(crate) use alike::{asks, Asks};
 pub use asked::day_of;
 pub use good::Good;
 pub use known::{Figure, Known};
-pub use pair::{without_length, Held, Pair};
+pub use pair::{times, without_length, Held, Pair};
 
 /// Whether two names say the same.
 pub fn same(a: &str, b: &str) -> bool {

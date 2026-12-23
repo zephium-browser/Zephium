@@ -149,12 +149,20 @@ pub enum Section {
         language: String,
         text: String,
     },
+    /// Words they keep and write on in: a script, a speech, an essay. Once all
+    /// of it is there it is a note of theirs.
+    Note {
+        title: String,
+        text: String,
+    },
     /// What could be done next, in the person's own words.
     Next {
         items: Vec<String>,
     },
 }
 
+/// As much as is read aloud in half an hour.
+const NOTE: usize = 28 * 1024;
 const PIECES: usize = 48;
 const WORDS: usize = 4096;
 
@@ -165,6 +173,19 @@ pub(crate) struct Pages<'a> {
     figures: std::cell::OnceCell<Figures>,
     folded: std::cell::OnceCell<Vec<String>>,
     missing: std::cell::RefCell<Vec<String>>,
+    unproven: std::cell::RefCell<Vec<String>>,
+    /// Nothing more comes: what shows no page where things are held against
+    /// each other leaves its place.
+    settled: bool,
+}
+
+/// What a form was given and does not rest on a page.
+#[derive(Default)]
+pub(crate) struct Left {
+    /// Stays out of it, as nobody gave it.
+    pub(crate) missing: Vec<String>,
+    /// Said of one of several things, without the words that say so.
+    pub(crate) unproven: Vec<String>,
 }
 
 /// Only its letters and figures, so that how something is set, spaced and
@@ -193,12 +214,30 @@ impl<'a> Pages<'a> {
             figures: Default::default(),
             folded: Default::default(),
             missing: Default::default(),
+            unproven: Default::default(),
+            settled: false,
         }
     }
 
-    /// What was written into a form and stays out of it, as nobody gave it.
-    pub(crate) fn missing(self) -> Vec<String> {
-        self.missing.into_inner()
+    pub(crate) fn settled(self) -> Self {
+        Self {
+            settled: true,
+            ..self
+        }
+    }
+
+    pub(crate) fn left(self) -> Left {
+        Left {
+            missing: self.missing.into_inner(),
+            unproven: self.unproven.into_inner(),
+        }
+    }
+
+    /// Whether these are things that pages speak of, and not a plan or an
+    /// idea in the form of a table.
+    fn speak_of(&self, rows: &[Row], heads: &[Citation]) -> bool {
+        let named = rows.iter().any(|r| r.source > 0) || heads.iter().any(|n| *n > 0);
+        named && self.sources.iter().any(|s| s.page.is_some())
     }
 
     /// Whether these words stand on a page, whole. What was left out of them
@@ -738,6 +777,13 @@ fn fenced(info: &str, body: &str, pages: &Pages) -> Vec<Part> {
             }
             Some(Section::Parts { parts })
         }
+        "note" => {
+            let text = unpaged(body);
+            (!text.trim().is_empty()).then(|| Section::Note {
+                title: truncate(&spoken(&line(rest, pages)), 160).0,
+                text: whole(text.trim(), NOTE).to_owned(),
+            })
+        }
         "costs" => match Costs::read(rest, body, pages) {
             Some(costs) => Some(Section::Costs { costs }),
             None => return fenced("facts", body, pages),
@@ -757,6 +803,33 @@ fn fenced(info: &str, body: &str, pages: &Pages) -> Vec<Part> {
         .map(|section| Part::Written { section })
         .into_iter()
         .collect()
+}
+
+/// Words without the marks of pages in them, which nobody reads aloud.
+fn unpaged(words: &str) -> String {
+    let mut out = String::with_capacity(words.len());
+    let mut rest = words;
+    while let Some(at) = rest.find('[') {
+        let (before, after) = rest.split_at(at);
+        let mark = after.find(']').map(|end| &after[1..end]);
+        let is_page = |mark: &str| {
+            let number = mark.split_whitespace().next().unwrap_or_default();
+            number.trim_matches(',').parse::<Citation>().is_ok()
+        };
+        match mark.filter(|mark| is_page(mark)) {
+            Some(mark) => {
+                out.push_str(before.trim_end_matches(' '));
+                rest = &after[mark.len() + 2..];
+            }
+            None => {
+                out.push_str(before);
+                out.push('[');
+                rest = &after[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn message(body: &str) -> Vec<Part> {
@@ -996,10 +1069,7 @@ impl Page {
             _ => None,
         });
         let source = cited(first).next().or(leads).unwrap_or(0);
-        let picked = first
-            .iter()
-            .all(|s| matches!(s, Span::Strong(_)) || s.page().is_some())
-            && !first.is_empty();
+        let picked = is_bold(first);
         first.retain(|s| s.page().is_none());
         if picked {
             for s in first.iter_mut() {
@@ -1105,9 +1175,7 @@ impl Page {
             }
             Mark::End(TagEnd::TableHead) => {
                 let heads = std::mem::take(&mut self.cells);
-                let bold =
-                    |c: &Words| !c.is_empty() && c.iter().all(|s| matches!(s, Span::Strong(_)));
-                let mut picks = heads.iter().enumerate().skip(1).filter(|(_, c)| bold(c));
+                let mut picks = heads.iter().enumerate().skip(1).filter(|(_, c)| is_bold(c));
                 self.across = match (picks.next(), picks.next()) {
                     (Some((i, _)), None) => u8::try_from(i).ok(),
                     _ => None,
@@ -1219,9 +1287,10 @@ pub(crate) fn settled(words: &str) -> (usize, bool) {
         } else if let Some(name) = fence {
             let next = match name {
                 "parts" => {
-                    let told = ["said:", "seen:", "yours:"];
+                    let told = ["said:", "seen:", "code:", "yours:"];
                     text.contains(" | ") && !told.iter().any(|k| text.starts_with(k))
                 }
+                "note" => text.is_empty() || text.starts_with('#'),
                 "waits" => text.starts_with('[') || text.starts_with("later:"),
                 "days" => true,
                 _ => false,
@@ -1345,9 +1414,18 @@ fn grounded(mut section: Section, pages: &Pages) -> Option<Section> {
                 return Some(section);
             }
             let places = pages.places(rows, heads);
+            let proves = pages.speak_of(rows, heads);
             let mut told = vec![false; columns.len()];
             for (row, places) in rows.iter_mut().zip(places) {
-                for (i, place) in (1..).zip(places) {
+                for (i, mut place) in (1..).zip(places) {
+                    if proves && let Place::Said(words) = &place {
+                        let of = |words: &Words| spoken(words);
+                        let line = format!("{} | {}", of(&row.cells[0]), of(words));
+                        pages.unproven.borrow_mut().push(line);
+                        if pages.settled {
+                            place = Place::Empty;
+                        }
+                    }
                     told[i] |= fill(&mut row.cells[i], place, pages);
                 }
             }
@@ -1450,6 +1528,7 @@ impl Section {
             }
             Self::Quote { text, source } => safe(text, 2048) && pages.get(*source).is_some(),
             Self::Code { language, text } => maybe(language, 24) && safe(text, 16 * 1024),
+            Self::Note { title, text } => maybe(title, 640) && safe(text, NOTE),
             Self::Next { items } => {
                 (1..=4).contains(&items.len()) && items.iter().all(|i| safe(i, 200))
             }
@@ -1528,6 +1607,7 @@ impl Section {
                 .join("\n"),
             Self::Quote { text, source } => format!("“{text}” [{source}]"),
             Self::Code { text, .. } => text.clone(),
+            Self::Note { title, text } => format!("{title}\n{text}"),
             Self::Next { .. } => String::new(),
         }
     }
@@ -1546,24 +1626,36 @@ pub(crate) fn doubtful(words: &str, pages: &Pages) -> Vec<String> {
         }
         // What is set aside is a plan and no page has to know of it.
         let aside = within == "costs" && !l.contains('[');
-        fence.is_none() && within != "next" && !aside
+        let code = l.trim_start().starts_with("code:");
+        fence.is_none() && within != "next" && !aside && !code
     });
     for sentence in lines.flat_map(|l| l.split('|')).flat_map(|l| l.split(". ")) {
         if out.len() >= 12 {
             break;
         }
         let bare = sentence.trim().trim_matches(['*', '`', '-', ' ']);
-        for word in bare.split_whitespace() {
+        let words: Vec<&str> = bare.split_whitespace().collect();
+        for (i, word) in words.iter().enumerate() {
             if word.contains(['[', ']', '(', '#', ':', '/']) {
                 continue;
             }
-            if !figures(word).all(|n| pages.figures().given(&n)) {
+            // "100 thousand" says its figure in two words.
+            let two = words.get(i + 1).map(|next| format!("{word} {next}"));
+            let own = figures(word).len();
+            let said = figures(two.as_deref().unwrap_or(word));
+            if !said.iter().take(own).all(|n| pages.figures().given(n)) {
                 out.push(truncate(bare, 160).0);
                 break;
             }
         }
     }
     out
+}
+
+/// A name set in bold, whatever pages stand behind it.
+fn is_bold(name: &[Span]) -> bool {
+    name.iter().any(|s| matches!(s, Span::Strong(_)))
+        && (name.iter()).all(|s| matches!(s, Span::Strong(_)) || s.page().is_some())
 }
 
 #[cfg(test)]
@@ -1670,7 +1762,7 @@ pub(super) mod tests {
             for line in doubtful(&words, &pages) {
                 println!("  no page says: {line}");
             }
-            for line in pages.missing() {
+            for line in pages.left().missing {
                 println!("  stays empty: {line}");
             }
             let tools = file("tools.json").unwrap_or_else(|_| "[]".into());

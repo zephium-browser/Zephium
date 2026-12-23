@@ -14,6 +14,9 @@ use zephium_host::product as p;
 /// A place on the canvas that no card of the check is near.
 const AWAY: f32 = 40_000.;
 
+/// A window beside another one.
+const NARROW: f32 = 820.;
+
 impl<H: Capture> Check<'_, H> {
     pub(super) async fn fresh(&mut self) -> Result<()> {
         let previous = self.update(|s, _, _| s.workspace())?;
@@ -543,6 +546,26 @@ impl<H: Capture> Check<'_, H> {
         self.lower(n, "answer").await?;
         self.spent(n).await?;
         self.recorded(n)?;
+        let whole = self.cx.update(|w, _| w.viewport_size())?;
+        let small = gpui::size(gpui::px(NARROW), whole.height);
+        self.update(|_, w, _| w.resize(small))?;
+        self.pause(1200).await;
+        self.update(|s, _, cx| {
+            let Some(answer) = s.answer_bounds(cx) else {
+                return;
+            };
+            s.canvas.update(cx, |c, cx| {
+                let high = c.viewport().size.y / c.camera().zoom();
+                let middle = answer.origin.x + answer.size.x / 2.;
+                let to = model::Point::new(middle, answer.origin.y - 72. + high / 2.);
+                c.glide(Camera::new(to, c.camera().zoom()), cx);
+            });
+        })?;
+        self.pause(900).await;
+        self.picture(&name("narrow"), None).await?;
+        self.lower(n, "narrow").await?;
+        self.update(|_, w, _| w.resize(whole))?;
+        self.pause(900).await;
         self.begins(n).await
     }
 

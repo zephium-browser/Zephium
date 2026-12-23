@@ -1065,6 +1065,7 @@ impl Shell {
             l.keep_only(there, cx);
             l.set_cards(opened, taken, pairs, notes, cx)
         });
+        self.link_note(cx);
     }
 
     /// The search a page was opened from, straight or over other pages, and
@@ -1093,8 +1094,12 @@ impl Shell {
             self.canvas.update(cx, |_, cx| cx.notify());
         }
         self.board.borrow_mut().seated = (self.search.read(cx).seated().into_iter())
-            .chain(read.iter().map(|(card, _)| (*card, board::READ_WIDE)))
+            .chain((self.answer_layer.read(cx).seated_pages()).map(|card| (card, board::READ_WIDE)))
             .collect();
+        if self.board.borrow().unread != *self.answer_layer.read(cx).unread() {
+            (self.board.borrow_mut().unread).clone_from(self.answer_layer.read(cx).unread());
+            self.canvas.update(cx, |_, cx| cx.notify());
+        }
         let seats: HashMap<CardId, Bounds> = self
             .search
             .read(cx)
@@ -1417,6 +1422,12 @@ impl Shell {
         self.drop_sides();
         self.show_panel(None, cx);
         self.field.close(window, cx);
+        // Behind this one the canvas is not drawn, and a keyboard left with it
+        // would take every shortcut along.
+        let canvas = self.canvas.read(cx).focus_handle(cx);
+        if self.has_no_place(id) && canvas.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
         self.focus_note = None;
         self.touch(id);
         self.save_camera(cx);
@@ -1441,6 +1452,16 @@ impl Shell {
     /// travel to or back from.
     fn has_no_place(&self, id: CardId) -> bool {
         self.store.state.canvas.app(id).is_some() || self.unlaid.contains(&id)
+    }
+
+    /// A page on its way may be left out of the canvas from now on. The way
+    /// to it then leads nowhere, and it is there at once.
+    fn open_without_way(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Place::Opening(id) = self.place
+            && self.unlaid.contains(&id)
+        {
+            self.show_page(id, window, cx);
+        }
     }
 
     fn enter_card(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {

@@ -17,9 +17,13 @@ pub struct Chapter {
     pub yours: String,
     /// What is seen meanwhile, in a few words.
     pub seen: String,
+    /// The few lines of code that are seen.
+    pub code: String,
 }
 
 const MOST: usize = 16;
+/// More lines are no longer seen at a glance.
+const CODE: usize = 8;
 
 /// "0:20 | Why now | [3]", or "0:20 Why now" on a line of its own.
 fn head(raw: &str, pages: &Pages) -> Option<Chapter> {
@@ -74,7 +78,14 @@ fn unquoted(said: &str) -> Cow<'_, str> {
 pub(super) fn read(body: &str, pages: &Pages) -> Vec<Chapter> {
     let mut parts: Vec<(Chapter, Vec<&str>)> = vec![];
     for raw in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        if let Some(part) = head(raw, pages) {
+        let code = raw.strip_prefix("code:");
+        if let (Some(code), Some((part, _))) = (code, parts.last_mut()) {
+            if part.code.lines().count() < CODE {
+                let code = code.strip_prefix(' ').unwrap_or(code);
+                part.code.push_str(&truncate(code, 160).0);
+                part.code.push('\n');
+            }
+        } else if let Some(part) = head(raw, pages) {
             if parts.len() == MOST {
                 break;
             }
@@ -94,6 +105,7 @@ pub(super) fn read(body: &str, pages: &Pages) -> Vec<Chapter> {
         .into_iter()
         .map(|(part, said)| Chapter {
             words: line(&unquoted(&said.join(" ")), pages),
+            code: part.code.trim_end().to_owned(),
             ..part
         })
         .collect()
@@ -107,6 +119,7 @@ pub(super) fn hold(parts: &[Chapter], pages: &Pages) -> bool {
                 && (p.words.is_empty() || super::written::holds_line(&p.words, pages))
                 && maybe(&p.yours, 1024)
                 && maybe(&p.seen, 1024)
+                && maybe(&p.code, 8 * 1024)
                 && (p.picture == 0 || pages.get(p.picture).is_some())
         })
 }
@@ -119,7 +132,11 @@ impl Chapter {
             true => String::new(),
             false => format!("\n[{}]", self.seen),
         };
-        format!("{} {}\n{said}{seen}", self.at, self.name)
+        let code = match self.code.is_empty() {
+            true => String::new(),
+            false => format!("\n{}", self.code),
+        };
+        format!("{} {}\n{said}{seen}{code}", self.at, self.name)
     }
 }
 

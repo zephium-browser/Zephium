@@ -1,17 +1,18 @@
 //! One thing to see: a film, a book, a place, a single product. It is there
 //! before the words about it, and whether it is for them stands beside it.
 
-use gpui::prelude::FluentBuilder as _;
 use zephium_host::cards::runs::{currency, spoken, Item, Known, Shows};
 use zephium_ui::material::{edge_layer, Reach, Relief};
 use zephium_ui::parts::answer::figure;
-use zephium_ui::parts::found::{Mark, Pane, Shelf, Shot, Still, Way, Whose};
+use zephium_ui::parts::found::{Mark, Pane, Shelf, Shot, Still, Top, Way, Whose};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{line, radius, size, Depth};
 
 use super::*;
 
 const TALL: f32 = 420.;
+/// Narrower than this, a picture is of a whole page.
+const PAGE: f32 = 0.6;
 /// How much of the width a picture takes, and how narrow a tall one may be.
 const SHARE: f32 = 0.63;
 /// From here on what is known of it stands beside its picture, and not under.
@@ -363,10 +364,25 @@ impl AnswerLayer {
                             .on_click(move |_, window, cx| go(window, cx))
                             .on_hover(self.points(SEEN, cx))
                     })
-                    .child(Pane {
-                        still,
-                        corner,
-                        scale: s,
+                    .child(match still {
+                        Still::Ready {
+                            image,
+                            ground: None,
+                            seen,
+                        } if crate::media::aspect(&image) < PAGE => div()
+                            .size_full()
+                            .opacity(seen)
+                            .child(Top {
+                                image,
+                                corner: s.of(corner),
+                            })
+                            .into_any_element(),
+                        still => Pane {
+                            still,
+                            corner,
+                            scale: s,
+                        }
+                        .into_any_element(),
                     }),
             )
             .when(over && play.is_none(), |el| {
