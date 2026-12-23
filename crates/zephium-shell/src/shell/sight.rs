@@ -529,7 +529,8 @@ impl Shell {
             return;
         }
         self.canvas.update(cx, |c, cx| {
-            let now = c.camera();
+            // Pressed again on its way, it goes on from where that leads.
+            let now = c.heading();
             let to = Camera::new(now.center, (now.zoom() * factor).clamp(0.1, 2.));
             c.glide(to, cx);
         });
