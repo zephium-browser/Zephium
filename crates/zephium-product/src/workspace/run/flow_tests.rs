@@ -1070,21 +1070,29 @@ async fn a_table_stands_there_while_it_is_filled_and_nothing_moves() {
 
 #[tokio::test]
 async fn a_late_value_turns_it_round_and_it_says_why() {
-    use crate::workspace::{spoken, Layout, Stands};
+    use crate::workspace::{spoken, Layout, Place, Stands};
     let head = "| One; Two | Price | Boils in |\n|---|---|---|\n";
-    let first = format!("# Take the first\n\nIt is quick.\n\n{head}| **One** [1] | $19.50 [1] | 90 s [1] |\n| Two [2] | | 80 s [2] |\n");
-    let then = format!("# Take the second\n\nturned: One was ahead until the price of Two came in: it costs $9.50.\n\nIt is quicker as well.\n\n{head}| One [1] | $19.50 [1] | 90 s [1] |\n| **Two** [2] | $9.50 [2] | 80 s [2] |\n");
+    let first = format!("# Take the second\n\nIt is quick.\n\n{head}| One [1] | | 90 s [1] |\n| **Two** [2] | $19.50 [2] | 80 s [2] |\n");
+    let then = format!("# Take the first\n\nturned: Two was ahead until the price of One came in: it costs $9.50.\n\nIt is hardly slower.\n\n{head}| **One** [1] | $9.50 [1] | 90 s [1] |\n");
+    let last = "| Two [2] | $19.50 [2] | 80 s [2] |\n";
     let (_dir, service, mut run, lead, script) = run(vec![
         (0, vec![("say", json!(first))]),
-        (40, vec![("say", json!(then))]),
+        (
+            40,
+            vec![
+                ("say", json!(then)),
+                ("say", json!(last)),
+                ("say", json!("\nMeasure your shelf.")),
+            ],
+        ),
         (0, vec![("say", json!("{\"fixes\":[]}"))]),
     ])
     .await;
     run.state.sources = vec![
-        page("Kettle 1 costs $19.50 and boils in 90 s."),
-        page("Kettle 2 costs $9.50 and boils in 80 s."),
+        page("Kettle 1 costs $9.50 and boils in 90 s."),
+        page("Kettle 2 costs $19.50 and boils in 80 s."),
     ];
-    let mut seen = vec![];
+    let (mut seen, mut most) = (vec![], 0);
     while !run.state.status.closed() {
         let events = tokio::time::timeout(Duration::from_secs(8), run.advance(&lead));
         events.await.unwrap().unwrap();
@@ -1097,19 +1105,26 @@ async fn a_late_value_turns_it_round_and_it_says_why() {
             pick.map(|i| things[i].name.clone()),
             layout.turned.as_ref().map(|w| spoken(w)),
         );
+        // What stood there stays, and the last value never comes under the
+        // head it had before.
+        let places = things.iter().flat_map(|t| &t.places);
+        let known = places.filter(|p| matches!(p.1, Place::Known(_))).count();
+        assert!(known >= most || seen.is_empty(), "a value went away");
+        most = known;
+        assert!(known < 4 || now.0 == "Take the first");
         if seen.last() != Some(&now) {
             seen.push(now);
         }
     }
-    let why = "One was ahead until the price of Two came in: it costs $9.50.";
+    let why = "Two was ahead until the price of One came in: it costs $9.50.";
     let state = |head: &str, pick: &str, why: Option<&str>| {
         let why = why.map(str::to_owned);
         (head.to_owned(), Some(pick.to_owned()), why)
     };
     // What it says, what it takes and why change in one step.
     let want = [
-        state("Take the first", "One", None),
-        state("Take the second", "Two", Some(why)),
+        state("Take the second", "Two", None),
+        state("Take the first", "One", Some(why)),
     ];
     assert_eq!(seen, want);
     {

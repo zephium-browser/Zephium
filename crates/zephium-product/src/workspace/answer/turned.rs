@@ -78,24 +78,53 @@ pub(in crate::workspace) fn took<'a>(parts: impl IntoIterator<Item = &'a Part>) 
     })
 }
 
+/// Whether they saw `before` taken and these take another one.
+pub(in crate::workspace) fn another<'a>(
+    parts: impl IntoIterator<Item = &'a Part>,
+    before: Option<&str>,
+) -> bool {
+    let same = |now: &str, before: &str| now.trim().eq_ignore_ascii_case(before.trim());
+    before.is_some_and(|before| took(parts).is_some_and(|now| !same(&now, before)))
+}
+
+/// How many lines of the table of these are written. All its things may stand
+/// there by name before the first of them is.
+pub(in crate::workspace) fn lines<'a>(parts: impl IntoIterator<Item = &'a Part>) -> usize {
+    let rows = |part: &Part| match part {
+        Part::Written {
+            section: Section::Grid { rows, .. },
+        } => {
+            let written = |r: &&Row| r.cells.iter().skip(1).any(|c| !c.is_empty());
+            Some(rows.iter().filter(written).count())
+        }
+        _ => None,
+    };
+    parts.into_iter().find_map(rows).unwrap_or(0)
+}
+
+fn is(part: &Part) -> bool {
+    matches!(
+        part,
+        Part::Written {
+            section: Section::Turned { .. }
+        }
+    )
+}
+
+/// Whether these say that another one is taken now.
+pub(in crate::workspace) fn told(parts: &[Part]) -> bool {
+    parts.iter().any(is)
+}
+
 /// Lets the reason stand where they saw `before` taken and it is another one
 /// now, and nowhere else.
 pub(in crate::workspace) fn settle(parts: &mut Vec<Part>, before: Option<&str>) {
-    let is = |p: &Part| {
-        matches!(
-            p,
-            Part::Written {
-                section: Section::Turned { .. }
-            }
-        )
-    };
-    let same = |now: &str, before: &str| now.trim().eq_ignore_ascii_case(before.trim());
-    let before = before.filter(|before| took(&*parts).is_some_and(|now| !same(&now, before)));
+    let before = before.filter(|before| another(&*parts, Some(before)));
     let Some(before) = before else {
         parts.retain(|p| !is(p));
         return;
     };
-    if parts.iter().any(is) {
+    if told(parts) {
         return;
     }
     let title = matches!(

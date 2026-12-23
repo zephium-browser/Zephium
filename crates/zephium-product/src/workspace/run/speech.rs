@@ -46,11 +46,25 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     /// It is written anew because values were missing. What stands there keeps
     /// its things and its lines, and takes only the values it waits for.
+    /// Where its last value has it take another one, all of it changes with
+    /// that value and goes on from there.
     async fn fill_in(&mut self, words: &str) -> Result<()> {
         let parts = {
             let pages = self.paper().writes();
-            let new = written::read(words, &pages);
-            let new = new.iter().find_map(|part| {
+            let mut anew = written::read(words, &pages);
+            let there = self.answer().blocks().iter().map(|b| &b.part);
+            let whole = turned::lines(&anew) >= turned::lines(there.clone());
+            let took = self.state.chat.took.as_deref();
+            let another = turned::another(&anew, took);
+            if another && whole {
+                turned::settle(&mut anew, took);
+                return self.put(anew).await;
+            }
+            // No value comes under a head that is about to change.
+            if !whole && (another || turned::told(&anew)) {
+                return Ok(());
+            }
+            let new = anew.iter().find_map(|part| {
                 match part {
                     Part::Written { section } => Some(section),
                     _ => None,
@@ -61,8 +75,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 return Ok(());
             };
             let mut took = false;
-            let there = self.answer().blocks().iter().map(|b| b.part.clone());
             let parts: Vec<Part> = there
+                .cloned()
                 .map(|part| match part {
                     Part::Written { section } => {
                         let filled = section.filled(new, &pages).filter(|_| !took);

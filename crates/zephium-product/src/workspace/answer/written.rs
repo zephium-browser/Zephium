@@ -2061,8 +2061,20 @@ pub(super) mod tests {
         }
         answer.write(read(first, &sought)).expect("the first");
         steps.push((true, answer.blocks().to_vec()));
+        let took = turned::took(answer.blocks().iter().map(|b| &b.part));
         for end in ends(words) {
             let new = read(&words[..end], &writes);
+            let there = answer.blocks().iter().map(|b| &b.part);
+            let whole = turned::lines(&new) >= turned::lines(there);
+            let another = turned::another(&new, took.as_deref());
+            if another && whole {
+                answer.write(new).expect("another one");
+                steps.push((true, answer.blocks().to_vec()));
+                continue;
+            }
+            if !whole && (another || turned::told(&new)) {
+                continue;
+            }
             let new = new.iter().find_map(|part| {
                 match part {
                     Part::Written { section } => Some(section),
