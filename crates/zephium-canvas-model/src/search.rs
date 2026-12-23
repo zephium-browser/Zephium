@@ -5,11 +5,13 @@
 
 mod fit;
 mod pair;
+mod steps;
 mod stills;
 
 use crate::{Point, Rect};
 pub use fit::{fit, Fit};
 pub use pair::{pair, pair_in, Columns, Halves, PairPlace, PairPlan};
+pub use steps::{steps, Cells, StepsPlan, UNDER};
 pub use stills::{stills, stills_high};
 
 /// How wide a search is at most. Wider lines are harder to read.
@@ -688,6 +690,12 @@ pub enum Spot {
     Meet(usize),
     /// What only the person knows is missing.
     Missing,
+    /// The way to the steps of what was asked how to do.
+    Steps,
+    /// One of those steps, one of the ways to do it, and the film of it.
+    Step(usize),
+    Kind(usize),
+    Film,
     /// A row of a group beside the pages.
     Side(usize, usize),
     /// One of two that are held against each other.
