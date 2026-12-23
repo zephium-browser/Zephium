@@ -796,6 +796,35 @@ async fn a_guide_is_opened_once_and_stays_out_of_the_initial_context() {
 }
 
 #[tokio::test]
+async fn the_way_there_is_offered_after_the_answer_and_not_in_its_place() {
+    let step = json!({"title":"Record it","doer":"person","after":[],"makes":""});
+    let offer = json!({"steps":[step]});
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (0, vec![("propose_plan", offer.clone())]),
+        (
+            0,
+            vec![
+                ("say", json!("Here is what you say.")),
+                ("propose_plan", offer),
+            ],
+        ),
+    ])
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !run.state.status.closed() {
+            run.advance(&lead).await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(&script.1.lock().unwrap()[1].messages[..],
+        [.., WorkModelMessage::ToolResults(results)] if results[0].content.contains("Too early")));
+    assert!(run.has_answer() && run.state.road.is_some());
+    assert_eq!(run.state.chat.page, "Here is what you say.");
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_live_challenge_overrules_a_successful_background_read() {
     let (_dir, service, mut run, _, _) = run(vec![]).await;
     let challenge = "Just a moment… Performing security verification";

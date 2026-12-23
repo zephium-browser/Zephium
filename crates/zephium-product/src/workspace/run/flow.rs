@@ -69,6 +69,8 @@ pub(super) struct Turn {
     lead: Option<LeadModel>,
     replies: Vec<Reply>,
     waiting: Vec<(usize, Block)>,
+    /// The way there, offered before anything was written.
+    offer: Option<(usize, WorkModelToolCall)>,
     alone: Option<Tool>,
     pub(super) received: usize,
     /// It asked for something to answer from, so its words are not the answer.
@@ -862,6 +864,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }),
             replies: vec![],
             waiting: vec![],
+            offer: None,
             alone: None,
             received: 0,
             gathers: false,
@@ -912,8 +915,22 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             call.arguments["id"] = json!(id);
         }
         let shows = call.name.starts_with("show_");
+        let offers = call.name == "propose_plan";
+        if offers
+            && !self.state.chat.early
+            && !self.has_answer()
+            && turn.offer.is_none()
+            && turn.model.text.borrow().trim().is_empty()
+        {
+            // Whether the answer comes after it shows once the turn is over.
+            turn.offer = Some((turn.replies.len(), call));
+            turn.replies.push(reply);
+            self.turn = Some(turn);
+            return Ok(());
+        }
         // What stood there so far was a word on the way to it.
-        if !shows && call.name != "name_workspace" && !std::mem::replace(&mut turn.gathers, true) {
+        let beside = shows || offers || call.name == "name_workspace";
+        if !beside && !std::mem::replace(&mut turn.gathers, true) {
             self.unwrite()?;
         }
         let complete = shows
@@ -1182,6 +1199,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if answers && !bare {
             self.write(text).await?;
             self.state.chat.page = answer::written::whole(text, 32 * 1024).to_owned();
+        }
+        if let Some((i, call)) = turn.offer.take() {
+            let reply = &mut turn.replies[i];
+            if !answers || bare {
+                // Before the answer stands, it would only repeat it.
+                self.trace(|| "the way there came before the answer".into());
+                self.state.chat.early = true;
+                reply.refuse("Too early. Look up and write the whole answer first, and offer this in the same turn right after its last word: only what is still to do then, nothing the answer already holds.");
+            } else {
+                match model::parse(call) {
+                    Ok(tool) => self.carry(tool, reply).await?,
+                    Err(reason) => reply.refuse(&reason),
+                }
+            }
         }
         let mut seen = std::collections::HashSet::new();
         let parts: Vec<_> = ended

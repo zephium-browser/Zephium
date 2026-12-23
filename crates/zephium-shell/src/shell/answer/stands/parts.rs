@@ -180,10 +180,12 @@ impl AnswerLayer {
         let step = text::body();
         let said = spoken(&part.words);
         let empty = said.is_empty();
-        let ink = match empty {
-            true => look.ink.tertiary,
-            false => look.ink.secondary,
+        // What is read aloud is the work itself, so it stands in full ink.
+        let aloud = match shown {
+            Some((_, true)) => look.ink.primary,
+            _ => look.ink.secondary,
         };
+        let ink = if empty { look.ink.tertiary } else { aloud };
         let runs = match empty {
             // What only they can say has its place, and says what belongs there.
             true => vec![Run::Plain(match part.yours.is_empty() {
@@ -207,7 +209,7 @@ impl AnswerLayer {
                 let to = place("name", part.name.clone());
                 let name = self.open_to(on.doc, to, named, (title, look.ink.primary), on.sight, cx);
                 let to = place("words", said.clone());
-                let ink = (step, look.ink.secondary);
+                let ink = (step, aloud);
                 (name, self.open_to(on.doc, to, drawn, ink, on.sight, cx))
             }
             None => (named.into_any_element(), drawn.into_any_element()),

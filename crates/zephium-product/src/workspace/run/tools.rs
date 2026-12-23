@@ -878,13 +878,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
             }
             Tool::ProposePlan { steps } => {
-                let looked = |a: &Activity| matches!(a, Activity::Search(_) | Activity::Opened(_));
-                if self.unread()
-                    && !self.state.record.iter().any(looked)
-                    && !std::mem::replace(&mut self.state.chat.early, true)
-                {
-                    return Err(why("Too early: the way there holds only what is left once your answer stands. Do first what you can do now, looking and writing. If there is nothing to look up, offer it again.".into()));
-                }
                 let mut road = Road::proposed(steps, &self.state.request)?;
                 road.offer(&self.product, key.scope()).await?;
                 self.state.road = Some(road);

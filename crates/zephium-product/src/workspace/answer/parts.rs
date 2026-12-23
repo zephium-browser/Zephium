@@ -50,6 +50,17 @@ fn head(raw: &str, pages: &Pages) -> Option<Chapter> {
     })
 }
 
+/// Words that are to be said need no quotation marks around all of them.
+fn unquoted(said: &str) -> &str {
+    let said = said.trim();
+    let bare = [('"', '"'), ('“', '”'), ('„', '“'), ('«', '»')];
+    let bare = bare
+        .into_iter()
+        .find_map(|(from, to)| said.strip_prefix(from)?.strip_suffix(to));
+    bare.filter(|s| !s.contains(['"', '“', '”', '„', '«', '»']))
+        .unwrap_or(said)
+}
+
 pub(super) fn read(body: &str, pages: &Pages) -> Vec<Chapter> {
     let mut parts: Vec<(Chapter, Vec<&str>)> = vec![];
     for raw in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -72,7 +83,7 @@ pub(super) fn read(body: &str, pages: &Pages) -> Vec<Chapter> {
     parts
         .into_iter()
         .map(|(part, said)| Chapter {
-            words: line(&said.join(" "), pages),
+            words: line(unquoted(&said.join(" ")), pages),
             ..part
         })
         .collect()
@@ -111,7 +122,7 @@ mod tests {
     fn a_script_is_read_scene_by_scene_and_what_only_they_can_say_stays_theirs() {
         let pages = [page("https://zed.dev/blog", "Zed draws like a game.", true)];
         let pages = Pages::new(&pages, "a video about it");
-        let body = "0:00 | Opening | [1]\nsaid: This is one frame.\nIt has eight milliseconds.\nseen: a frame, taken apart\n\n0:20-1:10 | Why now | [9]\nPeople leave web views. [1]\n| Would I take it\nyours: what speaks for it\n";
+        let body = "0:00 | Opening | [1]\nsaid: “This is one frame.\nIt has eight milliseconds.”\nseen: a frame, taken apart\n\n0:20-1:10 | Why now | [9]\nPeople leave web views. [1]\n| Would I take it\nyours: what speaks for it\n";
         let parts = read(body, &pages);
         assert!(hold(&parts, &pages));
         let of = |i: usize| {

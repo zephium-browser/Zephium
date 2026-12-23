@@ -453,9 +453,19 @@ pub(super) fn says_nothing(title: &str, text: &str) -> bool {
         "увійти",
         "ログイン",
     ];
+    // Said this way it means the page itself, wherever it stands on it.
+    const GONE: [&str; 7] = [
+        "does not contain the path",
+        "page you were looking for",
+        "page you are looking for",
+        "page you're looking for",
+        "page you’re looking for",
+        "couldn't find that page",
+        "couldn’t find that page",
+    ];
     let title = title.to_lowercase();
-    let start = text[..text.floor_char_boundary(1024)].to_lowercase();
-    let words = split(text).take(120).count();
+    let start = text[..text.floor_char_boundary(2048)].to_lowercase();
+    let words = split(text).take(250).count();
     let has = |of: &[&str], s: &str| of.iter().any(|w| s.contains(w));
     // A long page may well write about a missing page.
     has(&ERRORS, &title) && words < 120
@@ -464,6 +474,7 @@ pub(super) fn says_nothing(title: &str, text: &str) -> bool {
                 .lines()
                 .take(6)
                 .any(|l| l.len() < 80 && has(&ERRORS, l))
+        || words < 250 && has(&GONE, &start)
         || words < 60 && (has(&DOORS, &title) || has(&DOORS, &start))
         || words == 0
 }
@@ -499,6 +510,9 @@ mod tests {
         ));
         assert!(says_nothing("Seite nicht gefunden", "Zur Startseite"));
         assert!(says_nothing("Shop", ""));
+        let menu = "Code\nIssues\nPull requests\nActions\nProjects\nSecurity\n".repeat(20);
+        let gone = format!("{menu}The main branch of shop does not contain the path crates/till.");
+        assert!(says_nothing("shop/crates at main", &gone));
         let long = "How to answer a missing page\n".to_owned()
             + &"A good 404 page tells people where to go next. ".repeat(30);
         assert!(!says_nothing("What a 404 is", &long));
