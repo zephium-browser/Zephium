@@ -1439,11 +1439,19 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                 s.front.talk.as_ref().unwrap().citation.set(None);
                 cx.notify();
             })?;
-            draw(b)?;
+            // Where the talk comes to rest, not on its way in.
+            for _ in 0..40 {
+                b.cx.advance_clock(std::time::Duration::from_millis(16));
+                b.cx.run_until_parked();
+                draw(b)?;
+            }
             Ok(b.read(|s| {
                 let t = s.front.talk.as_ref().unwrap();
                 let at = t.citation.get().unwrap();
-                assert!(s.well().contains(&at) && at.y < t.keep.get().unwrap().y);
+                // The talk stands beside the page, never over it.
+                let card = gpui::px(s.size.0) - size::agent() - size::rim()..gpui::px(s.size.0);
+                assert!(card.contains(&at.x) && !s.well().contains(&at));
+                assert!(at.y < t.keep.get().unwrap().y);
                 at
             }))
         };
