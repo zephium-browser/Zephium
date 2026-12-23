@@ -290,7 +290,7 @@ function answerSnapshot(find, listed, sized, thumb, siteMark) {
     return {
       url: prop(one, "href"), airline: read(one, ".ZhosBf", 96), price: read(one, ".YK0p7d", 48),
       line: field(apply(item, rows, [0])), site: field(apply(item, rows, [1]), 96),
-      logo: siteMark(select(one, "img")) || undefined,
+      logo: listed(attribute(select(one, "img"), "id")) || siteMark(select(one, "img")) || undefined,
     };
   });
   if (sold.length) add({ kind: "flights", all: sold });

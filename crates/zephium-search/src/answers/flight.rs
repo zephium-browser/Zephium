@@ -38,7 +38,8 @@ fn mark(raw: &str) -> Option<Url> {
     if raw.starts_with(&drawn) && raw.len() <= 8192 {
         return Url::parse(raw).ok();
     }
-    own(raw, "www.gstatic.com", "/flights/airline_logos/")
+    let at = |host| own(raw, host, "/flights/airline_logos/");
+    at("www.gstatic.com").or_else(|| at("ssl.gstatic.com"))
 }
 
 /// The engine's address of an airline's own page, which only leads there.
