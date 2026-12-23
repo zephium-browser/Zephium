@@ -113,7 +113,7 @@ impl Slot {
 
     pub(super) fn answer(
         &self,
-        _view: &wry::WebView,
+        view: &wry::WebView,
         nav: &NavigationEpochTracker,
         serial: u64,
         click: bool,
@@ -129,6 +129,13 @@ impl Slot {
                 && click
                 && nav.is_current(entry.epoch)
             {
+                // The shell requests the click before the restored window's
+                // first layout can wake this controller. Resume only the
+                // pressed document, then recheck after native message pumping.
+                crate::platform::imp::resume(view);
+                if !nav.is_current(entry.epoch) {
+                    return;
+                }
                 // SAFETY: the retained notification is still on its original thread.
                 let _ = unsafe { entry.native.ReportClicked() };
             }
