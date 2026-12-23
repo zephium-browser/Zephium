@@ -6,7 +6,7 @@
 
 use crate::{setup, *};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Path, PathBuf},
 };
@@ -98,6 +98,94 @@ fn wide(path: &Path, home: &Path) -> bool {
     home.starts_with(path)
 }
 
+/// The place a file named `.git` stands for.
+fn named_in(mark: &Path) -> Option<PathBuf> {
+    let words = fs::read_to_string(mark).ok().filter(|w| w.len() < 8192)?;
+    let place = words.strip_prefix("gitdir:")?.trim();
+    real(&mark.parent()?.join(place))
+}
+
+/// Ways from the project to what can only be read in it.
+type Kept = BTreeSet<PathBuf>;
+
+/// So many folders of a project are looked through.
+const FOLDERS: usize = 500_000;
+
+/// What Git runs without asking lies in every repository, so all that are in
+/// this folder can only be read, by their way from it. A repository can also
+/// have its place under another name, and a file that stands for it.
+fn repositories(folder: &Path, most: usize) -> Kept {
+    let mut kept = Kept::new();
+    let mut left = most;
+    let (below, _) = looked(folder, &mut kept);
+    for child in below {
+        let mut next = vec![child.clone()];
+        while let Some(dir) = next.pop() {
+            if left == 0 {
+                // What nobody looked through is not written to either.
+                kept.insert(child);
+                break;
+            }
+            left -= 1;
+            let (below, bare) = looked(&dir, &mut kept);
+            if bare {
+                kept.insert(dir);
+            } else {
+                next.extend(below);
+            }
+        }
+    }
+    let own = kept.iter().filter_map(|p| p.strip_prefix(folder).ok());
+    own.filter(|p| !p.as_os_str().is_empty())
+        .map(plain)
+        .collect()
+}
+
+/// The same for a session, before its box is made.
+pub(crate) fn kept(folder: &Path) -> Kept {
+    real(folder).map_or_else(Kept::new, |f| repositories(&f, FOLDERS))
+}
+
+/// The folders in this one, and whether it is itself what Git keeps.
+fn looked(dir: &Path, kept: &mut Kept) -> (Vec<PathBuf>, bool) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        kept.insert(dir.to_owned());
+        return (vec![], false);
+    };
+    let (mut below, mut parts) = (vec![], 0);
+    for entry in entries.flatten() {
+        let (name, path) = (entry.file_name(), entry.path());
+        if name.eq_ignore_ascii_case(".git") {
+            let place = named_in(&path).or_else(|| real(&path));
+            let shared = place.as_ref().and_then(|p| {
+                let named = fs::read_to_string(p.join("commondir")).ok()?;
+                real(&p.join(named.trim()))
+            });
+            kept.extend(place.into_iter().chain(shared).chain([path]));
+            continue;
+        }
+        parts += usize::from(["HEAD", "objects", "refs"].iter().any(|p| name == *p));
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            below.push(path);
+        }
+    }
+    (below, parts == 3)
+}
+
+/// The program takes some letters for a pattern, and those cannot be opened.
+fn pattern(path: &Path) -> bool {
+    path.to_str()
+        .is_none_or(|p| p.contains(['*', '?', '[', ']']))
+}
+
+/// The nearest folder around it that can be named.
+fn plain(path: &Path) -> PathBuf {
+    let up = path.ancestors().find(|p| !pattern(p));
+    up.filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .to_owned()
+}
+
 /// Where Git keeps what belongs to this folder, if that is not inside of it.
 fn git(folder: &Path) -> Vec<PathBuf> {
     let Some(top) = folder.ancestors().find(|p| p.join(".git").exists()) else {
@@ -107,12 +195,9 @@ fn git(folder: &Path) -> Vec<PathBuf> {
     let mut all = vec![top.to_owned()];
     // A file here names another place. It counts only if that place knows of
     // this folder too, so that nobody opens a place by naming it.
-    let named = fs::read_to_string(&mark).ok().filter(|w| w.len() < 8192);
-    let place = named
-        .as_deref()
-        .and_then(|w| w.strip_prefix("gitdir:"))
-        .and_then(|w| real(&top.join(w.trim())));
-    let Some(place) = place else { return all };
+    let Some(place) = named_in(&mark) else {
+        return all;
+    };
     let back = fs::read_to_string(place.join("gitdir")).ok();
     let knows = back.and_then(|b| real(&place.join(b.trim()))) == real(&mark);
     let part = |up: &&Path| place.starts_with(up.join(".git/modules"));
@@ -164,10 +249,16 @@ fn places(spec: &StartSpec, home: &Path, path: &[PathBuf]) -> Vec<PathBuf> {
     all
 }
 
-fn rules(spec: &StartSpec, home: &Path, path: &[PathBuf], writes: bool) -> Rules {
+fn rules(
+    spec: &StartSpec,
+    home: &Path,
+    path: &[PathBuf],
+    kept: &Kept,
+    writes: bool,
+) -> Result<Rules, Failure> {
     let mut rules = Rules::new();
     let mut set = |path: &Path, access: &str| {
-        if let Some(path) = path.to_str() {
+        if let Some(path) = path.to_str().filter(|_| !pattern(path)) {
             rules.insert(path.into(), access.into());
         }
     };
@@ -188,6 +279,10 @@ fn rules(spec: &StartSpec, home: &Path, path: &[PathBuf], writes: bool) -> Rules
     for kept in [".agents", ".codex", ".git"] {
         own.insert(kept.into(), "read".into());
     }
+    for place in kept.iter().filter(|_| writes) {
+        let place = place.to_str().ok_or(Failure::Storage)?;
+        own.insert(place.into(), "read".into());
+    }
     rules.insert(
         ":workspace_roots".into(),
         toml::Value::try_from(own).expect("words"),
@@ -195,11 +290,11 @@ fn rules(spec: &StartSpec, home: &Path, path: &[PathBuf], writes: bool) -> Rules
     if writes {
         rules.insert(":tmpdir".into(), "write".into());
     }
-    rules
+    Ok(rules)
 }
 
 /// Both boxes, as the program is told of them when it starts.
-pub(crate) fn boxes(spec: &StartSpec) -> Result<Vec<String>, Failure> {
+pub(crate) fn boxes(spec: &StartSpec, kept: &Kept) -> Result<Vec<String>, Failure> {
     let home = env::home_dir()
         .and_then(|h| real(&h))
         .ok_or(Failure::Storage)?;
@@ -207,7 +302,7 @@ pub(crate) fn boxes(spec: &StartSpec) -> Result<Vec<String>, Failure> {
     setup::own_temp(spec)?;
     let each = [(WRITES, true), (READS, false)];
     let each = each.map(|(name, writes)| {
-        let rules = rules(spec, &home, &path, writes);
+        let rules = rules(spec, &home, &path, kept, writes)?;
         let set = toml::Table::from_iter([(
             "filesystem".to_owned(),
             toml::Value::try_from(rules).map_err(|_| Failure::Protocol)?,
@@ -269,7 +364,7 @@ mod tests {
         // A tool's folder that is a link to all of it.
         std::os::unix::fs::symlink(&home, home.join(".nvm")).unwrap();
         let path = [home.clone(), make("home/tools/bin"), make("home/letters")];
-        let of = |writes| rules(&spec(&folder, &own), &home, &path, writes);
+        let of = |writes| rules(&spec(&folder, &own), &home, &path, &Kept::new(), writes).unwrap();
         let told = |rules: &Rules, p: &Path| {
             rules
                 .get(p.to_str().unwrap())
@@ -323,5 +418,72 @@ mod tests {
         fs::write(kept.join("commondir"), "../..\n").unwrap();
         let shared = root.join("home/code/list/.git");
         assert_eq!(told(&of(true), &shared).as_deref(), Some("read"));
+    }
+
+    #[test]
+    fn every_repository_in_a_project_can_only_be_read() {
+        let root = tempfile::tempdir().unwrap();
+        let root = real(root.path()).unwrap();
+        let top = root.join("project");
+        let make = |path: &str| fs::create_dir_all(top.join(path)).unwrap();
+        let mark = |path: &str, place: &str| {
+            fs::write(top.join(path).join(".git"), format!("gitdir: {place}\n")).unwrap();
+        };
+        for dir in [
+            ".git/modules/part/hooks",
+            "deep/below/other/.git/hooks",
+            "part/src",
+            "copy/src",
+            "far",
+            "apart",
+            "kept/apart.data/hooks",
+            "bare.git/objects",
+            "bare.git/refs",
+            "app/[name]/lent/.git",
+            "app/plain",
+        ] {
+            make(dir);
+        }
+        fs::write(top.join("bare.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        // A submodule, a worktree of the one further down, one of a
+        // repository elsewhere, and one that keeps its own under another name.
+        mark("part", "../.git/modules/part");
+        make("deep/below/other/.git/worktrees/copy");
+        let of = top.join("deep/below/other/.git/worktrees/copy");
+        fs::write(of.join("commondir"), "../..\n").unwrap();
+        mark("copy", of.to_str().unwrap());
+        fs::create_dir_all(root.join("elsewhere/.git/worktrees/far")).unwrap();
+        mark("far", "../../elsewhere/.git/worktrees/far");
+        mark("apart", "../kept/apart.data");
+        std::os::unix::fs::symlink(root.join("elsewhere"), top.join("lead")).unwrap();
+
+        let kept = repositories(&top, FOLDERS);
+        let told: Vec<_> = kept.iter().filter_map(|p| p.to_str()).collect();
+        assert_eq!(
+            told,
+            [
+                ".git",
+                ".git/modules/part",
+                "apart/.git",
+                "app",
+                "bare.git",
+                "copy/.git",
+                "deep/below/other/.git",
+                "deep/below/other/.git/worktrees/copy",
+                "far/.git",
+                "kept/apart.data",
+                "part/.git",
+            ]
+        );
+        // A project too large to look through is closed where nobody looked.
+        let some = repositories(&top, 0);
+        for child in ["app", "deep", "kept", "part", ".git"] {
+            assert!(some.contains(Path::new(child)), "{child}");
+        }
+
+        let set = rules(&spec(&top, &root), &root, &[], &kept, true).unwrap();
+        assert_eq!(set[":workspace_roots"]["."].as_str(), Some("write"));
+        let one = &set[":workspace_roots"]["deep/below/other/.git"];
+        assert_eq!(one.as_str(), Some("read"));
     }
 }

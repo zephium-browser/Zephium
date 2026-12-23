@@ -872,7 +872,12 @@ async fn initialize(
                 places = setup::own_temp(spec)?;
                 let mut args = vec![];
                 #[cfg(target_os = "macos")]
-                args.extend(crate::reads::boxes(spec)?);
+                {
+                    let folder = spec.folder.clone();
+                    let kept = tokio::task::spawn_blocking(move || crate::reads::kept(&folder));
+                    let kept = kept.await.map_err(|_| Failure::Storage)?;
+                    args.extend(crate::reads::boxes(spec, &kept)?);
+                }
                 args.extend(codex::args(spec)?);
                 args
             }
