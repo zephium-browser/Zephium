@@ -1790,15 +1790,17 @@ fn names_are_spelled_as_found_and_leave_the_site_out() {
         canvas.workspace.hint.map(|hint| hint.to_string())
     };
     s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
-    let op = apply(
-        &mut store,
-        s,
-        day(),
-        Intent::Open {
+    let ask = |store: &mut ProductStore| {
+        let search = Intent::Open {
             content: Open::Search("orchard cafe".into()),
             origin: Origin::Field,
-        },
-    );
+        };
+        apply(store, s, day(), search)
+    };
+    // The first time the engine had a question of its own.
+    ask(&mut store);
+    assert_eq!(hint(&store, s).as_deref(), Some("orchard cafe"));
+    let op = ask(&mut store);
     let Change::Card(_, card) = op.changes[0] else {
         panic!()
     };
@@ -1810,6 +1812,18 @@ fn names_are_spelled_as_found_and_leave_the_site_out() {
     };
     edit(&mut store, s, finish);
     assert_eq!(hint(&store, s).as_deref(), Some("Orchard Café"));
+    for n in 0..2 {
+        let page = Intent::Open {
+            content: Open::Page {
+                url: format!("https://orchard.example/{n}"),
+                title: format!("Page {n}"),
+            },
+            origin: Origin::Result(card, n),
+        };
+        apply(&mut store, s, day(), page);
+    }
+    let named = snapshot(&store, s, day()).canvas.unwrap();
+    assert_eq!(&*named.workspace.name, "Orchard Café");
 
     s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
     let page = Intent::Open {
@@ -1821,6 +1835,35 @@ fn names_are_spelled_as_found_and_leave_the_site_out() {
     };
     apply(&mut store, s, day(), page);
     assert_eq!(hint(&store, s).as_deref(), Some("Pears in autumn"));
+}
+
+#[test]
+fn two_searches_are_kept_beside_each_other_and_noted_once() {
+    let (_dir, mut store, s) = setup();
+    let pair = [
+        search(&mut store, s, "Moor tower"),
+        search(&mut store, s, "Fenn tower"),
+    ];
+    let ties = |store: &ProductStore| {
+        let canvas = snapshot(store, s, day()).canvas.unwrap();
+        canvas.connections.clone()
+    };
+    edit(&mut store, s, CanvasEdit::Compare(pair, true));
+    edit(&mut store, s, CanvasEdit::Compare(pair, true));
+    assert_eq!(ties(&store), [(pair[0], pair[1])]);
+    // It is about both, and written down once.
+    for _ in 0..2 {
+        let words = "# Moor tower and Fenn tower\n\n30 m".to_owned();
+        edit(&mut store, s, CanvasEdit::KeepNote(pair[0], words));
+    }
+    let canvas = snapshot(&store, s, day()).canvas.unwrap();
+    let is_note = |c: &&Card| matches!(c.kind, CardKind::Note(_));
+    let notes: Vec<_> = canvas.cards.iter().filter(|c| is_note(c)).collect();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].title, "Moor tower and Fenn tower");
+    assert_eq!(notes[0].origin, Origin::Card(pair[0]));
+    edit(&mut store, s, CanvasEdit::Compare(pair, false));
+    assert!(ties(&store).is_empty());
 }
 
 #[test]

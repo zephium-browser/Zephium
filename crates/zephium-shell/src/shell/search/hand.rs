@@ -8,7 +8,7 @@ use gpui::{
     Render, Role, Stateful, StatefulInteractiveElement as _, Styled, Window,
 };
 use zephium_ui::parts::card::{piece, Hold};
-use zephium_ui::parts::found::{say, Pane, Scale, Still};
+use zephium_ui::parts::found::{say, Order, Pane, Scale, Still};
 use zephium_ui::parts::{Button, ButtonKind, ButtonSize};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook};
@@ -38,6 +38,8 @@ struct InHand {
 
 /// The longer side of a picture in the hand.
 const HELD: f32 = 168.;
+/// A part this wide has room for all its buttons.
+const ALL_ACTS: f32 = 148.;
 
 impl Render for InHand {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -131,7 +133,10 @@ impl SearchLayer {
             } else {
                 Role::Button
             })
-            .aria_label(name.clone())
+            .aria_label(match self.pick_of(spot) {
+                Some(at) => format!("{name}, chosen as {}", at + 1).into(),
+                None => name.clone(),
+            })
             .cursor_pointer()
             // The canvas under it would start to choose cards with the same
             // press. Moving the view over it still works.
@@ -157,7 +162,11 @@ impl SearchLayer {
                 if !this.is_there(spot, id) {
                     return;
                 }
-                if e.click_count() > 1 {
+                if e.modifiers().secondary(cx) {
+                    if e.click_count() == 1 {
+                        this.pick(spot, cx);
+                    }
+                } else if e.click_count() > 1 {
                     if this.has_page(spot) {
                         this.choose(spot, Wish::Whole, cx);
                     }
@@ -191,9 +200,57 @@ impl SearchLayer {
         is_large && rect.size.x >= 3. * least && rect.size.y >= least && self.has_page(spot)
     }
 
+    /// Which one it is of those that were chosen, on its corner.
+    pub(super) fn order(&self, spot: Spot, scale: Scale) -> Option<Div> {
+        let number = self.pick_of(spot)? + 1;
+        let (up, out) = match spot {
+            // A figure ends where its words do, so it stands after them.
+            Spot::Mark(_) => (0., Order::SIDE),
+            _ => (Order::SIDE / 3., Order::SIDE / 3.),
+        };
+        let order = div().absolute().top(scale.at(-up)).right(scale.at(-out));
+        Some(order.child(Order { number, scale }))
+    }
+
+    /// What can be done with all that was chosen, on one of them.
+    fn picked_actions(&self, wide: f32, cx: &mut Context<Self>) -> Div {
+        let act = |button: Button, act: fn(&mut Self, &mut Context<Self>)| {
+            let weak = cx.weak_entity();
+            let button = button.kind(ButtonKind::Usual).size(ButtonSize::Small);
+            button.on_press(move |window: &mut Window, cx: &mut gpui::App| {
+                cx.stop_propagation();
+                let _ = weak.update(cx, |this, cx| {
+                    this.focus.focus(window, cx);
+                    act(this, cx);
+                });
+            })
+        };
+        let words = match self.picked.len() {
+            1 => "Open".to_owned(),
+            n => format!("Open {n}"),
+        };
+        let open = Button::new("together", words)
+            .kind(ButtonKind::Usual)
+            .spoken("Open beside each other");
+        let note = Button::icon("note", Sign::Note, "Keep in a note").help_keys("N");
+        let mark = Button::icon("bookmark", Sign::Bookmark, "Bookmark").help_keys("B");
+        div()
+            .flex()
+            .gap(space::s4())
+            .child(act(open, |this, cx| {
+                this.open_picked(cx);
+            }))
+            .when(wide >= ALL_ACTS, |el| {
+                el.child(act(note, |this, cx| this.note(cx)))
+                    .child(act(mark, |this, cx| {
+                        this.bookmark(cx);
+                    }))
+            })
+    }
+
     /// What else a press can do with what the pointer is on, for a hand on
-    /// the mouse: open it whole, and keep it.
-    pub(super) fn actions(&self, spot: Spot, id: u64, cx: &mut Context<Self>) -> Div {
+    /// the mouse: open it whole, keep it, and choose it with others.
+    pub(super) fn actions(&self, spot: Spot, id: u64, wide: f32, cx: &mut Context<Self>) -> Div {
         let act = |name: &'static str, sign, help: &'static str, keys: &'static str, wish: Wish| {
             let weak = cx.weak_entity();
             Button::icon(name, sign, help)
@@ -232,15 +289,36 @@ impl SearchLayer {
             }
             _ => false,
         };
-        div()
-            .absolute()
-            .right(space::s4())
-            .map(|el| match bare {
-                true => el.bottom(space::s4()),
-                false => el.top(space::s4()),
+        let place = div().absolute().right(space::s4()).map(|el| match bare {
+            true => el.bottom(space::s4()),
+            false => el.top(space::s4()),
+        });
+        if self.pick_of(spot).is_some() {
+            // The number on the corner stays free.
+            return place.mr(space::s12()).child(self.picked_actions(wide, cx));
+        }
+        let weak = cx.weak_entity();
+        let pick = Button::icon("pick", Sign::Tick, "Choose, to open several at once")
+            .kind(ButtonKind::Usual)
+            .size(ButtonSize::Small)
+            .help_keys(if cfg!(windows) {
+                "Ctrl click"
+            } else {
+                "⌘ click"
             })
+            .on_press(move |window: &mut Window, cx: &mut gpui::App| {
+                cx.stop_propagation();
+                let _ = weak.update(cx, |this, cx| {
+                    if this.is_there(spot, id) {
+                        this.focus.focus(window, cx);
+                        this.pick(spot, cx);
+                    }
+                });
+            });
+        place
             .flex()
             .gap(space::s4())
+            .when(wide >= ALL_ACTS, |el| el.child(pick))
             .child(whole)
             .when(self.is_loose(spot), |el| el.child(keep))
     }

@@ -12,15 +12,19 @@ mod draw;
 mod hand;
 mod ink;
 mod keys;
+mod pair;
 mod parts;
 mod place;
 pub(super) mod reads;
 mod rows;
+mod several;
 mod weather;
 
 pub use ink::Picture;
 pub(super) use ink::{picture, spark, Ink, Z};
-pub(super) use rows::{Opened, Row};
+pub(super) use pair::{Compare, Paired, Unlike};
+pub(super) use rows::{Note, Opened, Row};
+pub(super) use several::{Marked, Noted, Together, TooMany};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -141,6 +145,8 @@ pub enum Wish {
     Open,
     /// In the whole window.
     Whole,
+    /// Beside others that were chosen with it.
+    Beside,
     /// With the search, for later.
     Keep,
     /// Where it was let go.
@@ -156,6 +162,8 @@ pub struct Chosen {
     /// The result it is, when what is kept is its picture.
     pub picture: Option<String>,
     pub wish: Wish,
+    /// The search it is from, where that is not the open one.
+    pub of: Option<CardId>,
 }
 
 /// The person went to something that may be out of view.
@@ -208,6 +216,10 @@ struct Now {
     ways: bool,
     /// Which of the days is looked at, where there are some.
     day: usize,
+    /// It stands beside another one.
+    with: Option<pair::With>,
+    /// It was pressed there, and goes back there.
+    alone: bool,
     /// The person has begun to use it. From then on nothing moves by itself.
     touched: bool,
     /// How the canvas lay when it was shown.
@@ -219,6 +231,7 @@ struct Now {
 pub(super) struct LeftOpen {
     search: Search,
     card: Option<CardId>,
+    pub with: Option<pair::With>,
 }
 
 impl LeftOpen {
@@ -282,6 +295,16 @@ pub struct SearchLayer {
     front: Option<CardId>,
     /// What else lies on the canvas, for the column to go around.
     taken: Vec<Rect>,
+    /// Those that are held against each other, as they stand from the left.
+    pairs: Vec<[CardId; 2]>,
+    /// What was done to them that the workspace does not tell of yet.
+    tied: Vec<([CardId; 2], bool)>,
+    /// The next search is held against this one.
+    next_to: Option<CardId>,
+    /// What was chosen of the open one, in this order.
+    picked: Vec<several::Picked>,
+    /// The notes about them.
+    notes: HashMap<CardId, Note>,
 }
 
 /// What stands for a result here, and for its card on the canvas.
@@ -322,6 +345,11 @@ impl SearchLayer {
             opened: HashMap::new(),
             front: None,
             taken: Vec::new(),
+            pairs: Vec::new(),
+            tied: Vec::new(),
+            next_to: None,
+            picked: Vec::new(),
+            notes: HashMap::new(),
         }
     }
 
@@ -380,9 +408,12 @@ impl SearchLayer {
             more: false,
             ways: false,
             day: 0,
+            with: None,
+            alone: false,
             touched: false,
             sight: None,
         });
+        self.join_next(cx);
         self.slow = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SLOW).await;
             let _ = this.update(cx, |this, cx| {
@@ -404,8 +435,10 @@ impl SearchLayer {
     fn fold_now(&mut self, cx: &mut Context<Self>) {
         self.over = None;
         self.cursor = None;
+        self.picked.clear();
         self.slow = None;
         let marks = self.marks_of_now();
+        self.leave_other(cx);
         self.reads.leave(self.card(), cx);
         self.reads.clear(&marks, cx);
         let Some(Now { mut row, run, .. }) = self.now.take() else {
@@ -451,13 +484,19 @@ impl SearchLayer {
     }
 
     /// Opens one of those that were put back, as it was before.
-    pub(super) fn open_again(&mut self, card: CardId, cx: &mut Context<Self>) {
+    pub(super) fn open_again(
+        &mut self,
+        card: CardId,
+        with: Option<pair::With>,
+        cx: &mut Context<Self>,
+    ) {
         let at = self.trail.iter().position(|r| r.card() == Some(card));
         let Some(at) = at.filter(|_| self.now.is_none()) else {
             return;
         };
         let row = self.trail.remove(at);
         self.open(row, cx);
+        self.stand_with(with, cx);
         self.lay(cx);
     }
 
@@ -467,6 +506,7 @@ impl SearchLayer {
         Some(LeftOpen {
             search: now.row.search.clone(),
             card: now.row.card(),
+            with: now.with,
         })
     }
 
@@ -502,6 +542,8 @@ impl SearchLayer {
             more: false,
             ways: false,
             day: 0,
+            with: None,
+            alone: false,
             touched: false,
             sight: None,
         });
@@ -523,6 +565,7 @@ impl SearchLayer {
         let row = self.trail.remove(i);
         self.fold_now(cx);
         self.open(row, cx);
+        self.stand_with(self.partner(card), cx);
         self.lay_from(before, cx);
         cx.emit(Reopened(card));
         if let Some(bounds) = self.first_view() {
@@ -570,6 +613,7 @@ impl SearchLayer {
         self.reads.only_captured(&subject);
         let whole = subject.engine().is_some() && now.found();
         now.row.subject = Some(subject);
+        self.meet(whole, cx);
         if whole {
             self.arrive(cx);
         }
@@ -604,6 +648,7 @@ impl SearchLayer {
         self.slow = None;
         let Some(now) = &mut self.now else { return };
         now.state = problem.map_or(State::Done, State::Failed);
+        self.meet(true, cx);
         self.arrive(cx);
         self.lay(cx);
     }
@@ -619,6 +664,11 @@ impl SearchLayer {
             now.shown = Some(Instant::now());
             self.lay(cx);
         }
+        self.wait_for_shapes(cx);
+    }
+
+    /// The place of pictures that say too late how they are shaped closes.
+    fn wait_for_shapes(&mut self, cx: &mut Context<Self>) {
         if self.laid.awaited {
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
@@ -659,6 +709,9 @@ impl SearchLayer {
         self.earlier = false;
         self.laid = Default::default();
         self.opened.clear();
+        self.pairs.clear();
+        self.tied.clear();
+        self.next_to = None;
         cx.notify();
     }
 
@@ -693,6 +746,16 @@ impl SearchLayer {
 
     pub(super) fn subject(&self) -> Option<&Arc<Subject>> {
         self.now.as_ref()?.row.subject.as_ref()
+    }
+
+    /// What was found by the open search, or by the one beside it.
+    pub(super) fn subject_of(&self, card: CardId) -> Option<&Arc<Subject>> {
+        let row = match self.both() {
+            Some(both) => both.into_iter().find(|row| row.cards.contains(&card)),
+            None => self.now.as_ref().map(|now| &now.row),
+        };
+        let row = row.filter(|row| row.cards.contains(&card))?;
+        row.subject.as_ref()
     }
 
     /// What was asked, for the sidebar.
@@ -732,6 +795,7 @@ impl SearchLayer {
             self.reads.clear(&[], cx);
             self.now = None;
             self.slow = None;
+            self.picked.clear();
         }
         for row in self.trail.extract_if(.., |row| gone(row)) {
             for mark in row.marks {
@@ -752,9 +816,13 @@ impl SearchLayer {
         &mut self,
         opened: HashMap<CardId, Vec<Opened>>,
         taken: Vec<Rect>,
+        pairs: Vec<[CardId; 2]>,
+        notes: HashMap<CardId, Note>,
         cx: &mut Context<Self>,
     ) {
-        if opened != self.opened || taken != self.taken {
+        let is_tied = self.set_pairs(pairs);
+        let is_noted = std::mem::replace(&mut self.notes, notes) != self.notes;
+        if is_tied || is_noted || opened != self.opened || taken != self.taken {
             let before = self.here();
             self.opened = opened;
             self.taken = taken;

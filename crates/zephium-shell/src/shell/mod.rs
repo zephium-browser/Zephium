@@ -601,6 +601,48 @@ impl Shell {
         subs.push(cx.subscribe_in(
             &search,
             window,
+            |this: &mut Self, _, e: &search::Compare, window, cx| {
+                this.compare_in_field(e.0, window, cx);
+            },
+        ));
+        subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, e: &search::Paired, _| {
+                this.connected.tied.push((e.0, e.1));
+                this.tie_searches();
+            }),
+        );
+        subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, _: &search::Unlike, cx| {
+                this.notice("Too little is known of this to compare it", cx);
+            }),
+        );
+        subs.push(cx.subscribe_in(
+            &search,
+            window,
+            |this: &mut Self, _, e: &search::Together, window, cx| {
+                this.open_together(&e.0, window, cx);
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &search,
+            window,
+            |this: &mut Self, _, e: &search::Noted, window, cx| {
+                this.note_found(e, window, cx);
+            },
+        ));
+        subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, e: &search::Marked, cx| {
+                this.bookmark_found(&e.0, cx);
+            }),
+        );
+        subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, _: &search::TooMany, cx| {
+                this.notice("Four pages fit beside each other", cx);
+            }),
+        );
+        subs.push(cx.subscribe_in(
+            &search,
+            window,
             |this: &mut Self, _, _: &search::LaidOut, window, cx| {
                 this.seat_pages(window, cx);
                 if this.search.read(cx).unseen()
@@ -955,9 +997,11 @@ impl Shell {
     /// lies on the canvas for their column to go around.
     fn link_search(&mut self, cx: &mut Context<Self>) {
         self.search_came();
+        self.tie_searches();
         let view = &self.store.state.canvas;
         let mut opened: HashMap<CardId, Vec<search::Opened>> = HashMap::new();
         let mut taken: Vec<Rect> = self.connected.workflow.rect.into_iter().collect();
+        let mut notes = HashMap::new();
         for c in self.cards() {
             if matches!(c.kind, CardKind::Search(_)) || self.navigation.closing.contains(&c.id) {
                 continue;
@@ -965,7 +1009,17 @@ impl Shell {
             let placed = c.placed_by == m::PlacedBy::Person
                 || self.store.placing.contains_key(&(view.workspace.id, c.id));
             let from = self.found_by(c);
-            if from.is_none() || placed {
+            let about = match (&c.kind, c.origin) {
+                (CardKind::Note(_), Origin::Card(search)) => {
+                    let row = self.card(search);
+                    row.filter(|row| matches!(row.kind, CardKind::Search(_)))
+                }
+                _ => None,
+            };
+            if let Some(about) = about {
+                notes.insert(about.id, search::Note { card: c.id, placed });
+            }
+            if from.is_none() && about.is_none() || placed {
                 taken.push(c.bounds.rect());
             }
             if let Some((search, key)) = from {
@@ -973,6 +1027,7 @@ impl Shell {
                     card: c.id,
                     key,
                     title: c.title.clone().into(),
+                    url: self.page_url(c.id).map(Into::into),
                     mark: {
                         let board = self.board.borrow();
                         let site = board.faces.get(&c.id).and_then(|f| f.site.as_deref());
@@ -986,9 +1041,15 @@ impl Shell {
             pages.sort_unstable_by_key(|p| std::cmp::Reverse(p.card.bytes()));
         }
         let there = |id: &CardId| self.keeps_search(*id);
+        let is_search = |id: &CardId| {
+            self.card(*id)
+                .is_some_and(|c| matches!(c.kind, CardKind::Search(_)))
+        };
+        let pairs = view.connections.iter().map(|(from, to)| [*from, *to]);
+        let pairs = pairs.filter(|pair| pair.iter().all(is_search)).collect();
         self.search.update(cx, |l, cx| {
             l.keep_only(there, cx);
-            l.set_cards(opened, taken, cx)
+            l.set_cards(opened, taken, pairs, notes, cx)
         });
     }
 

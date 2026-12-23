@@ -43,7 +43,7 @@ impl SearchLayer {
         let spots = || self.laid.spots.iter().map(|(spot, ..)| *spot);
         spots()
             .find(|s| matches!(s, Spot::Page(0) | Spot::Shot(0)))
-            .or_else(|| spots().find(|s| matches!(s, Spot::Foot(0))))
+            .or_else(|| spots().find(|s| matches!(s, Spot::Half(0) | Spot::Foot(0))))
             .or_else(|| spots().next_back())
     }
 
@@ -82,9 +82,16 @@ impl SearchLayer {
                 let spots: Vec<_> = self.laid.spots.iter().map(|(s, _, r)| (*s, *r)).collect();
                 self.go(next(&spots, at, way), cx);
             }
+            (_, "enter") if !matches!(at, Spot::Foot(_)) && self.open_picked(cx) => {}
             (_, "enter") if key.modifiers.shift => self.choose(at, Wish::Whole, cx),
             (_, "enter") => self.press(at, cx),
+            (_, "space") if self.cursor.is_some() => self.pick(at, cx),
             (_, "k") => self.choose(at, Wish::Keep, cx),
+            (_, "c") => self.compare_at(at, cx),
+            (_, "n") => self.note(cx),
+            (_, "b") if self.bookmark(cx) => {}
+            (_, "escape") if self.pick_none(cx) => {}
+            (_, "escape") if self.back_to_both(cx) => {}
             (_, "escape") => {
                 self.step_back(window, cx);
             }
@@ -149,6 +156,11 @@ impl SearchLayer {
         true
     }
 
+    #[cfg(feature = "check-app")]
+    pub(in crate::shell) fn go_to_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.go(Spot::Page(page), cx);
+    }
+
     /// What one press does.
     pub(super) fn press(&mut self, spot: Spot, cx: &mut Context<Self>) {
         match spot {
@@ -165,6 +177,9 @@ impl SearchLayer {
                     self.lay(cx);
                 }
             }
+            Spot::Half(i) => self.look_at(i, cx),
+            // There is no place for a page beside two answers.
+            Spot::Held(..) => self.choose(spot, Wish::Whole, cx),
             Spot::Missing => {
                 if let Some(now) = &self.now {
                     cx.emit(Complete(format!("{} ", now.row.search.query).into()));
@@ -198,6 +213,24 @@ impl SearchLayer {
         }
     }
 
+    /// Holds the open search against the folded one at `spot`, or against
+    /// whatever the person looks for next.
+    pub(super) fn compare_at(&mut self, spot: Spot, cx: &mut Context<Self>) {
+        let folded = match spot {
+            Spot::Past(i) => self.trail.get(i).and_then(Row::card),
+            _ => None,
+        };
+        match folded {
+            Some(card) => self.compare(card, cx),
+            None if self.both().is_some() || self.stand_beside(cx) => {}
+            None => {
+                if let Some(card) = self.card().filter(|_| self.can_compare()) {
+                    cx.emit(Compare(card));
+                }
+            }
+        }
+    }
+
     fn engine_pictures(&self) -> Option<Url> {
         let subject = self.subject()?;
         let mut request = subject.request().clone();
@@ -215,6 +248,7 @@ impl SearchLayer {
             title: now.row.search.query.clone(),
             picture: None,
             wish,
+            of: None,
         });
     }
 
@@ -241,6 +275,24 @@ impl SearchLayer {
                     cx.emit(Handed(card, words));
                 }
             }
+            Some(Below::Compare) => {
+                if !self.stand_beside(cx)
+                    && let Some(card) = self.card()
+                {
+                    cx.emit(Compare(card));
+                }
+            }
+            Some(Below::Apart) => self.take_apart(cx),
+            Some(Below::Note) => self.note(cx),
+            Some(Below::Together(_)) => {
+                self.open_picked(cx);
+            }
+            Some(Below::Bookmark) => {
+                self.bookmark(cx);
+            }
+            Some(Below::Leave) => {
+                self.pick_none(cx);
+            }
             Some(Below::Engine) => {
                 if let Some(page) = self.engine_page() {
                     self.open_engine(page, Wish::Whole, cx);
@@ -252,6 +304,10 @@ impl SearchLayer {
 
     /// The page behind something, if it has one.
     pub(super) fn thing(&self, spot: Spot) -> Option<Thing<'_>> {
+        if let Spot::Held(row, i) = spot {
+            let (_, url, name) = self.held_page(row, i)?;
+            return Some((key(url.as_str()), url, name, None));
+        }
         let sheet = self.sheet()?;
         Some(match spot {
             Spot::Page(i) => {
@@ -299,6 +355,8 @@ impl SearchLayer {
             | Spot::Past(_)
             | Spot::Day(_)
             | Spot::Rest
+            | Spot::Half(_)
+            | Spot::Held(..)
             | Spot::Missing => return None,
         })
     }
@@ -315,6 +373,10 @@ impl SearchLayer {
             title,
             picture: picture.filter(|_| kept).map(str::to_owned),
             wish,
+            of: match spot {
+                Spot::Held(row, i) => self.held_page(row, i).map(|(card, ..)| card),
+                _ => None,
+            },
         };
         cx.emit(chosen);
     }

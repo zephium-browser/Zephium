@@ -32,7 +32,7 @@ impl SearchLayer {
     }
 
     /// What a search says of itself while there is nothing to see.
-    fn state(&self) -> &'static str {
+    pub(super) fn state(&self) -> &'static str {
         let Some(now) = &self.now else { return "" };
         if let Some(wall) = self.wall() {
             return wall;
@@ -56,25 +56,32 @@ impl SearchLayer {
         now.shown.map(|_| &now.row.sheet)
     }
 
+    /// What it is called and when it was, and nothing else.
+    pub(super) fn bare_head(&self, shelf: Shelf, scale: Scale) -> Option<Head> {
+        let row = &self.now.as_ref()?.row;
+        Some(Head {
+            name: row.name(),
+            grand: false,
+            icon: None,
+            about: SharedString::default(),
+            words: SharedString::default(),
+            said: None,
+            sign: None,
+            meanings: Vec::new(),
+            state: SharedString::default(),
+            time: row.time(),
+            wide: self.breadth.whole,
+            leads: false,
+            shelf,
+            scale,
+        })
+    }
+
     pub(super) fn head(&self, shelf: Shelf, scale: Scale) -> Option<Head> {
-        let now = self.now.as_ref()?;
+        let bare = self.bare_head(shelf, scale)?;
         let state = self.state().into();
         let Some(sheet) = self.sheet() else {
-            return Some(Head {
-                name: now.row.name(),
-                grand: false,
-                icon: None,
-                about: SharedString::default(),
-                words: SharedString::default(),
-                said: None,
-                sign: None,
-                meanings: Vec::new(),
-                state,
-                time: now.row.time(),
-                wide: self.breadth.whole,
-                shelf,
-                scale,
-            });
+            return Some(Head { state, ..bare });
         };
         let (said, meanings, note) = match &sheet.said {
             Some(said) => (
@@ -92,7 +99,6 @@ impl SearchLayer {
         let apart = self.is_told(sheet) || self.told(scale).is_some();
         let words = words.filter(|_| sheet.thing && !apart);
         Some(Head {
-            name: now.row.name(),
             grand: sheet.thing || sheet.is_chain,
             icon: self.own_icon(sheet),
             about: about.unwrap_or(note).into(),
@@ -101,15 +107,12 @@ impl SearchLayer {
             sign: self.sky(),
             meanings,
             state,
-            time: now.row.time(),
-            wide: self.breadth.whole,
-            shelf,
-            scale,
+            ..bare
         })
     }
 
     /// The mark of the place that was searched for stands before its name.
-    fn own_icon(&self, sheet: &Sheet) -> Option<Arc<RenderImage>> {
+    pub(super) fn own_icon(&self, sheet: &Sheet) -> Option<Arc<RenderImage>> {
         let page = sheet
             .pages
             .first()
@@ -384,6 +387,24 @@ impl SearchLayer {
             Below::Fewer => ("Fewer".to_owned(), Some(Sign::Up)),
             Below::Again => ("Try again".to_owned(), Some(Sign::Reload)),
             Below::Deeper => ("Look deeper".to_owned(), Some(Sign::Search)),
+            Below::Compare => {
+                let with = self.partner(self.card()).and_then(|with| {
+                    let mut rows = self.trail.iter();
+                    let row = rows.find(|row| row.cards.contains(&with.card))?;
+                    Some(format!("Compare with {}", row.name()))
+                });
+                let words = with.unwrap_or_else(|| "Compare".to_owned());
+                (words, Some(Sign::Split))
+            }
+            Below::Apart => ("Take apart".to_owned(), Some(Sign::Close)),
+            Below::Note if self.is_noted() && self.picked.is_empty() => {
+                ("In a note".to_owned(), Some(Sign::Note))
+            }
+            Below::Note => ("Keep as a note".to_owned(), Some(Sign::Note)),
+            Below::Together(1) => ("Open".to_owned(), Some(Sign::Page)),
+            Below::Together(n) => (format!("Open {n} beside each other"), Some(Sign::Split)),
+            Below::Bookmark => ("Bookmark".to_owned(), Some(Sign::Bookmark)),
+            Below::Leave => ("Choose none".to_owned(), Some(Sign::Close)),
             Below::Agent => (crate::shell::creature::ask().to_string(), Some(Sign::Agent)),
             Below::Engine => {
                 let engine = self.subject().and_then(|s| s.engine());
