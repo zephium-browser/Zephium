@@ -99,6 +99,9 @@ impl SearchLayer {
         let words = sheet.words.clone();
         let apart = self.is_told(sheet) || self.told(scale).is_some();
         let words = words.filter(|_| sheet.thing && !apart);
+        let note_said = self
+            .steps_said()
+            .or_else(|| sheet.note.clone().map(Into::into));
         Some(Head {
             grand: sheet.thing || sheet.is_chain,
             icon: self.own_icon(sheet),
@@ -107,7 +110,7 @@ impl SearchLayer {
             said,
             sign: self.sky(),
             meanings,
-            state: sheet.note.clone().map_or(state, Into::into),
+            state: note_said.unwrap_or(state),
             ..bare
         })
     }
@@ -415,6 +418,10 @@ impl SearchLayer {
             Below::Together(n) => (format!("Open {n} beside each other"), Some(Sign::Split)),
             Below::Bookmark => ("Bookmark".to_owned(), Some(Sign::Bookmark)),
             Below::Leave => ("Choose none".to_owned(), Some(Sign::Close)),
+            Below::One => ("One at a time".to_owned(), Some(Sign::Whole)),
+            Below::Page => ("Open the page".to_owned(), Some(Sign::Open)),
+            Below::Pages(1) => ("The page found".to_owned(), Some(Sign::Search)),
+            Below::Pages(n) => (format!("The {n} pages found"), Some(Sign::Search)),
             Below::Agent => (crate::shell::creature::ask().to_string(), Some(Sign::Agent)),
             Below::Engine => {
                 let engine = self.subject().and_then(|s| s.engine());

@@ -121,11 +121,8 @@ pub(super) fn ask(bench: &mut Bench, name: &str, time: Option<&str>) -> anyhow::
 
 type Looks = Vec<(url::Url, gpui::RenderImage)>;
 
-/// The pictures of a search: from their files, and those without one as the
-/// product reads them, kept in memory only.
+/// The pictures of a search.
 fn looks(name: &str, subject: &Subject) -> Looks {
-    let list = std::fs::read_to_string(captures().join("pictures.tsv")).unwrap_or_default();
-    let files: HashMap<&str, &str> = list.lines().filter_map(|l| l.split_once('\t')).collect();
     let sheet = zephium_search::Sheet::new(subject);
     let shots = sheet.shots.iter().map(|s| &s.picture).take(12);
     let pages = sheet.pages.iter().filter_map(|p| p.picture.as_ref());
@@ -140,7 +137,15 @@ fn looks(name: &str, subject: &Subject) -> Looks {
         .filter(|url| matches!(url.scheme(), "https") && url.fragment() != Some("still"))
         .cloned()
         .collect();
-    let decode = |bytes: &[u8]| crate::media::decode(bytes, 720);
+    pictures_at(name, urls, false)
+}
+
+/// Pictures from their files, and those without one as the product reads them,
+/// kept in memory only.
+fn pictures_at(name: &str, urls: Vec<url::Url>, visited: bool) -> Looks {
+    let list = std::fs::read_to_string(captures().join("pictures.tsv")).unwrap_or_default();
+    let files: HashMap<&str, &str> = list.lines().filter_map(|l| l.split_once('\t')).collect();
+    let decode = |bytes: &[u8]| crate::media::decode(bytes, 800);
     let mut out = Looks::new();
     let mut missing = Vec::new();
     for url in urls {
@@ -168,7 +173,13 @@ fn looks(name: &str, subject: &Subject) -> Looks {
                     height: None,
                     shape: None,
                 };
-                let read = tokio::time::timeout(Duration::from_secs(8), reader.fetch(&picture));
+                let read = async {
+                    match visited {
+                        true => reader.of_visited(&picture.url).await,
+                        false => reader.fetch(&picture).await,
+                    }
+                };
+                let read = tokio::time::timeout(Duration::from_secs(8), read);
                 let bytes = read.await.ok()?.ok()?.image().bytes.to_vec();
                 Some((url, bytes, began.elapsed()))
             });
@@ -392,6 +403,64 @@ pub(super) fn several(shots: &mut Shots) -> anyhow::Result<()> {
             shots.bench.update(|s, w, cx| s.open_card(note, w, cx))?;
             shots.take(&format!("{name}-5-note"))?;
             shots.bench.update(|s, _, cx| s.show_panel(None, cx))?;
+        }
+    }
+    Ok(())
+}
+
+/// How something is done: what offers it, all steps, and some of them alone.
+/// The pages it is read from lie in `steps`: `<name>.<n>.html` in the order
+/// they are opened, each with its address in `<name>.<n>.url`.
+pub(super) fn guided(shots: &mut Shots) -> anyhow::Result<()> {
+    still(shots)?;
+    let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
+    for name in only.split(',').filter(|name| !name.is_empty()) {
+        ask(shots.bench, name, None)?;
+        shots.take(&format!("{name}-1-offered"))?;
+        let page = |n: usize| {
+            let at = captures().join("steps").join(format!("{name}.{n}"));
+            let url = std::fs::read_to_string(at.with_extension(format!("{n}.url"))).ok()?;
+            let url = url::Url::parse(url.trim()).ok()?;
+            let html = std::fs::read(at.with_extension(format!("{n}.html"))).ok()?;
+            let told = zephium_search::steps::told(&url, &html);
+            Some(zephium_host::cards::Guide { url, told })
+        };
+        // The bench has nobody who opens pages, and is answered first.
+        let guides: Vec<_> = (1..).map_while(page).collect();
+        let pictures = shots.bench.update(|s, _, cx| {
+            s.search.update(cx, |layer, cx| {
+                layer.ask_steps(cx);
+                for guide in guides {
+                    layer.learned(Some(guide), cx);
+                }
+                layer.step_pictures()
+            })
+        })?;
+        for (url, image) in pictures_at(name, pictures, true) {
+            shots.bench.update(|s, _, cx| {
+                s.search.update(cx, |layer, cx| layer.prime(url, image, cx));
+            })?;
+        }
+        shots.bench.update(|s, _, cx| {
+            s.search.update(cx, |layer, cx| layer.lay_again(cx));
+        })?;
+        let count = shots.bench.update(|s, _, cx| {
+            s.search.update(cx, |layer, cx| {
+                layer.end_alone(cx);
+                layer.steps_count()
+            })
+        })?;
+        shots.take(&format!("{name}-2-steps"))?;
+        shots.bench.update(|s, _, cx| {
+            s.search.update(cx, |layer, cx| layer.look_alone(None, cx));
+        })?;
+        for at in 0..count {
+            if [0, 1, count / 2, count - 1].contains(&at) {
+                shots.take(&format!("{name}-3-one-{at}"))?;
+            }
+            shots.bench.update(|s, _, cx| {
+                s.search.update(cx, |layer, cx| layer.turn(true, cx));
+            })?;
         }
     }
     Ok(())

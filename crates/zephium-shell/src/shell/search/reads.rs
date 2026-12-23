@@ -319,6 +319,9 @@ impl SearchLayer {
 
     /// Asks for every picture the open search will show.
     pub(super) fn ask_for_pictures(&mut self, cx: &mut Context<Self>) {
+        if self.has_steps() {
+            return self.ask_for_steps(cx);
+        }
         if self.both().is_some() {
             return self.ask_for_both(cx);
         }
@@ -356,24 +359,28 @@ impl SearchLayer {
         }
     }
 
+    /// Whether the site a film is at may be asked for its still.
+    pub(super) fn may_ask_films(&self, is_pointed: bool) -> bool {
+        let reader = self.reads.reader.as_ref();
+        let engine = self.subject().and_then(|subject| subject.engine());
+        reader.is_some_and(|reader| reader.has_films())
+            && zephium_search::may_sharpen(engine, is_pointed)
+    }
+
     /// Asks for a better still of a clip that is in view.
     pub(super) fn sharpen(&mut self, spot: Spot, cx: &mut Context<Self>) {
+        if spot == Spot::Film {
+            return self.sharpen_film(cx);
+        }
         let Spot::Side(group, i) = spot else { return };
-        if !matches!(self.laid.sides.get(group), Some((Beside::Clips, _)))
-            || !self
-                .reads
-                .reader
-                .as_ref()
-                .is_some_and(|reader| reader.has_films())
-        {
+        if !matches!(self.laid.sides.get(group), Some((Beside::Clips, _))) {
             return;
         }
-        let engine = self.subject().and_then(|subject| subject.engine());
         let is_pointed = [self.over, self.cursor].contains(&Some(spot));
         let clip = self.sheet().and_then(|sheet| sheet.clips.get(i));
         let clip = clip.filter(|clip| clip.picture.is_some());
         let sharp = clip.and_then(Clip::sharper);
-        if let Some(url) = sharp.filter(|_| zephium_search::may_sharpen(engine, is_pointed)) {
+        if let Some(url) = sharp.filter(|_| self.may_ask_films(is_pointed)) {
             self.load(&url, STILL, cx);
         }
     }
@@ -386,6 +393,15 @@ impl SearchLayer {
     }
 
     pub(super) fn load(&mut self, url: &Url, side: u32, cx: &mut Context<Self>) {
+        self.load_from(url, side, false, cx);
+    }
+
+    /// The same for a picture of a page that the person opened.
+    pub(super) fn load_visited(&mut self, url: &Url, side: u32, cx: &mut Context<Self>) {
+        self.load_from(url, side, true, cx);
+    }
+
+    fn load_from(&mut self, url: &Url, side: u32, visited: bool, cx: &mut Context<Self>) {
         let Some(reader) = self.reads.reader.clone() else {
             return;
         };
@@ -406,7 +422,11 @@ impl SearchLayer {
         let there = url.clone();
         let task = cx.spawn(async move |this, cx| {
             let image = beside(PICTURE_TIME, async move {
-                let fetched = reader.fetch(&picture).await.ok()?.image();
+                let fetched = match visited {
+                    true => reader.of_visited(&picture.url).await,
+                    false => reader.fetch(&picture).await,
+                };
+                let fetched = fetched.ok()?.image();
                 tokio::task::spawn_blocking(move || {
                     let image = crate::media::decode(&fetched.bytes, side)?;
                     let size = image.size(0);

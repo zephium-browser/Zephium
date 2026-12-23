@@ -126,6 +126,9 @@ impl SearchLayer {
         if self.laid.halves.is_some() && !matches!(spot, Spot::Foot(_)) {
             return self.half_face(spot, shelf, scale, &sight.look);
         }
+        if self.has_steps() && !matches!(spot, Spot::Foot(_)) {
+            return self.step_face(spot, shelf, scale);
+        }
         if spot == Spot::Name {
             let mut head = self.head(shelf, scale)?;
             head.icon = head.icon.map(tuned);
@@ -236,7 +239,8 @@ impl SearchLayer {
                 (row.into_any_element(), day)
             }
             Spot::Rest => {
-                let shown = self.laid.open.as_ref()?.1.jumps.len();
+                let leads = usize::from(self.steps_way(shelf, scale).is_some());
+                let shown = self.laid.open.as_ref()?.1.jumps.len() - leads;
                 let way = Self::rest(sheet.jumps.len().saturating_sub(shown), shelf, scale);
                 let name = way.name.clone();
                 (way.into_any_element(), name)
@@ -246,9 +250,20 @@ impl SearchLayer {
                 let name = way.name.clone();
                 (way.into_any_element(), name)
             }
-            Spot::Name | Spot::Foot(_) | Spot::Past(_) | Spot::Half(_) | Spot::Held(..) => {
-                return None;
+            Spot::Steps => {
+                let mut way = self.steps_way(shelf, scale)?;
+                way.icon = way.icon.map(|icon| self.icons.tune(icon, !dark));
+                let name = format!("{} {}", way.name, way.note);
+                (way.into_any_element(), name.into())
             }
+            Spot::Name
+            | Spot::Foot(_)
+            | Spot::Past(_)
+            | Spot::Half(_)
+            | Spot::Held(..)
+            | Spot::Step(_)
+            | Spot::Kind(_)
+            | Spot::Film => return None,
         })
     }
 
@@ -259,6 +274,14 @@ impl SearchLayer {
         let come = self.arrived(&look);
         if let Some((corner, _)) = self.laid.open.as_ref().filter(|_| self.both().is_some()) {
             for (at, el) in self.both_things(sight.scale) {
+                let at = self.world(at.translated(*corner));
+                if sight.seen.overlaps(at) {
+                    let el = placed(div(), sight.at(at)).opacity(come).child(el);
+                    out.push(el.into_any_element());
+                }
+            }
+        } else if let Some((corner, place)) = self.laid.open.as_ref().filter(|_| self.has_steps()) {
+            for (at, el) in self.steps_things(place, sight.scale) {
                 let at = self.world(at.translated(*corner));
                 if sight.seen.overlaps(at) {
                     let el = placed(div(), sight.at(at)).opacity(come).child(el);
@@ -360,6 +383,9 @@ impl SearchLayer {
     fn hold(&mut self) {
         if self.laid.halves.is_some() {
             return self.hold_both();
+        }
+        if self.has_steps() {
+            return self.hold_steps();
         }
         let Some(sheet) = self.sheet().cloned() else {
             return;

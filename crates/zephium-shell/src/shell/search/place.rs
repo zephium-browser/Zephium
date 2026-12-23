@@ -112,6 +112,12 @@ pub(super) enum Below {
     Together(usize),
     Bookmark,
     Leave,
+    /// One of the steps at a time.
+    One,
+    /// The page the steps are from.
+    Page,
+    /// The pages that were found, instead of the steps.
+    Pages(usize),
 }
 
 impl Below {
@@ -128,6 +134,9 @@ impl Below {
             Self::Together(_) => "together",
             Self::Bookmark => "bookmark",
             Self::Leave => "leave",
+            Self::One => "one",
+            Self::Page => "page",
+            Self::Pages(_) => "pages",
         }
     }
 }
@@ -175,6 +184,8 @@ pub(super) struct Laid {
     pub halves: Option<super::pair::Halves>,
     /// The names of their rows stand before the columns, or over them.
     pub before: bool,
+    /// How the steps stand, where they do.
+    pub steps: super::steps::Form,
     /// The pictures of the band by their place in the sheet, and after them
     /// those that can stand in for one that does not come.
     pub band: Vec<usize>,
@@ -198,6 +209,16 @@ pub(super) struct Laid {
 }
 
 impl Laid {
+    /// Something else is shown in the same search, whose pictures say anew
+    /// how they are shaped.
+    pub(super) fn restart(&mut self) {
+        self.since = None;
+        self.awaited = false;
+        self.order.clear();
+        self.band.clear();
+        self.kept.clear();
+    }
+
     pub(super) fn moving(&self) -> bool {
         self.glide
             .as_ref()
@@ -226,7 +247,7 @@ pub(super) fn breadth(room: Point) -> Breadth {
     Breadth::of(room.x - around())
 }
 
-fn within(corner: Point, r: Rect) -> Rect {
+pub(super) fn within(corner: Point, r: Rect) -> Rect {
     r.translated(corner)
 }
 
@@ -272,6 +293,9 @@ impl SearchLayer {
         };
         if !self.picked.is_empty() {
             return self.below_picked();
+        }
+        if self.has_steps() {
+            return self.below_steps();
         }
         let mut out = Vec::new();
         if let Some(sheet) = self.sheet() {
@@ -582,7 +606,11 @@ impl SearchLayer {
         plan.low = self.laid.fit.as_ref().map_or(0., |fit| fit.low);
         plan.own = sheet.official;
         let way = |j| self.way(j, still, one).width(cx);
-        plan.jumps = sheet.jumps.iter().map(way).collect();
+        let steps = self.steps_way(still, one).map(|way| way.width(cx));
+        plan.jumps = steps
+            .into_iter()
+            .chain(sheet.jumps.iter().map(way))
+            .collect();
         let missing = sheet
             .wants_town
             .then(|| Self::missing(still, one).width(cx));
@@ -724,11 +752,17 @@ impl SearchLayer {
         self.laid.sides = sheet.map_or_else(Vec::new, |sheet| Beside::all(sheet));
         self.laid.fit = None;
         let is_both = self.both().is_some();
+        let has_steps = self.has_steps();
         if is_both {
             self.laid.sides.clear();
             self.laid.band.clear();
             self.laid.order.clear();
             self.laid.below = self.below_both();
+        } else if has_steps {
+            self.laid.halves = None;
+            self.laid.sides.clear();
+            self.laid.below = self.below();
+            self.laid.awaited = !self.is_late() && self.awaits_steps();
         } else {
             self.laid.halves = None;
             self.laid.below = self.below();
@@ -737,7 +771,7 @@ impl SearchLayer {
         let main = self
             .now
             .as_ref()
-            .filter(|_| !self.breadth.is_one() && !is_both)
+            .filter(|_| !self.breadth.is_one() && !is_both && !has_steps)
             .and_then(|n| {
                 let pages = || self.opened_from(&n.row).filter(|p| !p.placed);
                 let front = pages().find(|p| Some(p.card) == self.front);
@@ -749,6 +783,7 @@ impl SearchLayer {
         let mut place = match is_both {
             true => self.lay_both(cx),
             false if self.now.is_none() => None,
+            false if has_steps => self.lay_steps(cx),
             false => Some(self.fitted(main.is_some(), cx)),
         };
         let open = self.now.iter().map(|now| &now.row);
@@ -1017,6 +1052,12 @@ impl SearchLayer {
                 let id = salted("foot", below.key());
                 out.push((Spot::Foot(i), id, within(*corner, *r)));
             }
+        } else if let (Some((corner, place)), true) = (&self.laid.open, self.has_steps()) {
+            out.extend(self.name_steps(*corner, place));
+            for (i, (below, r)) in self.laid.below.iter().zip(&place.foot).enumerate() {
+                let id = salted("foot", below.key());
+                out.push((Spot::Foot(i), id, within(*corner, *r)));
+            }
         } else if let (Some((corner, place)), Some(now)) = (&self.laid.open, &self.now) {
             let here = |r: &Rect| within(*corner, *r);
             let sheet = &now.row.sheet;
@@ -1027,7 +1068,12 @@ impl SearchLayer {
             for (i, (page, r)) in sheet.pages.iter().zip(&place.pages).enumerate() {
                 out.push((Spot::Page(i), salted("page", &page.id), here(r)));
             }
-            for (i, (jump, r)) in sheet.jumps.iter().zip(&place.jumps).enumerate() {
+            let leads = self.steps_way(Shelf::default(), Scale(1.)).is_some();
+            if let Some(r) = place.jumps.first().filter(|_| leads) {
+                out.push((Spot::Steps, salted("steps", ""), here(r)));
+            }
+            let jumps = place.jumps.iter().skip(usize::from(leads));
+            for (i, (jump, r)) in sheet.jumps.iter().zip(jumps).enumerate() {
                 out.push((Spot::Jump(i), salted("jump", &jump.id), here(r)));
             }
             if let Some(r) = &place.rest {

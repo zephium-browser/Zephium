@@ -2502,7 +2502,7 @@ fn edge_drops_keep_four_disjoint_live_pages_and_close_only_the_focused_one() -> 
 fn closing_the_switcher_selection_keeps_the_front_and_reopens_the_same_page() -> anyhow::Result<()>
 {
     fn press(b: &mut Bench, key: &'static str) -> anyhow::Result<()> {
-        let key = gpui::Keystroke::parse(key)?;
+        let key = gpui::Keystroke::parse(key).map_err(|e| anyhow::anyhow!("{e}"))?;
         b.cx.update_window(b.window, |_, w, cx| {
             w.draw(cx).clear(cx);
             w.dispatch_keystroke(key, cx)
@@ -2765,6 +2765,74 @@ fn every_page_has_its_row_in_an_order_that_stays() -> anyhow::Result<()> {
         b.update(|s, _, _| s.working.away.insert(ids[3]))?;
         let left: Vec<_> = order.iter().copied().filter(|k| *k != order[3]).collect();
         assert_eq!(rows(b)?, left);
+        Ok(())
+    })
+}
+
+/// One step has the canvas to itself: Space goes on, a press anywhere too, and
+/// Escape leads back. The screen is on for just as long.
+#[test]
+fn one_step_is_read_with_full_hands() -> anyhow::Result<()> {
+    fn key(b: &mut Bench, key: &'static str) -> anyhow::Result<()> {
+        let key = gpui::Keystroke::parse(key)?;
+        b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+        draw(b)
+    }
+    run(|b| {
+        let rows = [
+            ("one.example/a", "How to descale a kettle"),
+            ("two.example/b", "A kettle and what it costs"),
+        ];
+        let subject = search::tests::found("how to descale a kettle", &rows)?;
+        b.update(|s, _, cx| {
+            s.place = Place::Canvas;
+            s.dock.jump(1.);
+            let query = "how to descale a kettle".into();
+            let mode = search::Mode::Everything;
+            s.begin_search(search::Search { query, mode }, cx);
+            s.search.update(cx, |l, cx| {
+                l.fill(None, subject, cx);
+                l.finish(None, cx);
+                l.ask_steps(cx);
+                l.learned(Some(search::tests::a_guide(1)), cx);
+            });
+        })?;
+        draw(b)?;
+        let at = |b: &mut Bench| b.update(|s, _, cx| s.search.read(cx).alone_at());
+        assert!(b.update(|s, _, cx| s.has_tools(cx) && !s.is_lit())?);
+        b.update(|s, _, cx| s.search.update(cx, |l, cx| l.look_alone(None, cx)))?;
+        draw(b)?;
+        assert!(b.update(|s, _, cx| !s.has_tools(cx) && s.is_lit())?);
+        key(b, "space")?;
+        key(b, "right")?;
+        key(b, "k")?;
+        assert_eq!(at(b)?, Some(2));
+        key(b, "left")?;
+        assert_eq!(at(b)?, Some(1));
+        let press = gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: b.read(|s| s.well().center()),
+            modifiers: Default::default(),
+            click_count: 1,
+            first_mouse: false,
+        };
+        b.cx.update_window(b.window, |_, w, cx| {
+            w.dispatch_event(gpui::PlatformInput::MouseDown(press), cx);
+        })?;
+        draw(b)?;
+        assert_eq!(at(b)?, Some(2));
+        // Nobody has gone on for hours.
+        b.cx.advance_clock(Duration::from_secs(2 * 60 * 60));
+        draw(b)?;
+        assert!(!b.update(|s, _, _| s.is_lit())?);
+        key(b, "space")?;
+        assert!(b.update(|s, _, _| s.is_lit())?);
+        key(b, "escape")?;
+        assert_eq!(at(b)?, None);
+        assert!(b.update(|s, _, cx| s.search.read(cx).has_steps() && !s.is_lit())?);
+        b.update(|s, w, cx| s.escape(w, cx))?;
+        draw(b)?;
+        assert!(!b.update(|s, _, cx| s.search.read(cx).has_steps())?);
         Ok(())
     })
 }

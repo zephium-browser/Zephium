@@ -612,6 +612,18 @@ impl Shell {
                 this.write_in_field(&e.0, window, cx);
             },
         ));
+        subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, e: &search::Learn, cx| {
+                this.learn_steps(e, cx);
+            }),
+        );
+        subs.push(cx.subscribe_in(
+            &search,
+            window,
+            |this: &mut Self, _, _: &search::Alone, window, cx| {
+                this.follow_alone(window, cx);
+            },
+        ));
         subs.push(cx.subscribe_in(
             &search,
             window,
@@ -701,7 +713,10 @@ impl Shell {
         );
         subs.push(
             cx.subscribe(&search, |this: &mut Self, _, e: &search::Reveal, cx| {
-                let to = camera::reveal(this.canvas.read(cx).camera(), e.0, this.area());
+                let Some(part) = e.0 else {
+                    return this.come_to(Asked::Search, None, cx);
+                };
+                let to = camera::reveal(this.canvas.read(cx).camera(), part, this.area());
                 this.canvas.update(cx, |c, cx| c.glide(to, cx));
             }),
         );

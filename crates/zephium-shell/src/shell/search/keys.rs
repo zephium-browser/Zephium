@@ -43,7 +43,8 @@ impl SearchLayer {
         let spots = || self.laid.spots.iter().map(|(spot, ..)| *spot);
         spots()
             .find(|s| matches!(s, Spot::Page(0) | Spot::Shot(0)))
-            .or_else(|| spots().find(|s| matches!(s, Spot::Half(0) | Spot::Foot(0))))
+            .or_else(|| spots().find(|s| matches!(s, Spot::Half(0) | Spot::Step(0))))
+            .or_else(|| spots().find(|s| matches!(s, Spot::Foot(0))))
             .or_else(|| spots().next_back())
     }
 
@@ -51,7 +52,7 @@ impl SearchLayer {
         self.cursor = Some(spot);
         self.over = None;
         if let Some(rect) = self.rect(spot) {
-            cx.emit(Reveal(self.world(rect.expand(Point::new(16., 16.)))));
+            cx.emit(Reveal(Some(self.world(rect.expand(Point::new(16., 16.))))));
         }
         cx.notify();
     }
@@ -65,6 +66,10 @@ impl SearchLayer {
         let key = &event.keystroke;
         if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
             return;
+        }
+        if self.is_alone() {
+            cx.stop_propagation();
+            return self.key_alone(key.key.as_str(), cx);
         }
         let Some(at) = self.cursor.or_else(|| self.first()) else {
             return;
@@ -92,12 +97,25 @@ impl SearchLayer {
             (_, "b") if self.bookmark(cx) => {}
             (_, "escape") if self.pick_none(cx) => {}
             (_, "escape") if self.back_to_both(cx) => {}
+            (_, "escape") if self.leave_steps(cx) => {}
             (_, "escape") => {
                 self.step_back(window, cx);
             }
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    /// Any other key does nothing while one step has all the room.
+    fn key_alone(&mut self, key: &str, cx: &mut Context<Self>) {
+        match key {
+            "space" | "enter" | "right" | "down" | "pagedown" => self.turn(true, cx),
+            "left" | "up" | "pageup" | "backspace" => self.turn(false, cx),
+            "escape" => {
+                self.end_alone(cx);
+            }
+            _ => {}
+        }
     }
 
     /// Leaves the searches for the canvas they lie on.
@@ -178,6 +196,11 @@ impl SearchLayer {
                 }
             }
             Spot::Half(i) => self.look_at(i, cx),
+            Spot::Steps => self.ask_steps(cx),
+            Spot::Step(i) => self.look_alone(Some(i), cx),
+            Spot::Kind(i) => self.choose_kind(i, cx),
+            // The film has all the room it can have.
+            Spot::Film => self.choose(spot, Wish::Whole, cx),
             // There is no place for a page beside two answers.
             Spot::Held(..) => self.choose(spot, Wish::Whole, cx),
             Spot::Missing => {
@@ -303,6 +326,23 @@ impl SearchLayer {
             Some(Below::Leave) => {
                 self.pick_none(cx);
             }
+            Some(Below::One) => self.look_alone(None, cx),
+            Some(Below::Pages(_)) => {
+                self.leave_steps(cx);
+            }
+            Some(Below::Page) => {
+                let page = self.steps_page();
+                if let Some((url, title)) = page.map(|(url, title)| (url.clone(), title)) {
+                    cx.emit(Chosen {
+                        key: super::key(url.as_str()),
+                        url: url.into(),
+                        title,
+                        picture: None,
+                        wish: Wish::Whole,
+                        of: None,
+                    });
+                }
+            }
             Some(Below::Engine) => {
                 if let Some(page) = self.engine_page() {
                     self.open_engine(page, Wish::Whole, cx);
@@ -330,6 +370,10 @@ impl SearchLayer {
     pub(super) fn thing(&self, spot: Spot) -> Option<Thing<'_>> {
         if let Spot::Held(row, i) = spot {
             let (_, url, name) = self.held_page(row, i)?;
+            return Some((key(url.as_str()), url, name, None));
+        }
+        if self.has_steps() {
+            let (url, name) = self.steps_film().filter(|_| spot == Spot::Film)?;
             return Some((key(url.as_str()), url, name, None));
         }
         let sheet = self.sheet()?;
@@ -381,6 +425,10 @@ impl SearchLayer {
             | Spot::Rest
             | Spot::Half(_)
             | Spot::Held(..)
+            | Spot::Steps
+            | Spot::Step(_)
+            | Spot::Kind(_)
+            | Spot::Film
             | Spot::Missing => return None,
         })
     }

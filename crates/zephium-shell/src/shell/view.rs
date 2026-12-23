@@ -262,6 +262,7 @@ impl Shell {
                 stopped.push((el, Default::default()));
             }
         }
+        stopped.extend(self.render_alone(well.size, cx));
         let stopped: Vec<_> = stopped
             .into_iter()
             .map(|(el, b)| {

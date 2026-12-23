@@ -227,9 +227,7 @@ impl SearchLayer {
         self.stand_with(Some(With { card, first: false }), cx);
         self.lay_from(before, cx);
         self.wait_for_shapes(cx);
-        if let Some(bounds) = self.first_view() {
-            cx.emit(Reveal(bounds));
-        }
+        cx.emit(Reveal(None));
     }
 
     /// What was asked for the search this one stands beside.
@@ -357,9 +355,7 @@ impl SearchLayer {
         self.over = None;
         self.cursor = None;
         self.lay_from(before, cx);
-        if let Some(bounds) = self.first_view() {
-            cx.emit(Reveal(bounds));
-        }
+        cx.emit(Reveal(None));
     }
 
     /// Back to where both stand. False where it was not left.
@@ -379,9 +375,7 @@ impl SearchLayer {
         self.stand_with(Some(with), cx);
         self.lay_from(before, cx);
         self.wait_for_shapes(cx);
-        if let Some(bounds) = self.first_view() {
-            cx.emit(Reveal(bounds));
-        }
+        cx.emit(Reveal(None));
         true
     }
 

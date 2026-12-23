@@ -253,6 +253,7 @@ impl Shell {
     /// Whether the canvas's own tools are there: never over an open page.
     pub(super) fn has_tools(&self, cx: &Context<Self>) -> bool {
         self.places.open.is_none()
+            && !self.steps_alone(cx)
             && self.beside_card(cx) > 0.
             && (self.dock.target() >= 0.5 || self.is_today())
     }
@@ -268,6 +269,10 @@ impl Shell {
             && self.places.open.is_some()
             && self.focus_status().is_none()
         {
+            return None;
+        }
+        // Full hands press what they do not mean to.
+        if self.island.voice.is_none() && self.steps_alone(cx) {
             return None;
         }
         let beside = self.beside_card(cx);

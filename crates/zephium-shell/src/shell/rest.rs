@@ -86,7 +86,8 @@ impl Shell {
                 let search = self.search.read(cx);
                 let stand = Stand {
                     whole: search.first_view()?,
-                    least: 1.,
+                    // Steps have no "more" that some of them could wait behind.
+                    least: if search.has_steps() { LEAST } else { 1. },
                     ends: false,
                 };
                 // The search before it is seen where there is room for both.

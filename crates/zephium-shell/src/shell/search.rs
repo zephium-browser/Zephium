@@ -18,6 +18,7 @@ mod place;
 pub(super) mod reads;
 mod rows;
 mod several;
+mod steps;
 mod weather;
 
 pub use ink::Picture;
@@ -25,6 +26,7 @@ pub(super) use ink::{picture, spark, Ink, Z};
 pub(super) use pair::{Compare, Paired, Unlike};
 pub(super) use rows::{Note, Opened, Row};
 pub(super) use several::{Marked, Noted, Together, TooMany};
+pub(super) use steps::{Alone, Learn};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -166,8 +168,9 @@ pub struct Chosen {
     pub of: Option<CardId>,
 }
 
-/// The person went to something that may be out of view.
-pub struct Reveal(pub Rect);
+/// The person went to something that may be out of view: a part of the search,
+/// or all of it.
+pub struct Reveal(pub Option<Rect>);
 
 /// An earlier search was opened again and is the current one, or none is.
 pub struct Reopened(pub Option<CardId>);
@@ -448,6 +451,7 @@ impl SearchLayer {
             return;
         }
         row.marks = marks;
+        row.how.rest();
         let at = self.trail.partition_point(|r| r.time <= row.time);
         self.trail.insert(at, row);
         let over = self.trail.len().saturating_sub(PAST_KEPT);
@@ -568,9 +572,7 @@ impl SearchLayer {
         self.stand_with(self.partner(card), cx);
         self.lay_from(before, cx);
         cx.emit(Reopened(card));
-        if let Some(bounds) = self.first_view() {
-            cx.emit(Reveal(bounds));
-        }
+        cx.emit(Reveal(None));
     }
 
     /// Whether pictures are still on their way.

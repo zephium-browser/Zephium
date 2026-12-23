@@ -16,6 +16,8 @@ pub(super) enum Layer {
     Card,
     /// A page used where it lies on the canvas.
     InUse,
+    /// The steps of a search, or one of them by itself.
+    Steps,
     Reading,
     Find,
     /// A coding agent that is spoken to, begun or seen whole on the canvas.
@@ -57,6 +59,8 @@ impl Shell {
         let question = self.asking.iter().find(|a| Some(a.card) == asked);
         let writes = self.card_writes(window, cx) && !self.shows_home();
         let reads = self.open_page_id().is_some() && self.front.tools.reading.is_some();
+        let is_free = self.place == Place::Canvas && self.places.open.is_none();
+        let steps = is_free && self.search.read(cx).has_steps();
         let place = self.places.open.map(Layer::Place);
         let question = question.map(|a| Layer::Question(a.id));
         let outside = self.outside.front().map(|(id, _)| Layer::Outside(*id));
@@ -66,6 +70,7 @@ impl Shell {
             when(self.writes_aside(window, cx), Layer::Aside),
             when(writes || self.card_over(), Layer::Card),
             when(self.board.borrow().in_use.is_some(), Layer::InUse),
+            when(steps, Layer::Steps),
             when(reads, Layer::Reading),
             when(self.front.find.is_some(), Layer::Find),
             when(
@@ -144,6 +149,11 @@ impl Shell {
             Layer::Card if self.places.open.is_some() => return false,
             Layer::Card => self.return_focus(window, cx),
             Layer::InUse => self.use_here(None, window, cx),
+            Layer::Steps => {
+                return self
+                    .search
+                    .update(cx, |l, cx| l.end_alone(cx) || l.leave_steps(cx));
+            }
             Layer::Reading => return self.end_reading(cx),
             Layer::Find => return self.end_find(window, cx),
             Layer::Session => return self.session_escape(window, cx),

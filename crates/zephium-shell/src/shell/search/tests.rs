@@ -585,3 +585,118 @@ impl SearchLayer {
         }
     }
 }
+
+/// How a kettle is descaled, as a page may tell it.
+pub(in crate::shell) fn a_guide(ways: usize) -> zephium_host::cards::Guide {
+    let list = |n: usize| {
+        format!(
+            "<h2>With acid {n}</h2><h3>What you need</h3><ul><li>one lemon,</li>
+             <li>a clean cloth</li></ul><h3>Steps</h3><ol>
+             <li>Fill it with water to the line.</li>
+             <li>Add the lemon and let it boil.</li>
+             <li>Pour it out and rinse it twice.</li></ol>"
+        )
+    };
+    let html: String = (0..ways).map(list).collect();
+    let url = url::Url::parse("https://one.example/a").unwrap();
+    let html = format!("<h1>Descale a kettle</h1>{html}");
+    let told = zephium_search::steps::told(&url, html.as_bytes());
+    zephium_host::cards::Guide { url, told }
+}
+
+const HOW: &[(&str, &str)] = &[
+    ("one.example/a", "How to descale a kettle"),
+    ("two.example/b", "How to descale a kettle with acid"),
+    ("three.example/c", "Kettles through the years"),
+];
+
+fn spots(layer: &SearchLayer, of: impl Fn(&Spot) -> bool) -> usize {
+    layer.laid.spots.iter().filter(|(s, ..)| of(s)).count()
+}
+
+fn steps(layer: &SearchLayer) -> usize {
+    spots(layer, |s| matches!(s, Spot::Step(_)))
+}
+
+fn offers(layer: &SearchLayer) -> bool {
+    spots(layer, |s| *s == Spot::Steps) == 1
+}
+
+#[test]
+fn steps_stand_here_once_they_are_asked_for_and_go_again() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        look(layer, "kettle", KETTLES, cx)?;
+        assert!(!offers(layer), "nobody asked how");
+        look(layer, "how to descale a kettle", HOW, cx)?;
+        assert!(offers(layer) && steps(layer) == 0);
+        // Pressed twice it is let be, and what still comes changes nothing.
+        layer.press(Spot::Steps, cx);
+        layer.press(Spot::Steps, cx);
+        layer.learned(Some(a_guide(1)), cx);
+        assert!(!layer.has_steps());
+
+        layer.press(Spot::Steps, cx);
+        layer.learned(Some(a_guide(2)), cx);
+        assert_eq!((steps(layer), pages(layer).len()), (3, 0));
+        assert!(!layer.is_alone());
+        assert_eq!(spots(layer, |s| matches!(s, Spot::Kind(_))), 2);
+        layer.press(Spot::Kind(1), cx);
+        assert_eq!(steps(layer), 3);
+
+        // What to have ready is looked at first. The last one stays.
+        layer.look_alone(None, cx);
+        for at in [0, 1, 2, 3, 3] {
+            assert_eq!(layer.alone_at(), Some(at));
+            layer.turn(true, cx);
+        }
+        layer.turn(false, cx);
+        assert_eq!(layer.alone_at(), Some(2));
+        assert!(layer.end_alone(cx) && !layer.end_alone(cx));
+        assert!(layer.leave_steps(cx) && !layer.leave_steps(cx));
+        assert_eq!((steps(layer), pages(layer).len()), (0, 3));
+        assert!(offers(layer));
+        Ok(())
+    })
+}
+
+#[test]
+fn a_page_without_steps_says_so_and_the_next_one_is_offered() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        look(layer, "how to descale a kettle", HOW, cx)?;
+        let mut bare = a_guide(0);
+        for left in [true, false] {
+            layer.press(Spot::Steps, cx);
+            bare.told = None;
+            layer.learned(Some(bare.clone()), cx);
+            assert_eq!(offers(layer), left);
+            assert!(layer
+                .steps_said()
+                .is_some_and(|said| said.contains("no steps")));
+            assert_eq!(pages(layer).len(), 3);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn a_narrow_place_begins_with_one_at_a_time() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        let search = Search {
+            query: "how to descale a kettle".into(),
+            mode: Mode::Everything,
+        };
+        layer.begin(search, Point::new(40., 60.), Point::new(420., 700.), cx);
+        layer.fill(None, found("how to descale a kettle", HOW)?, cx);
+        layer.finish(None, cx);
+        layer.press(Spot::Steps, cx);
+        layer.learned(Some(a_guide(1)), cx);
+        assert_eq!(layer.alone_at(), Some(0));
+        layer.end_alone(cx);
+        assert_eq!(steps(layer), 3);
+        // Folded and opened again, all of them are there.
+        layer.look_alone(Some(1), cx);
+        look(layer, "eiffel tower", &[("tower.example/", "Tower")], cx)?;
+        assert!(!layer.is_alone());
+        Ok(())
+    })
+}

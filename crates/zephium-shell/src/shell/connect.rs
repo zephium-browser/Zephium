@@ -11,6 +11,7 @@ pub(super) mod agent;
 mod kept;
 pub(super) mod maps;
 mod place;
+pub(super) mod steps;
 mod workflows;
 
 #[derive(Default)]
@@ -23,6 +24,7 @@ pub(super) struct Connected {
     /// The search that was open in each workspace when the person left it.
     pub(super) left_open: HashMap<WorkspaceId, search::LeftOpen>,
     pub(super) tied: maps::Tied,
+    lit: steps::Lit,
 
     pub(super) outside: Option<outside::Outside>,
     /// The question of a program from outside that shows all it means.
