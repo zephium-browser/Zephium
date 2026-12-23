@@ -82,6 +82,10 @@ pub(super) fn read(body: &str, pages: &Pages) -> Vec<Chapter> {
         if let (Some(code), Some((part, _))) = (code, parts.last_mut()) {
             if part.code.lines().count() < CODE {
                 let code = code.strip_prefix(' ').unwrap_or(code);
+                // A line keeps where it begins.
+                let (margin, code) = code.split_at(code.len() - code.trim_start().len());
+                part.code
+                    .push_str(&" ".repeat(margin.chars().count().min(24)));
                 part.code.push_str(&truncate(code, 160).0);
                 part.code.push('\n');
             }
@@ -149,7 +153,7 @@ mod tests {
     fn a_script_is_read_scene_by_scene_and_what_only_they_can_say_stays_theirs() {
         let pages = [page("https://zed.dev/blog", "Zed draws like a game.", true)];
         let pages = Pages::new(&pages, "a video about it");
-        let body = "0:00 | Opening | [1]\nsaid: “This is one frame.\nIt has eight milliseconds.” [1]\nseen: a frame, taken apart\n\n0:20-1:10 | Why now | [9]\nPeople leave web views. [1]\n| Would I take it\nyours: what speaks for it\n";
+        let body = "0:00 | Opening | [1]\nsaid: “This is one frame.\nIt has eight milliseconds.” [1]\nseen: a frame, taken apart\ncode: fn frame() {\ncode:     draw()\ncode: }\n\n0:20-1:10 | Why now | [9]\nPeople leave web views. [1]\n| Would I take it\nyours: what speaks for it\n";
         let parts = read(body, &pages);
         assert!(hold(&parts, &pages));
         let of = |i: usize| {
@@ -166,6 +170,7 @@ mod tests {
         let said = "This is one frame. It has eight milliseconds.";
         assert_eq!(parts[0].seen, "a frame, taken apart");
         assert_eq!(spoken(&parts[0].words), said);
+        assert_eq!(parts[0].code, "fn frame() {\n    draw()\n}");
         assert!(parts[2].words.is_empty());
         assert_eq!(parts[2].yours, "what speaks for it");
         assert_eq!(read("## 1:30 The end\nGood night.", &pages)[0].at, "1:30");

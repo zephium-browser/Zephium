@@ -394,7 +394,7 @@ impl AnswerLayer {
         }
         let plate = self.plate(n, still, None, on, cx);
         let part = self.came("shown");
-        self.large = Some(n);
+        self.large.push(n);
         div()
             .flex_none()
             .w(s.at(wide))

@@ -135,7 +135,7 @@ impl AnswerLayer {
             .children(columns);
         let main = match one {
             Some((n, still)) => {
-                self.large = Some(n);
+                self.large.push(n);
                 let plate = self.plate(n, still, None, on, cx);
                 let part = self.came("plate");
                 // As high as the days beside it, as far as that shows a view.

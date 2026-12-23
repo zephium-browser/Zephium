@@ -42,8 +42,8 @@ pub struct AnswerLayer {
     pub(super) about: Option<(usize, SharedString)>,
     /// Where its things stand, so that one put elsewhere goes there.
     pub(super) spots: std::rc::Rc<std::cell::RefCell<super::stands::glide::Spots>>,
-    /// The page whose picture stands large in it.
-    pub(super) large: Option<Cite>,
+    /// The pages whose pictures stand large in it.
+    pub(super) large: Vec<Cite>,
     /// The pages that stand in it as things of their own.
     pub(super) stood: Vec<Cite>,
     /// What was asked on from this answer, once it is an earlier one, and
@@ -278,7 +278,7 @@ impl AnswerLayer {
             at: None,
             about: None,
             spots: Default::default(),
-            large: None,
+            large: vec![],
             stood: vec![],
             followed: None,
             led: None,
