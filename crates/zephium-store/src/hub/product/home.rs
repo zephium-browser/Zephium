@@ -116,12 +116,12 @@ pub(super) const KEPT: &str = "(c.kind ->> '$.Note' IS NOT NULL OR c.kind ->> '$
 /// about than the first page that was opened for it.
 pub(super) const BEGAN: &str = "(c.kind ->> '$.Search' IS NOT NULL AND c.id=(
     SELECT min(f.card) FROM placements f WHERE f.workspace=p.workspace AND f.removed=0))";
-pub(super) const RUN:&str = "EXISTS (SELECT 1 FROM runs r WHERE r.id=c.kind ->> '$.AgentSession'
+pub(super) const RUN: &str = "EXISTS (SELECT 1 FROM runs r WHERE r.id=c.kind ->> '$.AgentSession'
     AND (r.state IN ('running','waiting','needs_you') OR r.review=1)
     AND NOT EXISTS (SELECT 1 FROM cards page WHERE page.id=c.origin ->> '$.Card'
         AND page.kind ->> '$.Page' IS NOT NULL))
-    OR EXISTS (SELECT 1 FROM agent_sessions a WHERE a.id=c.kind ->> '$.AgentSession'
-    AND (a.attention IS NOT NULL OR a.state ->> '$.kind' IN ('working','starting','stopping','needs_you')))";
+    OR EXISTS (SELECT 1 FROM agent_sessions a WHERE a.id=c.kind ->> '$.AgentSession')
+    OR EXISTS (SELECT 1 FROM agent_log l WHERE l.id=c.kind ->> '$.AgentSession')";
 
 pub(super) fn outline(db: &Connection, w: WorkspaceId) -> Result<Vec<CardId>> {
     db.prepare_cached(&format!(
@@ -182,6 +182,10 @@ pub(super) fn own_title<'a>(title: &'a str, url: Option<&str>) -> &'a str {
 }
 
 pub(super) fn hint(kind: CardKind, title: &str) -> String {
+    // A note that isn't written yet gives no name.
+    if matches!(kind, CardKind::Note(_)) && title == "Note" {
+        return "New workspace".into();
+    }
     if speaks(title) {
         return zephium_core::work::context::truncate(title.trim(), 1024).0;
     }

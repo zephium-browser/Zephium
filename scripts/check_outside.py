@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +42,25 @@ def last_id(text):
     return re.findall(r"\b([0-9a-z]{4,26})\b[.,]", text.split(BELOW)[0])[0]
 
 
+def changes(z, page, what, control):
+    """The page becomes another one while the person is asked. Their yes was
+    for the one they saw."""
+    (z.out / "outside-asked").unlink(missing_ok=True)
+    listed = z("use", page)
+    number = next(line for line in listed.splitlines() if control in line).split()[0]
+    (z.out / "outside-hold").touch()
+    said = []
+    press = threading.Thread(target=lambda: said.append(z("use", page, number, ok=False)))
+    press.start()
+    while press.is_alive() and not (z.out / "outside-asked").exists():
+        time.sleep(0.1)
+    (z.out / "outside-changes").write_text(what)
+    time.sleep(1)
+    (z.out / "outside-hold").unlink()
+    press.join()
+    z.check(f"outside refuses another {what}", bool(said) and "changed" in said[0])
+
+
 def errands(z):
     first = z("look")
     own = next(line for line in first.splitlines() if "  page  " in line).split()[0]
@@ -69,8 +89,11 @@ def errands(z):
     z("use", one, number)
     z.check("outside presses with a yes", True)
 
+    changes(z, two, "control", "Compare body")
+
     # A press invalidates the page we read. Read it again before citing it.
     z("read", one)
+    z("read", two)
     table = ("# Camera prices\n\n| Camera | Price |\n| --- | --- |\n"
              "| A7C II [1] | 2199 USD [1] |\n| A7 III [2] | 1499 USD [2] |")
     answer = z("put", table, "--pages", f"{one},{two}")
@@ -91,6 +114,8 @@ def errands(z):
     canvas = z("look")
     z.check("outside keeps the canvas in order", note not in canvas and one in canvas)
     z("put", "A7 III for the budget\nIt costs 700 USD less. The A7C II has 33 MP.", "--beside", two)
+
+    changes(z, two, "address", "Order body")
 
     # One stop from the person holds, whatever the program tries.
     (z.out / "outside-stop").touch()
@@ -151,13 +176,22 @@ def evening(out):
                 doing, state, last = ends[title]
                 run = z("take", row.split()[0], *where, name=name).splitlines()[-1].split()[0]
                 z("report", "working", doing, "--run", run, *where, name=name)
-                if state != "working":
+                if state == "needs":
+                    told = z("report", state, last, "--choice", "Keep it open", "--choice", "Close it",
+                             "--run", run, *where, name=name)
+                    asked = (run, re.search(r"^\s*(\w+)  question", told, re.M)[1], name)
+                elif state != "working":
                     z("report", state, last, "--run", run, *where, name=name)
                 taken.add(title)
         z.check("every program took its own", taken == set(ends))
+        (out / "evening-done").touch()
+        run, question, name = asked
+        said = z("collect", run, question, "--wait", *where, name=name)
+        z.check("the program collects the answer", "Close it" in said)
     except (AssertionError, IndexError, StopIteration, TypeError, ValueError, subprocess.SubprocessError) as why:
         print("SEEN evening", str(why)[:200], flush=True)
         z.check("evening errands", False)
     finally:
         (out / "evening-done").touch()
+        (out / "evening-collected").touch()
     return z.results

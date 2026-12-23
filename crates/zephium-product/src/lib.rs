@@ -511,12 +511,23 @@ impl ProductService {
         self.on_worker(move |w| w.store.picture_wanted(&url, since))
             .await
     }
-    pub async fn keep_picture(&self, url: String, seen: i64, body: Vec<u8>) -> Result<(), Error> {
+    pub async fn page_held(&self, url: String) -> Result<bool, Error> {
+        self.on_worker(move |w| w.store.page_held(&url)).await
+    }
+    pub async fn keep_picture(
+        &self,
+        url: String,
+        seen: i64,
+        body: Vec<u8>,
+    ) -> Result<Vec<String>, Error> {
         self.on_worker(move |w| w.store.keep_picture(&url, seen, &body))
             .await
     }
     pub async fn kept_picture(&self, url: String) -> Result<Option<Vec<u8>>, Error> {
         self.on_worker(move |w| w.store.kept_picture(&url)).await
+    }
+    pub async fn forget_seen(&self, which: Forgotten) -> Result<(), Error> {
+        self.on_worker(move |w| w.store.forget_seen(&which)).await
     }
     pub async fn forget_pictures(&self, urls: Vec<String>) -> Result<(), Error> {
         self.on_worker(move |w| w.store.forget_pictures(&urls))

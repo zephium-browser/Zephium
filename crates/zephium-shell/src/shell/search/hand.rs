@@ -281,12 +281,14 @@ impl SearchLayer {
         );
         let keep = act("keep", Sign::Add, "Keep in the workspace", "K", Wish::Keep);
         // Over a picture, or beside the name on a card. A row without one has
-        // its price or its hours up there.
-        let bare = match spot {
-            Spot::Page(i) if !self.in_cards() => {
-                let page = self.sheet().and_then(|sheet| sheet.pages.get(i));
-                page.is_some_and(|page| page.picture.is_none())
-            }
+        // its price or its hours up there, and what an encyclopedia says fills
+        // its lines: below them stands only whose words they are.
+        let bare = match (spot, self.sheet()) {
+            (Spot::Page(i), Some(sheet)) if self.in_cards() => self.tells(sheet, i),
+            (Spot::Page(i), Some(sheet)) => sheet
+                .pages
+                .get(i)
+                .is_some_and(|page| page.picture.is_none()),
             _ => false,
         };
         let place = div().absolute().right(space::s4()).map(|el| match bare {

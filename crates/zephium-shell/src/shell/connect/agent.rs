@@ -457,6 +457,17 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // One from outside is shown as the work it is.
+        let session = self.working.live.values().find(|l| l.key.run == id);
+        if let Some(card) = session.map(|l| l.key.card) {
+            self.reach_session(card, w, cx);
+            return;
+        }
+        if self.works_outside(id) {
+            self.working.shows = Some(id);
+            self.read_sessions(cx);
+            return;
+        }
         if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
             return;
         }
@@ -533,7 +544,7 @@ impl Shell {
                 }
                 state.canvas.bindings.anonymous.contains(&id).then_some((
                     (
-                        r.permission.is_some(),
+                        r.permission.is_some() || r.acts,
                         r.needs_page.is_some(),
                         r.reading.is_some(),
                         Some(r.key) == self.connected.agent.key,
@@ -583,7 +594,7 @@ impl Shell {
                             .values()
                             .filter_map(|c| match c.kind {
                                 p::CardKind::AgentSession(id)
-                                    if !matches!(c.origin, p::Origin::Card(page) if state.canvas.bindings.pages.contains(&page)) =>
+                                    if !self.works_outside(id) && !matches!(c.origin, p::Origin::Card(page) if state.canvas.bindings.pages.contains(&page)) =>
                                         Some((c.changed, id)),
                                 _ => None,
                             })

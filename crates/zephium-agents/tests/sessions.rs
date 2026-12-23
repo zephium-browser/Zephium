@@ -416,7 +416,7 @@ async fn staged_image_lives_until_its_own_turn_settles_or_stops() {
                 TurnInput {
                     text: "read".into(),
                     attachments: vec![attachment],
-                    handoff: None,
+                    ..Default::default()
                 },
                 vec![lease],
             )
@@ -1079,6 +1079,46 @@ async fn stalled_consumer_drops_cosmetic_deltas_and_receives_complete_upsert() {
 }
 
 #[tokio::test]
+async fn words_dropped_at_the_start_are_made_up_for_before_the_end() {
+    let script = format!(
+        "{}\n{}",
+        codex_init(),
+        r#"{"read":{"/method":"turn/start"},"reply":{}}
+{"emit":{"method":"turn/started","params":{"threadId":"native","turn":{"id":"t"}}}}
+{"emit":{"method":"item/started","params":{"threadId":"native","item":{"id":"a","type":"agentMessage","text":""}}}}
+{"emit":{"method":"item/agentMessage/delta","params":{"threadId":"native","itemId":"a","delta":"x"}},"repeat":5000}
+{"delay_ms":300}
+{"emit":{"method":"item/agentMessage/delta","params":{"threadId":"native","itemId":"a","delta":"x"}}}
+{"delay_ms":300}
+{"emit":{"method":"item/completed","params":{"threadId":"native","item":{"id":"a","type":"agentMessage","text":""}}}}
+{"emit":{"method":"turn/completed","params":{"threadId":"native","turn":{"id":"t","status":"completed"}}}}"#
+    );
+    let mut f = Fixture::new(Provider::Codex, &script);
+    f.start().await;
+    f.host.focus(Some(&f.id));
+    f.send();
+    let mut shown = 0;
+    loop {
+        match f.next().await {
+            SessionEvent::Delta { append, .. } => shown += append.len(),
+            SessionEvent::Item(Item {
+                status,
+                body: ItemBody::Agent { markdown },
+                ..
+            }) => {
+                if status == ItemStatus::Done {
+                    break;
+                }
+                shown = markdown.len();
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(shown, 5001);
+    f.host.stop(&f.id).await;
+}
+
+#[tokio::test]
 async fn overlong_output_fails_session_without_an_item() {
     let script = format!(
         "{}\n{}",
@@ -1232,6 +1272,41 @@ async fn stale_steer_settles_the_refused_input_and_accepts_another_turn() {
     f.host.stop(&f.id).await;
 }
 
+#[tokio::test]
+async fn a_question_asked_on_the_way_is_answered_into_the_turn() {
+    let script = format!(
+        "{}\n{}",
+        CODEX.lines().take(7).collect::<Vec<_>>().join("\n"),
+        r#"{"emit":{"method":"item/completed","params":{"threadId":"native","turnId":"turn","item":{"type":"agentMessage","id":"ask","text":"Which first?\n- Newest\n- Oldest","delivery":"async","questions":[{"title":"Which first?","options":["Newest","Oldest"]}]}}}}
+{"read":{"/method":"turn/steer","/params/expectedTurnId":"turn","/params/input/0/text":"Oldest"},"reply":{"turnId":"turn"}}
+{"emit":{"method":"turn/completed","params":{"threadId":"native","turn":{"id":"turn","status":"completed"}}}}"#
+    );
+    let mut f = Fixture::new(Provider::Codex, &script);
+    f.start().await;
+    f.send();
+    let mut answered = false;
+    loop {
+        match f.next().await {
+            SessionEvent::RequestOpened(asked) => {
+                assert_eq!(asked.item, Some(ItemId("ask".into())));
+                let answer = Answer::Answers(vec![vec!["Oldest".into()]]);
+                f.host.answer(&f.id, &asked.id, answer).unwrap();
+            }
+            SessionEvent::RequestSettled { outcome, .. } => {
+                assert_eq!(outcome, RequestOutcome::Answered);
+                answered = true;
+            }
+            SessionEvent::TurnEnded { outcome, .. } => {
+                assert_eq!(outcome, TurnOutcome::Completed);
+                break;
+            }
+            SessionEvent::State(State::Failed(f)) => panic!("failed: {f:?}"),
+            _ => {}
+        }
+    }
+    assert!(answered);
+    f.host.stop(&f.id).await;
+}
 async fn reliable_pressure(ending: &str, repeat: usize, expected: State) {
     use serde_json::json;
     let script = format!(

@@ -194,6 +194,22 @@ pub struct Assignment {
     pub review: bool,
     /// Absolute time, independent of the task's due date.
     pub start_ms: Option<i64>,
+    /// What of the task the person does not want to give along.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without: Vec<Along>,
+}
+
+/// A part of a task that goes to whoever does it, beside its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Along {
+    Notes,
+    /// The steps that are still open.
+    Steps,
+    /// The passage it was noted from.
+    Source,
+    /// What the steps before it came to, and what they made.
+    Before,
+    Card(CardId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,6 +240,7 @@ impl Assignment {
     pub fn valid(&self) -> bool {
         self.start_ms
             .is_none_or(|t| (0..=253402300799999).contains(&t))
+            && self.without.len() <= 64
             && match &self.doer {
                 Doer::Coding { agent, folder } => {
                     bounded(agent, 256)

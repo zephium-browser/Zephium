@@ -7,6 +7,7 @@ pub mod ask;
 mod bench;
 #[path = "../host/binding.rs"]
 mod binding;
+mod blank;
 mod board;
 mod camera;
 mod captions;
@@ -39,6 +40,7 @@ pub mod places;
 mod private;
 pub mod search;
 mod services;
+pub mod sessions;
 mod side;
 mod sight;
 mod standing;
@@ -427,6 +429,7 @@ pub struct Shell {
     chrome: Chrome,
     focus: FocusHandle,
     field: FieldState,
+    blank: blank::Blank,
     island: island::IslandState,
     companion: companion::Companion,
     /// What lies over the middle, the last to open at the end.
@@ -449,8 +452,8 @@ pub struct Shell {
     followed: Option<(Rect, f32)>,
     /// How far down the field reached when the view last kept clear of it.
     cleared: gpui::Pixels,
-    /// How wide the canvas was drawn last.
-    held: gpui::Pixels,
+    /// How large the canvas was drawn last.
+    held: gpui::Size<gpui::Pixels>,
     top: Spring,
     place: Place,
     front: page::Front,
@@ -481,6 +484,8 @@ pub struct Shell {
     notices: notices::Notices,
     flow_layer: Entity<flow::FlowLayer>,
     answer_layer: Entity<answer::AnswerLayer>,
+    session_layer: Entity<sessions::SessionLayer>,
+    working: sessions::Working,
     day_layer: Entity<day::DayLayer>,
     work: work::Work,
     sight: day::Sight,
@@ -670,6 +675,8 @@ impl Shell {
                 this.map_reopened(e.0, cx);
                 if e.0.is_some() {
                     this.show_search(cx);
+                } else {
+                    this.show_folded(cx);
                 }
             }),
         );
@@ -721,6 +728,17 @@ impl Shell {
                     answer::AnswerIntent::Run(i) => cx.emit(i.clone()),
                     _ => cx.emit(e.clone()),
                 }
+            },
+        ));
+        let session_layer = {
+            let canvas = canvas.clone();
+            cx.new(|cx| sessions::SessionLayer::new(canvas, cx))
+        };
+        subs.push(cx.subscribe_in(
+            &session_layer,
+            window,
+            |this: &mut Self, _, e: &sessions::SessionIntent, window, cx| {
+                this.session_intent(e, window, cx)
             },
         ));
         subs.push(cx.subscribe_in(
@@ -791,6 +809,7 @@ impl Shell {
             chrome,
             focus: cx.focus_handle(),
             field,
+            blank: blank::Blank::default(),
             side,
             tools: tools::Tools::new(hidden, &pins),
             dock: Spring::new(if empty { 0. } else { 1. }),
@@ -803,7 +822,7 @@ impl Shell {
             side_aside: false,
             followed: None,
             cleared: gpui::px(0.),
-            held: gpui::px(0.),
+            held: Default::default(),
             island: Default::default(),
             companion: Default::default(),
             layers: vec![],
@@ -837,6 +856,8 @@ impl Shell {
             notices: Default::default(),
             flow_layer,
             answer_layer,
+            session_layer,
+            working: Default::default(),
             day_layer,
             work: Default::default(),
             sight: None,
@@ -855,6 +876,9 @@ impl Shell {
         shell.focus_canvas(window, cx);
         shell.listen(window, cx);
         shell.connect(window, cx);
+        if shell.store.link.private {
+            shell.wait_in_field(window, cx);
+        }
         if !shell.store.link.private && shell.pages.borrow().main.is_some() {
             shell.browse(
                 zephium_host::contract::Ask::Extension(
@@ -896,6 +920,7 @@ impl Shell {
         self.search.update(cx, |_, cx| cx.notify());
         self.flow_layer.update(cx, |s, cx| s.set_look(look, cx));
         self.answer_layer.update(cx, |_, cx| cx.notify());
+        self.session_layer.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 
@@ -981,13 +1006,42 @@ impl Shell {
     /// The view a search opens in: all of its width, its top at the top.
     fn map_camera(&self, cx: &gpui::App) -> Option<Camera> {
         let first = self.search.read(cx).first_view()?;
+        Some(self.at_its_top(first))
+    }
+
+    /// The view that shows `first` from its first line, in all its width.
+    fn at_its_top(&self, first: Rect) -> Camera {
         let area = self.area();
         let free = area.free;
         let air = f32::from(zephium_ui::tokens::space::s24());
         let z = (free.size.x / first.size.x).clamp(0.5, 1.);
         let left = free.origin.x + (free.size.x - first.size.x * z) / 2.;
         let from = area.view.center() - Point::new(left, free.origin.y + air);
-        Some(Camera::new(first.origin + from.scaled(1. / z), z))
+        Camera::new(first.origin + from.scaled(1. / z), z)
+    }
+
+    /// Where little more than folded searches is left, it is shown at a size
+    /// that can be read. Among other things the view stays as it was.
+    fn show_folded(&mut self, cx: &mut Context<Self>) {
+        let is_alone = self.run_cards().is_empty()
+            && self.answer_layer.read(cx).is_empty()
+            && self.flow_layer.read(cx).is_empty();
+        if self.place != Place::Canvas || !is_alone {
+            return;
+        }
+        let free = self.area().free.size;
+        let high = free.y - f32::from(zephium_ui::tokens::space::s24());
+        let Some(folded) = self.search.read(cx).folded_view(high) else {
+            return;
+        };
+        let cards = self.cards().iter();
+        let others = cards.filter(|c| !matches!(c.kind, CardKind::Search(_)));
+        let all = others.fold(folded, |all, c| join(all, c.bounds.rect()));
+        let has_room = all.size.x <= free.x.max(folded.size.x) && all.size.y <= high;
+        if all == folded || has_room {
+            let to = self.at_its_top(all);
+            self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
+        }
     }
 
     fn frame_map(&mut self, cx: &mut Context<Self>) {
@@ -1005,6 +1059,11 @@ impl Shell {
                 std::time::Duration::ZERO
             } else {
                 motion::lead()
+            };
+            // It is there at once, and goes along with a side that still moves.
+            let to = match duration.is_zero() {
+                true => self.before_sides(to),
+                false => to,
             };
             self.canvas
                 .update(cx, |c, cx| c.frame_view(to, duration, cx));
@@ -1340,11 +1399,19 @@ impl Shell {
         let ws = &self.store.state.canvas.workspace;
         if ws.day.is_none() && ws.name.is_empty() && ws.hint.is_none() {
             self.switch_workspace(ws.id, window, cx);
-            return;
+            return self.wait_in_field(window, cx);
         }
         let name = String::new();
+        let old = self.workspace();
         self.leave_workspace(window, cx);
-        self.then(m::Ask::Edit(Intent::CreateWorkspace(name)), Self::switched);
+        self.field_for_new(window, cx);
+        self.then(
+            m::Ask::Edit(Intent::CreateWorkspace(name)),
+            move |this, done, window, cx| {
+                this.switched(done, window, cx);
+                this.field_in_new(old, window, cx);
+            },
+        );
     }
     fn select_space(&mut self, space: m::SpaceId, window: &mut Window, cx: &mut Context<Self>) {
         if space == self.store.state.places.space {
@@ -1756,6 +1823,17 @@ impl Shell {
                     .iter()
                     .map(|(id, r)| (CardId::from(*id), Bounds::from_rect(*r)))
                     .collect();
+                // A card put down on an agent's work goes along with what is
+                // said to it, and stays where it lay.
+                if let [(id, bounds)] = moves.as_slice()
+                    && let Some(to) = self.session_layer.read(cx).under(bounds.rect().center())
+                    && let Some(was) = self.card(*id).map(|c| c.bounds.rect())
+                    && self.session_layer.read(cx).under(was.center()).is_none()
+                {
+                    self.update_shapes(&[(canvas_id(*id), was)], &[], cx);
+                    let given = self.given_card(*id);
+                    return self.give_session(to, given, window, cx);
+                }
                 let old = self.store.state.canvas.clone();
                 let ticket = self.enqueue(m::Ask::Place(moves.clone()));
                 for (id, bounds) in moves {
@@ -1895,6 +1973,7 @@ impl Shell {
                 }
                 // Supersede the last capture instead of queuing another encoded image.
                 self.decoding.remove(&id);
+                self.board.borrow_mut().media.set_clear(id, false);
                 self.picture_kept(id, bytes.clone(), cx);
                 let limit = self.read_limit.clone();
                 let decode = cx.background_executor().spawn(async move {
@@ -2225,6 +2304,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let world = self.drop_world(at, cx);
+        if self.place == Place::Canvas
+            && let Some(to) = self.session_layer.read(cx).under(world)
+        {
+            let files = paths.into_iter().map(sessions::Given::File).collect();
+            return self.give_session(to, files, window, cx);
+        }
         let scope = self.store.scope().0;
         let read = cx.background_executor().spawn(async move {
             use std::io::Read;
@@ -2308,6 +2393,11 @@ impl Shell {
             && self.places.open.is_none()
         {
             let at = self.drop_world(w.mouse_position(), cx);
+            let on = self.session_layer.read(cx).under(at);
+            if let Some(to) = on.filter(|to| *to != card.id) {
+                let given = self.given_card(card.id);
+                return self.give_session(to, given, w, cx);
+            }
             let mut bounds = card.bounds;
             bounds.x = (at.x - f32::from(bounds.width) / 2.).round() as i32;
             bounds.y = (at.y - f32::from(bounds.height) / 2.).round() as i32;

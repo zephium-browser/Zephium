@@ -355,6 +355,8 @@ fn a_search_goes_on_once_the_engine_was_answered() -> anyhow::Result<()> {
                 assert!(s.answered_engine(page).is_none(), "{page}");
             }
             leave(s, Some(asked()), cx);
+            // It waits only on the page that was opened for it.
+            assert!(!s.waits_on(CardId::generate()));
             let answered = s.answered_engine(results).expect("it was answered");
             s.ask_again(&answered, cx);
             assert!(s.search.read(cx).is_shown());
@@ -1466,6 +1468,45 @@ fn the_sidebar_follows_the_host_and_never_promotes_a_search() -> anyhow::Result<
 }
 
 #[test]
+fn a_search_keeps_its_first_words_in_a_window_that_narrows() -> anyhow::Result<()> {
+    run(|b| {
+        let size = |b: &mut Bench, wide: f32, high: f32| {
+            b.update(|_, w, _| w.resize(gpui::size(gpui::px(wide), gpui::px(high))))?;
+            for _ in 0..80 {
+                draw(b)?;
+                b.cx.advance_clock(zephium_ui::motion::LOADER_FRAME);
+            }
+            anyhow::Ok(())
+        };
+        size(b, 1280., 820.)?;
+        b.update(|s, _, cx| {
+            s.place = Place::Canvas;
+            let mode = search::Mode::Everything;
+            let query = "kyoto".into();
+            s.begin_search(search::Search { query, mode }, cx);
+            let to = s.map_camera(cx).unwrap();
+            s.canvas.update(cx, |c, cx| c.set_camera(to, cx));
+        })?;
+        let stands = |b: &mut Bench| {
+            b.update(|s, _, cx| {
+                let (area, camera) = (s.area(), s.canvas.read(cx).camera());
+                let first = s.search.read(cx).first_view().unwrap();
+                let at = area.view.center() + (first.origin - camera.center).scaled(camera.zoom());
+                (at - area.free.origin, first.size.x - area.free.size.x)
+            })
+        };
+        let (before, _) = stands(b)?;
+        for (wide, high) in [(800., 640.), (1100., 760.), (740., 520.), (1280., 820.)] {
+            size(b, wide, high)?;
+            let (at, over) = stands(b)?;
+            assert!((at.x - before.x).abs() < 2. && (at.y - before.y).abs() < 2.);
+            assert!(over < 1., "{over} at {wide}");
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn one_app_returns_in_its_space_without_a_canvas_placement() -> anyhow::Result<()> {
     use anyhow::Context as _;
     use zephium_ui::parts::sidebar::{Carry, Target};
@@ -1790,20 +1831,21 @@ fn the_keys_choose_an_offer_wherever_the_pointer_rests() -> anyhow::Result<()> {
             draw(b)
         };
         let well = b.update(|s, _, _| s.area().view)?;
-        let mut at = gpui::point(gpui::px(well.origin.x + well.size.x / 2.), gpui::px(0.));
-        while b.read(|s| s.field.tile) != Some(0) {
-            at.y += zephium_ui::tokens::space::s6();
-            anyhow::ensure!(at.y < gpui::px(well.end().y), "no offer is drawn");
-            point(b, at)?;
-        }
-        // Between the heading and the first of them.
-        at.y -= zephium_ui::tokens::space::s12();
+        // On the last of the papers at the edge, and then beside it.
+        let at = gpui::point(
+            gpui::px(well.origin.x + well.size.x * 0.8),
+            gpui::px(well.end().y) - zephium_ui::tokens::space::s12(),
+        );
         point(b, at)?;
-        b.update(|s, _, _| s.field.tile = None)?;
+        point(
+            b,
+            at - gpui::point(gpui::px(0.), gpui::px(well.size.y / 2.)),
+        )?;
+        assert_eq!(b.read(|s| s.field.tile), None);
         for next in 0..3 {
             let key = gpui::Keystroke::parse("down")?;
             b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
-            draw(b)?;
+            point(b, at)?;
             assert_eq!(b.read(|s| s.field.tile), Some(next));
         }
         Ok(())
@@ -1882,6 +1924,69 @@ fn dragging_a_row_can_be_cancelled_or_undone() -> anyhow::Result<()> {
         )?;
         b.update(|s, w, cx| s.undo(w, cx))?;
         b.settle(|_| true, |s| s.store.state.canvas.outline.as_ref() == order)
+    })
+}
+
+/// Somebody who opens a workspace to ask something types before it is there.
+#[test]
+fn words_typed_right_after_a_new_workspace_all_arrive() -> anyhow::Result<()> {
+    run(|b| {
+        notes(b, 1)?;
+        b.settle(|_| true, |s| s.notes.len() == 1 && s.focus_note.is_none())?;
+        b.update(|s, w, cx| s.focus_canvas(w, cx))?;
+        let words = "how do tides work";
+        for (at, c) in words.chars().enumerate() {
+            if at == 0 {
+                b.update(|s, w, cx| s.create_workspace(w, cx))?;
+            }
+            let key = gpui::Keystroke {
+                key: if c == ' ' {
+                    "space".into()
+                } else {
+                    c.to_string()
+                },
+                key_char: Some(c.to_string()),
+                ..Default::default()
+            };
+            b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+            // Some of them before it is there, the others after.
+            if at > 8 {
+                b.settle(|_| true, |s| s.cards().is_empty())?;
+            }
+            draw(b)?;
+        }
+        b.settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+        b.update(|s, _, cx| {
+            assert_eq!(s.field.text(cx), words);
+            assert!(s.field.open && s.cards().is_empty());
+        })
+    })
+}
+
+#[test]
+fn a_note_keeps_up_with_what_is_written_and_undo_leaves_its_height() -> anyhow::Result<()> {
+    run(|b| {
+        let id = notes(b, 1)?[0].0;
+        b.settle(|_| true, |s| s.notes.len() == 1 && s.focus_note.is_none())?;
+        let height = |b: &mut Bench| b.read(|s| s.card(id).unwrap().bounds.height);
+        let before = height(b);
+        for _ in 0..12 {
+            b.update(|s, w, cx| {
+                let note = s.notes[&id].0.clone();
+                note.update(cx, |n, cx| n.write("One more line\n".into(), w, cx));
+            })?;
+            for _ in 0..3 {
+                b.cx.advance_clock(zephium_ui::motion::FADE);
+                draw(b)?;
+            }
+        }
+        b.settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+        let grown = height(b);
+        assert!(grown > before, "{before} {grown}");
+        // It is where the store has it, too, and no step of its own.
+        b.settle(|_| true, |s| s.store.placing.is_empty())?;
+        assert_eq!(height(b), grown);
+        Ok(())
     })
 }
 
@@ -2372,6 +2477,19 @@ fn escape_closes_what_opened_last() -> anyhow::Result<()> {
         escape(b)?;
         assert_eq!(open(b)?, (false, false, false));
         assert!(b.update(|s, _, _| s.place == Place::Open(first))?);
+        // A coding agent that is begun on the canvas is left the same way.
+        escape(b)?;
+        b.settle(|_| true, |s| s.place == Place::Canvas)?;
+        let provider = zephium_host::cards::outside::protocol::Provider::Codex;
+        b.update(|s, w, cx| s.begin_session(provider, w, cx))?;
+        draw(b)?;
+        b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
+        draw(b)?;
+        escape(b)?;
+        assert_eq!(open(b)?, (false, false, false));
+        assert!(b.read(|s| s.working.new.is_some()));
+        escape(b)?;
+        assert!(b.read(|s| s.working.new.is_none()));
         Ok(())
     })
 }
@@ -2399,6 +2517,10 @@ fn every_page_has_its_row_in_an_order_that_stays() -> anyhow::Result<()> {
         b.update(|s, w, cx| s.open(ids[9], w, cx))?;
         draw(b)?;
         assert_eq!(rows(b)?, order);
+        // What was put away has no row, and the others stay where they are.
+        b.update(|s, _, _| s.working.away.insert(ids[3]))?;
+        let left: Vec<_> = order.iter().copied().filter(|k| *k != order[3]).collect();
+        assert_eq!(rows(b)?, left);
         Ok(())
     })
 }

@@ -120,7 +120,12 @@ pub struct PageRow {
     pub price: SharedString,
     pub words: SharedString,
     pub icon: Option<Arc<RenderImage>>,
+    /// Stands there instead of a mark, for what has no site of its own.
+    pub sign: Option<Sign>,
     pub picture: Still,
+    /// Others beside it have a picture. It keeps the place, so that their
+    /// prices end on one line.
+    pub keeps: bool,
     /// It was made for a small place, and is soft in a large one.
     pub slight: bool,
     /// How wide it stands there.
@@ -144,6 +149,12 @@ impl PageRow {
         }
     }
 
+    /// How wide the place for its picture is.
+    fn beside(&self) -> f32 {
+        let kept = if self.keeps { Self::PICTURE } else { 0. };
+        self.picture().max(kept)
+    }
+
     fn picture(&self) -> f32 {
         match (self.picture.is_none(), self.first) {
             (true, _) => 0.,
@@ -164,7 +175,7 @@ impl PageRow {
 
     /// How wide its title and its words are in a list this wide.
     fn widths(&self, wide: f32, cx: &App) -> (f32, f32) {
-        let picture = self.picture();
+        let picture = self.beside();
         let beside = if picture > 0. { picture + 16. } else { 0. };
         let wide = wide - WORDS - beside;
         let price = match self.price.is_empty() {
@@ -223,7 +234,7 @@ impl RenderOnce for PageRow {
             Some(wide) => self.lines(wide, cx),
             None => (2, Self::steps(self.first).2),
         };
-        let picture = self.picture();
+        let (picture, beside) = (self.picture(), self.beside());
         let front = self.front();
         let (said, told_) = self.fitted(self.wide, (of_title, of_words), cx);
         let lift = (f32::from(title.line) - MARK) / 2.;
@@ -236,8 +247,13 @@ impl RenderOnce for PageRow {
                     .flex_none()
                     .w(s.at(WORDS))
                     .pt(s.at(lift))
-                    .when(self.icon.is_some() || !self.site.is_empty(), |el| {
-                        el.child(site_mark(self.icon, &self.site, MARK, &look, s))
+                    .map(|el| match self.sign {
+                        Some(sign) => {
+                            let ink = look.ink.secondary;
+                            el.child(Glyph::new(sign).size(s.at(MARK)).color(ink))
+                        }
+                        None if self.icon.is_none() && self.site.is_empty() => el,
+                        None => el.child(site_mark(self.icon, &self.site, MARK, &look, s)),
                     }),
             )
             .child(
@@ -263,12 +279,13 @@ impl RenderOnce for PageRow {
                     )
                     .child(told(front.len(), told_, words, of_words, &look, s)),
             )
-            .when(picture > 0., |el| {
+            .when(beside > 0., |el| {
                 el.child(
                     div()
                         .flex_none()
                         .ml(s.at(16.))
-                        .size(s.at(picture))
+                        .w(s.at(beside))
+                        .h(s.at(picture))
                         .child(Pane {
                             still: self.picture,
                             corner: radius::row(),
@@ -458,6 +475,8 @@ pub struct Head {
     pub name: SharedString,
     /// The name is of something worth its size: a film, a place, a person.
     pub grand: bool,
+    /// The name next to it, which is as large.
+    pub next: SharedString,
     /// Its own mark, before its name.
     pub icon: Option<Arc<RenderImage>>,
     /// One line on what it is.
@@ -500,8 +519,8 @@ pub const MARGIN: f32 = 44.;
 
 impl Head {
     /// How far under its name the middle of a big answer is.
-    pub fn level(&self) -> f32 {
-        let step = self.name_step();
+    pub fn level(&self, cx: &App) -> f32 {
+        let step = self.name_step(cx);
         f32::from(step.line) + 6. + high(text::display(), 1) / 2.
     }
 
@@ -512,11 +531,17 @@ impl Head {
         said.map_or(0., |(_, said)| sign + width(said, text::display(), cx))
     }
 
-    fn name_step(&self) -> Step {
-        if self.grand {
+    /// A name that would be cut is told smaller instead.
+    fn name_step(&self, cx: &App) -> Step {
+        if !self.grand {
+            return text::title();
+        }
+        let room = self.wide - self.icon.as_ref().map_or(0., |_| ITS_MARK + 14.);
+        let fits = |name| lines(name, text::display(), room, 3, cx) < 3;
+        if fits(&self.name) && fits(&self.next) {
             text::display()
         } else {
-            text::title()
+            text::heading()
         }
     }
 
@@ -527,7 +552,7 @@ impl Head {
     }
 
     pub fn height(&self, wide: f32, cx: &App) -> f32 {
-        let step = self.name_step();
+        let step = self.name_step(cx);
         let mut high_ = high(step, lines(&self.name, step, wide, 2, cx));
         if self.said.is_some() {
             high_ += 6. + high(text::display(), 1);
@@ -569,7 +594,7 @@ impl RenderOnce for Head {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
-        let step = self.name_step();
+        let step = self.name_step(cx);
         let words = self.told(self.wide, cx);
         let line = |words: SharedString, most| {
             say(words, text::reading(), most, look.ink.secondary, s).max_w(s.at(LINE))

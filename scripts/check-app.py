@@ -16,6 +16,7 @@ import time
 # Other scripts run this file by its path, without its folder to import from.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_outside
+import check_sessions
 import check_windows
 import check_quit
 
@@ -127,9 +128,11 @@ class Site(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         if self.path == "/a7-iii" and length == 0 and hasattr(self.server, "agent_tick"):
             self.server.agent_tick.touch()
-            self.send_response(204)
-            self.end_headers()
-            return
+            try:
+                change = (self.server.agent_tick.parent / "outside-changes").read_bytes()
+            except OSError:
+                change = b""
+            return self.html(change)
         if self.path == "/next" and length == 0:
             return self.html(sign_in("Password only", secret="fixture-one", split=True))
         if self.path == "/try" and 0 < length <= 128:
@@ -213,8 +216,13 @@ class Site(http.server.BaseHTTPRequestHandler):
                 data += b"""<script>
                 let ticks = 0;
                 const timer = setInterval(() => {
-                    if (++ticks >= 180) clearInterval(timer);
-                    fetch(location.pathname, {method: "POST", credentials: "omit"});
+                    if (++ticks >= 480) clearInterval(timer);
+                    fetch("/a7-iii", {method: "POST", credentials: "omit"}).then(r => r.text()).then(what => {
+                        if (what === "control")
+                            document.querySelector("input").setAttribute("aria-label", "Order body");
+                        if (what === "address" && location.pathname === "/a7-iii")
+                            history.pushState({}, "", "/a7-iii/order");
+                    });
                 }, 250);
                 </script>"""
         elif self.path == "/results":
@@ -433,7 +441,10 @@ PARTS = {
     ),
     "evening": (
         "programs let in", "work given away", "work reported", "work is one day",
-        "only the question waits", "looked at and done", "taken back",
+        "only the question waits", "answered from the task", "looked at and done", "taken back",
+    ),
+    "start": (
+        "taken in",
     ),
     "watch": (
         "watch saved", "watch baseline", "watch changed", "watch seen",
@@ -469,6 +480,16 @@ PARTS = {
     "map": (
         "search map", "searches come back",
     ),
+    "sessions": (
+        "agents found", "it asks", "early key is no answer", "answered with a key", "it is ready", "changes told",
+        "its page is found", "its page is on the canvas", "back with one key", "can be taken back", "taken back",
+        "no change is left",
+        "works again", "stopped", "a question", "chosen", "asks to delete", "refused",
+        "asks to test", "the same is not asked again", "more than the same is asked", "asks to change",
+        "no yes to what is not shown", "answered where all is shown", "many steps done", "limit reached",
+        "it quit", "goes on after it quit", "five at once", "all ready",
+        "the first is at work", "the second waits", "the second starts after the first", "the agent has what was given", "still there",
+    ),
     "live": (
         "live search 1",
     ),
@@ -501,7 +522,8 @@ def required_steps(only):
         if only == "voice" and windows:
             steps += WINDOWS_VOICE
         if only == "outside" and "ZEPHIUM_CHECK_ERRANDS" not in os.environ:
-            steps += ("outside asked before a press", "outside work stopped", "outside stays stopped")
+            steps += ("outside asked before a press", "outside refuses another control",
+                      "outside refuses another address", "outside work stopped", "outside stays stopped")
         if not windows:
             steps += {"passwords": ("saved passwords",), "profiles": ("private sign in",)}.get(only, ())
         return done + steps
@@ -526,6 +548,7 @@ def report(out, log, status, samples, windows, *, camera=True):
     elapsed = "missing"
     # WebKit prints this once when a download is refused: no destination means
     # an empty path. The check refuses one download, so a second line counts.
+    only = os.getenv("ZEPHIUM_CHECK_ONLY")
     log = log.replace("sandbox_extension_issue_file failed for : 2 (No such file or directory)\n", "", 1)
     # A list that asks for a page that fails has its two lines about it, no more.
     for _ in range(log.count("\nPASS failed\n")):
@@ -542,12 +565,13 @@ def report(out, log, status, samples, windows, *, camera=True):
             steps.setdefault(run, []).append(f"{what} {int(ms) / 1000:.1f} s")
         elif re.match(r"extension [a-p]{32} ", line):
             continue  # What an extension writes about itself.
+        elif only == "sessions" and re.fullmatch(r"agent session=\w+ provider=\w+ (phase=|exit |handshake_ms=|failed step=|stderr=).*", line):
+            continue  # Two of them fail on purpose, and the steps tell which.
         elif any(s in line.lower() for s in TROUBLE):
             # Keep diagnostics categorical. Never persist URLs, paths or arbitrary site text.
             errors.append(next((term for term in ("panic", "shutdown", "cleanup", "workspace", "policy", "page", "window", "profile") if term in line.lower()), "other"))
     if status != 0:
         failures.append(f"process exit {status}")
-    only = os.getenv("ZEPHIUM_CHECK_ONLY")
     if only and only != "quit" and only not in PARTS:
         failures.append("no such part")
         required = ()
@@ -762,6 +786,8 @@ def environment(out, *, camera=True, quit_kind=None, site_type=Site):
         # What asks the real web goes the way an ordinary window goes.
         if "ZEPHIUM_CHECK_ERRANDS" in env or env.get("ZEPHIUM_CHECK_ONLY") in ("live", "asks"):
             env.pop("ZEPHIUM_SEARCH_ORIGIN")
+        if env.get("ZEPHIUM_CHECK_ONLY") == "sessions":
+            env.update(check_sessions.prepare(out))
         for server in (other, site):
             threading.Thread(target=server.serve_forever, args=(0.05 if quit_kind else 0.5,), daemon=True).start()
         try:

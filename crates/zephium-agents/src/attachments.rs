@@ -5,6 +5,7 @@ use std::path::{Component, Path};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 pub(crate) fn valid(input: &TurnInput) -> bool {
     input.text.len() <= TEXT
+        && input.about.len() <= TEXT
         && input.attachments.len() <= ATTACHMENTS
         && input.attachments.iter().all(|a| {
             a.label.len() <= 4096
@@ -236,6 +237,9 @@ pub(crate) async fn content(
         return Err(Failure::Protocol);
     }
     let mut blocks = vec![Part::Json(json!({"type":"text","text":input.text}))];
+    if !input.about.is_empty() {
+        blocks.push(Part::Json(json!({"type":"text","text":input.about})));
+    }
     for a in &input.attachments {
         if a.kind == AttachmentKind::File {
             blocks.push(Part::Json(
@@ -449,6 +453,7 @@ mod tests {
                 stage_page(dir.path(), &spec.id, &ticket, excerpt, budget.clone()).unwrap();
             let input = TurnInput {
                 text: "Summarize".into(),
+                about: String::new(),
                 attachments: vec![attachment],
                 handoff: None,
             };
@@ -516,6 +521,7 @@ mod tests {
         };
         let mut input = TurnInput {
             text: "quotes: \"".into(),
+            about: String::new(),
             attachments: vec![image],
             handoff: None,
         };

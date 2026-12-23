@@ -255,6 +255,7 @@ impl Edit<'_> {
         let mut spec = Assignment {
             review: true,
             start_ms: None,
+            without: vec![],
             doer: match session.context.owner {
                 Owner::Workflow(id) => Doer::Workflow(id),
                 _ => Doer::Zephium,

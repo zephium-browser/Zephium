@@ -96,6 +96,7 @@ pub enum SessionRefusal {
     Busy,
 }
 
+#[derive(Clone)]
 pub enum ConfigChange {
     Model(String),
     Effort(String),

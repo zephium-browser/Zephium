@@ -16,8 +16,8 @@ use zephium_product::{
 
 pub use zephium_agents as protocol;
 pub use zephium_product::outside::{
-    Attachment, Conversation, Entry, Feed, Message, Registration, ResultItem, Review, Selected,
-    Session, Settlement, TurnChanges,
+    asks, handed, words::read as read_words, words::read_begun, Attachment, Conversation, Entry,
+    Feed, Message, Registration, ResultItem, Review, Selected, Session, Settlement, TurnChanges,
 };
 pub use zephium_product::{AnswerError, PersonalAnswer, TaskQuestion};
 
@@ -154,6 +154,7 @@ enum Command {
         oneshot::Sender<Result<agent::SendDisposition, Error>>,
     ),
     Act(Session, Action, oneshot::Sender<Result<(), Error>>),
+    TakeBack(Session, oneshot::Sender<Result<bool, Error>>),
     Publish(
         Session,
         String,
@@ -302,6 +303,10 @@ impl Outside {
     ) -> Result<agent::SendDisposition, Error> {
         self.call(|tx| Command::Message(key, Box::new(message), tx))
             .await
+    }
+    /// Takes back the last message that still waits. False once all were sent.
+    pub async fn take_back(&self, key: Session) -> Result<bool, Error> {
+        self.call(|tx| Command::TakeBack(key, tx)).await
     }
     pub async fn act(&self, key: Session, action: Action) -> Result<(), Error> {
         self.call(|tx| Command::Act(key, action, tx)).await
@@ -531,6 +536,10 @@ impl Permission {
         Some(rx)
     }
 }
+
+/// How long a coding agent waits for the person, who may be asleep or out.
+/// Whether it may still be answered is looked at again when they do.
+const ASKED: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn reviewable(text: &str) -> bool {
     !text.trim().is_empty()
@@ -918,6 +927,9 @@ async fn pump(
                 };
                 let _ = tx.send(result);
             }
+            Ok(Err(Input::Command(Command::TakeBack(key, tx)))) => {
+                let _ = tx.send(sessions.take_back(key).await);
+            }
             Ok(Err(Input::Command(Command::Publish(key, name, bytes, preview, tx)))) => {
                 let result = if visible.active_scope(key.scope) {
                     sessions.publish(key, name, bytes, preview).await
@@ -1051,7 +1063,7 @@ async fn pump(
                     );
                     let task = replies.spawn(async move {
                         (
-                            tokio::time::timeout(Duration::from_secs(90), recv)
+                            tokio::time::timeout(ASKED, recv)
                                 .await
                                 .ok()
                                 .and_then(Result::ok),

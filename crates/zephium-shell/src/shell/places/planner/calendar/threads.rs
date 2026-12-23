@@ -12,9 +12,6 @@ use zephium_ui::tokens::{line, radius, text, ActiveLook as _, Look};
 /// More pieces of work than this stand together by who does them.
 const APART: usize = 5;
 
-/// How much of its size a letter is wide, on the whole.
-const LETTER: f32 = 0.52;
-
 /// One way down the day: a piece of work, or all of one doer's.
 struct Thread {
     jobs: Vec<Job>,
@@ -68,12 +65,13 @@ impl Thread {
 fn bend() -> Pixels {
     space::s12()
 }
-/// How wide a way is where there is room, and the least a name takes.
-fn widest() -> Pixels {
-    size::menu_wide()
+/// How far one way is from the next: their marks stand beside each other.
+fn step() -> Pixels {
+    size::icon_l() + space::s6()
 }
-fn named() -> Pixels {
-    size::table_row() * 1.6
+/// What the name and the line under it take.
+fn told() -> Pixels {
+    text::label().line + text::small().line + space::s12()
 }
 
 /// Which way down each of these takes: outside of everything that leaves
@@ -95,10 +93,8 @@ impl Shell {
     pub(super) fn own_part(&self, day: Date) -> f32 {
         match self.threads(day).1 {
             0 => 1.,
-            1 => 0.72,
-            2 => 0.6,
-            3 => 0.52,
-            _ => 0.46,
+            1 | 2 => 0.6,
+            _ => 0.55,
         }
     }
 
@@ -174,15 +170,24 @@ impl Shell {
     ) -> AnyElement {
         let look = cx.look();
         let (threads, most) = self.threads(cal.day);
-        let step = ((room - bend()) / most.max(1) as f32).min(widest());
         let mark = size::icon_l();
-        let across = |lane: usize| step * lane as f32 + bend() + mark / 2.;
+        let across = |lane: usize| step() * lane as f32 + bend() + mark / 2.;
+        // All names begin on one line, right of every way.
+        let words = across(most.saturating_sub(1)) + mark / 2. + space::s8();
+        // Those that leave together stand under each other, the outermost
+        // first, so that no way runs past a name on its way down.
+        let mut order: Vec<_> = (0..threads.len()).collect();
+        order.sort_by_key(|&i| (threads[i].from, std::cmp::Reverse(threads[i].lane)));
         let mut lines = Vec::new();
         let mut heads = Vec::new();
-        for (i, thread) in threads.iter().enumerate() {
+        let mut free = Pixels::ZERO;
+        for i in order {
+            let thread = &threads[i];
             let x = across(thread.lane);
             let start = y(thread.from);
-            let end = y(thread.to).max(start + bend() + mark + space::s4());
+            let at = (start + bend()).max(free);
+            free = at + told();
+            let end = y(thread.to).max(at + mark + space::s4());
             let planned = thread.jobs.iter().all(|job| job.at == At::Planned);
             let ink = if thread.asks() {
                 look.status.wait.solid
@@ -194,6 +199,7 @@ impl Shell {
             lines.push(Line {
                 x,
                 start,
+                at,
                 end,
                 mark,
                 back: thread.asks(),
@@ -201,14 +207,8 @@ impl Shell {
                 planned,
                 ink,
             });
-            // Its name runs on until the next way that is there at that hour.
-            let foot = start + bend() + text::label().line + text::small().line;
-            let beside = threads.iter().filter(|other| {
-                other.lane > thread.lane && y(other.from) < foot && y(other.to) + bend() > start
-            });
-            let end = beside.map(|other| across(other.lane) - mark / 2.).min();
-            let wide = (end.unwrap_or(room) - x + mark / 2.).min(size::peek());
-            heads.push(self.thread_head(i, thread, (x, start), (mark, wide), &look, cx));
+            let wide = (room - words).min(size::menu_wide() * 1.5);
+            heads.push(self.thread_head(i, thread, (x, at), (mark, words - x, wide), &look, cx));
         }
         let drawn = canvas(
             |_, _, _| (),
@@ -239,57 +239,41 @@ impl Shell {
         &self,
         i: usize,
         thread: &Thread,
-        (x, start): (Pixels, Pixels),
-        (mark, wide): (Pixels, Pixels),
+        (x, at): (Pixels, Pixels),
+        (mark, apart, wide): (Pixels, Pixels, Pixels),
         look: &Look,
         cx: &Context<Self>,
     ) -> AnyElement {
         let job = thread.first();
         let (name, about) = (thread.name(), thread.about());
-        let fits = wide - mark - space::s12();
-        // What waits for the person is said with little room too.
-        let names = fits >= named() || thread.asks();
-        // A name longer than its room takes both lines, and no more is said.
-        let long = text::label().size * (name.chars().count() as f32 * LETTER) > fits;
-        let whole = long && !thread.folded;
         let ink = if thread.live || job.at == At::Ready {
             look.ink.primary
         } else {
             look.ink.tertiary
         };
-        let words = names.then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .child(
-                    div()
-                        .step(text::label())
-                        .text_color(if whole && thread.asks() {
-                            look.status.wait.text
-                        } else {
-                            ink
-                        })
-                        .map(|el| match whole {
-                            true => el.line_clamp(2).text_ellipsis(),
-                            false => el.one_line(),
-                        })
-                        .child(name.clone()),
-                )
-                .when(!whole, |el| {
-                    el.child(
-                        div()
-                            .one_line()
-                            .step(text::small())
-                            .text_color(if thread.asks() {
-                                look.status.wait.text
-                            } else {
-                                look.ink.tertiary
-                            })
-                            .child(about.clone()),
-                    )
-                })
-        });
+        let words = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .one_line()
+                    .step(text::label())
+                    .text_color(ink)
+                    .child(name.clone()),
+            )
+            .child(
+                div()
+                    .one_line()
+                    .step(text::small())
+                    .text_color(if thread.asks() {
+                        look.status.wait.text
+                    } else {
+                        look.ink.tertiary
+                    })
+                    .child(about.clone()),
+            );
         let tip: SharedString = if about.is_empty() {
             name.clone()
         } else {
@@ -297,17 +281,19 @@ impl Shell {
         };
         let face = work::mark(&self.doer_face(&job.doer), job.at, mark, look);
         let pad = space::s4();
-        let wide = names.then(|| wide - space::s4());
+        // From its mark on, over the ways between, to its last word.
+        let wide = mark / 2. + apart + wide;
+        let apart = apart - mark / 2.;
         let quiet = look.fill.quiet;
         let head = move |open: bool| {
             div()
                 .id(("thread", i))
                 .role(gpui::Role::Button)
                 .aria_label(tip.clone())
-                .when_some(wide, |el, wide| el.w(wide))
+                .w(wide)
                 .flex()
                 .items_start()
-                .gap(space::s8())
+                .gap(apart)
                 .p(pad)
                 .rounded(radius::row())
                 .cursor_pointer()
@@ -317,7 +303,7 @@ impl Shell {
                     el.tooltip(move |_, cx| Tooltip::new(tip.clone()).view(cx))
                 })
                 .child(div().flex_none().child(face))
-                .children(words)
+                .child(words)
         };
         let head = if thread.folded {
             let menu = Menu::new(("thread-jobs", i), size::menu_choices() + space::s32());
@@ -337,7 +323,7 @@ impl Shell {
         div()
             .absolute()
             .left(x - mark / 2. - pad)
-            .top(start + bend() - pad)
+            .top(at - pad)
             .child(head)
             .into_any_element()
     }
@@ -367,6 +353,8 @@ impl Shell {
 struct Line {
     x: Pixels,
     start: Pixels,
+    /// Where its mark stands on it.
+    at: Pixels,
     end: Pixels,
     /// How high the mark on it is.
     mark: Pixels,
@@ -404,8 +392,9 @@ impl Line {
         path.move_to(at(Pixels::ZERO, self.start));
         path.line_to(at(self.x - bend, self.start));
         path.curve_to(at(self.x, self.start + bend), at(self.x, self.start));
+        path.line_to(at(self.x, self.at - space::s4()));
         paint(path);
-        let below = self.start + bend + self.mark + space::s4();
+        let below = self.at + self.mark + space::s4();
         let turn = if self.back { self.end - bend } else { self.end };
         if turn > below {
             let mut path = stroke();

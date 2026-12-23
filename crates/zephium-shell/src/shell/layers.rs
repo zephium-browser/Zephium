@@ -18,6 +18,8 @@ pub(super) enum Layer {
     InUse,
     Reading,
     Find,
+    /// A coding agent that is spoken to, begun or seen whole on the canvas.
+    Session,
     Place(Panel),
     Field,
     Models,
@@ -66,6 +68,10 @@ impl Shell {
             when(self.board.borrow().in_use.is_some(), Layer::InUse),
             when(reads, Layer::Reading),
             when(self.front.find.is_some(), Layer::Find),
+            when(
+                self.place == Place::Canvas && self.session_open(window, cx),
+                Layer::Session,
+            ),
             place,
             when(
                 self.field.open || self.field.focused(window, cx),
@@ -140,6 +146,7 @@ impl Shell {
             Layer::InUse => self.use_here(None, window, cx),
             Layer::Reading => return self.end_reading(cx),
             Layer::Find => return self.end_find(window, cx),
+            Layer::Session => return self.session_escape(window, cx),
             Layer::Place(_) => self.places_escape(window, cx),
             Layer::Field => self.field_escape(window, cx),
             Layer::Models => self.close_models(window, cx),

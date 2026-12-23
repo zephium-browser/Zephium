@@ -254,6 +254,7 @@ mod tests {
                 doer,
                 review: true,
                 start_ms: None,
+                without: vec![],
             },
             after,
             due: None,
@@ -644,6 +645,7 @@ mod tests {
                 assignment: Assignment {
                     doer: Doer::Offered(client),
                     start_ms: None,
+                    without: vec![],
                     review: true,
                 },
                 after: vec![],

@@ -49,7 +49,9 @@ impl Ask {
             Self::Position(id, ..) => Target::Page(*id),
             Self::Note { note: Some(id), .. } => Target::Note(*id),
             Self::Place(moves) => Target::Cards(moves.iter().map(|m| m.0).collect()),
+            Self::TakeIn(cards, _) => Target::Cards(cards.iter().map(|c| c.1).collect()),
             Self::Visit(id, _)
+            | Self::Grow(id, _)
             | Self::Edit(Intent::PageChanged { card: id, .. } | Intent::SetOpen(id, _)) => {
                 Target::Cards(Arc::new([*id]))
             }
@@ -76,6 +78,7 @@ impl Ask {
             Self::Draft(..)
                 | Self::Position(..)
                 | Self::Place(_)
+                | Self::Grow(..)
                 | Self::Note { note: Some(_), .. }
                 | Self::Edit(Intent::Camera(_) | Intent::PageChanged { .. })
         )
@@ -90,6 +93,7 @@ impl Ask {
                     | Self::Compare(..)
                     | Self::Remove(_)
                     | Self::Undo
+                    | Self::TakeIn(..)
                     | Self::BringBack(_)
                     | Self::Reorder { .. }
                     | Self::RemoveWorkspace(_)
@@ -128,6 +132,7 @@ impl Ask {
             (Self::Draft(a, _), Self::Draft(b, _)) => a == b,
             (Self::Position(a, url, _), Self::Position(b, other, _)) => a == b && url == other,
             (Self::Place(a), Self::Place(b)) => a.iter().map(|v| v.0).eq(b.iter().map(|v| v.0)),
+            (Self::Grow(a, _), Self::Grow(b, _)) => a == b,
             (Self::Note { note: Some(a), .. }, Self::Note { note: Some(b), .. }) => a == b,
             (Self::Edit(a), Self::Edit(b)) => match (a, b) {
                 (Intent::PageChanged { card: a, .. }, Intent::PageChanged { card: b, .. }) => {

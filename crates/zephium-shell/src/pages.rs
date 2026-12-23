@@ -372,6 +372,10 @@ impl Surfaces {
             None => Err("This page can’t be filled in."),
         }
     }
+    /// The page of a card that is open in this window.
+    pub fn item(&self, id: CardId) -> Option<zephium_core::ids::ItemId> {
+        Some(self.main.as_ref()?.borrow().resident(id)?.item)
+    }
     pub(crate) fn owns_item(&self, id: CardId, item: zephium_core::ids::ItemId) -> bool {
         self.main
             .as_ref()
@@ -438,6 +442,10 @@ impl Surfaces {
                 .resident(id)
                 .is_some_and(|p| p.stage == stage && p.presented == Some(nav))
         })
+    }
+    /// See [`Surfaces::covered`].
+    pub fn covered(&self, id: CardId) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        self.main.as_ref()?.borrow().covered(id)
     }
     pub fn capture(&self, id: CardId) -> bool {
         self.main

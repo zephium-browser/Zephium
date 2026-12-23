@@ -70,6 +70,27 @@ fn nested_heading_sitelinks_do_not_consume_later_cards() {
     );
     assert_eq!(l.organic[1].title, "Acme news");
 }
+#[test]
+fn coded_links_beside_a_coded_result_are_its_parts() {
+    let first = |more: &str| {
+        let html = format!(
+            "<main><article><h2><a href='/goto?url=CAESfirst' data-result-address='https://acme.com'>Acme</a></h2><p>Tools for every harbour and every pier.</p>{more}</article></main>"
+        );
+        let url = Url::parse("https://www.google.com/search?q=acme").unwrap();
+        let doc = Doc::from_html(&url, html.as_bytes(), None, DocLimits::default()).unwrap();
+        let google = SearchEngine::Google;
+        match read_browser_results(google, None, &read_query("acme").unwrap(), &doc) {
+            ResultsRead::FirstLayer { layer } => layer.organic[0].sitelinks.clone(),
+            _ => panic!("missing results"),
+        }
+    };
+    let parts = first(
+        "<a href='/goto?url=CAESplans'>Plans</a><a href='/goto?url=CAESshops'>Shops</a><a href='/search?q=site:acme.com'>More from acme.com</a>",
+    );
+    let parts: Vec<_> = parts.iter().map(|part| &*part.title).collect();
+    assert_eq!(parts, ["Plans", "Shops"]);
+    assert!(first("<a href='https://elsewhere.example/'>Elsewhere</a>").is_empty());
+}
 fn card(target: &str, title: &str) -> String {
     format!("<article><h2><a href='https://{target}'>{title}</a></h2></article>")
 }

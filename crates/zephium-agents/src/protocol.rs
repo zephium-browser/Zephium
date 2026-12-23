@@ -542,6 +542,16 @@ impl Driver {
         answer: &Answer,
     ) -> Result<(), Failure> {
         let pending = self.requests.get_mut(id).ok_or(Failure::Protocol)?;
+        let said = (self.provider == Provider::Codex)
+            .then(|| codex::said_as_answer(pending, answer))
+            .flatten();
+        if let Some(text) = said {
+            if !valid_answer(&pending.request, answer) {
+                return Err(Failure::Protocol);
+            }
+            pending.answering = true;
+            return self.say_into_turn(link, id, text);
+        }
         let response = match self.provider {
             Provider::Codex => codex::answer(pending, answer)?,
             Provider::Claude => claude::answer(pending, answer)?,
@@ -557,6 +567,42 @@ impl Driver {
         };
         link.frame(&response, Some(event))?;
         pending.answering = true;
+        Ok(())
+    }
+    fn say_into_turn(
+        &mut self,
+        link: &mut Link,
+        asked: &RequestId,
+        text: String,
+    ) -> Result<(), Failure> {
+        let turn = self.turn.clone().ok_or(Failure::Protocol)?;
+        if self.outstanding.len() >= 64 || self.user_inputs.len() >= 32 {
+            return Err(Failure::Overloaded);
+        }
+        let client = uuid::Uuid::new_v4().to_string();
+        let input = TurnInput {
+            text,
+            ..Default::default()
+        };
+        let id = link.id();
+        let call = json!({"jsonrpc":"2.0","id":id,"method":"turn/steer","params":{
+            "threadId":self.native,"expectedTurnId":turn,"clientUserMessageId":client,
+            "input":[{"type":"text","text":input.text,"text_elements":[]}],
+        }});
+        let settled = SessionEvent::RequestSettled {
+            id: asked.clone(),
+            outcome: RequestOutcome::Answered,
+        };
+        link.frame(&call, Some(settled))?;
+        self.user_inputs.insert(client.clone(), input.clone());
+        self.outstanding.insert(
+            id,
+            Outstanding::Steer {
+                turn,
+                client,
+                input,
+            },
+        );
         Ok(())
     }
     pub async fn tracked(

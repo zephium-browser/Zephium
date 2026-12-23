@@ -248,25 +248,28 @@ impl Page<'_> {
         };
         let site = SiteKey::from_url(url);
         let Some(site) = site else { return links };
+        let own = self.nodes[title.at].destination.as_ref();
         let end = scope.map_or(self.context[title.at].end, |p| self.context[p].end);
         for at in self.context[title.at].end..end {
             let n = &self.nodes[at];
             if !self.eligible(at) || self.context[at].paid || n.role != Role::Link {
                 continue;
             }
-            let Some(target) = n
-                .destination
-                .as_ref()
-                .and_then(|u| rules.destination(u).ok())
-            else {
-                continue;
+            let Some(link) = &n.destination else { continue };
+            // Beside a coded link stand others of the same place, coded too.
+            let is_coded = own.is_some_and(is_result_redirect) && is_result_redirect(link);
+            let target = match is_coded {
+                true => rules.session_link(link, None),
+                false => rules.destination(link),
             };
+            let Ok(target) = target else { continue };
             let Some(name) = past_site(&flatten(words(n)), &target).filter(|s| !s.is_empty())
             else {
                 continue;
             };
             if crate::key::same_page(&target, url)
-                || SiteKey::from_url(&target).as_ref() != Some(&site)
+                || own.is_some_and(|own| crate::key::same_page(&target, own))
+                || !is_coded && SiteKey::from_url(&target).as_ref() != Some(&site)
                 || links
                     .iter()
                     .any(|l: &Link| crate::key::same_page(&l.url, &target))

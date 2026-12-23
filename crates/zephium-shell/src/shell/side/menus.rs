@@ -160,6 +160,9 @@ impl Shell {
                 Some(menu.group(first).group(vec![remove]))
             }
             RowKey::Item(OutlineKey::Slot(_)) => None,
+            RowKey::Item(OutlineKey::Record(id)) if self.working.live.contains_key(&id.into()) => {
+                self.session_menu(id.into(), menu, cx)
+            }
             RowKey::Item(OutlineKey::Record(id)) => self.card_menu(id.into(), menu, cx),
         }
     }

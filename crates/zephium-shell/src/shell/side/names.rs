@@ -63,13 +63,16 @@ impl Shell {
         );
     }
 
-    pub(super) fn rename_item(
+    pub(in crate::shell) fn rename_item(
         &mut self,
         id: m::CardId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(card) = self.card(id) {
+        if let Some(work) = self.session_layer.read(cx).work(id) {
+            let name = work.title.to_string();
+            self.start_rename(Renaming::Item(id), name, window, cx);
+        } else if let Some(card) = self.card(id) {
             self.start_rename(Renaming::Item(id), card.title.clone(), window, cx);
         }
     }
@@ -105,6 +108,16 @@ impl Shell {
     }
 
     pub(in crate::shell) fn commit_rename(&mut self, cx: &mut Context<Self>) {
+        if let Some((Renaming::Item(id), input, _)) = &self.side.renaming
+            && self.working.live.contains_key(id)
+        {
+            let (id, name) = (*id, input.read(cx).value().trim().to_string());
+            self.side.renaming = None;
+            if !name.is_empty() {
+                self.name_session(id, name, cx);
+            }
+            return;
+        }
         if let Some(ask) = self.take_rename(cx) {
             self.enqueue(ask);
         }

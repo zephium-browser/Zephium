@@ -83,7 +83,7 @@ fn picture(shots: &mut Shots) -> anyhow::Result<()> {
             tokio::spawn(
                 s.store
                     .link
-                    .picture_bookmark(url, move || media::pixels(&std::fs::read(file).ok()?, 960)),
+                    .keep_page_picture(url, move || media::pixels(&std::fs::read(file).ok()?, 960)),
             )
         });
         kept.collect::<Vec<_>>()

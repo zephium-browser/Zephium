@@ -82,6 +82,8 @@ pub(in crate::shell) struct Need {
     pub waits: bool,
     /// The plan that stands under it.
     pub plan: Option<ResourceId>,
+    /// The run of a connected program whose question stands under it.
+    pub asked: Option<ResourceId>,
     pub opens: Option<Act>,
     pub more: Vec<(Sign, &'static str, Act)>,
     /// Takes it off the list without doing anything else.
@@ -104,6 +106,7 @@ impl Need {
             answers: vec![],
             waits: false,
             plan: None,
+            asked: None,
             opens: None,
             more: vec![],
             leaves: None,
@@ -364,6 +367,29 @@ impl Shell {
         for task in &self.places.tasks.tasks {
             let waits = self.store.state.runs.waiting.iter();
             if waits.into_iter().any(|(key, _)| key.run == task.id) {
+                continue;
+            }
+            if let Some(q) = self.asked_by_program(task.id) {
+                // Two rows for a task and its run would ask the same twice.
+                if task.id == q.run && !q.answered {
+                    let who = self.program_name(q.client);
+                    needs.push(Need {
+                        place: Some(q.workspace),
+                        tone: Tone::Wait,
+                        by: Some(RunState::Waiting),
+                        run: Some(q.run),
+                        asked: Some(q.run),
+                        about: named(
+                            task.workspace.as_ref().map(|(_, name)| name.clone()),
+                            task.space.clone(),
+                        ),
+                        ..Need::new(
+                            format!("asked-{}", q.id),
+                            Sign::Agent,
+                            format!("{who} asks about “{}”", task.title),
+                        )
+                    });
+                }
                 continue;
             }
             let failed = task.state == TaskState::Failed;

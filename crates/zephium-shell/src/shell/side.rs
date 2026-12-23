@@ -273,6 +273,10 @@ impl Shell {
     /// Whether a card holds the work of a program from outside, and that work
     /// while it goes on.
     fn guest(&self, card: &m::Card) -> Option<Option<&zephium_host::cards::runs::RunView>> {
+        // A coding agent of the person's own stands here whether it works or not.
+        if self.working.rows.contains_key(&card.id) {
+            return None;
+        }
         let state = &self.store.state;
         let CardKind::AgentSession(run) = card.kind else {
             return None;
@@ -289,12 +293,14 @@ impl Shell {
     }
 
     /// Everything the workspace in front holds, in its order. A program from
-    /// outside is here while it works; what it left stands for itself.
+    /// outside is here while it works; what it left stands for itself. An agent
+    /// that was put away, or that another went on from, is not here.
     fn outline_rows(&self, ids: &[CardId]) -> Vec<SidebarRow> {
         let canvas = &self.store.state.canvas;
         let cards = canvas.cards.iter().map(|c| (c.id, c.as_ref()));
         let cards: HashMap<_, _> = cards.collect();
         ids.iter()
+            .filter(|id| !self.working.away.contains(id))
             .filter_map(|&id| {
                 let card = canvas.run_cards.get(&id);
                 let card = card.or_else(|| cards.get(&id).copied())?;
@@ -304,7 +310,15 @@ impl Shell {
                 };
                 let mut row = self.card_row(card);
                 row.moves = true;
-                if let Some(guest) = guest
+                if let Some(told) = self.working.rows.get(&id) {
+                    row.kind = "coding agent";
+                    row.name = told.name.clone();
+                    row.described = false;
+                    row.lead = Lead::Maker(told.maker);
+                    row.run = told.run;
+                    row.end = told.end.clone();
+                    row.chosen = self.working.chosen == Some(id);
+                } else if let Some(guest) = guest
                     && let Some(by) = &guest.by
                 {
                     row.kind = "agent";
@@ -417,9 +431,19 @@ impl Shell {
                 self.fill_outline(&mut row, workspace.id);
                 for child in &mut row.inside {
                     if let RowKey::Item(OutlineKey::Record(id)) = child.key {
-                        child.selected = self.place == Place::Canvas && selection.ids.contains(&id);
-                        child.chosen = self.front_card() == Some(id.into());
+                        // Whoever is spoken to stands out, not what was
+                        // chosen for it to be given.
+                        let spoken = self.working.chosen;
+                        child.selected = self.place == Place::Canvas
+                            && spoken.is_none()
+                            && selection.ids.contains(&id);
+                        child.chosen =
+                            self.front_card() == Some(id.into()) || spoken == Some(id.into());
                     }
+                }
+                // Whoever works here tells it with its own row.
+                if !row.inside.is_empty() {
+                    row.run = None;
                 }
                 self.join_rows(&mut row.inside);
             }
@@ -427,6 +451,10 @@ impl Shell {
         });
         let mut rows: Vec<_> = rows.collect();
         outline::distinguish(&mut rows, &places.active);
+        // A private window begins with nothing, so it lists nothing.
+        if self.store.link.private && rows.len() == 1 && self.cards().is_empty() {
+            rows.clear();
+        }
         let space = places
             .spaces
             .iter()
@@ -495,7 +523,8 @@ impl Shell {
         }
     }
 
-    /// Who is at work, or waits: the first few of them.
+    /// Who is at work, or waits, outside the workspace that is open: the first
+    /// few of them. In this one they stand in the list.
     fn at_work(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         const MOST: usize = 3;
         // The agent's own place says it while it is open.
@@ -503,8 +532,10 @@ impl Shell {
             return vec![];
         }
         let tasks = self.places.tasks.tasks.iter();
+        let here = self.workspace();
         let mut runs: Vec<_> = tasks
             .filter(|t| t.run && matches!(t.state, TaskState::Running | TaskState::Waiting))
+            .filter(|t| here.is_none() || t.workspace.as_ref().map(|w| w.0) != here)
             .collect();
         runs.sort_by_key(|t| t.state != TaskState::Waiting);
         runs.into_iter()
@@ -756,6 +787,14 @@ impl Shell {
                         cx.notify();
                     });
                     self.side.focus.focus(window, cx);
+                } else if self.working.rows.contains_key(&id) {
+                    self.go_back(window, cx);
+                    if clicks >= 2 {
+                        self.open_whole(id, None, window, cx);
+                    } else {
+                        self.choose_session(Some(id), window, cx);
+                        self.show_session(id, cx);
+                    }
                 } else if self.run_cards().contains_key(&id) {
                     self.go_back(window, cx);
                     self.face_answer(cx);
@@ -905,6 +944,9 @@ impl Shell {
         match key {
             RowKey::Workspace(w) => self.remove_workspace(w.into(), window, cx),
             RowKey::Item(OutlineKey::Slot(_)) => {}
+            RowKey::Item(OutlineKey::Record(id)) if self.working.live.contains_key(&id.into()) => {
+                self.put_away(id.into(), cx);
+            }
             RowKey::Item(OutlineKey::Record(id)) if self.card(id.into()).is_none() => {}
             RowKey::Item(OutlineKey::Record(id)) => {
                 let id = CardId::from(id);

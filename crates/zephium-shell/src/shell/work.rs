@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    div, img, AnyElement, Context, ImageSource, IntoElement, ParentElement as _, Pixels,
-    RenderImage, SharedString, Styled, StyledImage as _,
+    div, AnyElement, Context, IntoElement, ParentElement as _, Pixels, RenderImage, SharedString,
+    Styled,
 };
 use zephium_ui::maker::{Maker, MakerMark};
 use zephium_ui::parts::{RunMark, RunState, Turning};
@@ -35,34 +35,20 @@ impl Doer {
             Self::Agent(name) | Self::Workflow(name) => name.clone(),
         }
     }
-    /// The site whose mark an agent is known by.
-    fn site(&self) -> Option<&'static str> {
+    /// Who made it, where that is known.
+    fn maker(&self) -> Option<Maker> {
         let Self::Agent(name) = self else {
             return None;
         };
         let name = name.to_lowercase();
         let known = [
-            ("claude", "claude.ai"),
-            ("codex", "chatgpt.com"),
-            ("gemini", "gemini.google.com"),
+            ("claude", Maker::Anthropic),
+            ("codex", Maker::OpenAi),
+            ("gemini", Maker::Google),
         ];
-        known
-            .into_iter()
-            .find(|(word, _)| name.contains(word))
-            .map(|(_, site)| site)
+        let found = known.into_iter().find(|(word, _)| name.contains(word));
+        found.map(|(_, maker)| maker)
     }
-}
-
-/// Who makes an agent, where that is known.
-fn maker(name: &str) -> Option<Maker> {
-    let name = name.to_lowercase();
-    let known = [
-        ("claude", Maker::Anthropic),
-        ("codex", Maker::OpenAi),
-        ("gemini", Maker::Google),
-    ];
-    let known = known.into_iter().find(|(word, _)| name.contains(word));
-    known.map(|(_, maker)| maker)
 }
 
 /// Where a piece of work stands.
@@ -120,20 +106,11 @@ pub(super) struct Job {
 
 /// Who does it, with the mark they are known by.
 #[derive(Clone)]
-pub(super) struct Face(Doer, Option<Arc<RenderImage>>);
+pub(super) struct Face(Doer);
 
 /// The mark of who does it.
 pub(super) fn mark(doer: &Face, at: At, side: Pixels, look: &Look) -> AnyElement {
-    let Face(doer, image) = doer;
-    let tile = || {
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(side)
-            .rounded(side * 0.28)
-    };
+    let Face(doer) = doer;
     if at == At::Failed {
         return RunMark::new(at.run()).size(side).into_any_element();
     }
@@ -143,14 +120,18 @@ pub(super) fn mark(doer: &Face, at: At, side: Pixels, look: &Look) -> AnyElement
             .size(side)
             .color(look.ink.secondary)
             .into_any_element(),
-        Doer::Agent(name) => match (image, maker(name)) {
-            (Some(mark), _) => img(ImageSource::Render(mark.clone()))
+        Doer::Agent(name) => match doer.maker() {
+            Some(maker) => MakerMark::new(maker)
+                .size(side)
+                .ink(look.ink.primary)
+                .into_any_element(),
+            None => div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
                 .size(side)
                 .rounded(side * 0.28)
-                .object_fit(gpui::ObjectFit::Contain)
-                .into_any_element(),
-            (None, Some(maker)) => MakerMark::new(maker).size(side).into_any_element(),
-            (None, None) => tile()
                 .bg(look.fill.quiet_on)
                 .text_size(side * 0.62)
                 .text_color(look.ink.secondary)
@@ -159,6 +140,9 @@ pub(super) fn mark(doer: &Face, at: At, side: Pixels, look: &Look) -> AnyElement
         },
     }
 }
+
+/// So many questions of connected programs are read at once.
+const ASKING: usize = 16;
 
 /// When the person was last away, so that they can be told what they missed.
 #[derive(Default)]
@@ -258,9 +242,7 @@ pub(super) fn minute(ms: i64) -> Option<u16> {
 
 impl Shell {
     pub(super) fn doer_face(&self, doer: &Doer) -> Face {
-        let site = doer.site();
-        let mark = site.and_then(|site| self.board.borrow().site_icon(site));
-        Face(doer.clone(), mark)
+        Face(doer.clone())
     }
 
     /// Everything somebody else does for the person, what is over last.
@@ -374,6 +356,7 @@ impl Shell {
                 };
                 let named = match doer {
                     p::Doer::Offered(client) => program(client),
+                    p::Doer::Session(run) => self.working.who.get(run).cloned(),
                     _ => None,
                 };
                 let name = named.or_else(known);
@@ -405,6 +388,7 @@ impl Shell {
         ) else {
             return;
         };
+        let outside = self.connected.outside.clone();
         let other = shown.and_then(|day| Some((day, midnight(day)?, midnight(day.add_days(1)?)?)));
         self.work.read = Some(cx.spawn(async move |weak, cx| {
             let time = |from, until| {
@@ -416,6 +400,26 @@ impl Shell {
                 link.work(p::WorkRead::Given(from))
             });
             let (spans, given) = futures_util::future::join(time(from, until), given).await;
+            // Whoever does it from outside may have asked something.
+            let mut asking = Vec::new();
+            if let Ok(p::WorkView::Time(page)) = &spans {
+                let asks = |span: &&p::WorkSpan| {
+                    matches!(span.doer, p::Doer::Offered(_))
+                        && matches!(span.state, WorkState::NeedsYou | WorkState::Paused)
+                };
+                let rows = page.rows.iter().filter(asks);
+                let runs = rows.filter_map(|span| match span.source {
+                    p::Proof::Run(run) => Some(run),
+                    _ => None,
+                });
+                asking.extend(runs.take(ASKING));
+            }
+            let mut asked = Vec::new();
+            if let Some(outside) = outside {
+                for run in asking {
+                    asked.extend(outside.question(scope, run).await.ok().flatten());
+                }
+            }
             let other = match other {
                 Some((day, from, until)) => time(from, until).await.ok().map(|view| (day, view)),
                 None => None,
@@ -430,8 +434,10 @@ impl Shell {
                     return;
                 };
                 s.work.spans = page.rows;
+                s.set_program_questions(asked);
                 if let Ok(p::WorkView::Plan(page, _)) = given {
                     s.work.given = page.rows;
+                    s.make_room(cx);
                 }
                 s.work.shown = other.and_then(|(day, view)| match view {
                     p::WorkView::Time(page) => Some((day, page.rows)),

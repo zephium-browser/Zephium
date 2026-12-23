@@ -585,7 +585,10 @@ impl MainThread {
                 .copied()
                 .collect();
             for id in removed {
-                self.close(id)
+                match (canvas.moved.get(&id), self.pages.get_mut(&id)) {
+                    (Some(to), Some(page)) => page.scope = *to,
+                    _ => self.close(id),
+                }
             }
         }
         let removed = self
@@ -1131,6 +1134,27 @@ impl MainThread {
         } else {
             self.core.close(id)
         }
+    }
+
+    /// Whether a dialog the site put over the page may be what a picture of it
+    /// shows. Only a page that was read and has nothing over it is clear.
+    pub fn covered(&self, id: CardId) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        let page = self.resident(id).filter(|p| p.shown)?;
+        let (send, reply) = tokio::sync::oneshot::channel();
+        self.engine.read_page_frame(
+            TabPreviewTarget {
+                scroll_y: 0,
+                window: page.stage,
+                id: page.item,
+                url: page.url.clone(),
+                navigation: Some(page.presented?),
+                timing: TabPreviewTiming::BeforeLayout,
+            },
+            Box::new(move |read| {
+                let _ = send.send(read.veiled || read.scroll.is_none());
+            }),
+        );
+        Some(reply)
     }
 
     pub fn capture(&mut self, id: CardId) -> bool {
