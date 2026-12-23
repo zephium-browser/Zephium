@@ -150,12 +150,12 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// One that was kept, and has no larger version.
     /// The larger of the two, or the only one.
     pub fn sharpest(&self) -> Arc<RenderImage> {
         self.detail.as_ref().unwrap_or(&self.small).clone()
     }
 
+    /// One that was kept, and has no larger version.
     pub fn small(image: RgbaImage) -> Self {
         Self {
             detail: None,
@@ -170,25 +170,56 @@ pub fn snapshot(bytes: &[u8]) -> Option<Snapshot> {
     two_sizes(bytes, 960, 336)
 }
 
+/// The same of a capture just taken, unless the page had drawn nothing yet.
+pub fn page_snapshot(bytes: &[u8]) -> Option<Snapshot> {
+    let image = pixels(bytes, 960)?;
+    (!blank(&image)).then(|| sized(image, 336))
+}
+
+/// Whether a picture of a page shows its ground and next to nothing else, as
+/// one taken before the page had drawn does. It is neither shown nor kept: the
+/// site's mark says more.
+pub fn blank(image: &RgbaImage) -> bool {
+    // The ground is the colour most points have, give or take how a picture
+    // is stored.
+    let mut counts = vec![0u32; 1 << 12];
+    let near = |p: &image::Rgba<u8>| {
+        usize::from(p[0] >> 4) << 8 | usize::from(p[1] >> 4) << 4 | usize::from(p[2] >> 4)
+    };
+    for pixel in image.pixels() {
+        counts[near(pixel)] += 1;
+    }
+    let most = counts.iter().enumerate().max_by_key(|(_, n)| **n);
+    let Some((ground, _)) = most else {
+        return true;
+    };
+    let ground = [ground >> 8, ground >> 4 & 15, ground & 15].map(|c| (c * 16 + 8) as u8);
+    let drawn = image
+        .pixels()
+        .filter(|p| (0..3).any(|c| p[c].abs_diff(ground[c]) > 20))
+        .count();
+    drawn * 200 < image.len() / 4
+}
+
 pub fn card_image(bytes: &[u8], side: u32) -> Option<Snapshot> {
     two_sizes(bytes, side, PREVIEW)
 }
 
 fn two_sizes(bytes: &[u8], side: u32, least: u32) -> Option<Snapshot> {
-    let image = pixels(bytes, side)?;
+    Some(sized(pixels(bytes, side)?, least))
+}
+
+fn sized(image: RgbaImage, least: u32) -> Snapshot {
     let side = image.width().max(image.height());
     if side <= least {
-        return Some(Snapshot {
-            detail: None,
-            small: Arc::new(render(image)),
-        });
+        return Snapshot::small(image);
     }
     let scale = |n: u32| ((n * least + side / 2) / side).max(1);
     let small = image::imageops::thumbnail(&image, scale(image.width()), scale(image.height()));
-    Some(Snapshot {
+    Snapshot {
         detail: Some(Arc::new(render(image))),
         small: Arc::new(render(small)),
-    })
+    }
 }
 
 #[derive(Default)]
@@ -595,6 +626,38 @@ fn a_press_goes_on_only_to_a_page_that_looks_as_it_did() {
     assert!(!same_spot(&seen, &render(page(1, 255)), at, 0.75));
     assert!(!same_spot(&seen, &small(page(1, 255)), at, 0.75));
     assert!(!same_spot(&seen, &render(page(0, 120)), at, 0.75));
+}
+
+#[test]
+fn a_picture_of_a_page_that_had_drawn_nothing_is_not_taken() {
+    use image::codecs::jpeg::JpegEncoder;
+    let taken = |page: &image::RgbImage| {
+        let mut bytes = Vec::new();
+        JpegEncoder::new_with_quality(&mut bytes, 60)
+            .encode_image(page)
+            .unwrap();
+        page_snapshot(&bytes).is_some()
+    };
+    let flat = |shade| image::RgbImage::from_pixel(478, 300, image::Rgb([shade; 3]));
+    assert!(!taken(&flat(255)));
+    assert!(!taken(&flat(18)));
+    // A spinner alone is not a page yet.
+    let mut page = flat(255);
+    let dot = |page: &mut image::RgbImage, x: u32, y: u32, wide: u32, high: u32| {
+        for (x, y) in (x..x + wide).flat_map(|x| (y..y + high).map(move |y| (x, y))) {
+            page.put_pixel(x, y, image::Rgb([30, 30, 30]));
+        }
+    };
+    dot(&mut page, 232, 144, 14, 14);
+    assert!(!taken(&page));
+    // A heading and two lines on an empty ground are one.
+    dot(&mut page, 40, 60, 150, 14);
+    for row in [96, 118] {
+        for word in 0..9 {
+            dot(&mut page, 40 + word * 30, row, 22, 7);
+        }
+    }
+    assert!(taken(&page));
 }
 
 #[test]

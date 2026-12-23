@@ -1991,17 +1991,19 @@ impl Shell {
                 navigation,
                 stage,
             } => {
-                if !self.pages.borrow().matches_picture(id, stage, navigation) {
+                // Half loaded, it is not yet what the page looks like.
+                if !self.pages.borrow().matches_picture(id, stage, navigation)
+                    || self.page_state(id).is_some_and(|page| page.loading)
+                {
                     return;
                 }
                 // Supersede the last capture instead of queuing another encoded image.
                 self.decoding.remove(&id);
-                self.board.borrow_mut().media.set_clear(id, false);
-                self.picture_kept(id, bytes.clone(), cx);
                 let limit = self.read_limit.clone();
+                let kept = bytes.clone();
                 let decode = cx.background_executor().spawn(async move {
                     let _permit = limit.acquire().await.ok()?;
-                    media::snapshot(bytes.as_ref())
+                    media::page_snapshot(bytes.as_ref())
                 });
                 let task = cx.spawn(async move |this, cx| {
                     let picture = decode.await;
@@ -2010,7 +2012,10 @@ impl Shell {
                         if !this.pages.borrow().matches_picture(id, stage, navigation) {
                             return;
                         }
+                        // A blank one replaces nothing and is not kept.
                         if let Some(picture) = picture {
+                            this.board.borrow_mut().media.set_clear(id, false);
+                            this.picture_kept(id, kept, cx);
                             this.page_pictured(id, &picture.sharpest(), cx);
                             this.board.borrow_mut().media.set_snapshot(
                                 id,

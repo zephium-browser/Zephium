@@ -296,6 +296,12 @@ class Site(http.server.BaseHTTPRequestHandler):
                 gaps = [];
             };
             </script>"""
+        elif self.path.startswith("/late"):
+            # Loads at once and stands white until its script has drawn it.
+            data = (b"<!doctype html><title>Late</title><body style='margin:0'><script>"
+                    b"setTimeout(() => document.body.innerHTML = `<h1 style='margin:0;"
+                    b"padding:48px;height:60vh;background:#174c42;color:white'>Arrived"
+                    b" late</h1>`, 3000);</script>")
         elif self.path == "/squares":
             # Four by four, each a little other: a press names the one it hit.
             data = (b"<!doctype html><title>Squares</title><style>body{margin:0;height:100vh;"

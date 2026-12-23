@@ -329,7 +329,8 @@ impl Shell {
         };
         let read = self.store.link.page_picture(url.clone());
         let task = cx.spawn(async move |this, cx| {
-            let picture = read.await;
+            // One kept blank before those were refused shows nothing.
+            let picture = read.await.filter(|picture| !media::blank(picture));
             let _ = this.update(cx, |this, cx| {
                 this.reads.remove(&id);
                 let mut board = this.board.borrow_mut();
