@@ -42,7 +42,7 @@ impl<H: Capture> Check<'_, H> {
         self.key("enter")
     }
 
-    async fn begins(&mut self, who: Provider, words: &str) -> Result<CardId> {
+    async fn starts(&mut self, who: Provider, words: &str) -> Result<CardId> {
         let folder = self.out.join("reading-list");
         self.update(|s, w, cx| {
             s.begin_session(who, w, cx);
@@ -313,7 +313,7 @@ impl<H: Capture> Check<'_, H> {
         // It starts, asks, and is answered with a key.
         let before = Instant::now();
         let a = self
-            .begins(
+            .starts(
                 Provider::Claude,
                 "Sort the reading list by date and show it to me",
             )
@@ -536,7 +536,7 @@ impl<H: Capture> Check<'_, H> {
         self.look_at(1., false)?;
         self.picture("sessions-15-limit", None).await?;
         let b = self
-            .begins(
+            .starts(
                 Provider::Acp {
                     preset_or_custom: "gemini".into(),
                 },
@@ -571,7 +571,7 @@ impl<H: Capture> Check<'_, H> {
             (Provider::Claude, "stream the covers"),
             (gemini, "stream the authors"),
         ] {
-            self.begins(who, words).await?;
+            self.starts(who, words).await?;
         }
         self.update(|s, w, cx| s.choose_session(Some(a), w, cx))?;
         self.says("stream the dates").await?;

@@ -9,7 +9,9 @@ use zephium_page_assist::{
     consent,
     steps::{self, StepEffect, StepRequest},
 };
-use zephium_public_fetch::{self as fetch, PageRefusal, PublicReader, RouteSource};
+use zephium_public_fetch::{
+    self as fetch, PageRefusal, PublicReader, ReadRefusal, RouteSource, StatusRefusal,
+};
 
 /// Words enough that nobody else has to be asked for the page.
 const ENOUGH: usize = 1200;
@@ -68,7 +70,14 @@ impl Held {
                     asked: true,
                 }));
             }
-            Event::Step(Approved | Declined | Corrected | Paused | Stopped) => {
+            // What they said yes to is still to be done on the page they saw.
+            Event::Step(Approved) => {
+                self.0.send_if_modified(|h| match h {
+                    Some(h) => std::mem::take(&mut h.asked),
+                    None => false,
+                });
+            }
+            Event::Step(Declined | Corrected | Paused | Stopped) => {
                 self.0.send_replace(None);
             }
             // Part of reading and of making up its mind.
@@ -152,6 +161,9 @@ impl Web {
             // A deeper search can fill in a sparse page, never get around
             // a refusal, a human check or the profile's network route.
             Err(PageRefusal::Empty) => None,
+            Err(PageRefusal::Read(ReadRefusal::Status(StatusRefusal::Missing))) => {
+                return Err(Error::Missing)
+            }
             Err(PageRefusal::Robots | PageRefusal::Read(_)) => return Err(Error::Unavailable),
         };
         let length = |f: &Found| f.passages.iter().map(|p| p.text.len()).sum::<usize>();
@@ -311,19 +323,20 @@ fn offers(records: &[String]) -> Vec<String> {
 
 impl Runs {
     /// Brings a page the run opened into view and clears its cookie banner,
-    /// so the person sees the page and not the banner. Says how it stands,
-    /// or nothing when a read needs the view first or a page is held in it.
+    /// so the person sees the page and not the banner. Says how it stands as
+    /// soon as that is known, or goes on looking where `stays`. Says nothing
+    /// when a read needs the view first or a page is held in it.
     async fn show(
         &self,
         key: Key,
         card: CardId,
         events: &mpsc::Sender<Update>,
-        wanted: &AtomicUsize,
+        (wanted, stays): (Option<&AtomicUsize>, bool),
         held: &Held,
     ) -> Option<Shown> {
         let started = Instant::now();
         let mut asked = None::<Instant>;
-        let way = || wanted.load(Ordering::SeqCst) > 0 || held.bars(card);
+        let way = || wanted.is_some_and(|n| n.load(Ordering::SeqCst) > 0) || held.bars(card);
         let gone = || self.check(key).is_err() || events.is_closed();
         while started.elapsed() < Duration::from_secs(10) {
             if gone() {
@@ -357,13 +370,14 @@ impl Runs {
                             continue;
                         };
                         match self.refuse_cookies(key, card, page).await {
-                            Ok(Banner::Refused) => return Some(Shown::Clear),
+                            Ok(Banner::Refused) => return Some(Shown::Refused),
                             // Some checks say so only in their title.
                             Ok(Banner::None)
                                 if zephium_agentic::WallHeading::classify(&title).is_some() =>
                             {
                                 now = Shown::Blank
                             }
+                            Ok(Banner::None) if !stays => return Some(Shown::Clear),
                             Ok(Banner::None) => now = Shown::Clear,
                             Ok(Banner::Shut) => now = Shown::Blank,
                             // Seen twice: it was tried and does not go.
@@ -398,7 +412,24 @@ impl Runs {
         })
     }
 
-    /// Shows a page in its turn, and again after what it gave way to.
+    /// Goes on looking at a page that stands clear: its banner often comes
+    /// a while after the page.
+    pub(super) async fn watch(
+        &self,
+        key: Key,
+        card: CardId,
+        events: mpsc::Sender<Update>,
+        held: Held,
+    ) -> Shown {
+        if self.visible.page(key.scope(), card, None).is_none() {
+            return Shown::Clear;
+        }
+        let shown = self.show(key, card, &events, (None, true), &held).await;
+        shown.unwrap_or(Shown::Clear)
+    }
+
+    /// Shows a page as soon as it lies in view with others, or in its turn,
+    /// and again after what it gave way to.
     pub(super) async fn show_in_turn(
         &self,
         key: Key,
@@ -408,20 +439,57 @@ impl Runs {
         wanted: Arc<AtomicUsize>,
         held: Held,
     ) -> Shown {
+        /// How long the page may take to come into view by itself.
+        const COMES: Duration = Duration::from_millis(1500);
         let mut started = Instant::now();
+        let mut told = false;
+        while started.elapsed() < COMES {
+            if !told && !held.bars(card) {
+                told = events.try_send(Update::Show(card)).is_ok();
+            }
+            let page = self.visible.page(key.scope(), card, None);
+            if page.is_some_and(|p| p.anonymous) {
+                if let Some(shown) = self.show(key, card, &events, (None, false), &held).await {
+                    return shown;
+                }
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
         while started.elapsed() < Duration::from_secs(60) {
             // A person may take as long as they like to answer.
             let waiting = Instant::now();
             held.until_free(card).await;
             started += waiting.elapsed();
             let turn = watched.lock().await;
-            if let Some(shown) = self.show(key, card, &events, &wanted, &held).await {
+            if let Some(shown) = self
+                .show(key, card, &events, (Some(&wanted), false), &held)
+                .await
+            {
                 return shown;
             }
             drop(turn);
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         Shown::Clear
+    }
+
+    /// Shows on the page itself what was taken from it, where the run opened
+    /// that page and nobody else has it.
+    pub(super) fn point_out(&self, scope: Scope, card: CardId, words: &str) {
+        let page = self.visible.page(scope, card, None);
+        let Some(page) = page.filter(|page| page.anonymous) else {
+            return;
+        };
+        let words = words.trim_end_matches('…').to_owned();
+        let visible = self.visible.clone();
+        let done = move |found| {
+            if found {
+                visible.outdate(card);
+            }
+        };
+        self.engine
+            .page_highlight(page.item, page.epoch, words, true, done);
     }
 
     async fn shown(&self, key: Key, card: CardId) -> Result<View> {
@@ -435,17 +503,19 @@ impl Runs {
         Ok(self.product.read(key.scope(), Query::Page(page)).await?)
     }
 
-    /// Refuses optional cookies on an anonymous page the run opened, also in
-    /// the banner's own settings when it shows no refusal at first. Never
-    /// accepts: a page that opens only to those who do is `Consent`.
+    /// Presses a plain refusal of optional cookies on a page the run opened
+    /// for itself, unless they turned that off. Nothing else is pressed: never
+    /// an accept, and no settings. A page that opens only to those who accept
+    /// is `Consent`.
     pub(super) async fn refuse_cookies(
         &self,
         key: Key,
         card: CardId,
         page: Page,
     ) -> Result<Banner> {
-        let (mut refused, mut inside) = (false, false);
-        for _ in 0..4 {
+        let mut refused = false;
+        let may = page.anonymous && self.rules().refuses_cookies();
+        for _ in 0..2 {
             let read = self.observe(page).await?;
             let kept = page_reader::planned_read(page.item, read.read)
                 .filter(|r| r.epoch() == page.epoch)
@@ -467,14 +537,7 @@ impl Runs {
                     Ok(Banner::None)
                 }
             };
-            let found = if inside {
-                consent::refusal(look).map(|t| (t, false))
-            } else {
-                consent::dismissal(look)
-                    .map(|t| (t, false))
-                    .or_else(|| consent::settings(look).map(|t| (t, true)))
-            };
-            let Some((target, settings)) = found else {
+            let Some(target) = consent::refusal(look).filter(|_| may) else {
                 return stays();
             };
             let step = StepRequest {
@@ -521,11 +584,10 @@ impl Runs {
                 Ok(()) | Err(Error::Unknown) => {}
                 Err(e) => return Err(e),
             }
-            inside |= settings;
-            refused |= !settings;
+            refused = true;
             #[cfg(debug_assertions)]
             if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
-                eprintln!("COOKIES {}", if settings { "settings" } else { "refused" });
+                eprintln!("COOKIES refused");
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
@@ -564,6 +626,15 @@ mod tests {
                 .await
                 .is_ok()
         };
+        let asks = |card| {
+            Event::Permission(w::Permission {
+                id: ResourceId::generate(),
+                card,
+                effect,
+                target: "https://example.org".into(),
+                preview: "Send".into(),
+            })
+        };
         // Read, but nothing is asked yet. Another read goes on.
         held.read(card);
         held.hear(&Event::Step(Activity::Read(card, 1)));
@@ -572,18 +643,21 @@ mod tests {
         assert!(read(held.clone(), other).await);
         // Asked: a read waits as well, and no read takes the question's place.
         held.hear(&Event::Step(Activity::Asked(card, effect)));
-        held.hear(&Event::Permission(w::Permission {
-            id: ResourceId::generate(),
-            card,
-            effect,
-            target: "https://example.org".into(),
-            preview: "Send".into(),
-        }));
+        held.hear(&asks(card));
         held.read(other);
         held.let_go();
         held.hear(&Event::Step(Activity::Search(other)));
         assert!(held.bars(other) && !read(held.clone(), other).await);
-        // Answered either way, the look that waited goes on.
+        // They said yes: the page stays until it was pressed or could not be.
+        for done in [Activity::Used(card, effect), Activity::Refused] {
+            held.hear(&asks(card));
+            held.hear(&Event::Step(Activity::Approved));
+            assert!(held.bars(other) && !looked(held.clone(), other).await);
+            held.hear(&Event::Step(done));
+            assert!(!held.bars(other) && looked(held.clone(), other).await);
+        }
+        // They said no: the look that waited goes on.
+        held.hear(&asks(card));
         let waiting = tokio::spawn(looked(held.clone(), other));
         tokio::task::yield_now().await;
         held.hear(&Event::Step(Activity::Declined));

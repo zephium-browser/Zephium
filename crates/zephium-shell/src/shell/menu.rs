@@ -7,6 +7,7 @@ use gpui::{
 use zephium_ui::parts::sidebar::RowKey;
 use zephium_ui::parts::{menu_at, Flyout, Menu, MenuItem};
 
+use super::places::planner::who::Whose;
 use super::Shell;
 use crate::model::CardId;
 
@@ -29,6 +30,8 @@ pub(super) enum Subject {
     Kept(i64),
     /// Something of a task, or of its list.
     Task(super::places::planner::TaskMenu),
+    /// Who does a step on the way there.
+    Step(usize),
 }
 
 /// The menu and what it was opened for last.
@@ -134,6 +137,9 @@ impl Shell {
             Subject::Visit(id) => self.render_visit_menu(id, cx),
             Subject::Kept(id) => self.render_kept_menu(id, cx),
             Subject::Task(menu) => self.render_task_menu(menu, cx),
+            Subject::Step(i) => self
+                .on_the_way_now(i)
+                .map(|_| self.who_menu(Whose::Way(i), cx)),
         }?;
         let element = menu_at(&flyout, menu, window, cx);
         if element.is_none() {

@@ -526,21 +526,31 @@ impl WorkspaceControl {
                             true
                         }
                     };
-                    at.still(Right::Change)?;
-                    let (scope, id) = (at.scope, card.id);
-                    let (now, latest) = at
-                        .step(Right::Change, move |w| shown_at(w, scope, id))
-                        .await?;
-                    if now.changed != changed || latest != url {
-                        return Err(Refusal::Conflict);
-                    }
-                    kept_private(web.as_ref(), &latest)?;
-                    visit.forget_text(card.id);
-                    let done = web.press(key, card.id, changed, action, approved).await;
-                    if matches!(done, Ok(()) | Err(workspace::Error::Unknown)) {
-                        web.tell(key.run, Event::Step(Activity::Used(card.id, effect)));
-                    }
-                    match done {
+                    let pressing = async {
+                        at.still(Right::Change)?;
+                        let (scope, id) = (at.scope, card.id);
+                        let (now, latest) = at
+                            .step(Right::Change, move |w| shown_at(w, scope, id))
+                            .await?;
+                        if now.changed != changed || latest != url {
+                            return Err(Refusal::Conflict);
+                        }
+                        kept_private(web.as_ref(), &latest)?;
+                        visit.forget_text(card.id);
+                        Ok(web.press(key, card.id, changed, action, approved).await)
+                    };
+                    let done = pressing.await;
+                    // The page they saw is held until one of these is told.
+                    web.tell(
+                        key.run,
+                        Event::Step(match &done {
+                            Ok(Ok(()) | Err(workspace::Error::Unknown)) => {
+                                Activity::Used(card.id, effect)
+                            }
+                            _ => Activity::Refused,
+                        }),
+                    );
+                    match done? {
                         Ok(()) => Some("Pressed. The page now:"),
                         // It was pressed; what came of it cannot be told.
                         Err(workspace::Error::Unknown) => Some(

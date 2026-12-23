@@ -626,6 +626,7 @@ impl Shell {
                         queue,
                         review,
                         undone: undone.clone(),
+                        before: vec![],
                     },
                 )
                 .await;

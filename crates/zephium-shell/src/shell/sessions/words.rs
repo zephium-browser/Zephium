@@ -79,14 +79,27 @@ impl Page {
             Section::List { style, items } => gpui::div()
                 .pl(s.at(4.))
                 .child(Lines {
-                    id,
-                    items: items.iter().map(|w| runs(w)).collect(),
+                    items: items
+                        .iter()
+                        .enumerate()
+                        .map(|(n, words)| {
+                            Prose {
+                                id: format!("said-{id}-{n}").into(),
+                                runs: runs(words),
+                                step: text::reading(),
+                                ink: look.ink.primary,
+                                lines: None,
+                                trace: self.trace.clone(),
+                                open: self.open.clone(),
+                                scale: s,
+                            }
+                            .into_any_element()
+                        })
+                        .collect(),
                     mark: match style {
                         Style::Steps => Mark::Step,
                         _ => Mark::Point,
                     },
-                    trace: self.trace.clone(),
-                    open: self.open.clone(),
                     scale: s,
                 })
                 .into_any_element(),

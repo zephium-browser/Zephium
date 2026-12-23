@@ -248,22 +248,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         ))?;
         // A missing page is not a source.
         if page.as_ref().is_some_and(|(_, title)| {
-            if access_challenge(title, &text) {
-                return true;
-            }
-            let t = title.to_lowercase();
-            [
-                "not found",
-                "404",
-                "page unavailable",
-                "access denied",
-                "just a moment",
-                "attention required",
-                "verify you are human",
-                "are you a robot",
-            ]
-            .iter()
-            .any(|w| t.contains(w))
+            access_challenge(title, &text) || !own && evidence::says_nothing(title, &text)
         }) {
             return Err(why("that page did not open; choose another".into()));
         }
@@ -295,7 +280,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if let Some((url, title)) = &page
             && !own
         {
-            let line = evidence::finding(&text, &self.state.request.words);
+            let queries = self.queries.iter().map(String::as_str);
+            let words = std::iter::once(self.state.request.words.as_str());
+            let terms = evidence::Terms::new(words.chain(queries));
+            let said: Vec<&str> = self.found.iter().map(|f| f.1.as_str()).collect();
+            let line = evidence::finding(&text, title, &terms, &said);
+            self.found.push((source, line.clone()));
             self.events
                 .push(Event::Finding(item.id, url.clone(), title.clone(), line));
         }
@@ -432,7 +422,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.actions.clear();
         self.turn = None;
         self.closing = false;
-        self.work.clear();
+        self.work = flow::Work::default();
     }
 
     async fn use_action(&mut self, offer: Offer, approved: bool) -> Result<()> {
@@ -572,6 +562,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                         .as_ref()
                         .is_some_and(|c| self.state.can_name(c)),
                 )?;
+                // It is a name now, wherever in the sentence it stood.
+                let mut letters = name.chars();
+                let name: String = (letters.next().into_iter().flat_map(char::to_uppercase))
+                    .chain(letters)
+                    .collect();
                 self.submit(Intent::RenameWorkspace(name.clone())).await?;
                 self.state.named = Some(name);
             }
@@ -886,14 +881,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
             }
             Tool::ProposePlan { steps } => {
-                require(steps.iter().all(|s| match s.assignment.doer {
-                    Doer::Person | Doer::Zephium => true,
-                    Doer::Workflow(id) => self.state.request.workflows.contains(&id),
-                    _ => false,
-                }))?;
-                self.product
-                    .propose(key.scope(), Proposal::Plan(steps))
-                    .await?;
+                let mut road = Road::proposed(steps, &self.state.request)?;
+                road.offer(&self.product, key.scope()).await?;
+                self.state.road = Some(road);
             }
             Tool::ProposeWatch {
                 source,

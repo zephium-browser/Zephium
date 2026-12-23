@@ -17,6 +17,23 @@ pub fn agent(doer: &Doer) -> Option<zephium_agents::Provider> {
     }
 }
 
+/// Where a page is, without the rest of its address.
+pub fn site(url: &str) -> String {
+    let url = url::Url::parse(url).ok();
+    let host = url.as_ref().and_then(|u| u.host_str());
+    host.unwrap_or("a page")
+        .trim_start_matches("www.")
+        .to_owned()
+}
+
+/// The passage it was noted from. Another agent is told the site, as with every
+/// page, not the address.
+pub fn noted(task: &Task, without: &[Along]) -> Option<String> {
+    let from = task.context.source.as_ref()?;
+    (!from.quote.is_empty() && !without.contains(&Along::Source))
+        .then(|| format!("Noted from {}: “{}”", site(&from.url), from.quote))
+}
+
 /// The words for it, all of them the person's own.
 pub fn words(task: &Task, without: &[Along]) -> String {
     let mut out = task.title.trim().to_owned();
@@ -47,7 +64,7 @@ pub fn words(task: &Task, without: &[Along]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zephium_core::product::{Owner, ResourceId, TaskContext, TaskPlan, TaskState};
+    use zephium_core::product::{Owner, PagePlace, ResourceId, TaskContext, TaskPlan, TaskState};
     use zephium_core::tasks::TaskStep;
 
     #[test]
@@ -86,5 +103,14 @@ mod tests {
         assert!(all.len() < 16_384 && !all.contains("Read it"));
         let none = words(&task, &[Along::Notes, Along::Steps]);
         assert_eq!(none, "Sort the list");
+        let mut task = task;
+        task.context.source = Some(PagePlace {
+            url: "https://www.example.org/a?key=1".into(),
+            selector: String::new(),
+            quote: "Newest first".into(),
+        });
+        let told = noted(&task, &[]).unwrap();
+        assert_eq!(told, "Noted from example.org: “Newest first”");
+        assert_eq!(noted(&task, &[Along::Source]), None);
     }
 }

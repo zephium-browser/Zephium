@@ -205,6 +205,10 @@ pub enum Along {
     Notes,
     /// The steps that are still open.
     Steps,
+    /// The passage it was noted from.
+    Source,
+    /// What the steps before it came to, and what they made.
+    Before,
     Card(CardId),
 }
 
@@ -214,6 +218,9 @@ pub struct PlanStep {
     pub assignment: Assignment,
     /// Zero-based positions earlier in this same proposal.
     pub after: Vec<u8>,
+    /// The day it is meant for, where one was named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<Date>,
 }
 
 pub fn valid_plan(steps: &[PlanStep]) -> bool {

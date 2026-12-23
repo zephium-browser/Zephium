@@ -7,6 +7,7 @@ mod button;
 pub mod card;
 mod choice;
 mod coming;
+pub mod companion;
 mod dial;
 mod download;
 pub mod field;

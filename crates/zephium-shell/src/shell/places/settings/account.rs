@@ -586,6 +586,13 @@ impl Shell {
                             .control(TextField::new(field, name, size::kept() * 2.2)),
                     ));
                 }
+                // The one maker that says for how long it keeps what it gets.
+                let kept = url::Url::parse(base.read(cx).value().trim())
+                    .ok()
+                    .and_then(|url| url.host_str().map(str::to_owned))
+                    .is_some_and(|host| {
+                        host == "anthropic.com" || host.ends_with(".anthropic.com")
+                    });
                 let (base, model, key) = (base.clone(), model.clone(), key.clone());
                 let cancel = Button::new("cancel-provider", self.tr("Cancel"))
                     .kind(ButtonKind::Bare)
@@ -608,9 +615,11 @@ impl Shell {
                 rows.push(row(
                     PROVIDER,
                     SettingRow::new("provider-save", "Where it goes")
-                        .about(
-                            "Your questions and the pages you share go straight to this service.",
-                        )
+                        .about(if kept {
+                            "Your questions and the pages you share go straight to Anthropic, which keeps them for 30 days."
+                        } else {
+                            "Your questions and the pages you share go straight to this service."
+                        })
                         .control(div().flex().gap(space::s8()).child(cancel).child(save)),
                 ));
                 return rows;

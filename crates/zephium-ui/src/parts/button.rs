@@ -208,6 +208,7 @@ pub struct Button {
     sign: Option<Sign>,
     image: Option<std::sync::Arc<gpui::RenderImage>>,
     makers: Vec<crate::maker::Maker>,
+    face: bool,
     kind: ButtonKind,
     size: ButtonSize,
     keys: Option<SharedString>,
@@ -233,6 +234,7 @@ impl Button {
             sign: None,
             image: None,
             makers: vec![],
+            face: false,
             kind: ButtonKind::Usual,
             size: ButtonSize::Medium,
             keys: None,
@@ -273,6 +275,13 @@ impl Button {
     pub fn makers(mut self, makers: Vec<crate::maker::Maker>) -> Self {
         self.makers = makers;
         self
+    }
+
+    /// A face in place of the sign, as large as the button. What it is at is
+    /// all it says, so nothing stands behind it.
+    pub fn face(mut self, face: std::sync::Arc<gpui::RenderImage>) -> Self {
+        self.face = true;
+        self.image(face)
     }
 
     pub fn kind(mut self, kind: ButtonKind) -> Self {
@@ -326,8 +335,12 @@ impl RenderOnce for Button {
         let look = cx.look();
         let touch = Touch::new(&self.id, self.held, window, cx);
         let warm = touch.warm(window, cx);
-        let mut paint = paint(self.kind, warm, self.on, &look);
+        let mut paint = paint(self.kind, warm, self.on && !self.face, &look);
         let near = self.near;
+        let picture = near.of(match self.face {
+            true => self.size.height() - space::s2(),
+            false => self.size.icon(),
+        });
         let h = near.of(self.size.height());
         let round = h / 2.;
         let has_sign = self.sign.is_some();
@@ -388,10 +401,9 @@ impl RenderOnce for Button {
                         .size(near.of(self.size.icon()))
                         .child(ring),
                 ),
-                (None, _) if self.image.is_some() => el.children(
-                    self.image
-                        .map(|image| gpui::img(image).size(near.of(self.size.icon()))),
-                ),
+                (None, _) if self.image.is_some() => {
+                    el.children(self.image.map(|image| gpui::img(image).size(picture)))
+                }
                 (None, Some(sign)) if self.makers.is_empty() => el.child(
                     Glyph::new(sign)
                         .size(near.of(self.size.icon()))

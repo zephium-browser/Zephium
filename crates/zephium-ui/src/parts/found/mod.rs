@@ -11,6 +11,7 @@ mod fit;
 mod held;
 mod order;
 mod picture;
+mod read;
 mod sheet;
 mod spans;
 mod things;
@@ -23,6 +24,7 @@ pub use fit::{fit, fit_line, fit_told};
 pub use held::{Held, HeldName};
 pub use order::Order;
 pub use picture::{ground_for, Pane, Still};
+pub use read::{PageSeen, Taken};
 pub use sheet::{
     heading, width, ClipRow, Foot, Head, PageRow, Shelf, Short, Shot, Strip, Told, MARGIN,
 };

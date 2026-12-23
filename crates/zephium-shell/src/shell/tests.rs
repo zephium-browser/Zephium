@@ -703,6 +703,30 @@ fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
 }
 
 #[test]
+fn a_page_the_canvas_does_not_show_opens_and_closes_at_once() -> anyhow::Result<()> {
+    run(|b| {
+        let (read, _) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.leave_card(true, w, cx);
+            s.unlaid.insert(read);
+            s.enter_card(read, w, cx);
+            // It must never wait for a way that leads nowhere.
+            assert_eq!(s.place, Place::Open(read));
+            s.leave_card(false, w, cx);
+            assert_eq!(s.place, Place::Canvas);
+            // Nor for one that went while it was on its way.
+            s.unlaid.remove(&read);
+            s.set_travel(zephium_ui::tokens::motion::open(), cx);
+            s.enter_card(read, w, cx);
+            assert_eq!(s.place, Place::Opening(read));
+            s.unlaid.insert(read);
+            s.open_without_way(w, cx);
+            assert_eq!(s.place, Place::Open(read));
+        })
+    })
+}
+
+#[test]
 fn a_press_reaches_either_page_side_by_side() -> anyhow::Result<()> {
     use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
     run(|b| {
@@ -1147,6 +1171,62 @@ fn the_same_page_appears_on_the_first_frame_at_rest() -> anyhow::Result<()> {
     })
 }
 
+/// Whether the window's own shortcuts are heard, a few frames later.
+fn hears(b: &mut Bench) -> anyhow::Result<bool> {
+    for _ in 0..3 {
+        draw(b)?;
+    }
+    b.cx.update_window(b.window, |_, w, cx| {
+        w.is_action_available(&actions::FocusField, cx)
+    })
+}
+
+fn page_fails(s: &mut Shell, id: CardId, failed: bool, cx: &mut Context<Shell>) {
+    let pages = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).pages);
+    let page = Arc::make_mut(pages.cards.entry(id).or_default());
+    page.failed = failed;
+    cx.notify();
+}
+
+#[test]
+fn a_window_that_comes_back_hears_its_shortcuts() -> anyhow::Result<()> {
+    run(|b| {
+        pages(b)?;
+        b.update(|s, w, cx| s.go_back(w, cx))?;
+        b.cx.update_window(b.window, |_, w, cx| w.blur(cx))?;
+        assert!(hears(b)?);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_page_that_cannot_be_shown_leaves_the_keyboard_to_the_window() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, second) = pages(b)?;
+        let holds =
+            |b: &mut Bench, id| b.update(move |s, w, cx| s.pages.borrow().has_keyboard(id, w, cx));
+        // It fails before it was ever there, opened from the field.
+        b.update(|s, w, cx| {
+            page_fails(s, first, true, cx);
+            s.command(Command::Field, w, cx);
+            s.field.close(w, cx);
+            s.show_page(first, w, cx);
+        })?;
+        assert!(hears(b)?, "a page that never came");
+        // It is there after all.
+        b.update(|s, _, cx| page_fails(s, first, false, cx))?;
+        assert!(hears(b)?);
+        assert!(holds(b, first)?, "the page came and has no keyboard");
+        // One that was there and had the keyboard.
+        b.update(|s, w, cx| s.open(second, w, cx))?;
+        assert!(hears(b)?);
+        assert!(holds(b, second)?);
+        b.update(|s, _, cx| page_fails(s, second, true, cx))?;
+        assert!(hears(b)?, "a page that went");
+        Ok(())
+    })
+}
+
 #[test]
 fn two_new_pages_wait_for_the_divider_at_their_final_widths() -> anyhow::Result<()> {
     run(|b| {
@@ -1489,6 +1569,7 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                     asked: "What’s included?".into(),
                     next: None,
                     stands: None,
+                    road: None,
                     sources: vec![answer::Source {
                         card: Some(page),
                         title: "Camera".into(),
@@ -1523,8 +1604,8 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                 let t = s.front.talk.as_ref().unwrap();
                 let at = t.citation.get().unwrap();
                 // The talk stands beside the page, never over it.
-                let card = gpui::px(s.size.0) - size::agent() - size::rim()..gpui::px(s.size.0);
-                assert!(card.contains(&at.x) && !s.well().contains(&at));
+                let card = s.aside_at(gpui::size(s.size.0.into(), s.size.1.into()));
+                assert!(card.contains(&at) && !s.well().contains(&at));
                 assert!(at.y < t.keep.get().unwrap().y);
                 at
             }))
@@ -1663,6 +1744,48 @@ fn sidebar_swipe_cost() -> anyhow::Result<()> {
             "sidebar median {:?}, p99 {:?}, max {:?}",
             times[60], times[118], times[119]
         );
+        Ok(())
+    })
+}
+
+#[test]
+fn the_keys_choose_an_offer_wherever_the_pointer_rests() -> anyhow::Result<()> {
+    run(|b| {
+        let first = b.read(|s| s.workspace());
+        b.update(Shell::create_workspace)?;
+        b.settle(|_| true, |s| s.workspace() != first)?;
+        b.update(|s, w, cx| {
+            s.escape(w, cx);
+            s.focus_canvas(w, cx);
+        })?;
+        draw(b)?;
+        let point = |b: &mut Bench, at| {
+            let event = gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: at,
+                ..Default::default()
+            });
+            b.cx.update_window(b.window, |_, w, cx| {
+                w.dispatch_event(event, cx);
+            })?;
+            draw(b)
+        };
+        let well = b.update(|s, _, _| s.area().view)?;
+        let mut at = gpui::point(gpui::px(well.origin.x + well.size.x / 2.), gpui::px(0.));
+        while b.read(|s| s.field.tile) != Some(0) {
+            at.y += zephium_ui::tokens::space::s6();
+            anyhow::ensure!(at.y < gpui::px(well.end().y), "no offer is drawn");
+            point(b, at)?;
+        }
+        // Between the heading and the first of them.
+        at.y -= zephium_ui::tokens::space::s12();
+        point(b, at)?;
+        b.update(|s, _, _| s.field.tile = None)?;
+        for next in 0..3 {
+            let key = gpui::Keystroke::parse("down")?;
+            b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+            draw(b)?;
+            assert_eq!(b.read(|s| s.field.tile), Some(next));
+        }
         Ok(())
     })
 }
@@ -1846,6 +1969,7 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
             }],
             next: None,
             stands: None,
+            road: None,
         };
         b.update(|s, w, cx| {
             s.set_travel(Duration::ZERO, cx);

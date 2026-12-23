@@ -261,6 +261,29 @@ impl Shell {
         row
     }
 
+    /// Whether a card holds the work of a program from outside, and that work
+    /// while it goes on.
+    fn guest(&self, id: CardId) -> Option<Option<&zephium_host::cards::runs::RunView>> {
+        // A coding agent of the person's own stands here whether it works or not.
+        if self.working.rows.contains_key(&id) {
+            return None;
+        }
+        let state = &self.store.state;
+        let card = state.canvas.run_cards.get(&id);
+        let CardKind::AgentSession(run) = card.or_else(|| state.canvas.card(id))?.kind else {
+            return None;
+        };
+        let row = state.runs.entries.get(&run);
+        let outside = row.is_some_and(|row| row.by.is_some())
+            || state.attention.tasks.get(&run).is_some_and(|task| {
+                matches!(
+                    task.0.context.owner,
+                    zephium_core::product::Owner::OutsideAgent(_)
+                )
+            });
+        outside.then(|| row.filter(|row| row.live).map(AsRef::as_ref))
+    }
+
     /// The rows of what lies in a workspace of this name.
     fn outline_rows(&self, ids: &[CardId], within: &SharedString) -> Vec<SidebarRow> {
         let canvas = &self.store.state.canvas;
@@ -294,6 +317,26 @@ impl Shell {
                     row.run = told.run;
                     row.end = told.end.clone();
                     row.chosen = self.working.chosen == Some(id);
+                } else if let Some(Some(guest)) = self.guest(id)
+                    && let Some(by) = &guest.by
+                {
+                    row.kind = "agent";
+                    row.name = by.clone().into();
+                    row.end = Some(match guest.rests {
+                        true => guest.status.clone().into(),
+                        false => super::connect::agent::doing(guest, &self.store),
+                    });
+                    let state = if guest.permission.is_some() || guest.needs_page.is_some() {
+                        super::creature::State::Asks
+                    } else if guest.rests {
+                        super::creature::State::Found
+                    } else {
+                        super::creature::State::Reads
+                    };
+                    let kin = super::creature::Kin::guest(guest.client.unwrap_or(guest.key.run));
+                    if let Some(face) = super::creature::face(kin, state) {
+                        row.lead = Lead::Picture(face);
+                    }
                 } else if let CardKind::AgentSession(run) = card.kind {
                     row.kind = "agent";
                     let state = self
@@ -480,6 +523,10 @@ impl Shell {
     /// few of them. In this one they stand in the list.
     fn at_work(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         const MOST: usize = 3;
+        // The agent's own place says it while it is open.
+        if self.aside_out() {
+            return vec![];
+        }
         let tasks = self.places.tasks.tasks.iter();
         let here = self.workspace();
         let mut runs: Vec<_> = tasks
@@ -971,7 +1018,7 @@ pub(super) fn run_state(now: &super::answer::Now) -> RunState {
         Now::Stopped(_) => RunState::Stopped,
         Now::Failed { .. } => RunState::Failed,
         Now::NotSetUp | Now::NeedsPage(_) => RunState::Waiting,
-        Now::Done(_) => RunState::Done,
+        Now::Done(_) | Now::Rests(_) => RunState::Done,
     }
 }
 

@@ -4,7 +4,7 @@
 use super::*;
 use crate::shell::places::act;
 use gpui::{div, prelude::*, AnyElement, SharedString};
-use zephium_host::cards::outside::handed::NOTES;
+use zephium_host::cards::outside::handed::{self, NOTES};
 use zephium_ui::{
     material::{Lit as _, Reach, Relief},
     parts::{Button, ButtonKind, ButtonSize, Typed as _},
@@ -62,7 +62,11 @@ impl Shell {
         let Some(giving) = self.places.planner.giving.take() else {
             return;
         };
-        let (id, without) = (giving.task, giving.without);
+        let (id, mut without) = (giving.task, giving.without);
+        // What could not be shown does not go along.
+        if self.steps_before(id).is_empty() && !without.contains(&p::Along::Before) {
+            without.push(p::Along::Before);
+        }
         let first = match &giving.doer {
             p::Doer::Coding { folder, .. } if waits => self.works_in(folder, cx),
             _ => None,
@@ -76,6 +80,15 @@ impl Shell {
             }
             None => self.give_parts(id, giving.doer, without, cx),
         }
+    }
+
+    /// The steps of its plan that came before it, by their names.
+    fn steps_before(&self, task: ResourceId) -> Vec<String> {
+        let after = self.work.item(task).map(|i| i.after.as_slice());
+        let after = after.unwrap_or_default().iter();
+        after
+            .filter_map(|id| Some(self.work.item(*id)?.title.to_string()))
+            .collect()
     }
 
     pub(super) fn giving_card(&self, e: &Editor, cx: &Context<Self>) -> Option<AnyElement> {
@@ -183,6 +196,26 @@ impl Shell {
                 false => format!("Its name and that it is on {site}, not what it says").into(),
             };
             rows.push(row(Some(p::Along::Card(*card)), Sign::Page, title, more));
+        }
+        let source = e.task.context.source.as_ref();
+        if let Some(from) = source.filter(|p| !p.quote.is_empty()) {
+            let more = format!("Noted from {}", handed::site(&from.url));
+            let quote = from.quote.to_string();
+            rows.push(row(
+                Some(p::Along::Source),
+                Sign::Page,
+                quote.into(),
+                more.into(),
+            ));
+        }
+        let after = self.steps_before(e.task.id);
+        if !after.is_empty() {
+            rows.push(row(
+                Some(p::Along::Before),
+                Sign::Tick,
+                after.join(" · ").into(),
+                "What came out of the steps before it".into(),
+            ));
         }
         let first = self.works_in(folder, cx);
         let meets = first.map(|(_, other, title)| {

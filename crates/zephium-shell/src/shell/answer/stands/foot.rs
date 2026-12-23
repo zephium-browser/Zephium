@@ -40,7 +40,16 @@ pub(super) enum Go {
 /// Its title, or where it is when that only repeats whose it is.
 fn titled(source: &Source) -> SharedString {
     if !source.title.eq_ignore_ascii_case(&source.site) {
-        return source.title.clone();
+        // The site stands over it already.
+        let after = |sep: &str| {
+            let (site, rest) = source.title.split_once(sep)?;
+            let same = site.trim().eq_ignore_ascii_case(&source.site) && !rest.trim().is_empty();
+            same.then(|| SharedString::from(rest.trim().to_owned()))
+        };
+        let rest = [" - ", " – ", " | ", " · ", ": "]
+            .into_iter()
+            .find_map(after);
+        return rest.unwrap_or_else(|| source.title.clone());
     }
     let place = source.url.as_ref().and_then(|url| {
         let (_, rest) = url.split_once("://")?;
@@ -74,6 +83,24 @@ impl AnswerLayer {
             _ => None,
         };
         card.shelf.over = self.at == Some(at) || cite.is_some() && self.hover == cite;
+        self.reads.went.insert(key);
+        let name = format!("{}, {}", card.title, card.whose.name);
+        let el = self.opens(at, name, go, sight, trace, cx).child(card);
+        let part = self.came(("leaf", key));
+        let el = div().opacity(part).child(el);
+        self.glide(key, wide, high, el, sight)
+    }
+
+    /// A place that leads to a page, pressed or from the keys.
+    pub(super) fn opens(
+        &mut self,
+        at: usize,
+        name: String,
+        go: Go,
+        sight: &Sight,
+        trace: &Trace,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let open: Option<zephium_ui::parts::Handler> = match go {
             Go::Page(n) => {
                 let open = trace.open.clone();
@@ -83,15 +110,14 @@ impl AnswerLayer {
             Go::Nowhere => None,
         };
         let (ring, corner) = (sight.look.focus, sight.scale.of(radius::card()));
-        let el = div()
+        div()
             .id(("leaf", at))
             .size_full()
             .rounded(corner)
             .when_some(open, |el, open| {
-                let title = format!("{}, {}", card.title, card.whose.name);
                 let pressed = open.clone();
                 el.role(gpui::Role::Link)
-                    .aria_label(title)
+                    .aria_label(name)
                     .cursor_pointer()
                     .tab_index(0)
                     .focus_visible(move |el| el.border(line::focus()).border_color(ring))
@@ -107,10 +133,6 @@ impl AnswerLayer {
                         }
                     })
             })
-            .child(card);
-        let part = self.came(("leaf", key));
-        let el = div().opacity(part).child(el);
-        self.glide(key, wide, high, el, sight)
     }
 
     pub(super) fn foot_of(
@@ -197,15 +219,27 @@ impl AnswerLayer {
     fn page_leaf(&mut self, n: Cite, seen: bool, on: On, cx: &mut Context<Self>) -> Option<Leaf> {
         let source = on.doc.source(n)?.clone();
         let words = self.plan_of(on.doc).found.get(&n).cloned();
+        // Where all of it is one place, that was said already.
+        let one = match on.doc.stands.as_deref() {
+            Some(Layout {
+                stands: Stands::Waits { items, .. },
+                ..
+            }) => waits::place_of(items).is_some_and(|site| site == source.site.as_ref()),
+            _ => false,
+        };
+        let (title, name) = match (titled(&source), one) {
+            (title, true) if !title.is_empty() => (SharedString::default(), title),
+            (title, _) => (title, source.site.clone()),
+        };
         let card = PageCard {
-            title: titled(&source),
+            title,
             picture: match seen {
                 true => Still::None,
                 false => self.page_look(Some(&source), cx),
             },
             whose: Whose {
                 icon: self.tuned(&source.icon, &on.sight.look),
-                name: source.site,
+                name,
             },
             note: SharedString::default(),
             words: words.unwrap_or_default(),

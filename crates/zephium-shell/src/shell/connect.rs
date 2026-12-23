@@ -25,6 +25,8 @@ pub(super) struct Connected {
     pub(super) tied: maps::Tied,
 
     pub(super) outside: Option<outside::Outside>,
+    /// The question of a program from outside that shows all it means.
+    pub(super) spelled: Option<u64>,
     pub(super) setting: Option<Task<()>>,
     grants: Vec<outside::Granted>,
     listener: Option<Task<()>>,
@@ -119,6 +121,7 @@ impl Shell {
     }
     pub(super) fn project_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_agent(window, cx);
+        self.follow_road(cx);
         self.project_workflow(window, cx);
     }
     pub(super) fn project_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -127,6 +130,7 @@ impl Shell {
         self.project_places(cx);
         self.project_pieces(cx);
         self.restore_agent(window, cx);
+        self.follow_road(cx);
         self.restore_map(cx);
         self.project_workflow(window, cx);
         if let Some(id) = self.connected.open_task

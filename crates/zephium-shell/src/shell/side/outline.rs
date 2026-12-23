@@ -119,14 +119,17 @@ impl Shell {
         }
     }
 
-    /// What is kept here. An agent that was put away, or that another went on
-    /// from, is not.
+    /// What lies in the workspace in front, in its order. A program from
+    /// outside is here while it works; what it left stands for itself. An agent
+    /// that was put away, or that another went on from, is not here.
     fn outlined(&self) -> std::borrow::Cow<'_, [CardId]> {
-        let outline = &*self.store.state.canvas.outline;
-        let away = |id: &CardId| self.working.away.contains(id);
-        match outline.iter().any(away) {
-            true => outline.iter().filter(|id| !away(id)).copied().collect(),
-            false => outline.into(),
+        let all = &*self.store.state.canvas.outline;
+        let gone = |id: &CardId| {
+            self.working.away.contains(id) || self.guest(*id).is_some_and(|guest| guest.is_none())
+        };
+        match all.iter().any(gone) {
+            true => all.iter().filter(|id| !gone(id)).copied().collect(),
+            false => all.into(),
         }
     }
 

@@ -364,6 +364,9 @@ impl Shell {
     }
     pub(super) fn track(&self, asked: Asked, quiet: bool, resume: Option<Resume>) -> Ticket {
         let ticket = asked.ticket;
+        if !quiet {
+            self.connected.agent.latest.set(Some(ticket));
+        }
         self.waiting_edits.borrow_mut().push(Waiting {
             asked,
             resume,
@@ -644,7 +647,9 @@ impl Shell {
             && let Some(card) = self.card(id)
         {
             let (rect, of_run) = (card.bounds.rect(), self.is_run_card(card));
-            if of_run {
+            if self.read_for_answer(card) {
+                // It is read where the question stands, and the view stays.
+            } else if of_run {
                 self.follow_card(rect, cx);
             } else {
                 let to = camera::fit(rect.expand(Point::new(24., 24.)), self.area(), 0.3, 1.);

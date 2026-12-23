@@ -273,7 +273,7 @@ impl Worker<'_> {
         &self,
         scope: Scope,
         words: String,
-        selected: &[Selected],
+        (selected, before): (&[Selected], &[String]),
         offered: Option<&[ResourceId]>,
     ) -> Result<Prompt, Error> {
         let mut pictures = vec![];
@@ -282,6 +282,7 @@ impl Worker<'_> {
             return Err(Error::Invalid);
         }
         let mut data = BTreeMap::new();
+        let mut room_left = MAX_CONTEXT_TOTAL_BYTES / 2;
         for s in selected {
             let item = self.card(scope, s.card)?;
             if item.changed != s.changed || data.contains_key(&item.id) {
@@ -356,12 +357,22 @@ impl Worker<'_> {
                 }
                 _ => item.title,
             };
+            // A long one is given as far as it goes, and none past the room.
+            let room = MAX_CONTEXT_ITEM_BYTES.min(room_left);
+            if room < 64 {
+                break;
+            }
+            let value = zephium_core::work::context::truncate(&value, room).0;
             if !safe(&value, MAX_CONTEXT_ITEM_BYTES) {
                 return Err(Error::Invalid);
             }
+            room_left -= value.len();
             data.insert(item.id, value);
         }
         let mut payload = serde_json::json!({"cards":data});
+        if !before.is_empty() {
+            payload["earlier_steps"] = serde_json::json!(before);
+        }
         if let Some(allowed) = offered {
             let mut library = self.library(scope, &words.chars().take(240).collect::<String>())?;
             library.workflows.retain(|flow| allowed.contains(&flow.id));
@@ -388,34 +399,28 @@ impl Worker<'_> {
         })
     }
 
-    /// A task as it goes to the agent it was given to.
-    fn handed(
+    /// A task as it goes to the agent it was given to, without what the person
+    /// took out.
+    fn fitting(
         &self,
         scope: Scope,
-        task: ResourceId,
+        mut words: String,
+        given: Vec<Selected>,
         without: &[Along],
     ) -> Result<(String, Vec<Selected>), Error> {
-        let View::Task(task) = self.read(scope, Query::TaskDetail(task))? else {
-            return Err(Error::Missing);
-        };
-        let mut words = handed::words(&task, without);
         let mut selected = vec![];
         let mut lost = false;
-        let cards = task.context.cards.iter();
-        for card in cards.filter(|c| !without.contains(&Along::Card(**c))) {
-            let one = self.card(scope, *card).map(|item| Selected {
-                card: *card,
-                changed: item.changed,
-                quote: None,
-            });
+        for one in given {
+            if without.contains(&Along::Card(one.card)) {
+                continue;
+            }
             // It may be gone, or be more than an agent may be given.
-            let fits = |one: &Selected| {
-                let alone = std::slice::from_ref(one);
-                self.input(scope, String::from("one"), alone, None).is_ok()
-            };
-            match one.ok().filter(fits) {
-                Some(one) if selected.len() < MAX_CONTEXT_ITEMS => selected.push(one),
-                _ => lost = true,
+            let alone = std::slice::from_ref(&one);
+            let fits = self.input(scope, String::from("one"), (alone, &[]), None);
+            if fits.is_ok() && selected.len() < MAX_CONTEXT_ITEMS {
+                selected.push(one);
+            } else {
+                lost = true;
             }
         }
         if lost {
@@ -431,7 +436,7 @@ impl Worker<'_> {
         &mut self,
         scope: Scope,
         words: String,
-        selected: Vec<Selected>,
+        (selected, before): (Vec<Selected>, Vec<String>),
         provider: agent::Provider,
         offered: Option<Vec<ResourceId>>,
         token: Option<ResourceId>,
@@ -442,7 +447,7 @@ impl Worker<'_> {
         } else {
             first.chars().take(128).collect::<String>()
         };
-        let input = self.input(scope, words, &selected, offered.as_deref())?;
+        let input = self.input(scope, words, (&selected, &before), offered.as_deref())?;
         let cards = selected.iter().map(|s| s.card).collect();
         Ok((
             self.open_session(scope, title, cards, provider, token)?,
@@ -749,15 +754,15 @@ impl Sessions {
             .await
     }
 
-    pub async fn assigned(&mut self, job: Dispatch) -> Result<Session, Error> {
-        let (scope, task) = (job.scope, job.item.task);
+    pub async fn assigned(&mut self, job: Dispatch, given: Message) -> Result<Session, Error> {
+        let scope = job.scope;
         let without = job.item.assignment.without;
         let Doer::Coding { agent, folder } = job.item.assignment.doer else {
             return Err(Error::Invalid);
         };
         let (words, selected) = self
             .product
-            .on_worker(move |w| w.handed(scope, task, &without))
+            .on_worker(move |w| w.fitting(scope, given.words, given.selected, &without))
             .await?;
         let provider = serde_json::from_str(&agent).map_err(|_| Error::Invalid)?;
         let spec = agent::StartSpec {
@@ -773,19 +778,13 @@ impl Sessions {
             #[cfg(target_os = "macos")]
             group_record: None,
         };
-        self.begin(
-            job.scope,
-            spec,
-            Message {
-                words,
-                selected,
-                ..Default::default()
-            },
-            false,
-            None,
-            (true, Some(job.token)),
-        )
-        .await
+        let given = Message {
+            words,
+            selected,
+            ..given
+        };
+        self.begin(scope, spec, given, false, None, (true, Some(job.token)))
+            .await
     }
     pub async fn stop_run(&mut self, run: ResourceId) -> Result<(), Error> {
         let key = self
@@ -813,6 +812,7 @@ impl Sessions {
             queue,
             // Only a session that runs has made something to take back.
             undone: _,
+            before,
         } = initial;
         if queue || (review.is_some() && !matches!(spec.launch, agent::Launch::New { .. })) {
             return Err(Error::Invalid);
@@ -899,7 +899,7 @@ impl Sessions {
             .product
             .on_worker(move |w| {
                 let (key, input) =
-                    w.start_session(scope, words, selected, provider, offered, token)?;
+                    w.start_session(scope, words, (selected, before), provider, offered, token)?;
                 w.records
                     .sessions
                     .get_mut(&key.run)

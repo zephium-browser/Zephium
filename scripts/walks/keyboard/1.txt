@@ -1,0 +1,61 @@
+# The window's shortcuts answer wherever a page, a question or a window went.
+expect shortcuts
+key secondary-t
+expect field open
+type {site}
+key enter
+expect page
+expect typing
+expect shortcuts
+# A page that cannot be opened.
+key secondary-t
+type http://127.0.0.1:9/
+key enter
+expect failed
+expect shortcuts
+key secondary-l
+expect field open
+key escape
+key escape
+expect field shut
+expect shortcuts
+key secondary-y
+expect panel
+key escape
+expect shortcuts
+key secondary-w
+expect cards 1
+expect shortcuts
+# A page that asks something.
+key secondary-t
+type {site}
+key enter
+expect cards 2
+expect page
+page 100 340
+expect asks 1
+key escape
+expect asks 0
+expect shortcuts
+# Two windows, and one of them closed.
+key secondary-n
+arrives
+expect shortcuts
+key secondary-l
+expect field open
+key escape
+expect shortcuts
+window 0
+expect shortcuts
+window 1
+key secondary-shift-w
+window 0
+expect shortcuts
+key secondary-l
+expect field open
+key escape
+key escape
+expect page
+key escape
+expect canvas
+expect shortcuts

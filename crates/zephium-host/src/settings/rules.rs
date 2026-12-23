@@ -45,6 +45,8 @@ pub enum Rule {
     Site(String),
     Skill(String),
     Memory,
+    /// Refusing optional cookies on pages an agent opened for itself.
+    Cookies,
     OtherSites,
     /// A site that is opened as the person whenever they name it.
     AsMe(String),
@@ -61,6 +63,8 @@ pub struct Rules {
     pub sites: BTreeMap<String, Access>,
     disabled: BTreeSet<String>,
     no_memory: bool,
+    #[serde(default)]
+    leaves_cookies: bool,
     #[serde(default)]
     only_listed: bool,
     #[serde(default)]
@@ -84,6 +88,9 @@ impl Rules {
     }
     pub fn memory(&self) -> bool {
         !self.no_memory
+    }
+    pub fn refuses_cookies(&self) -> bool {
+        !self.leaves_cookies
     }
     pub fn other_sites(&self) -> bool {
         !self.only_listed
@@ -161,6 +168,10 @@ impl Rules {
             (Rule::OtherSites, Some(v)) if v != Access::Ask => {
                 self.only_listed = v == Access::Never
             }
+            (Rule::Cookies, Some(v)) if v != Access::Ask => {
+                self.leaves_cookies = v == Access::Never;
+                return Some(());
+            }
             (Rule::Memory, Some(v)) if v != Access::Ask => {
                 self.no_memory = v == Access::Never;
                 return Some(());
@@ -234,6 +245,16 @@ mod tests {
         assert!(r.enters("github.com") && !r.enters("evil.github.com"));
         r.change(site("github.com"), None).unwrap();
         assert!(!r.enters("github.com"));
+    }
+    #[test]
+    fn cookies_are_refused_until_they_say_otherwise() {
+        let before = r#"{"actions":{},"sites":{},"disabled":[],"no_memory":false,"history":[]}"#;
+        let mut r: Rules = serde_json::from_str(before).unwrap();
+        assert!(r.refuses_cookies());
+        assert!(r.change(Rule::Cookies, Some(Access::Ask)).is_none());
+        r.change(Rule::Cookies, Some(Access::Never)).unwrap();
+        let r: Rules = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert!(!r.refuses_cookies());
     }
     #[test]
     fn a_rule_never_grants_irreversible_actions_and_covers_subdomains() {

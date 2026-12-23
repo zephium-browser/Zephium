@@ -19,10 +19,12 @@ const WORKFLOWS: usize = 6;
 
 /// What is given away.
 #[derive(Clone, Copy, PartialEq)]
-pub(in crate::shell::places) enum Whose {
+pub(in crate::shell) enum Whose {
     Task(ResourceId),
     /// A step of a plan that has not begun.
     Step(ResourceId, usize),
+    /// A step of the way the answer on the canvas comes with.
+    Way(usize),
 }
 
 pub(in crate::shell::places) fn folder_name(folder: &Path) -> SharedString {
@@ -80,7 +82,7 @@ impl Shell {
     }
 
     /// Looks once for the coding agents on this machine.
-    pub(in crate::shell::places) fn find_coders(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn find_coders(&mut self, cx: &mut Context<Self>) {
         if self.work.coders.is_some()
             || self.store.link.private
             || !self.is_on(Preference::Outside, true)
@@ -171,6 +173,7 @@ impl Shell {
                     step.assignment.doer = doer;
                 }
             }),
+            Whose::Way(at) => self.on_the_way(Some((vec![at], doer)), false),
         }
     }
 
@@ -203,7 +206,7 @@ impl Shell {
         .detach();
     }
 
-    pub(in crate::shell::places) fn who_menu(&self, what: Whose, cx: &Context<Self>) -> Menu {
+    pub(in crate::shell) fn who_menu(&self, what: Whose, cx: &Context<Self>) -> Menu {
         let look = cx.look();
         let (id, now) = match what {
             Whose::Task(id) => (
@@ -214,6 +217,10 @@ impl Shell {
                 let step = self.plan_steps(plan).and_then(|steps| steps.get(at));
                 (plan, step.map(|step| step.assignment.doer.clone()))
             }
+            Whose::Way(at) => match self.on_the_way_now(at) {
+                Some(step) => step,
+                None => return Menu::new("who-menu", size::menu_wide()),
+            },
         };
         let give = |key: SharedString, name: SharedString, doer: p::Doer| {
             let on = now.as_ref().unwrap_or(&p::Doer::Person) == &doer;
@@ -239,11 +246,12 @@ impl Shell {
         }
         let folder = self.coding_folder(self.workspace_of(id)).or_else(|| {
             // Another step of the same plan has one.
-            let Whose::Step(plan, _) = what else {
-                return None;
+            let steps = match what {
+                Whose::Task(_) => return None,
+                Whose::Step(plan, _) => self.plan_steps(plan)?.clone(),
+                Whose::Way(_) => self.steps_of_the_way(),
             };
-            let mut steps = self.plan_steps(plan)?.iter();
-            steps.find_map(|step| match &step.assignment.doer {
+            steps.iter().find_map(|step| match &step.assignment.doer {
                 p::Doer::Coding { folder, .. } => Some(folder.clone()),
                 _ => None,
             })

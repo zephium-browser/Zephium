@@ -226,6 +226,8 @@ pub struct Message {
     pub selected: Vec<Selected>,
     pub attachments: Vec<Attachment>,
     pub queue: bool,
+    /// What the steps before it came to. Data, as the cards are.
+    pub before: Vec<String>,
     /// The files whose last change the person took back since. No agent finds
     /// that out by itself: it goes on with what it wrote.
     pub undone: Vec<String>,
@@ -487,6 +489,7 @@ impl Sessions {
             queue,
             review,
             undone,
+            before,
         } = message;
         let draft = (!words.contains("://")).then(|| words.clone());
         let Prompt {
@@ -496,7 +499,7 @@ impl Sessions {
             .product
             .on_worker(move |w| {
                 w.session(key)?;
-                w.input(key.scope, words, &selected, None)
+                w.input(key.scope, words, (&selected, &before), None)
             })
             .await?;
         if let Some(told) = took_back(&undone) {

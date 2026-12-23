@@ -216,6 +216,7 @@ mod tests {
     #[test]
     fn what_is_left_out_leaves_the_order_as_it_was() {
         let step = |title: &str, after: Vec<u8>| PlanStep {
+            due: None,
             title: title.into(),
             assignment: Assignment {
                 doer: Doer::Zephium,
