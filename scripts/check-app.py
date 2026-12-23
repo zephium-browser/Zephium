@@ -1,13 +1,15 @@
 """Supervise just this throwaway shell. No desktop automation or screen capture."""
 import ctypes
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import datetime
 import http.server
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -435,6 +437,8 @@ PARTS = {
     "passwords": (),
     "stand": (),
     "feel": (),
+    "walk": (),
+    "everyday": (),
 }
 WINDOWS_VOICE = (
     "voice page releases", "voice repeat", "voice deactivated", "voice minimised", "voice page closed",
@@ -471,6 +475,10 @@ def required_steps(only):
             "page place kept", "page stopped", "page reloaded", "page place restored")
 
 
+# What a line about trouble says, whoever wrote it.
+TROUBLE = ("error", "failed", "refused", "panic", "unavailable", "incomplete", "cannot", "could not", "no longer waits", "timed out")
+
+
 def report(out, log, status, samples, windows, *, camera=True):
     searches = []
     failures, passes, errors, steps = [], [], [], {}
@@ -478,6 +486,9 @@ def report(out, log, status, samples, windows, *, camera=True):
     # WebKit prints this once when a download is refused: no destination means
     # an empty path. The check refuses one download, so a second line counts.
     log = log.replace("sandbox_extension_issue_file failed for : 2 (No such file or directory)\n", "", 1)
+    # A list that asks for a page that fails has its two lines about it, no more.
+    for _ in range(log.count("\nPASS failed\n")):
+        log = re.sub(r"view-create: [^\n]*navigation fail[^\n]*\n", "", log, count=2)
     for line in log.splitlines():
         if re.fullmatch(r"(PASS|FAIL) [a-zA-Z0-9 -]{1,80}", line):
             (passes if line.startswith("PASS ") else failures).append(line[5:])
@@ -490,7 +501,7 @@ def report(out, log, status, samples, windows, *, camera=True):
             steps.setdefault(run, []).append(f"{what} {int(ms) / 1000:.1f} s")
         elif re.match(r"extension [a-p]{32} ", line):
             continue  # What an extension writes about itself.
-        elif any(s in line.lower() for s in ("error", "failed", "refused", "panic", "unavailable", "incomplete", "cannot", "could not", "no longer waits", "timed out")):
+        elif any(s in line.lower() for s in TROUBLE):
             # Keep diagnostics categorical. Never persist URLs, paths or arbitrary site text.
             errors.append(next((term for term in ("panic", "shutdown", "cleanup", "workspace", "policy", "page", "window", "profile") if term in line.lower()), "other"))
     if status != 0:
@@ -625,7 +636,32 @@ def main():
         return int(result or any(f"MEASURE {kind} {name} " not in lines
                                  for kind in ("memory", "end") for name in checkpoints)
                    or any(f"MEASURE pan {name} " not in lines for name in ("forty", "hundred")))
+    if only == "walk":
+        return walked(binary, out, os.environ["ZEPHIUM_CHECK_WALK"].split(os.pathsep))
+    if only == "everyday":
+        failed = 0
+        for walk in sorted((ROOT / "scripts/walks").iterdir()):
+            print("everyday", walk.name, flush=True)
+            failed |= walked(binary, out / walk.name, sorted(map(str, walk.glob("*.txt"))))
+        return failed
     return run(binary, out, windows=only is None)
+
+
+def walked(binary, out, walks):
+    """One start for each list of steps, all on one throwaway profile."""
+    failed = 0
+    with tempfile.TemporaryDirectory(prefix="zw-", dir="/private/tmp" if sys.platform == "darwin" else None) as temp:
+        folder = Path(temp).resolve()
+        token = secrets.token_hex(16)
+        (folder / f"zephium-check-{token}").mkdir(mode=0o700)
+        os.environ.update(ZEPHIUM_BUNDLE_CHECK=token, TMPDIR=f"{folder}/", TMP=str(folder), TEMP=str(folder))
+        # One site for all of them: a page that comes back is still there.
+        with environment(out) as env:
+            for n, steps in enumerate(walks, 1):
+                start = out / str(n)
+                start.mkdir(parents=True)
+                failed |= run(binary, start, env=dict(env, ZEPHIUM_CHECK_WALK=steps, ZEPHIUM_CHECK_OUT=str(start)))
+    return failed
 
 
 # Seconds without a word from the app, and seconds for everything.
@@ -675,6 +711,8 @@ def environment(out, *, camera=True, quit_kind=None, site_type=Site):
         if env.get("ZEPHIUM_CHECK_ONLY") == "extensions":
             env["ZEPHIUM_CHECK_PART"] = "extensions"
             env.setdefault("ZEPHIUM_CHECK_EXTENSIONS", str(ROOT / "target" / "webext-suite"))
+        if env.get("ZEPHIUM_CHECK_ONLY") in ("walk", "everyday"):
+            env["ZEPHIUM_CHECK_PART"] = "walk"
         # A live run searches through the local service; otherwise a recording answers.
         if not ("ZEPHIUM_MODEL_ORIGIN" in env and env.get("ZEPHIUM_SEARCH_ORIGIN") in local):
             env["ZEPHIUM_SEARCH_ORIGIN"] = f"http://127.0.0.1:{site.server_port}"
@@ -692,7 +730,7 @@ def environment(out, *, camera=True, quit_kind=None, site_type=Site):
             other.shutdown()
 
 
-def run(binary, out, sample=None, windows=False, *, camera=True):
+def run(binary, out, sample=None, windows=False, *, camera=True, env=None):
     if os.getenv("ZEPHIUM_CHECK_ONLY") == "quit":
         kind = os.getenv("ZEPHIUM_QUIT_WITH", "nothing")
         if kind not in check_quit.KINDS:
@@ -704,7 +742,7 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
         return report(out, result.log, result.status, {}, None)
     samples = {}
     scenes = threading.Event()
-    with environment(out, camera=camera) as env:
+    with nullcontext(env) if env else environment(out, camera=camera) as env:
         started = time.monotonic()
         # A busy machine is slow but keeps reporting; only silence means a hang.
         heard = [started]
@@ -733,6 +771,10 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
                         # Only the check's own pages and the extensions' are open.
                         if only_extensions and line.startswith("extension"):
                             print(line.rstrip()[:400], flush=True)
+                        # These lists open nothing but the check's own pages.
+                        if env.get("ZEPHIUM_CHECK_ONLY") == "everyday" and not line.startswith(("PASS ", "SEEN ")) \
+                                and any(s in line.lower() for s in TROUBLE):
+                            print("SEEN", line.rstrip()[:400], flush=True)
                         if line.startswith(("SEEN ", "Browser shutdown", "Temporary storage", "Cannot", "Could not")):
                             print(line.rstrip()[:600], flush=True)
                         if sample and scenes.is_set() and line.startswith(("MEASURE ", "PASS ", "FAIL ")):
