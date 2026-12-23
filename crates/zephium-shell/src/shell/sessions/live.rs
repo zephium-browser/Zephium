@@ -36,6 +36,8 @@ pub(in crate::shell) struct Live {
     /// Puts back what its last turn changed.
     /// The way back from the last turn that changed something, and which.
     undo: Option<(Undo, protocol::TurnId)>,
+    /// What was taken back, until it is told so.
+    undone: Vec<String>,
     looking: Option<Task<()>>,
 }
 
@@ -124,6 +126,7 @@ impl Shell {
                     _follow: Some(follow),
                     answering: None,
                     undo: None,
+                    undone: vec![],
                     looking: None,
                 },
             );
@@ -588,6 +591,7 @@ impl Shell {
         }
         let key = live.key;
         let folder = live.folder.clone();
+        let undone = live.undone.clone();
         let idle = self
             .session_layer
             .read(cx)
@@ -621,9 +625,17 @@ impl Shell {
                         attachments: files,
                         queue,
                         review,
+                        undone: undone.clone(),
                     },
                 )
                 .await;
+            if sent.is_ok() {
+                let _ = this.update(cx, |s, _| {
+                    if let Some(live) = s.working.live.get_mut(&card) {
+                        live.undone.retain(|f| !undone.contains(f));
+                    }
+                });
+            }
             let _ = this.update(cx, |s, cx| match sent {
                 Ok(agent::SendDisposition::Started) if changes.is_some() => {
                     s.watch_turn(card, changes, cx);
@@ -706,17 +718,23 @@ impl Shell {
             .update(cx, |l, cx| l.change(card, |w| w.undoes = false, cx));
         cx.spawn(async move |this, cx| {
             let done = tokio::task::spawn_blocking(move || {
-                let many = undo.edits().len();
-                undo.restore().map(|()| many).map_err(|e| e.reason())
+                let names = undo.edits().iter().map(|e| e.path().display().to_string());
+                let names: Vec<_> = names.collect();
+                undo.restore().map(|()| names).map_err(|e| e.reason())
             })
             .await;
             let _ = this.update(cx, |s, cx| {
-                if matches!(done, Ok(Ok(_))) {
+                if let Ok(Ok(names)) = &done {
+                    if let Some(live) = s.working.live.get_mut(&card) {
+                        live.undone.extend(names.iter().cloned());
+                    }
                     s.session_layer
                         .update(cx, |l, cx| l.change(card, |w| w.undone.extend([turn]), cx));
                 }
                 match done {
-                    Ok(Ok(1)) => s.confirmed("One file is as it was before.", cx),
+                    Ok(Ok(names)) if names.len() == 1 => {
+                        s.confirmed("One file is as it was before.", cx)
+                    }
                     Ok(Ok(_)) => s.confirmed("The files are as they were before.", cx),
                     Ok(Err(why)) => s.notice(why, cx),
                     Err(_) => s.notice("This could not be taken back.", cx),

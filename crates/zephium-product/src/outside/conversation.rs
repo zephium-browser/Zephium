@@ -226,6 +226,20 @@ pub struct Message {
     pub selected: Vec<Selected>,
     pub attachments: Vec<Attachment>,
     pub queue: bool,
+    /// The files whose last change the person took back since. No agent finds
+    /// that out by itself: it goes on with what it wrote.
+    pub undone: Vec<String>,
+}
+
+fn took_back(files: &[String]) -> Option<String> {
+    let files: Vec<_> = files.iter().filter(|f| safe(f, 4096)).take(64).collect();
+    let named = serde_json::to_string(&files).ok()?;
+    (!files.is_empty()).then(|| {
+        format!(
+            "The person took back your last change of the files named here. They are as they were \
+             before it. Read them again before you rely on them: {named}\n"
+        )
+    })
 }
 
 /// Subscribe before reading the current tail. On lag replace the tail from
@@ -472,6 +486,7 @@ impl Sessions {
             attachments,
             queue,
             review,
+            undone,
         } = message;
         let draft = (!words.contains("://")).then(|| words.clone());
         let Prompt {
@@ -484,6 +499,9 @@ impl Sessions {
                 w.input(key.scope, words, &selected, None)
             })
             .await?;
+        if let Some(told) = took_back(&undone) {
+            input.about.insert_str(0, &told);
+        }
         let root = self.live.get(&id).ok_or(Error::Missing)?.staging.clone();
         let leases = attach(
             &mut input,

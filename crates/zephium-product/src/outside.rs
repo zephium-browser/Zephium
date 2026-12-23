@@ -811,6 +811,8 @@ impl Sessions {
             review,
             attachments,
             queue,
+            // Only a session that runs has made something to take back.
+            undone: _,
         } = initial;
         if queue || (review.is_some() && !matches!(spec.launch, agent::Launch::New { .. })) {
             return Err(Error::Invalid);

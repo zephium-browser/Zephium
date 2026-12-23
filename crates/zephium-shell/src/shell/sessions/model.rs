@@ -235,8 +235,9 @@ fn plain_name(command: &str) -> Option<String> {
         let does = p.split_ascii_whitespace().next().unwrap_or_default();
         !p.contains('>') && ["", "cd", "head", "tail"].contains(&does)
     };
-    let mut parts = parts(&command).into_iter().filter(|p| !idle(p));
-    let first = parts.next()?;
+    let parts: Vec<_> = parts(&command).into_iter().filter(|p| !idle(p)).collect();
+    // What does something is named before what only looks.
+    let first = parts.iter().find(|p| !looks(p)).or(parts.first())?;
     let plain = |w: &&str| {
         w.len() <= 24
             && !w.contains("//")
@@ -250,9 +251,9 @@ fn plain_name(command: &str) -> Option<String> {
         .take(3)
         .collect();
     let name = (!words.is_empty()).then(|| words.join(" "))?;
-    Some(match parts.next() {
-        Some(_) => format!("{name} and more"),
-        None => name,
+    Some(match parts.len() {
+        1 => name,
+        _ => format!("{name} and more"),
     })
 }
 
@@ -966,6 +967,7 @@ mod tests {
         assert_eq!(name("TOKEN=abc npm test"), "");
         assert_eq!(name("/bin/zsh -lc 'npm run dev'"), "npm run dev");
         assert_eq!(name("node -e 'a(); b()'"), "node");
+        assert_eq!(name("git status && git add a.ts"), "git add a.ts and more");
         assert_eq!(name("node -e 'a()' && rm x"), "node and more");
         for command in [
             "/bin/zsh -lc \"git status --short && rg --files -g '\"'!.git'\"' && cat src/list.ts\"",
