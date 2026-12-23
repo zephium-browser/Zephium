@@ -162,6 +162,11 @@ impl<H: Capture> Check<'_, H> {
                 Some((words, other)) => (words, Some(other)),
                 None => (words, None),
             };
+            // "-words" are such that nobody wrote.
+            let (words, meant) = match words.strip_prefix('-') {
+                Some(words) => (words, Met::Nothing),
+                None => (words, Met::Results),
+            };
             let mut came = self.look_up(n, words).await?;
             // It asks about cookies on a page of its own or over the results,
             // and only once.
@@ -180,7 +185,7 @@ impl<H: Capture> Check<'_, H> {
                 came = self.came_of(n, start).await?;
             }
             println!("SEEN search {n} {came:?}");
-            record(&format!("live search {n}"), came == Met::Results);
+            record(&format!("live search {n}"), came == meant);
             self.pause(1200).await;
             self.picture(&format!("live-{n:02}-d-found"), None).await?;
             match came {
