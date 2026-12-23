@@ -345,6 +345,8 @@ menu_pad = 5
 # How far the pointer goes from where a menu came out under it before letting
 # go takes what is there.
 menu_slop = 6
+# A canvas narrower than this leaves the names off the bar at its foot.
+named_room = 760
 # How wide a menu is: of a few choices, and of things to do with their keys.
 menu_choices = 200
 menu_wide = 220

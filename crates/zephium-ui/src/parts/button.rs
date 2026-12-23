@@ -1,10 +1,11 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, linear_color_stop, linear_gradient, px, App, Background, Div, ElementId, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Point, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    canvas, div, linear_color_stop, linear_gradient, px, App, Background, Bounds, Div, ElementId,
+    Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, RenderOnce, Role,
+    SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
 use super::menu::Tooltip;
@@ -12,8 +13,11 @@ use super::{
     flyout, held, Handler, Held, OpensAt, Pointer, RunMark, RunState, Touch, Turning, Typed, Warm,
 };
 use crate::material::{focus_ring, Edge, Lit, Reach, Relief};
+use crate::movement::Opening;
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{opacity, size, space, text, ActiveLook, Buttons, Depth, Look, Near, Step};
+use crate::tokens::{
+    motion, opacity, size, space, text, ActiveLook, Buttons, Depth, Look, Near, Step,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
@@ -224,6 +228,9 @@ pub struct Button {
     held: Held,
     press: Option<Handler>,
     open: Option<OpensAt>,
+    help: Option<SharedString>,
+    help_above: bool,
+    softly: bool,
 }
 
 held!(Button);
@@ -249,6 +256,9 @@ impl Button {
             held: Held::default(),
             press: None,
             open: None,
+            help: None,
+            help_above: false,
+            softly: false,
         }
     }
 
@@ -332,6 +342,22 @@ impl Button {
         self.press = Some(Rc::new(press));
         self
     }
+    /// What its tooltip says, where its name is not enough. It shows while the
+    /// button is held down too.
+    pub fn help(mut self, words: impl Into<SharedString>) -> Self {
+        self.help = Some(words.into());
+        self
+    }
+    /// Its help stands over it, not at the pointer: it is at the window's foot.
+    pub fn help_above(mut self) -> Self {
+        self.help_above = true;
+        self
+    }
+    /// A sign that changes comes in, rather than being there at once.
+    pub fn softly(mut self) -> Self {
+        self.softly = true;
+        self
+    }
     /// What it opens at a point, on the way down, in place of a press.
     pub fn on_open(
         mut self,
@@ -360,6 +386,10 @@ impl RenderOnce for Button {
             .open
             .as_ref()
             .map(|_| flyout::opener(&self.id, window, cx));
+        let seen = match self.sign {
+            Some(sign) if self.softly => coming(&self.id, sign, window, cx),
+            _ => 1.,
+        };
         // A small ring takes the place of the icon, or of the words where they
         // stand alone. The button stays as wide as it is.
         let ring = self.busy.map(|turning| {
@@ -423,7 +453,7 @@ impl RenderOnce for Button {
                 (None, Some(sign)) if self.makers.is_empty() => el.child(
                     Glyph::new(sign)
                         .size(near.of(self.size.icon()))
-                        .color(paint.sign),
+                        .color(paint.sign.opacity(seen)),
                 ),
                 (None, _) if self.makers.len() == 1 => {
                     el.children(self.makers.first().map(|maker| {
@@ -479,19 +509,65 @@ impl RenderOnce for Button {
             .when(touch.shows_focus(window), |el| {
                 el.child(focus_ring(round, &look))
             });
-        let help =
-            (!self.on && (!self.words || self.help_keys.is_some())).then(|| match self.help_keys {
-                Some(keys) => Tooltip::new(self.name).keys(keys),
-                None => Tooltip::new(self.name),
-            });
-        let el = el.when_some(help, |el, help| {
-            el.tooltip(move |_, cx| help.clone().view(cx))
+        let usual = !self.on && (!self.words || self.help_keys.is_some());
+        let help = self.help.or_else(|| usual.then_some(self.name));
+        let help = help.map(|words| match self.help_keys {
+            Some(keys) => Tooltip::new(words).keys(keys),
+            None => Tooltip::new(words),
         });
+        let el = match help {
+            Some(help) => helped(el, help, self.help_above),
+            None => el,
+        };
         match (self.open, from) {
             (Some(open), Some((spot, records))) => touch.opens(el.child(records), spot, open),
             _ => touch.wire(el, self.press.filter(|_| self.busy.is_none())),
         }
     }
+}
+
+/// Gives `el` its help, at the pointer or over itself.
+fn helped<E: ParentElement + StatefulInteractiveElement>(el: E, help: Tooltip, above: bool) -> E {
+    if !above {
+        return el.tooltip(move |_, cx| help.clone().view(cx));
+    }
+    let at = Rc::new(Cell::new(Bounds::default()));
+    let records = canvas(
+        {
+            let at = at.clone();
+            move |bounds, _, _| at.set(bounds)
+        },
+        |_, _, _, _| (),
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    el.child(records)
+        .tooltip(move |window, cx| help.clone().above(at.get(), window).view(cx))
+}
+
+/// How much of a sign is seen that has taken another's place.
+fn coming(id: &ElementId, sign: Sign, window: &mut Window, cx: &mut App) -> f32 {
+    let state = window.use_keyed_state((id.clone(), "sign"), cx, |_, _| {
+        let opening = Opening::new(motion::menu_seen(), motion::menu_close());
+        (sign, opening.opened())
+    });
+    let reduce = cx.look().reduce_motion;
+    let now = cx.background_executor().now();
+    let (seen, moving) = state.update(cx, |(had, opening), _| {
+        if *had != sign {
+            *had = sign;
+            opening.jump(false);
+            opening.turn(true, reduce);
+        }
+        let moving = opening.step(now);
+        (opening.part(), moving)
+    });
+    if moving {
+        window.request_animation_frame();
+    }
+    seen
 }
 
 /// A button that opens a menu: what is chosen now, and a small arrow.
@@ -505,6 +581,8 @@ pub struct MenuButton {
     open: bool,
     held: Held,
     press: Option<Handler>,
+    help: Option<SharedString>,
+    help_above: bool,
 }
 
 held!(MenuButton);
@@ -520,6 +598,8 @@ impl MenuButton {
             open: false,
             held: Held::default(),
             press: None,
+            help: None,
+            help_above: false,
         }
     }
     pub fn sign(mut self, sign: Sign) -> Self {
@@ -540,6 +620,16 @@ impl MenuButton {
     }
     pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.press = Some(Rc::new(press));
+        self
+    }
+    /// What it chooses, for a tooltip while its menu is away.
+    pub fn help(mut self, words: impl Into<SharedString>) -> Self {
+        self.help = Some(words.into());
+        self
+    }
+    /// Its help stands over it: it is at the window's foot.
+    pub fn help_above(mut self) -> Self {
+        self.help_above = true;
         self
     }
 }
@@ -588,6 +678,10 @@ impl RenderOnce for MenuButton {
             )
             .when(touch.shows_focus(window), |el| {
                 el.child(focus_ring(h / 2., &look))
+            })
+            .map(|el| match self.help.filter(|_| !self.open) {
+                Some(words) => helped(el, Tooltip::new(words), self.help_above),
+                None => el,
             });
         touch.wire(el, self.press)
     }

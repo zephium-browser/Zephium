@@ -728,6 +728,18 @@ pub struct Tooltip {
     keys: Option<SharedString>,
     /// How far from where the renderer puts it.
     by: Point<Pixels>,
+    /// Its middle goes there, not its left edge.
+    centred: bool,
+}
+
+/// Where the renderer puts help that has the height of one line.
+fn renderer_puts(window: &Window) -> Point<Pixels> {
+    let (pointer, high) = (window.mouse_position(), size::control_m());
+    let mut put = pointer + point(px(1.), px(1.));
+    if put.y + high > window.viewport_size().height {
+        put.y = pointer.y - high - px(1.);
+    }
+    put
 }
 
 impl Tooltip {
@@ -737,18 +749,26 @@ impl Tooltip {
             wrap: false,
             keys: None,
             by: Point::default(),
+            centred: false,
         }
     }
     /// At the right of what it is about, not at the pointer. Asked for as it
     /// is about to come.
     pub(in crate::parts) fn beside(mut self, about: Bounds<Pixels>, window: &Window) -> Self {
-        let (pointer, high) = (window.mouse_position(), size::control_m());
-        let mut put = pointer + point(px(1.), px(1.));
-        if put.y + high > window.viewport_size().height {
-            put.y = pointer.y - high - px(1.);
-        }
+        let high = size::control_m();
         let to = point(about.right() + space::s8(), about.center().y - high / 2.);
-        self.by = to - put;
+        self.by = to - renderer_puts(window);
+        self
+    }
+    /// Centred over what it is about, for what stands at the window's foot.
+    /// Asked for as it is about to come.
+    pub(in crate::parts) fn above(mut self, about: Bounds<Pixels>, window: &Window) -> Self {
+        let to = point(
+            about.center().x,
+            about.top() - space::s12() - size::control_m(),
+        );
+        self.by = to - renderer_puts(window);
+        self.centred = true;
         self
     }
     pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
@@ -776,12 +796,22 @@ impl Render for Help {
             window.request_animation_frame();
         }
         let shown = self.arrival.shown();
-        div()
+        let help = div()
+            .id("help")
+            .role(Role::Tooltip)
+            .aria_label(self.words.words.clone())
             .relative()
+            .flex_none()
             .left(self.words.by.x)
             .top(self.words.by.y + motion::menu_rise() / 2. * (shown.way - 1.))
             .opacity(shown.seen)
-            .child(self.words.clone())
+            .child(self.words.clone());
+        // With no width of its own, what it holds reaches as far to one side
+        // as to the other.
+        div()
+            .flex()
+            .when(self.words.centred, |el| el.w_0().justify_center())
+            .child(help)
     }
 }
 
