@@ -786,7 +786,7 @@ function results(engine, tileLimit) {
       '"></form>';
   let answers = "";
   if (engine === "google" && !images && !videos) {
-    try { answers = answerSnapshot(find, listed, sized, thumb); } catch {}
+    try { answers = answerSnapshot(find, listed, sized, thumb, siteMark); } catch {}
   }
   if (answers) pending = 0;
   if (engine === "google" && !images && !videos) {

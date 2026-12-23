@@ -13,6 +13,8 @@ pub struct Flights {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Flight {
     pub airline: String,
+    /// Where it is sold, unless that is the engine itself.
+    pub site: Option<String>,
     /// "Non-stop".
     pub stops: Option<String>,
     /// How long the shortest takes.
@@ -30,9 +32,28 @@ fn own(raw: &str, host: &str, path: &str) -> Option<Url> {
     is_own.then_some(url)
 }
 
+/// A mark the engine draws from its own server, or one that lay in its page.
+fn mark(raw: &str) -> Option<Url> {
+    let drawn = format!("data:{};base64,", zephium_core::icon::RGBA32_MIME);
+    if raw.starts_with(&drawn) && raw.len() <= 8192 {
+        return Url::parse(raw).ok();
+    }
+    own(raw, "www.gstatic.com", "/flights/airline_logos/")
+}
+
+/// The engine's address of an airline's own page, which only leads there.
+const AIRLINE: &str = "/travel/clk/";
+
+/// Whether `url` is of the engine and only leads on to another site.
+pub fn leads_on(url: &Url) -> bool {
+    crate::is_result_redirect(url) || own(url.as_str(), "www.google.com", AIRLINE).is_some()
+}
+
 /// The address holds the days, each written as it is in a letter.
 fn days(url: &Url) -> Vec<Date> {
-    let raw = url.query_pairs().find(|(key, _)| key == "tfs");
+    let raw = url
+        .query_pairs()
+        .find(|(key, _)| matches!(&**key, "tfs" | "w"));
     let raw = raw.map(|(_, raw)| raw.trim_end_matches('=').to_owned());
     let read = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let bytes = raw
@@ -51,24 +72,28 @@ fn days(url: &Url) -> Vec<Date> {
 pub(super) fn read(row: &Value) -> Option<Flights> {
     let all = items(row, "all", 6, |one| {
         let line = text(one, "line", 160)?;
-        let (airline, stops) = match line.split_once(" · ") {
-            Some((airline, stops)) => (airline, Some(stops.to_owned())),
+        let (first, stops) = match line.split_once(" · ") {
+            Some((first, stops)) => (first, Some(stops.to_owned())),
             None => (&*line, None),
+        };
+        // The airline stands over that line, or begins it.
+        let (airline, time) = match text(one, "airline", 96) {
+            Some(airline) => (airline, Some(first.to_owned())),
+            None => (first.to_owned(), text(one, "time", 24)),
         };
         let price = text(one, "price", 48)?;
         let from = price.find(|c: char| c.is_ascii_digit() || "$€£¥₹₩".contains(c))?;
         let logo = one.get("logo").and_then(Value::as_str);
         Some(Flight {
-            airline: airline.to_owned(),
+            airline,
+            site: text(one, "site", 96),
             stops,
-            time: text(one, "time", 24).map(|time| time.trim_end_matches('+').to_owned()),
+            time: time.map(|time| time.trim_end_matches('+').to_owned()),
             price: price[from..].trim().to_owned(),
-            logo: logo.and_then(|raw| own(raw, "www.gstatic.com", "/flights/airline_logos/")),
-            url: own(
-                one.get("url")?.as_str()?,
-                "www.google.com",
-                "/travel/flights",
-            )?,
+            logo: logo.and_then(mark),
+            url: ["/travel/flights", AIRLINE]
+                .iter()
+                .find_map(|path| own(one.get("url")?.as_str()?, "www.google.com", path))?,
         })
     });
     let days = days(&all.first()?.url);

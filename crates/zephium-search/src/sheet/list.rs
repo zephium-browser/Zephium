@@ -85,7 +85,7 @@ impl Sheet {
                 let time = flight.time.as_ref().map(|time| format!("from {time}"));
                 let told = [flight.stops.clone(), time].into_iter().flatten();
                 Page {
-                    site: "Google Flights".into(),
+                    site: flight.site.clone().unwrap_or("Google Flights".into()),
                     icon: flight.logo.clone(),
                     text: Some(told.collect::<Vec<_>>().join(", ")).filter(|told| !told.is_empty()),
                     price: Some(format!("from {}", flight.price)),

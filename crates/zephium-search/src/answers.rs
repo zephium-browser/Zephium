@@ -23,7 +23,7 @@ use zephium_core::search::SearchEngine;
 pub use calculation::Calculation;
 pub use conversion::{Conversion, ConversionKind};
 pub use definition::Definition;
-pub use flight::{Flight, Flights};
+pub use flight::{leads_on, Flight, Flights};
 pub use meet::{Meet, Side};
 pub use panel::{Fact, Panel, PanelKind, Person, Spot, Watch};
 pub use pictures::Seen;

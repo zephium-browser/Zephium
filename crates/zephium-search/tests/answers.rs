@@ -552,6 +552,12 @@ async fn flights_name_their_days_and_marks_of_the_engine_alone() {
         sheet.pages[0].text.as_deref(),
         Some("Non-stop, from 4h 20m")
     );
+    // The airlines' own rows, where the engine has not filled in its own.
+    let sheet = sheet_for("flights harbour island", "airlines").await;
+    assert_eq!((sheet.led, sheet.about.as_deref()), (2, Some(days)));
+    let gull = &sheet.pages[0];
+    assert_eq!((&*gull.site, &*gull.title), ("gullair.example", "Gull Air"));
+    assert_eq!(gull.text.as_deref(), Some("Nonstop, from 4h 20m"));
     // Nobody but the engine is asked for them.
     let away = fixtures(ROWS)["flights"].replace("www.google.com", "flights.example");
     assert!(answers(&away).is_empty());

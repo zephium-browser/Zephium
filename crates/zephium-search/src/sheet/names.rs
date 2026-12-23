@@ -266,18 +266,6 @@ pub fn title(raw: &str, site: &str) -> String {
         }
         title.truncate(at);
     }
-    // Its own address before it: "Harbour.example — history".
-    if let Some((at, between)) = BETWEEN
-        .iter()
-        .filter_map(|b| title.find(b).map(|at| (at, *b)))
-        .min()
-        && !title[..at].contains(' ')
-        && let Some((name, _)) = title[..at].split_once('.')
-        && name.len() > 3
-        && own.contains(&joined(name))
-    {
-        title = capital(&title[at + between.len()..]);
-    }
     // Questions on some sites begin with their subject: "rust - Why does…".
     if joined(site).contains("stack")
         && let Some((tag, rest)) = title.split_once(" - ")
@@ -310,6 +298,17 @@ pub fn title(raw: &str, site: &str) -> String {
             Some((name, rest)) if !name.contains(": ") => format!("{name}: {rest}"),
             _ => title.to_owned(),
         }
+    }
+}
+
+/// The name of a part of `site`. Its address may stand before it, as in
+/// "Harbour.example — history".
+pub(super) fn part(raw: &str, site: &str) -> String {
+    let title = title(raw, site);
+    let mut cuts = BETWEEN.iter().filter_map(|b| title.split_once(b));
+    match cuts.find(|(address, _)| address.contains('.') && !address.contains(' ')) {
+        Some((_, part)) => capital(part),
+        None => title,
     }
 }
 
@@ -626,12 +625,9 @@ fn a_text_is_known_again_and_ends_where_it_ends() {
         title("Harbour Lights Wiki - Fandom", "Harbour Lights Wiki"),
         "Harbour Lights Wiki"
     );
-    assert_eq!(title("Harbour.example — history", "The Harbour"), "History");
+    assert_eq!(part("Harbour.example — history", "Google"), "History");
+    assert_eq!(part("Opening hours - Harbour", "Harbour"), "Opening hours");
     assert_eq!(title("[UK] A first boat", "Forum"), "A first boat");
-    assert_eq!(
-        title("Harbour.example — history", "Papers"),
-        "Harbour.example — history"
-    );
     assert_eq!(playing(["Height", "Réalisateur"].into_iter()), "Avec");
     assert_eq!(playing(std::iter::empty()), "With");
 }

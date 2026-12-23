@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::{names, same, Figure, Jump, Page, Sheet, FIRST_CARDS};
+use crate::words;
 
 /// What a handful of people think is no figure.
 pub(super) const LEAST_VOTES: u64 = 25;
@@ -15,6 +16,8 @@ pub(super) const LEAST_VOTES: u64 = 25;
 const SAID: f32 = 0.4;
 /// The same story in other words shares fewer of them.
 const RETOLD: f32 = 0.35;
+/// So many papers that tell of one event are named.
+const PAPERS: usize = 3;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Good {
@@ -198,7 +201,11 @@ impl Sheet {
             let ways = self.jumps.iter().filter(|jump| jump.note.is_some());
             page.good.words.is_none() && ways.into_iter().any(|jump| same(&jump.name, site))
         };
-        let around = self.pages.split_off(from);
+        let mut around = self.pages.split_off(from);
+        let retold = match self.official {
+            true => gather(&mut around, &self.name),
+            false => Vec::new(),
+        };
         // A second page of a site says little that its first does not.
         let mut sites: Vec<_> = self.pages.iter().map(|page| page.site.clone()).collect();
         let (mut all, mut rest): (Vec<_>, Vec<_>) = around.into_iter().partition(|page| {
@@ -215,6 +222,7 @@ impl Sheet {
                     || (says && !page.good.note.is_empty())
                     || !named(page))
         });
+        rest.splice(0..0, retold);
         // Two make a row where both have something to read, and one alone only
         // where nothing else tells the story.
         if all.len() < 3 {
@@ -222,7 +230,8 @@ impl Sheet {
                 all.into_iter().partition(|page| page.good.words.is_some());
             all = told;
             rest.splice(0..0, bare);
-            if all.len() == 1 && self.words.is_some() {
+            let is_new = |page: &Page| self.official && page.is_story;
+            if all.len() == 1 && self.words.is_some() && !is_new(&all[0]) {
                 rest.splice(0..0, all.drain(..));
             }
         }
@@ -246,7 +255,7 @@ impl Sheet {
         all.extend(rest);
         // A long card among short ones stands in a row of holes. What it is
         // good for stands in its title.
-        let row = all.len().min(FIRST_CARDS);
+        let row = (all.len() - self.behind).min(FIRST_CARDS);
         let long = all[..row].iter().filter(|p| p.good.words.is_some()).count();
         if long > 0 && long * 2 < row {
             all[..end].sort_by_key(|page| named(page));
@@ -272,6 +281,96 @@ impl Sheet {
         }
         self.pages.extend(all);
     }
+}
+
+/// Whether two titles about `thing` tell of one event: two more words of any
+/// weight are in both, whatever their endings.
+fn one_event(a: &str, b: &str, thing: &[String]) -> bool {
+    let told = |title: &str| -> Vec<String> {
+        let mut words = words::tokens(title);
+        words.retain(|w| w.chars().count() > 3 && !thing.iter().any(|t| w.starts_with(&**t)));
+        words
+    };
+    let b = told(b);
+    let alike = |a: &str, b: &str| {
+        let shared = a.chars().zip(b.chars()).take_while(|(a, b)| a == b).count();
+        let least = a.chars().count().min(b.chars().count());
+        shared >= least.saturating_sub(2).max(3)
+    };
+    let shared = told(a)
+        .iter()
+        .filter(|a| b.iter().any(|b| alike(a, b)))
+        .count();
+    shared > 1
+}
+
+/// What several papers tell of one event is told once, with their names. The
+/// others are handed back.
+fn gather(pages: &mut Vec<Page>, name: &str) -> Vec<Page> {
+    let thing = words::tokens(name);
+    let mut events: Vec<(Page, Vec<Page>)> = Vec::new();
+    for page in std::mem::take(pages) {
+        let mut before = events.iter_mut().filter(|_| page.is_story);
+        let same = before
+            .find(|(first, _)| first.is_story && one_event(&first.title, &page.title, &thing));
+        match same {
+            Some((_, others)) => others.push(page),
+            None => events.push((page, Vec::new())),
+        }
+    }
+    let mut retold = Vec::new();
+    for (mut page, mut others) in events {
+        // The plainest title says what happened.
+        let long = |page: &Page| page.title.chars().count();
+        let plain = others
+            .iter_mut()
+            .filter(|page| words::names(&page.title, &thing))
+            .min_by_key(|page| long(page));
+        if let Some(plain) = plain.filter(|plain| long(plain) < long(&page)) {
+            std::mem::swap(plain, &mut page);
+        }
+        let mut sites: Vec<&str> = others.iter().map(|page| &*page.site).collect();
+        sites.dedup();
+        let more = sites.len().saturating_sub(PAPERS);
+        let last = match more {
+            0 => sites.pop().map(str::to_owned),
+            n => Some(format!("{n} more")),
+        };
+        sites.truncate(PAPERS);
+        if let Some(last) = last {
+            let named = match sites.is_empty() {
+                true => last,
+                false => format!("{} and {last}", sites.join(", ")),
+            };
+            page.good.words = Some(format!("Also in {named}."));
+        }
+        pages.push(page);
+        retold.extend(others);
+    }
+    retold
+}
+
+#[test]
+fn an_event_is_told_once_with_the_papers_that_have_it() {
+    let story = |site: &str, title: &str| Page {
+        is_story: true,
+        ..found(site, title, "")
+    };
+    let mut pages = vec![
+        story("Harbour Post", "Nordhem potwierdza wyciek danych klientów"),
+        story("Coast Daily", "Wyciekły dane w sieci Nordhem"),
+        found("Shore Guide", "Nordhem: dane i wyciek", ""),
+        story("Pier News", "Nordhem opens a shop by the sea"),
+        story("Tide", "Polacy mają problem: wyciek danych z Nordhem"),
+    ];
+    let retold = gather(&mut pages, "Nordhem");
+    let sites = |pages: &[Page]| pages.iter().map(|p| p.site.clone()).collect::<Vec<_>>();
+    // The plainest title leads.
+    assert_eq!(sites(&pages), ["Coast Daily", "Shore Guide", "Pier News"]);
+    assert_eq!(sites(&retold), ["Harbour Post", "Tide"]);
+    let words = pages[0].good.words.as_deref();
+    assert_eq!(words, Some("Also in Harbour Post and Tide."));
+    assert_eq!(pages[2].good.words, None);
 }
 
 #[cfg(test)]

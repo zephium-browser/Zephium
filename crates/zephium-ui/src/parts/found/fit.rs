@@ -141,6 +141,12 @@ fn cut(text: &str, end: Option<usize>, prose: bool) -> Option<String> {
         // A single word longer than the place is all there is to show.
         shorten(&mut out);
     }
+    // A clause that has only begun says nothing either: "…, founded by".
+    let begun = |at: &usize| out.len() - at < 28 && at * 5 >= out.len() * 4;
+    if prose && let Some(at) = out.rfind(", ").filter(begun) {
+        out.truncate(at);
+        out.push(GOES_ON);
+    }
     Some(out)
 }
 
@@ -211,7 +217,7 @@ fn a_text_ends_with_a_sentence_or_a_whole_word() {
     assert_eq!(cut(one, None, true), None);
     // None of these ends anything.
     let names = "It was built by G. Eiffel for St. Denis, e.g. Paris, in two years and more";
-    let want = Some("It was built by G. Eiffel for St. Denis, e.g. Paris, in two…");
+    let want = Some("It was built by G. Eiffel for St. Denis, e.g. Paris…");
     assert_eq!(cut(names, end(names, "two ye"), true).as_deref(), want);
     let said = "He called it “the basis of all progress.” Later he went home again";
     let want = Some("He called it “the basis of all progress.”");

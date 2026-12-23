@@ -976,7 +976,7 @@ impl Sheet {
         if record.evidence == Evidence::SiteLink {
             self.jumps.push(Jump {
                 id: item.id.clone(),
-                name: names::title(&item.title, &site),
+                name: names::part(&item.title, &site),
                 note: None,
                 url: item.url.clone(),
                 at: None,

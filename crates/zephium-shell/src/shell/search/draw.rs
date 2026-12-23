@@ -45,7 +45,7 @@ impl SearchLayer {
         if let Some(there) = icon.and_then(|icon| self.reads.still(icon)) {
             return Some(there);
         }
-        if zephium_search::is_result_redirect(url) {
+        if zephium_search::answers::leads_on(url) {
             // The page of results had it with the link.
             return self.reads.still(url);
         }

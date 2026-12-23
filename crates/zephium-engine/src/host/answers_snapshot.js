@@ -1,6 +1,6 @@
 const jsonText = JSON.stringify;
 const noPrototype = Object.setPrototypeOf;
-function answerSnapshot(find, listed, sized, thumb) {
+function answerSnapshot(find, listed, sized, thumb, siteMark) {
   const hidden = hiddenText + ',#tads,#tadsb,[data-text-ad],[data-ad-client],.uEierd,.commercial-unit-desktop-top,a[rel~="sponsored"],[data-type="ad"],[aria-label="Sponsored"],[aria-label="Sponsorisé"],[aria-label="Annonces"],[aria-label="AI Overview"],[data-attrid="wa:/description"]';
   const visible = (el) => el && !within(el, hidden);
   const field = (el, size = 160) => {
@@ -283,7 +283,17 @@ function answerSnapshot(find, listed, sized, thumb) {
     time: read(one, ".PtB31", 24), price: read(one, ".YK0p7d", 48),
     logo: attribute(select(one, ".oYQBg img"), "src") || undefined,
   }));
-  if (flights.length) add({ kind: "flights", all: flights });
+  // Those are filled in only once somebody sees them. The airlines' own pages
+  // stand under them from the start.
+  const sold = flights.length ? flights : list(search, 'a[href^="https://www.google.com/travel/clk/"]:has(.ZhosBf):has(.oYQBg)', 6, (one) => {
+    const rows = apply(many, one, [".oYQBg"]);
+    return {
+      url: prop(one, "href"), airline: read(one, ".ZhosBf", 96), price: read(one, ".YK0p7d", 48),
+      line: field(apply(item, rows, [0])), site: field(apply(item, rows, [1]), 96),
+      logo: siteMark(select(one, "img")) || undefined,
+    };
+  });
+  if (sold.length) add({ kind: "flights", all: sold });
   // Places near by. What stands under the name of each has no names of its
   // own, so it comes as it is, line by line. Pages that sell something look
   // the same, but none of them opens where it is.
