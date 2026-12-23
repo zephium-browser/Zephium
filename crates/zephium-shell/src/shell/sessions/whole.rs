@@ -188,6 +188,7 @@ impl SessionLayer {
         told.extend(self.next(work, s, cx));
         let wide = talk(view.size.x);
         let files = work.files();
+        let undone = !work.undone.is_empty();
         let served_by = work.page;
         let served = served_by.is_some();
         let serves = work.serves.is_some();
@@ -252,6 +253,10 @@ impl SessionLayer {
             );
         let bar = self.stages(whole, files.len(), served_by, serves, cx);
         let inside = match whole.stage {
+            Stage::Changes if files.is_empty() && undone => nothing(
+                "What it changed was taken back. The files are as they were before.",
+                &look,
+            ),
             Stage::Changes if files.is_empty() => nothing(
                 "It has changed nothing yet. What it writes shows up here, line by line.",
                 &look,

@@ -205,13 +205,11 @@ pub(crate) async fn history(
 pub(crate) fn body(v: &V) -> ItemBody {
     match s(v, "type") {
         "userMessage" => ItemBody::User {
-            text: cap(
-                &arr(&v["content"])
-                    .filter_map(|b| b["text"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                TEXT,
-            ),
+            // The words come first. What else is told goes along with them and
+            // was not said by the person.
+            text: arr(&v["content"])
+                .find_map(|b| b["text"].as_str())
+                .map_or_else(String::new, |t| cap(t, TEXT)),
             attachments: vec![],
             handoff: None,
         },
@@ -714,4 +712,18 @@ pub(crate) fn answer(p: &Pending, a: &Answer) -> Result<V, Failure> {
         }
     };
     Ok(json!({"jsonrpc":"2.0","id":p.wire_id,"result":result}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_goes_along_is_not_shown_as_said() {
+        let told = json!({"type":"userMessage","content":[
+            {"type":"text","text":"What does it hold?"},
+            {"type":"text","text":"The person took back your last change."},
+        ]});
+        assert!(matches!(body(&told), ItemBody::User { text, .. } if text == "What does it hold?"));
+    }
 }
