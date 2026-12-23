@@ -246,15 +246,17 @@ impl Shell {
         run: Option<RunState>,
     ) -> SidebarRow {
         let here = Some(workspace.id) == self.workspace();
-        let day = workspace.day;
-        let lead = if day.is_some() {
+        let day = workspace.day.filter(|_| !self.store.link.private);
+        let lead = if workspace.day.is_some() && day.is_none() {
+            Lead::Sign(Sign::Private)
+        } else if day.is_some() {
             Lead::Sign(Sign::Today)
         } else {
             self.workspace_lead(workspace, &name)
         };
         let mut row = SidebarRow::new(workspace_key(workspace.id), name, lead);
-        row.moves = day.is_none();
-        row.described = day.is_none() && workspace.name.is_empty();
+        row.moves = workspace.day.is_none();
+        row.described = workspace.day.is_none() && workspace.name.is_empty();
         row.strong = here;
         row.run = run;
         row.end = day.and_then(|day| short_day(&day.to_string()));
@@ -412,7 +414,7 @@ impl Shell {
             row
         });
         let mut rows: Vec<_> = rows.collect();
-        self.distinguish(&mut rows, &places.active);
+        outline::distinguish(&mut rows, &places.active);
         let space = places
             .spaces
             .iter()

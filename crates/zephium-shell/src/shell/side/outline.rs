@@ -133,38 +133,75 @@ impl Shell {
     }
 }
 
-    pub(super) fn distinguish(&self, rows: &mut [SidebarRow], workspaces: &[WorkspaceRow]) {
-        let mut groups: HashMap<SharedString, Vec<usize>> = HashMap::new();
-        for (i, row) in rows.iter().enumerate() {
-            groups.entry(row.name.clone()).or_default().push(i);
-        }
-        for group in groups.values().filter(|v| v.len() > 1) {
-            let details: Vec<_> = group
-                .iter()
-                .map(|&i| {
-                    let w = &workspaces[i];
-                    let date = w
-                        .opened_ms
-                        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-                        .and_then(|t| {
-                            short_day(&t.to_zoned(jiff::tz::TimeZone::system()).date().to_string())
-                        });
-                    (w.site.clone(), date)
-                })
-                .collect();
-            for (at, &i) in group.iter().enumerate() {
-                let (site, date) = &details[at];
-                let detail = if site.is_some()
-                    && details.iter().filter(|v| v.0 == *site).count() == 1
-                {
-                    site.as_ref().map(|v| self.board.borrow().site_words(v))
-                } else if date.is_some() && details.iter().filter(|v| v.1 == *date).count() == 1 {
-                    date.clone()
-                } else {
-                    Some(format!("{} of {}", at + 1, group.len()).into())
-                };
-                rows[i].end = detail;
-            }
+/// Workspaces that are called the same get the name of a page only one of
+/// them has, or else the day they were opened. What is the same in both is
+/// not counted out.
+pub(super) fn distinguish(rows: &mut [SidebarRow], workspaces: &[WorkspaceRow]) {
+    let mut groups: HashMap<SharedString, Vec<usize>> = HashMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        groups.entry(row.name.clone()).or_default().push(i);
+    }
+    let day = |w: &WorkspaceRow| {
+        let opened = jiff::Timestamp::from_millisecond(w.opened_ms?).ok()?;
+        let day = opened.to_zoned(jiff::tz::TimeZone::system()).date();
+        short_day(&day.to_string())
+    };
+    for (name, group) in groups.iter().filter(|(_, group)| group.len() > 1) {
+        let same = || group.iter().map(|&i| &workspaces[i]);
+        for &i in group {
+            let w = &workspaces[i];
+            let alone = |title: &Arc<str>| {
+                **title != **name && same().filter(|w| w.pages.contains(title)).count() == 1
+            };
+            let page = w.pages.iter().find(|title| alone(title));
+            let own_day =
+                || day(w).filter(|own| same().filter_map(day).filter(|d| d == own).count() == 1);
+            rows[i].end = page.map(|title| title.to_string().into()).or_else(own_day);
         }
     }
+}
+
+#[test]
+fn workspaces_called_the_same_are_told_apart_by_their_pages_and_never_counted() {
+    let day = 86_400_000;
+    let workspace = |pages: &[&str], opened_ms: i64| WorkspaceRow {
+        site: Some("example.com".into()),
+        pages: pages.iter().map(|&page| page.into()).collect(),
+        opened_ms: Some(opened_ms),
+        hint: None,
+        id: WorkspaceId::generate(),
+        space: zephium_core::ids::SpaceId::generate(),
+        name: "Trip".into(),
+        day: None,
+        changed: Default::default(),
+    };
+    let ends = |workspaces: &[WorkspaceRow]| {
+        let row = |w: &WorkspaceRow| {
+            SidebarRow::new(
+                workspace_key(w.id),
+                w.name.clone(),
+                Lead::Sign(Sign::Folder),
+            )
+        };
+        let mut rows: Vec<_> = workspaces.iter().map(row).collect();
+        distinguish(&mut rows, workspaces);
+        rows.into_iter().map(|r| r.end).collect::<Vec<_>>()
+    };
+    let both = [
+        workspace(&["Trip", "Trains", "Lisbon"], day * 400),
+        workspace(&["Trains", "Porto"], day * 400),
+    ];
+    assert_eq!(ends(&both), [Some("Lisbon".into()), Some("Porto".into())]);
+    // Without a page of its own, the day says it, if it says anything.
+    let days = ends(&[
+        workspace(&["Trains"], day * 400),
+        workspace(&["Trains"], day * 404),
+    ]);
+    assert!(days.iter().all(Option::is_some) && days[0] != days[1]);
+    let same = ends(&[
+        workspace(&["Trains"], day * 400),
+        workspace(&["Trains"], day * 400),
+    ]);
+    assert_eq!(same, [None, None]);
+    assert_eq!(ends(&both[..1]), [None]);
 }

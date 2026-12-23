@@ -1783,6 +1783,24 @@ fn different_searches_change_only_the_content_hint() {
 }
 
 #[test]
+fn a_workspace_says_what_its_first_pages_are_called() {
+    let (_dir, mut store, s) = setup();
+    for n in 1..=6 {
+        let page = Intent::Open {
+            content: Open::Page {
+                url: format!("https://{n}.example/"),
+                title: format!("Page {n}"),
+            },
+            origin: Origin::Field,
+        };
+        apply(&mut store, s, day(), page);
+    }
+    let pages = snapshot(&store, s, day()).canvas.unwrap().workspace.pages;
+    let pages: Vec<_> = pages.iter().map(|page| &**page).collect();
+    assert_eq!(pages, ["Page 1", "Page 2", "Page 3", "Page 4"]);
+}
+
+#[test]
 fn names_are_spelled_as_found_and_leave_the_site_out() {
     let (_dir, mut store, mut s) = setup();
     let hint = |store: &ProductStore, s| {

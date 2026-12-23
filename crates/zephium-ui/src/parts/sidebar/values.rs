@@ -330,35 +330,21 @@ impl DropAreas {
     }
 }
 
-/// Names that tell siblings apart: the name, then its kind, then its place.
+/// Names that tell siblings apart: the name, and its kind where two share it.
 pub(crate) fn names<'a>(rows: impl Iterator<Item = (&'a str, &'static str)>) -> Vec<SharedString> {
     let rows: Vec<_> = rows.collect();
     let mut seen: HashMap<&str, usize> = HashMap::new();
-    let mut kinds: HashMap<(&str, &str), usize> = HashMap::new();
-    for (name, kind) in &rows {
+    for (name, _) in &rows {
         *seen.entry(name).or_default() += 1;
-        *kinds.entry((name, kind)).or_default() += 1;
     }
-    let mut nth: HashMap<(&str, &str), usize> = HashMap::new();
-    rows.iter()
-        .map(|&(name, kind)| {
-            if seen[name] == 1 {
-                return name.to_owned().into();
-            }
-            let same = kinds[&(name, kind)];
-            let kinded = if kind.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{name}, {kind}")
-            };
-            if same == 1 {
-                return kinded.into();
-            }
-            let n = nth.entry((name, kind)).or_default();
-            *n += 1;
-            format!("{kinded}, {n} of {same}").into()
-        })
-        .collect()
+    let named = |&(name, kind): &(&str, &str)| {
+        if seen[name] == 1 || kind.is_empty() {
+            name.to_owned().into()
+        } else {
+            format!("{name}, {kind}").into()
+        }
+    };
+    rows.iter().map(named).collect()
 }
 
 /// A shortcut in the platform's words: "⌘\\" or "Ctrl \\".
@@ -393,8 +379,8 @@ mod tests {
                 "Lisbon",
                 "Notes, note",
                 "Notes, page",
-                "Draft, note, 1 of 2",
-                "Draft, note, 2 of 2"
+                "Draft, note",
+                "Draft, note"
             ]
         );
     }

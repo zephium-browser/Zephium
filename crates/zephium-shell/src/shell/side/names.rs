@@ -139,6 +139,9 @@ impl Shell {
     }
 
     pub(in crate::shell) fn name_of(&self, w: &WorkspaceRow) -> SharedString {
+        if w.day.is_some() && self.store.link.private {
+            return self.tr("Private").into();
+        }
         if self.is_day(w.day.is_some()) {
             return self.tr("Today").into();
         }
