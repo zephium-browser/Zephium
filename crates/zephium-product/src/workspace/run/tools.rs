@@ -280,14 +280,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if let Some((url, title)) = &page
             && !own
         {
-            let queries = self.queries.iter().map(String::as_str);
-            let words = std::iter::once(self.state.request.words.as_str());
-            let terms = evidence::Terms::new(words.chain(queries));
-            let said: Vec<&str> = self.found.iter().map(|f| f.1.as_str()).collect();
-            let line = evidence::finding(&text, title, &terms, &said);
-            self.found.push((source, line.clone()));
+            // Its line follows once it was looked for.
+            let line = String::new();
             self.events
                 .push(Event::Finding(item.id, url.clone(), title.clone(), line));
+            self.work.fresh.push((item.id, source));
         }
         self.state.sources.push(Source {
             card: item.id,

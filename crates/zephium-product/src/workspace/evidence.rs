@@ -65,7 +65,7 @@ impl Terms {
 
     /// Whether the site carries the name of what was asked about, so that
     /// whoever makes or decides it speaks there.
-    fn own(&self, url: &Url) -> bool {
+    pub(super) fn own(&self, url: &Url) -> bool {
         let mut labels = site(url).rsplit('.').skip(1);
         let name = match labels.next() {
             // co.uk, com.au
@@ -211,48 +211,6 @@ fn ranked(passages: &[Passage], terms: &Terms, room: usize, mut remaining: usize
     )
 }
 
-/// The one sentence of a page that says most about what was looked for, and
-/// that no page before it said.
-pub(super) fn finding(text: &str, title: &str, terms: &Terms, said: &[&str]) -> String {
-    // Lines of a program say nothing to whoever reads along.
-    let code = |l: &str| {
-        let signs = ["//", "`", "{", "}", "=>", "</", "/>", "()", "::", "_"];
-        signs.iter().any(|s| l.contains(s)) || l.ends_with(';')
-    };
-    let best = text
-        .lines()
-        .flat_map(|line| line.split_inclusive(". "))
-        .map(str::trim)
-        .filter(|l| l.len() >= 8 && !code(l))
-        // Its name stands over it already.
-        .filter(|l| !title.contains(*l) && !said.contains(l))
-        .max_by_key(|l| {
-            let says = 2 * terms.within(l).len();
-            let counts = l.bytes().any(|b| b.is_ascii_digit());
-            // A heading or a button names a thing and says nothing of it.
-            let whole = l.split_whitespace().count() >= 5;
-            let ends = l.ends_with(['.', '!', '?', '。']);
-            // It is read in passing.
-            let short = l.len() <= 140;
-            let score = says
-                + [counts, priced(l), ends, short]
-                    .map(usize::from)
-                    .iter()
-                    .sum::<usize>()
-                + 2 * usize::from(whole);
-            (score, l.len().min(120))
-        });
-    let line = best.unwrap_or_default();
-    if line.len() <= 240 {
-        return line.to_owned();
-    }
-    let head = &line[..line.floor_char_boundary(237)];
-    format!(
-        "{}…",
-        head.rsplit_once(char::is_whitespace).map_or(head, |v| v.0)
-    )
-}
-
 fn joined<'a>(lines: impl Iterator<Item = &'a str>) -> String {
     let mut out = String::new();
     for line in lines {
@@ -342,14 +300,21 @@ pub(super) fn choose(
                     .is_some_and(|rest| rest.ends_with('.'))
         })
     };
+    let words = |h: &Hit| format!("{} {}", h.title, h.said);
+    let names: Vec<usize> = (hits.iter())
+        .map(|h| terms.within(&words(h)).len())
+        .collect();
+    // An engine fills up a list that ran dry with whatever is popular.
+    let least = names.iter().max().copied().unwrap_or(0).div_ceil(3);
     let mut ranked: Vec<(f32, &Hit)> = hits
         .iter()
         .enumerate()
+        .filter(|(i, h)| names[*i] >= least || known(&h.url) || terms.own(&h.url))
         .map(|(i, h)| {
-            let words = format!("{} {}", h.title, h.said);
+            let words = words(h);
             let path = h.url.path().to_ascii_lowercase();
             let mut score = 4. / (1. + i as f32 * 0.35);
-            score += terms.within(&words).len() as f32 * 0.35;
+            score += names[i] as f32 * 0.35;
             score += if priced(&words) { 0.8 } else { 0. };
             score += if known(&h.url) { 4. } else { 0. };
             score += if terms.own(&h.url) { 2. } else { 0. };
@@ -554,26 +519,6 @@ mod tests {
     }
 
     #[test]
-    fn what_is_shown_of_a_page_is_a_sentence_and_no_line_of_a_program() {
-        let page = "Cookieless tracking\n// On Flutter web, set `opt_out_cookies` in your snippet instead\nCounts visits without cookies and costs $9 a month.";
-        let terms = Terms::new(["visits without cookies"].into_iter());
-        assert_eq!(
-            finding(page, "Cookieless tracking", &terms, &[]),
-            "Counts visits without cookies and costs $9 a month."
-        );
-        let two = "Counts visits without cookies.\nCounts visits without cookies in the EU.";
-        assert_eq!(
-            finding(
-                two,
-                "",
-                &terms,
-                &["Counts visits without cookies in the EU."]
-            ),
-            "Counts visits without cookies."
-        );
-    }
-
-    #[test]
     fn a_long_page_keeps_what_answers_the_question_wherever_it_stands() {
         let mut page = vec![Passage {
             heading: true,
@@ -619,6 +564,18 @@ mod tests {
             "https://www.marks-and-spencer.co.uk/"
         ));
         assert!(!own("Is Umami free?", "https://umami.example.com/pricing"));
+    }
+
+    #[test]
+    fn what_an_engine_only_fills_its_list_with_is_not_read() {
+        let list = "City card, price for 48 hours https://a.example.com/card | 48 hours: €24\n\
+            Is the city card worth it? https://b.example.net/worth | The card for 48 hours\n\
+            Convert a price https://money.example.org/rates | Live rates of today\n\
+            A famous player https://wiki.example.org/player | Born in 1985\n";
+        let terms = Terms::new(["City card price 48 hours online"].into_iter());
+        let read = choose(&hits(list), &terms, &[], &[], 9);
+        let sites: Vec<_> = read.iter().map(site).collect();
+        assert_eq!(sites, ["a.example.com", "b.example.net"]);
     }
 
     #[test]

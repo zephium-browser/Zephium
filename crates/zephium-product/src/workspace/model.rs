@@ -156,7 +156,7 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
     if !request.beside && offered.unasked {
         add(
             "ask_person",
-            "Ask them the one thing that only they know and that changes what you make: the address of their site, whom it is for. With your very first calls, beside the searches, and go on with everything that does not hang on it. Not for what you can find, or can choose yourself and say so. One short question, answered in a few words. What they answer comes to you as their words.",
+            "Ask them the one thing that only they know and that changes what you make: the address of their site, whom it is for. With your very first calls, beside the searches, and go on with everything that does not hang on it. Not for what you can find, or can choose yourself and say so, and not for which of two things their words mean: take what most people mean by them, and let your first words name it. One short question, answered in a few words. What they answer comes to you as their words.",
             json!({"question":string}),
         );
     }

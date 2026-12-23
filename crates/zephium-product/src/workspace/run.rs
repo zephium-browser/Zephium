@@ -615,6 +615,8 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             dropped: None,
             called: None,
             found: vec![],
+            glances: 0,
+            early: false,
             noted: std::collections::HashSet::new(),
             told: false,
             written: false,
@@ -925,6 +927,10 @@ pub struct Run<H> {
     /// What was taken from each page for the person to see, so that no two
     /// of them say the same.
     found: Vec<(Citation, String)>,
+    /// How many pages were looked at for that.
+    glances: usize,
+    /// They were shown a short answer already, before the whole one.
+    early: bool,
     /// Blocks already told what was left out of them; telling twice only
     /// starts a loop of republishing.
     noted: std::collections::HashSet<u16>,
