@@ -772,7 +772,7 @@ def run(binary, out, sample=None, windows=False, *, camera=True, env=None):
                         if only_extensions and line.startswith("extension"):
                             print(line.rstrip()[:400], flush=True)
                         # These lists open nothing but the check's own pages.
-                        if env.get("ZEPHIUM_CHECK_ONLY") == "everyday" and not line.startswith(("PASS ", "SEEN ")) \
+                        if env.get("ZEPHIUM_CHECK_ONLY") in ("everyday", "map") and not line.startswith(("PASS ", "SEEN ")) \
                                 and any(s in line.lower() for s in TROUBLE):
                             print("SEEN", line.rstrip()[:400], flush=True)
                         if line.startswith(("SEEN ", "Browser shutdown", "Temporary storage", "Cannot", "Could not")):
