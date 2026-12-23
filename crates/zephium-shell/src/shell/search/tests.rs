@@ -165,6 +165,15 @@ fn searches_about_one_thing_gather_under_the_first() -> anyhow::Result<()> {
     })
 }
 
+/// 1280 across with the sidebar kept, as it first opens.
+#[test]
+fn a_first_window_has_room_for_a_page_beside_the_list() {
+    let breadth = place::breadth(Point::new(882., 700.));
+    assert!(!breadth.is_one());
+    // What is known has no room beside the words, and stands under them.
+    assert_eq!(breadth.known(), None);
+}
+
 #[test]
 fn a_page_beside_the_list_leaves_every_row_where_it_was() -> anyhow::Result<()> {
     with_map(|layer, cx| {
@@ -431,7 +440,7 @@ fn two_searches_stay_together_until_they_are_taken_apart() -> anyhow::Result<()>
         assert_eq!(both, Some([Some(second), Some(first)]));
         assert_eq!(layer.pairs, [[second, first]]);
         let rows = &layer.laid.halves.as_ref().unwrap().pair.rows;
-        assert_eq!(rows[0].share, Some([0.5, 1.]));
+        assert_eq!((rows[0].amounts, rows[0].share), (true, None));
         // One of them alone, and back.
         layer.look_at(1, cx);
         assert_eq!((layer.card(), layer.both().is_none()), (Some(first), true));

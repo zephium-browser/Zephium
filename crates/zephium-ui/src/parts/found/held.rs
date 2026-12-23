@@ -1,6 +1,6 @@
 //! Two things held against each other, one row for each thing that is known
-//! of both. An amount is as long as it is beside the other one, so that how
-//! far they are apart is seen before it is read.
+//! of both. Only where more is better a bar says how much of it there is, as
+//! a bar is read as a judgement.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{div, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window};
@@ -56,7 +56,9 @@ impl RenderOnce for HeldName {
 #[derive(Clone, IntoElement)]
 pub struct Held {
     pub value: SharedString,
-    /// How long an amount is, of all the room there is.
+    /// It is a figure, which is read first.
+    pub amount: bool,
+    /// How much of the best there can be. Nothing where more is not better.
     pub share: Option<f32>,
     /// The other one is the same.
     pub same: bool,
@@ -77,9 +79,9 @@ impl Held {
     const APART: f32 = 8.;
 
     fn step(&self) -> Step {
-        match self.share {
-            Some(_) => text::heading(),
-            None => text::reading(),
+        match self.amount {
+            true => text::heading(),
+            false => text::reading(),
         }
     }
 

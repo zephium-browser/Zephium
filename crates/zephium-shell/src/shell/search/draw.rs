@@ -45,7 +45,7 @@ impl SearchLayer {
         if let Some(there) = icon.and_then(|icon| self.reads.still(icon)) {
             return Some(there);
         }
-        if zephium_search::is_result_redirect(url) {
+        if zephium_search::answers::leads_on(url) {
             // The page of results had it with the link.
             return self.reads.still(url);
         }
@@ -187,6 +187,14 @@ impl SearchLayer {
             Spot::Side(g, i) => match self.laid.sides.get(g)?.0 {
                 kind @ (Beside::Voices | Beside::About) => {
                     let mut row = Self::voice_row(kind.pages(sheet)?.get(i)?, shelf, scale);
+                    row.wide = words;
+                    let name = row.title.clone();
+                    (row.into_any_element(), name)
+                }
+                Beside::Wares => {
+                    let ware = sheet.wares.get(i)?;
+                    let picture = self.picture(ware.picture.as_ref());
+                    let mut row = Self::ware_row(ware, picture, shelf, scale);
                     row.wide = words;
                     let name = row.title.clone();
                     (row.into_any_element(), name)

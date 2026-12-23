@@ -1,11 +1,39 @@
 //! Titles, sites and passages the way a person would write them. A results
 //! page glues names together, repeats the site and cuts in the middle.
 
-use crate::words::{clipped, joined, tidy};
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::words::{capital, clipped, joined, tidy};
 
 /// The longest name of a site that is shown as it is.
 const SITE: usize = 28;
 const BETWEEN: [&str; 7] = [" | ", " - ", " – ", " — ", " · ", " : ", " • "];
+
+/// Where a shop is and how to call it, "Address: … Phone: …", is no passage on
+/// the thing, and mostly another of its shops.
+pub(super) fn is_form(text: &str) -> bool {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:^|[.;,·|•]\s*)\p{Lu}[\p{L} ]{2,18}:\s").expect("a pattern")
+    });
+    NAME.find_iter(text).count() > 1
+}
+
+#[test]
+fn a_form_is_told_from_a_passage() {
+    assert!(is_form(
+        "Address: 1 Example St, Town 12345. Phone: 5550100. Website: a.example"
+    ));
+    assert!(is_form(
+        "Adres: ul. Przykładowa 1, Miasto · Telefon: 555 01 00"
+    ));
+    assert!(!is_form("One thing is sure: it is open. The rest is not."));
+    assert!(!is_form(
+        "Open: Mon to Fri. It sells what you need for a day outside."
+    ));
+    assert!(!is_form(""));
+}
 
 /// Places where people post, rather than pages about something.
 const POSTS: [&str; 10] = [
@@ -84,6 +112,15 @@ pub fn untailed(text: String, title: &str) -> String {
     }
 }
 
+/// An encyclopedia's words without the marks that led to its notes, as in
+/// "Ikea [a]".
+pub fn unnoted(text: &str) -> String {
+    static NOTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r" ?\[(?:[a-z]|[0-9]{1,2})\]").expect("a pattern")
+    });
+    NOTE.replace_all(text, "").into_owned()
+}
+
 /// The words without the name of the encyclopedia they were taken from.
 pub fn unsigned(text: String) -> String {
     match text.rsplit_once(". ") {
@@ -127,6 +164,7 @@ pub(super) fn of_host(raw: &str) -> Option<String> {
     if raw.contains(' ') || !raw.contains('.') {
         return None;
     }
+    let told = raw.trim_start_matches("www.").to_owned();
     let raw = raw.to_lowercase();
     // "en.wikipedia.org" is Wikipedia, in one of its languages.
     let raw = match raw.split_once('.') {
@@ -135,6 +173,11 @@ pub(super) fn of_host(raw: &str) -> Option<String> {
     };
     let url = url::Url::parse(&format!("https://{raw}/")).ok()?;
     let host = url.host_str()?.trim_start_matches("www.");
+    // Nobody reads "xn--skpiec-x0a.pl".
+    let host = match host.contains("xn--") {
+        true => &told,
+        false => host,
+    };
     // Written as more than one word, or known by another name.
     let known = match host {
         "apps.apple.com" => Some("App Store"),
@@ -195,6 +238,13 @@ pub fn site(raw: &str) -> (String, Option<String>) {
 /// A title without its site, which stands beside it, and without decoration.
 pub fn title(raw: &str, site: &str) -> String {
     let mut title = tidy(&letters(raw));
+    // A mark of the ones who wrote it: "[US] Good beginner machine".
+    if let Some((mark, rest)) = title.strip_prefix('[').and_then(|t| t.split_once("] "))
+        && mark.chars().count() <= 12
+        && rest.contains(' ')
+    {
+        title = rest.to_owned();
+    }
     while let Some(at) = title.rfind(" #") {
         if title[at + 2..].contains(' ') {
             break;
@@ -260,6 +310,17 @@ pub fn title(raw: &str, site: &str) -> String {
     }
 }
 
+/// The name of a part of `site`. Its address may stand before it, as in
+/// "Harbour.example — history".
+pub(super) fn part(raw: &str, site: &str) -> String {
+    let title = title(raw, site);
+    let mut cuts = BETWEEN.iter().filter_map(|b| title.split_once(b));
+    match cuts.find(|(address, _)| address.contains('.') && !address.contains(' ')) {
+        Some((_, part)) => capital(part),
+        None => title,
+    }
+}
+
 /// What a title says beyond the `name` of what it is about: of "Inception
 /// (2010) | Cast, reviews and more" that is the second half.
 pub fn more(title: &str, name: &str) -> Option<String> {
@@ -288,16 +349,31 @@ pub fn more(title: &str, name: &str) -> Option<String> {
     if is_name(rest) || !whole && rest.split_whitespace().count() <= 2 {
         return None;
     }
-    let mut letters = rest.chars();
-    let first = letters.next()?;
-    Some(first.to_uppercase().chain(letters).collect())
+    (!rest.is_empty()).then(|| capital(rest))
 }
+
+/// What an engine writes under a page it may not read.
+const SILENT: [&str; 9] = [
+    "No information is available for this page.",
+    "Brak informacji o tej stronie.",
+    "Für diese Seite sind keine Informationen verfügbar.",
+    "Aucune information n'est disponible pour cette page.",
+    "No hay información disponible sobre esta página.",
+    "Nessuna informazione disponibile per questa pagina.",
+    "Não há nenhuma informação disponível para esta página.",
+    "Er is geen informatie beschikbaar over deze pagina.",
+    "Немає інформації про цю сторінку.",
+];
 
 /// What a page says of itself, where it says something: a list of codes or
 /// figures is nothing to read.
 pub fn passage(raw: &str) -> Option<String> {
     let text = tidy(&letters(raw));
     let text = text.trim_start_matches(['•', '·', '-', ' ', '—']);
+    let whole = joined(text);
+    if SILENT.iter().any(|said| joined(said) == whole) {
+        return None;
+    }
     let (mut all, mut read) = (0, 0);
     for word in text.split(' ') {
         all += 1;
@@ -305,7 +381,8 @@ pub fn passage(raw: &str) -> Option<String> {
     }
     // A figure that a word runs into was in a table: "AT&T$799.00Includes".
     static TABLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\p{L}[$€£][0-9]|[$€£][0-9.,]*[0-9]\p{L}").expect("a pattern")
+        regex::Regex::new(r"\p{L}[$€£][0-9]|[$€£][0-9.,]*[0-9]\p{L}|(?:zł|Kč|₴)[0-9]")
+            .expect("a pattern")
     });
     // Many ends and little between them are the cells of a table as well.
     let ends = text.matches(". ").count();
@@ -322,7 +399,10 @@ pub fn passage(raw: &str) -> Option<String> {
     (all >= 5 && read * 2 >= all && !cells && !TABLE.is_match(text)).then(|| {
         // It may break off without saying so.
         if clipped(text) || text.ends_with([',', ';', ':']) {
-            format!("{}…", text.trim_end_matches(['…', '.', ' ', ',', ';', ':']))
+            format!(
+                "{}…",
+                text.trim_end_matches(['…', '.', ' ', ',', ';', ':', '|'])
+            )
         } else {
             text.to_owned()
         }
@@ -530,6 +610,9 @@ fn a_text_is_known_again_and_ends_where_it_ends() {
     assert_eq!(ends("It sells furniture. IKEA."), "It sells furniture.");
     assert_eq!(ends("It sells furniture."), "It sells furniture.");
     assert_eq!(ends("IKEA."), "IKEA.");
+    let noted = "IKEA (or Ikea [a]) was founded in 1943[12] in Sweden.";
+    let plain = "IKEA (or Ikea) was founded in 1943 in Sweden.";
+    assert_eq!(unnoted(noted), plain);
     assert_eq!(service("Google Play Movies & TV"), "Google Play");
     assert_eq!(service("Google Play Films et TV"), "Google Play");
     assert_eq!(
@@ -554,6 +637,9 @@ fn a_text_is_known_again_and_ends_where_it_ends() {
         title("Harbour Lights Wiki - Fandom", "Harbour Lights Wiki"),
         "Harbour Lights Wiki"
     );
+    assert_eq!(part("Harbour.example — history", "Google"), "History");
+    assert_eq!(part("Opening hours - Harbour", "Harbour"), "Opening hours");
+    assert_eq!(title("[UK] A first boat", "Forum"), "A first boat");
     assert_eq!(playing(["Height", "Réalisateur"].into_iter()), "Avec");
     assert_eq!(playing(std::iter::empty()), "With");
 }
@@ -565,6 +651,7 @@ fn an_address_gets_its_name() {
     assert_eq!(name("www.github.com"), "GitHub");
     assert_eq!(name("www.rustfaq.org"), "rustfaq.org");
     assert_eq!(name("doc.rust-lang.org"), "doc.rust-lang.org");
+    assert_eq!(name("www.Łódka.pl"), "Łódka.pl");
 }
 
 #[test]

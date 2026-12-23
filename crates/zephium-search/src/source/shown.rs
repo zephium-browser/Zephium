@@ -19,15 +19,21 @@ pub struct Shown {
 }
 
 /// A small picture that came with the page itself, encoded as it was there.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Still {
     /// What it is asked for by. Nothing lies there.
     pub url: Url,
     pub bytes: std::sync::Arc<[u8]>,
 }
 
+impl std::fmt::Debug for Still {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Still({} bytes)", self.bytes.len())
+    }
+}
+
 impl Still {
-    pub(super) fn new(of: &Url, encoded: &str) -> Option<Self> {
+    pub(crate) fn new(of: &Url, encoded: &str) -> Option<Self> {
         use base64::Engine as _;
         let encoded = ["image/jpeg", "image/png", "image/webp"]
             .iter()
