@@ -513,7 +513,15 @@ fn step(title: &str, pieces: &[Piece]) -> Step {
             _ => {}
         }
     }
-    let words = tidy_lines(&words);
+    let mut words = tidy_lines(&words);
+    // Its name again, as the first thing it says.
+    let name = title.trim_end_matches(['.', '!', ':']);
+    let is_end = |c: char| ".!:\n".contains(c);
+    if let Some(rest) = words.strip_prefix(name).filter(|_| !name.is_empty())
+        && (rest.is_empty() || rest.starts_with(is_end))
+    {
+        words = rest.trim_start_matches(is_end).trim_start().to_owned();
+    }
     Step {
         title: title.to_owned(),
         words,
@@ -529,8 +537,9 @@ fn tidy_lines(lines: &[&str]) -> String {
     }
 }
 
-/// The panel and the last heading before `at`, which say what a way is.
-fn named(pieces: &[Piece], at: usize) -> (String, String) {
+/// The panel and the last heading before `at` that is not `left_out`: they say
+/// what a way is.
+fn named(pieces: &[Piece], at: usize, left_out: fn(&str) -> bool) -> (String, String) {
     let mut depth = 0usize;
     let mut head = String::new();
     for piece in pieces[..at].iter().rev() {
@@ -538,7 +547,9 @@ fn named(pieces: &[Piece], at: usize) -> (String, String) {
             Piece::Close => depth += 1,
             Piece::Open(_) if depth > 0 => depth -= 1,
             Piece::Open(Kind::Panel(name)) => return (name.clone(), head),
-            Piece::Head(_, words) if head.is_empty() && number(words).is_none() => {
+            Piece::Head(_, words)
+                if head.is_empty() && number(words).is_none() && !left_out(words) =>
+            {
                 head.clone_from(words);
             }
             _ => {}
@@ -586,8 +597,18 @@ fn counted(pieces: &[Piece], shared: &[usize]) -> Vec<Way> {
             _ => {}
         }
     }
+    let lists: Vec<usize> = lists(pieces).into_iter().map(|(at, _)| at).collect();
     let mut ways: Vec<(usize, Way)> = vec![];
-    for (_, _, at) in series.iter().filter(|s| s.2.len() >= LEAST) {
+    for (_, before, at) in series.iter().filter(|s| s.2.len() >= LEAST) {
+        // "1. Diamond push-ups" with steps of its own is one of several ways.
+        let holds = |k: usize| {
+            let to = at.get(k + 1).copied().unwrap_or(pieces.len());
+            lists.iter().any(|list| (at[k]..to).contains(list))
+        };
+        let hold = (0..at.len()).filter(|k| holds(*k)).count();
+        if before.is_empty() && hold * 3 >= at.len() * 2 {
+            continue;
+        }
         let parts = parts(pieces, shared, at);
         let title = |i: usize| match &pieces[i] {
             Piece::Head(_, words) | Piece::Words(words, _) => number(words),
@@ -662,12 +683,37 @@ fn parts(pieces: &[Piece], shared: &[usize], at: &[usize]) -> Vec<std::ops::Rang
 
 /// The steps of ordered lists whose items say something themselves.
 fn listed(pieces: &[Piece]) -> Vec<Way> {
+    let lists = lists(pieces).into_iter();
+    chosen(lists.map(|(at, s)| (at, way(pieces, at, s))).collect())
+}
+
+/// A list of what stands under the headings of the page.
+fn is_index(steps: &[Step], pieces: &[Piece]) -> bool {
+    let plain = |words: &str| {
+        let words = number(words).map_or(words, |(.., rest)| rest);
+        words.trim_end_matches([':', '.']).to_lowercase()
+    };
+    let heads: Vec<String> = pieces
+        .iter()
+        .filter_map(|piece| match piece {
+            Piece::Head(_, words) => Some(plain(words)),
+            _ => None,
+        })
+        .collect();
+    let named = |s: &&Step| heads.contains(&plain(&s.words));
+    steps.iter().filter(named).count() * 2 >= steps.len()
+}
+
+fn lists(pieces: &[Piece]) -> Vec<(usize, Vec<Step>)> {
     let mut ways = vec![];
     let mut at = 0;
     while at < pieces.len() {
         // One without an order is meant to be done where its heading says so.
         let is_way = match pieces[at] {
-            Piece::Open(Kind::List { ordered }) => ordered || is_done(&named(pieces, at).1),
+            Piece::Open(Kind::List { ordered }) => {
+                let head = named(pieces, at, |_| false).1;
+                (ordered || is_done(&head)) && !is_cited(&head)
+            }
             _ => false,
         };
         if !is_way {
@@ -699,18 +745,25 @@ fn listed(pieces: &[Piece]) -> Vec<Way> {
         if (LEAST..=MAX_STEPS).contains(&steps.len())
             && says * 3 >= steps.len() * 2
             && leads * 2 < letters
+            && !is_index(&steps, pieces)
         {
-            ways.push((at, way(pieces, at, steps)));
+            ways.push((at, steps));
         }
         at = end + 1;
     }
-    chosen(ways)
+    ways
 }
 
 fn way(pieces: &[Piece], at: usize, steps: Vec<Step>) -> Way {
-    let (panel, head) = named(pieces, at);
+    // "Steps" says nothing of what they are for. The heading over it does.
+    let is_bare = |words: &str| {
+        let is_short = words.split_whitespace().count() <= 3;
+        is_short && (is_done(words) || is_ready(words))
+    };
+    let (panel, head) = named(pieces, at, is_bare);
+    let name = if panel.is_empty() { head } else { panel };
     Way {
-        name: if panel.is_empty() { head } else { panel },
+        name: name.trim_end_matches(':').to_owned(),
         needs: needs_before(pieces, at),
         steps,
     }
@@ -802,6 +855,28 @@ const DONE: &[&str] = &[
     "modo de",
 ];
 
+/// What was read for the page, and is no part of the doing.
+const CITED: &[&str] = &[
+    "reference",
+    "sources",
+    "citation",
+    "bibliogra",
+    "footnote",
+    "źródł",
+    "przypis",
+    "quellen",
+    "literatur",
+    "référence",
+    "fuentes",
+    "referencia",
+    "fonti",
+];
+
+fn is_cited(words: &str) -> bool {
+    let words = words.to_lowercase();
+    words.len() <= 40 && CITED.iter().any(|cited| words.contains(cited))
+}
+
 fn is_done(words: &str) -> bool {
     let words = words.to_lowercase();
     words.len() <= 60 && DONE.iter().any(|done| words.contains(done))
@@ -835,9 +910,11 @@ fn needs_before(pieces: &[Piece], at: usize) -> Vec<String> {
     let mut out = vec![];
     let mut i = head + 1;
     while i < at && !matches!(pieces[i], Piece::Head(..)) {
-        if pieces[i] == Piece::Open(Kind::Item) {
-            let to = closed(pieces, i);
+        let is_item = pieces[i] == Piece::Open(Kind::Item);
+        // One that holds the steps too is no thing to have.
+        if let Some(to) = is_item.then(|| closed(pieces, i)).filter(|to| *to < at) {
             let words = step("", &pieces[i + 1..to]).words.replace('\n', " ");
+            let words = words.trim_end_matches([',', ';']).to_owned();
             if !words.is_empty() && out.len() < MAX_NEEDS {
                 out.push(words);
             }
@@ -1049,7 +1126,7 @@ mod tests {
         assert_eq!(how.ways[0].steps[2].words, "Do the thing number 3.");
         // All in one row, the picture under the heading, and a name to each.
         let flat = "<h1>Boat</h1><h3>Step 1: Fold it</h3><img src=1.png><p>Once along the middle.</p>\
-            <h3>Step 2: Turn it</h3><p>To the other side.</p><h3>Step 3: Open it</h3><img src=3.png>\
+            <h3>Step 2: Turn it</h3><p>Turn it. To the other side.</p><h3>Step 3: Open it</h3><img src=3.png>\
             <p>With both hands.</p><a href=/edit>Edit</a>";
         let how = steps(flat);
         let of = &how.ways[0].steps;
@@ -1058,6 +1135,7 @@ mod tests {
             ("Fold it", "Once along the middle.")
         );
         assert!(of[1].picture.is_none());
+        assert_eq!(of[1].words, "To the other side.");
         assert_eq!(of[2].picture.as_ref().unwrap().path(), "/how/3.png");
         assert_eq!(of[2].words, "With both hands.");
     }
@@ -1087,6 +1165,36 @@ mod tests {
             how.ways[1].steps[2].words,
             "Give it to the clerk there:\nby hand,\nby post."
         );
+    }
+
+    #[test]
+    fn numbered_ways_with_steps_of_their_own_are_ways() {
+        let way = |n: usize, name: &str| {
+            format!(
+                "<h3>{n}. {name}: good for some</h3><p>A few words on why this one is worth it.</p>
+                 <h4>How to do {name}</h4><ol>
+                 <li>Stand with both feet on the line.</li>
+                 <li>Lower the {name} until it stops.</li>
+                 <li>Come back up and begin again.</li></ol>"
+            )
+        };
+        let ways: String = ["planks", "bridges", "swings"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| way(i + 1, name))
+            .collect();
+        let how = steps(&format!(
+            "<h1>The guide</h1>
+             <ol><li>Planks: good for some</li><li>Bridges: good for some</li>
+             <li>Swings: good for some</li></ol>{ways}
+             <h3>References</h3><ol><li>Moor, A. On the plank, its use and its limits.</li>
+             <li>Moor, A. On the bridge, its use and its limits.</li>
+             <li>Moor, A. On the swing, its use and its limits.</li></ol>"
+        ));
+        let names: Vec<_> = how.ways.iter().map(|w| (&*w.name, w.steps.len())).collect();
+        let want = ["planks", "bridges", "swings"].map(|n| (format!("How to do {n}"), 3));
+        let want: Vec<_> = want.iter().map(|(n, c)| (&**n, *c)).collect();
+        assert_eq!(names, want);
     }
 
     #[test]
