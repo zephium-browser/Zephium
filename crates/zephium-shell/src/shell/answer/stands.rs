@@ -328,9 +328,11 @@ impl AnswerLayer {
         let mut way = None;
         if let Some(road) = &road {
             let road = (on.doc.card, &**road);
-            let width = match abreast {
-                true => on.width - super::road::before(on.width) - 16.,
-                false => on.width,
+            let width = match &layout.stands {
+                _ if abreast => on.width - super::road::before(on.width) - 16.,
+                // As wide as the text whose steps they are.
+                Stands::Note { parts, .. } => note::wide(on.width, !parts.is_empty()),
+                _ => super::road::alone(on.width),
             };
             let steps = self.road(road, width, on.sight, cx);
             let steps = self.coming("the-way", steps, on.sight);

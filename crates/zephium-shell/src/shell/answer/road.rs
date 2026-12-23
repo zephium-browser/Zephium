@@ -80,6 +80,11 @@ pub(super) fn before(width: f32) -> f32 {
     width - beside(width) - GAP
 }
 
+/// How wide the steps are where they stand alone.
+pub(super) fn alone(width: f32) -> f32 {
+    width.min(BESIDE.1)
+}
+
 pub(super) fn beside(width: f32) -> f32 {
     (width * 0.556).clamp(BESIDE.0, BESIDE.1).round()
 }
@@ -153,7 +158,7 @@ impl AnswerLayer {
                 .then(|| format!("{done} of {}", road.legs.len()).into()),
             legs,
             foot,
-            width: width.min(BESIDE.1),
+            width,
             scale: s,
         }
     }

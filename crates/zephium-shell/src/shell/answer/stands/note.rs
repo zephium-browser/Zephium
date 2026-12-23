@@ -19,6 +19,14 @@ const MOST: f32 = 1600.;
 /// What stands in one line of a wide place without words beside it.
 const LEAST: f32 = 300.;
 
+/// How wide the words are, with what is seen beside them or alone.
+pub(super) fn wide(width: f32, scenes: bool) -> f32 {
+    match scenes && width >= BESIDE {
+        true => (width * WORDS).round(),
+        false => width.min(LINE),
+    }
+}
+
 /// How each line of a note is written, and what stands there of it.
 fn line_of(line: &str) -> (Step, &str) {
     let step = crate::shell::note::note_step(line);
@@ -65,10 +73,7 @@ impl AnswerLayer {
     ) -> AnyElement {
         let s = on.sight.scale;
         let beside = !parts.is_empty() && on.width >= BESIDE;
-        let wide = match beside {
-            true => (on.width * WORDS).round(),
-            false => on.width.min(LINE),
-        };
+        let wide = wide(on.width, !parts.is_empty());
         let words = match &self.noted {
             // The note itself lies here, as high as what stands in it now.
             Some((_, now)) if on.free => {

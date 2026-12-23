@@ -232,6 +232,8 @@ fn offered(road: &RoadView) -> RoadView {
         leg.made = None;
         leg.line = match leg.who.as_ref() {
             "Codex" | "Claude Code" => "In a folder you choose".into(),
+            // Its day.
+            "You" => continue,
             _ => "".into(),
         };
     }
