@@ -11,6 +11,7 @@ use zephium_core::{
 };
 use zephium_ui::parts::inline::{InputEvent, InputState, TextareaState};
 
+mod ahead;
 mod calendar;
 mod draw;
 mod lines;
@@ -133,12 +134,15 @@ pub(super) struct Planner {
     suggestion: Option<gpui::Task<()>>,
     key: Option<(p::Scope, p::Revision, Date)>,
     page: Option<p::TaskPage>,
+    ahead: ahead::Ahead,
     projects: Vec<p::TaskProject>,
     loading: Option<gpui::Task<()>>,
     scroll: Option<ListState>,
     selected: Vec<ResourceId>,
     anchor: Option<ResourceId>,
     gap: Option<ResourceId>,
+    /// The leaf of a day a task is held over.
+    leaf: Option<usize>,
     command: Option<&'static str>,
     pub(super) paste: Vec<Written>,
     literal: Option<(Range<usize>, String)>,
@@ -606,15 +610,32 @@ impl Shell {
         }
         plan.key = Some(key);
         let query = p::Query::TaskList(plan.list, plan.offset, plan.filter.clone());
+        let after = plan.filter.is_empty() && plan.list == List::Today || plan.list == List::All;
         plan.loading = Some(cx.spawn(async move |weak, cx| {
             let (rows, projects) = futures_util::future::join(
                 super::load(&weak, cx, scope, |link| link.read(query.clone())),
                 super::load(&weak, cx, scope, |link| link.read(p::Query::TaskProjects)),
             )
             .await;
+            // A list with room shows what lies after it.
+            let mut near = [vec![], vec![]];
+            if after {
+                for (rows, list) in near.iter_mut().zip([List::Upcoming, List::Anytime]) {
+                    let query = p::Query::TaskList(list, 0, String::new());
+                    let read = super::load(&weak, cx, scope, |link| link.read(query.clone()));
+                    if let Ok(p::View::TaskList(page)) = read.await {
+                        *rows = page.rows;
+                    }
+                }
+            }
             let _ = weak.update(cx, |s, cx| {
                 let now = s.store.scope();
                 let plan = &mut s.places.planner;
+                let [rows_ahead, loose] = near;
+                plan.ahead = ahead::Ahead {
+                    rows: rows_ahead,
+                    loose,
+                };
                 plan.loading = None;
                 if plan.key != Some(key) || now != (scope, rev) {
                     plan.key = None;
@@ -1492,6 +1513,23 @@ impl Shell {
                 }
             },
         );
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Shell {
+    pub(in crate::shell) fn show_today(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.show_list(List::Today, 0, w, cx);
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl super::PlacesState {
+    pub(in crate::shell) fn lists_upcoming(&self) -> bool {
+        self.planner.list == List::Upcoming
+    }
+    pub(in crate::shell) fn lists_anytime(&self) -> bool {
+        self.planner.list == List::Anytime
     }
 }
 

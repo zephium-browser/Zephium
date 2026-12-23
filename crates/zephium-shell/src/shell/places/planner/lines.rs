@@ -149,6 +149,23 @@ pub(super) fn on_board(plan: &Planner, t: &p::TaskSummary, today: Date) -> bool 
     Group::of(t, plan.list, today) != Some(Group::Later) || plan.turned.contains(&Group::Later)
 }
 
+impl Planner {
+    /// Whether the days after it are to be seen under the list: the day has
+    /// room, and what comes later isn't unfolded in it.
+    pub(super) fn days_ahead(&self, today: Date) -> bool {
+        let here = |t: &&p::TaskSummary| {
+            let group = Group::of(t, self.list, today);
+            !matches!(group, Some(Group::Later | Group::Done))
+        };
+        self.list == List::Today
+            && !self.board
+            && self.offset == 0
+            && self.filter.is_empty()
+            && !self.turned.contains(&Group::Later)
+            && self.rows().iter().filter(here).count() <= super::ahead::SHORT
+    }
+}
+
 pub(super) fn sort(
     rows: &mut [p::TaskSummary],
     list: List,
@@ -161,6 +178,7 @@ pub(super) fn sort(
 
 pub(super) fn lay(plan: &Planner, today: Date) -> Vec<Line> {
     let rows = plan.rows();
+    let ahead = plan.days_ahead(today);
     let mut lines = Vec::with_capacity(rows.len() + 8);
     let mut at = 0;
     while let Some(first) = rows.get(at) {
@@ -172,7 +190,18 @@ pub(super) fn lay(plan: &Planner, today: Date) -> Vec<Line> {
         let open = group
             .as_ref()
             .is_none_or(|g| g.starts_open() != plan.turned.contains(g));
-        if let Some(group) = group.filter(|g| *g != Group::Heading(None)) {
+        if ahead && group == Some(Group::Later) {
+            at += count;
+            continue;
+        }
+        // Under the name of the day its own tasks need no other name.
+        let said = plan.list == List::Today && lines.is_empty();
+        let named = |g: &Group| match g {
+            Group::Heading(None) => false,
+            Group::Day(d) => !(said && *d == today),
+            _ => true,
+        };
+        if let Some(group) = group.filter(named) {
             lines.push(Line::Head { group, count, open });
         }
         if open {
@@ -246,14 +275,14 @@ mod tests {
                 })
                 .collect()
         };
+        assert_eq!(say(&plan), "Now 2: 5 7 Overdue 1: 4 Today 1: 3 Done 2: .");
+        // Unfolded once, what comes later stands in the list again.
+        plan.turned = vec![Group::Later];
         assert_eq!(
             say(&plan),
-            "Now 2: 5 7 Overdue 1: 4 Today 1: 3 Later 1: Done 2: ."
+            "Now 2: 5 7 Overdue 1: 4 Today 1: 3 Later 1: 2 Done 2: ."
         );
         plan.turned = vec![Group::Done, Group::Overdue];
-        assert_eq!(
-            say(&plan),
-            "Now 2: 5 7 Overdue 1: Today 1: 3 Later 1: Done 2: 1 6 ."
-        );
+        assert_eq!(say(&plan), "Now 2: 5 7 Overdue 1: Today 1: 3 Done 2: 1 6 .");
     }
 }
