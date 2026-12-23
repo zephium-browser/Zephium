@@ -64,6 +64,8 @@ public sealed class CaptionCheck {
         {"6 active and inactive captures", "fail - not reached"},
         {"7 current DPI", "fail - not reached"},
         {"8 automation", "fail - not reached"},
+        {"8 restored band", "fail - not reached"},
+        {"8 maximized band", "fail - not reached"},
         {"shutdown", "fail - not reached"}
     };
     CaptionCheck(Process app, string folder) { this.app = app; this.folder = folder; }
@@ -224,6 +226,49 @@ public sealed class CaptionCheck {
         pattern.Invoke();
     }
 
+    void Band() {
+        // Use the actual caption height in physical screen coordinates.
+        // Querying UI Automation can activate the tree on the next frame.
+        Button("Close", 20);
+        Rect client = Client();
+        var root = AutomationElement.FromHandle(Window());
+        var roles = new List<Condition>();
+        foreach (var type in new[] { ControlType.Button, ControlType.Edit, ControlType.TabItem,
+                                     ControlType.ComboBox, ControlType.Hyperlink, ControlType.MenuItem,
+                                     ControlType.CheckBox, ControlType.RadioButton })
+            roles.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, type));
+        var items = root.FindAll(TreeScope.Descendants, new OrCondition(roles.ToArray()));
+        double bottom = client.Top;
+        Point close = Find(20);
+        foreach (AutomationElement item in items) {
+            var c = item.Current;
+            if (c.ProcessId != app.Id || c.IsOffscreen || c.ControlType != ControlType.Button ||
+                c.Name != "Close") continue;
+            var r = c.BoundingRectangle;
+            if (!r.IsEmpty && r.Contains(close.X, close.Y)) bottom = r.Bottom;
+        }
+        Require(bottom > client.Top, "no caption bounds");
+        int clients = 0, captions = 0;
+        var failures = new List<string>();
+        foreach (AutomationElement item in items) {
+            var c = item.Current;
+            if (c.ProcessId != app.Id || c.IsOffscreen) continue;
+            var r = c.BoundingRectangle;
+            if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
+            var p = new Point((int)Math.Floor(r.Left + r.Width / 2), (int)Math.Floor(r.Top + r.Height / 2));
+            if (p.X < client.Left || p.X >= client.Right || p.Y < client.Top || p.Y >= bottom) continue;
+            int hit = Hit(p);
+            int own = c.ControlType != ControlType.Button ? 0 :
+                      c.Name == "Minimize" ? 8 : c.Name == "Maximize" || c.Name == "Restore" ? 9 :
+                      c.Name == "Close" ? 20 : 0;
+            if (hit == 1) clients++;
+            else if (own != 0 && hit == own) captions++;
+            else failures.Add(c.ControlType.ProgrammaticName + " at " + p + " hit " + hit);
+        }
+        Require(failures.Count == 0, String.Join(", ", failures));
+        Require(clients > 0 && captions == 3, "incomplete band tree");
+    }
+
     void Probe() {
         var before = SetThreadDpiAwarenessContext(new IntPtr(-4));
         try {
@@ -249,6 +294,7 @@ public sealed class CaptionCheck {
                 uint dpi = GetDpiForWindow(Window());
                 Require(dpi > 0 && Find(8).X < Find(9).X && Find(9).X < Find(20).X, "button order");
             });
+            Check("8 restored band", Band);
             Check("1 snap target and toggle", () => {
                 Point p = Find(9);
                 Send(0xa1, 9, p);
@@ -264,6 +310,7 @@ public sealed class CaptionCheck {
                 Send(0x202, 0, new Point(p.X-client.Left, p.Y-client.Top));
                 Send(0xa2, 9, p);
                 Zoomed(true);
+                Check("8 maximized band", Band);
                 ClickMax(false);
             });
             Check("3 resize", () => {

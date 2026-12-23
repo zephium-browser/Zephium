@@ -28,7 +28,7 @@ impl<H: Capture> Check<'_, H> {
     }
 
     /// When the screen next takes a picture of the window.
-    async fn next_frame(&mut self) -> Result<Instant> {
+    pub(super) async fn next_frame(&mut self) -> Result<Instant> {
         let (tell, heard) = tokio::sync::oneshot::channel();
         self.cx.update(|w, _| {
             w.on_next_frame(move |_, _| {
