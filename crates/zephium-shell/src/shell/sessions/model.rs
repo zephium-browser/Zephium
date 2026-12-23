@@ -119,6 +119,14 @@ pub(in crate::shell) fn said(item: &Item) -> String {
     let Some(name) = plain_name(command) else {
         return words;
     };
+    if let Some(errand) = errand(&name) {
+        return match item.status {
+            ItemStatus::Done => errand[1],
+            ItemStatus::Failed => errand[2],
+            _ => errand[0],
+        }
+        .into();
+    }
     match words.as_str() {
         "Ran a command" => format!("Ran {name}"),
         "Running a command" => match item.status {
@@ -127,6 +135,32 @@ pub(in crate::shell) fn said(item: &Item) -> String {
         },
         _ => words,
     }
+}
+
+/// What one command that everybody knows is for: while it goes on, once it is
+/// over, and where it did not work.
+fn errand(name: &str) -> Option<[&'static str; 3]> {
+    const TESTS: &[&str] = &["test", "tests", "vitest", "jest", "pytest", "nextest"];
+    const BUILDS: &[&str] = &["build", "tsc", "make", "xcodebuild"];
+    const CHECKS: &[&str] = &["lint", "check", "clippy", "eslint", "typecheck", "ruff"];
+    if name.ends_with(" and more") {
+        return None;
+    }
+    let has = |list: &[&str]| name.split([' ', ':']).any(|w| list.contains(&w));
+    Some(match () {
+        _ if has(TESTS) => [
+            "Running the tests",
+            "Ran the tests",
+            "The tests did not pass",
+        ],
+        _ if has(BUILDS) => ["Building it", "Built it", "It could not be built"],
+        _ if has(CHECKS) => [
+            "Checking the code",
+            "Checked the code",
+            "The check found something",
+        ],
+        _ => return None,
+    })
 }
 
 /// The first words of a command, for as long as they are plain ones. A
@@ -159,6 +193,23 @@ fn plain_name(command: &str) -> Option<String> {
         Some(_) => format!("{name} and more"),
         None => name,
     })
+}
+
+/// The sentence that begins the last paragraph, once all of it is there. So it
+/// changes with what is said and not with every word.
+fn saying(markdown: &str) -> Option<String> {
+    let paragraphs = markdown.rsplit("\n\n").map(str::trim);
+    let plain = |p: &&str| p.starts_with(char::is_alphabetic);
+    let said = paragraphs.filter(plain).find_map(|p| {
+        let line = p.lines().next()?;
+        let ends = line
+            .match_indices(['.', '!', '?', ':'])
+            .map(|(at, _)| at + 1);
+        let mut ends = ends.filter(|at| line[*at..].starts_with(' ') || *at == line.len());
+        ends.next().map(|at| &line[..at])
+    })?;
+    let said = said.trim_end_matches(['.', ':']).replace(['*', '`'], "");
+    Some(said.chars().take(96).collect())
 }
 
 /// A stretch of a turn, in its order.
@@ -477,12 +528,35 @@ impl Work {
         }
     }
 
-    /// The thing it is at right now.
+    /// The thing it is at right now. Where it writes, what it says; where it
+    /// thinks, what it did last.
     fn doing(&self) -> SharedString {
+        let acts = |i: &&Item| {
+            !matches!(
+                i.body,
+                ItemBody::User { .. }
+                    | ItemBody::Agent { .. }
+                    | ItemBody::Reasoning { .. }
+                    | ItemBody::Plan { .. }
+                    | ItemBody::Notice { .. }
+            )
+        };
+        let turn = self.turn();
+        let here = self.items.iter().rev();
+        let here = here.take_while(|i| turn.is_none_or(|t| i.turn == *t));
+        let mut here = here.filter(|i| acts(i) || matches!(i.body, ItemBody::Agent { .. }));
         let live = |i: &&Item| i.status == ItemStatus::Running;
-        match self.items.iter().rfind(live).map(|i| (&i.body, i)) {
-            Some((ItemBody::Agent { .. }, _)) => "Writing".into(),
-            Some((_, item)) => self.did(item).into(),
+        if let Some(item) = here.clone().filter(live).find(acts) {
+            return self.did(item).into();
+        }
+        let last = here.next();
+        if let Some(ItemBody::Agent { markdown }) = last.map(|i| &i.body)
+            && let Some(says) = saying(markdown)
+        {
+            return says.into();
+        }
+        match last.filter(acts).or_else(|| here.find(acts)) {
+            Some(item) => self.did(item).into(),
             None => "Thinking".into(),
         }
     }
@@ -774,6 +848,23 @@ mod tests {
         assert_eq!(name("curl https://a.example; rm -rf dist"), "curl and more");
         assert_eq!(name("npm test 2>&1 | tail -20"), "npm test");
         assert_eq!(name("TOKEN=abc npm test"), "");
+    }
+
+    #[test]
+    fn the_line_says_what_is_said_and_not_that_something_is() {
+        let says = |w| saying(w);
+        assert_eq!(says("I read the li"), None);
+        assert_eq!(
+            says("I read `a.ts` first. Then the rest.").as_deref(),
+            Some("I read a.ts first")
+        );
+        let more = "Three have no date.\n\n```ts\nconst a = 1;\n```\n\nNow I sor";
+        assert_eq!(says(more).as_deref(), Some("Three have no date"));
+        assert_eq!(
+            errand("npm run test").map(|e| e[0]),
+            Some("Running the tests")
+        );
+        assert_eq!(errand("npm test and more"), None);
     }
 
     #[test]

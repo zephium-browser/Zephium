@@ -241,6 +241,10 @@ impl SessionLayer {
             maker: work.maker,
             state: work.mark(self.turning),
             title: work.title.clone(),
+            files: match waits {
+                true => SharedString::default(),
+                false => several(&files),
+            },
             now: match exact.is_empty() {
                 true => work.now(),
                 false => "Wants to run this".into(),
