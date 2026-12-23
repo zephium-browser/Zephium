@@ -1322,6 +1322,31 @@ fn a_page_that_cannot_be_shown_leaves_the_keyboard_to_the_window() -> anyhow::Re
 }
 
 #[test]
+fn a_page_that_fails_once_its_question_is_gone_leaves_no_shortcut_behind() -> anyhow::Result<()> {
+    use super::ask::Question;
+    run(|b| {
+        let (first, _) = pages(b)?;
+        b.update(|s, w, cx| s.open(first, w, cx))?;
+        assert!(hears(b)?);
+        b.update(|s, w, cx| {
+            let sign_in = Question::Credentials {
+                proxy: false,
+                insecure: false,
+                retry: false,
+            };
+            s.ask(first, 1, "a.example".into(), sign_in, w, cx)
+        })?;
+        assert!(hears(b)?);
+        // Refused. The page has the keyboard again as the sheet goes, and is
+        // known to have failed before anything more is drawn.
+        b.update(|s, _, cx| assert!(s.dismiss_question(cx)))?;
+        b.update(|s, _, cx| page_fails(s, first, true, cx))?;
+        assert!(hears(b)?, "on a page that had the keyboard a moment");
+        Ok(())
+    })
+}
+
+#[test]
 fn a_page_without_a_place_on_the_canvas_leaves_no_shortcut_behind() -> anyhow::Result<()> {
     run(|b| {
         let (first, _) = pages(b)?;

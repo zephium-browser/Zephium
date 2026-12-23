@@ -251,6 +251,15 @@ impl Shell {
                 if self.focus.is_focused(window) && self.switcher.is_none() {
                     cx.defer_in(window, Self::return_focus);
                 }
+                // And takes it from a page whose place is taken. One given the
+                // keyboard since the last frame is not missed when it goes.
+                let pages = self.pages.borrow();
+                let mut taken = board.stopped.iter().copied();
+                if let Some(id) = taken.find(|id| pages.has_keyboard(*id, window, cx)) {
+                    cx.defer_in(window, move |s, w, cx| {
+                        s.pages.borrow_mut().blur(id, &s.focus, w, cx)
+                    });
+                }
             }
         }
         if settled {
