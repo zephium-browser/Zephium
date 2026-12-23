@@ -160,6 +160,12 @@ enum Command {
     ),
     Act(Session, Action, oneshot::Sender<Result<(), Error>>),
     TakeBack(Session, oneshot::Sender<Result<bool, Error>>),
+    TookBack(
+        Session,
+        agent::TurnId,
+        Vec<String>,
+        oneshot::Sender<Result<(), Error>>,
+    ),
     Publish(
         Session,
         String,
@@ -312,6 +318,16 @@ impl Outside {
     /// Takes back the last message that still waits. False once all were sent.
     pub async fn take_back(&self, key: Session) -> Result<bool, Error> {
         self.call(|tx| Command::TakeBack(key, tx)).await
+    }
+    /// The files of a turn are as they were before it. Kept with the talk.
+    pub async fn took_back(
+        &self,
+        key: Session,
+        turn: agent::TurnId,
+        files: Vec<String>,
+    ) -> Result<(), Error> {
+        self.call(|tx| Command::TookBack(key, turn, files, tx))
+            .await
     }
     pub async fn act(&self, key: Session, action: Action) -> Result<(), Error> {
         self.call(|tx| Command::Act(key, action, tx)).await
@@ -936,6 +952,9 @@ async fn pump(
             }
             Ok(Err(Input::Command(Command::TakeBack(key, tx)))) => {
                 let _ = tx.send(sessions.take_back(key).await);
+            }
+            Ok(Err(Input::Command(Command::TookBack(key, turn, files, tx)))) => {
+                let _ = tx.send(sessions.took_back(key, turn, files).await);
             }
             Ok(Err(Input::Command(Command::Publish(key, name, bytes, preview, tx)))) => {
                 let result = if visible.active_scope(key.scope) {

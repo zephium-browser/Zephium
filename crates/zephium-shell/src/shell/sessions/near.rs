@@ -242,6 +242,7 @@ impl SessionLayer {
             maker: work.maker,
             state: work.mark(self.turning),
             title: work.title.clone(),
+            free: work.free(),
             files: match waits {
                 true => SharedString::default(),
                 false => several(&files),
@@ -436,6 +437,7 @@ impl SessionLayer {
             maker: work.maker,
             state: work.mark(self.turning),
             title: work.title.clone(),
+            free: work.free(),
             about: work.about(self.chosen == Some(work.card)),
             end: None,
             scale: s,

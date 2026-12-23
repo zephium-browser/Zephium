@@ -149,6 +149,16 @@ pub struct Snapshot {
     small: Arc<RenderImage>,
 }
 
+impl Snapshot {
+    /// One that was kept, and has no larger version.
+    pub fn small(image: RgbaImage) -> Self {
+        Self {
+            detail: None,
+            small: Arc::new(render(image)),
+        }
+    }
+}
+
 /// What a page looked like. The small one is all that stays of it once its
 /// workspace is left, and is still a picture where it is shown there.
 pub fn snapshot(bytes: &[u8]) -> Option<Snapshot> {

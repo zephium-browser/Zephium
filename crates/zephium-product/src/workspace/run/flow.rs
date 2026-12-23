@@ -31,7 +31,7 @@ pub(super) enum Landed {
     Page(Selection, Box<Card>, String, Found, Shown),
     Result(CardId, String, Result<Found>),
     /// The answer read a second time against its pages.
-    Checked(Option<(WorkUsage, Vec<model::review::Fix>)>),
+    Checked(Option<(WorkUsage, model::review::Second)>),
 }
 
 /// What a quick look was at, and what was made of it.
@@ -110,9 +110,9 @@ pub(super) struct Turn {
 async fn reread(
     writer: LeadModel,
     request: WorkModelRequest,
-) -> Option<(WorkUsage, Vec<model::review::Fix>)> {
+) -> Option<(WorkUsage, model::review::Second)> {
     let (usage, text) = told(writer, request, Duration::from_secs(40)).await?;
-    Some((usage, model::review::fixes(&text)))
+    Some((usage, model::review::second(&text)))
 }
 
 /// One reply in words, if it comes in time.
@@ -682,9 +682,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 Ok(())
             }
             Landed::Checked(read) => {
-                if let Some((usage, fixes)) = read {
+                if let Some((usage, second)) = read {
                     self.log(Activity::Model(usage));
-                    self.amend(&fixes).await?;
+                    self.amend(&second).await?;
                 }
                 Ok(())
             }
@@ -1321,7 +1321,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let whole = !self.state.chat.renews;
                 if interrupted && whole && !partial.is_empty() {
                     self.write(&partial).await?;
-                    self.state.chat.page = partial.clone();
                     self.state
                         .chat
                         .messages
@@ -1399,7 +1398,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let kept = chat.filling && !chat.renews && !speech::composes(text);
         if answers && !bare && !kept {
             self.write(text).await?;
-            self.state.chat.page = answer::written::whole(text, 32 * 1024).to_owned();
         }
         if let Some((i, call)) = turn.offer.take() {
             let reply = &mut turn.replies[i];
@@ -1488,6 +1486,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.trace(|| "the table lacks values, looking them up".into());
             self.append_results()?;
             self.state.chat.filling = true;
+            let turns = self.state.chat.took.as_ref().map(|_| speech::TURNS);
+            let ask = ask + turns.unwrap_or_default();
             let ask = vec![WorkModelPart::Text(ask)];
             (self.state.chat.messages).push(WorkModelMessage::User(ask));
             return Ok(());

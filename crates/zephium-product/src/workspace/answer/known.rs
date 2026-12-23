@@ -40,7 +40,22 @@ pub enum Place {
     Known(Known),
     /// The agent's own judgement. It never holds a figure.
     Said(Words),
+    /// Another of the things was measured in this, and this one was not.
+    Open,
     Empty,
+    /// It stands there before its value does, while the agent is at work.
+    Due(Lacking),
+}
+
+/// What a place waits for.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Lacking {
+    /// Its value is about to be written.
+    Written,
+    /// Nothing that was read gives it one, and that is looked for.
+    Sought,
+    /// It has this one, and no page yet that says so.
+    Checked(Words),
 }
 
 /// A number, written one way: 160.000 and 160,000 are the same, and so are
@@ -185,7 +200,7 @@ fn is_free(text: &str) -> bool {
 
 /// The numbers a value stands on, without those that only name something.
 /// One that says only that it is free stands on nothing being asked for it.
-fn sought(text: &str) -> Vec<Figure> {
+pub(super) fn sought(text: &str) -> Vec<Figure> {
     let mut out = figures(text);
     out.retain(|f| !f.named);
     if out.is_empty() && only_free(text) {
@@ -194,7 +209,7 @@ fn sought(text: &str) -> Vec<Figure> {
     out
 }
 
-fn only_free(text: &str) -> bool {
+pub(super) fn only_free(text: &str) -> bool {
     text.split_whitespace().count() <= 2 && is_free(text)
 }
 
@@ -297,12 +312,16 @@ pub(in crate::workspace) fn stated(line: &str, said: &str, asked: &str) -> bool 
         words.map(str::to_lowercase).collect()
     };
     let there = &words(said) | &words(asked);
+    // "27 Dec" says the same as "27 December".
+    let short = |a: &str, b: &str| a.chars().count() >= 3 && b.starts_with(a);
+    let same =
+        |w: &str| there.contains(w) || there.iter().any(|other| short(w, other) || short(other, w));
     // The first word is large wherever a line begins.
     let mut names = (line.split(|c: char| !c.is_alphanumeric()))
         .filter(|w| !w.is_empty())
         .skip(1)
         .filter(|w| w.chars().next().is_some_and(char::is_uppercase));
-    figures(line).iter().all(given) && names.all(|w| there.contains(&w.to_lowercase()))
+    figures(line).iter().all(given) && names.all(|w| same(&w.to_lowercase()))
 }
 
 /// The one amount a value comes to.
@@ -396,6 +415,9 @@ impl Pages<'_> {
         let text = spoken(words);
         if text.is_empty() {
             return Place::Empty;
+        }
+        if measures::is_open(&text) {
+            return Place::Open;
         }
         let known = |mut words: Words, basis| {
             // Every value from a page names it.
@@ -518,7 +540,7 @@ impl Pages<'_> {
     /// Every place of a table but the names. `heads` are the pages of the
     /// things in its head, where they stand there.
     pub(super) fn places(&self, rows: &[Row], heads: &[Citation]) -> Vec<Vec<Place>> {
-        let asked: Vec<i128> = super::numbers(self.request).take(6).collect();
+        let asked: Vec<i128> = super::numbers(&self.request).take(6).collect();
         let columns = rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
         let mut above = vec![Vec::new(); columns];
         rows.iter()

@@ -809,6 +809,18 @@ impl Target {
         Ok(())
     }
 
+    pub(super) fn decorate(&mut self, hwnd: HWND, p: Placement, dpi: f64) {
+        if self.apply_card(current(hwnd), p, dpi).is_err() {
+            let _ = self.release_card();
+            // Let the next frame choose its opaque fallback.
+            CARDS.with_borrow_mut(|cards| {
+                if let Some(stack) = cards.get_mut(&(hwnd.0 as isize)) {
+                    *stack = EMPTY;
+                }
+            });
+        }
+    }
+
     pub(super) fn apply_card(&mut self, stack: Stack, p: Placement, dpi: f64) -> Result<()> {
         let stack = local(stack, p, dpi);
         if stack == EMPTY {

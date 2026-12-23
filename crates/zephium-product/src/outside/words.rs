@@ -257,6 +257,8 @@ impl Reader {
                         pick: None,
                         heads: vec![],
                         told: None,
+                        named: false,
+                        measures: vec![],
                     });
                 }
             }

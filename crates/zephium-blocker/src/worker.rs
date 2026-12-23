@@ -1137,6 +1137,7 @@ fn run_worker(
     let mut persistent = cache
         .as_ref()
         .and_then(|cache| PersistentArtifactCache::open(cache).ok());
+    drop(cache);
     let mut artifacts = ArtifactCache::new(catalog);
     let mut prepared: Option<([u8; 32], ArtifactCache)> = None;
 
@@ -1630,6 +1631,10 @@ fn complete_job(
         return;
     }
     let outcome = if !job.config.enabled {
+        #[cfg(all(windows, feature = "runtime"))]
+        if let Some(cache) = persistent.as_ref() {
+            cache.config.discard_startup();
+        }
         BlockerCompileOutcome::Compiled(allow_all.clone())
     } else {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

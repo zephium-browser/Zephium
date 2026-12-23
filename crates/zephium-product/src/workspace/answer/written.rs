@@ -111,6 +111,16 @@ pub enum Section {
         /// and this is true of all of them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         told: Option<Words>,
+        /// It says what it is of before it is filled in: things to choose from.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        named: bool,
+        /// Which of its values can be drawn, and by what.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        measures: Vec<Drawn>,
+    },
+    /// Why it takes another one than it did at first.
+    Turned {
+        words: Words,
     },
     Items {
         items: Vec<Item>,
@@ -173,14 +183,33 @@ const WORDS: usize = 4096;
 /// What an answer may point at.
 pub(crate) struct Pages<'a> {
     pub(super) sources: &'a [Source],
-    pub(super) request: &'a str,
+    pub(super) request: std::borrow::Cow<'a, str>,
     figures: std::cell::OnceCell<Figures>,
     folded: std::cell::OnceCell<Vec<String>>,
     missing: std::cell::RefCell<Vec<String>>,
     unproven: std::cell::RefCell<Vec<String>>,
-    /// Nothing more comes: what shows no page where things are held against
-    /// each other leaves its place.
-    settled: bool,
+    unlike: std::cell::RefCell<Vec<String>>,
+    pub(super) stage: Stage,
+}
+
+/// How far what is held against each other has come.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Stage {
+    /// What nobody has an answer for leaves its place.
+    #[default]
+    Written,
+    /// It is still being written. Things that were named have their places.
+    Writes,
+    /// What has no value yet is looked for, and its place waits for it.
+    Sought,
+    /// Nothing more comes: what shows no page leaves its place too.
+    Settled,
+}
+
+impl Stage {
+    pub(super) fn waits(self) -> bool {
+        matches!(self, Self::Writes | Self::Sought)
+    }
 }
 
 /// What a form was given and does not rest on a page.
@@ -190,6 +219,8 @@ pub(crate) struct Left {
     pub(crate) missing: Vec<String>,
     /// Said of one of several things, without the words that say so.
     pub(crate) unproven: Vec<String>,
+    /// Words where another of the things has a measured figure.
+    pub(crate) unlike: Vec<String>,
 }
 
 /// Only its letters and figures, so that how something is set, spaced and
@@ -211,35 +242,49 @@ fn folded(text: &str) -> String {
 }
 
 impl<'a> Pages<'a> {
-    pub(crate) fn new(sources: &'a [Source], request: &'a str) -> Self {
+    pub(crate) fn new(
+        sources: &'a [Source],
+        request: impl Into<std::borrow::Cow<'a, str>>,
+    ) -> Self {
         Self {
             sources,
-            request,
+            request: request.into(),
             figures: Default::default(),
             folded: Default::default(),
             missing: Default::default(),
             unproven: Default::default(),
-            settled: false,
+            unlike: Default::default(),
+            stage: Stage::Written,
         }
     }
 
+    fn staged(self, stage: Stage) -> Self {
+        Self { stage, ..self }
+    }
+
     pub(crate) fn settled(self) -> Self {
-        Self {
-            settled: true,
-            ..self
-        }
+        self.staged(Stage::Settled)
+    }
+
+    pub(crate) fn writes(self) -> Self {
+        self.staged(Stage::Writes)
+    }
+
+    pub(crate) fn sought(self) -> Self {
+        self.staged(Stage::Sought)
     }
 
     pub(crate) fn left(self) -> Left {
         Left {
             missing: self.missing.into_inner(),
             unproven: self.unproven.into_inner(),
+            unlike: self.unlike.into_inner(),
         }
     }
 
     /// Whether these are things that pages speak of or that one is to be
     /// chosen from, and not a plan or an idea in the form of a table.
-    fn speak_of(&self, rows: &[Row], heads: &[Citation], pick: Option<u8>) -> bool {
+    pub(super) fn speak_of(&self, rows: &[Row], heads: &[Citation], pick: Option<u8>) -> bool {
         let named = rows.iter().any(|r| r.source > 0) || heads.iter().any(|n| *n > 0);
         let picked = pick.is_some() || rows.iter().any(|r| r.picked);
         (named || picked) && self.sources.iter().any(|s| s.page.is_some())
@@ -299,7 +344,7 @@ impl<'a> Pages<'a> {
     /// All figures on them, gathered when the first is looked for.
     pub(super) fn figures(&self) -> &Figures {
         self.figures
-            .get_or_init(|| Figures::of(self.sources, self.request))
+            .get_or_init(|| Figures::of(self.sources, &self.request))
     }
 
     pub(super) fn get(&self, n: Citation) -> Option<&Source> {
@@ -351,14 +396,14 @@ impl<'a> Pages<'a> {
                     .is_none_or(|c| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '|'))
             })
         };
-        (self.sources.iter().any(|s| stands(&s.text)) || stands(self.request))
+        (self.sources.iter().any(|s| stands(&s.text)) || stands(&self.request))
             .then(|| address.to_owned())
     }
 
     /// The page that carries a sentence cited to `n`, or none. An amount of
     /// money that page does not state is looked for on the others.
     fn carries(&self, n: Citation, sentence: &str) -> Option<Citation> {
-        let holds = |s: &Source| unsourced_amount(sentence, [s], self.request).is_none();
+        let holds = |s: &Source| unsourced_amount(sentence, [s], &self.request).is_none();
         if self.get(n).is_some_and(holds) {
             return Some(n);
         }
@@ -782,7 +827,7 @@ fn fenced(info: &str, body: &str, pages: &Pages) -> Vec<Part> {
             }
             Some(Section::Parts { parts })
         }
-        "each" => match each::read(body, pages) {
+        "each" => match each::read(rest, body, pages) {
             Some(each) => Some(each),
             None => return read(body, pages),
         },
@@ -894,7 +939,7 @@ fn day(date: &str, body: &str, pages: &Pages) -> Vec<Part> {
         events,
     };
     let ctx = Context {
-        request: pages.request,
+        request: &pages.request,
         sources: pages.sources,
         controls: BTreeMap::new(),
         left: 0,
@@ -1016,6 +1061,8 @@ struct Page {
     items: Vec<Words>,
     tasks: bool,
     lists: Vec<bool>,
+    /// The things its table is of, said before the first of them.
+    names: Vec<String>,
     columns: Vec<String>,
     heads: Vec<Citation>,
     across: Option<u8>,
@@ -1046,6 +1093,10 @@ impl Page {
     fn paragraph(&mut self, pages: &Pages) {
         let words = self.line.end(pages);
         if words.is_empty() {
+            return;
+        }
+        if let Some(words) = turned::why(&words) {
+            self.piece(Section::Turned { words });
             return;
         }
         if self.quote {
@@ -1189,8 +1240,13 @@ impl Page {
                     (Some((i, _)), None) => u8::try_from(i).ok(),
                     _ => None,
                 };
-                let own = |c: &Words| cited(c).next().unwrap_or(0);
-                self.heads = heads.iter().map(own).take(8).collect();
+                self.names = heads.first().map(|c| names(&spoken(c))).unwrap_or_default();
+                let named = !self.names.is_empty();
+                let own = |(i, c): (usize, &Words)| match named && i == 0 {
+                    true => 0,
+                    false => cited(c).next().unwrap_or(0),
+                };
+                self.heads = heads.iter().enumerate().map(own).take(8).collect();
                 if self.heads.iter().all(|n| *n == 0) {
                     self.heads.clear();
                 }
@@ -1199,12 +1255,17 @@ impl Page {
                     .map(|c| truncate(&spoken(c), 64).0)
                     .take(8)
                     .collect();
+                if named && let Some(first) = self.columns.first_mut() {
+                    first.clear();
+                }
             }
             Mark::End(TagEnd::TableRow) => self.row(pages),
             Mark::End(TagEnd::Table) => {
                 let mut rows = std::mem::take(&mut self.rows);
-                let columns = std::mem::take(&mut self.columns);
+                let mut columns = std::mem::take(&mut self.columns);
                 let heads = std::mem::take(&mut self.heads);
+                let names = std::mem::take(&mut self.names);
+                rows = in_order(rows, &names, columns.len(), pages);
                 let pick = self
                     .across
                     .take()
@@ -1214,6 +1275,8 @@ impl Page {
                 if rows.iter().filter(|r| r.picked).count() > 1 {
                     rows.iter_mut().for_each(|r| r.picked = false);
                 }
+                let across = pick.is_some() || !heads.is_empty();
+                let measures = measures::taken(&mut columns, &mut rows, across);
                 if !rows.is_empty() {
                     self.piece(Section::Grid {
                         columns,
@@ -1221,6 +1284,8 @@ impl Page {
                         pick,
                         heads,
                         told: None,
+                        named: !names.is_empty(),
+                        measures,
                     });
                 }
             }
@@ -1281,10 +1346,16 @@ pub(crate) fn settled(words: &str) -> (usize, bool) {
     let (mut at, mut end) = (0, 0);
     let mut fence: Option<&str> = None;
     let mut begun = false;
+    // Whether what is being written says first what it is of. Then it stands,
+    // and every line of it that is whole comes into its place.
+    let mut named = false;
+    let mut above = "";
     for line in words.split_inclusive('\n') {
         let from = at;
         at += line.len();
         let text = line.trim();
+        let whole = line.ends_with('\n');
+        let first = !std::mem::replace(&mut above, text).starts_with('|');
         if let Some(name) = text.strip_prefix("```") {
             begun = false;
             fence = match fence {
@@ -1292,7 +1363,12 @@ pub(crate) fn settled(words: &str) -> (usize, bool) {
                     end = at;
                     None
                 }
-                None => Some(name.split_whitespace().next().unwrap_or_default()),
+                None => {
+                    let (kind, rest) = name.split_once(' ').unwrap_or((name, ""));
+                    named = whole && kind == "each" && !names(rest).is_empty();
+                    end = if named { at } else { end };
+                    Some(kind)
+                }
             };
         } else if let Some(name) = fence {
             let next = match name {
@@ -1303,13 +1379,24 @@ pub(crate) fn settled(words: &str) -> (usize, bool) {
                 "note" => text.is_empty() || text.starts_with('#'),
                 "waits" => text.starts_with('[') || text.starts_with("later:"),
                 "days" => true,
+                "each" if named && whole => {
+                    end = at;
+                    false
+                }
                 _ => false,
             };
             if next && std::mem::replace(&mut begun, true) {
                 end = from;
             }
-        } else if line.ends_with('\n') && (text.is_empty() || text.starts_with('#')) {
+        } else if whole && (text.is_empty() || text.starts_with('#')) {
             end = at;
+        } else if whole && text.starts_with('|') {
+            if first {
+                let head = text.trim_start_matches('|').split('|').next();
+                named = !names(head.unwrap_or_default()).is_empty();
+            } else if named {
+                end = at;
+            }
         }
     }
     (end, fence.is_some())
@@ -1380,7 +1467,8 @@ fn guarded(words: &str) -> std::borrow::Cow<'_, str> {
 }
 
 pub(crate) fn read(words: &str, pages: &Pages) -> Vec<Part> {
-    let words = guarded(words);
+    let words = turned::apart(words);
+    let words = guarded(&words);
     let mut page = Page::default();
     for event in Parser::new_ext(&words, options()) {
         page.mark(event, pages);
@@ -1420,36 +1508,54 @@ fn grounded(mut section: Section, pages: &Pages) -> Option<Section> {
             heads,
             pick,
             told: of_all,
+            named,
+            measures,
         } => {
+            measures.retain(|m| measures::given(&m.by, pages));
             if columns.len() < 2 {
                 return Some(section);
             }
             let places = pages.places(rows, heads);
             let proves = of_all.is_none() && pages.speak_of(rows, heads, *pick);
+            let waits = pages.stage.waits() && (proves || *named);
             let mut told = vec![false; columns.len()];
+            if proves {
+                let across = pick.is_some() || !heads.is_empty();
+                let line = |(r, c): (usize, usize)| {
+                    let of = |c: usize| spoken(&rows[r].cells[c]);
+                    format!("{} | {}", of(0), of(c + 1))
+                };
+                let unlike = measures::unlike(&places, across);
+                let mut said = pages.unlike.borrow_mut();
+                said.extend(unlike.into_iter().map(line));
+            }
             for (row, places) in rows.iter_mut().zip(places) {
                 for (i, mut place) in (1..).zip(places) {
                     if proves && let Place::Said(words) = &place {
                         let of = |words: &Words| spoken(words);
                         let line = format!("{} | {}", of(&row.cells[0]), of(words));
                         pages.unproven.borrow_mut().push(line);
-                        if pages.settled {
+                        if pages.stage == Stage::Settled {
                             place = Place::Empty;
                         }
                     }
                     told[i] |= fill(&mut row.cells[i], place, pages);
                 }
             }
+            // Every place that was asked for stays while it is looked for.
+            if waits {
+                return Some(section);
+            }
             if !told.contains(&true) {
                 return None;
             }
-            if pages.settled && of_all.is_none() {
+            if pages.stage == Stage::Settled && of_all.is_none() {
                 lone(&mut told, rows, pick.is_some() || !heads.is_empty());
             }
             // What was asked of every thing and answered for none goes. A
             // thing stays, also when nothing is known of it.
             if pick.is_some() || !heads.is_empty() {
-                rows.retain(|r| r.cells[1..].iter().any(|c| !c.is_empty()));
+                rows.retain(|r| r.cells[1..].iter().any(is_said));
             } else {
                 // What speaks for a thing and what against keep their places.
                 let keeps = |(i, told): (usize, &bool)| i == 0 || *told || of_all.is_some();
@@ -1474,10 +1580,69 @@ fn grounded(mut section: Section, pages: &Pages) -> Option<Section> {
     }
 }
 
+/// The things a head or a fence names, parted by semicolons. A single name is
+/// no list of them.
+pub(super) fn names(words: &str) -> Vec<String> {
+    let name = |part: &str| {
+        let part = part.split('[').next().unwrap_or_default();
+        part.trim().trim_matches(['*', '`']).trim().to_owned()
+    };
+    let names: Vec<String> = words.split(';').map(name).collect();
+    let all = (2..=MOST).contains(&names.len()) && names.iter().all(|n| safe(n, 96));
+    if all {
+        names
+    } else {
+        vec![]
+    }
+}
+
+/// Things that are held against each other are no more than these.
+const MOST: usize = 12;
+
+/// Each in the place its name has, and those named that nothing is written of
+/// yet as long as more is written.
+pub(super) fn in_order(rows: Vec<Row>, names: &[String], wide: usize, pages: &Pages) -> Vec<Row> {
+    if names.is_empty() {
+        return rows;
+    }
+    let same = |row: &Row, name: &str| {
+        folded(&row.cells.first().map(|c| spoken(c)).unwrap_or_default()) == folded(name)
+    };
+    let mut places: Vec<Option<Row>> = names.iter().map(|_| None).collect();
+    let mut other = vec![];
+    for row in rows {
+        let at = names.iter().position(|name| same(&row, name));
+        match at.filter(|at| places[*at].is_none()) {
+            Some(at) => places[at] = Some(row),
+            None => other.push(row),
+        }
+    }
+    // One that is called a little differently is the next that is missing.
+    let mut other = other.into_iter();
+    for place in places.iter_mut().filter(|p| p.is_none()) {
+        *place = other.next();
+    }
+    let writes = pages.stage == Stage::Writes;
+    let empty = |name: &String| {
+        let mut cells = vec![vec![]; wide];
+        cells[0] = vec![Span::Plain(name.clone())];
+        Row {
+            cells,
+            source: 0,
+            picked: false,
+        }
+    };
+    let places = places.into_iter().zip(names);
+    places
+        .filter_map(|(row, name)| row.or_else(|| writes.then(|| empty(name))))
+        .chain(other)
+        .collect()
+}
+
 /// What only one of three things or more has an answer for sets none of them
 /// against another. It goes, as long as something else does.
 fn lone(told: &mut [bool], rows: &mut Vec<Row>, abreast: bool) {
-    let holds = |c: &Words| !c.is_empty();
+    let holds = is_said;
     if abreast {
         let compares = |r: &Row| r.cells[1..].iter().filter(|c| holds(c)).count() > 1;
         if told.len() > 3 && rows.iter().any(compares) {
@@ -1492,6 +1657,11 @@ fn lone(told: &mut [bool], rows: &mut Vec<Row>, abreast: bool) {
     }
 }
 
+/// Whether a cell has a value, and not only that nobody measured one.
+fn is_said(words: &Words) -> bool {
+    !words.is_empty() && !measures::is_open(&spoken(words))
+}
+
 /// Puts what was found in its place, and says whether anything was.
 fn fill(words: &mut Words, place: Place, pages: &Pages) -> bool {
     if place == Place::Empty && !words.is_empty() {
@@ -1500,9 +1670,10 @@ fn fill(words: &mut Words, place: Place, pages: &Pages) -> bool {
     *words = match place {
         Place::Known(known) => known.words().to_vec(),
         Place::Said(words) => words,
-        Place::Empty => vec![],
+        Place::Open => vec![Span::Plain(spoken(words))],
+        Place::Empty | Place::Due(_) => vec![],
     };
-    !words.is_empty()
+    is_said(words)
 }
 
 impl Section {
@@ -1513,6 +1684,7 @@ impl Section {
         match self {
             Self::Title { text } | Self::Heading { text } => safe(text, 240),
             Self::Text { words } => line(words),
+            Self::Turned { words } => line(words) && spoken(words).chars().count() <= turned::LONG,
             Self::List { items, .. } => (1..=64).contains(&items.len()) && items.iter().all(line),
             Self::Facts { items } => {
                 (1..=24).contains(&items.len())
@@ -1524,6 +1696,7 @@ impl Section {
                 pick,
                 heads,
                 told,
+                ..
             } => {
                 let heads = heads.is_empty() || heads.len() == columns.len();
                 heads
@@ -1580,7 +1753,7 @@ impl Section {
         let lines = |items: &[Words]| items.iter().map(|w| plainly(w)).collect::<Vec<_>>();
         match self {
             Self::Title { text } | Self::Heading { text } => text.clone(),
-            Self::Text { words } => plainly(words),
+            Self::Text { words } | Self::Turned { words } => plainly(words),
             Self::List { items, .. } => lines(items).join("\n"),
             Self::Facts { items } => items
                 .iter()
@@ -1821,8 +1994,10 @@ pub(super) mod tests {
 
     /// Reads answers that were written for recorded pages, so that they can
     /// be drawn: `asked.txt`, `page.md` and `pages.json` of every directory
-    /// in `ZEPHIUM_ANSWERS` become its `answer.json`, after what `tools.json`
-    /// holds, where there is one.
+    /// in `ZEPHIUM_ANSWERS`, and `said.txt` where they said more on the way,
+    /// become its `answer.json`, after what `tools.json`
+    /// holds, where there is one. What was written first, in `first.md`, and
+    /// how that was filled become `steps.json`.
     #[test]
     #[ignore = "prepares recorded answers for pictures"]
     fn recorded() {
@@ -1833,6 +2008,8 @@ pub(super) mod tests {
             let (Ok(words), Ok(request)) = (file("page.md"), file("asked.txt")) else {
                 continue;
             };
+            let said = file("said.txt").unwrap_or_default();
+            let request = format!("{request}\n{said}");
             let sources: Vec<Source> =
                 serde_json::from_str(&file("pages.json").expect("pages")).expect("sources");
             let pages = Pages::new(&sources, &request).settled();
@@ -1850,7 +2027,66 @@ pub(super) mod tests {
             blocks.extend((100..).zip(parts).map(|(id, part)| Block { id, part }));
             let answer = serde_json::to_string(&blocks).expect("json");
             std::fs::write(at.join("answer.json"), answer).expect("written");
+            if let Ok(first) = file("first.md") {
+                let steps = steps(&first, &words, &sources, &request);
+                let steps = serde_json::to_string(&steps).expect("json");
+                std::fs::write(at.join("steps.json"), steps).expect("written");
+            }
         }
+    }
+
+    /// Every state of an answer from its first word to its last value, and
+    /// whether all of it was written then.
+    fn steps(
+        first: &str,
+        words: &str,
+        sources: &[Source],
+        request: &str,
+    ) -> Vec<(bool, Vec<Block>)> {
+        let writes = Pages::new(sources, request).writes();
+        let sought = Pages::new(sources, request).sought();
+        let mut answer = Answer::default();
+        let mut steps = vec![];
+        let ends = |text: &str| -> Vec<usize> {
+            let ends = text
+                .match_indices('\n')
+                .map(|(at, _)| settled(&text[..=at]).0);
+            let mut ends: Vec<usize> = ends.collect();
+            ends.dedup();
+            ends
+        };
+        for end in ends(first) {
+            answer.write(read(&first[..end], &writes)).expect("a step");
+            steps.push((false, answer.blocks().to_vec()));
+        }
+        answer.write(read(first, &sought)).expect("the first");
+        steps.push((true, answer.blocks().to_vec()));
+        for end in ends(words) {
+            let new = read(&words[..end], &writes);
+            let new = new.iter().find_map(|part| {
+                match part {
+                    Part::Written { section } => Some(section),
+                    _ => None,
+                }
+                .filter(|s| matches!(s, Section::Grid { .. }))
+            });
+            let mut blocks = answer.blocks().to_vec();
+            let filled = blocks.iter_mut().find_map(|block| match &mut block.part {
+                Part::Written { section } => {
+                    *section = section.filled(new?, &writes)?;
+                    Some(())
+                }
+                _ => None,
+            });
+            if filled.is_some() {
+                let parts = blocks.into_iter().map(|b| b.part).collect();
+                answer.write(parts).expect("a value");
+                steps.push((true, answer.blocks().to_vec()));
+            }
+        }
+        answer.write(read(words, &sought)).expect("all of it");
+        steps.push((true, answer.blocks().to_vec()));
+        steps
     }
 
     #[test]

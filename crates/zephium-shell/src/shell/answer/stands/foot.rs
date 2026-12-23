@@ -183,7 +183,8 @@ impl AnswerLayer {
     /// The pages it rests on in one line, and how it came to them.
     fn rests(&mut self, on: On, cx: &mut Context<Self>) -> Option<Div> {
         let layout = on.doc.stands.as_deref()?;
-        if matches!(layout.stands, Stands::Coming) {
+        // It looks finished under this, and is not before the last value.
+        if layout.open {
             return None;
         }
         let plan = self.plan_of(on.doc);

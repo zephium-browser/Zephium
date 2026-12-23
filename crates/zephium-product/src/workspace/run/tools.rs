@@ -345,7 +345,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.written = false;
                 self.state.chat.filling = self.state.chat.renews;
                 self.events.push(Event::Text(String::new()));
+                self.state.answer.heard(&words);
                 self.state.corrections.push(words);
+                // What it takes now follows from what they said.
+                self.state.chat.took = None;
                 if self.state.asked.as_ref().is_some_and(|a| !a.is_empty()) {
                     self.state.asked = Some(String::new());
                     self.events.push(Event::Asks(String::new()));
@@ -530,6 +533,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     if self.state.corrections.len() >= 16 {
                         return Err(Error::Capacity);
                     }
+                    self.state.answer.heard(&words);
                     self.state.corrections.push(words);
                     self.log(Activity::Corrected);
                 }
@@ -1530,7 +1534,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.events.push(Event::Part(b.clone(), output));
             }
         }
-        self.log(Activity::Part(changed));
+        // A table comes line by line, and is one thing it wrote.
+        if self.state.record.last() != Some(&Activity::Part(changed)) {
+            self.log(Activity::Part(changed));
+        }
         Ok(())
     }
 }

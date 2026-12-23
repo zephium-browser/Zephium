@@ -76,9 +76,14 @@ impl Shell {
     /// Whether anybody else ever did something here. Before that a task says
     /// nothing of giving it away; its menus do.
     pub(super) fn others_help(&self) -> bool {
-        !self.work.given.is_empty()
-            || !self.places.tasks.tasks.is_empty()
-            || self.programs().next().is_some()
+        !self.work.given.is_empty() || self.agent_worked() || self.programs().next().is_some()
+    }
+
+    /// An agent has done something, or is at it. A task of the person's own
+    /// is none of its business.
+    pub(super) fn agent_worked(&self) -> bool {
+        let tasks = &self.places.tasks.tasks;
+        tasks.iter().any(|t| t.agent || t.run)
     }
 
     /// Looks once for the coding agents on this machine.

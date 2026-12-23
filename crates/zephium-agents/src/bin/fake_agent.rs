@@ -122,8 +122,8 @@ fn main() {
         if op["saved_thread"] == true {
             write!(
                 output,
-                "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"native\",\"turns\":",
-                last["id"]
+                "{{\"id\":{},\"result\":{{\"activePermissionProfile\":{{\"id\":{}}},\"thread\":{{\"id\":\"native\",\"turns\":",
+                last["id"], last["params"]["permissions"]
             )
             .unwrap();
             if last["params"]["excludeTurns"] == true {
@@ -143,6 +143,11 @@ fn main() {
             .unwrap()
         }
         if let Some(body) = op.get("reply") {
+            let mut body = body.clone();
+            // The box it was told of is the one it is in.
+            if let Some(named) = last["params"].get("permissions") {
+                body["activePermissionProfile"] = json!({"id": named});
+            }
             writeln!(
                 output,
                 "{}",

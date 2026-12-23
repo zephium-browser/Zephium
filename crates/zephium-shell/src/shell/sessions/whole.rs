@@ -176,6 +176,7 @@ impl SessionLayer {
             maker: work.maker,
             state: work.mark(self.turning),
             title: work.title.clone(),
+            free: work.free(),
             about: work.about(true),
             end: None,
             scale: s,

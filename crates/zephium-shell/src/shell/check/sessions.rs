@@ -1,7 +1,7 @@
 use super::*;
 use crate::shell::sessions::SessionIntent;
 use zephium_canvas::model::{Camera, Point};
-use zephium_host::cards::outside::protocol::{Provider, State};
+use zephium_host::cards::outside::protocol::{ConfigChange, ModeId, Provider, State};
 
 /// Coding agents, played by a script in place of the real ones. This side is
 /// the person: starts them, watches, answers, steers and reads.
@@ -616,6 +616,36 @@ impl<H: Capture> Check<'_, H> {
         })?;
         self.pause(500).await;
 
+        // With full access it says so, near and far, and before that what it is.
+        let was = self.shell.read_with(self.cx, |s, _| s.working.chosen)?;
+        self.update(|s, w, cx| s.choose_session(Some(a), w, cx))?;
+        self.look_at(0.75, false)?;
+        self.pause(700).await;
+        self.update(|s, _, cx| {
+            s.working.check_modes += 1;
+            cx.notify();
+        })?;
+        self.pause(500).await;
+        self.picture("sessions-28-ways", None).await?;
+        self.key("escape")?;
+        for (way, free) in [("full_access", true), ("ask", false)] {
+            let change = ConfigChange::Mode(ModeId(way.into()));
+            self.update(|s, _, cx| s.configure_session(a, change, cx))?;
+            self.sees("says what holds it", 5, |s, cx| {
+                let layer = s.session_layer.read(cx);
+                layer.work(a).is_some_and(|w| w.free().is_empty() != free)
+            })
+            .await?;
+            if free {
+                self.pause(300).await;
+                self.picture("sessions-29-full", None).await?;
+                self.look_at(0.42, true)?;
+                self.pause(900).await;
+                self.picture("sessions-30-full-far", None).await?;
+            }
+        }
+        self.update(|s, w, cx| s.choose_session(was, w, cx))?;
+
         // A narrow window.
         let was = self.cx.update(|w, _| {
             let was = w.viewport_size();
@@ -649,6 +679,11 @@ impl<H: Capture> Check<'_, H> {
         self.sees("still there", 10, |s, cx| {
             let layer = s.session_layer.read(cx);
             layer.works.len() == many
+        })
+        .await?;
+        self.sees("still says what was taken back", 3, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            layer.works.iter().any(|w| !w.undone.is_empty())
         })
         .await?;
         println!("REST");

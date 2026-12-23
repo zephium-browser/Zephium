@@ -23,6 +23,7 @@ mod fact;
 mod foot;
 pub(super) mod glide;
 mod idea;
+mod lines;
 mod note;
 mod parts;
 mod renewed;
@@ -31,6 +32,7 @@ mod sheets;
 mod waits;
 
 use glide::Glide;
+pub(super) use lines::Tables;
 pub(super) use renewed::Renewed;
 
 /// As wide as it stands where there is room, and from where on its things
@@ -64,6 +66,10 @@ struct On<'a> {
 impl On<'_> {
     fn both(&self) -> bool {
         self.width >= BOTH
+    }
+    /// It is still at work on what stands there.
+    fn open(&self) -> bool {
+        self.doc.stands.as_ref().is_some_and(|layout| layout.open)
     }
     fn wide(self, width: f32) -> Self {
         Self { width, ..self }
@@ -227,7 +233,7 @@ impl AnswerLayer {
         };
         self.reads.went.clear();
         let (reads, small) = match layout.stands {
-            Stands::Coming => (self.still_reads(width, sight, cx), Some(vec![])),
+            Stands::Coming => (self.still_reads(on, cx), None),
             _ => (None, self.later(layout, on)),
         };
         // What they moved stands last, and what it changes right under it.
@@ -238,6 +244,8 @@ impl AnswerLayer {
             div().pt(sight.scale.at(NEAR)).child(again)
         });
         let foot = match layout.stands {
+            // Who is at work stands over the pages it reads.
+            Stands::Coming => div().into_any_element(),
             Stands::Fact(_) | Stands::Said => {
                 let foot = self.small_foot(on, window, cx);
                 let foot = div().pt(sight.scale.at(APART)).child(foot);
@@ -467,14 +475,43 @@ impl AnswerLayer {
         let head = div().max_w(s.at(wide)).child(head);
         let head = head.opacity(self.renewed.part("head", &layout.head));
         let head = self.coming("head", head, on.sight);
+        let turned = layout.turned.as_ref();
+        let turned = turned.map(|why| self.turned(why, on, cx));
         let words = self.told(layout, on, cx);
         div()
             .flex()
             .flex_col()
-            .gap(s.of(space::s8()))
             .child(head)
-            .children(words)
+            .children(turned)
+            .children(words.map(|words| words.mt(s.of(space::s8()))))
             .into_any_element()
+    }
+
+    /// What turned it round, under a head that says something else now. What
+    /// stands below makes room for it step by step.
+    fn turned(&mut self, why: &Words, on: On, cx: &mut Context<Self>) -> AnyElement {
+        const OF: u16 = u16::MAX;
+        let s = on.sight.scale;
+        let step = if on.both() {
+            text::lead()
+        } else {
+            text::reading()
+        };
+        let drawn = Prose {
+            id: "turned".into(),
+            runs: self.runs(on.doc, why, on.sight),
+            step,
+            ink: on.sight.look.ink.primary,
+            lines: None,
+            trace: on.trace.clone(),
+            open: self.follows(cx),
+            scale: s,
+        };
+        let part = self.came("turned");
+        let line = div().pt(s.of(space::s8())).opacity(part).child(drawn);
+        let wide = on.width.min(LINE);
+        let settles = self.tables.settling(OF, wide, self.settled);
+        settles.row(0, part, line.into_any_element(), s)
     }
 
     /// How wide a head may run for its lines to be of about one length, so

@@ -44,6 +44,8 @@ pub struct AnswerLayer {
     pub(super) spots: std::rc::Rc<std::cell::RefCell<super::stands::glide::Spots>>,
     /// What they said about it, which had all of it written again.
     pub(super) renewed: super::stands::Renewed,
+    /// The lines of its tables, while they are being filled in.
+    pub(super) tables: super::stands::Tables,
     /// The pages that stand in it as things of their own.
     pub(super) stood: Vec<Cite>,
     /// What was asked on from this answer, once it is an earlier one, and
@@ -281,6 +283,7 @@ impl AnswerLayer {
             about: None,
             spots: Default::default(),
             renewed: Default::default(),
+            tables: Default::default(),
             stood: vec![],
             followed: None,
             led: None,
@@ -546,6 +549,7 @@ impl AnswerLayer {
             self.arrived.clear();
             self.came.clear();
             self.renewed = Default::default();
+            self.tables.clear();
             self.evened.clear();
             self.at = None;
             self.about = None;
@@ -765,6 +769,7 @@ impl AnswerLayer {
             || self.arrived.values().any(|at| at.elapsed() < open)
             || self.came.values().any(|at| at.elapsed() < open)
             || self.renewed.moves()
+            || self.tables.moves()
             || self.spots.borrow().moving()
             || self.fresh.values().any(|at| at.elapsed() < motion::fresh())
             || self.landed.values().any(|at| at.elapsed() < motion::pen())

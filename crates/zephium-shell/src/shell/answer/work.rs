@@ -257,6 +257,10 @@ impl AnswerLayer {
             self.landed
                 .entry(hit.url.clone())
                 .or_insert(at + Duration::from_nanos(i as u64));
+            // What is taken from it comes a moment after it was read.
+            if !hit.found.is_empty() {
+                self.landed.entry(hit.found.to_string()).or_insert(at);
+            }
         }
     }
 }

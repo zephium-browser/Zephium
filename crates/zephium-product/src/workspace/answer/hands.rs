@@ -58,6 +58,22 @@ struct Before {
 const BACK: usize = 12;
 const LONG: usize = 2048;
 
+/// Where a table says this of a thing, whichever way its things stand.
+pub(super) fn place_in(
+    columns: &[String],
+    rows: &[Row],
+    of: &str,
+    what: &str,
+) -> Option<(usize, usize)> {
+    [(of, what), (what, of)]
+        .into_iter()
+        .find_map(|(row, column)| {
+            let c = columns.iter().skip(1).position(|c| c == column)? + 1;
+            let r = rows.iter().position(|r| is(&r.cells[0], row))?;
+            Some((r, c))
+        })
+}
+
 impl Hands {
     pub(super) fn is_empty(&self) -> bool {
         *self == Self::default()
@@ -95,7 +111,14 @@ impl Answer {
         !self.hands.before.is_empty()
     }
 
-    /// What they asked, and what they wrote into the answer since.
+    /// Something they said while it was being worked out is theirs as well.
+    pub(crate) fn heard(&mut self, words: &str) {
+        self.hands.words.push(words.to_owned());
+        let over = self.hands.words.len().saturating_sub(64);
+        self.hands.words.drain(..over);
+    }
+
+    /// What they asked, and what they said and wrote into the answer since.
     pub fn their_words<'a>(&self, asked: &'a str) -> std::borrow::Cow<'a, str> {
         if self.hands.words.is_empty() {
             return asked.into();
@@ -247,14 +270,7 @@ impl Section {
                 &mut fact.ok_or(Error::Missing)?.value
             }
             (Self::Grid { columns, rows, .. }, Spot::Cell { of, what }) => {
-                let place = [(of, what), (what, of)]
-                    .into_iter()
-                    .find_map(|(row, column)| {
-                        let c = columns.iter().skip(1).position(|c| c == column)? + 1;
-                        let r = rows.iter().position(|r| is(&r.cells[0], row))?;
-                        Some((r, c))
-                    });
-                let (r, c) = place.ok_or(Error::Missing)?;
+                let (r, c) = place_in(columns, rows, of, what).ok_or(Error::Missing)?;
                 // It no longer says what the page says.
                 rows[r].cells[c] = plain(to);
                 return Ok(());
@@ -391,7 +407,7 @@ mod tests {
         let said = |p: &Place| match p {
             Place::Known(k) => spoken(k.words()),
             Place::Said(w) => spoken(w),
-            Place::Empty => String::new(),
+            Place::Open | Place::Empty | Place::Due(_) => String::new(),
         };
         let row = |t: &super::super::layout::Thing| {
             let places = t.places.iter().map(|(_, p)| said(p));

@@ -862,6 +862,14 @@ pub(crate) struct EngineHost {
     // while this marker exists.
     #[cfg(target_os = "windows")]
     construction_unproven: HashSet<ProfileId>,
+    #[cfg(windows)]
+    failed_starts: HashMap<
+        ProfileId,
+        (
+            Rc<crate::platform::imp::StartingBrowser>,
+            ICoreWebView2Environment,
+        ),
+    >,
     // Unexpected or partially captured groups remain retained even though
     // their missing Environment5 proof makes erasure/shutdown fail closed.
     #[cfg(target_os = "windows")]

@@ -10,8 +10,8 @@ use std::time::Duration;
 use super::CardId;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, img, point, px, size, AnyElement, AnyView, App, Bounds, IntoElement, ObjectFit,
-    ParentElement, Pixels, SharedString, Styled, StyledImage as _, Window,
+    canvas, div, point, px, size, AnyElement, AnyView, App, Bounds, IntoElement, ParentElement,
+    Pixels, SharedString, Styled, Window,
 };
 use zephium_canvas::model::{Detail, Id, Rect};
 use zephium_canvas::{CardFrame, Cards, PagePlacement, Shape};
@@ -703,8 +703,20 @@ impl Cards for Painter {
                             .h(slot.size.height)
                             .overflow_hidden()
                             .map(|el| match picture {
+                                // From its top left, as on the card itself.
                                 Some(picture) => el.child(
-                                    img(picture).w_full().h_full().object_fit(ObjectFit::Cover),
+                                    canvas(
+                                        |_, _, _| (),
+                                        move |at, _, window, _| {
+                                            super::paint::cover(
+                                                window,
+                                                at,
+                                                Default::default(),
+                                                picture,
+                                            )
+                                        },
+                                    )
+                                    .size_full(),
                                 ),
                                 None => {
                                     let unseen = Unseen::of(&board, id, &face);
