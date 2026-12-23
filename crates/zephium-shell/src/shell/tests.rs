@@ -477,8 +477,19 @@ fn late_memory_keeps_the_selected_site_or_search() -> anyhow::Result<()> {
 #[test]
 fn refreshing_the_field_keeps_return_on_the_visible_destination() -> anyhow::Result<()> {
     use super::field::Pick;
+    use zephium_host::{memory::Memory, owner::State};
     run(|b| {
         b.update(|s, w, cx| {
+            // Start before the app matches arrive, even when the real reader
+            // has already delivered them without a frame.
+            let latest = s.store.link.latest();
+            let mut initial = latest.clone();
+            Arc::make_mut(&mut initial).memory = Arc::new(State {
+                revision: 0,
+                value: Arc::new(Memory::default()),
+                error: None,
+            });
+            s.browser_changed(&initial, w, cx);
             s.type_in_field("you", w, cx);
             assert!(matches!(s.field.rows[0].pick, Pick::Search { .. }));
             let site = s.field.rows[1].pick.clone();
@@ -491,6 +502,8 @@ fn refreshing_the_field_keeps_return_on_the_visible_destination() -> anyhow::Res
             assert!(s.field.folded);
             s.accept_field(w, cx);
             assert!(s.field.open && !s.field.folded);
+            assert_eq!(s.field.rows[s.field.highlight].pick, site);
+            s.browser_changed(&latest, w, cx);
             assert_eq!(s.field.rows[s.field.highlight].pick, site);
         })
     })
@@ -2032,5 +2045,59 @@ fn a_hundred_hidden_cards_keep_a_preview_without_pinning_the_source() -> anyhow:
             }
         })?;
         Ok(())
+    })
+}
+
+#[test]
+fn covering_a_window_finishes_both_current_and_future_travel() -> anyhow::Result<()> {
+    run(|b| {
+        let id = moving_page(b)?;
+        b.update(|s, _, cx| {
+            assert!(s.canvas.read(cx).travelling());
+            s.set_window_visible(false, cx);
+        })?;
+        b.cx.run_until_parked();
+        assert!(b.read(|s| s.place == Place::Open(id)));
+        b.update(|s, w, cx| s.go_back(w, cx))?;
+        b.cx.run_until_parked();
+        assert!(b.read(|s| s.place == Place::Canvas));
+        Ok(())
+    })
+}
+
+#[test]
+fn a_page_can_arrive_and_leave_without_a_display_link() -> anyhow::Result<()> {
+    run(|b| {
+        let id = moving_page(b)?;
+        b.cx.run_until_parked();
+        b.cx.advance_clock(Duration::from_secs(1));
+        b.cx.run_until_parked();
+        assert!(b.read(|s| s.place == Place::Open(id)));
+        b.update(|s, w, cx| s.go_back(w, cx))?;
+        b.cx.run_until_parked();
+        b.cx.advance_clock(Duration::from_secs(1));
+        b.cx.run_until_parked();
+        assert!(b.read(|s| s.place == Place::Canvas));
+        assert!(b.update(|s, _, cx| !s.canvas.read(cx).travelling())?);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_save_settles_without_drawing() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, _, _| s.new_note("Behind".into()))?;
+        let start = std::time::Instant::now();
+        loop {
+            b.cx.run_until_parked();
+            if b.read(|s| s.cards().len() == 1 && s.waiting_edits.borrow().is_empty()) {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                start.elapsed() < Duration::from_secs(5),
+                "save still pending"
+            );
+            std::thread::sleep(zephium_ui::motion::LOADER_FRAME);
+        }
     })
 }
