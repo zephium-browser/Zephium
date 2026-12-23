@@ -219,6 +219,13 @@ impl Walk<'_> {
                     self.pause(40).await;
                 }
             }
+            // Escape from a keyboard, into the page.
+            "escape" => {
+                let page = self.at(here).update(|s, _, _| s.place.card())?;
+                let page = page.context("no page in front")?;
+                self.letter(here, page, '\u{1b}')?;
+                self.pause(300).await;
+            }
             "loads" => self.loads(here, number()? as u64).await?,
             "expect" => self.expects(here, rest).await?,
             "wait" => self.pause(number()? as u64).await,

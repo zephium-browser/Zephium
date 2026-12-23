@@ -657,6 +657,7 @@ impl Host {
             't' => 0x11,
             'o' => 0x1f,
             'p' => 0x23,
+            '\u{1b}' => 0x35,
             _ => anyhow::bail!("unknown fixture key"),
         };
         let text = NSString::from_str(&letter.to_string());

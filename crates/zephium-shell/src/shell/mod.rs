@@ -1677,7 +1677,11 @@ impl Shell {
             Some(id) => {
                 let opening = self.place == Place::Opening(id);
                 self.place = Place::Open(id);
-                self.board.borrow_mut().open = Some(id);
+                let mut board = self.board.borrow_mut();
+                board.open = Some(id);
+                // It is read whole now, no longer used where it lay.
+                board.in_use = None;
+                drop(board);
                 self.top.set(1., self.reduce());
                 if self.open_page_id() == Some(id)
                     && !self.writes_aside(window, cx)

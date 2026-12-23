@@ -296,6 +296,12 @@ class Site(http.server.BaseHTTPRequestHandler):
                 gaps = [];
             };
             </script>"""
+        elif self.path == "/dialog":
+            data = b"""<!doctype html><title>Dialog</title><dialog>Keep this walk?</dialog>
+            <script>document.querySelector('dialog').showModal()</script>"""
+        elif self.path == "/framed":
+            data = b"""<!doctype html><title>Framed</title>
+            <iframe srcdoc="<input autofocus>" style="width:80%;height:200px"></iframe>"""
         elif self.path == "/journal.txt":
             slow = getattr(self.server, "slow_journal", False)
             data = b"Coastal walks\n" * 2048 if slow else b"Coastal walks"

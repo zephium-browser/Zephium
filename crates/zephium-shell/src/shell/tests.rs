@@ -693,6 +693,23 @@ fn each_of_two_pages_answers_its_own_question() -> anyhow::Result<()> {
     })
 }
 
+#[test]
+fn a_page_used_on_the_canvas_and_then_opened_leaves_on_the_first_escape() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.use_here(Some(first), w, cx);
+            s.open(first, w, cx);
+        })?;
+        draw(b)?;
+        b.update(|s, w, cx| {
+            assert_eq!(s.place, Place::Open(first));
+            s.command(Command::Escape, w, cx);
+            assert_ne!(s.place, Place::Open(first));
+        })
+    })
+}
+
 fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
     b.update(|s, _, cx| {
         s.set_travel(Duration::ZERO, cx);

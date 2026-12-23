@@ -1146,8 +1146,9 @@ impl Host {
 
     pub(super) fn letter(&self, letter: char) -> Result<()> {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
         let page = self.page.as_ref().context("missing page")?;
-        ensure!(letter.is_ascii_alphabetic());
+        ensure!(letter.is_ascii_alphabetic() || letter == '\u{1b}');
         ensure!(page.showing(), "page not shown");
         ensure!(
             unsafe { GetForegroundWindow() } == self.hwnd,
@@ -1158,7 +1159,13 @@ impl Host {
         unsafe {
             let focus = GetFocus();
             ensure!(IsChild(self.hwnd, focus).as_bool());
-            PostMessageW(Some(focus), WM_CHAR, WPARAM(letter as usize), LPARAM(1))?;
+            if letter == '\u{1b}' {
+                let key = WPARAM(VK_ESCAPE.0.into());
+                PostMessageW(Some(focus), WM_KEYDOWN, key, LPARAM(0x0001_0001))?;
+                PostMessageW(Some(focus), WM_KEYUP, key, LPARAM(0xc001_0001_u32 as isize))?;
+            } else {
+                PostMessageW(Some(focus), WM_CHAR, WPARAM(letter as usize), LPARAM(1))?;
+            }
         }
         Ok(())
     }
