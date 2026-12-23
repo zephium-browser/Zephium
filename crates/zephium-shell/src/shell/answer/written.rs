@@ -119,7 +119,7 @@ pub(super) fn cites(section: &Section) -> Vec<Cite> {
         | Section::Code { .. }
         | Section::Note { .. }
         | Section::Next { .. } => vec![],
-        Section::Text { words } => of(words),
+        Section::Text { words } | Section::Turned { words } => of(words),
         Section::List { items, .. } => items.iter().flat_map(of).collect(),
         Section::Facts { items } => items.iter().flat_map(|i| of(&i.value)).collect(),
         Section::Grid { rows, heads, .. } => rows
@@ -171,7 +171,7 @@ fn opening(section: &Section) -> Vec<Item> {
 pub(super) fn letters(section: &Section) -> usize {
     match section {
         Section::Title { text } | Section::Heading { text } => text.chars().count(),
-        Section::Text { words } => spoken(words).chars().count(),
+        Section::Text { words } | Section::Turned { words } => spoken(words).chars().count(),
         Section::List { items, .. } => items.iter().map(|w| spoken(w).chars().count()).sum(),
         _ => 0,
     }
@@ -183,7 +183,7 @@ pub(super) fn high(section: &Section) -> f32 {
     match section {
         Section::Title { text } => (text.chars().count() as f32 / 46.).ceil().max(1.) * 28.,
         Section::Heading { .. } | Section::Next { .. } => 26.,
-        Section::Text { .. } => lines(letters(section)),
+        Section::Text { .. } | Section::Turned { .. } => lines(letters(section)),
         Section::List { items, .. } => {
             let each = items.iter().map(|w| lines(spoken(w).chars().count()) + 8.);
             each.sum()
@@ -232,7 +232,7 @@ pub(super) fn face(section: &Section) -> Option<Cite> {
 pub(super) fn kept(section: &Section) -> Option<String> {
     let lines: Vec<String> = match section {
         Section::Title { text } | Section::Heading { text } => vec![text.clone()],
-        Section::Text { words } => vec![spoken(words)],
+        Section::Text { words } | Section::Turned { words } => vec![spoken(words)],
         Section::List { style, items } => items
             .iter()
             .enumerate()
@@ -556,7 +556,7 @@ impl AnswerLayer {
                 };
                 self.open_to(doc, place, drawn, (step, ink), sight, cx)
             }
-            Section::Text { words } => {
+            Section::Text { words } | Section::Turned { words } => {
                 let step = match voice {
                     Voice::Glance => Step {
                         weight: text::label().weight,

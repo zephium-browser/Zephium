@@ -3,7 +3,9 @@
 //! is room for it, and else one below the other.
 
 use zephium_canvas::model::search::Columns;
-use zephium_host::cards::runs::{spoken, Basis, Hand, Known, Lacking, Place, Spot, Thing};
+use zephium_host::cards::runs::{
+    spoken, Basis, By, Drawn, Hand, Known, Lacking, Place, Spot, Thing,
+};
 use zephium_ui::material::focus_ring;
 use zephium_ui::parts::answer::{Act, Below, Held, HeldRow, Measure, Room, Run, Under};
 use zephium_ui::parts::Tooltip;
@@ -19,6 +21,8 @@ const FIGURE: usize = 14;
 const ALIKE: f32 = 0.85;
 /// The least a column is, with a value of a few words in it.
 const LEAST: f32 = 116.;
+/// From here on what is left stands beside a value as well.
+const WITH_ROOM: f32 = 184.;
 
 /// What can be done with a thing, however it is drawn.
 pub(super) struct One {
@@ -28,6 +32,50 @@ pub(super) struct One {
     pub url: String,
     /// The thing in words, to keep it.
     pub kept: String,
+}
+
+/// Where the whole of a number ends.
+fn point(number: &str) -> Option<usize> {
+    number.rfind(['.', ',']).filter(|at| {
+        // Three figures after the only mark of its kind are thousands.
+        let kinds = number.contains('.') && number.contains(',');
+        kinds || number.len() - at - 1 != 3 && number.matches(&number[*at..=*at]).count() == 1
+    })
+}
+
+/// The first number of a line, as it is written there.
+fn number(words: &str) -> Option<&str> {
+    let from = words.find(|c: char| c.is_ascii_digit())?;
+    let rest = &words[from..];
+    let end = rest.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')));
+    let number = rest[..end.unwrap_or(rest.len())].trim_end_matches(['.', ',']);
+    Some(number)
+}
+
+/// How much one of these takes of what there is for it, and what is left.
+fn room_left(said: &str, most: &str) -> Option<(f32, String)> {
+    let ((is, unit), (all, of)) = (measured(said)?, measured(most)?);
+    if unit != of || all <= 0. {
+        return None;
+    }
+    let (said, given) = (number(said)?, number(most)?);
+    let mark = |number: &str| point(number).map(|at| number[at..].to_owned());
+    let marks = [said, given].map(mark);
+    let places = marks.iter().flatten().map(|m| m.len() - 1).max();
+    let mut left = format!("{:.*}", places.unwrap_or(0), (all - is).abs());
+    if left.contains('.') {
+        left.truncate(left.trim_end_matches('0').trim_end_matches('.').len());
+    }
+    if marks.iter().flatten().any(|m| m.starts_with(',')) {
+        left = left.replace('.', ",");
+    }
+    let whole = most.replacen(given, &left, 1);
+    let says = match (is <= all, most.starts_with(given)) {
+        (true, true) => format!("{left} of {most} left"),
+        (true, false) => format!("{whole} of {most} left"),
+        (false, _) => format!("{whole} over"),
+    };
+    Some(((is / all) as f32, says))
 }
 
 /// An amount and what it is an amount of: "100,000 events", "$9".
@@ -45,11 +93,7 @@ fn measured(words: &str) -> Option<(f64, String)> {
         .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
         .map_or(words.len(), |n| from + n);
     let number = words[from..digits].trim_end_matches(['.', ',']);
-    let point = number.rfind(['.', ',']).filter(|at| {
-        // Three figures after the only mark of its kind are thousands.
-        let kinds = number.contains('.') && number.contains(',');
-        kinds || number.len() - at - 1 != 3 && number.matches(&number[*at..=*at]).count() == 1
-    });
+    let point = point(number);
     let whole: String = number
         .char_indices()
         .filter(|(at, c)| c.is_ascii_digit() || Some(*at) == point)
@@ -89,6 +133,11 @@ fn shares(said: &[String]) -> Vec<Option<f32>> {
     let first = known.next();
     let same = first.is_some_and(|(_, unit)| known.clone().all(|(_, other)| other == unit));
     let most = amounts.iter().flatten().map(|(n, _)| *n).fold(0., f64::max);
+    // A share has a whole of its own.
+    let most = match first {
+        Some((_, unit)) if unit == "%" => most.max(100.),
+        _ => most,
+    };
     let several = amounts.iter().flatten().count() > 1;
     let differ = first.is_some_and(|(n, _)| amounts.iter().flatten().any(|(other, _)| other != n));
     if !same || !several || !differ || most <= 0. {
@@ -141,14 +190,19 @@ fn is_figure(said: &str) -> bool {
     short && measured(said).is_some()
 }
 
-/// The one row that is drawn: the amounts that lie furthest apart. What costs
-/// nothing has no length, and says enough. While values are missing it is the
-/// one that will be drawn, by what is there of it.
-fn measured_row(rows: &[Vec<String>], open: bool) -> Option<usize> {
-    let apart = |said: &Vec<String>| {
+/// The one row that is drawn: what has to fit into something, or else the
+/// amounts that lie furthest apart where more is better. What is nothing has
+/// no length, and says enough. While values are missing it is the one that
+/// will be drawn, by what is there of it.
+fn measured_row(rows: &[Vec<String>], by: &[Option<By>], open: bool) -> Option<usize> {
+    let apart = |said: &Vec<String>, by: &By| {
         let there: Vec<_> = said.iter().filter(|s| !s.is_empty()).cloned().collect();
         if there.len() < said.len() && !open {
             return None;
+        }
+        if let By::Within(most) = by {
+            let fits = there.iter().all(|said| room_left(said, most).is_some());
+            return (fits && !there.is_empty()).then_some(0.);
         }
         if let [one] = &there[..] {
             return measured(one).map(|_| ALIKE);
@@ -157,8 +211,8 @@ fn measured_row(rows: &[Vec<String>], open: bool) -> Option<usize> {
         let least = parts.iter().copied().fold(1., f32::min);
         (parts.len() == there.len() && least > 0. && least <= ALIKE).then_some(least)
     };
-    let known = rows.iter().enumerate();
-    let known = known.filter_map(|(at, said)| Some((at, apart(said)?)));
+    let known = rows.iter().zip(by).enumerate();
+    let known = known.filter_map(|(at, (said, by))| Some((at, apart(said, by.as_ref()?)?)));
     let row = known.min_by(|a, b| a.1.total_cmp(&b.1));
     row.map(|(at, _)| at)
 }
@@ -169,6 +223,7 @@ impl AnswerLayer {
             let words = match place {
                 Place::Known(known) => spoken(known.words()),
                 Place::Said(words) => spoken(words),
+                Place::Open => "not measured".to_owned(),
                 Place::Empty | Place::Due(_) => return None,
             };
             Some(format!("{label}: {words}"))
@@ -203,6 +258,7 @@ impl AnswerLayer {
             drawn,
             table,
             each,
+            measures,
         } = &layout.stands
         else {
             return div().into_any_element();
@@ -212,7 +268,7 @@ impl AnswerLayer {
         let taken = (*pick, layout.chosen);
         let held = match each {
             Some(all) => self.each(things, taken, (*table, all), on, cx),
-            None => self.held(things, taken, *table, on, cx),
+            None => self.held(things, taken, (*table, measures), on, cx),
         };
         let explains = explains.and_then(|b| {
             let width = on.width.min(super::super::written::MEASURE);
@@ -261,7 +317,7 @@ impl AnswerLayer {
         &mut self,
         things: &[Thing],
         (pick, chosen): (Option<usize>, bool),
-        table: u16,
+        (table, measures): (u16, &[Drawn]),
         on: On,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -284,7 +340,13 @@ impl AnswerLayer {
             .collect();
         // Which of them lies furthest apart is known once all of them are.
         let open = on.open();
-        let drawn = measured_row(&said, open);
+        let by = |(label, _): &(String, Place)| {
+            let by = measures.iter().find(|m| m.what == *label);
+            by.map(|m| m.by.clone())
+        };
+        let by: Vec<Option<By>> = labels.iter().map(by).collect();
+        let drawn = measured_row(&said, &by, open);
+        let grown = if open { 0. } else { self.came(("bars", table)) };
         let still = self.settled;
         let names: Vec<&str> = labels.iter().map(|(label, _)| label.as_str()).collect();
         let mut rows = Vec::with_capacity(labels.len());
@@ -303,14 +365,37 @@ impl AnswerLayer {
                 && said
                     .iter()
                     .all(|s| s.is_empty() || is_figure(s) || short(s));
-            let parts = match drawn == Some(at) && !open {
-                true => shares(said),
-                false => vec![],
-            };
+            let (mut parts, mut left) = (vec![], vec![]);
+            match by[at].as_ref().filter(|_| drawn == Some(at) && !open) {
+                Some(By::More) => parts = shares(said),
+                Some(By::Within(most)) => {
+                    let of = said.iter().map(|said| room_left(said, most).unzip());
+                    (parts, left) = of.unzip();
+                }
+                None => {}
+            }
             let step = Held::step(figures, &room);
-            let cells = things.iter().enumerate().map(|(i, thing)| Measure {
-                said: self.value(thing, (table, at, i), (step, look.ink.primary, 1), on, cx),
-                part: parts.get(i).copied().flatten(),
+            let cells = things.iter().enumerate().map(|(i, thing)| {
+                let value = self.value(thing, (table, at, i), (step, look.ink.primary, 1), on, cx);
+                let left: Option<String> = left.get_mut(i).and_then(Option::take);
+                let left = left.filter(|_| room.each >= WITH_ROOM).map(|left| {
+                    let left = look::words(left, text::small(), 1, look.ink.tertiary, s);
+                    left.flex_none().opacity(grown)
+                });
+                Measure {
+                    said: match left {
+                        Some(left) => div()
+                            .flex()
+                            .items_end()
+                            .justify_between()
+                            .gap(s.of(space::s8()))
+                            .child(value)
+                            .child(left)
+                            .into_any_element(),
+                        None => value,
+                    },
+                    part: parts.get(i).copied().flatten(),
+                }
             });
             rows.push(HeldRow {
                 name: line.name.into(),
@@ -345,7 +430,6 @@ impl AnswerLayer {
         }
         let pick = self.pick_now(pick, table);
         let taken = self.taken(table, on);
-        let grown = if open { 0. } else { self.came(("bars", table)) };
         let settles = Some(self.tables.settling(table, on.width, still));
         if !abreast {
             return Below {
@@ -424,6 +508,12 @@ impl AnswerLayer {
             Place::Known(known) => (known.words(), whence(known)),
             Place::Said(words) => (words.as_slice(), None),
             Place::Empty => (&[][..], None),
+            Place::Open => {
+                let ink = on.sight.look.ink.tertiary;
+                let says = look::words("Not measured", text::body(), 1, ink, s);
+                let line = div().h(s.of(step.line)).flex().items_center();
+                return line.child(says).into_any_element();
+            }
             Place::Due(due) => {
                 self.renewed
                     .filled(("value", table, label, &thing.name), "");
@@ -616,14 +706,13 @@ impl AnswerLayer {
     }
 }
 
-/// Whose choice one of them is. As long as values are missing it is only the
-/// best so far, and the names stand where they will then.
+/// Whose choice one of them is. As long as values are missing none of them
+/// is held out, and the names stand where they will then.
 pub(super) fn chosen_by(picked: bool, theirs: bool, open: bool) -> Under {
     match (picked, theirs, open) {
-        (true, true, _) => Under::Choice("Your pick".into(), true),
-        (true, false, false) => Under::Choice("My choice".into(), true),
-        (true, false, true) => Under::Choice("Best so far".into(), false),
-        (false, _, true) => Under::Room,
+        (true, true, _) => Under::Choice("Your pick".into()),
+        (true, false, false) => Under::Choice("My choice".into()),
+        (_, _, true) => Under::Room,
         (false, _, false) => Under::Nothing,
     }
 }
@@ -660,5 +749,28 @@ mod tests {
             part(&["Approx. 640 g", "approx. 320 g with both"]),
             [Some(1.), Some(0.5)]
         );
+    }
+    #[test]
+    fn only_a_length_that_says_something_is_drawn() {
+        let rows = [
+            vec!["2,049 zł".to_owned(), "1,474 zł".to_owned()],
+            vec!["7.98 cm".to_owned(), "7.2 cm".to_owned()],
+            vec!["2 nights".to_owned(), "9 nights".to_owned()],
+        ];
+        let within = || Some(By::Within("9 cm".into()));
+        let drawn = |by: [Option<By>; 3]| measured_row(&rows, &by, false);
+        // Dearer is not better.
+        assert_eq!(drawn([None, None, None]), None);
+        assert_eq!(drawn([None, None, Some(By::More)]), Some(2));
+        assert_eq!(drawn([None, within(), Some(By::More)]), Some(1));
+        let left = |said: &str, most: &str| room_left(said, most).map(|l| l.1);
+        assert_eq!(
+            left("7.98 cm", "9 cm").as_deref(),
+            Some("1.02 of 9 cm left")
+        );
+        assert_eq!(left("7,2 cm", "9 cm").as_deref(), Some("1,8 of 9 cm left"));
+        assert_eq!(left("€640", "€900").as_deref(), Some("€260 of €900 left"));
+        assert_eq!(left("9.5 cm", "9 cm").as_deref(), Some("0.5 cm over"));
+        assert_eq!(left("7.2 kg", "9 cm"), None);
     }
 }

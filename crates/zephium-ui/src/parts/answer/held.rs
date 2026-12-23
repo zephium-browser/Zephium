@@ -45,7 +45,7 @@ pub struct Settling {
 }
 
 impl Settling {
-    fn row(&self, at: u64, share: f32, child: AnyElement, scale: Scale) -> AnyElement {
+    pub fn row(&self, at: u64, share: f32, child: AnyElement, scale: Scale) -> AnyElement {
         Settles {
             key: self.table ^ at,
             heights: self.heights.clone(),
@@ -62,8 +62,8 @@ impl Settling {
 /// What stands under the name of one of them.
 pub enum Under {
     Nothing,
-    /// Whose choice it is, and whether that is settled.
-    Choice(SharedString, bool),
+    /// Whose choice it is.
+    Choice(SharedString),
     /// One of them will be chosen, and the names stand where they will then.
     Room,
 }
@@ -265,7 +265,7 @@ impl Held {
         let taken = matches!(below, Under::Choice(..));
         let says = !matches!(below, Under::Nothing) || !more.is_empty();
         let choice = match below {
-            Under::Choice(says, sure) => Some((says, sure)),
+            Under::Choice(says) => Some(says),
             _ => None,
         };
         let line = text::reading();
@@ -273,16 +273,12 @@ impl Held {
             .flex()
             .gap(s.of(space::s6()))
             .h(s.of(line.line))
-            .children(choice.map(|(says, sure)| {
+            .children(choice.map(|says| {
                 let step = Step {
                     weight: text::label().weight,
                     ..line
                 };
-                let ink = match sure {
-                    true => look.ink.primary,
-                    false => look.ink.secondary,
-                };
-                words(says, step, 1, ink, s).flex_none()
+                words(says, step, 1, look.ink.primary, s).flex_none()
             }))
             .when(!more.is_empty(), |el| {
                 let more = match taken {

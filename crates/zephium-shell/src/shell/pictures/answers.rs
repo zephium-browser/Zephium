@@ -1,7 +1,7 @@
 //! Answers to recorded pages, drawn by the product as it draws its own.
 //!
 //! `ZEPHIUM_ANSWERS` names a directory with one directory for each answer:
-//! `asked.txt`, `answer.json` (its blocks) and `pages.json` (what was read),
+//! `asked.txt` and what they `said.txt`, `answer.json` (its blocks) and `pages.json` (what was read),
 //! `N.img` for what page N looks like and, for the way to it, `run.json`: what
 //! was looked for and what was taken from each page. `ZEPHIUM_ANSWER` keeps those whose
 //! name contains it, and `film:writing` draws one while it is made.
@@ -30,6 +30,8 @@ struct Kept {
     looks: Vec<(String, Arc<gpui::RenderImage>)>,
     blocks: Vec<Block>,
     pages: Vec<Source>,
+    /// What they asked, and what they said on the way.
+    theirs: String,
 }
 
 /// How many of its blocks there are while it is written.
@@ -122,6 +124,10 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
         }
     }
     let asked = String::from_utf8(read("asked.txt")?)?.trim().to_owned();
+    let theirs = match read("said.txt") {
+        Ok(said) => format!("{asked}\n{}", String::from_utf8(said)?.trim()),
+        Err(_) => asked.clone(),
+    };
     Ok(Kept {
         name: dir
             .file_name()
@@ -135,7 +141,7 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
             sources,
             said: None,
             next: None,
-            stands: answer::stands_as(Layout::of(&blocks, &pages, &asked)),
+            stands: answer::stands_as(Layout::of(&blocks, &pages, &theirs)),
             road,
         },
         threads,
@@ -143,6 +149,7 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
         looks,
         blocks,
         pages,
+        theirs,
     })
 }
 
@@ -307,7 +314,7 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
         view.blocks.truncate(WRITTEN);
         view.next = Some(doing);
         let there = &kept.blocks[..kept.blocks.len().min(WRITTEN)];
-        view.stands = answer::stands_as(Layout::so_far(there, &kept.pages, &view.asked, false));
+        view.stands = answer::stands_as(Layout::so_far(there, &kept.pages, &kept.theirs, false));
     }
     s.answer_layer.update(cx, |l, cx| {
         l.set_answer(None, cx);
@@ -411,7 +418,7 @@ fn comes(shots: &mut Shots, kept: &mut Kept) -> anyhow::Result<()> {
     view.blocks.truncate(WRITTEN);
     view.next = Some("Writing the answer".into());
     let there = &kept.blocks[..kept.blocks.len().min(WRITTEN)];
-    view.stands = answer::stands_as(Layout::so_far(there, &kept.pages, &view.asked, false));
+    view.stands = answer::stands_as(Layout::so_far(there, &kept.pages, &kept.theirs, false));
     shots.bench.update(|s, w, cx| {
         let run = RunView {
             id: 1 + At::Writing as u64,
@@ -451,7 +458,7 @@ fn fills(shots: &mut Shots, dir: &Path, kept: &mut Kept) -> anyhow::Result<()> {
         let mut view = kept.view.clone();
         view.blocks = drawn(blocks);
         view.road = None;
-        let layout = Layout::so_far(blocks, &kept.pages, &view.asked, *written);
+        let layout = Layout::so_far(blocks, &kept.pages, &kept.theirs, *written);
         let due = crate::shell::connect::agent::still_due(&layout);
         view.next = Some(match (written, due) {
             (false, _) => "Writing the answer".into(),
@@ -472,9 +479,16 @@ fn fills(shots: &mut Shots, dir: &Path, kept: &mut Kept) -> anyhow::Result<()> {
         shots.rest()?;
         shots.take(&format!("{name}-fills-{n:02}"))?;
     }
-    shots
-        .bench
-        .update(|s, _, cx| s.show_answer(Some(done), cx))?;
+    shots.bench.update(|s, w, cx| {
+        let run = RunView {
+            id: 1 + At::Writing as u64,
+            asked: done.asked.clone(),
+            now: Now::Done("The answer is on the canvas".into()),
+            pages: vec![],
+        };
+        s.set_run(Some(run), w, cx);
+        s.show_answer(Some(done), cx);
+    })?;
     shots.rest()?;
     shots.take(&format!("{name}-fills-end"))
 }

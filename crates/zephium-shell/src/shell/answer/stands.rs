@@ -475,14 +475,43 @@ impl AnswerLayer {
         let head = div().max_w(s.at(wide)).child(head);
         let head = head.opacity(self.renewed.part("head", &layout.head));
         let head = self.coming("head", head, on.sight);
+        let turned = layout.turned.as_ref();
+        let turned = turned.map(|why| self.turned(why, on, cx));
         let words = self.told(layout, on, cx);
         div()
             .flex()
             .flex_col()
-            .gap(s.of(space::s8()))
             .child(head)
-            .children(words)
+            .children(turned)
+            .children(words.map(|words| words.mt(s.of(space::s8()))))
             .into_any_element()
+    }
+
+    /// What turned it round, under a head that says something else now. What
+    /// stands below makes room for it step by step.
+    fn turned(&mut self, why: &Words, on: On, cx: &mut Context<Self>) -> AnyElement {
+        const OF: u16 = u16::MAX;
+        let s = on.sight.scale;
+        let step = if on.both() {
+            text::lead()
+        } else {
+            text::reading()
+        };
+        let drawn = Prose {
+            id: "turned".into(),
+            runs: self.runs(on.doc, why, on.sight),
+            step,
+            ink: on.sight.look.ink.primary,
+            lines: None,
+            trace: on.trace.clone(),
+            open: self.follows(cx),
+            scale: s,
+        };
+        let part = self.came("turned");
+        let line = div().pt(s.of(space::s8())).opacity(part).child(drawn);
+        let wide = on.width.min(LINE);
+        let settles = self.tables.settling(OF, wide, self.settled);
+        settles.row(0, part, line.into_any_element(), s)
     }
 
     /// How wide a head may run for its lines to be of about one length, so

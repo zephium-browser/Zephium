@@ -5,7 +5,8 @@ use super::*;
 
 #[derive(Default)]
 pub(in crate::shell::answer) struct Renewed {
-    /// They replied, so from now on what changes is new to them.
+    /// They replied, or it takes another one now: from here on what changes
+    /// is new to them.
     on: bool,
     /// What each place says, and since when, where that is not what it said.
     said: HashMap<u64, (u64, Option<Instant>)>,
@@ -15,7 +16,8 @@ pub(in crate::shell::answer) struct Renewed {
 
 impl Renewed {
     pub(in crate::shell::answer) fn turn(&mut self, view: &AnswerView) {
-        self.on |= view.said.is_some();
+        let turned = view.stands.as_ref().is_some_and(|l| l.turned.is_some());
+        self.on |= view.said.is_some() || turned;
         if self.on {
             let words = view.blocks.iter().map(|b| match &b.part {
                 Part::Written(section) => format!("{section:?}"),
