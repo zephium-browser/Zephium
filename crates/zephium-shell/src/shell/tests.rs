@@ -2137,6 +2137,95 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_finished_answer_is_seen_at_its_size_or_waits_behind_a_quiet_sign() -> anyhow::Result<()> {
+    run(|b| {
+        use answer::{AnswerView, Block, Now, Part, RunView};
+        let doc = |lines: usize| AnswerView {
+            card: CardId::from(1u128),
+            asked: "Which of them?".into(),
+            blocks: (1..=lines as u16)
+                .map(|id| Block {
+                    id,
+                    part: Part::Text {
+                        title: format!("Part {id}").into(),
+                        text: "One line that says something.".into(),
+                        sources: vec![],
+                        live: false,
+                    },
+                })
+                .collect(),
+            sources: vec![],
+            next: None,
+            said: None,
+            stands: None,
+            road: None,
+        };
+        let at = |now: Now| {
+            Some(RunView {
+                id: 7,
+                asked: "Which of them?".into(),
+                now,
+                pages: vec![],
+            })
+        };
+        let camera = |b: &mut Bench| b.update(|s, _, cx| s.canvas.read(cx).camera());
+        let settle = |b: &mut Bench| -> anyhow::Result<()> {
+            for _ in 0..4 {
+                b.cx.advance_clock(zephium_ui::motion::FADE);
+                draw(b)?;
+            }
+            Ok(())
+        };
+        b.update(|s, _, cx| s.set_travel(Duration::ZERO, cx))?;
+        // However high it is: a little more than the canvas, or far more.
+        for lines in [2, 6, 7, 8, 9, 10, 24] {
+            b.update(|s, w, cx| {
+                s.set_run(at(Now::Working("Reading".into())), w, cx);
+                s.show_answer(Some(doc(lines)), cx);
+            })?;
+            settle(b)?;
+            b.update(|s, _, cx| s.face_answer(cx))?;
+            settle(b)?;
+            let zoom = camera(b)?.zoom();
+            assert!(zoom > 0.99, "{lines} parts at {zoom}");
+            assert!(b.update(|s, _, cx| s.answer_in_sight(cx))?, "{lines} parts");
+            b.update(|s, w, cx| {
+                s.set_run(None, w, cx);
+                s.show_answer(None, cx);
+            })?;
+        }
+        // They looked somewhere else while it was at work, and stay there.
+        let away = Camera::new(Point::new(9000., 9000.), 1.);
+        b.update(|s, w, cx| {
+            s.set_run(at(Now::Working("Reading".into())), w, cx);
+            s.show_answer(Some(doc(4)), cx);
+            s.canvas.update(cx, |c, cx| {
+                c.touch();
+                c.set_camera(away, cx);
+            });
+        })?;
+        settle(b)?;
+        b.update(|s, w, cx| s.set_run(at(Now::Done("Part 1".into())), w, cx))?;
+        settle(b)?;
+        assert_eq!(camera(b)?, away);
+        // The bar says what was found until they have seen it.
+        let sign = |s: &mut Shell| {
+            assert!(matches!(
+                s.run_line(),
+                Some(status::RunLine::Done { id: 7, .. })
+            ));
+            s.island.had.is_none()
+        };
+        assert!(b.update(|s, _, _| sign(s))?);
+        b.update(|s, _, cx| s.face_answer(cx))?;
+        settle(b)?;
+        assert!(b.update(|s, _, cx| s.answer_in_sight(cx))?);
+        assert!(!b.update(|s, _, _| sign(s))?);
+        Ok(())
+    })
+}
+
+#[test]
 fn closing_a_place_leaves_no_animation_running() -> anyhow::Result<()> {
     run(|b| {
         b.update(|s, _, cx| s.show_panel(Some(places::Panel::Tasks), cx))?;
