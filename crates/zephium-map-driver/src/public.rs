@@ -333,6 +333,7 @@ mod tests {
             F::Unreadable,
             F::Unavailable,
             F::LoginRequired,
+            F::Client,
         ];
         assert_eq!(ReadRefusal::ALL.map(failure), expected);
     }
