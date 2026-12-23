@@ -1028,6 +1028,74 @@ fn card_undo_after_reopen_restores_the_original_placement_as_one_step() {
 }
 
 #[test]
+fn pages_taken_into_an_empty_workspace_go_back_with_one_undo() {
+    let (_dir, mut store, day_scope) = setup();
+    let page = |store: &mut ProductStore, s: Scope, n: usize, origin: Origin| {
+        let content = Open::Page {
+            url: format!("https://example.org/{n}"),
+            title: format!("Page {n}"),
+        };
+        let op = apply(store, s, day(), Intent::Open { content, origin });
+        op.changes.iter().find_map(|c| match c {
+            Change::Card(_, id) => Some(*id),
+            _ => None,
+        })
+    };
+    let made = |store: &mut ProductStore, name: &str| Scope {
+        workspace: apply(
+            store,
+            day_scope,
+            day(),
+            Intent::CreateWorkspace(name.into()),
+        )
+        .workspace,
+        ..day_scope
+    };
+    let first = page(&mut store, day_scope, 1, Origin::Field).unwrap();
+    let second = page(&mut store, day_scope, 2, Origin::Field).unwrap();
+    let unread = page(&mut store, day_scope, 3, Origin::External).unwrap();
+    let other = made(&mut store, "Other");
+    let third = page(&mut store, other, 4, Origin::Field).unwrap();
+    let here = made(&mut store, "");
+    let cards = |store: &ProductStore, s: Scope| snapshot(store, s, day()).canvas.unwrap().cards;
+    let places = |store: &ProductStore, s: Scope| {
+        let mut all: Vec<_> = cards(store, s).iter().map(|c| (c.id, c.bounds)).collect();
+        all.sort_by_key(|c| c.0);
+        all
+    };
+    let before = (places(&store, day_scope), places(&store, other));
+    let at = |s: Scope| s.workspace.unwrap();
+
+    // One that nobody has looked at yet doesn't come along.
+    let base = revision(&store.db, here.profile).unwrap();
+    let unread = CanvasEdit::TakeIn(vec![(at(day_scope), unread)], String::new());
+    assert!(store.edit(here, base, day(), 300, unread).is_err());
+
+    let all = vec![
+        (at(day_scope), first),
+        (at(day_scope), second),
+        (at(other), third),
+    ];
+    edit(&mut store, here, CanvasEdit::TakeIn(all, "Trip".into()));
+    let lie = cards(&store, here);
+    assert_eq!(lie.len(), 3);
+    assert!(lie
+        .iter()
+        .all(|c| c.bounds.y == lie[0].bounds.y && c.group == lie[0].group));
+    assert_eq!(cards(&store, day_scope).len(), 1);
+    assert!(cards(&store, other).is_empty());
+    let name = |store: &ProductStore| canvas::workspace(&store.db, at(here), None).unwrap().name;
+    assert_eq!(name(&store), "Trip");
+
+    // It goes on living there before it is taken back.
+    apply(&mut store, here, day(), Intent::SetOpen(first, true));
+    edit(&mut store, here, CanvasEdit::Undo);
+    assert!(cards(&store, here).is_empty());
+    assert_eq!(name(&store), "");
+    assert_eq!((places(&store, day_scope), places(&store, other)), before);
+}
+
+#[test]
 fn checkpoints_survive_reopen_and_reject_replay_or_scope_changes() {
     let (dir, mut store, s) = setup();
     let op = apply(

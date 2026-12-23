@@ -579,6 +579,7 @@ impl Worker {
                         | Ask::RemoveWorkspace(_)
                         | Ask::RestoreWorkspace(_)
                         | Ask::DropInto(..)
+                        | Ask::TakeIn(..)
                         | Ask::Edit(Intent::Move { .. })
                 );
                 let edit = match ask {
@@ -713,6 +714,7 @@ impl Worker {
                     Ask::Undo => CanvasEdit::Undo,
                     Ask::BringBack(ids) => CanvasEdit::BringBack(ids),
                     Ask::Place(moves) => CanvasEdit::Place(moves),
+                    Ask::TakeIn(cards, name) => CanvasEdit::TakeIn(cards, name),
                     Ask::Visit(card, changed) => CanvasEdit::Visit { card, changed },
                     Ask::Media(name, bytes, center) => CanvasEdit::Media {
                         name,

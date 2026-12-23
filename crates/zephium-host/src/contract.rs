@@ -159,6 +159,9 @@ pub struct Attention {
 
 #[derive(Clone)]
 pub struct CanvasView {
+    /// Cards that went to another workspace while this one was open. Their
+    /// pages live on there.
+    pub(crate) moved: Arc<BTreeMap<CardId, Scope>>,
     pub closed: Arc<[zephium_core::product::ClosedPage]>,
     pub revision: Revision,
     pub scope: Scope,
@@ -279,6 +282,9 @@ pub enum Ask {
     Draft(FieldPlace, String),
     Position(ItemId, String, PagePosition),
     Place(Vec<(CardId, Bounds)>),
+    /// Pages of other workspaces move into the open one, which takes this
+    /// name if it has none.
+    TakeIn(Vec<(WorkspaceId, CardId)>, String),
     Background(String),
     Reopen(CardId, Revision),
     Remove(Vec<CardId>),

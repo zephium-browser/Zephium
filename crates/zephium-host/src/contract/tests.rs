@@ -1560,6 +1560,39 @@ async fn non_adjacent_rows_drop_in_order_and_undo_as_one() {
 }
 
 #[tokio::test]
+async fn pages_taken_in_live_on_and_one_undo_takes_them_back() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let today = link.current().canvas.workspace.id;
+    let page = Ask::Edit(Intent::Open {
+        content: Open::Page {
+            url: "https://example.org/map".into(),
+            title: "Map".into(),
+        },
+        origin: Origin::Field,
+    });
+    let id = done(&mut link, page).await.card.unwrap();
+    done(&mut link, Ask::Edit(Intent::CreateWorkspace(String::new()))).await;
+    let here = link.current().canvas.scope;
+    let take = || Ask::TakeIn(vec![(today, id)], "Trip".into());
+    done(&mut link, take()).await;
+    assert!(link.current().canvas.bindings.pages.contains(&id));
+    assert_eq!(link.current().canvas.workspace.name, "Trip");
+    done(&mut link, Ask::Undo).await;
+    let now = link.current();
+    assert!(now.canvas.cards.is_empty() && now.canvas.workspace.name.is_empty());
+    let back = Scope {
+        workspace: Some(today),
+        ..here
+    };
+    assert_eq!(now.canvas.moved.get(&id), Some(&back));
+    done(&mut link, Ask::NewSpace("Other".into())).await;
+    let refused = link.ask(take()).settled.await.unwrap();
+    assert!(matches!(refused, Outcome::Refused(Refusal::Scope)));
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
 async fn moving_a_row_to_another_space_and_undoing_preserves_the_original_order() {
     let (_temp, profile, mut link, writer) = open().await;
     let other = link.current().places.space;

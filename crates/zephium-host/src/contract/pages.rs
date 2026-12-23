@@ -572,7 +572,10 @@ impl MainThread {
                 .copied()
                 .collect();
             for id in removed {
-                self.close(id)
+                match (canvas.moved.get(&id), self.pages.get_mut(&id)) {
+                    (Some(to), Some(page)) => page.scope = *to,
+                    _ => self.close(id),
+                }
             }
         }
         let removed = self

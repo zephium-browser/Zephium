@@ -49,6 +49,7 @@ impl Ask {
             Self::Position(id, ..) => Target::Page(*id),
             Self::Note { note: Some(id), .. } => Target::Note(*id),
             Self::Place(moves) => Target::Cards(moves.iter().map(|m| m.0).collect()),
+            Self::TakeIn(cards, _) => Target::Cards(cards.iter().map(|c| c.1).collect()),
             Self::Visit(id, _)
             | Self::Edit(Intent::PageChanged { card: id, .. } | Intent::SetOpen(id, _)) => {
                 Target::Cards(Arc::new([*id]))
@@ -90,6 +91,7 @@ impl Ask {
                     | Self::Compare(..)
                     | Self::Remove(_)
                     | Self::Undo
+                    | Self::TakeIn(..)
                     | Self::BringBack(_)
                     | Self::Reorder { .. }
                     | Self::RemoveWorkspace(_)

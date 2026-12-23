@@ -177,6 +177,20 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         }
         Ask::Position(page, ..) => c.positions.values().any(|v| v.0 == *page),
         Ask::Place(moves) => moves.len() <= MAX_SELECTION && moves.iter().all(|(id, _)| has(id)),
+        // Only from workspaces this window shows in its own space.
+        Ask::TakeIn(cards, name) => {
+            !cards.is_empty()
+                && cards.len() <= MAX_SELECTION
+                && zephium_core::product::text(name, 1024)
+                && cards.iter().all(|(from, _)| {
+                    *from != c.workspace.id
+                        && frame.places.active.iter().any(|w| {
+                            w.id == *from
+                                && w.space == frame.places.space
+                                && w.space == c.scope.space
+                        })
+                })
+        }
         Ask::Background(url) => zephium_core::navigation::is_allowed_str(url),
         Ask::Reopen(id, rev) => c.closed.iter().any(|p| (p.card, p.revision) == (*id, *rev)),
         Ask::BringBack(cards) => cards.len() <= MAX_SELECTION,
