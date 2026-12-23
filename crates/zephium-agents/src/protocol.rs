@@ -713,17 +713,10 @@ impl Driver {
                     )
                 } else {
                     let (approval, sandbox) = codex::policy(&self.mode)?;
-                    let policy = match sandbox {
-                        "workspace-write" => {
-                            json!({"type":"workspaceWrite","networkAccess":false,"excludeSlashTmp":true})
-                        }
-                        "read-only" => json!({"type":"readOnly"}),
-                        _ => json!({"type":"dangerFullAccess"}),
-                    };
-                    (
-                        "turn/start",
-                        json!({"threadId":self.native,"effort":self.effort,"model":self.model,"summary":"concise","approvalPolicy":approval,"approvalsReviewer":"user","sandboxPolicy":policy}),
-                    )
+                    let mut turn = json!({"threadId":self.native,"effort":self.effort,"model":self.model,"summary":"concise","approvalPolicy":approval,"approvalsReviewer":"user"});
+                    let (key, within) = codex::within(sandbox, true);
+                    turn[key] = within;
+                    ("turn/start", turn)
                 }
             }
             Provider::Acp { .. } => ("session/prompt", json!({"sessionId":self.native})),

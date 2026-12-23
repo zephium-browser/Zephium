@@ -870,7 +870,11 @@ async fn initialize(
         let args = match spec.provider {
             Provider::Codex => {
                 places = setup::own_temp(spec)?;
-                codex::args(spec)?
+                let mut args = vec![];
+                #[cfg(target_os = "macos")]
+                args.extend(crate::reads::boxes(spec)?);
+                args.extend(codex::args(spec)?);
+                args
             }
             Provider::Claude => {
                 let mut args = claude::args(spec, native, fallback)?;

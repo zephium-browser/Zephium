@@ -10,6 +10,13 @@ fn installed_codex_handshake() {
         eprintln!("skipped: Codex is not installed");
         return;
     }
+    // Also where the person once opened all of it for themselves.
+    for theirs in ["", "sandbox_mode = \"danger-full-access\"\n"] {
+        handshake(theirs);
+    }
+}
+
+fn handshake(theirs: &str) {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("codex");
     fs::create_dir(&home).unwrap();
@@ -32,7 +39,8 @@ fn installed_codex_handshake() {
     let servers = format!("[mcp_servers.\"my.own\"]\n{}", started("own-server"));
     fs::write(
         home.join("config.toml"),
-        r#"
+        theirs.to_owned()
+            + r#"
 model = "offline-handshake"
 model_provider = "offline"
 cli_auth_credentials_store = "file"
@@ -46,9 +54,7 @@ enabled = false
 name = "offline"
 base_url = "http://127.0.0.1:1/v1"
 wire_api = "responses"
-"#
-        .to_owned()
-            + &servers
+"# + &servers
             + &format!(
                 "[projects.'{}']\ntrust_level = 'trusted'\n",
                 fs::canonicalize(&task).unwrap().display()
