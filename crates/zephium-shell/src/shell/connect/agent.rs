@@ -621,7 +621,7 @@ impl Shell {
                 }
                 state.canvas.bindings.anonymous.contains(&id).then_some((
                     (
-                        r.permission.is_some(),
+                        r.permission.is_some() || r.acts,
                         r.needs_page.is_some(),
                         r.reading.is_some(),
                         Some(r.key) == self.connected.agent.key,

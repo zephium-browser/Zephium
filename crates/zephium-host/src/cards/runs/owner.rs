@@ -101,6 +101,8 @@ pub struct RunView {
     waiting: Vec<CardId>,
     pub show: Option<CardId>,
     pub permission: Option<Arc<DecisionView>>,
+    /// They said yes to something on the page in view, and it is not done yet.
+    pub acts: bool,
     pub answer: Option<CardId>,
     pub document: Option<Arc<Document>>,
     pub status: String,
@@ -723,6 +725,7 @@ impl RunView {
             waiting: vec![],
             show: None,
             permission: None,
+            acts: false,
             answer: None,
             document: None,
             status: "Started work".into(),
@@ -828,6 +831,10 @@ impl RunView {
             .count();
         p::connected::work_summary(pages, notes, self.answer.is_some(), self.live)
     }
+    /// Something on the page in view waits for a yes, or for being done.
+    fn holds(&self) -> bool {
+        self.permission.is_some() || self.acts
+    }
     fn fold(&mut self, update: Update) {
         self.rests = match &update {
             Update::Resting(still) => *still,
@@ -844,6 +851,9 @@ impl RunView {
                     self.status = self.guest_summary();
                 }
             }
+            // The page in question stays in view until what they decide is
+            // done: a yes counts only for the page they saw.
+            Update::Show(_) if self.holds() => {}
             Update::Show(id) => self.show = Some(id),
             Update::NeedsPage(card, needs) => {
                 self.waiting.retain(|c| *c != card);
@@ -890,8 +900,8 @@ impl RunView {
                 self.serves.insert(search, step);
             }
             Update::Agent(Event::Permission(q)) => {
-                // The page in question stays live until the person decides.
                 self.show = Some(q.card);
+                self.acts = false;
                 self.permission = Some(Arc::new(DecisionView {
                     id: q.id,
                     target: q.target,
@@ -914,6 +924,7 @@ impl RunView {
                 // What a program from outside leaves is what it came for.
                 if let Note(card) = step
                     && self.by.is_some()
+                    && !self.holds()
                 {
                     self.show = Some(card);
                 }
@@ -923,9 +934,15 @@ impl RunView {
                 }
                 match step {
                     Opened(c) | Search(c) | Visited(c) => self.reading = Some(c),
-                    Read(..) | Used(..) | Refused | Declining => self.reading = None,
+                    Read(..) | Declining => self.reading = None,
+                    Used(..) | Refused | Uncertain => {
+                        self.reading = None;
+                        self.acts = false;
+                    }
                     Approved | Declined | Corrected | Paused | Stopped => {
-                        self.permission = None;
+                        let asked = self.permission.take();
+                        self.acts =
+                            step == Approved && asked.is_some_and(|q| q.effect != Effect::Enter);
                         self.state = TaskState::Running;
                     }
                     _ => {}
@@ -962,6 +979,7 @@ impl RunView {
                 self.early = None;
                 self.live = false;
                 self.permission = None;
+                self.acts = false;
                 self.needs_page = None;
                 self.reading = None;
                 self.show = None;

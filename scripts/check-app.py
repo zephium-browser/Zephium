@@ -109,9 +109,11 @@ class Site(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         if self.path == "/a7-iii" and length == 0 and hasattr(self.server, "agent_tick"):
             self.server.agent_tick.touch()
-            self.send_response(204)
-            self.end_headers()
-            return
+            try:
+                change = (self.server.agent_tick.parent / "outside-changes").read_bytes()
+            except OSError:
+                change = b""
+            return self.html(change)
         if self.path == "/next" and length == 0:
             return self.html(sign_in("Password only", secret="fixture-one", split=True))
         if self.path == "/try" and 0 < length <= 128:
@@ -180,8 +182,13 @@ class Site(http.server.BaseHTTPRequestHandler):
                 data += b"""<script>
                 let ticks = 0;
                 const timer = setInterval(() => {
-                    if (++ticks >= 180) clearInterval(timer);
-                    fetch(location.pathname, {method: "POST", credentials: "omit"});
+                    if (++ticks >= 480) clearInterval(timer);
+                    fetch("/a7-iii", {method: "POST", credentials: "omit"}).then(r => r.text()).then(what => {
+                        if (what === "control")
+                            document.querySelector("input").setAttribute("aria-label", "Order body");
+                        if (what === "address" && location.pathname === "/a7-iii")
+                            history.pushState({}, "", "/a7-iii/order");
+                    });
                 }, 250);
                 </script>"""
         elif self.path == "/results":
@@ -456,7 +463,8 @@ def required_steps(only):
         if only == "voice" and windows:
             steps += WINDOWS_VOICE
         if only == "outside" and "ZEPHIUM_CHECK_ERRANDS" not in os.environ:
-            steps += ("outside asked before a press", "outside work stopped", "outside stays stopped")
+            steps += ("outside asked before a press", "outside refuses another control",
+                      "outside refuses another address", "outside work stopped", "outside stays stopped")
         if not windows:
             steps += {"passwords": ("saved passwords",), "profiles": ("private sign in",)}.get(only, ())
         return done + steps
