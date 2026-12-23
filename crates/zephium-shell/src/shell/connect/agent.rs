@@ -1150,7 +1150,7 @@ impl Shell {
         let withdrawn = row.live && row.document.is_none();
         let stands = self.answer_layer.read(cx).place();
         if withdrawn && stands.is_some_and(|(card, _)| Some(card) == row.answer) {
-            self.show_answer(None, cx);
+            self.take_back_answer(cx);
         }
         if answer.is_some() && answer == row.answer {
             let wide = |this: &Self, cx: &gpui::App| Some(this.answer_bounds(cx)?.size.x);

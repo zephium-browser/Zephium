@@ -285,6 +285,19 @@ impl Shell {
         self.face(Rect::new(at.x, at.y, wide, 420.), cx);
     }
 
+    /// What it began is taken back, and the question stands there again. The
+    /// view goes back to it, unless they have moved it.
+    pub(in crate::shell) fn take_back_answer(&mut self, cx: &mut Context<Self>) {
+        self.show_answer(None, cx);
+        let asked = self.answer_layer.read(cx).question.as_ref().map(|q| q.at);
+        if let Some(at) = asked
+            && self.place == crate::shell::Place::Canvas
+            && !self.canvas.read(cx).touched()
+        {
+            self.face_question(at, cx);
+        }
+    }
+
     /// The view at an answer, or at the question it will stand in place of.
     pub(in crate::shell) fn face(&mut self, answer: Rect, cx: &mut Context<Self>) {
         const ABOVE: f32 = 0.4;

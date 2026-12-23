@@ -2229,6 +2229,81 @@ fn a_finished_answer_is_seen_at_its_size_or_waits_behind_a_quiet_sign() -> anyho
 }
 
 #[test]
+fn a_question_that_stands_there_again_is_seen_whole() -> anyhow::Result<()> {
+    run(|b| {
+        use answer::{AnswerView, Block, Part, QuestionCard};
+        let asked = QuestionCard {
+            hits: vec![],
+            early: None,
+            asks: None,
+            threads: vec![],
+            pages: vec![],
+            shows: None,
+            at: Point::new(0., 0.),
+            words: "Which of these two should I take for long walks with a heavy bag?".into(),
+            plan: vec![],
+            kept: "".into(),
+            done: false,
+        };
+        let begun = AnswerView {
+            card: CardId::from(1u128),
+            asked: asked.words.clone(),
+            blocks: vec![Block {
+                id: 1,
+                part: Part::Text {
+                    title: "".into(),
+                    text: "Let me see what others say.".into(),
+                    sources: vec![],
+                    live: false,
+                },
+            }],
+            sources: vec![],
+            next: None,
+            said: None,
+            stands: None,
+            road: None,
+        };
+        let settle = |b: &mut Bench| -> anyhow::Result<Camera> {
+            for _ in 0..4 {
+                b.cx.advance_clock(zephium_ui::motion::FADE);
+                draw(b)?;
+            }
+            b.update(|s, _, cx| s.canvas.read(cx).camera())
+        };
+        b.update(|s, _, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            let at = asked.at;
+            (s.answer_layer).update(cx, |l, cx| l.set_question(Some(asked), cx));
+            s.face_question(at, cx);
+        })?;
+        let first = settle(b)?;
+        let begin = |b: &mut Bench| {
+            let view = begun.clone();
+            b.update(|s, _, cx| {
+                s.show_answer(Some(view), cx);
+                s.face_answer(cx);
+            })
+        };
+        begin(b)?;
+        assert_ne!(settle(b)?.center.x, first.center.x);
+        b.update(|s, _, cx| s.take_back_answer(cx))?;
+        assert_eq!(settle(b)?, first);
+        // Where they moved it themselves it stays.
+        begin(b)?;
+        let away = Camera::new(Point::new(9000., 9000.), 1.);
+        b.update(|s, _, cx| {
+            s.canvas.update(cx, |c, cx| {
+                c.touch();
+                c.set_camera(away, cx);
+            });
+            s.take_back_answer(cx);
+        })?;
+        assert_eq!(settle(b)?, away);
+        Ok(())
+    })
+}
+
+#[test]
 fn closing_a_place_leaves_no_animation_running() -> anyhow::Result<()> {
     run(|b| {
         b.update(|s, _, cx| s.show_panel(Some(places::Panel::Tasks), cx))?;
