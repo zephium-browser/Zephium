@@ -388,6 +388,18 @@ pub fn container() -> Option<gtk::Fixed> {
     CONTAINER.with(|cell| cell.borrow().clone())
 }
 
+pub(crate) fn connect_renderer_exit(
+    view: &webkit2gtk::WebView,
+    on_exit: impl FnOnce() + Clone + 'static,
+) {
+    view.connect_web_process_terminated(move |_, reason| {
+        eprintln!("engine: web process terminated: {reason:?}");
+        // A free engine host can close and drop this WebView immediately.
+        // Return to GTK before entering the host's keyed lifecycle queue.
+        gtk::glib::idle_add_local_once(on_exit.clone());
+    });
+}
+
 pub fn configure(
     webview: &wry::WebView,
     _radius: f64,
@@ -1014,6 +1026,32 @@ mod tests {
     use zephium_core::ports::engine::{
         RunAt, ScriptOwner, ScriptPrincipal, UserScript as EngineUserScript, World,
     };
+
+    #[test]
+    #[ignore = "requires a native GTK display; Linux CI runs this under Xvfb"]
+    fn renderer_exit_waits_for_the_termination_signal_to_return() {
+        gtk::init().expect("GTK display");
+        let context = webkit2gtk::WebContext::new_ephemeral();
+        let view = webkit2gtk::WebView::with_context(&context);
+        let exits = Rc::new(Cell::new(0));
+        let observed = exits.clone();
+        connect_renderer_exit(&view, move || observed.set(observed.get() + 1));
+
+        // Exercise WebKit's actual signal without loading a page or killing a process.
+        view.emit_by_name::<()>(
+            "web-process-terminated",
+            &[&webkit2gtk::WebProcessTerminationReason::Crashed],
+        );
+        assert_eq!(exits.get(), 0, "host teardown ran inside the signal");
+
+        let main = gtk::glib::MainContext::default();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while exits.get() == 0 {
+            assert!(Instant::now() < deadline, "renderer exit was lost");
+            main.iteration(false);
+        }
+        assert_eq!(exits.get(), 1);
+    }
 
     fn test_principals() -> [ScriptPrincipal; 3] {
         [
