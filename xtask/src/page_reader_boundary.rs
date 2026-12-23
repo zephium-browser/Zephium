@@ -8,6 +8,10 @@ use std::path::Path;
 const BOOTSTRAP: &str = "crates/zephium-engine/src/platform/page_reader_bootstrap.js";
 const WORKFLOW: &str = "crates/zephium-engine/src/platform/workflow.js";
 const ENGINE: &str = "crates/zephium-engine/src/lib.rs";
+const CARDS: &str = "crates/zephium-host/src/cards.rs";
+const NETWORK: &str = "crates/zephium-engine/src/network.rs";
+const PROFILES: &str = "crates/zephium-engine/src/host/profiles.rs";
+const LIFECYCLE: &str = "crates/zephium-engine/src/host/lifecycle.rs";
 const RECIPES: &str = "crates/zephium-engine/src/platform/page_reader_recipes.js";
 const KIT: &str = "crates/zephium-engine/src/host/picker_kit.js";
 const SERVE: &str = "crates/zephium-engine/src/platform/macos/page_reader_serve.js";
@@ -97,6 +101,9 @@ pub(crate) fn check(repository: &Path) -> Result<(), String> {
         &read(repository, CONSTRUCTION)?,
         &read(repository, ENGINE)?,
     )?;
+    for path in [CARDS, NETWORK, PROFILES, LIFECYCLE, ENGINE] {
+        check_registration(path, &read(repository, path)?)?;
+    }
     check_fixture(
         &read(repository, WORKFLOW_HOST)?,
         &read(repository, HOST)?,
@@ -502,7 +509,7 @@ fn check_windows_reader(source: &str, protocol: &str) -> Result<(), String> {
 }
 
 fn check_host(host: &str, construction: &str, engine: &str) -> Result<(), String> {
-    let host = compact(production(host));
+    let host = compact_code(production(host));
     for required in [
         "policy().is_some_and(|policy|!(policy.sensitive)(target))",
         "if!admits(&url){returnErr(PageReadFailure::Unavailable);}",
@@ -512,9 +519,8 @@ fn check_host(host: &str, construction: &str, engine: &str) -> Result<(), String
             return Err(format!("the reader host lost {required}"));
         }
     }
-    let construction = compact(construction);
-    // Only the engine's fresh, anonymous card partition may bypass the
-    // ephemeral partition exclusion. Private windows still cannot.
+    let construction = compact_code(construction);
+    // Anonymous cards retain their own fresh partition and URL checks.
     let engine = compact(engine);
     if !engine.contains("pubfnpublic_card_partition(&self,profile:ProfileId,owner:Option<ProfileId>,proxy:Option<zephium_core::proxy::ProxyServer>,)->Option<Partition>{letid=ProfileId::generate();if!self.register_network(profile,id,owner,proxy){returnNone;}if!self.run(move||{host::try_with(move|host|{host.public_cards.insert(id);")
         || engine.matches("public_cards.insert(").count() != 1
@@ -525,16 +531,57 @@ fn check_host(host: &str, construction: &str, engine: &str) -> Result<(), String
     {
         return Err("the anonymous card reader lost its dedicated partition or URL guard".to_owned());
     }
-    const GATE: &str = "ifpublic_card||super::workflow::check_page(partition,url)||!matches!(partition,Partition::Ephemeral(_)){";
-    let gated = construction
-        .match_indices("BrowseReader::new(")
-        .all(|(at, _)| {
-            construction[..at]
-                .rfind(GATE)
-                .is_some_and(|gate| at - gate < 400 && !construction[gate..at].contains('}'))
-        });
-    if !gated {
-        return Err("a private window could receive the page reader".to_owned());
+    let gate = compact(
+        r#"
+        #[derive(Default)]
+        pub(crate) struct TemporaryReader(Option<ProfileId>);
+        impl TemporaryReader {
+            pub(crate) fn name(&mut self, partition: Partition) {
+                if let Partition::Ephemeral(id) = partition
+                    && self.0.is_none() && crate::network::owns_route(id) {
+                    self.0 = Some(id);
+                }
+            }
+            pub(super) fn forget(&mut self, profile: ProfileId) {
+                if self.0 == Some(profile) { self.clear(); }
+            }
+            pub(super) fn clear(&mut self) { self.0 = None; }
+            pub(super) fn allows(&self, partition: Partition, url: &str,
+                public_card: bool, workflow: bool, ai_on: bool,) -> bool {
+                match partition {
+                    Partition::Default(_) | Partition::Persistent(_) => true,
+                    Partition::Ephemeral(id) => {
+                        public_card || super::workflow::check_page(partition, url)
+                            || (ai_on && !workflow && self.0 == Some(id))
+                    }
+                }
+            }
+        }
+    "#,
+    );
+    if !host.contains(&gate) || host.matches("TemporaryReader").count() != 2 {
+        return Err("the temporary session reader gate changed".to_owned());
+    }
+    for (platform, setup, view) in [
+        (
+            "macos",
+            "letsettled=navigation.clone();ifpage_of_site{",
+            "&crate::platform::imp::native_webview(&view)",
+        ),
+        ("windows", "", "wry::WebViewExtWindows::webview(&view)"),
+    ] {
+        let cfg = format!(r#"#[cfg(all(feature="agentic-browser",target_os="{platform}"))]"#);
+        let guarded = format!(
+            "{cfg}letreader_enabled=super::page_reader::enabled();{cfg}\
+             ifself.temporary_reader.allows(partition,url,public_card,workflow,reader_enabled){{\
+             letcommitted=navigation.clone();{setup}*page_reader.borrow_mut()=\
+             crate::platform::{platform}::browse_reader::BrowseReader::new({view},id.clone(),reader_enabled,"
+        );
+        if !construction.contains(&guarded) {
+            return Err(format!(
+                "the {platform} reader lost its private window guard"
+            ));
+        }
     }
     if construction.matches("BrowseReader::new(").count() != 2 {
         return Err("the page reader gained a construction path".to_owned());
@@ -542,7 +589,88 @@ fn check_host(host: &str, construction: &str, engine: &str) -> Result<(), String
     Ok(())
 }
 
-/// The app check runs in a throwaway private profile, so its one local page
+fn check_registration(path: &str, source: &str) -> Result<(), String> {
+    const CFG: &str = r#"#[cfg(all(feature="agentic-browser",any(target_os="macos",windows)))]"#;
+    let source = compact_code(source);
+    let required = match path {
+        CARDS => {
+            let start = source
+                .split_once("implCardHost{")
+                .and_then(|(_, body)| body.split_once("pubfnstart("))
+                .and_then(|(_, body)| body.split_once("pubfnjoin("));
+            if !start.is_some_and(|(start, _)| start.contains("engine.name_temporary_reader("))
+                || !source.contains("letprivate=owner.is_some();")
+                || !source.contains("private,owner:owner.map(Self::id),")
+                || !source.contains(".public_card_partition(self.id(),self.owner,proxy)")
+                || !source.contains(&compact(
+                    "let partition = if dir.temporary { Partition::Ephemeral(profile.id) }
+                     else { Partition::Persistent(profile.id) };",
+                ))
+            {
+                return Err("the temporary profile's ownership changed".to_owned());
+            }
+            "let public = profile.register_network(&engine)?;
+             if profile.dir.temporary && !profile.private {
+                 engine.name_temporary_reader(profile.partition);
+             }"
+            .to_owned()
+        }
+        ENGINE => format!(
+            "{CFG} pub fn name_temporary_reader(&self, partition: Partition) {{
+                host::try_with(move |host| host.temporary_reader.name(partition));
+            }}"
+        ),
+        NETWORK => format!(
+            "{CFG} pub(crate) fn owns_route(id: ProfileId) -> bool {{
+                ROUTES.read().is_ok_and(|routes| routes.proxies.contains_key(&id))
+            }}"
+        ),
+        PROFILES => format!(
+            r#"pub(crate) fn erase_profile_data(
+                &mut self, profile: ProfileId, completion: Arc<crate::erasure::Completion>,
+            ) {{
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                self.forget_certificate_exceptions(profile);
+                #[cfg(feature = "agentic-browser")]
+                self.public_cards.remove(&profile);
+                {CFG} self.temporary_reader.forget(profile);"#
+        ),
+        LIFECYCLE => format!("fnshutdown_common(&mutself){{{CFG}self.temporary_reader.clear();"),
+        _ => {
+            return Err(format!(
+                "unexpected temporary reader registration in {path}"
+            ))
+        }
+    };
+    if !source.contains(&compact(&required)) {
+        return Err(format!(
+            "temporary reader registration or removal changed in {path}"
+        ));
+    }
+    check_reader_users(path, &source)
+}
+
+// Count references, including function pointers, qualified calls and aliases.
+fn check_reader_users(path: &str, source: &str) -> Result<(), String> {
+    let expected = match path {
+        ENGINE | CONSTRUCTION => 2,
+        CARDS
+        | PROFILES
+        | LIFECYCLE
+        | "crates/zephium-engine/src/host/mod.rs"
+        | "crates/zephium-engine/src/host/dispatch.rs" => 1,
+        _ => 0,
+    };
+    if source.matches("temporary_reader").count() != expected
+        || source.matches("name_temporary_reader").count()
+            != usize::from(matches!(path, ENGINE | CARDS))
+    {
+        return Err(format!("unexpected temporary reader access in {path}"));
+    }
+    Ok(())
+}
+
+/// The app check runs in a throwaway ordinary profile, so its one local page
 /// needs the reader there. That exception is compiled only into a debug build
 /// with the check's feature, and matches one registered profile and address.
 fn check_fixture(
@@ -684,6 +812,7 @@ fn check_person_seam(person: &str, effect: &str, repository: &Path) -> Result<()
                 .map_err(|_| "source outside the repository".to_owned())?
                 .to_string_lossy()
                 .replace('\\', "/");
+            check_reader_users(&relative, &text)?;
             if text.contains("for_person_directed(")
                 && !relative.ends_with("semantic_person.rs")
                 && !relative.ends_with("agent_policy/effect.rs")
@@ -730,6 +859,15 @@ fn production(source: &str) -> &str {
         .map_or(source, |start| &source[..start])
 }
 
+fn compact_code(source: &str) -> String {
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(str::chars)
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
 fn compact(source: &str) -> String {
     source.chars().filter(|c| !c.is_whitespace()).collect()
 }
@@ -763,7 +901,11 @@ mod tests {
         .is_err());
         assert!(check_host(
             &host,
-            &construction.replacen("if public_card\n", "if true\n", 1),
+            &construction.replacen(
+                "if self\n            .temporary_reader",
+                "if true || self.temporary_reader",
+                1
+            ),
             &engine
         )
         .is_err());
@@ -778,12 +920,74 @@ mod tests {
                 "cfg!(feature = \"check-app\")",
             ),
         ] {
-            let looser = construction.replacen(from, to, 1);
-            assert_ne!(looser, construction);
-            assert!(check_host(&host, &looser, &engine).is_err(), "{to}");
+            let looser = host.replacen(from, to, 1);
+            assert_ne!(looser, host);
+            assert!(check_host(&looser, &construction, &engine).is_err(), "{to}");
         }
         let workflow = read(&repository, WORKFLOW).unwrap();
         assert!(check_workflow(&format!("{workflow}\nfetch('x')")).is_err());
+    }
+
+    #[test]
+    fn temporary_reading_cannot_spread_or_outlive_the_profile() {
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for (path, from, to) in [
+            (
+                CARDS,
+                "profile.dir.temporary && !profile.private",
+                "profile.dir.temporary",
+            ),
+            (
+                CARDS,
+                "profile.dir.temporary && !profile.private",
+                "!profile.private",
+            ),
+            (
+                CARDS,
+                "self.id(), self.owner, proxy",
+                "self.id(), None, proxy",
+            ),
+            (PROFILES, "self.temporary_reader.forget(profile);", ""),
+            (LIFECYCLE, "self.temporary_reader.clear();", ""),
+            (NETWORK, "routes.proxies.contains_key(&id)", "true"),
+        ] {
+            let source = read(&repository, path).unwrap();
+            let changed = source.replacen(from, to, 1);
+            assert_ne!(changed, source);
+            assert!(
+                check_registration(path, &changed).is_err(),
+                "{path}: {from}"
+            );
+        }
+        let cards = read(&repository, CARDS).unwrap();
+        let second = format!("{cards}\nfn extra() {{ engine.name_temporary_reader(private); }}");
+        assert!(check_registration(CARDS, &second).is_err());
+        assert!(check_reader_users("other.rs", "engine.name_temporary_reader(private);").is_err());
+        let [host, construction, engine] =
+            [HOST, CONSTRUCTION, ENGINE].map(|p| read(&repository, p).unwrap());
+        for from in [
+            "self.0 == Some(id)",
+            "crate::network::owns_route(id)",
+            "ai_on && !workflow",
+        ] {
+            let changed = host.replacen(from, "true", 1);
+            assert_ne!(changed, host);
+            assert!(
+                check_host(&changed, &construction, &engine).is_err(),
+                "{from}"
+            );
+        }
+        let gate = ".allows(partition, url, public_card, workflow, reader_enabled)";
+        assert_eq!(construction.matches(gate).count(), 2);
+        for (at, gate) in construction.match_indices(gate) {
+            let changed = format!(
+                "{}{}{}",
+                &construction[..at],
+                gate.replace("public_card", "true"),
+                &construction[at + gate.len()..]
+            );
+            assert!(check_host(&host, &changed, &engine).is_err());
+        }
     }
 
     #[test]

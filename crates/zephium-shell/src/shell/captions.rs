@@ -16,8 +16,19 @@ pub(super) fn captions(window: &Window, cx: &gpui::App) -> AnyElement {
         return div().into_any_element();
     }
     let look = cx.look();
+    #[cfg(windows)]
+    let contrast = window.caption_contrast();
+    #[cfg(windows)]
+    let inactive = !window.is_window_active();
+    #[cfg(not(windows))]
+    let inactive = false;
     let button = |id: &'static str, sign: Sign, place: WindowControlArea| {
-        let icon = sign.svg(size::icon_s()).text_color(look.ink.primary);
+        let ink = if inactive {
+            look.ink.secondary
+        } else {
+            look.ink.primary
+        };
+        let icon = sign.svg(size::icon_s()).text_color(ink);
         let button = div()
             .id(id)
             .w(size::caption_button())
@@ -26,19 +37,55 @@ pub(super) fn captions(window: &Window, cx: &gpui::App) -> AnyElement {
             .items_center()
             .justify_center()
             .window_control_area(place);
+        #[cfg(windows)]
+        let button = {
+            let name = match place {
+                WindowControlArea::Min => "Minimize",
+                WindowControlArea::Max if window.is_maximized() => "Restore",
+                WindowControlArea::Max => "Maximize",
+                WindowControlArea::Close => "Close",
+                WindowControlArea::Drag => unreachable!(),
+            };
+            button
+                .role(gpui::Role::Button)
+                .aria_label(name)
+                .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, _| {
+                    window.invoke_caption(place)
+                })
+        };
+        #[cfg(windows)]
+        if let Some([(background, foreground), (highlight, highlighted)]) = contrast {
+            return button
+                .group(id)
+                .bg(background)
+                .hover(|style| style.bg(highlight))
+                .active(|style| style.bg(highlight))
+                .child(
+                    icon.text_color(foreground)
+                        .group_hover(id, |style| style.text_color(highlighted)),
+                );
+        }
         if place == WindowControlArea::Close {
             button
                 .group(id)
                 .hover(|style| style.bg(CLOSE_HOVER))
                 .active(|style| style.bg(CLOSE_PRESSED))
-                .child(icon.when(!look.is_dark(), |icon| {
-                    icon.group_hover(id, |style| style.text_color(look.ink.on_ink))
+                .child(icon.when(inactive || !look.is_dark(), |icon| {
+                    let bright = if look.is_dark() {
+                        look.ink.primary
+                    } else {
+                        look.ink.on_ink
+                    };
+                    icon.group_hover(id, |style| style.text_color(bright))
                 }))
         } else {
             button
                 .hover(|style| style.bg(look.fill.quiet_hover))
                 .active(|style| style.bg(look.fill.quiet_pressed))
-                .child(icon)
+                .when(inactive, |button| button.group(id))
+                .child(icon.when(inactive, |icon| {
+                    icon.group_hover(id, |style| style.text_color(look.ink.primary))
+                }))
         }
     };
     let whole = if window.is_maximized() {
@@ -46,12 +93,25 @@ pub(super) fn captions(window: &Window, cx: &gpui::App) -> AnyElement {
     } else {
         Sign::WindowFill
     };
-    div()
-        .absolute()
-        .top_0()
-        .right_0()
-        .flex()
-        .occlude()
+    let strip = div().absolute().top_0().right_0().flex().occlude();
+    #[cfg(windows)]
+    let strip = {
+        use zephium_ui::tokens::space;
+        // The head already reserves this gap before the buttons. Keep the
+        // drag target independent of their widths and of the page's bounds.
+        let strip = strip.id("windows-caption");
+        // The frame opens the rounded corner through both the canvas and
+        // live pages. A second rectangular eraser would cut off its edge.
+        let strip = strip.when_some(contrast, |strip, colors| strip.bg(colors[0].0));
+        strip.child(
+            div()
+                .id("caption-drag")
+                .w(space::s8())
+                .h(size::rim() + size::field_bar())
+                .window_control_area(WindowControlArea::Drag),
+        )
+    };
+    strip
         .child(button("min", Sign::Minus, WindowControlArea::Min))
         .child(button("max", whole, WindowControlArea::Max))
         .child(button("close", Sign::Close, WindowControlArea::Close))

@@ -181,7 +181,8 @@ fn a_kept_card_holds_the_list_of_what_stands_whole() -> anyhow::Result<()> {
     })
 }
 
-fn click(b: &mut Bench, at: gpui::Point<Pixels>) -> anyhow::Result<()> {
+fn click(b: &mut Bench, x: f32, y: f32) -> anyhow::Result<()> {
+    let at = gpui::point(px(x), px(y));
     b.cx.update_window(b.window, |_, w, cx| {
         let down = PlatformInput::MouseDown(gpui::MouseDownEvent {
             position: at,
@@ -216,11 +217,11 @@ fn a_press_in_the_corner_reaches_nothing_that_slides_under_it() -> anyhow::Resul
             // Over a band that moves the window, which this one cannot.
             point_at(b, corner.x.into(), corner.y.into())?;
             pass(b, frames * 16)?;
-            click(b, corner)?;
+            click(b, corner.x.into(), corner.y.into())?;
             assert!(b.read(|s| s.keeps_card() && !s.card_over()));
             // The second quick press wins, also over what the first one saved.
             pass(b, then * 16)?;
-            click(b, corner)?;
+            click(b, corner.x.into(), corner.y.into())?;
             point_at(b, 700., 400.)?;
             b.settle(|_| true, |s| s.tools.saved == s.tools.presses)?;
             pass(b, 2000)?;
@@ -247,17 +248,17 @@ fn a_press_on_the_card_reaches_nothing_of_the_page_under_it() -> anyhow::Result<
         hidden(b)?;
         let line = f32::from(size::rim() + size::field_bar() / 2.);
         // As far as its button for a new page, which leaves this one.
-        let (from, to) = (size::tools(), size::tools() + size::card() - px(44.));
-        let mut x = f32::from(from) + 4.;
-        while x < f32::from(to) {
+        let to = f32::from(size::tools() + size::card()) - 44.;
+        let mut x = f32::from(size::tools()) + 4.;
+        while x < to {
             b.update(|s, _, cx| s.turn_card_to(Tool::Home, cx))?;
             pass(b, 600)?;
             point_at(b, x, line)?;
-            click(b, gpui::point(px(x), px(line)))?;
+            click(b, x, line)?;
             pass(b, 100)?;
             assert!(b.read(|s| matches!(s.place, Place::Open(_))), "at {x}");
             // Out of a menu it may have opened.
-            click(b, gpui::point(px(900.), px(500.)))?;
+            click(b, 900., 500.)?;
             pass(b, 600)?;
             x += 12.;
         }

@@ -52,6 +52,14 @@ fn replace(rows: &mut Vec<Row>, row: Row) -> Option<Row> {
     old
 }
 
+pub(super) fn in_background(window: &Window, cx: &gpui::App) -> bool {
+    let active = cx.active_window();
+    // On Windows the input queue can still name our minimised window.
+    // A different active window must continue to suppress system delivery.
+    active.is_none()
+        || (cfg!(windows) && !window.is_visible() && active == Some(window.window_handle()))
+}
+
 impl Shell {
     pub fn has_page_notices(&self) -> bool {
         !self.page_notices.is_empty()
@@ -114,16 +122,16 @@ impl Shell {
         if let Some(old) = replace(&mut self.page_notices, row) {
             self.send_response(&old, false);
         }
-        if !self.store.link.private && cx.active_window().is_none() {
+        if !self.store.link.private && in_background(window, cx) {
             // Collapse a burst before handing anything to the operating system.
             let task = cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor()
                     .timer(zephium_ui::tokens::motion::open())
                     .await;
                 let (send, recv) = async_channel::bounded(1);
-                let Ok(Some(_shown)) = this.update_in(cx, |this, _, cx| {
+                let Ok(Some(_shown)) = this.update_in(cx, |this, window, cx| {
                     let row = this.page_notices.iter().find(|r| r.serial == serial)?;
-                    if cx.active_window().is_some() || !row.live(this) {
+                    if !in_background(window, cx) || !row.live(this) {
                         return None;
                     }
                     SystemNotice::show(row.site(), &row.text.title, &row.text.body, move |open| {
@@ -184,7 +192,7 @@ impl Shell {
             self.media_returned(row.card, w, cx);
         } else if answer == Response::Silence {
             use zephium_core::permissions::{RememberedPagePermission, SitePermissionKind};
-            if self.store.link.private {
+            if self.store.link.private || (cfg!(windows) && self.store.link.temporary) {
                 if self.silenced.len() >= 128 {
                     self.silenced.remove(0);
                 }

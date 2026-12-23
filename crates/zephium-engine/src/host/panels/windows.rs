@@ -127,6 +127,39 @@ pub(in crate::host) fn location(
     }
 }
 
+pub(in crate::host) fn notifications(
+    panels: Panels,
+    installed: Rc<Cell<bool>>,
+) -> impl Fn(ICoreWebView2PermissionRequestedEventArgs) -> windows_core::Result<()> {
+    move |args| {
+        let permit = panels.permit.clone();
+        let foreground = move || {
+            super::super::dispatch::permission_window(&permit)
+                .is_some_and(crate::platform::imp::permission_window_is_foreground)
+        };
+        // SAFETY: the panel and deferral stay on the controller's STA. A
+        // dropped, stale or background question always completes as denied.
+        unsafe {
+            let origin = text(|p| args.Uri(p), 8192)
+                .and_then(|uri| location_origin(&panels.navigation, &uri));
+            let Some(origin) = origin.filter(|_| installed.get() && foreground()) else {
+                return args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+            };
+            let deferred = args.GetDeferral()?;
+            panels.ask(Some(Panel::Notifications { origin }), move |reply| {
+                let state = if matches!(reply, Reply::Accept) && foreground() {
+                    COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                } else {
+                    COREWEBVIEW2_PERMISSION_STATE_DENY
+                };
+                let _ = args.SetState(state);
+                let _ = deferred.Complete();
+            });
+        }
+        Ok(())
+    }
+}
+
 pub(in crate::host) fn install(view: &ICoreWebView2, panels: Panels) -> windows_core::Result<()> {
     let handler = ScriptDialogOpeningEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
