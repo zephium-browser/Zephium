@@ -171,10 +171,9 @@ impl Local {
         // A commit can hold the grant lock. Never wait for it on the UI thread.
         tokio::task::spawn_blocking(move || {
             local.registry.revoke(&id);
-            local
-                .control
-                .revoke(&id, space)
-                .map_err(|_| Failure::Unavailable)?;
+            let revoked = local.control.revoke(&id, space);
+            // Forget the credential even if the writer could not clean up
+            // the suspended work after access was removed.
             if paired
                 && let Some(files) = local
                     .files
@@ -184,7 +183,7 @@ impl Local {
             {
                 files.forget(&id).map_err(|_| Failure::Unavailable)?;
             }
-            Ok(())
+            revoked.map_err(|_| Failure::Unavailable)
         })
         .await
         .map_err(|_| Failure::Unavailable)?
@@ -255,7 +254,7 @@ impl Local {
         if let Ok(grants) = self.control.grants() {
             for g in grants {
                 self.registry.revoke(&g.client);
-                let _ = self.control.revoke(&g.client, g.space);
+                let _ = self.control.disconnect(&g.client, g.space);
             }
         }
     }

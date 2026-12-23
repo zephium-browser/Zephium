@@ -61,6 +61,10 @@ const ONLY_THEIRS: &[(Name, &str)] = &[
         Name::Report,
         "the native run driver already reports our agent’s state",
     ),
+    (
+        Name::Collect,
+        "only the connected program that asked can receive the person’s reply",
+    ),
 ];
 
 #[test]

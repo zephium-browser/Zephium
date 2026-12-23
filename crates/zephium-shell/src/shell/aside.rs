@@ -10,6 +10,7 @@ use zephium_ui::parts::Button;
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space};
 
+use super::tools::{passes, untouched};
 use super::{creature, Chrome, Place, Shell};
 
 /// The least a page keeps beside it. In a smaller window the page stays as
@@ -136,6 +137,7 @@ impl Shell {
                 .absolute()
                 .left(at.left())
                 .top(at.top())
+                .block_mouse_except_scroll()
                 .child(
                     face.on(open)
                         .help_keys(if cfg!(target_os = "macos") {
@@ -181,7 +183,8 @@ impl Shell {
                 .h(card.size.height)
                 .overflow_hidden()
                 .occlude()
-                .child(content),
+                .child(content)
+                .children(passes(&self.tools.aside).then(untouched)),
         );
         Some(el.into_any_element())
     }

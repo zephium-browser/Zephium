@@ -29,8 +29,13 @@ const AGENT_READS: usize = 3;
 /// How long an agent leaves an engine alone that shut it out.
 const SHUT_OUT: Duration = Duration::from_secs(20 * 60);
 
+/// What is read now, how agents share it, and word of each that ended.
 #[derive(Clone)]
-pub(super) struct HiddenReads(Arc<Mutex<HashMap<ItemId, Slot>>>, Arc<Agents>);
+pub(super) struct HiddenReads(
+    Arc<Mutex<HashMap<ItemId, Slot>>>,
+    Arc<Agents>,
+    Arc<tokio::sync::Notify>,
+);
 
 struct Agents {
     turns: Arc<tokio::sync::Semaphore>,
@@ -43,7 +48,7 @@ impl Default for HiddenReads {
             turns: Arc::new(tokio::sync::Semaphore::new(AGENT_READS)),
             shut: Default::default(),
         };
-        Self(Default::default(), Arc::new(agents))
+        Self(Default::default(), Arc::new(agents), Default::default())
     }
 }
 
@@ -162,6 +167,7 @@ impl Drop for Read {
         let _ = self.search.engine.close(self.id);
         if let Ok(mut reads) = self.search.hidden.0.lock() {
             reads.remove(&self.id);
+            self.search.hidden.2.notify_waiters();
         }
     }
 }
@@ -854,10 +860,19 @@ impl WorkspaceSearch {
         {
             return None;
         }
+        // Several opened at once are followed one after another.
+        let turn = async {
+            loop {
+                let ended = search.hidden.2.notified();
+                match Read::begin(search, link.as_str(), For::Person, None).await {
+                    Err(PageFailure::Limit) if active() => ended.await,
+                    read => return read.ok(),
+                }
+            }
+        };
+        let read = tokio::time::timeout(Duration::from_secs(20), turn).await;
+        let (_lease, _send, recv) = read.ok()??;
         let follow = async {
-            let (_lease, _send, recv) = Read::begin(search, link.as_str(), For::Person, None)
-                .await
-                .ok()?;
             while let Ok(event) = recv.recv().await {
                 if !active() {
                     return None;

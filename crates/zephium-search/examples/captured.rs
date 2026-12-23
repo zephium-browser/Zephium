@@ -35,6 +35,7 @@ fn short(words: &str) -> String {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    let mut before: Option<Sheet> = None;
     for file in std::env::args().skip(1) {
         let bytes = std::fs::read(&file).expect("a file");
         let page: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
@@ -78,6 +79,18 @@ async fn main() {
             }
         };
         let sheet = Sheet::new(&subject);
+        if let Some(before) = before.replace(sheet.clone()) {
+            let pair = Pair::of(&before, &sheet);
+            println!("  beside {}: {:?}", before.name, pair.both);
+            for Held {
+                name,
+                values: [a, b],
+                share,
+            } in pair.rows
+            {
+                println!("  held {name} | {} | {} | {share:?}", a.value, b.value);
+            }
+        }
         println!(
             "  [{}] official {} about {:?} facts {:?} said {:?}",
             sheet.name, sheet.official, sheet.about, sheet.facts, sheet.said

@@ -67,6 +67,7 @@ impl Canvas {
         if self.opened.is_some() || self.gesture.is_some() {
             return;
         }
+        self.stalled = None;
         self.travel = None;
         self.touched = true;
         self.camera.zoom_at(at, self.viewport, factor);
@@ -79,6 +80,7 @@ impl Canvas {
         if self.opened.is_some() || self.gesture.is_some() {
             return;
         }
+        self.stalled = None;
         self.travel = None;
         self.touched = true;
         self.camera = camera;
@@ -141,6 +143,7 @@ impl Canvas {
         self.first_press = None;
         self.cards.pressed();
         self.focus.focus(window, cx);
+        self.stalled = None;
         self.travel = None;
         self.touched = true;
         let start = logical(e.position);

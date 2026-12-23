@@ -20,6 +20,10 @@ pub(in crate::shell) struct Map {
     whole: Option<u64>,
 }
 
+/// Searches put beside each other or taken apart, until the workspace has
+/// their cards.
+pub(in crate::shell) type Tied = Vec<([p::CardId; 2], bool)>;
+
 /// What was searched for to find `subject`.
 pub(in crate::shell) fn asked(subject: &Subject) -> Search {
     requested(subject.request())
@@ -256,6 +260,20 @@ impl Shell {
         self.search.update(cx, |l, _| l.set_reader(reader));
         self.link_search(cx);
     }
+    /// Keeps which searches stand beside each other, once their cards are
+    /// there.
+    pub(in crate::shell) fn tie_searches(&mut self) {
+        let there = &self.store.state.canvas.bindings.cards;
+        let found = &self.store.state.canvas.searches;
+        let is_there = |(pair, _): &mut ([p::CardId; 2], bool)| {
+            let is_there = |card| there.contains_key(card) && found.contains_key(card);
+            pair.iter().all(is_there)
+        };
+        let ready: Vec<_> = self.connected.tied.extract_if(.., is_there).collect();
+        for (cards, on) in ready {
+            self.enqueue(m::Ask::Compare(cards, on));
+        }
+    }
     /// The cards kept from the current search, each with what it came from.
     pub(in crate::shell) fn kept(&self) -> impl Iterator<Item = (u64, CardId)> + '_ {
         let current = self.connected.map.current;
@@ -330,12 +348,13 @@ impl Shell {
         let room = self.area().free.size;
         let left = here.and_then(|here| self.connected.left_open.get(&here));
         let open = left.and_then(|left| left.among(&searches));
+        let with = left.and_then(|left| left.with);
         let reader = self.pages.borrow().search_pictures();
         self.search.update(cx, |l, cx| {
             l.restore(searches, origin, room, cx);
             if let Some(card) = open {
                 l.set_reader(reader);
-                l.open_again(card, cx);
+                l.open_again(card, with, cx);
             }
         });
         if open.is_some() {
@@ -359,11 +378,13 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(id) = self.connected.map.current else {
+        let Some(id) = e.of.or(self.connected.map.current) else {
             return;
         };
-        let kept = self.kept().find(|(key, _)| *key == e.key);
+        let kept = self.store.state.canvas.kept(id);
+        let kept = kept.into_iter().find(|(key, _)| *key == e.key);
         if let Some((_, page)) = kept {
+            self.page_came(e.key, Some(page), w, cx);
             return self.show_result(page, e.wish, w, cx);
         }
         // Keep, drag and bulk keep create cards without opening them. None
@@ -376,7 +397,7 @@ impl Shell {
             return;
         }
         let layer = self.search.read(cx);
-        let subject = layer.subject().cloned();
+        let subject = layer.subject_of(id).cloned();
         // It lies with its search unless it was let go somewhere else.
         let mut pos = None;
         if let search::Wish::Lay(point) = e.wish {
@@ -400,27 +421,26 @@ impl Shell {
         if let Some(link) = selected {
             let scope = self.store.state.canvas.scope;
             if !self.store.state.canvas.bindings.cards.contains_key(&id) {
-                return;
+                return self.page_came(e.key, None, w, cx);
             }
             let (key, wish, title) = (e.key, e.wish, e.title.to_string());
             let (Some(host), Some(subject)) = (self.search_source(), subject) else {
                 self.notice("Couldn’t open this result", cx);
-                return;
+                return self.page_came(key, None, w, cx);
             };
-            let task = cx.spawn(async move |this, cx| {
+            let task = cx.spawn_in(w, async move |this, cx| {
                 let destination = host.follow_result(&subject, &link).await;
-                let _ = this.update(cx, |s, cx| {
+                let _ = this.update_in(cx, |s, w, cx| {
                     s.connected.map.keep.remove(&key);
-                    if !s.current_search(id)
-                        || s.store.state.canvas.scope != scope
+                    if s.store.state.canvas.scope != scope
                         || !s.store.state.canvas.bindings.cards.contains_key(&id)
                         || !s
                             .search
                             .read(cx)
-                            .subject()
+                            .subject_of(id)
                             .is_some_and(|current| current.contains_action(&link))
                     {
-                        return;
+                        return s.page_came(key, None, w, cx);
                     }
                     if let Some(url) = destination {
                         s.save_result(
@@ -435,6 +455,7 @@ impl Shell {
                         );
                     } else {
                         s.notice("Couldn’t open this result", cx);
+                        s.page_came(key, None, w, cx);
                     }
                 });
             });
@@ -465,7 +486,7 @@ impl Shell {
                 let picture = reader.fetch(&pic).await.and_then(|image| image.keep(&item));
                 let _ = this.update(cx, |s, cx| {
                     s.connected.map.keep.remove(&key);
-                    if !s.current_search(id) {
+                    if s.search.read(cx).subject_of(id).is_none() {
                         return;
                     }
                     match picture {
@@ -501,7 +522,9 @@ impl Shell {
         self.then(m::Ask::Edit(edit), move |this, done, w, cx| {
             let whole = this.connected.map.whole.take_if(|k| *k == key).is_some();
             let wish = if whole { search::Wish::Whole } else { wish };
-            this.result_saved(search, wish, done, w, cx)
+            let card = done.as_ref().and_then(|done| done.card);
+            this.result_saved(search, wish, done, w, cx);
+            this.page_came(key, card, w, cx);
         });
     }
 
@@ -522,7 +545,7 @@ impl Shell {
                 self.search.update(cx, |l, cx| l.put_beside(page, cx));
                 self.show_search(cx);
             }
-            search::Wish::Keep | search::Wish::Lay(_) => {}
+            search::Wish::Keep | search::Wish::Lay(_) | search::Wish::Beside => {}
         }
     }
 }

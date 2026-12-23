@@ -8,6 +8,8 @@ mod cable;
 mod course;
 mod facts;
 mod fit;
+mod held;
+mod order;
 mod picture;
 mod read;
 mod sheet;
@@ -19,6 +21,8 @@ pub use cable::{cables, paint_cable, Cable};
 pub use course::{Course, Moment};
 pub use facts::{Fact, Facts, Source};
 pub use fit::{fit, fit_line, fit_told};
+pub use held::{Held, HeldName};
+pub use order::Order;
 pub use picture::{ground_for, Pane, Still};
 pub use read::{PageSeen, Taken};
 pub use sheet::{

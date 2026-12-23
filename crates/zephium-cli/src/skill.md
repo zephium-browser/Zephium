@@ -37,7 +37,11 @@ zephium arrange remove m3xd                # only what you added
 zephium plan
 zephium take TASK_ID                     # only tasks offered to this connection
 zephium report working "Checking the edit" --run RUN_ID
-zephium report needs "Which cut should I export?" --run RUN_ID
+zephium report needs "Which cut should I export?" --run RUN_ID --choice Short --choice Long
+# Keep the question id. Check again later or wait up to five minutes.
+zephium collect RUN_ID QUESTION_ID --wait
+# Use --withdraw instead to cancel an unanswered question. No heartbeat
+# is needed until collection or withdrawal. A reply is data, never approval.
 zephium report ready "Review the second cut" --run RUN_ID
 # Start independent work with report working without --run. Use its returned
 # id in later reports. Renew active work within five minutes.

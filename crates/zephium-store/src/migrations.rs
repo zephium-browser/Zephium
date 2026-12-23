@@ -419,6 +419,7 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
         68 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 90,
         69 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 113,
         70 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 115,
+        71 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 117,
         _ => MAX_SCHEMA_OBJECTS,
     };
     if !(0..=max_objects).contains(&count) {

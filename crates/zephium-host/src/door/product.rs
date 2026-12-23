@@ -104,6 +104,24 @@ impl Product {
     pub(crate) async fn close(self) -> Result<(), Error> {
         self.writer.close().await
     }
+    pub(crate) async fn question(
+        &self,
+        scope: Scope,
+        task: ResourceId,
+    ) -> Result<Option<TaskQuestion>, Error> {
+        self.check(scope.profile)?;
+        self.writer.task_question(scope, task).await
+    }
+    pub(crate) async fn answer(
+        &self,
+        scope: Scope,
+        task: ResourceId,
+        question: ResourceId,
+        answer: PersonalAnswer,
+    ) -> Result<(), AnswerError> {
+        self.check(scope.profile).map_err(|_| AnswerError::Closed)?;
+        self.writer.answer_task(scope, task, question, answer).await
+    }
     pub(crate) async fn work(&self, scope: Scope, read: WorkRead) -> Result<WorkView, Error> {
         self.check(scope.profile)?;
         self.writer.work(scope, read).await

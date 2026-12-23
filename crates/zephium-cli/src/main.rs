@@ -43,6 +43,7 @@ fn main() -> ExitCode {
             "\
 {name} <command>   Work in the open browser. Use --as NAME to connect.
 plan   Read the plan     take TASK   Accept an offer     report STATE LINE --run ID
+collect RUN QUESTION [--wait|--withdraw]   Check for a personal answer
 look [workspaces|tasks|skills|knowledge|workflows]   Get ids
 search WORDS   Find pages     open URL|RESULT   Read signed out
 read ID [--find WORDS] [--from N]   Read more
@@ -89,6 +90,7 @@ fn run(cli: Cli, command: &str) -> Result<(), Failure> {
             .enable_all()
             .build()
     };
+    let wait = matches!(cli.command, Command::Collect { wait: true, .. });
     let (name, params) = match cli.command {
         Command::Completions { shell } => {
             io::stdout().write_all(&args::completions(shell, command))?;
@@ -145,10 +147,20 @@ fn run(cli: Cli, command: &str) -> Result<(), Failure> {
             );
         })
         .await?;
-        client
-            .call(name, params)
-            .await
-            .map_err(ConnectError::Control)
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
+        loop {
+            let reply = client
+                .call(name, params.clone())
+                .await
+                .map_err(ConnectError::Control)?;
+            if !wait
+                || !reply.items.iter().any(|i| i.kind == "pending")
+                || tokio::time::Instant::now() >= until
+            {
+                break Ok::<_, ConnectError>(reply);
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        }
     })?;
     // The app names its own parameters. Here they are written as options.
     if let Some(more) = &mut reply.more {

@@ -22,8 +22,14 @@ const OVER: f32 = 64.;
 /// One of the others, and each of them once their search is folded.
 const SEAT: Point = Point::new(112., 84.);
 const SEAT_GAP: f32 = 8.;
+/// A note has words, so it takes the place of two of them, and more under an
+/// open search.
+const NOTE: Point = Point::new(2. * SEAT.x + SEAT_GAP, 96.);
+const OPEN_NOTE: Point = Point::new(320., 168.);
 /// More than these lie on the last one.
 const SEATS: usize = 3;
+/// What the words of a folded search need beside them.
+const WORDS: f32 = 200.;
 /// How far the plain ground reaches beyond the words.
 const CLEAR: f32 = 48.;
 /// How many other times two sides met are told of.
@@ -93,6 +99,44 @@ pub(super) enum Below {
     Deeper,
     /// It reads what was found and goes on from there.
     Agent,
+    /// Beside another answer.
+    Compare,
+    Apart,
+    /// Written down with where it is from.
+    Note,
+    /// What can be done with this many that were chosen.
+    Together(usize),
+    Bookmark,
+    Leave,
+}
+
+impl Below {
+    fn key(self) -> &'static str {
+        match self {
+            // The same place takes them back.
+            Self::More(_) | Self::Fewer => "more",
+            Self::Again => "again",
+            Self::Engine => "engine",
+            Self::Deeper => "deeper",
+            Self::Agent => "agent",
+            Self::Compare | Self::Apart => "compare",
+            Self::Note => "note",
+            Self::Together(_) => "together",
+            Self::Bookmark => "bookmark",
+            Self::Leave => "leave",
+        }
+    }
+}
+
+/// Which pictures of a sheet get a place.
+#[derive(Default)]
+pub(super) struct Places {
+    /// By their place in the sheet.
+    pub band: Vec<usize>,
+    /// Their addresses, and the shape each is given.
+    pub order: Vec<(Url, f32)>,
+    /// How they are shaped is not known yet.
+    pub awaited: bool,
 }
 
 /// A search that is folded, as it lies in the column.
@@ -101,6 +145,8 @@ pub(super) struct Folded {
     pub at: usize,
     /// The first search about the same thing, which it lies under.
     pub follows: Option<usize>,
+    /// The other one that is told of in the same line.
+    pub twin: Option<usize>,
     pub rect: Rect,
 }
 
@@ -119,6 +165,8 @@ pub(super) struct Laid {
     pub open: Option<(Point, SheetPlace)>,
     pub sides: Vec<(Beside, usize)>,
     pub below: Vec<Below>,
+    /// Two that stand beside each other, where they do.
+    pub halves: Option<super::pair::Halves>,
     /// The pictures of the band by their place in the sheet, and after them
     /// those that can stand in for one that does not come.
     pub band: Vec<usize>,
@@ -151,7 +199,7 @@ impl Laid {
 
 /// What one of the searches is called for good, so its line can be followed
 /// from where it was.
-fn row_key(row: &Row) -> u64 {
+pub(super) fn row_key(row: &Row) -> u64 {
     // Its card comes a moment after it.
     key("search") ^ key(&row.search.query) ^ (row.time as u64)
 }
@@ -185,6 +233,9 @@ impl SearchLayer {
         let Some(now) = &self.now else {
             return Vec::new();
         };
+        if !self.picked.is_empty() {
+            return self.below_picked();
+        }
         let mut out = Vec::new();
         if let Some(sheet) = self.sheet() {
             let hidden = sheet.pages.len() - self.pages_shown(sheet);
@@ -195,6 +246,12 @@ impl SearchLayer {
             }
         } else if matches!(now.state, State::Failed(_)) && self.wall().is_none() {
             out.push(Below::Again);
+        }
+        if self.can_compare() {
+            out.push(Below::Compare);
+        }
+        if self.can_note() {
+            out.push(Below::Note);
         }
         if self.offers_agent
             && now.state == State::Done
@@ -209,6 +266,16 @@ impl SearchLayer {
         if self.can_deepen() {
             out.push(Below::Deeper);
         }
+        out
+    }
+
+    /// While some are chosen, only what can be done with them.
+    pub(super) fn below_picked(&self) -> Vec<Below> {
+        let mut out = vec![Below::Together(self.picked.len())];
+        if self.can_note() {
+            out.push(Below::Note);
+        }
+        out.extend([Below::Bookmark, Below::Leave]);
         out
     }
 
@@ -255,7 +322,40 @@ impl SearchLayer {
             self.laid.kept.clear();
             return;
         };
-        let stands = self.laid.order.clone();
+        let late = self.is_late();
+        let places = self.settle(&sheet, &self.laid.order, self.is_wall(), late);
+        let awaits = |p: &zephium_search::Picture| self.reads.awaits(&p.url);
+        let shots = sheet.shots.iter().map(|s| &s.picture);
+        let pages = sheet.pages.iter().filter_map(|p| p.picture.as_ref());
+        let clips = sheet.clips.iter().filter_map(|c| c.picture.as_ref());
+        let all = shots.chain(pages).chain(clips).filter(|p| awaits(p));
+        let kept = all.map(|p| p.url.clone()).collect();
+        self.laid.awaited = places.awaited;
+        self.laid.order = places.order;
+        self.laid.band = places.band;
+        self.laid.kept = kept;
+    }
+
+    /// Pictures that say only now how they are shaped come too late. Their
+    /// place would move what is read already.
+    pub(super) fn is_late(&mut self) -> bool {
+        let Some(now) = &self.now else { return false };
+        let other = self.other_at().map(|i| row_key(&self.trail[i]));
+        let of = row_key(&now.row) ^ other.unwrap_or_default().rotate_left(3);
+        let since = self.laid.since.filter(|(there, _)| *there == of);
+        let since = since.unwrap_or_else(|| (of, Instant::now()));
+        self.laid.since = Some(since);
+        since.1.elapsed() >= zephium_ui::motion::SHAPES
+    }
+
+    /// Those that are there or coming, where they stood before.
+    pub(super) fn settle(
+        &self,
+        sheet: &Sheet,
+        stands: &[(Url, f32)],
+        is_wall: bool,
+        late: bool,
+    ) -> Places {
         let awaits = |p: &zephium_search::Picture| self.reads.awaits(&p.url);
         let band = (0..sheet.shots.len()).filter(|i| awaits(&sheet.shots[*i].picture));
         let mut band: Vec<usize> = band.collect();
@@ -267,21 +367,16 @@ impl SearchLayer {
             let picture = &sheet.shots[*i].picture;
             picture.width.is_some() || self.reads.still(&picture.url).is_some()
         };
-        if self.is_wall() || !sheet.thing {
-            self.laid.awaited = false;
+        let mut awaited = false;
+        if is_wall || !sheet.thing {
+            // Each finds its place when it comes.
         } else if band.iter().any(|i| stood(i).is_some()) {
             // Where they stand is decided, and one that comes later is not
             // pressed between them.
-            self.laid.awaited = false;
             band.retain(|i| stood(i).is_some());
         } else {
-            let row = self.now.as_ref().map_or(0, |now| row_key(&now.row));
-            let since = self.laid.since.filter(|(of, _)| *of == row);
-            let since = since.unwrap_or_else(|| (row, Instant::now()));
-            let late = since.1.elapsed() >= zephium_ui::motion::SHAPES;
-            let awaited = !late && !band.iter().all(told);
+            awaited = !late && !band.iter().all(told);
             band.retain(|i| !awaited && told(i));
-            (self.laid.since, self.laid.awaited) = (Some(since), awaited);
         }
         band.sort_by_key(|i| stood(i).unwrap_or(usize::MAX));
         let shape = |i: &usize| {
@@ -301,14 +396,11 @@ impl SearchLayer {
             .iter()
             .map(|i| (sheet.shots[*i].picture.url.clone(), shape(i)))
             .collect();
-        let shots = sheet.shots.iter().map(|s| &s.picture);
-        let pages = sheet.pages.iter().filter_map(|p| p.picture.as_ref());
-        let clips = sheet.clips.iter().filter_map(|c| c.picture.as_ref());
-        let all = shots.chain(pages).chain(clips).filter(|p| awaits(p));
-        let kept = all.map(|p| p.url.clone()).collect();
-        self.laid.order = order;
-        self.laid.band = band;
-        self.laid.kept = kept;
+        Places {
+            band,
+            order,
+            awaited,
+        }
     }
 
     /// The picture at `url` does not come. Another one takes its place in the
@@ -317,6 +409,18 @@ impl SearchLayer {
     pub(super) fn lacks(&mut self, url: &Url, cx: &mut Context<Self>) {
         if self.laid.awaited {
             return self.lay(cx);
+        }
+        if let Some(halves) = &mut self.laid.halves {
+            let mut is_seen = false;
+            for order in &mut halves.order {
+                let before = order.len();
+                order.retain(|(there, _)| there != url);
+                is_seen |= order.len() < before;
+            }
+            if is_seen {
+                self.lay(cx);
+            }
+            return;
         }
         let Some(sheet) = self.sheet().cloned() else {
             return;
@@ -565,12 +669,21 @@ impl SearchLayer {
         let more = self.now.as_ref().is_some_and(|n| n.more);
         let sheet = self.sheet().filter(|s| more || s.first_pages() > 0);
         self.laid.sides = sheet.map_or_else(Vec::new, |sheet| Beside::all(sheet));
-        self.laid.below = self.below();
-        self.keep_places();
+        let is_both = self.both().is_some();
+        if is_both {
+            self.laid.sides.clear();
+            self.laid.band.clear();
+            self.laid.order.clear();
+            self.laid.below = self.below_both();
+        } else {
+            self.laid.halves = None;
+            self.laid.below = self.below();
+            self.keep_places();
+        }
         let main = self
             .now
             .as_ref()
-            .filter(|_| !self.breadth.is_one())
+            .filter(|_| !self.breadth.is_one() && !is_both)
             .and_then(|n| {
                 let pages = || self.opened_from(&n.row).filter(|p| !p.placed);
                 let front = pages().find(|p| Some(p.card) == self.front);
@@ -579,29 +692,44 @@ impl SearchLayer {
             .map(|p| (p.card, p.key));
         self.laid.main = main;
         let main = main.map(|(card, _)| card);
-        let mut place = self
-            .now
-            .as_ref()
-            .map(|_| model::sheet(&self.plan(main.is_some(), cx)));
-        let others: Vec<CardId> = self.now.as_ref().map_or_else(Vec::new, |now| {
-            let pages = self.opened_from(&now.row).filter(|p| !p.placed);
-            pages.map(|p| p.card).filter(|c| Some(*c) != main).collect()
-        });
+        let mut place = match is_both {
+            true => self.lay_both(cx),
+            false => self
+                .now
+                .as_ref()
+                .map(|_| model::sheet(&self.plan(main.is_some(), cx))),
+        };
+        let open = self.now.iter().map(|now| &now.row);
+        let open = open.chain(self.other_at().and_then(|i| self.trail.get(i)));
+        let note = open.clone().find_map(|row| self.note_of(row));
+        let pages = open.flat_map(|row| self.opened_from(row));
+        let pages = pages.filter(|p| !p.placed).map(|p| p.card);
+        let others: Vec<CardId> = pages.filter(|c| Some(*c) != main).collect();
         // The other pages lie under it, small.
         let under = place.as_mut().map_or(Point::default(), |place| {
             let under = match main {
                 Some(_) => Point::new(place.beside.origin.x, place.beside.end().y + 2. * SEAT_GAP),
                 None => Point::new(0., place.size.y + 2. * SEAT_GAP),
             };
-            if !others.is_empty() {
-                place.size.y = place.size.y.max(under.y + SEAT.y);
-            }
+            let high = match note {
+                Some(_) => OPEN_NOTE.y,
+                None if others.is_empty() => return under,
+                None => SEAT.y,
+            };
+            place.size.y = place.size.y.max(under.y + high);
             under
         });
 
         // What was only looked at on an earlier day shares one line. What
         // was opened then still lies there.
-        let order = self.in_order();
+        let mut order = self.in_order();
+        order.retain(|(i, _)| !self.is_told_of(*i));
+        for (i, first) in &mut order {
+            // It lies under nothing that is told of elsewhere.
+            if first.is_some_and(|first| self.is_told_of(first)) || self.twin(*i).is_some() {
+                *first = None;
+            }
+        }
         let old = |i: usize| {
             self.trail
                 .get(i)
@@ -670,31 +798,51 @@ impl SearchLayer {
             let rect = Rect::new(-model::PAD, top, width + 2. * model::PAD, height);
             // On the side where they lay open.
             let left = width - self.seats_width();
-            let seats: Vec<CardId> = self
-                .opened_from(&self.trail[i])
-                .filter(|p| !p.placed)
-                .map(|p| p.card)
-                .collect();
-            for (n, card) in seats.into_iter().enumerate() {
-                let x = left + (SEAT.x + SEAT_GAP) * n.min(SEATS - 1) as f32;
-                let y = top + (height - SEAT.y) / 2.;
-                self.laid
-                    .seats
-                    .push((card, Rect::new(x, y, SEAT.x, SEAT.y)));
-            }
+            let twin = self.twin(i);
+            let rows = || {
+                let rows = [Some(i), twin].into_iter().flatten();
+                rows.map(|i| &self.trail[i])
+            };
+            let y = top + (height - SEAT.y) / 2.;
+            let note = rows().find_map(|row| self.note_of(row));
+            let pages = rows().flat_map(|row| self.opened_from(row));
+            let pages: Vec<_> = pages.filter(|p| !p.placed).map(|p| p.card).collect();
+            // With little room and a page beside it a note has one place.
+            let most = self.seats_there();
+            let wide = if most == SEATS || pages.is_empty() {
+                2
+            } else {
+                1
+            };
+            let from = note.map_or(0, |_| wide);
+            let pages = pages.into_iter().enumerate().map(|(n, card)| {
+                let x = left + (SEAT.x + SEAT_GAP) * (from + n).min(most - 1) as f32;
+                (card, Rect::new(x, y, SEAT.x, SEAT.y))
+            });
+            let size = if wide == 2 { NOTE } else { SEAT };
+            let note = note.map(|card| (card, Rect::new(left, y, size.x, size.y)));
+            let seats: Vec<(CardId, Rect)> = note.into_iter().chain(pages).collect();
+            self.laid.seats.extend(seats);
             self.laid.folded.push(Folded {
                 at: i,
                 follows,
+                twin,
                 rect,
             });
         }
         if let Some((corner, place)) = &self.laid.open {
             let main = main.map(|main| (main, within(*corner, place.beside)));
+            let first = note.map_or(under.x, |_| under.x + OPEN_NOTE.x + 2. * SEAT_GAP);
+            let note = note.map(|card| {
+                let at = Rect::new(under.x, under.y, OPEN_NOTE.x, OPEN_NOTE.y);
+                (card, within(*corner, at))
+            });
             let small = others.into_iter().enumerate().map(|(n, card)| {
-                let x = under.x + (SEAT.x + SEAT_GAP) * n as f32;
+                let x = first + (SEAT.x + SEAT_GAP) * n as f32;
                 (card, within(*corner, Rect::new(x, under.y, SEAT.x, SEAT.y)))
             });
-            self.laid.seats.extend(main.into_iter().chain(small));
+            let seats = main.into_iter().chain(note).chain(small);
+            self.laid.seats.extend(seats);
         }
         self.seat_searches();
         let at = |r: &Rect| r.end().y;
@@ -733,11 +881,17 @@ impl SearchLayer {
 
     /// The cards of the searches lie where their lines are.
     fn seat_searches(&mut self) {
-        let folded = self.laid.folded.iter().map(|f| (&self.trail[f.at], f.rect));
+        let folded = self.laid.folded.iter().flat_map(|f| {
+            let rows = [Some(f.at), f.twin].into_iter().flatten();
+            rows.map(|i| (&self.trail[i], f.rect))
+        });
+        let other = self.other_at().map(|i| &self.trail[i]);
         let open = self.laid.open.iter().zip(&self.now);
-        let open = open.map(|((corner, place), now)| {
+        let open = open.flat_map(|((corner, place), now)| {
             let all = Rect::new(0., 0., place.size.x, place.size.y);
-            (&now.row, within(*corner, all))
+            let all = within(*corner, all);
+            let rows = std::iter::once(&now.row).chain(other);
+            rows.map(move |row| (row, all))
         });
         let shown: Vec<(CardId, Rect)> = folded
             .chain(open)
@@ -757,8 +911,19 @@ impl SearchLayer {
 
     /// How much of the end of a folded search its pages take.
     pub(super) fn seats_width(&self) -> f32 {
-        let least = SEATS as f32 * (SEAT.x + SEAT_GAP) - SEAT_GAP;
-        self.breadth.side.max(least)
+        let most = self.seats_there();
+        let least = most as f32 * (SEAT.x + SEAT_GAP) - SEAT_GAP;
+        if most == SEATS {
+            self.breadth.side.max(least)
+        } else {
+            least
+        }
+    }
+
+    /// How many of them stand beside each other there.
+    fn seats_there(&self) -> usize {
+        let room = self.breadth.whole - WORDS + SEAT_GAP;
+        ((room / (SEAT.x + SEAT_GAP)) as usize).clamp(2, SEATS)
     }
 
     /// Where the ground of the canvas is plain, so that nothing stands between
@@ -793,7 +958,14 @@ impl SearchLayer {
             let row = &self.trail[folded.at];
             out.push((Spot::Past(folded.at), row_key(row), folded.rect));
         }
-        if let (Some((corner, place)), Some(now)) = (&self.laid.open, &self.now) {
+        if let (Some((corner, place)), Some(_)) = (&self.laid.open, self.both()) {
+            let all = self.name_both().into_iter();
+            out.extend(all.map(|(spot, id, r)| (spot, id, within(*corner, r))));
+            for (i, (below, r)) in self.laid.below.iter().zip(&place.foot).enumerate() {
+                let id = salted("foot", below.key());
+                out.push((Spot::Foot(i), id, within(*corner, *r)));
+            }
+        } else if let (Some((corner, place)), Some(now)) = (&self.laid.open, &self.now) {
             let here = |r: &Rect| within(*corner, *r);
             let sheet = &now.row.sheet;
             out.push((Spot::Name, row_key(&now.row), here(&place.name)));
@@ -841,15 +1013,7 @@ impl SearchLayer {
                 }
             }
             for (i, (below, r)) in self.laid.below.iter().zip(&place.foot).enumerate() {
-                let name = match below {
-                    // The same place takes them back.
-                    Below::More(_) | Below::Fewer => "more",
-                    Below::Again => "again",
-                    Below::Engine => "engine",
-                    Below::Deeper => "deeper",
-                    Below::Agent => "agent",
-                };
-                out.push((Spot::Foot(i), salted("foot", name), here(r)));
+                out.push((Spot::Foot(i), salted("foot", below.key()), here(r)));
             }
         }
         self.laid.spots = out.into();
