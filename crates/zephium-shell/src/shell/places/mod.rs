@@ -235,6 +235,12 @@ type Line = (Entity<InputState>, gpui::Subscription);
 pub struct PlacesState {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) control: crate::shell::check::Target,
+    /// The papers of a place with nothing in it, from the left.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) papers: [crate::shell::check::Target; 4],
+    /// The task drawn last.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) row: crate::shell::check::Target,
     /// Time can stand in the sidebar while the bell is open.
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) answer: crate::shell::check::Target,
