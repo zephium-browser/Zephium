@@ -719,6 +719,7 @@ numbers! {
         menu_light: f32,
         menu_next: Duration,
         fresh: Duration,
+        takes_long: Duration,
         peek: Duration,
         near: Duration,
         near_page: Duration,
