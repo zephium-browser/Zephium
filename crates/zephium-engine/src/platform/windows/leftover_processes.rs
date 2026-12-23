@@ -279,6 +279,56 @@ fn children_of(parent: BrowserProcessRecord, access: PROCESS_ACCESS_RIGHTS) -> O
     }
 }
 
+// Only for a failed first controller that exposed no process identity.
+// A partial listing or any possible runtime (including another app's) vetoes absence.
+pub(super) fn no_runtime_processes() -> bool {
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return false;
+    };
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot.0) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    if unsafe { Process32FirstW(raw(&snapshot), &mut entry) }.is_err() {
+        return false;
+    }
+    for _ in 0..65_536 {
+        if possible_runtime(&entry.szExeFile) {
+            return false;
+        }
+        if let Err(error) = unsafe { Process32NextW(raw(&snapshot), &mut entry) } {
+            return error.code() == ERROR_NO_MORE_FILES.to_hresult();
+        }
+    }
+    false
+}
+
+fn possible_runtime(name: &[u16]) -> bool {
+    let Some(end) = name.iter().position(|&c| c == 0) else {
+        return true;
+    };
+    name[..end]
+        .iter()
+        .copied()
+        .map(|unit| {
+            if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) {
+                unit + 32
+            } else {
+                unit
+            }
+        })
+        .eq(BROWSER_IMAGE.encode_utf16())
+}
+
+#[test]
+fn a_runtime_or_a_truncated_snapshot_cannot_prove_absence() {
+    let image = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+    assert!(possible_runtime(&image("msedgewebview2.EXE\0")));
+    assert!(possible_runtime(&image("msedgeweb")));
+    assert!(!possible_runtime(&image("Zephium.exe\0")));
+}
+
 /// One plain line for each thing preparing a runtime root did with what
 /// earlier runs left behind.
 pub fn generation_report_lines(root: &str, report: &GenerationReport) -> Vec<String> {

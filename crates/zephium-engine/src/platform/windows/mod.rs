@@ -30,6 +30,8 @@ mod certificates;
 mod content_filter;
 mod find;
 mod leftover_processes;
+mod starting;
+pub(crate) use starting::StartingBrowser;
 pub(crate) mod middle_click;
 pub use leftover_processes::{
     browser_process_record, generation_report_lines, WindowsLeftoverProcesses,

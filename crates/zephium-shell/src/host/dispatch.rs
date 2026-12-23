@@ -6,6 +6,31 @@ use std::{
 };
 use zephium_host::cards::MainThreadDispatch;
 
+#[cfg(all(test, windows))]
+use gpui::TestAppContext;
+
+#[cfg(all(test, windows))]
+#[gpui::test]
+fn missing_notification_identity_does_not_block_page_dispatch(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (_dispatcher, dispatch) = cx.update(|cx| {
+        cx.show_system_notification(gpui::SystemNotification {
+            tag: "page".into(),
+            title: "Page ready".into(),
+            body: "".into(),
+            actions: Vec::new(),
+        });
+        Dispatcher::new(cx)
+    });
+    assert!(cx.delivered_system_notifications().is_empty());
+    let ran = Arc::new(AtomicBool::new(false));
+    let page = ran.clone();
+    assert!(dispatch(Box::new(
+        move || page.store(true, Ordering::Release)
+    )));
+    cx.run_until_parked();
+    assert!(ran.load(Ordering::Acquire));
+}
 type Job = Box<dyn FnOnce() + Send>;
 
 pub struct Dispatcher {

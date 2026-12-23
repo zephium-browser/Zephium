@@ -296,6 +296,8 @@ async fn listen(
         app_version: version.to_owned(),
         profiles: vec![],
     })?;
+    #[cfg(windows)]
+    let views = crate::cards::ViewConstruction::current();
     Ok(Some(tokio::spawn(async move {
         let mut waiting = Vec::new();
         loop {
@@ -314,7 +316,19 @@ async fn listen(
                     None if check => Request::QuitCheck,
                     _ => anyhow::bail!("invalid launch request"),
                 };
-                match send.try_send(request) {
+                #[cfg(windows)]
+                let sent = if matches!(request, Request::QuitCheck) {
+                    views.admit_quit(|| send.try_send(request)).map(|busy| {
+                        if busy {
+                            crate::cards::watch_view_construction(views.clone());
+                        }
+                    })
+                } else {
+                    send.try_send(request)
+                };
+                #[cfg(not(windows))]
+                let sent = send.try_send(request);
+                match sent {
                     Ok(()) => {
                         stream.write_u8(ACCEPTED).await?;
                         stream.flush().await?;

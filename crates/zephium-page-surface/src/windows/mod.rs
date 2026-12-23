@@ -498,7 +498,7 @@ impl Page {
                 let mut target = binding.target.try_borrow_mut()?;
                 target.place(p, dpi, old)?;
                 if self.shown.get() && self.presented.get() {
-                    target.apply_card(material::current(self.hwnd), p, dpi)?;
+                    target.decorate(self.hwnd, p, dpi);
                 }
             }
             unsafe {
@@ -544,14 +544,12 @@ impl Page {
         }
         self.portal.platform_surface()?.set_visible(visible)?;
         if let Some(binding) = self.binding() {
-            if !visible {
-                binding.target.try_borrow_mut()?.release_card()?;
-            } else if let Some((p, dpi)) = self.geometry.get() {
-                binding.target.try_borrow_mut()?.apply_card(
-                    material::current(self.hwnd),
-                    p,
-                    dpi,
-                )?;
+            if let Ok(mut target) = binding.target.try_borrow_mut() {
+                if !visible {
+                    let _ = target.release_card();
+                } else if let Some((p, dpi)) = self.geometry.get() {
+                    target.decorate(self.hwnd, p, dpi);
+                }
             }
             binding.accessibility.show(visible);
         }
@@ -601,6 +599,25 @@ impl Page {
     }
 }
 
+// Only the visual is optional. A refused stage or an existing destination
+// must never redirect a controller to a different window.
+fn page_visual<T>(surface: Result<T>, attach: impl FnOnce(&T) -> bool) -> Result<Option<T>> {
+    let Ok(surface) = surface else {
+        eprintln!("page-surface: using child window step=composition");
+        return Ok(None);
+    };
+    ensure!(attach(&surface), "visual registration refused");
+    Ok(Some(surface))
+}
+
+#[test]
+fn refused_surface_uses_child_but_refused_registration_stays_closed() {
+    let missing = page_visual::<()>(Err(anyhow::anyhow!("no device")), |_| panic!());
+    assert!(matches!(missing, Ok(None)));
+    assert!(page_visual(Ok(()), |_| false).is_err());
+    assert!(matches!(page_visual(Ok(7), |n| *n == 7), Ok(Some(7))));
+}
+
 impl Host {
     pub fn new(
         engine: &WebviewEngine,
@@ -618,16 +635,33 @@ impl Host {
         );
         let hwnd = HWND(handle.hwnd.get() as _);
         let focus = cx.focus_handle().tab_stop(true);
-        if std::env::var_os("ZEPHIUM_PAGE_HOST").as_deref() == Some(std::ffi::OsStr::new("child")) {
-            return Ok(Self {
-                hwnd,
-                focus,
-                page: None,
-            });
-        }
+        let page = if std::env::var_os("ZEPHIUM_PAGE_HOST").as_deref()
+            == Some(std::ffi::OsStr::new("child"))
+        {
+            None
+        } else {
+            page_visual(Self::make_page(hwnd, &focus, window, cx), |page| {
+                engine.attach_visual(item, page.clone())
+            })?
+        };
+        Ok(Self { hwnd, focus, page })
+    }
+
+    fn make_page(
+        hwnd: HWND,
+        focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Rc<Page>> {
         let composition = window.enable_window_composition()?;
         let portal = composition.create_native_surface()?;
-        portal.platform_surface()?.set_visible(false)?;
+        if let Err(error) = portal
+            .platform_surface()
+            .and_then(|surface| surface.set_visible(false))
+        {
+            let _ = composition.remove_surface(portal.id());
+            return Err(error);
+        }
         let page = Rc::new(Page {
             hwnd,
             portal,
@@ -661,7 +695,7 @@ impl Host {
                     if let Some((p, dpi)) = page.geometry.get() {
                         target.place(p, dpi, None)?;
                         if page.showing() {
-                            target.apply_card(material::current(page.hwnd), p, dpi)?;
+                            target.decorate(page.hwnd, p, dpi);
                         }
                     }
                     unsafe {
@@ -674,15 +708,7 @@ impl Host {
                 Ok(())
             }))?;
         pointer::register(&page)?;
-        ensure!(
-            engine.attach_visual(item, page.clone()),
-            "visual registration refused"
-        );
-        Ok(Self {
-            hwnd,
-            focus,
-            page: Some(page),
-        })
+        Ok(page)
     }
 
     pub fn place(&self, p: Placement, _: Rect, window: &mut Window) -> Result<()> {

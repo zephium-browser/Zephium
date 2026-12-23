@@ -60,6 +60,8 @@ pub(super) enum NativeViewPurpose {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     NativeTab(wry::NewWindowOpener),
     Tab,
+    #[cfg(windows)]
+    FirstTab(Rc<Cell<bool>>),
     #[cfg(all(
         feature = "agentic-browser",
         any(target_os = "macos", target_os = "windows")
@@ -73,6 +75,8 @@ impl NativeViewPurpose {
     const fn resource_class(&self) -> NativeResourceClass {
         match self {
             Self::Tab => NativeResourceClass::Tab,
+            #[cfg(windows)]
+            Self::FirstTab(_) => NativeResourceClass::Tab,
             #[cfg(all(
                 feature = "agentic-browser",
                 any(target_os = "macos", target_os = "windows")
@@ -86,6 +90,10 @@ impl NativeViewPurpose {
     }
 
     const fn reports_failure(&self) -> bool {
+        #[cfg(windows)]
+        if matches!(self, Self::FirstTab(_)) {
+            return true;
+        }
         matches!(self, Self::Tab)
     }
 }
@@ -116,7 +124,96 @@ impl WindowsConstructionSettlement {
     }
 }
 
+#[cfg(windows)]
+fn native_failure(kind: &str, step: &str, error: &wry::Error) -> bool {
+    use windows::Win32::Foundation::{
+        ERROR_CANCELLED, ERROR_OPERATION_ABORTED, E_ABORT, E_FAIL, E_UNEXPECTED,
+    };
+    let quit = crate::ViewConstruction::current().stopping();
+    let wry::Error::WebView2Error(webview2_com::Error::WindowsError(error)) = error else {
+        eprintln!("engine: {kind} failed step={step} quit={quit}");
+        return false;
+    };
+    let code = error.code();
+    eprintln!("engine: {kind} failed step={step} quit={quit} hr={code:?}");
+    matches!(step, "environment" | "controller")
+        && [
+            E_FAIL,
+            E_UNEXPECTED,
+            E_ABORT,
+            ERROR_CANCELLED.to_hresult(),
+            ERROR_OPERATION_ABORTED.to_hresult(),
+        ]
+        .contains(&code)
+}
+
+#[cfg(windows)]
+fn request_retry(retry: Option<&Cell<bool>>, transient: bool) -> bool {
+    if let Some(retry) = retry
+        && transient
+        && !crate::ViewConstruction::current().stopping()
+    {
+        retry.set(true);
+        return true;
+    }
+    false
+}
+
 impl EngineHost {
+    #[cfg(windows)]
+    fn settle_failed_start(
+        &mut self,
+        profile: zephium_core::ids::ProfileId,
+        error: Option<&wry::Error>,
+        starting: Option<&Rc<crate::platform::imp::StartingBrowser>>,
+        environment: &ICoreWebView2Environment,
+        folder: &std::path::Path,
+        deadline: std::time::Instant,
+    ) -> Option<bool> {
+        // A cancelled message pump or a pending native cleanup is not a completed refusal.
+        let Some(wry::Error::WebView2Error(webview2_com::Error::WindowsError(_))) = error else {
+            return None;
+        };
+        let fresh = starting.is_some();
+        let starting = match starting {
+            Some(early) => early.clone(),
+            None => {
+                // A cached group keeps its own proof. Check separately for a successor.
+                let previous = self.environments.get(&profile)?;
+                if !crate::platform::imp::same_environment(previous, environment)
+                    || !self.browser_processes.get(&profile)?.has_exited()
+                {
+                    return None;
+                }
+                Rc::new(crate::platform::imp::StartingBrowser::default())
+            }
+        };
+        if starting.finish(environment, deadline) {
+            self.construction_unproven.remove(&profile);
+            if fresh {
+                super::profiles::withdraw_private_browser(&self.private_runtime, folder);
+            }
+            Some(
+                fresh
+                    || self.settle_idle_windows_work_generation(
+                        profile,
+                        environment,
+                        None,
+                        deadline,
+                    ),
+            )
+        } else {
+            // Keep the construction marker across erasure and retry admission.
+            self.failed_starts
+                .insert(profile, (starting, environment.clone()));
+            eprintln!(
+                "engine: exit pending step=process-capture quit={}",
+                crate::ViewConstruction::current().stopping()
+            );
+            Some(false)
+        }
+    }
+
     pub(crate) fn create_view(
         &mut self,
         id: ItemId,
@@ -125,6 +222,10 @@ impl EngineHost {
         bounds: Rect,
         event_token: Arc<AtomicBool>,
     ) {
+        #[cfg(windows)]
+        if crate::ViewConstruction::current().stopping() {
+            return;
+        }
         if !event_token.load(Ordering::Acquire) {
             // This closure may have waited in the reentrant host queue after
             // the outer retirement check. Token state is the actual host-side
@@ -363,14 +464,50 @@ impl EngineHost {
         let cell = Rc::new(Cell::new(id));
         #[cfg(target_os = "macos")]
         super::webext::bind_auth_flow_view(partition.profile(), id, &event_token, url);
-        if let Some(view) = self.build_view(
+        #[cfg(not(windows))]
+        let built = self.build_view(
             cell,
             partition,
             url,
             bounds,
             event_permit,
             NativeViewPurpose::Tab,
-        ) {
+        );
+        #[cfg(windows)]
+        let retry = Rc::new(Cell::new(false));
+        #[cfg(windows)]
+        let built = self.build_view(
+            cell.clone(),
+            partition,
+            url,
+            bounds,
+            event_permit.clone(),
+            NativeViewPurpose::FirstTab(retry.clone()),
+        );
+        #[cfg(windows)]
+        let built = if retry.get() {
+            event_permit.revoke();
+            if !event_token.load(Ordering::Acquire) || crate::ViewConstruction::current().stopping()
+            {
+                return;
+            }
+            if self.windows_view_admission_blocked(partition.profile()) {
+                self.sink
+                    .emit_for(event_token, EngineEvent::ViewCreationFailed { id });
+                return;
+            }
+            self.build_view(
+                cell,
+                partition,
+                url,
+                bounds,
+                EventPermit::bound(&event_token),
+                NativeViewPurpose::Tab,
+            )
+        } else {
+            built
+        };
+        if let Some(view) = built {
             if !event_token.load(Ordering::Acquire)
                 || !view.event_permit.matches_token(&event_token)
             {
@@ -646,7 +783,8 @@ impl EngineHost {
         &self,
         profile: zephium_core::ids::ProfileId,
     ) -> bool {
-        self.exiting_browser_processes.contains(&profile)
+        crate::ViewConstruction::current().stopping()
+            || self.exiting_browser_processes.contains(&profile)
             || self.unverifiable_browser_processes.contains(&profile)
             || self.construction_unproven.contains(&profile)
             || self.windows_cleanup_debts.contains_key(&profile)
@@ -698,6 +836,11 @@ impl EngineHost {
         }
         #[cfg(target_os = "macos")]
         let regular_tab = matches!(purpose, NativeViewPurpose::Tab);
+        #[cfg(windows)]
+        let retry = match &purpose {
+            NativeViewPurpose::FirstTab(retry) => Some(retry.clone()),
+            _ => None,
+        };
         let popup_opener = match purpose {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             NativeViewPurpose::NativeTab(opener) => Some(opener),
@@ -1119,6 +1262,12 @@ impl EngineHost {
                 ) {
                     Ok(bootstrap) => environment_bootstrap = bootstrap,
                     Err(error) => {
+                        if request_retry(
+                            retry.as_deref(),
+                            error == WindowsProfileEnvironmentFailure::Retryable,
+                        ) {
+                            return None;
+                        }
                         eprintln!("extensions: profile startup refused: {error:?}");
                         if report_failure {
                             event_permit
@@ -1755,11 +1904,19 @@ impl EngineHost {
             navigation.clone(),
             presentation_permit.clone(),
         );
-        #[cfg(target_os = "windows")]
+        #[cfg(windows)]
+        let starting = cached_environment
+            .is_none()
+            .then(|| Rc::new(crate::platform::imp::StartingBrowser::default()));
+        #[cfg(windows)]
+        let step = Rc::new(Cell::new("environment"));
+        #[cfg(windows)]
         {
             use wry::WebViewBuilderExtWindows;
             let observed_environment = construction_environment.clone();
             let capture_failed = construction_environment_capture_failed.clone();
+            let early = starting.clone();
+            let controller_step = step.clone();
             builder = builder
                 // Wry disables SmartScreen in its default argument set. Keep
                 // only the browser-UI suppressions so content protection stays
@@ -1782,10 +1939,7 @@ impl EngineHost {
                 // only for that request. Agent and extension views never
                 // reach this builder and keep denying every request.
                 .with_permission_decisions_saved(!matches!(partition, Partition::Ephemeral(_)))
-                // Runs after the exact environment exists and before Wry
-                // starts controller construction. This closes the opaque-build
-                // gap: even a later Wry error leaves a retained Environment5,
-                // PID/generation, and exact process HANDLE obligation.
+                // The first browser may be gone by the time the builder returns.
                 .with_environment_created_handler(move |environment| {
                     let Ok(mut observed) = observed_environment.try_borrow_mut() else {
                         capture_failed.set(true);
@@ -1799,6 +1953,11 @@ impl EngineHost {
                         return;
                     }
                     *observed = Some(environment.clone());
+                    drop(observed);
+                    controller_step.set("controller");
+                    if let Some(early) = &early {
+                        early.watch(environment);
+                    }
                 });
             // Route every permission through the check's synchronous denial.
             #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -1901,15 +2060,25 @@ impl EngineHost {
             if let Some(environment) = cached_environment {
                 builder = builder.with_environment(environment);
             }
-            builder = builder.with_controller_initialization_hook(move |_, core| {
+            let early = starting.clone();
+            let init_step = step.clone();
+            builder = builder.with_controller_initialization_hook(move |environment, core| {
+                if let Some(early) = &early {
+                    early.controller(environment, core);
+                }
+                init_step.set("protection");
                 crate::reputation::configure(core)?;
                 if observe_clicks {
+                    init_step.set("download");
                     clicks.observe(core)?;
                 }
+                init_step.set("view-init");
                 Ok(())
             });
             if let Some(startup) = extension_startup {
+                let startup_step = step.clone();
                 builder = builder.with_browser_extension_startup_gate(move |environment, core| {
+                    startup_step.set("extension-policy");
                     startup.authenticate(environment, core)
                 });
             }
@@ -2351,6 +2520,8 @@ impl EngineHost {
             }
         }
         #[cfg(target_os = "windows")]
+        let _construction = crate::ViewConstruction::begin()?;
+        #[cfg(windows)]
         if !self.construction_unproven.insert(partition.profile()) {
             eprintln!("engine: concurrent WebView2 construction debt for one profile");
             return None;
@@ -2373,6 +2544,11 @@ impl EngineHost {
         };
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         let built = builder.build_as_child(&self.parent);
+        #[cfg(windows)]
+        let transient = built
+            .as_ref()
+            .is_err_and(|error| native_failure("view", step.get(), error));
+        #[cfg(not(windows))]
         if let Err(error) = &built {
             eprintln!("engine: native view build failed: {error}");
         }
@@ -2410,6 +2586,9 @@ impl EngineHost {
                 } else {
                     self.quarantine_unverifiable_windows_profile(profile);
                 }
+                if request_retry(retry.as_deref(), transient) {
+                    return None;
+                }
                 eprintln!("engine: WebView2 construction exposed no environment obligation");
                 if report_failure {
                     event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
@@ -2420,6 +2599,19 @@ impl EngineHost {
             // started a new browser process while the old one was ending, so
             // wait for the old one's exact exit instead of refusing the page.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            if let Some(ended) = self.settle_failed_start(
+                profile,
+                built.as_ref().err(),
+                starting.as_ref(),
+                &environment,
+                &expected_user_data_folder,
+                deadline,
+            ) {
+                if report_failure && !request_retry(retry.as_deref(), transient && ended) {
+                    event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
+                }
+                return None;
+            }
             let captured =
                 self.capture_windows_environment_impl(profile, environment, Some(deadline));
             // From this point, successful capture is represented by the exact
@@ -2428,6 +2620,22 @@ impl EngineHost {
             // is no longer needed in either case.
             self.construction_unproven.remove(&profile);
             match captured {
+                Ok(captured)
+                    if starting
+                        .as_ref()
+                        .is_some_and(|early| !early.matches(captured.0)) =>
+                {
+                    self.quarantine_unverifiable_windows_profile(profile);
+                    eprintln!(
+                        "engine: view failed step=browser-identity quit={}",
+                        crate::ViewConstruction::current().stopping()
+                    );
+                    if report_failure {
+                        event_permit
+                            .emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
+                    }
+                    return None;
+                }
                 Ok(captured) => {
                     if joinable_browser == Some(captured.1) {
                         super::profiles::withdraw_private_browser(
@@ -2439,7 +2647,11 @@ impl EngineHost {
                 }
                 Err(error) => {
                     self.quarantine_unverifiable_windows_profile(profile);
-                    eprintln!("engine: cannot retain early WebView2 process obligation: {error}");
+                    eprintln!(
+                        "engine: view failed step=process-capture quit={} hr={:?}",
+                        crate::ViewConstruction::current().stopping(),
+                        error.code()
+                    );
                     if report_failure {
                         event_permit
                             .emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
@@ -2461,6 +2673,14 @@ impl EngineHost {
                     self.linux_unverifiable_data_managers
                         .insert(partition.profile());
                 }
+                #[cfg(windows)]
+                {
+                    drop(e);
+                    if request_retry(retry.as_deref(), transient) {
+                        return None;
+                    }
+                }
+                #[cfg(not(windows))]
                 eprintln!("engine: build_view failed: {e}");
                 if report_failure {
                     event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
@@ -2582,6 +2802,10 @@ impl EngineHost {
             if report_failure {
                 event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
             }
+            return None;
+        }
+        #[cfg(windows)]
+        if crate::ViewConstruction::current().stopping() {
             return None;
         }
         #[cfg(target_os = "windows")]
@@ -3321,6 +3545,7 @@ pub(super) enum WindowsProfileEnvironmentFailure {
     Mismatch,
     /// The page-inert bootstrap controller failed to build or close.
     Construction,
+    Retryable,
 }
 
 /// A page-inert, counted native owner that bridges environment bootstrap
@@ -3504,10 +3729,18 @@ impl EngineHost {
 
         let api_path = crate::platform::windows::webview2_user_data_path(&path)
             .map_err(|_| WindowsProfileEnvironmentFailure::Mismatch)?;
+        let _construction =
+            crate::ViewConstruction::begin().ok_or(WindowsProfileEnvironmentFailure::Busy)?;
         if !self.construction_unproven.insert(profile) {
             return Err(WindowsProfileEnvironmentFailure::Busy);
         }
+        let step = Rc::new(Cell::new("environment"));
+        let starting = existing_environment
+            .is_none()
+            .then(|| Rc::new(crate::platform::imp::StartingBrowser::default()));
         let builder = {
+            let early = starting.clone();
+            let controller_step = step.clone();
             let observed = observed_environment.clone();
             let capture_failed = capture_failed.clone();
             let context = self
@@ -3547,16 +3780,32 @@ impl EngineHost {
                         return;
                     }
                     *slot = Some(environment.clone());
+                    drop(slot);
+                    controller_step.set("controller");
+                    if let Some(early) = &early {
+                        early.watch(environment);
+                    }
                 });
             let builder = if let Some(environment) = existing_environment {
                 builder.with_environment(environment)
             } else {
                 builder
             };
-            let builder = builder
-                .with_controller_initialization_hook(|_, core| crate::reputation::configure(core));
+            let early = starting.clone();
+            let init_step = step.clone();
+            let builder = builder.with_controller_initialization_hook(move |environment, core| {
+                if let Some(early) = &early {
+                    early.controller(environment, core);
+                }
+                init_step.set("protection");
+                crate::reputation::configure(core)?;
+                init_step.set("view-init");
+                Ok(())
+            });
             if let Some(startup) = startup {
+                let startup_step = step.clone();
                 builder.with_browser_extension_startup_gate(move |environment, core| {
+                    startup_step.set("extension-policy");
                     startup.authenticate(environment, core)
                 })
             } else {
@@ -3588,9 +3837,9 @@ impl EngineHost {
                 .count();
             eprintln!("windows-work-construction: stage=bootstrap_process bootstrap_pid={bootstrap_pid:?} retained_pid={:?} live_work_views={live_work_views}; content=redacted", self.browser_processes.get(&profile).map(|process| process.id()));
         }
-        if let Err(error) = &built {
-            eprintln!("extensions: native bootstrap build failed: {error}");
-        }
+        let transient = built
+            .as_ref()
+            .is_err_and(|error| native_failure("bootstrap", step.get(), error));
         let environment = observed_environment
             .try_borrow_mut()
             .map(|mut environment| environment.take())
@@ -3605,19 +3854,40 @@ impl EngineHost {
         let mut failure = environment
             .ok_or(WindowsProfileEnvironmentFailure::Construction)
             .and_then(|environment| {
-                crate::platform::imp::attest_environment(&environment, &path)
-                    .map_err(|_| WindowsProfileEnvironmentFailure::Mismatch)?;
+                if self
+                    .settle_failed_start(
+                        profile,
+                        built.as_ref().err(),
+                        starting.as_ref(),
+                        &environment,
+                        &path,
+                        deadline.min(std::time::Instant::now() + std::time::Duration::from_secs(2)),
+                    )
+                    .is_some()
+                {
+                    return Err(WindowsProfileEnvironmentFailure::Construction);
+                }
+                if crate::platform::imp::attest_environment(&environment, &path).is_err() {
+                    self.quarantine_unverifiable_windows_profile(profile);
+                    return Err(WindowsProfileEnvironmentFailure::Mismatch);
+                }
                 let captured = if retain_bootstrap {
                     self.capture_windows_environment_impl(profile, environment, Some(deadline))
                 } else {
                     self.capture_windows_environment(profile, environment)
                 };
-                captured
-                    .map(|_| ())
-                    .map_err(|_| WindowsProfileEnvironmentFailure::Construction)
+                let (id, _) =
+                    captured.map_err(|_| WindowsProfileEnvironmentFailure::Construction)?;
+                if starting.as_ref().is_some_and(|early| !early.matches(id)) {
+                    self.quarantine_unverifiable_windows_profile(profile);
+                    return Err(WindowsProfileEnvironmentFailure::Mismatch);
+                }
+                Ok(())
             })
             .err();
-        self.construction_unproven.remove(&profile);
+        if !self.failed_starts.contains_key(&profile) {
+            self.construction_unproven.remove(&profile);
+        }
 
         let construction_debts = wry::pending_webview2_cleanup_debts();
         if !construction_debts.is_empty() {
@@ -3670,6 +3940,9 @@ impl EngineHost {
         }
         drop(built);
         drop(construction_resource.take());
+        if transient && !self.windows_view_admission_blocked(profile) {
+            return Err(WindowsProfileEnvironmentFailure::Retryable);
+        }
         if let Some(failure) = failure {
             return Err(failure);
         }

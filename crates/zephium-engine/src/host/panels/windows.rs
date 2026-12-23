@@ -127,6 +127,21 @@ pub(in crate::host) fn location(
     }
 }
 
+fn can_ask_for_notifications(installed: &Cell<bool>, foreground: impl FnOnce() -> bool) -> bool {
+    installed.get() && foreground()
+}
+
+#[test]
+fn refused_notification_hook_denies_before_opening_a_prompt() {
+    let hook = Cell::new(false);
+    assert!(!can_ask_for_notifications(&hook, || panic!(
+        "no permission owner"
+    )));
+    hook.set(true);
+    assert!(!can_ask_for_notifications(&hook, || false));
+    assert!(can_ask_for_notifications(&hook, || true));
+}
+
 pub(in crate::host) fn notifications(
     panels: Panels,
     installed: Rc<Cell<bool>>,
@@ -142,7 +157,9 @@ pub(in crate::host) fn notifications(
         unsafe {
             let origin = text(|p| args.Uri(p), 8192)
                 .and_then(|uri| location_origin(&panels.navigation, &uri));
-            let Some(origin) = origin.filter(|_| installed.get() && foreground()) else {
+            let Some(origin) =
+                origin.filter(|_| can_ask_for_notifications(&installed, &foreground))
+            else {
                 return args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
             };
             let deferred = args.GetDeferral()?;

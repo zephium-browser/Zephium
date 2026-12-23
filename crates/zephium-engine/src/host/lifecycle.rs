@@ -353,6 +353,13 @@ impl EngineHost {
     ) {
         self.shutdown_common();
         self.retry_windows_cleanup_debts(3);
+        // A failed constructor can return before the last runtime child exits.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        for (profile, (browser, environment)) in self.failed_starts.drain() {
+            if browser.finish(&environment, deadline) {
+                self.construction_unproven.remove(&profile);
+            }
+        }
 
         let mut provenance_valid = self.unverifiable_browser_processes.is_empty()
             && self.construction_unproven.is_empty()

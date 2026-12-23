@@ -591,6 +591,10 @@ impl Desktop {
             window.activate_window();
         })?;
         let result = self.open_profile(id, private, saved, handle, cx).await;
+        #[cfg(windows)]
+        if result.is_err() && !wait_for_views(cx).await {
+            return result;
+        }
         if result.is_err()
             && handle
                 .update(cx, |_, window, _| window.remove_window())
@@ -977,6 +981,16 @@ impl Desktop {
         };
         let Some(i) = s.windows.iter().position(|w| w.handle == id) else {
             if let Some(opening) = id.downcast::<Opening>() {
+                #[cfg(windows)]
+                if zephium_host::cards::ViewConstruction::current().busy() {
+                    cx.spawn(async move |cx| {
+                        if wait_for_views(cx).await {
+                            let _ = opening.update(cx, |_, window, _| window.remove_window());
+                        }
+                    })
+                    .detach();
+                    return;
+                }
                 let _ = opening.update(cx, |_, window, _| window.remove_window());
             }
             return;
@@ -1048,6 +1062,10 @@ impl Desktop {
                 s.clean &= clean;
                 s.retiring.retain(|v| !v.0.ptr_eq(&closing.0));
             }
+            #[cfg(windows)]
+            if !wait_for_views(cx).await {
+                return;
+            }
             let _ = id.update(cx, |_, w, _| w.remove_window());
         })
         .detach();
@@ -1059,8 +1077,14 @@ impl Desktop {
         // and BrowserProcessExited need that pump until the drain settles.
         let owner = self.clone();
         cx.on_action(move |_: &zephium_shell::actions::Quit, cx| {
+            zephium_host::cards::stop_view_construction(
+                &zephium_host::cards::ViewConstruction::current(),
+            );
             let owner = owner.clone();
             cx.spawn(async move |cx| {
+                if !wait_for_views(cx).await {
+                    return;
+                }
                 let closing = cx.update(|cx| owner.quit(cx));
                 if let Some(closing) = closing {
                     closing.exit().await;
@@ -1072,6 +1096,10 @@ impl Desktop {
     }
 
     fn quit(&self, cx: &mut gpui::App) -> Option<Closing> {
+        #[cfg(windows)]
+        zephium_host::cards::stop_view_construction(
+            &zephium_host::cards::ViewConstruction::current(),
+        );
         zephium_shell::Shell::clear_copied_password(cx);
         if let Some(closing) = self.0.borrow().closing.clone() {
             return Some(closing);
@@ -1149,6 +1177,22 @@ impl Desktop {
         Some(closing)
     }
 }
+#[cfg(windows)]
+async fn wait_for_views(cx: &AsyncApp) -> bool {
+    let views = zephium_host::cards::ViewConstruction::current();
+    let deadline = Instant::now() + SHUTDOWN_WORK;
+    while views.busy() {
+        if Instant::now() >= deadline {
+            eprintln!("Window close timed out during view construction");
+            return false;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+    true
+}
+
 impl Link {
     fn deliver(&self, event: Event, cx: &mut gpui::App) {
         let _ = self.handle.update(cx, |_, window, cx| {

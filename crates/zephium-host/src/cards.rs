@@ -1671,3 +1671,24 @@ pub use zephium_engine::MainThreadDispatch;
 pub use zephium_engine::{compile_piped_rules, use_rule_helper, RULE_HELPER};
 #[cfg(windows)]
 pub use zephium_engine::{release_main_thread_host, stop_previews};
+
+#[cfg(windows)]
+pub use zephium_engine::ViewConstruction;
+
+#[cfg(windows)]
+pub fn stop_view_construction(views: &std::sync::Arc<ViewConstruction>) {
+    if views.stop() {
+        watch_view_construction(views.clone());
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn watch_view_construction(views: std::sync::Arc<ViewConstruction>) {
+    // A stuck native message pump may never give the desktop its turn.
+    std::thread::spawn(move || {
+        if !views.wait(SHUTDOWN_WORK) {
+            eprintln!("Browser shutdown timed out during view construction");
+            std::process::exit(1);
+        }
+    });
+}

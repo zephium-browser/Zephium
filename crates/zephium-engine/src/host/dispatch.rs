@@ -595,6 +595,8 @@ pub(crate) fn install(
             unverifiable_browser_processes: HashSet::new(),
             #[cfg(target_os = "windows")]
             construction_unproven: HashSet::new(),
+            #[cfg(windows)]
+            failed_starts: HashMap::new(),
             #[cfg(target_os = "windows")]
             unproven_browser_processes: HashMap::new(),
             #[cfg(target_os = "windows")]
@@ -1774,6 +1776,8 @@ pub(crate) fn shutdown(
     done: Box<dyn FnOnce(bool) + Send>,
     waiting: impl Fn(crate::ShutdownMilestone) + Send + 'static,
 ) {
+    #[cfg(windows)]
+    crate::ViewConstruction::current().stop();
     #[cfg(not(windows))]
     drop(waiting);
     // Keep completion in the host task itself: `with` may queue during a
@@ -2215,6 +2219,35 @@ mod tests {
             "an unavailable host must not admit close"
         )));
         assert!(PENDING.with(|pending| pending.borrow().is_empty()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn quit_inside_a_failed_build_drains_after_unwind_without_starting_queued_views() {
+        let _root = install_empty_host_for_release_test();
+        let (send, receive) = std::sync::mpsc::channel();
+        let refused = std::rc::Rc::new(Cell::new(false));
+        let queued = refused.clone();
+        let profile = ProfileId::generate();
+        assert!(try_with(move |host| {
+            let build = crate::ViewConstruction::begin().unwrap();
+            assert!(host.construction_unproven.insert(profile));
+            assert!(try_with(move |host| {
+                assert!(host.windows_view_admission_blocked(profile));
+                queued.set(crate::ViewConstruction::begin().is_none());
+            }));
+            shutdown(Box::new(move |clean| send.send(clean).unwrap()), |_| {});
+            assert!(crate::ViewConstruction::current().busy());
+            assert!(!release_main_thread_host());
+            // No proof arrived for this failed construction.
+            drop(build);
+        }));
+        assert!(refused.get());
+        assert!(!receive
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap());
+        assert!(release_main_thread_host());
+        make_unavailable_for_test();
     }
 
     #[cfg(windows)]
