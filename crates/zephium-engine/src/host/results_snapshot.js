@@ -795,7 +795,12 @@ function results(engine, tileLimit) {
     // weather and of a shop. A first visit gets a page with nothing on it,
     // which then loads the real one.
     if (kept || answers) {
-      if (state === "loading" || undrawn || apply(test, /"(?:hourly|week)":\[\]/, [answers])) return "0<!--filling-->" + html + "</main>" + answers;
+      // Places with a site of their own stand there before the others, which
+      // tell that they are places.
+      const named = ":has(.ZhosBf):has(.oYQBg)";
+      const early = state !== "complete" && find('#search a.ngTNl[href^="/goto?"]' + named) &&
+        !find("#search [role=button]" + named);
+      if (state === "loading" || undrawn || early || apply(test, /"(?:hourly|week)":\[\]/, [answers])) return "0<!--filling-->" + html + "</main>" + answers;
     } else if (state === "loading" || !told) pending = 1;
     else if (!pending && state === "complete") return "0<!--settled-->" + html + "</main>";
   }
