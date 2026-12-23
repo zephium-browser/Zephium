@@ -1720,7 +1720,10 @@ fn the_keys_choose_an_offer_wherever_the_pointer_rests() -> anyhow::Result<()> {
             gpui::px(well.end().y) - zephium_ui::tokens::space::s12(),
         );
         point(b, at)?;
-        point(b, at - gpui::point(gpui::px(0.), gpui::px(well.size.y / 2.)))?;
+        point(
+            b,
+            at - gpui::point(gpui::px(0.), gpui::px(well.size.y / 2.)),
+        )?;
         assert_eq!(b.read(|s| s.field.tile), None);
         for next in 0..3 {
             let key = gpui::Keystroke::parse("down")?;

@@ -468,7 +468,7 @@ impl Shell {
                     .absolute()
                     .left(space::s16())
                     .top(space::s16())
-                    .opacity((1. - part * 3.).max(0.))
+                    .opacity((1. - part * 2.2).max(0.))
                     .child(Way::Note.words(look.ink.primary)),
             )
             .child(
@@ -477,7 +477,7 @@ impl Shell {
                     .left(margin)
                     .right(margin)
                     .top(margin)
-                    .opacity((part * 2. - 1.).max(0.))
+                    .opacity(((part - 0.36) * 2.).clamp(0., 1.))
                     .one_line()
                     .text_size(step.size * near)
                     .line_height(step.line * near)

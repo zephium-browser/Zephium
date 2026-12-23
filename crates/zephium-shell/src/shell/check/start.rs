@@ -95,12 +95,16 @@ impl<H: Capture> Check<'_, H> {
         self.wait("note there", |s| s.cards().len() == 2).await?;
         self.pause(800).await;
 
+        // What is alive is known where it lies.
+        let mut live = self.live_pages()?;
+        self.enter_day().await?;
+        self.pause(800).await;
+        live.extend(self.live_pages()?);
         self.fresh().await?;
         self.pause(1500).await;
         self.picture("start-1-day", None).await?;
         self.key("down")?;
         self.picture("start-2-walked", None).await?;
-        let live = self.live_pages()?;
         self.key("enter")?;
         let pages = |s: &Shell| s.cards().iter().filter(|c| is_page(c)).count();
         record(
@@ -124,7 +128,9 @@ impl<H: Capture> Check<'_, H> {
 
     /// In a new workspace the keyboard is in the closed field.
     async fn field_waits(&mut self) -> Result<()> {
-        self.fresh().await?;
+        let before = self.update(|s, _, _| s.workspace())?;
+        self.update(Shell::create_workspace)?;
+        ensure!(self.wait("one more", |s| s.workspace() != before).await?);
         self.pause(800).await;
         let waits = self.update(|s, w, cx| s.field.focused(w, cx) && !s.field.open)?;
         record("the field waits for words", waits);
