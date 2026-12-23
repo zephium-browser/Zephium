@@ -1781,15 +1781,17 @@ fn names_are_spelled_as_found_and_leave_the_site_out() {
         canvas.workspace.hint.map(|hint| hint.to_string())
     };
     s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
-    let op = apply(
-        &mut store,
-        s,
-        day(),
-        Intent::Open {
+    let ask = |store: &mut ProductStore| {
+        let search = Intent::Open {
             content: Open::Search("orchard cafe".into()),
             origin: Origin::Field,
-        },
-    );
+        };
+        apply(store, s, day(), search)
+    };
+    // The first time the engine had a question of its own.
+    ask(&mut store);
+    assert_eq!(hint(&store, s).as_deref(), Some("orchard cafe"));
+    let op = ask(&mut store);
     let Change::Card(_, card) = op.changes[0] else {
         panic!()
     };
@@ -1801,6 +1803,18 @@ fn names_are_spelled_as_found_and_leave_the_site_out() {
     };
     edit(&mut store, s, finish);
     assert_eq!(hint(&store, s).as_deref(), Some("Orchard Café"));
+    for n in 0..2 {
+        let page = Intent::Open {
+            content: Open::Page {
+                url: format!("https://orchard.example/{n}"),
+                title: format!("Page {n}"),
+            },
+            origin: Origin::Result(card, n),
+        };
+        apply(&mut store, s, day(), page);
+    }
+    let named = snapshot(&store, s, day()).canvas.unwrap();
+    assert_eq!(&*named.workspace.name, "Orchard Café");
 
     s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
     let page = Intent::Open {

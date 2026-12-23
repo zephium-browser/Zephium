@@ -541,9 +541,22 @@ impl Edit<'_> {
                         params![search.to_string(), body.as_str()],
                     )? == 1,
                 )?;
+                let query: String = db.query_row(
+                    "SELECT query FROM searches WHERE id=?1",
+                    [search.to_string()],
+                    |r| r.get(0),
+                )?;
+                // What had to be asked a second time is called the same, and
+                // so is what was named after the bare words meanwhile.
                 db.execute(
-                    "UPDATE cards SET title=?2 WHERE id=?1",
-                    params![card.to_string(), title],
+                    "UPDATE cards SET title=?2 WHERE id=?1 OR title=?3
+                    AND kind ->> '$.Search' IS NOT NULL AND id IN (
+                        SELECT card FROM placements WHERE workspace=?4 AND removed=0)",
+                    params![card.to_string(), title, query, w.to_string()],
+                )?;
+                db.execute(
+                    "UPDATE workspaces SET name=?2 WHERE id=?1 AND name=?3",
+                    params![w.to_string(), title, query],
                 )?;
                 self.refresh(card)
             }
