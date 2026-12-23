@@ -7,6 +7,7 @@ exclude = [
     "vendor/gpui-fast-apple",
     "vendor/gpui-fast-d3d11",
     "vendor/gpui-fast-windows",
+    "vendor/paste",
     "vendor/wry",
 ]
 
@@ -16,8 +17,8 @@ edition = "2024"
 license = "MPL-2.0"
 
 [workspace.dependencies]
-gpui = { package = "gpui-fast", version = "=0.1.23" }
-gpui_platform = { package = "gpui-fast-platform", version = "=0.1.23" }
+gpui = { package = "gpui-fast", version = "=0.1.24" }
+gpui_platform = { package = "gpui-fast-platform", version = "=0.1.24" }
 zephium-canvas-model = { path = "crates/zephium-canvas-model", version = "=0.1.0" }
 zephium-search = { path = "crates/zephium-search", version = "=0.1.0" }
 zephium-workflows = { path = "crates/zephium-workflows", version = "=0.1.0" }
@@ -25,8 +26,8 @@ zephium-canvas = { path = "crates/zephium-canvas", version = "=0.1.0" }
 zephium-voice = { path = "crates/zephium-voice", version = "=0.1.0" }
 zephium-ui = { path = "crates/zephium-ui", version = "=0.1.0" }
 zephium-page-surface = { path = "crates/zephium-page-surface", version = "=0.1.0" }
-gpui-component = { version = "=1.0.0", default-features = false, features = ["gpui-fast"] }
-gpui-base = { version = "=1.0.0", default-features = false, features = ["gpui-fast"] }
+gpui-component = { version = "=1.1.0", default-features = false, features = ["gpui-fast"] }
+gpui-base = { version = "=1.1.0", default-features = false, features = ["gpui-fast"] }
 
 zephium-agents = { path = "crates/zephium-agents", version = "=0.1.0" }
 zephium-control = { path = "crates/zephium-control", version = "=0.1.0" }
@@ -66,18 +67,16 @@ proptest = "1"
 tempfile = "3"
 tough = { version = "=0.24.0", default-features = false }
 
-# These native-boundary crates start from the exact upstream revisions recorded
-# alongside their source. Keeping the surgical adapters in-tree makes Tauri
-# construction policy and Wry's callback, prompt, teardown, profile, and Linux
-# process-isolation policy reproducible without relying on mutable forks.
+# Each local patch is documented in its UPSTREAM.md.
 [patch.crates-io]
 adblock = { path = "vendor/adblock" }
-# Windows page composition: see vendor/gpui-fast/UPSTREAM.md.
+# GPUI Fast 0.1.24 with page cutouts, native captions, zoom and memory controls.
 gpui-fast = { path = "vendor/gpui-fast" }
 gpui-fast-apple = { path = "vendor/gpui-fast-apple" }
 gpui-fast-d3d11 = { path = "vendor/gpui-fast-d3d11" }
-# Windows frame scheduling: see vendor/gpui-fast-windows/UPSTREAM.md.
 gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
+# Kit and rav1e still import paste. Re-export pastey's macros for both.
+paste = { path = "vendor/paste" }
 wry = { path = "vendor/wry" }
 
 # Full seed builds resolve scriptlet resources for every listed host.

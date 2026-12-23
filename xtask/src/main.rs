@@ -292,10 +292,15 @@ fn check_advisory_exceptions(strict: bool) {
 }
 
 fn check_security_fork_locks() {
+    const GPUI_FAST: &str = "0.1.24";
     const ROOT_FORKS: &[(&str, &str)] = &[
         ("adblock", "0.13.2"),
         ("wry", "0.55.1"),
-        ("gpui-fast-windows", "0.1.23"),
+        ("gpui-fast", GPUI_FAST),
+        ("gpui-fast-apple", GPUI_FAST),
+        ("gpui-fast-d3d11", GPUI_FAST),
+        ("gpui-fast-windows", GPUI_FAST),
+        ("paste", "1.0.15"),
     ];
     const ADBLOCK_FORK: &[(&str, &str)] = &[("adblock", "0.13.2")];
     const WRY_ADAPTERS: &[(&str, &str)] = &[("wry", "0.55.1")];
@@ -307,7 +312,7 @@ fn check_security_fork_locks() {
         ("vendor/wry/Cargo.lock", WRY_ADAPTERS),
         (
             "vendor/gpui-fast-windows/Cargo.lock",
-            &[("gpui-fast-windows", "0.1.23")],
+            &[("gpui-fast-windows", GPUI_FAST)],
         ),
     ] {
         let path = repository.join(relative);

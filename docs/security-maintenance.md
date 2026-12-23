@@ -144,11 +144,7 @@ Before expiry, check both desktop graphs and the full lockfile again. Remove
 each exception as its last dependency path disappears. Review the renderer
 and portal dependencies before enabling any new host.
 
-- [RUSTSEC-2024-0436](https://rustsec.org/advisories/RUSTSEC-2024-0436.html) covers `paste 1.0.15` via gpui-component 1.0.0 (macOS and Windows build hosts). Identifier expansion can break with a future compiler. Kit 1.1.0 still uses it: ask upstream for, or patch in, a maintained replacement such as pastey.
 - [RUSTSEC-2026-0192](https://rustsec.org/advisories/RUSTSEC-2026-0192.html) covers `ttf-parser 0.25.1` via gpui-fast-wgpu → cosmic-text 0.19 → fontdb 0.23 (Linux and web renderers only). Malformed font handling may go unfixed. Recheck when cosmic-text adopts fontdb 0.24 or newer.
-- [RUSTSEC-2026-0371](https://rustsec.org/advisories/RUSTSEC-2026-0371.html) covers `zbus_names 4.3.5` via gpui-base → ashpd 0.13 → zbus 5 (Linux portal users only). D-Bus name validation defects may go unfixed. Merged into zbus 6. Goes with GPUI Kit 1.1.0, which uses ashpd 0.14.
-- [RUSTSEC-2026-0370](https://rustsec.org/advisories/RUSTSEC-2026-0370.html) covers `zvariant 5.15.1` via gpui-base → ashpd 0.13 → zbus 5 (Linux portal users only). Malformed D-Bus messages may expose unfixed decoding bugs. Merged into zbus 6. Goes with GPUI Kit 1.1.0, which uses ashpd 0.14.
-- [RUSTSEC-2026-0372](https://rustsec.org/advisories/RUSTSEC-2026-0372.html) covers `zvariant_derive 5.15.1` via gpui-base → ashpd 0.13 → zbus 5 → zvariant (Linux builds only). Derived serializers may generate incorrect wire formats. Merged into zbus 6. Goes with GPUI Kit 1.1.0, which uses ashpd 0.14.
 
 ## Native-boundary fork maintenance
 
