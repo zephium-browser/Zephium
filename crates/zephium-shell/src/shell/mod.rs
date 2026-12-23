@@ -1716,11 +1716,12 @@ impl Shell {
                     self.remove(vec![id], window, cx);
                 }
                 // The view also moves by itself, and the map moves it to what
-                // its keys lead to: who has the keyboard then keeps it.
+                // its keys lead to: who has the keyboard then keeps it. So
+                // does a field opened while the page was still on its way.
                 let held = if left.is_some() {
                     window.focused(cx).is_some()
                         && !self.focus.is_focused(window)
-                        && !self.field.focused(window, cx)
+                        && (self.field.open || !self.field.focused(window, cx))
                 } else {
                     window.focused(cx).is_some()
                 };
@@ -1991,9 +1992,11 @@ impl Shell {
                 navigation,
                 stage,
             } => {
-                // Half loaded, it is not yet what the page looks like.
+                // Half loaded it is better than nothing, not than what was
+                // there. Some pages never finish.
+                let loading = self.page_state(id).is_some_and(|page| page.loading);
                 if !self.pages.borrow().matches_picture(id, stage, navigation)
-                    || self.page_state(id).is_some_and(|page| page.loading)
+                    || loading && self.board.borrow().media.picture(id).is_some()
                 {
                     return;
                 }

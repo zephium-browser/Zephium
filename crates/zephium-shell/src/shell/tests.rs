@@ -540,13 +540,19 @@ fn the_view_settling_leaves_the_keyboard_to_who_is_typing() -> anyhow::Result<()
             s.field.focused(w, cx)
         })?;
         assert!(typing);
-        // Coming back from a page is what hands it to the canvas.
-        let typing = b.update(|s, w, cx| {
-            s.place = Place::Closing(CardId::generate());
-            s.arrived(None, w, cx);
-            s.field.focused(w, cx)
-        })?;
-        assert!(!typing);
+        // Coming back from a page is what hands it to the canvas, from a field
+        // that was put away as the page was left. One opened since keeps it.
+        for open in [true, false] {
+            let typing = b.update(|s, w, cx| {
+                if !open {
+                    s.field.close(w, cx);
+                }
+                s.place = Place::Closing(CardId::generate());
+                s.arrived(None, w, cx);
+                s.field.focused(w, cx)
+            })?;
+            assert_eq!(typing, open);
+        }
         Ok(())
     })
 }
