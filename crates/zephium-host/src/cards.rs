@@ -52,6 +52,7 @@ use zephium_core::{
     runtime_security::RuntimeSecurityAdvisories,
     session::{PersistedProfile, SessionState},
 };
+pub use zephium_engine::EngineStorage;
 use zephium_engine::{InitialUserContent, WebviewEngine};
 pub use zephium_store::MediaStore;
 use zephium_store::SqliteStore;
@@ -876,8 +877,9 @@ type ProfileRoute = (
     Weak<crate::downloads::Library>,
     HiddenReads,
 );
-#[derive(Default)]
 struct Routes {
+    private_root: PathBuf,
+    private_stop: Arc<dyn Fn() + Send + Sync>,
     profiles: std::sync::Mutex<std::collections::HashMap<ProfileId, ProfileRoute>>,
     active: std::sync::Mutex<Option<ProfileId>>,
     /// What waits in each open profile for the computer to wake.
@@ -927,6 +929,13 @@ async fn early_page_waits_and_fails_closed() {
 }
 
 impl CardHost {
+    /// Keep a private window's scratch files with this launch's disposable
+    /// data so an interrupted close leaves them for the same startup sweep.
+    pub async fn private_directory(&self) -> Result<(ProfileDirectory, tempfile::TempDir)> {
+        let root = self.routes.private_root.clone();
+        tokio::task::spawn_blocking(move || ProfileDirectory::throwaway_in(&root)).await?
+    }
+
     pub fn profile(&self) -> &Profile {
         &self.profile
     }
@@ -935,17 +944,25 @@ impl CardHost {
         window: &dyn HasWindowHandle,
         dispatch: MainThreadDispatch,
         advisories: RuntimeSecurityAdvisories,
+        storage: EngineStorage,
+        private_stop: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(Self, async_channel::Receiver<Event>)> {
         profile.migration.notice();
         let (tx, rx) = async_channel::bounded(1024);
         let sink = tx.clone();
         let hidden = HiddenReads::default();
-        let routes = Arc::new(Routes::default());
+        let routes = Arc::new(Routes {
+            private_root: storage.private_root().to_owned(),
+            private_stop,
+            profiles: Default::default(),
+            active: Default::default(),
+            resumes: Default::default(),
+        });
         let reads = routes.clone();
-        let mut engine = zephium_engine::install(
+        let mut engine = zephium_engine::install_prepared(
             window.window_handle()?.as_raw(),
             dispatch,
-            profile.dir.path.join("web-content"),
+            storage,
             advisories,
             InitialUserContent::new(
                 UserContentGeneration::new(1).context("generation")?,
@@ -1357,14 +1374,26 @@ impl CardHost {
         if !self.primary {
             progress.enter(ShutdownStep::Erasure);
             let private = self.profile.private.then_some(self.profile.id());
+            // Both partitions belong to the same closing window. Start both
+            // clocks before waiting for either browser to leave.
+            let mut replies = Vec::with_capacity(2);
             for id in private.into_iter().chain([public]) {
                 let (send, receive) = oneshot::channel();
-                self.engine.erase_profile_data(
-                    id,
-                    Box::new(move |result| {
-                        let _ = send.send(result);
-                    }),
-                );
+                let done = Box::new(move |result| {
+                    let _ = send.send(result);
+                });
+                if self.profile.private {
+                    self.engine.erase_private_profile_data(
+                        id,
+                        done,
+                        self.routes.private_stop.clone(),
+                    );
+                } else {
+                    self.engine.erase_profile_data(id, done);
+                }
+                replies.push(receive);
+            }
+            for receive in replies {
                 erased &= matches!(
                     tokio::time::timeout_at(deadline.into(), receive).await,
                     Ok(Ok(ProfileDataErasureOutcome::Verified))

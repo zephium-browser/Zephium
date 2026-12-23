@@ -178,6 +178,7 @@ impl Desktop {
         cx: &mut gpui::App,
     ) -> Result<()> {
         let Startup {
+            mut storage,
             requests,
             updates,
             listener,
@@ -191,7 +192,20 @@ impl Desktop {
             saved,
         } = start;
         let (dispatcher, dispatch) = Dispatcher::new(cx);
-        let (core, events) = CardHost::start(profile, window, dispatch, advisories)?;
+        let (save, requested) = async_channel::bounded(1);
+        let stop = std::sync::Once::new();
+        let private_stop = std::sync::Arc::new(move || {
+            // Runs on the engine's erasure watchdog, never on the UI executor.
+            save_then_stop(
+                &stop,
+                |reply| save.try_send(reply).is_ok(),
+                Duration::from_secs(2),
+                || std::process::abort(),
+            );
+        });
+        let cleanup_notice = storage.take_cleanup_notice();
+        let (core, events) =
+            CardHost::start(profile, window, dispatch, advisories, storage, private_stop)?;
         let core = Rc::new(core);
         let desktop = Self(Rc::new(RefCell::new(State {
             #[cfg(windows)]
@@ -249,7 +263,21 @@ impl Desktop {
                 });
             }
         });
-        desktop.mount(&core, product, &mut Some(writer), interrupted, window, cx)?;
+        let first = desktop.mount(&core, product, &mut Some(writer), interrupted, window, cx)?;
+        if let Some(message) = cleanup_notice {
+            first.update(cx, |app, cx| {
+                app.shell
+                    .update(cx, |shell, cx| shell.window_failed(message, cx));
+            });
+        }
+        let owner = desktop.clone();
+        cx.spawn(async move |cx| {
+            if let Ok(reply) = requested.recv().await {
+                let saved = cx.update(|cx| owner.save_before_stop(cx)).wait().await;
+                let _ = reply.send(saved);
+            }
+        })
+        .detach();
         // The workspace can accept input before native page protection settles.
         // Keep the separate protected-frame measurement in App::ready.
         #[cfg(feature = "measure")]
@@ -330,13 +358,15 @@ impl Desktop {
         interrupted: bool,
         window: &mut Window,
         cx: &mut gpui::App,
-    ) -> Result<()> {
+    ) -> Result<Entity<App>> {
         anyhow::ensure!(!core.failed());
         let app = App::bind(self.clone(), core, product, writer, interrupted, window, cx)?;
         self.bounds(window.window_handle(), window, cx);
         app.update(cx, |app, cx| app.ready(window, cx));
-        window.replace_root(cx, |window, cx| gpui_component::Root::new(app, window, cx));
-        Ok(())
+        window.replace_root(cx, |window, cx| {
+            gpui_component::Root::new(app.clone(), window, cx)
+        });
+        Ok(app)
     }
 
     pub(super) fn register(
@@ -661,9 +691,7 @@ impl Desktop {
             (core.clone(), false)
         } else {
             let (profile, temp, marker, interrupted) = if private {
-                let (dir, temp) =
-                    tokio::task::spawn_blocking(zephium_host::ProfileDirectory::throwaway)
-                        .await??;
+                let (dir, temp) = primary.private_directory().await?;
                 (
                     existing
                         .as_ref()
@@ -1238,6 +1266,38 @@ impl Desktop {
         });
     }
 
+    fn save_before_stop(&self, cx: &mut gpui::App) -> Closing {
+        let mut state = self.0.borrow_mut();
+        if let Some(closing) = &state.closing {
+            return closing.clone();
+        }
+        state.requests.close();
+        state.opening.take();
+        let Some(session) = state.session.as_mut() else {
+            return Closing::new(std::future::ready(false));
+        };
+        let mut saves = session.saves.clone();
+        let mut rows = Vec::new();
+        let mut writers = Vec::new();
+        for link in session.windows.iter().filter(|link| !link.private) {
+            let (writer, row, save) = link.save(cx);
+            writers.push(writer);
+            rows.extend(row);
+            saves.push(save);
+        }
+        let record = session.save_layout(rows);
+        #[cfg(target_os = "macos")]
+        cx.hide();
+        let closing = Closing::new(async move {
+            let saved = Closing::drain_all(saves).await;
+            let recorded = record.await.unwrap_or(false);
+            drop(writers);
+            saved && recorded
+        });
+        state.closing = Some(closing.clone());
+        closing
+    }
+
     fn quit(&self, cx: &mut gpui::App) -> Option<Closing> {
         // End-session cannot yield to a nested constructor. Keep the same
         // drain and report the missing construction barrier on forced exit.
@@ -1295,17 +1355,7 @@ impl Desktop {
             let finish = link.finish(writer);
             session.retiring.push(Closing::new(finish));
         }
-        // A quit during startup must keep the windows still waiting their turn.
-        for row in session.restoring.drain(..) {
-            if saved.len() < 32
-                && !saved
-                    .iter()
-                    .any(|w| w.scope.profile == row.scope.profile && w.slot == row.slot)
-            {
-                saved.push(row);
-            }
-        }
-        let record = session.profiles[0].core.profile().save_windows(saved);
+        let record = session.save_layout(saved);
         #[cfg(target_os = "macos")]
         cx.hide();
         let closing = Closing::new(session.shutdown(record, pending, deadline, progress));
@@ -1433,7 +1483,65 @@ impl OpenProfile {
     }
 }
 
+fn save_then_stop(
+    once: &std::sync::Once,
+    request: impl FnOnce(std::sync::mpsc::Sender<bool>) -> bool,
+    bound: Duration,
+    stop: impl FnOnce(),
+) {
+    once.call_once(|| {
+        let (reply, result) = std::sync::mpsc::channel();
+        if request(reply) {
+            let _ = result.recv_timeout(bound);
+        }
+        stop();
+    });
+}
+
+#[test]
+fn erasure_stops_once_after_a_save_even_if_it_fails_or_never_replies() {
+    for outcome in [Some(true), Some(false), None] {
+        let once = std::sync::Once::new();
+        let events = RefCell::new(Vec::new());
+        let mut stalled = None;
+        for _ in 0..2 {
+            save_then_stop(
+                &once,
+                |reply| {
+                    events.borrow_mut().push("save");
+                    if let Some(saved) = outcome {
+                        reply.send(saved).unwrap();
+                    } else {
+                        stalled = Some(reply);
+                    }
+                    true
+                },
+                Duration::ZERO,
+                || events.borrow_mut().push("stop"),
+            );
+        }
+        assert_eq!(*events.borrow(), ["save", "stop"]);
+        if let Some(late) = stalled {
+            assert!(late.send(true).is_err());
+        }
+    }
+}
+
 impl Session {
+    fn save_layout(&mut self, mut saved: Vec<SavedWindow>) -> tokio::task::JoinHandle<bool> {
+        // A quit during startup must keep the windows still waiting their turn.
+        for row in self.restoring.drain(..) {
+            if saved.len() < 32
+                && !saved
+                    .iter()
+                    .any(|w| w.scope.profile == row.scope.profile && w.slot == row.slot)
+            {
+                saved.push(row);
+            }
+        }
+        self.profiles[0].core.profile().save_windows(saved)
+    }
+
     async fn shutdown(
         mut self,
         record: tokio::task::JoinHandle<bool>,

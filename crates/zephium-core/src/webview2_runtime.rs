@@ -393,20 +393,31 @@ fn reclaim_generation_with_scan(
 /// A leftover that cannot be inspected or removed stays put and makes the
 /// root overdue; it never stops this launch, whose own generation is new.
 fn maintain_generations(
-    generations: &Path,
-    boot: &RegKey,
+    current: &Path,
     kind: RuntimeGenerationKind,
     leftovers: &dyn LeftoverProcesses,
-    report: &mut GenerationReport,
-) -> io::Result<()> {
+    deadline: Option<std::time::Instant>,
+) -> io::Result<GenerationReport> {
+    let generations = current
+        .parent()
+        .ok_or_else(|| io::Error::other("missing runtime root"))?;
+    let boot = open_boot_registry(kind)?;
+    let mut report = GenerationReport::default();
     let mut usage = QuarantineUsage::default();
     let mut top_level_entries = 0_usize;
     for entry in fs::read_dir(generations)? {
         let entry = entry?;
+        if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+            note_overdue(&mut report, "private cleanup did not finish");
+            break;
+        }
+        if entry.path() == current {
+            continue;
+        }
         top_level_entries = top_level_entries.saturating_add(1);
         if top_level_entries > MAX_TOTAL_GENERATIONS + 1 {
             note_overdue(
-                report,
+                &mut report,
                 "the runtime folder holds more entries than one launch inspects",
             );
             break;
@@ -422,34 +433,39 @@ fn maintain_generations(
             usage.bytes = usage.bytes.saturating_add(metadata.len());
             continue;
         }
-        if let Err(error) = maintain_generation(
+        if maintain_generation(
             &entry.path(),
             &name,
-            boot,
+            &boot,
             kind,
             leftovers,
             &mut usage,
-            report,
-        ) {
+            &mut report,
+        )
+        .is_err()
+        {
             note_overdue(
-                report,
-                &format!("a leftover WebView2 generation could not be cleared ({error})"),
+                &mut report,
+                "a leftover WebView2 generation could not be cleared",
             );
         }
     }
     if usage.generations >= MAX_TOTAL_GENERATIONS {
-        note_overdue(report, "128 leftover WebView2 generations are waiting");
+        note_overdue(&mut report, "128 leftover WebView2 generations are waiting");
     }
     if usage.same_boot_generations >= MAX_SAME_BOOT_GENERATIONS {
         note_overdue(
-            report,
+            &mut report,
             "32 WebView2 generations from runs that did not close cleanly are waiting",
         );
     }
     if usage.over_budget || usage.bytes > MAX_QUARANTINE_BYTES {
-        note_overdue(report, "leftover WebView2 data is over its 2 GiB budget");
+        note_overdue(
+            &mut report,
+            "leftover WebView2 data is over its 2 GiB budget",
+        );
     }
-    Ok(())
+    Ok(report)
 }
 
 fn maintain_generation(
@@ -794,14 +810,52 @@ fn holds_only_bookkeeping(root: &Path) -> io::Result<bool> {
 }
 
 impl RuntimeGeneration {
-    /// Clears what earlier runs left behind, then creates this run's
-    /// generation. `leftovers` checks the browser processes those runs
-    /// recorded; see [`GenerationReport`] for what happened to each.
+    /// Clear earlier runs under the same lease as this run.
     pub fn prepare(
         configured_root: &Path,
         kind: RuntimeGenerationKind,
         leftovers: &dyn LeftoverProcesses,
     ) -> io::Result<Self> {
+        let mut run = Self::create(configured_root, kind)?;
+        run.report = maintain_generations(&run.root, kind, leftovers, None)?;
+        Ok(run)
+    }
+
+    /// A slow filesystem must not hold up the first window. Even after
+    /// timeout the worker owns a duplicate lease and skips this run entirely.
+    pub fn prepare_private(
+        configured_root: &Path,
+        leftovers: impl LeftoverProcesses + Send + 'static,
+        bound: std::time::Duration,
+    ) -> io::Result<Self> {
+        let kind = RuntimeGenerationKind::RawPrivate;
+        let mut run = Self::create(configured_root, kind)?;
+        let lease = run
+            .lease
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .ok_or_else(|| io::Error::other("missing runtime lease"))?
+            .try_clone()?;
+        let root = run.root.clone();
+        let deadline = std::time::Instant::now() + bound;
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = std::thread::Builder::new().spawn(move || {
+            let result = maintain_generations(&root, kind, &leftovers, Some(deadline));
+            drop(lease);
+            let _ = send.send(result);
+        });
+        if worker.is_ok()
+            && let Ok(Ok(report)) = receive.recv_timeout(bound)
+        {
+            run.report = report;
+        } else {
+            note_overdue(&mut run.report, "private cleanup did not finish");
+        }
+        Ok(run)
+    }
+
+    fn create(configured_root: &Path, kind: RuntimeGenerationKind) -> io::Result<Self> {
         fs::create_dir_all(configured_root)?;
         let generations = direct_directory(configured_root)?;
         let operation = match kind {
@@ -828,9 +882,6 @@ impl RuntimeGeneration {
         // Absence from this root does not prove another root's generation dead.
         // Only an exact cleanup ticket or this run's own process proof removes
         // a marker; otherwise Windows retires the volatile registry at reboot.
-        let mut report = GenerationReport::default();
-        maintain_generations(&generations, &boot, kind, leftovers, &mut report)?;
-
         let generation = ProfileId::generate().to_string();
         mark_current_boot(&boot, &generation)?;
         let root = generations.join(&generation);
@@ -847,7 +898,7 @@ impl RuntimeGeneration {
             root,
             generation,
             kind,
-            report,
+            report: GenerationReport::default(),
             lease: Arc::new(Mutex::new(Some(lease))),
         })
     }
@@ -1102,6 +1153,28 @@ mod tests {
             );
             next.cleanup_ticket().cleanup_after_proven_exit().unwrap();
         }
+    }
+
+    #[test]
+    fn refused_private_cleanup_is_reported_then_retried_in_a_fresh_generation() {
+        let temp = tempfile::tempdir().unwrap();
+        let left = unclean_run(
+            temp.path(),
+            RuntimeGenerationKind::RawPrivate,
+            Some(BROWSER),
+        );
+        let bound = std::time::Duration::from_secs(2);
+        let first =
+            RuntimeGeneration::prepare_private(temp.path(), Running::new(&[BROWSER], false), bound)
+                .unwrap();
+        assert!(first.report().overdue.is_some());
+        assert_ne!(first.root(), left.root());
+        assert!(left.root().join("private-data").exists());
+        first.cleanup_ticket().cleanup_after_proven_exit().unwrap();
+        let second = RuntimeGeneration::prepare_private(temp.path(), NoLeftovers, bound).unwrap();
+        assert!(second.report().overdue.is_none());
+        assert!(!left.root().exists());
+        second.cleanup_ticket().cleanup_after_proven_exit().unwrap();
     }
 
     #[test]

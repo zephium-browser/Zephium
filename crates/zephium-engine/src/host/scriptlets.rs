@@ -59,10 +59,25 @@ struct Wait {
     timeout: Option<crate::platform::imp::ContentPolicyTimeout>,
 }
 
+pub(crate) fn prepare_private_scriptlets(
+    data: &Path,
+    bound: Duration,
+) -> std::io::Result<(PathBuf, bool)> {
+    use std::os::unix::fs::DirBuilderExt;
+    let root = crate::erasure::canonical_owned_root(&data.join("private-scriptlets"))?;
+    let current = root.join(ProfileId::generate().to_string());
+    std::fs::DirBuilder::new().mode(0o700).create(&current)?;
+    let keep = current.clone();
+    let (send, receive) = std::sync::mpsc::channel();
+    let sweep = std::thread::Builder::new().spawn(move || {
+        let _ = send.send(empty(&root, Some(&keep)));
+    });
+    let pending = sweep.is_err() || receive.recv_timeout(bound) != Ok(true);
+    Ok((current, pending))
+}
+
 impl Scriptlets {
     pub(super) fn new(root: PathBuf, private_root: PathBuf) -> Self {
-        // Private packages hold paused sites; a crash may have left some.
-        empty(&private_root);
         Self {
             root,
             private_root,
@@ -124,7 +139,7 @@ impl Scriptlets {
         for profile in profiles {
             self.forget(profile);
         }
-        empty(&self.private_root);
+        empty(&self.private_root, None);
     }
 
     fn private_dir(&self, profile: ProfileId) -> PathBuf {
@@ -195,10 +210,23 @@ fn prune(dir: &Path, keep: &HashSet<PathBuf>) {
     }
 }
 
-fn empty(dir: &Path) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let _ = std::fs::remove_dir_all(entry.path());
+fn empty(dir: &Path, keep: Option<&Path>) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let mut clean = true;
+    for (index, entry) in entries.enumerate() {
+        if index >= 1024 {
+            return false;
+        }
+        clean &= entry.is_ok_and(|entry| {
+            let path = entry.path();
+            Some(path.as_path()) == keep
+                || (entry.file_type().is_ok_and(|kind| kind.is_dir())
+                    && std::fs::remove_dir_all(path).is_ok())
+        });
     }
+    clean
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -492,13 +520,29 @@ mod tests {
     }
 
     #[test]
+    fn blocked_private_cleanup_is_reported_and_tried_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let (old, _) = prepare_private_scriptlets(temp.path(), READY_WITHIN).unwrap();
+        let blocked = old.parent().unwrap().join("blocked");
+        std::fs::write(&blocked, b"unrecognised").unwrap();
+        let (fresh, pending) = prepare_private_scriptlets(temp.path(), READY_WITHIN).unwrap();
+        assert!(pending && blocked.exists());
+        assert_ne!(fresh, old);
+        std::fs::remove_file(&blocked).unwrap();
+        std::fs::create_dir(&blocked).unwrap();
+        let (_, pending) = prepare_private_scriptlets(temp.path(), READY_WITHIN).unwrap();
+        assert!(!pending && !blocked.exists());
+    }
+
+    #[test]
     fn leftover_private_packages_go_at_start() {
         let temp = tempfile::tempdir().unwrap();
-        let (root, private) = (temp.path().join("shared"), temp.path().join("private"));
+        let private = temp.path().join("private-scriptlets");
         std::fs::create_dir_all(private.join("profile/package")).unwrap();
         std::fs::write(private.join("profile/package/program.js"), "x").unwrap();
-        std::fs::create_dir_all(&root).unwrap();
-        let _scriptlets = Scriptlets::new(root, private.clone());
+        let (current, pending) = prepare_private_scriptlets(temp.path(), READY_WITHIN).unwrap();
+        assert!(!pending);
+        assert!(current.is_dir());
         assert!(files(&private).is_empty());
     }
 }

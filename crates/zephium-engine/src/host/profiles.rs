@@ -198,7 +198,7 @@ fn admit_profile_erasure(
         .get(&profile)
         .is_some_and(|active| active.load(Ordering::Acquire))
     {
-        completion.finish(zephium_core::ports::engine::ProfileDataErasureOutcome::Failed);
+        completion.refuse_unproven();
         return false;
     }
     if (!tombstones.contains(&profile)
@@ -209,7 +209,7 @@ fn admit_profile_erasure(
         // Never evict an old process-lifetime proof to admit an arbitrary new
         // identifier. The outer gate has already globally sealed access when
         // its matching bound is reached.
-        completion.finish(zephium_core::ports::engine::ProfileDataErasureOutcome::Failed);
+        completion.refuse_unproven();
         return false;
     }
     tombstones.insert(profile);
@@ -661,7 +661,7 @@ impl EngineHost {
             };
         self.browser_version_observers
             .insert(profile, version_observer);
-        self.record_private_browser_process(&environment, process_id);
+        self.record_private_browser_process(profile, &environment, &mut process);
         self.environments.insert(profile, environment);
         self.browser_processes.insert(profile, process);
         self.browser_process_exit_observers
@@ -675,29 +675,33 @@ impl EngineHost {
     #[cfg(target_os = "windows")]
     fn record_private_browser_process(
         &self,
+        profile: ProfileId,
         environment: &ICoreWebView2Environment,
-        process_id: u32,
+        process: &mut crate::platform::imp::BrowserProcess,
     ) {
         let folder = crate::platform::imp::environment_user_data_folder(environment)
             .ok_or_else(|| std::io::Error::other("its user data folder could not be read"))
             .and_then(|folder| zephium_core::webview2::canonical_user_data_directory(&folder));
         let recorded = match folder {
             Ok(folder) if !folder.starts_with(self.private_runtime.root()) => return,
-            Ok(_) => crate::platform::imp::browser_process_record(process_id)
-                .ok_or_else(|| std::io::Error::other("the browser process could not be read"))
-                .and_then(|record| self.private_runtime.record_browser_process(record)),
+            Ok(folder)
+                if folder == crate::erasure::profile_path(self.private_runtime.root(), profile) =>
+            {
+                process.record_private(&self.private_runtime)
+            }
+            Ok(_) => Err(std::io::Error::other(
+                "unexpected private profile directory",
+            )),
             Err(error) => Err(error),
         };
         // A browser that may be private and is not recorded leaves the
         // record incomplete, so this generation keeps the reboot-only rule.
-        if let Err(error) = recorded {
+        if recorded.is_err() {
             let invalidated = self.private_runtime.invalidate_process_record();
-            eprintln!(
-                "privacy: a WebView2 browser process was not recorded for private cleanup after an unclean quit: {error}"
-            );
+            eprintln!("privacy: private browser process could not be recorded");
             // Its expectation is still pending, which keeps the generation.
-            if let Err(error) = invalidated {
-                eprintln!("privacy: the private cleanup record could not be invalidated: {error}");
+            if invalidated.is_err() {
+                eprintln!("privacy: the private cleanup record could not be invalidated");
             }
         }
     }
@@ -927,16 +931,14 @@ impl EngineHost {
                 Some(profile),
                 Box::new(move |clean| {
                     if !clean {
-                        completion
-                            .finish(zephium_core::ports::engine::ProfileDataErasureOutcome::Failed);
+                        completion.refuse_unproven();
                         return;
                     }
                     let rejected = completion.clone();
                     if !super::dispatch::try_with_profile_erasure(move |host| {
                         host.erase_profile_data(profile, completion)
                     }) {
-                        rejected
-                            .finish(zephium_core::ports::engine::ProfileDataErasureOutcome::Failed);
+                        rejected.refuse_unproven();
                     }
                 }),
             );
@@ -960,7 +962,7 @@ impl EngineHost {
             // native caller bypassing it still cannot clear storage out from
             // under an owned context. Preserve the process-lifetime tombstone
             // and every exact native obligation for an orderly close + retry.
-            completion.finish(zephium_core::ports::engine::ProfileDataErasureOutcome::Failed);
+            completion.refuse_unproven();
             return;
         }
         #[cfg(all(target_os = "windows", feature = "agentic-browser"))]

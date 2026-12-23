@@ -119,6 +119,8 @@ fn sync_removed_root(root: &Path) -> io::Result<()> {
 /// occupied; only a later native terminal callback releases admission, and it
 /// cannot invoke the public completion a second time.
 pub(crate) struct Completion {
+    pub(crate) deadline: std::time::Instant,
+    pub(crate) private_window: bool,
     done: Mutex<Option<ErasureDone>>,
     #[cfg(target_os = "windows")]
     terminal: Mutex<(Option<ProfileDataErasureOutcome>, Vec<ErasureDone>)>,
@@ -139,7 +141,18 @@ impl Completion {
         active: Arc<AtomicBool>,
         timeout: Duration,
     ) -> Arc<Self> {
+        Self::start_until(done, active, std::time::Instant::now() + timeout, false)
+    }
+
+    pub(crate) fn start_until(
+        done: ErasureDone,
+        active: Arc<AtomicBool>,
+        deadline: std::time::Instant,
+        private_window: bool,
+    ) -> Arc<Self> {
         let completion = Arc::new(Self {
+            deadline,
+            private_window,
             done: Mutex::new(Some(done)),
             #[cfg(target_os = "windows")]
             terminal: Mutex::new((None, Vec::new())),
@@ -157,7 +170,13 @@ impl Completion {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let (settled, wait) = watchdog
                 .settled_changed
-                .wait_timeout_while(settled, timeout, |settled| !*settled)
+                .wait_timeout_while(
+                    settled,
+                    watchdog
+                        .deadline
+                        .saturating_duration_since(std::time::Instant::now()),
+                    |settled| !*settled,
+                )
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let timed_out = !*settled && wait.timed_out();
             drop(settled);
@@ -194,7 +213,12 @@ impl Completion {
         let state = Arc::new(Mutex::new((count, true)));
         (0..count)
             .map(|_| {
-                let child = Self::start(Box::new(|_| {}), Arc::new(AtomicBool::new(true)));
+                let child = Self::start_until(
+                    Box::new(|_| {}),
+                    Arc::new(AtomicBool::new(true)),
+                    parent.deadline,
+                    parent.private_window,
+                );
                 let group = state.clone();
                 let parent = parent.clone();
                 child.observe_terminal(Box::new(move |outcome| {
@@ -271,6 +295,14 @@ impl Completion {
 
     pub(crate) fn is_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
+    }
+
+    /// An early refusal never proved a private window's pages gone. Leave
+    /// the original watchdog and admission in place in that case.
+    pub(crate) fn refuse_unproven(&self) {
+        if !self.private_window {
+            self.finish(ProfileDataErasureOutcome::Failed);
+        }
     }
 
     pub(crate) fn finish(&self, outcome: ProfileDataErasureOutcome) {
@@ -709,6 +741,24 @@ mod tests {
         assert!(super::windows::restrict_directory(&ordinary_file).is_err());
         assert_eq!(fs::read(ordinary_file).unwrap(), b"keep");
     }
+    #[test]
+    fn refused_private_close_keeps_the_watchdog_and_rejects_late_success() {
+        let (send, receive) = mpsc::channel();
+        let completion = Completion::start_until(
+            Box::new(move |outcome| send.send(outcome).unwrap()),
+            Arc::new(AtomicBool::new(true)),
+            std::time::Instant::now() + ERASURE_TIMEOUT,
+            true,
+        );
+        completion.refuse_unproven();
+        assert!(completion.is_active());
+        assert!(receive.try_recv().is_err());
+        completion.report_unsettled(ProfileDataErasureOutcome::TimedOut);
+        completion.finish(ProfileDataErasureOutcome::Verified);
+        assert_eq!(receive.try_recv(), Ok(ProfileDataErasureOutcome::TimedOut));
+        assert!(receive.try_recv().is_err());
+    }
+
     #[test]
     fn completion_is_exactly_once_and_releases_attempt() {
         let (tx, rx) = mpsc::channel();

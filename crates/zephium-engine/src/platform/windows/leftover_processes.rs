@@ -43,6 +43,12 @@ impl LeftoverProcesses for WindowsLeftoverProcesses {
     }
 
     fn terminate(&self, process: BrowserProcessRecord) -> bool {
+        Self::terminate_group(process, || {})
+    }
+}
+
+impl WindowsLeftoverProcesses {
+    pub(super) fn terminate_group(process: BrowserProcessRecord, forcing: impl FnOnce()) -> bool {
         let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
         let browser = match open_exact(process, access) {
             Opened::Live(handle, _) => handle,
@@ -63,8 +69,8 @@ impl LeftoverProcesses for WindowsLeftoverProcesses {
         let mut checks = Vec::new();
         for child in children {
             checks.push(match child {
-                Opened::Live(handle, _) if image_is(&handle, BROWSER_IMAGE) => {
-                    ended.push(handle);
+                Opened::Live(handle, start) if image_is(&handle, BROWSER_IMAGE) => {
+                    ended.push((handle, start));
                     Child::Endable
                 }
                 Opened::Live(..) => Child::Foreign,
@@ -77,13 +83,22 @@ impl LeftoverProcesses for WindowsLeftoverProcesses {
         }
         // From here ending is not all or nothing: a process that will not
         // exit in time keeps the generation, though others may be gone.
-        ended.push(browser);
-        for handle in &ended {
+        forcing();
+        for (handle, start) in &ended {
+            if created(handle) != Some(*start) || parent_id(handle) != Some(process.id) {
+                return false;
+            }
             // SAFETY: a live handle opened with PROCESS_TERMINATE.
             let _ = unsafe { TerminateProcess(raw(handle), 1) };
         }
+        if created(&browser) != Some(process.created) {
+            return false;
+        }
+        // SAFETY: the same verified handle carries PROCESS_TERMINATE.
+        let _ = unsafe { TerminateProcess(raw(&browser), 1) };
+        ended.push((browser, process.created));
         let deadline = Instant::now() + Duration::from_millis(u64::from(EXIT_WAIT_MS));
-        let all_exited = ended.iter().all(|handle| {
+        let all_exited = ended.iter().all(|(handle, _)| {
             let left = deadline.saturating_duration_since(Instant::now());
             exited(
                 handle,
@@ -194,7 +209,7 @@ fn raw(handle: &OwnedHandle) -> HANDLE {
     HANDLE(handle.as_raw_handle())
 }
 
-fn created(handle: &OwnedHandle) -> Option<u64> {
+pub(super) fn created(handle: &OwnedHandle) -> Option<u64> {
     let mut created = FILETIME::default();
     let mut exit = FILETIME::default();
     let mut kernel = FILETIME::default();
@@ -390,6 +405,20 @@ mod tests {
         assert!(children_may_end(&[Child::Endable, Child::Gone]));
         assert!(!children_may_end(&[Child::Endable, Child::Foreign]));
         assert!(!children_may_end(&[Child::Gone, Child::Unopenable]));
+    }
+
+    #[test]
+    fn reused_id_is_rejected_before_authorizing_termination() {
+        let mut record = browser_process_record(std::process::id()).unwrap();
+        record.created += 1;
+        assert!(matches!(
+            open_exact(record, PROCESS_QUERY_LIMITED_INFORMATION),
+            Opened::Gone
+        ));
+        assert!(WindowsLeftoverProcesses::terminate_group(
+            record,
+            || panic!("wrong process")
+        ));
     }
 
     #[test]

@@ -791,13 +791,21 @@ names the manual step below for data a restart cannot clear, and carries no path
 reason. Opaque data that remains after reboot requires the runtime directory to be
 moved aside manually while Zephium is closed.
 
+The desktop takes the private runtime lease and starts recovery before opening
+its first window. It waits up to two seconds for old data. A slow operation can
+finish only against an older generation, with the lease still held. Each launch
+uses a fresh directory, including for private windows' temporary files. Leftovers
+are checked again at every start. Incomplete cleanup gives the first window one
+notice, “Some private data could not be erased yet. Zephium will try again at the
+next start.” Neither the notice nor the cleanup report identifies a page or path.
+
 On macOS, a private window's ad blocker scriptlets also touch disk. WebKit loads a
 WebExtension only from files, so the program a private profile runs, with the sites
 paused in that private profile and no others, is written to
-`private-scriptlets/<profile>` below the engine's data root, readable by its owner
+`private-scriptlets/<launch>/packages/<profile>` below the engine's data root, readable by its owner
 alone. It exists only while that private profile lives: the profile's files are removed
-when its data is erased, the directory is emptied when the engine shuts down and again
-when it starts, so a crash leaves them until the next launch. Normal profiles' packages
+when its data is erased. Shutdown clears the packages. The same bounded startup
+pass clears previous launches and older private packages. Normal profiles' packages
 are kept apart and never shared with a private one.
 
 Separate UDFs cost an additional WebView2 browser session/process set and must remain in
@@ -824,21 +832,32 @@ fetch-verifies ephemeral stores and removes each named store (the profile's own,
 Work's own website data store for the profile) before re-enumerating identifiers; a
 removed identifier still listed fails the erasure. Windows erases Work's own store
 folder for the profile through the same process-exit-proven path. Windows closes the profile's controllers, requests an opportunistic
-`ICoreWebView2Profile2` all-data clear, and requires the matching
-`Environment5.BrowserProcessExited` event for the exact PID and monotonic environment
-generation before deletion. The clear callback is not authoritative because WebView2
-may release it without invoking it after controller close. At the Environment5 event,
-a retained, non-reusable handle for that exact browser process must already be
-signalled; only then are both UDF roots removed and verified. A
-caller-visible timeout does not authorize an overlapping retry while native work might
+`ICoreWebView2Profile2` all-data clear, and waits for the matching
+`Environment5.BrowserProcessExited` event and the original signalled process handle.
+If the event is missing, a signalled handle, a fresh check for surviving children
+and a readable exit code can also prove the drain. An invalid event still vetoes
+deletion. The clear callback alone proves nothing.
+
+Four seconds into private window erasure, Windows can force the recorded private
+browser and its direct children to exit. The original handle stays open. The
+browser's creation time must match, and each child's creation time and parent
+are checked again on its open handle just before termination. The same exit
+proof still gates removal and verification of both UDF roots. A forced exit
+counts as unclean even if a normal event arrives later. A temporary launch alone
+grants no force authority. The WebKit interfaces in use offer no supported
+equivalent, so macOS continues waiting for store verification.
+
+A caller-visible timeout does not authorize an overlapping retry while native work might
 still be running; the process-lifetime tombstone remains. Public attempts are admitted
 once per profile before either the watchdog or native host queue is allocated, and both
 the retirement/attempt maps and host tombstone/attempt maps are capped at the maximum
 64 session profiles without eviction. Main-thread refusal, host-erasure refusal, or the
 eight-second public timeout cannot stop an already-running page by changing Rust state,
 so each reports its exactly-once outcome, seals event/content authority, and invokes a
-mandatory composition-root fatal callback. The desktop callback terminates the process
-immediately with a non-zero status; sealing alone is not described as native teardown.
+mandatory composition-root fatal callback. On a private window timeout the erasure
+watchdog first requests the final notes, writers and session layout of normal
+windows. It aborts once after their reply, successful or failed, or after two
+more seconds even if the main thread is stuck. Other fatal failures remain immediate.
 
 `Verified` covers only the engine-owned native store and canonical engine directories;
 it is not forensic RAM/media erasure. The application now coordinates this proof with

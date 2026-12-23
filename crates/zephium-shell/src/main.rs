@@ -158,6 +158,10 @@ fn main() -> Result<()> {
         }
         println!("PASS previous session closed");
     }
+    // The instance owns the profile now. No window or page may precede
+    // recovery, including the opening frame of a temporary launch.
+    let storage = zephium_host::cards::EngineStorage::prepare(root.join("web-content"))
+        .map_err(|_| anyhow::anyhow!("Could not secure private storage"))?;
     let update_root = (!temporary && !cfg!(debug_assertions) && bundled()).then(|| root.clone());
     let (layout, initial) = tokio::sync::oneshot::channel();
     let fresh = temp.is_some() && !measuring;
@@ -223,6 +227,7 @@ fn main() -> Result<()> {
         product.launching = !interrupted;
         product.restore = first.as_ref().map(|v| v.front);
         Ok::<_, anyhow::Error>(Startup {
+            storage,
             saved,
             requests,
             updates,
@@ -339,6 +344,7 @@ impl Render for Opening {
 }
 
 struct Startup {
+    storage: zephium_host::cards::EngineStorage,
     saved: Vec<SavedWindow>,
     requests: async_channel::Receiver<Request>,
     updates: Option<zephium_host::updates::Session>,

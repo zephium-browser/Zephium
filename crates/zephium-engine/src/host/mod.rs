@@ -154,6 +154,8 @@ use permits::{EventPermit, Sink};
 use profiles::ProfilePersistenceClass;
 pub(crate) use resources::NativeResourceLease;
 use resources::NativeResourceLedger;
+#[cfg(target_os = "macos")]
+pub(crate) use scriptlets::prepare_private_scriptlets;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};

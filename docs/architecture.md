@@ -232,6 +232,12 @@ The old code is available at `before-1.0-removal`. Use that tag when porting a f
 
 ### Private windows and failed opens
 
+Private window scratch files live in the current launch's private directory.
+Before opening a window, startup gives recovery of older directories two seconds
+and reports incomplete cleanup once. [The security model](security-model.md)
+describes the exit proof, Windows force attempt and bounded final save before
+an unproven private close stops the desktop.
+
 The window request carries the originating window id. A private window opened from another private window follows the same named owner. The host keeps that owner open. The settings and site feeds are read-only projections in memory. The permission catalog carries the owner’s revision and only refusals. Moving a page transfers the request and its deadline, issues a new ticket in the destination and clears the old window’s prompt.
 
 | Settings in the catalog | Private behavior | Reason |

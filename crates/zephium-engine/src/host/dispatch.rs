@@ -1,6 +1,5 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -335,7 +334,7 @@ static PENDING_OVERFLOW_LOGS_REMAINING: AtomicUsize = AtomicUsize::new(4);
 )]
 pub(crate) fn install(
     #[cfg(any(target_os = "macos", target_os = "windows"))] parent: RawWindowHandle,
-    data_root: PathBuf,
+    storage: crate::EngineStorage,
     main_dispatch: crate::MainThreadDispatch,
     initial_user_content_generation: UserContentGeneration,
     initial_user_content: UserContent,
@@ -346,6 +345,7 @@ pub(crate) fn install(
     native_terminal_failure: Arc<dyn Fn(&'static str) + Send + Sync>,
 ) -> Result<Option<zephium_core::runtime_security::RuntimeSecurityAdvisory>, String> {
     let _install_claim = HostInstallClaim::acquire()?;
+    let data_root = storage.data_root;
     let user_content = super::scripts::UserContentRegistry::with_initial_global(
         initial_user_content_generation,
         initial_user_content,
@@ -364,16 +364,9 @@ pub(crate) fn install(
     let scriptlet_root = crate::erasure::canonical_owned_root(&data_root.join("scriptlets"))
         .map_err(|error| format!("cannot secure scriptlet packages: {error}"))?;
     #[cfg(target_os = "macos")]
-    let private_scriptlet_root =
-        crate::erasure::canonical_owned_root(&data_root.join("private-scriptlets"))
-            .map_err(|error| format!("cannot secure private scriptlet packages: {error}"))?;
+    let private_scriptlet_root = storage.private_root.join("packages");
     #[cfg(target_os = "windows")]
-    let private_runtime = zephium_core::webview2::RuntimeGeneration::prepare(
-        &data_root.join("private-runtime"),
-        zephium_core::webview2::RuntimeGenerationKind::RawPrivate,
-        &crate::platform::imp::WindowsLeftoverProcesses,
-    )
-    .map_err(|error| format!("cannot create private WebView2 generation: {error}"))?;
+    let private_runtime = storage.private_runtime;
     #[cfg(target_os = "windows")]
     for line in crate::platform::imp::generation_report_lines("private", private_runtime.report()) {
         eprintln!("{line}");
@@ -1864,11 +1857,8 @@ pub(crate) fn shutdown(
                     if let Some(notice)=download_exit.lock().unwrap_or_else(|error|error.into_inner()).take(){notice(true);}
                     let cleaned = match private_runtime_cleanup.cleanup_after_proven_exit() {
                         Ok(()) => true,
-                        Err(error) => {
-                            eprintln!(
-                                "privacy: could not remove private WebView2 runtime data at {}: {error}",
-                                private_runtime_cleanup.root().display()
-                            );
+                        Err(_) => {
+                            eprintln!("privacy: private runtime cleanup incomplete");
                             false
                         }
                     };
@@ -2066,7 +2056,7 @@ mod tests {
             Arc::new(|reason| panic!("unexpected terminal failure: {reason}"));
         install(
             parent,
-            root.path().to_owned(),
+            crate::EngineStorage::prepare(root.path().to_owned()).unwrap(),
             dispatch.clone(),
             UserContentGeneration::new(1).unwrap(),
             UserContent::default(),
