@@ -2,6 +2,7 @@
 //! until something is seen to change, and which frames of the movement came
 //! late. It needs the window in front, since one behind draws less often.
 use super::*;
+use crate::shell::tools::Tool;
 use gpui::profiler::journal::{ForegroundEvent as Work, ForegroundJournalEntry, IntervalBoundary};
 use gpui::profiler::PresentTiming;
 
@@ -129,6 +130,56 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
 
+    /// Scrolls a page that moves without end and tells, every twenty of its
+    /// frames, how far apart they came. The window has nothing to draw.
+    async fn scrolled(&mut self, name: &str, page: CardId) -> Result<()> {
+        let mut seen = self
+            .cx
+            .update(|_, cx| cx.foreground_journal().collector())?;
+        let (mut told, mut late, mut frames, mut worst) = (String::new(), 0, 0, 0f64);
+        for step in 0..200 {
+            let at = PagePosition {
+                scroll: 40 + step * 6,
+                zoom_percent: 100,
+            };
+            self.host()?.borrow().move_page(page, at)?;
+            self.pause(16).await;
+            let title = self.shell.read_with(self.cx, |s, _| {
+                s.page_state(page).map(|p| p.title.to_string())
+            })?;
+            let title = title.unwrap_or_default();
+            if title == told {
+                continue;
+            }
+            // What it says first is about the time before.
+            let before = std::mem::replace(&mut told, title);
+            let words: Vec<_> = told.split(' ').collect();
+            let [n, .., most, _] = words[..] else {
+                continue;
+            };
+            if let (false, Ok(n), Ok(most)) =
+                (before.is_empty(), n.parse::<u32>(), most.parse::<f64>())
+            {
+                frames += n;
+                late += u32::from(most > 25.);
+                worst = worst.max(most);
+            }
+        }
+        let drawn = seen.collect_unseen().entries;
+        let drawn = drawn.iter().filter(|entry| {
+            matches!(
+                entry,
+                ForegroundJournalEntry::Boundary(IntervalBoundary::Presented(_))
+            )
+        });
+        println!(
+            "SEEN feel {name}: {frames} frames of the page, {late} times one came late, \
+             longest {worst:.1} ms; the window drew {}",
+            drawn.count()
+        );
+        Ok(())
+    }
+
     pub(super) async fn feel(&mut self) -> Result<()> {
         self.cx.update(|w, cx| {
             cx.activate(true);
@@ -157,6 +208,24 @@ impl<H: Capture> Check<'_, H> {
         }
         away.say("sidebar out");
         back.say("sidebar in");
+
+        self.update(|s, _, cx| s.keep_card(false, cx))?;
+        self.pause(1000).await;
+        let [mut away, mut back] = [Felt::default(), Felt::default()];
+        for _ in 0..ROUNDS {
+            let come = |s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+                s.turn_card_to(Tool::Home, cx)
+            };
+            self.felt(&mut back, come, Shell::card_over).await?;
+            let go = |s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+                s.go_in(cx);
+            };
+            self.felt(&mut away, go, |s| !s.card_out()).await?;
+        }
+        back.say("card over the page comes");
+        away.say("card over the page goes");
+        self.update(|s, _, cx| s.keep_card(true, cx))?;
+        self.pause(1000).await;
 
         let [mut away, mut back] = [Felt::default(), Felt::default()];
         for _ in 0..ROUNDS {
@@ -213,6 +282,19 @@ impl<H: Capture> Check<'_, H> {
             }
         }
         turn.say("tabs");
+
+        let plays = self.enter(&format!("{}playing", self.url)).await?;
+        self.update(|s, _, cx| s.keep_card(false, cx))?;
+        self.pause(1500).await;
+        self.scrolled("scroll alone", plays).await?;
+        self.update(|s, _, cx| s.turn_card_to(Tool::Home, cx))?;
+        self.pause(1000).await;
+        self.scrolled("scroll under the card", plays).await?;
+        self.update(|s, w, cx| {
+            s.keep_card(true, cx);
+            s.go_back(w, cx);
+        })?;
+        self.pause(1200).await;
 
         let first = self.shell.read_with(self.cx, |s, _| s.workspace())?;
         let first = first.context("no workspace")?;

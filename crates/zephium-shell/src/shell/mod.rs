@@ -570,6 +570,7 @@ impl Shell {
                 cx.notify();
             }),
         );
+        subs.push(cx.on_focus_lost(window, Self::keep_keyboard));
         cx.on_release(|s, _| {
             if !s.store.link.private {
                 s.keep_unsent_note();
@@ -847,6 +848,9 @@ impl Shell {
         shell.observe_voice_window(window, cx);
         shell.sync(None, window, cx);
         shell.frame_cards(window, cx);
+        // From here on somebody in the window always has the keyboard: the
+        // canvas, until a page that comes back takes it.
+        shell.focus_canvas(window, cx);
         shell.listen(window, cx);
         shell.connect(window, cx);
         if !shell.store.link.private && shell.pages.borrow().main.is_some() {
@@ -865,9 +869,6 @@ impl Shell {
                 shell.board.borrow_mut().media.set_site_icon(site, mark, cx);
             }
             shell.pages.borrow_mut().fetch_icon(&app.url);
-        }
-        if empty {
-            shell.focus_canvas(window, cx);
         }
         shell
     }
@@ -2218,6 +2219,23 @@ impl Shell {
         } else {
             self.focus_canvas(window, cx)
         }
+    }
+
+    /// The window's shortcuts are heard only from somewhere within it. Who had
+    /// the keyboard and is not drawn any more, or never was, gives it back
+    /// here: to the page in front or the canvas while it is there, else to
+    /// the window itself.
+    fn keep_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let front = matches!(self.place, Place::Open(_))
+            .then(|| self.open_page_id())
+            .flatten();
+        let to = if self.place == Place::Canvas && self.places.open.is_none() {
+            self.canvas.read(cx).focus_handle(cx)
+        } else {
+            self.focus.clone()
+        };
+        let mut pages = self.pages.borrow_mut();
+        pages.keep_keyboard(front, &to, window, cx);
     }
 
     /// Opens the person's menu by key.

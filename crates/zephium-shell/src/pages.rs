@@ -911,8 +911,7 @@ impl Surfaces {
             return;
         }
         self.focus_on_show.take_if(|r| {
-            !window.is_window_active()
-                || window.focused(cx) != r.prior
+            window.focused(cx) != r.prior
                 || self.faults.contains_key(&r.card)
                 || self
                     .drawn
@@ -1009,15 +1008,19 @@ impl Surfaces {
             return;
         };
         let id = request.card;
-        if front != Some(id)
-            || !window.is_visible()
-            || !window.is_window_active()
-            || window.focused(cx) != request.prior
-        {
+        if front != Some(id) || window.focused(cx) != request.prior {
             return;
         }
-        if request.when == When::Beside && !self.presented(id) {
-            self.focus_on_show = Some(request);
+        // Another app is in front, or the page is not there yet: it waits.
+        if !window.is_visible()
+            || !window.is_window_active()
+            || request.when == When::Beside && !self.presented(id)
+        {
+            let when = match request.when {
+                When::Beside => When::Beside,
+                When::Arrived | When::Placed => When::Placed,
+            };
+            self.focus_on_show = Some(FocusOnShow { when, ..request });
             return;
         }
         self.focus(id, window, cx);
@@ -1026,6 +1029,33 @@ impl Surfaces {
     #[cfg(target_os = "macos")]
     pub fn undo(&mut self, redo: bool) -> bool {
         undo_in_page(redo)
+    }
+
+    /// Whoever had the keyboard is not drawn any more, so `to` has it. A page
+    /// that was to have it next still is.
+    pub(crate) fn keep_keyboard(
+        &mut self,
+        front: Option<CardId>,
+        to: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let gone = window.focused(cx);
+        let covered = self.main.as_ref().is_some_and(|m| m.borrow().covered);
+        let front = front.filter(|id| self.frame.contains(id) && !covered);
+        let waits = self.focus_on_show.take().filter(|r| r.prior == gone);
+        if let Some(id) = front {
+            return self.focus(id, window, cx);
+        }
+        let mut pages = self.surfaces.values().map(|(_, page)| page);
+        match pages.find(|page| page.has_keyboard(window, cx)) {
+            Some(page) => page.blur(to, window, cx),
+            None => to.focus(window, cx),
+        }
+        self.focus_on_show = waits.map(|r| FocusOnShow {
+            prior: Some(to.clone()),
+            ..r
+        });
     }
 
     pub(crate) fn cancel_focus(&mut self, id: CardId) {
