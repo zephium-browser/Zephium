@@ -110,6 +110,13 @@ pub struct Asking {
 }
 
 impl Shell {
+    #[cfg(windows)]
+    pub fn leave_question_open(&self) -> bool {
+        self.asking
+            .iter()
+            .any(|ask| matches!(ask.question, Question::Dialog { leaving: true, .. }))
+    }
+
     /// Shows `question` on the page `card`. The newest question waits behind
     /// one already showing on that page.
     pub fn ask(

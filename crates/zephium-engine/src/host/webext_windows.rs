@@ -864,6 +864,7 @@ impl super::EngineHost {
                 sink.emit(EngineEvent::ExtensionActionsInvalidated { profile });
             })
             .with_url("about:blank");
+        let _construction = crate::ViewConstruction::begin().ok_or("Browser is closing.")?;
         match builder.build_as_child(&self.parent) {
             Ok(view) => {
                 // This controller stays hidden for its lifetime. Use the same
@@ -1430,8 +1431,10 @@ impl super::EngineHost {
                 // A hidden conventional viewport lets percentage-height/iframe
                 // layouts initialize before the content measurement shrinks it.
                 size: wry::dpi::LogicalSize::new(400, 600).into(),
-            })
-            .build_as_child(&window);
+            });
+        let _construction =
+            crate::ViewConstruction::begin().ok_or(ExtensionActionRejection::PopupUnavailable)?;
+        let built = built.build_as_child(&window);
         let view = match built {
             Ok(view) => view,
             Err(_) => {

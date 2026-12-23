@@ -402,6 +402,23 @@ fn automatically_restarting(reason: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> b
     )
 }
 
+fn next_tick(
+    now: Instant,
+    period: Duration,
+    stopping: bool,
+    pending: Option<Instant>,
+) -> Option<Duration> {
+    // At quit, each cleanup and store reply can start the next operation.
+    let period = if stopping {
+        Duration::from_millis(10)
+    } else {
+        period
+    };
+    pending
+        .is_none_or(|due| due > now + period)
+        .then_some(period)
+}
+
 impl Downloads {
     /// Whether the engine may begin this transfer again by itself.
     fn may_restart(&self, id: DownloadId) -> bool {
@@ -450,19 +467,19 @@ impl Downloads {
         if slow {
             period = self.waiting_period();
         }
-        let due = std::time::Instant::now() + period;
-        if self.timer.borrow().is_some() {
-            if self.timer_slow.get() == slow
-                && self.timer_due.get().is_some_and(|current| current <= due)
-            {
-                return;
-            }
-            if let Some(timer) = self.timer.borrow_mut().take() {
-                stop_timer(timer);
-            }
+        let now = Instant::now();
+        let pending = self
+            .timer_due
+            .get()
+            .filter(|_| self.timer.borrow().is_some() && self.timer_slow.get() == slow);
+        let Some(period) = next_tick(now, period, self.stopping.get(), pending) else {
+            return;
+        };
+        if let Some(timer) = self.timer.borrow_mut().take() {
+            stop_timer(timer);
         }
         self.timer_slow.set(slow);
-        self.timer_due.set(Some(due));
+        self.timer_due.set(Some(now + period));
         let weak = Rc::downgrade(self);
         let timer = timer::schedule(period, move || {
             if let Some(manager) = weak.upgrade() {
@@ -1271,6 +1288,21 @@ impl Downloads {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quit_preempts_progress_sampling_without_postponing_a_pending_reply() {
+        let now = Instant::now();
+        let progress = now + MOVING_TICK;
+        assert_eq!(next_tick(now, MOVING_TICK, false, Some(progress)), None);
+        let drain = next_tick(now, MOVING_TICK, true, Some(progress)).unwrap();
+        assert!(drain <= Duration::from_millis(16));
+        let pending = now + drain;
+        assert_eq!(
+            next_tick(now + drain / 2, MOVING_TICK, true, Some(pending)),
+            None
+        );
+        assert_eq!(next_tick(pending, MOVING_TICK, true, None), Some(drain));
+    }
 
     #[test]
     fn shell_parses_canonical_downloads_with_unicode_and_spaces() {

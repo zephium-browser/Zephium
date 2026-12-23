@@ -394,6 +394,54 @@ mod tests {
     }
 
     #[test]
+    fn restart_during_quit_stops_the_last_durable_revision_before_listing() {
+        for state in [
+            DownloadState::Pending,
+            DownloadState::Receiving,
+            DownloadState::Paused,
+            DownloadState::Cancelling,
+            DownloadState::Finalizing,
+        ] {
+            let (mut hub, profile) = registered_hub();
+            let mut partial = staged_record();
+            partial.state = state;
+            partial.received = 12;
+            partial.total = Some(80);
+            partial.destination = Some(std::env::temp_dir().join("report.txt"));
+            assert!(matches!(
+                hub.download_call(profile, DownloadStoreCall::Save(Box::new(partial.clone()))),
+                DownloadStoreReply::Saved
+            ));
+            // The watchdog kills the writer before its terminal save. The
+            // list may be read before the background cleanup has started.
+            let session = DownloadId::generate();
+            let DownloadStoreReply::Page(rows) = hub.download_call(
+                profile,
+                DownloadStoreCall::List {
+                    before: None,
+                    limit: 10,
+                    session,
+                    active: vec![],
+                },
+            ) else {
+                panic!("missing history")
+            };
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].view().state, DownloadState::Interrupted);
+            assert!(rows[0].identity.is_none() && !rows[0].writer_released);
+            let receipts = recovery(&mut hub, profile, session, vec![]);
+            assert_eq!(receipts[0].staging_identity, partial.staging_identity);
+            partial.revision += 2;
+            partial.state = DownloadState::Completed;
+            partial.identity = partial.staging_identity.clone();
+            assert!(matches!(
+                hub.download_call(profile, DownloadStoreCall::Save(Box::new(partial))),
+                DownloadStoreReply::Error(DownloadError::Invalid)
+            ));
+        }
+    }
+
+    #[test]
     fn deletion_authorization_preserves_cleanup_but_revokes_history_access() {
         let (mut hub, profile) = registered_hub();
         let mut record = staged_record();

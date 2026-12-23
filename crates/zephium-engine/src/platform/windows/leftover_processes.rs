@@ -164,6 +164,19 @@ fn none_left(children: &[Opened]) -> bool {
     })
 }
 
+/// The caller holds the original, signalled browser handle. Its PID cannot
+/// be reused and it can no longer start a child after the snapshot.
+pub(super) fn children_gone(id: u32, handle: &OwnedHandle) -> bool {
+    let Some(created) = created(handle) else {
+        return false;
+    };
+    children_of(
+        BrowserProcessRecord { id, created },
+        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+    )
+    .is_some_and(|children| none_left(&children))
+}
+
 /// The record for a running browser process, read from the process itself.
 pub fn browser_process_record(process_id: u32) -> Option<BrowserProcessRecord> {
     // SAFETY: OpenProcess returns an owned handle or an error.
@@ -277,6 +290,56 @@ fn children_of(parent: BrowserProcessRecord, access: PROCESS_ACCESS_RIGHTS) -> O
             return (error.code() == ERROR_NO_MORE_FILES.to_hresult()).then_some(children);
         }
     }
+}
+
+// Only for a failed first controller that exposed no process identity.
+// A partial listing or any possible runtime (including another app's) vetoes absence.
+pub(super) fn no_runtime_processes() -> bool {
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return false;
+    };
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot.0) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    if unsafe { Process32FirstW(raw(&snapshot), &mut entry) }.is_err() {
+        return false;
+    }
+    for _ in 0..65_536 {
+        if possible_runtime(&entry.szExeFile) {
+            return false;
+        }
+        if let Err(error) = unsafe { Process32NextW(raw(&snapshot), &mut entry) } {
+            return error.code() == ERROR_NO_MORE_FILES.to_hresult();
+        }
+    }
+    false
+}
+
+fn possible_runtime(name: &[u16]) -> bool {
+    let Some(end) = name.iter().position(|&c| c == 0) else {
+        return true;
+    };
+    name[..end]
+        .iter()
+        .copied()
+        .map(|unit| {
+            if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) {
+                unit + 32
+            } else {
+                unit
+            }
+        })
+        .eq(BROWSER_IMAGE.encode_utf16())
+}
+
+#[test]
+fn a_runtime_or_a_truncated_snapshot_cannot_prove_absence() {
+    let image = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+    assert!(possible_runtime(&image("msedgewebview2.EXE\0")));
+    assert!(possible_runtime(&image("msedgeweb")));
+    assert!(!possible_runtime(&image("Zephium.exe\0")));
 }
 
 /// One plain line for each thing preparing a runtime root did with what
