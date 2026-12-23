@@ -441,11 +441,10 @@ impl Shell {
                         && b.doc.is_none()
                         && b.opening.is_none()
                         && s.places.open == Some(Panel::Notes)
+                        && let Some(note) = s.places.books.items.iter().find(|r| r.editable)
                     {
-                        if let Some(note) = s.places.books.items.iter().find(|r| r.editable) {
-                            let id = note.id.clone();
-                            s.read_note(Call::Get { id }, w, cx);
-                        }
+                        let id = note.id.clone();
+                        s.read_note(Call::Get { id }, w, cx);
                     }
                 } else {
                     b.error = Some("Couldn’t load notes");
