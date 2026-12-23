@@ -113,6 +113,10 @@ impl<H: Capture> Check<'_, H> {
                 self.key(key)?;
             }
             self.stand_for(&name("found")).await?;
+            // Unsent words stay in the field, also for the other look.
+            for _ in 0..3 {
+                self.key("backspace")?;
+            }
             self.key("escape")?;
             self.key("escape")?;
             for (tool, state) in [

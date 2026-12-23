@@ -934,7 +934,7 @@ impl Shell {
         if self.talking_here() && self.connected.agent.start.is_some() {
             body = body.child(div().step(text::title()).child(t.last.clone()));
         }
-        if t.changed {
+        if t.changed && !empty {
             body = body.child(
                 div()
                     .step(text::small())
