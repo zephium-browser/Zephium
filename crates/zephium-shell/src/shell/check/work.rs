@@ -513,7 +513,7 @@ impl<H: Capture> Check<'_, H> {
     /// One real question from beginning to end, looked at all the way: while
     /// it reads, its answer, and the way there once that is started.
     pub(super) async fn asked(&mut self, words: &str, n: usize) -> Result<()> {
-        const EACH: Duration = Duration::from_millis(1800);
+        const EACH: Duration = Duration::from_secs(2);
         let name = |what: &str| format!("asked-{n}-{what}");
         self.put_to_agent(words, &name("question")).await?;
         let started = Instant::now();
