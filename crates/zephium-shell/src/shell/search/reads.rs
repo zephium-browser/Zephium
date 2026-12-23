@@ -387,7 +387,8 @@ impl SearchLayer {
         let sheet = now.row.sheet.clone();
         let first = sheet.first_pages().max(zephium_search::FIRST_PAGES);
         let pages = || sheet.pages.iter().take(first);
-        for icon in pages().filter_map(|p| p.icon.as_ref()) {
+        let clips = sheet.clips.iter().filter_map(|c| c.icon.as_ref());
+        for icon in pages().filter_map(|p| p.icon.as_ref()).chain(clips) {
             self.load(icon, ICON, cx);
         }
         for badge in sheet.badges() {

@@ -569,3 +569,5 @@ lean = 0.35
 disabled = 0.38
 # A button's words while it works.
 busy_words = 0.6
+# The ground of a few white words on a picture.
+on_picture = 0.74

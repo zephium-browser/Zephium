@@ -31,6 +31,9 @@ const HOURS: f32 = 290.;
 /// The most a card is wide, and the least before a row holds fewer.
 const CARD: f32 = 508.;
 const THIN: f32 = 220.;
+/// The widest the card of something to watch is. A page of results has its
+/// still small, and beyond this it says nothing more.
+pub const WATCH: f32 = 340.;
 /// How far the ground of a row reaches past its words.
 pub const PAD: f32 = 12.;
 /// The mark of a site, and the words after it.
@@ -141,6 +144,18 @@ impl Breadth {
 pub struct Group {
     /// The heights of its rows.
     pub rows: Vec<f32>,
+    /// Its rows are cards that stand beside each other under its name.
+    pub across: bool,
+    /// It stands over the pages, in all the width.
+    pub leads: bool,
+}
+
+/// How many cards of something to watch stand across this width, and how wide
+/// each is. None is narrower than a still says something at, where there is
+/// room for that.
+pub fn watched(wide: f32) -> (usize, f32) {
+    let n = ((wide + COLUMN) / (THIN + COLUMN)).floor().clamp(1., 3.);
+    (n as usize, share(wide, n as usize).min(WATCH))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -342,7 +357,11 @@ fn spread(plan: &SheetPlan, of: Cards, mut y: f32, place: &mut SheetPlace) {
     }
     let Breadth { side, columns, .. } = plan.breadth;
     let mut ends = vec![y + APART - PAD; columns];
-    if let [group] = &plan.side[..] {
+    let left: Vec<usize> = (0..plan.side.len())
+        .filter(|g| !plan.side[*g].leads)
+        .collect();
+    if let [only] = left[..] {
+        let group = &plan.side[only];
         // One alone uses the width.
         let head = Rect::new(0., ends[0] + PAD, side, HEAD);
         let mut y = head.end().y + 6.;
@@ -353,13 +372,13 @@ fn spread(plan: &SheetPlan, of: Cards, mut y: f32, place: &mut SheetPlace) {
             rows.extend(line.iter().enumerate().map(|(i, h)| row(x(i), y, side, *h)));
             y += high;
         }
-        place.side.push((head, rows));
+        place.side[only] = (head, rows);
         place.size = Point::new(width, y);
         return;
     }
-    let side = plan.breadth.column(plan.side.len());
-    ends.truncate(plan.side.len().max(1));
-    for group in &plan.side {
+    let side = plan.breadth.column(left.len());
+    ends.truncate(left.len().max(1));
+    for g in left {
         // Where there is the most room, the first of them if it is the same.
         let (column, top) = ends
             .iter()
@@ -368,20 +387,33 @@ fn spread(plan: &SheetPlan, of: Cards, mut y: f32, place: &mut SheetPlace) {
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .unwrap_or_default();
         let x = (side + COLUMN) * column as f32;
-        let end = stand(group, x, top, side, place);
+        let (stands, end) = stand(&plan.side[g], x, top, side);
+        place.side[g] = stands;
         ends[column] = end + APART - PAD;
         y = y.max(end);
     }
     place.size = Point::new(width, y);
 }
 
-/// A name over its rows. Returns where they end.
-fn stand(group: &Group, x: f32, top: f32, wide: f32, place: &mut SheetPlace) -> f32 {
+/// A name over its rows, or over its cards where they stand across. Where it
+/// all stands, and where it ends.
+fn stand(group: &Group, x: f32, top: f32, wide: f32) -> ((Rect, Vec<Rect>), f32) {
     // Its name lines up with the first page's own words.
     let head = Rect::new(x, top + PAD, wide, HEAD);
-    let (rows, end) = under(group, head, wide);
-    place.side.push((head, rows));
-    end
+    if !group.across {
+        let (rows, end) = under(group, head, wide);
+        return ((head, rows), end);
+    }
+    let (n, card) = watched(wide);
+    let mut y = head.end().y + 6.;
+    let mut cards = Vec::with_capacity(group.rows.len());
+    for line in group.rows.chunks(n) {
+        let high = line.iter().copied().fold(0., f32::max);
+        let at = |i| row(x + (card + COLUMN) * i as f32, y, card, high);
+        cards.extend((0..line.len()).map(at));
+        y += high;
+    }
+    ((head, cards), y)
 }
 
 /// The rows of a group under its name, and where they end.
@@ -524,6 +556,7 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
     let open = plan.beside.y > 0.;
     let mut place = SheetPlace {
         name: Rect::new(0., 0., width, plan.name),
+        side: vec![Default::default(); plan.side.len()],
         ..SheetPlace::default()
     };
     let (figures, more) = marks(plan, width);
@@ -532,6 +565,11 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
     if !open {
         y = thing(plan, y, &mut place);
         y = course(plan, y, false, &mut place);
+    }
+    for (g, group) in plan.side.iter().enumerate().filter(|(_, g)| g.leads) {
+        let (stands, end) = stand(group, 0., y + APART - PAD, width);
+        place.side[g] = stands;
+        y = end;
     }
     if let Some(cards) = plan.cards {
         spread(plan, cards, y, &mut place);
@@ -560,16 +598,18 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
         }
     }
     let under = breadth.is_one() || open;
+    let beside = || plan.side.iter().enumerate().filter(|(_, g)| !g.leads);
     if !under {
-        let mut right = top;
-        for group in &plan.side {
-            let x = width - breadth.side;
-            right = stand(group, x, right, breadth.side, &mut place) + APART - PAD;
+        let mut right = top.max(y);
+        for (g, group) in beside() {
+            let (stands, end) = stand(group, width - breadth.side, right, breadth.side);
+            place.side[g] = stands;
+            right = end + APART - PAD;
         }
     }
     let ends = |place: &SheetPlace| {
-        let rows = place.side.last().and_then(|(_, rows)| rows.last());
-        rows.map_or(0., |row| row.end().y)
+        let rows = place.side.iter().flat_map(|(_, rows)| rows);
+        rows.map(|row| row.end().y).fold(0., f32::max)
     };
     let right = ends(&place);
     if !plan.foot.is_empty() {
@@ -590,8 +630,10 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
     }
     if under {
         let mut under = left + APART;
-        for group in &plan.side {
-            under = stand(group, 0., under, list, &mut place) + APART - PAD;
+        for (g, group) in beside() {
+            let (stands, end) = stand(group, 0., under, list);
+            place.side[g] = stands;
+            under = end + APART - PAD;
         }
     }
     let end = left.max(ends(&place)).max(place.beside.end().y);
@@ -763,12 +805,51 @@ fn apart(a: &Rect, b: &Rect, column: bool) -> f32 {
 mod tests {
     use super::*;
 
+    fn group(rows: Vec<f32>) -> Group {
+        Group {
+            rows,
+            ..Group::default()
+        }
+    }
+
+    #[test]
+    fn films_that_lead_stand_three_across_over_the_pages() {
+        let mut plan = plan();
+        let films = Group {
+            rows: vec![250.; 3],
+            across: true,
+            leads: true,
+        };
+        plan.side = vec![group(vec![60.; 3]), films];
+        let place = sheet(&plan);
+        let (_, cards) = &place.side[1];
+        assert_eq!(cards.len(), 3);
+        assert!(cards.iter().all(|c| c.origin.y == cards[0].origin.y));
+        assert!(cards
+            .windows(2)
+            .all(|two| two[0].end().x <= two[1].origin.x));
+        assert!(cards[0].size.x - 2. * PAD >= THIN);
+        assert!(place.pages[0].origin.y >= cards[0].end().y);
+        // What stands beside the pages stays beside them.
+        assert!(place.side[0].1[0].origin.x > place.pages[0].end().x);
+    }
+
+    #[test]
+    fn a_card_is_wide_enough_to_be_seen() {
+        for width in [400., 420., 520., 664., 780., 1028.] {
+            let (n, wide) = watched(width);
+            assert!((THIN..=WATCH).contains(&wide), "{width}: {n} of {wide}");
+            assert!(wide * n as f32 + COLUMN * (n as f32 - 1.) <= width);
+        }
+        assert_eq!(watched(1028.).0, 3);
+    }
+
     fn plan() -> SheetPlan {
         SheetPlan {
             name: 44.,
             pages: vec![110., 74., 60., 60., 74.],
             foot: vec![80., 90.],
-            side: vec![Group { rows: vec![60.; 3] }, Group { rows: vec![34.; 4] }],
+            side: vec![group(vec![60.; 3]), group(vec![34.; 4])],
             ..SheetPlan::default()
         }
     }
@@ -844,7 +925,7 @@ mod tests {
             let plan = SheetPlan {
                 breadth: Breadth::of(room),
                 course: 264.,
-                days: Group { rows: vec![30.; 8] },
+                days: group(vec![30.; 8]),
                 beside: if beside {
                     Point::new(800., 600.)
                 } else {
@@ -911,7 +992,7 @@ mod tests {
                         (0..pages).map(|i| 64. + i as f32).collect(),
                     ]
                     .concat(),
-                    side: vec![Group { rows: vec![40.; 3] }, Group { rows: vec![40.] }],
+                    side: vec![group(vec![40.; 3]), group(vec![40.])],
                     ..plan()
                 })
             };

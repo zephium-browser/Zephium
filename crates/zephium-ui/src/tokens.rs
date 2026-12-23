@@ -790,6 +790,7 @@ numbers! {
     opacity: Opacities {
         disabled: f32,
         busy_words: f32,
+        on_picture: f32,
     }
 }
 

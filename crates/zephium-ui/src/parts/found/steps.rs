@@ -9,16 +9,15 @@ use gpui::{
 
 use super::fit::first_sentence;
 use super::sheet::{ground, PAD};
+use super::watch::play_mark;
 use super::{fit_told, high, lines, say, Pane, Scale, Shelf, Still};
-use crate::material::{focus_ring, Lit as _, Reach, Relief};
-use crate::sign::{Glyph, Sign};
-use crate::tokens::{radius, space, text, ActiveLook, Depth, Look, Step};
+use crate::material::focus_ring;
+use crate::tokens::{radius, space, text, ActiveLook, Look, Step};
 
 /// The number of a step, and the words after it.
 const NUMBER: f32 = 22.;
 const LARGE_NUMBER: f32 = 28.;
 const UNDER: f32 = 8.;
-const PLAY: f32 = 44.;
 
 /// One step among all of them.
 #[derive(Clone, IntoElement)]
@@ -211,21 +210,6 @@ impl RenderOnce for Film {
         let look = cx.look();
         let s = self.scale;
         let corner = s.of(radius::card());
-        let round = s.at(PLAY / 2.);
-        let play = div()
-            .size(s.at(PLAY))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(look.tone.raised)
-            .shadow(look.shadow(Depth::Card))
-            .child(
-                Glyph::new(Sign::Play)
-                    .size(s.at(PLAY * 0.42))
-                    .color(look.ink.primary),
-            )
-            .lit(round, look.edge(Relief::Raised, Reach::Control));
         let middle = div().absolute().inset_0().flex();
         div()
             .relative()
@@ -246,7 +230,12 @@ impl RenderOnce for Film {
                         .bg(look.fill.quiet),
                 )
             })
-            .child(middle.items_center().justify_center().child(play))
+            .child(
+                middle
+                    .items_center()
+                    .justify_center()
+                    .child(play_mark(&look, s)),
+            )
             .when(self.shelf.focused, |el| el.child(focus_ring(corner, &look)))
     }
 }

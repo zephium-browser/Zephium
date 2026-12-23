@@ -210,10 +210,11 @@ impl SearchLayer {
                 }
                 Beside::Clips => {
                     let clip = sheet.clips.get(i)?;
-                    let mut row = Self::clip_row(clip, self.still_of(clip), shelf, scale);
-                    row.wide = words;
-                    let name = row.title.clone();
-                    (row.into_any_element(), name)
+                    let mut card = self.clip_card(clip, self.still_of(clip), shelf, scale);
+                    card.wide = words.min(zephium_canvas::model::search::WATCH);
+                    card.icon = card.icon.map(tuned);
+                    let name = card.title.clone();
+                    (card.into_any_element(), name)
                 }
                 kind => {
                     let mut row = Self::short(sheet, kind, i, shelf, scale)?;
@@ -371,7 +372,9 @@ impl SearchLayer {
                 self.wire(placed(div(), sight.at(rect)), spot, id, name, cx)
                     .opacity(seen)
                     .child(face)
-                    .when(acts, |el| el.child(self.actions(spot, id, to.size.x, cx)))
+                    .when(acts, |el| {
+                        el.child(self.actions(spot, id, to.size.x, sight.scale, cx))
+                    })
                     .children(self.order(spot, sight.scale))
                     .into_any_element(),
             );
@@ -396,6 +399,9 @@ impl SearchLayer {
         }
         for url in sheet.clips.iter().filter_map(|clip| clip.sharper()) {
             self.reads.show(&url);
+        }
+        for url in sheet.clips.iter().filter_map(|clip| clip.icon.as_ref()) {
+            self.reads.show(url);
         }
     }
 

@@ -7,8 +7,8 @@ use url::Url;
 use zephium_host::cards::runs::regional;
 use zephium_search::{answers::Meet, Clip, Jump, Page};
 use zephium_ui::parts::found::{
-    ClipRow, Fact, Facts, Foot, Head, Mark, PageCard, PageRow, Party, Scale, Shelf, Short, Still,
-    Told, Versus, VersusRow, Way, Whose,
+    ClipCard, ClipRow, Fact, Facts, Foot, Head, Mark, PageCard, PageRow, Party, Scale, Shelf,
+    Short, Still, Told, Versus, VersusRow, Way, Whose,
 };
 use zephium_ui::sign::Sign;
 
@@ -507,15 +507,28 @@ impl SearchLayer {
         }
     }
 
-    pub(super) fn clip_row(clip: &Clip, picture: Still, shelf: Shelf, scale: Scale) -> ClipRow {
-        ClipRow {
+    /// Something to watch. Its mark is the one the page of results had for
+    /// it, and shows where there is no still.
+    pub(super) fn clip_card(
+        &self,
+        clip: &Clip,
+        picture: Still,
+        shelf: Shelf,
+        scale: Scale,
+    ) -> ClipCard {
+        let icon = self.site_icon(&clip.url, clip.icon.as_ref());
+        let known = (clip.site == "YouTube").then(|| self.icons.bundled("youtube.com"));
+        ClipCard {
             title: clip.title.clone().into(),
-            by: [clip.length.as_ref(), Some(&clip.by), clip.when.as_ref()]
+            by: [Some(&clip.by), clip.when.as_ref()]
                 .into_iter()
                 .flatten()
                 .map(|w| w.clone().into())
                 .collect(),
+            length: clip.length.clone().unwrap_or_default().into(),
             picture,
+            icon: icon.or_else(|| known.flatten()),
+            site: clip.site.clone().into(),
             wide: 0.,
             shelf,
             scale,

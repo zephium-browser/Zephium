@@ -406,6 +406,74 @@ fn an_empty_place_closes_only_before_anybody_looks_around() -> anyhow::Result<()
     })
 }
 
+/// Where the films of the open search stand.
+fn films(layer: &SearchLayer) -> Vec<Rect> {
+    let spots = layer.laid.spots.iter();
+    spots
+        .filter_map(|(spot, _, rect)| match spot {
+            Spot::Side(g, _) => (layer.laid.sides.get(*g))
+                .filter(|(kind, _)| *kind == super::place::Beside::Clips)
+                .map(|_| *rect),
+            _ => None,
+        })
+        .collect()
+}
+
+fn film(url: &url::Url) -> zephium_search::Clip {
+    zephium_search::Clip {
+        id: url.path().to_owned(),
+        url: url.clone(),
+        title: "How a kettle is descaled".to_owned(),
+        by: "Somebody".to_owned(),
+        site: "YouTube".to_owned(),
+        icon: None,
+        when: None,
+        length: Some("3:23".to_owned()),
+        picture: Some(zephium_search::Picture {
+            url: url.clone(),
+            width: None,
+            height: None,
+            shape: None,
+        }),
+    }
+}
+
+#[test]
+fn films_are_cards_that_stay_where_they_are_when_their_stills_come() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        look(layer, "descale a kettle", KETTLES, cx)?;
+        let at = |i| format!("https://stills.example/{i}").parse::<url::Url>();
+        let urls = (0..3).map(at).collect::<Result<Vec<_>, _>>()?;
+        urls.iter().for_each(|url| layer.expect(url.clone()));
+        if let Some(now) = &mut layer.now {
+            let mut sheet = (*now.row.sheet).clone();
+            sheet.films_lead = true;
+            sheet.clips = urls.iter().map(film).collect();
+            now.row.sheet = Arc::new(sheet);
+            layer.lay(cx);
+        }
+        let (before, page) = (films(layer), pages(layer));
+        assert_eq!(before.len(), 3);
+        let pad = zephium_canvas::model::search::PAD;
+        for card in &before {
+            // A still large enough to show something, in a film's shape, all
+            // three in one line over the pages.
+            let still = card.size.x - 2. * pad;
+            assert!(still >= 220., "{still}");
+            assert!(card.size.y > still * 9. / 16.);
+            assert_eq!(card.origin.y, before[0].origin.y);
+            assert!(card.end().y <= page[0].origin.y);
+        }
+        let image = crate::media::render(image::RgbaImage::new(148, 83));
+        layer.prime(urls[0].clone(), image, cx);
+        layer.lose(&urls[1], cx);
+        layer.lay(cx);
+        assert_eq!(films(layer), before);
+        assert_eq!(pages(layer), page);
+        Ok(())
+    })
+}
+
 /// A search for a thing this high.
 fn tower(
     layer: &mut SearchLayer,

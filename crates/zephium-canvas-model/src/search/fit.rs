@@ -1,7 +1,7 @@
 //! What was asked last stands whole in the window, down to its last row. What
 //! has no room there waits until it is asked for.
 
-use super::{sheet, stills_high, SheetPlace, SheetPlan};
+use super::{sheet, stills_high, watched, SheetPlace, SheetPlan};
 
 /// Fewer pages are no choice, and fewer rows are no group.
 const PAGES: usize = 3;
@@ -30,6 +30,19 @@ impl Fit {
         }
     }
 
+    /// All of it, but for cards that stand across: those are one line until
+    /// more is asked for, so that one is never left alone under the others.
+    fn first(plan: &SheetPlan) -> Self {
+        let mut fit = Self::whole(plan);
+        let (line, _) = watched(plan.breadth.whole);
+        for (group, rows) in plan.side.iter().zip(&mut fit.side) {
+            if group.across {
+                *rows = (*rows).min(line);
+            }
+        }
+        fit
+    }
+
     /// The plan with no more than this.
     fn of(&self, plan: &SheetPlan) -> SheetPlan {
         let mut plan = plan.clone();
@@ -50,10 +63,13 @@ impl Fit {
             let end = rows.iter().map(|row| row.end().y).fold(0., f32::max);
             (i, end)
         });
-        let last = ends.filter(|(_, end)| *end > high);
+        // What leads is what was asked for, and stays.
+        let last = ends.filter(|(i, end)| *end > high && !plan.side[*i].leads);
         if let Some((i, _)) = last.max_by(|a, b| a.1.total_cmp(&b.1)) {
             let rows = &mut self.side[i];
-            *rows = if *rows > ROWS { *rows - 1 } else { 0 };
+            // Fewer cards in a line are no lower, so they go together.
+            let fewer = *rows > ROWS && !plan.side[i].across;
+            *rows = if fewer { *rows - 1 } else { 0 };
             return true;
         }
         let fewer = match plan.cards {
@@ -86,7 +102,7 @@ impl Fit {
 /// How much of `plan` has room in `high`. Where even the least of it does not,
 /// all of it stands there, as then it is gone through anyway.
 pub fn fit(plan: &SheetPlan, high: f32) -> Fit {
-    let mut fit = Fit::whole(plan);
+    let mut fit = Fit::first(plan);
     let stills = !plan.wall && (plan.awaited || !plan.shots.is_empty());
     let lower = |least: f32| match stills {
         true => (stills_high(plan.breadth.whole) - least).max(0.),
@@ -108,7 +124,7 @@ pub fn fit(plan: &SheetPlan, high: f32) -> Fit {
         } else if fit.low < most {
             fit.low = (fit.low + over).min(most);
         } else if !fit.keep_the_thing(plan) {
-            return Fit::whole(plan);
+            return Fit::first(plan);
         }
     }
 }
@@ -118,12 +134,40 @@ mod tests {
     use super::super::{Breadth, Cards, Group};
     use super::*;
 
+    fn group(rows: Vec<f32>) -> Group {
+        Group {
+            rows,
+            ..Group::default()
+        }
+    }
+
+    #[test]
+    fn films_that_lead_stay_and_those_that_follow_give_way_together() {
+        let films = |leads| Group {
+            rows: vec![250.; 3],
+            across: true,
+            leads,
+        };
+        let mut plan = list();
+        plan.side = vec![films(true)];
+        let kept = fit(&plan, 700.);
+        assert_eq!(kept.side, [3]);
+        assert!(kept.pages < plan.pages.len());
+        // Where only two stand in a line, the third waits to be asked for.
+        plan.breadth = Breadth::of(600.);
+        assert_eq!(fit(&plan, 700.).side, [2]);
+
+        plan.side = vec![films(false)];
+        plan.breadth = Breadth::of(600.);
+        assert_eq!(fit(&plan, 700.).side, [0]);
+    }
+
     fn list() -> SheetPlan {
         SheetPlan {
             name: 40.,
             pages: vec![84.; 6],
             foot: vec![90., 120.],
-            side: vec![Group { rows: vec![74.; 3] }, Group { rows: vec![32.; 4] }],
+            side: vec![group(vec![74.; 3]), group(vec![32.; 4])],
             breadth: Breadth::of(1028.),
             ..SheetPlan::default()
         }

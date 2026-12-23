@@ -9,7 +9,7 @@ use zephium_canvas::model::search::{
 };
 use zephium_ui::movement::arrival;
 use zephium_ui::parts::found::{
-    width, Course, Mark, PageCard, Scale, Shelf, Span, Versus, VersusRow,
+    width, Course, Mark, PageCard, Scale, Shelf, Span, Still, Versus, VersusRow,
 };
 use zephium_ui::tokens::{motion, text, ActiveLook};
 
@@ -578,6 +578,7 @@ impl SearchLayer {
             plan.course = self.course(one).map_or(0., |_| Course::HEIGHT);
             plan.days = Group {
                 rows: vec![Span::HEIGHT; weather.days.len()],
+                ..Group::default()
             };
             plan.short = true;
             if let Some(head) = self.head(still, one).filter(|_| !beside) {
@@ -591,6 +592,7 @@ impl SearchLayer {
             plan.course = Versus::height();
             plan.days = Group {
                 rows: vec![VersusRow::HEIGHT; others.min(MEETS)],
+                ..Group::default()
             };
         }
         plan.words = self.told(one).map_or(0., |words| words.height(told, cx));
@@ -656,21 +658,35 @@ impl SearchLayer {
             };
             plan.pages = shown.iter().enumerate().map(row).collect();
         }
+        // Films the engine put first stand over the pages, in all the width.
+        let films_lead = sheet.films_lead && !beside && !self.is_wall();
+        let others = self.laid.sides.iter();
+        let others = others.filter(|(kind, _)| !(films_lead && *kind == Beside::Clips));
         let side = match plan.cards {
-            Some(_) => self.breadth.column(self.laid.sides.len()),
+            Some(_) => self.breadth.column(others.count()),
             None => side,
+        };
+        // Where there is no column beside the pages, films stand beside each
+        // other under them.
+        let films_across = films_lead || beside || self.breadth.is_one();
+        let film = match (films_lead, films_across) {
+            (true, _) => model::watched(whole).1,
+            (false, true) => model::watched(if beside { model::SLIM } else { list }).1,
+            _ => side.min(model::WATCH),
         };
         plan.side = self
             .laid
             .sides
             .iter()
             .map(|(kind, count)| Group {
+                across: *kind == Beside::Clips && films_across,
+                leads: *kind == Beside::Clips && films_lead,
                 rows: (0..*count)
                     .filter_map(|i| match kind {
                         Beside::Clips => {
                             let clip = sheet.clips.get(i)?;
-                            let picture = self.picture(clip.picture.as_ref());
-                            Some(Self::clip_row(clip, picture, still, one).height(side, cx))
+                            let card = self.clip_card(clip, Still::None, still, one);
+                            Some(card.height(film, cx))
                         }
                         Beside::Wares => {
                             let ware = sheet.wares.get(i)?;
