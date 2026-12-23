@@ -14,6 +14,7 @@ use super::*;
 use zephium_ui::Appearance;
 
 mod answers;
+mod bar;
 mod blank;
 mod evening;
 mod extensions;
@@ -31,6 +32,7 @@ type Play = fn(&mut Shots) -> anyhow::Result<()>;
 /// Each scene starts from an empty profile.
 const SCENES: &[(&str, Play)] = &[
     ("start", |s| s.take("")),
+    ("bar", bar::scenes),
     ("outside", |shots| {
         shots.bench.update(|s, _, cx| {
             s.stop_before(

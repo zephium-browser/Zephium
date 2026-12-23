@@ -310,7 +310,9 @@ impl Shell {
                 return None;
             }
         }
-        let tools = has_tools.then(|| self.tools_row(cx));
+        // Where the bar is short of room, names are the first to go.
+        let named = room >= size::named_room();
+        let tools = has_tools.then(|| self.tools_row(named, cx));
         let island = &mut self.island;
         let (over_w, over_h) = island.laid.get();
         let tools_w = if has_tools { island.tools.get() } else { 0. };
@@ -781,33 +783,18 @@ impl Shell {
             .into_any_element()
     }
 
-    fn tools_row(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn tools_row(&self, named: bool, cx: &mut Context<Self>) -> AnyElement {
         let wide = self.island.tools.clone();
-        let live = self.live_available();
         div()
             .relative()
             .flex()
             .flex_none()
             .items_center()
             .gap(space::s2())
-            .children(self.pointers(cx))
+            .child(self.pointer_tool(cx))
             .child(apart(cx))
             .child(self.adds(cx))
-            .child(
-                Button::icon(
-                    "island-voice",
-                    Sign::Speak,
-                    if live {
-                        "Live voice · Send audio to Zephium"
-                    } else {
-                        "Talk or dictate"
-                    },
-                )
-                .when(!live, |b| {
-                    b.when_some(self.keys_of("work.dictate"), |b, k| b.help_keys(k))
-                })
-                .on_press(self.on_shell(cx, |s, w, cx| s.start_live(w, cx))),
-            )
+            .child(self.talk_tool(named, cx))
             .when(!self.store.link.private, |el| {
                 el.child(self.asks(cx)).children(self.starts(cx))
             })
