@@ -6,8 +6,10 @@ import http.server
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -623,6 +625,19 @@ def main():
         return int(result or any(f"MEASURE {kind} {name} " not in lines
                                  for kind in ("memory", "end") for name in checkpoints)
                    or any(f"MEASURE pan {name} " not in lines for name in ("forty", "hundred")))
+    if only == "walk":
+        # One start for each list of steps, all on one throwaway profile.
+        walks = os.environ["ZEPHIUM_CHECK_WALK"].split(os.pathsep)
+        with tempfile.TemporaryDirectory(prefix="zw-", dir="/private/tmp" if sys.platform == "darwin" else None) as temp:
+            folder = str(Path(temp).resolve())
+            token = secrets.token_hex(16)
+            (Path(folder) / f"zephium-check-{token}").mkdir(mode=0o700)
+            os.environ.update(ZEPHIUM_BUNDLE_CHECK=token, TMPDIR=f"{folder}/", TMP=folder, TEMP=folder)
+            failed = 0
+            for steps in walks:
+                os.environ["ZEPHIUM_CHECK_WALK"] = steps
+                failed |= run(binary, out)
+            return failed
     return run(binary, out, windows=only is None)
 
 
