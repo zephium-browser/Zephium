@@ -222,6 +222,12 @@ impl SearchLayer {
         Some(said).filter(|said| !said.is_empty())
     }
 
+    /// Whether the search asks how, and one of its pages may say it.
+    #[cfg(feature = "check-app")]
+    pub(in crate::shell) fn offers_steps(&self) -> bool {
+        self.guide().is_some()
+    }
+
     /// Asks for the steps. Once more, and it is let be.
     pub(in crate::shell) fn ask_steps(&mut self, cx: &mut Context<Self>) {
         let page = self

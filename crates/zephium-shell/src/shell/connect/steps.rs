@@ -68,7 +68,7 @@ impl Shell {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "check-app"))]
     pub(in crate::shell) fn is_lit(&self) -> bool {
         self.connected.lit.awake.is_some()
     }

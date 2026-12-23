@@ -125,6 +125,42 @@ impl<H: Capture> Check<'_, H> {
         self.picture(&format!("live-{n:02}-k-noted"), None).await
     }
 
+    /// Has the steps shown that the search offers, reads two of them with
+    /// nothing else on the canvas, and goes back to the pages.
+    async fn how(&mut self, n: usize) -> Result<()> {
+        let start = Instant::now();
+        self.update(|s, _, cx| s.search.update(cx, |l, cx| l.ask_steps(cx)))?;
+        let read = self.until(30, |s, cx| s.search.read(cx).has_steps()).await;
+        println!("STEPS_MS {n} {}", start.elapsed().as_millis());
+        record(&format!("live steps {n}"), read);
+        self.pause(4000).await;
+        self.picture(&format!("live-{n:02}-l-steps"), None).await?;
+        if !read {
+            return Ok(());
+        }
+        self.update(|s, _, cx| s.search.update(cx, |l, cx| l.look_alone(None, cx)))?;
+        self.pause(700).await;
+        self.key("space")?;
+        self.pause(700).await;
+        self.picture(&format!("live-{n:02}-m-one"), None).await?;
+        let alone = self.update(|s, _, cx| {
+            let at = s.search.read(cx).alone_at();
+            at == Some(1) && s.is_lit() && !s.has_tools(cx)
+        })?;
+        record(&format!("live step {n} alone, with the screen on"), alone);
+        self.key("escape")?;
+        self.pause(300).await;
+        let all = self.update(|s, _, cx| {
+            let layer = s.search.read(cx);
+            layer.has_steps() && !layer.is_alone() && !s.is_lit()
+        })?;
+        self.key("escape")?;
+        self.pause(700).await;
+        let left = self.update(|s, _, cx| !s.search.read(cx).has_steps())?;
+        record(&format!("live steps {n} left again"), all && left);
+        self.picture(&format!("live-{n:02}-n-pages"), None).await
+    }
+
     async fn came_of(&mut self, n: usize, start: Instant) -> Result<Met> {
         while start.elapsed() < Duration::from_secs(20) {
             if let Some(first) = self.update(|s, _, cx| s.search.read(cx).first_results)? {
@@ -217,6 +253,9 @@ impl<H: Capture> Check<'_, H> {
                 self.pause(1200).await;
                 self.picture(&format!("live-{n:02}-e-further"), None)
                     .await?;
+            }
+            if self.update(|s, _, cx| s.search.read(cx).offers_steps())? {
+                self.how(n).await?;
             }
             let pages = self.update(|s, _, cx| s.search.read(cx).spoken_pages())?;
             if let Some(other) = other {
