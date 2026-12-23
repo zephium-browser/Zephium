@@ -1809,9 +1809,8 @@ pub(crate) fn shutdown(
             let private_runtime_cleanup = host.private_runtime.cleanup_ticket();
             let worker_completion = Arc::new(std::sync::Mutex::new(Some(done)));
             let spawn_failure = worker_completion.clone();
-            // Environment5, not the main process HANDLE alone, proves every
-            // child process and UDF resource has been released. Keep the app
-            // shutdown barrier open for one globally bounded proof wait.
+            // The worker needs the exact handle and group exit evidence
+            // for every profile, all under one deadline.
             let spawned = std::thread::Builder::new()
                 .name("zephium-webview2-shutdown".into())
                 .spawn(move || {

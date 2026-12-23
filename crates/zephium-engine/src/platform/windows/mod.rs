@@ -187,7 +187,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::{
     Foundation::{HANDLE, WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT},
-    System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+    System::Threading::{
+        GetExitCodeProcess, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE,
+    },
 };
 use windows_core::{IUnknown, Interface, HSTRING, PWSTR};
 use wry::WebViewExtWindows;
@@ -1103,11 +1106,33 @@ impl BrowserProcess {
     }
 
     pub(crate) fn has_exited(&self) -> bool {
+        self.wait_ms(0)
+    }
+
+    fn wait_for_exit(&self, deadline: std::time::Instant) -> bool {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let millis = remaining.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+        self.wait_ms(millis)
+    }
+
+    fn wait_ms(&self, millis: u32) -> bool {
         let raw = HANDLE(self.handle.as_raw_handle());
         // Only the signalled state is proof. WAIT_FAILED and every unexpected
         // value remain fail-closed; in particular they must not be collapsed
         // into "not running" at a deletion boundary.
-        wait_result_proves_exit(unsafe { WaitForSingleObject(raw, 0) })
+        wait_result_proves_exit(unsafe { WaitForSingleObject(raw, millis) })
+    }
+
+    /// Only for a terminal drain. A signalled browser alone says nothing
+    /// about surviving renderers, and a crash must not count as a clean quit.
+    fn drained_without_event(&self) -> Option<bool> {
+        if !self.has_exited() || !leftover_processes::children_gone(self.id, &self.handle) {
+            return None;
+        }
+        let mut code = 0;
+        // SAFETY: this is the same retained process handle with query access.
+        unsafe { GetExitCodeProcess(HANDLE(self.handle.as_raw_handle()), &mut code) }.ok()?;
+        Some(code == 0)
     }
 }
 
@@ -1133,7 +1158,13 @@ fn open_browser_process(id: u32) -> windows_core::Result<BrowserProcess> {
             windows::Win32::Foundation::E_INVALIDARG,
         ));
     }
-    let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, id)? };
+    let raw = unsafe {
+        OpenProcess(
+            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            false,
+            id,
+        )?
+    };
     // SAFETY: OpenProcess returned a new owned HANDLE. OwnedHandle closes it
     // exactly once when the profile process record is dropped.
     let handle = unsafe { OwnedHandle::from_raw_handle(raw.0) };
@@ -1348,10 +1379,13 @@ struct SharedBrowserProcessExitProof {
 struct BrowserProcessExitProofData {
     state: BrowserProcessExitProofState,
     failed: bool,
+    // Independent terminal evidence must never synthesize an environment
+    // callback or authorize ordinary profile recovery.
+    drained_cleanly: Option<bool>,
     // One profile can have only one admitted erasure attempt. Keeping exactly
     // one continuation makes late settlement allocation-bounded without a
     // permanently parked waiter thread.
-    exit_action: Option<Box<dyn FnOnce() + Send>>,
+    exit_action: Option<Box<dyn FnOnce(BrowserProcessExitProof) + Send>>,
 }
 
 /// Cloneable, thread-safe observation of one Environment5 registration. The
@@ -1426,7 +1460,7 @@ impl BrowserProcessExitProof {
         self.shared.ready.notify_all();
         drop(data);
         if let Some(action) = action {
-            action();
+            action(self.clone());
         }
     }
 
@@ -1471,7 +1505,16 @@ impl BrowserProcessExitProof {
         data.state == BrowserProcessExitProofState::Exited && !data.failed
     }
 
-    fn run_after_exit(&self, action: Box<dyn FnOnce() + Send>) -> bool {
+    fn drain_result(&self) -> Option<bool> {
+        let data = self.shared.data.lock().unwrap_or_else(|p| p.into_inner());
+        match data.state {
+            BrowserProcessExitProofState::Invalid => None,
+            BrowserProcessExitProofState::Exited => Some(!data.failed),
+            BrowserProcessExitProofState::Pending => data.drained_cleanly,
+        }
+    }
+
+    fn run_after_exit(&self, action: Box<dyn FnOnce(Self) + Send>) -> bool {
         let mut data = self
             .shared
             .data
@@ -1484,7 +1527,7 @@ impl BrowserProcessExitProof {
             }
             BrowserProcessExitProofState::Exited => {
                 drop(data);
-                action();
+                action(self.clone());
                 true
             }
             BrowserProcessExitProofState::Pending | BrowserProcessExitProofState::Invalid => false,
@@ -1496,12 +1539,31 @@ impl BrowserProcessExitProof {
 /// shutdown workers receive only `BrowserProcessExitProof`, while this guard
 /// keeps the native handler registered until the matching event is delivered.
 pub(crate) struct BrowserProcessExitObserver {
-    environment: ICoreWebView2Environment5,
-    token: i64,
+    registration: ExitRegistration,
     proof: BrowserProcessExitProof,
 }
 
+enum ExitRegistration {
+    Native(ICoreWebView2Environment5, i64),
+    #[cfg(test)]
+    Test,
+}
+
 impl BrowserProcessExitObserver {
+    pub(crate) fn matches_environment(&self, environment: &ICoreWebView2Environment) -> bool {
+        match &self.registration {
+            ExitRegistration::Native(env, _) => env
+                .cast::<ICoreWebView2Environment>()
+                .is_ok_and(|registered| same_environment(&registered, environment)),
+            #[cfg(test)]
+            ExitRegistration::Test => false,
+        }
+    }
+
+    pub(crate) fn group_drained(&self) -> bool {
+        self.proof.drain_result().is_some()
+    }
+
     pub(crate) fn proof(&self) -> BrowserProcessExitProof {
         self.proof.clone()
     }
@@ -1529,7 +1591,13 @@ impl BrowserProcessExitObserver {
 
 impl Drop for BrowserProcessExitObserver {
     fn drop(&mut self) {
-        let _ = unsafe { self.environment.remove_BrowserProcessExited(self.token) };
+        match &self.registration {
+            ExitRegistration::Native(env, token) => {
+                let _ = unsafe { env.remove_BrowserProcessExited(*token) };
+            }
+            #[cfg(test)]
+            ExitRegistration::Test => {}
+        }
     }
 }
 
@@ -1552,6 +1620,7 @@ pub(crate) fn install_browser_process_exit_observer(
             data: std::sync::Mutex::new(BrowserProcessExitProofData {
                 state: BrowserProcessExitProofState::Pending,
                 failed: false,
+                drained_cleanly: None,
                 exit_action: None,
             }),
             ready: std::sync::Condvar::new(),
@@ -1593,8 +1662,7 @@ pub(crate) fn install_browser_process_exit_observer(
     let mut token = 0_i64;
     unsafe { environment.add_BrowserProcessExited(&handler, &mut token)? };
     Ok(BrowserProcessExitObserver {
-        environment,
-        token,
+        registration: ExitRegistration::Native(environment, token),
         proof,
     })
 }
@@ -1958,8 +2026,8 @@ pub(crate) fn profile_for_erasure(
     }
 }
 
-fn spawn_remove_after_proven_exit(
-    process: Option<BrowserProcess>,
+fn spawn_erasure(
+    obligation: Option<BrowserProcessShutdownObligation>,
     roots: Vec<std::path::PathBuf>,
     profile: zephium_core::ids::ProfileId,
     completion: Arc<crate::erasure::Completion>,
@@ -1968,19 +2036,29 @@ fn spawn_remove_after_proven_exit(
     let spawned = std::thread::Builder::new()
         .name("zephium-webview2-erasure".into())
         .spawn(move || {
-            if let Some(process) = process {
-                let raw = HANDLE(process.handle.as_raw_handle());
-                // Environment5 says the whole browser process group has exited and
-                // released the UDF. The retained exact-process HANDLE must already
-                // agree; never turn a contradictory event into an unbounded wait.
-                let wait = unsafe { WaitForSingleObject(raw, 0) };
-                if wait != WAIT_OBJECT_0 {
-                    eprintln!(
-                        "privacy: WebView2 exit event contradicted exact process handle: {wait:?}"
-                    );
-                    // The Environment5 event was terminal, but this contradictory
-                    // HANDLE state prevents deletion proof. Leave admission
-                    // occupied; the generic watchdog owns caller-visible timeout.
+            if let Some(obligation) = obligation {
+                let deadline = std::time::Instant::now() + crate::erasure::ERASURE_TIMEOUT;
+                if !obligation.wait_for_group(deadline) {
+                    // A late event can still settle the original attempt.
+                    // Don't park a thread or retain a cycle through the proof.
+                    let BrowserProcessShutdownObligation {
+                        process,
+                        exit_proof,
+                    } = obligation;
+                    exit_proof.run_after_exit(Box::new(move |proof| {
+                        wait_for_exit_and_remove(
+                            Some(process),
+                            Some(proof),
+                            roots,
+                            profile,
+                            completion,
+                        );
+                    }));
+                    return;
+                }
+                if !obligation.process.wait_for_exit(deadline)
+                    || obligation.exit_proof.drain_result().is_none()
+                {
                     return;
                 }
             }
@@ -2006,16 +2084,11 @@ fn wait_for_exit_and_remove(
     completion: Arc<crate::erasure::Completion>,
 ) {
     match (process, exit_proof) {
-        (None, None) => spawn_remove_after_proven_exit(None, roots, profile, completion),
-        (Some(process), Some(proof)) if proof.expected_process_id() == process.id() => {
-            // Clear completion may precede or follow BrowserProcessExited.
-            // Register one bounded continuation instead of parking a worker;
-            // the event can settle this attempt long after the public 8s
-            // watchdog has reported TimedOut.
-            let action = Box::new(move || {
-                spawn_remove_after_proven_exit(Some(process), roots, profile, completion);
-            });
-            let _registered = proof.run_after_exit(action);
+        (None, None) => spawn_erasure(None, roots, profile, completion),
+        (Some(process), Some(proof)) => {
+            if let Some(obligation) = BrowserProcessShutdownObligation::new(process, proof) {
+                spawn_erasure(Some(obligation), roots, profile, completion);
+            }
         }
         _ => {
             // Missing/mismatched provenance has no safe terminal continuation.
@@ -2046,9 +2119,7 @@ pub(crate) fn erase_profile_data(
         // owns the only caller-visible TimedOut report.
         return;
     }
-    // Arm the Environment5 -> exact HANDLE -> verified-directory-removal path
-    // before starting the opportunistic clear. It can settle after the public
-    // watchdog even if WebView2 never invokes the clear callback.
+    // Arm the bounded group and handle wait before the opportunistic clear.
     wait_for_exit_and_remove(process, exit_proof, roots, profile, completion);
 
     let Some(native_profile) = native_profile else {
@@ -2080,6 +2151,46 @@ impl BrowserProcessShutdownObligation {
             exit_proof,
         })
     }
+
+    fn poll_group(&self) -> Option<bool> {
+        let proof = &self.exit_proof;
+        {
+            let data = proof.shared.data.lock().unwrap_or_else(|p| p.into_inner());
+            match data.state {
+                BrowserProcessExitProofState::Invalid => return Some(false),
+                BrowserProcessExitProofState::Exited => return Some(true),
+                BrowserProcessExitProofState::Pending if data.drained_cleanly.is_some() => {
+                    return Some(true)
+                }
+                BrowserProcessExitProofState::Pending => {}
+            }
+        }
+        let clean = self.process.drained_without_event()?;
+        // The event may have arrived during enumeration. It remains
+        // authoritative, including a failed or malformed callback.
+        let mut data = proof.shared.data.lock().unwrap_or_else(|p| p.into_inner());
+        if data.state == BrowserProcessExitProofState::Pending {
+            data.drained_cleanly = Some(clean);
+        }
+        Some(data.state != BrowserProcessExitProofState::Invalid)
+    }
+
+    fn wait_for_group(&self, deadline: std::time::Instant) -> bool {
+        use std::time::{Duration, Instant};
+        loop {
+            if let Some(proven) = self.poll_group() {
+                return proven;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            // The event wakes this immediately. A kernel signal cannot wake
+            // the condition variable, so never sleep through the whole drain.
+            self.exit_proof
+                .wait_until(deadline.min(now + Duration::from_millis(10)));
+        }
+    }
 }
 
 /// Prove every retained environment's complete runtime group has exited using
@@ -2092,31 +2203,33 @@ pub(crate) fn wait_for_browser_process_shutdown(
 ) -> (bool, bool) {
     let deadline = std::time::Instant::now() + timeout;
     for obligation in &obligations {
-        let state = obligation.exit_proof.wait_until(deadline);
+        let proven = obligation.wait_for_group(deadline);
         #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
         cookie_storage_diagnostic::shutdown_wait(
             obligation.process.id(),
-            state == BrowserProcessExitProofState::Exited,
-            state == BrowserProcessExitProofState::Invalid,
+            obligation.exit_proof.snapshot() == BrowserProcessExitProofState::Exited,
+            obligation.exit_proof.snapshot() == BrowserProcessExitProofState::Invalid,
             obligation.process.has_exited(),
         );
-        if state != BrowserProcessExitProofState::Exited {
+        if !proven {
             return (false, false);
         }
     }
-    let clean = obligations
-        .iter()
-        .all(|obligation| obligation.exit_proof.exited_cleanly());
     waiting_for_handles();
-    let exited = obligations.into_iter().all(|obligation| {
-        let raw = HANDLE(obligation.process.handle.as_raw_handle());
-        // An Environment5 callback can arrive just before its original process
-        // HANDLE signals. Wait only the remainder of the same global bound.
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        let millis = remaining.as_millis().min(u128::from(u32::MAX - 1)) as u32;
-        unsafe { WaitForSingleObject(raw, millis) == WAIT_OBJECT_0 }
-    });
-    (exited, exited && clean)
+    if !obligations
+        .iter()
+        .all(|o| o.process.wait_for_exit(deadline))
+    {
+        return (false, false);
+    }
+    let mut clean = true;
+    for obligation in obligations {
+        let Some(normal) = obligation.exit_proof.drain_result() else {
+            return (false, false);
+        };
+        clean &= normal;
+    }
+    (true, clean)
 }
 
 // WebView2 swallows browser accelerators before the page or any menu sees
@@ -2550,7 +2663,7 @@ pub(crate) fn discard_history_allows(view: &wry::WebView, owned_blank: bool) -> 
 mod process_exit_tests {
     use super::*;
 
-    fn proof(expected_process_id: u32) -> BrowserProcessExitProof {
+    pub(super) fn proof(expected_process_id: u32) -> BrowserProcessExitProof {
         BrowserProcessExitProof {
             expected_process_id,
             generation: BrowserProcessGeneration(7),
@@ -2558,6 +2671,7 @@ mod process_exit_tests {
                 data: std::sync::Mutex::new(BrowserProcessExitProofData {
                     state: BrowserProcessExitProofState::Pending,
                     failed: false,
+                    drained_cleanly: None,
                     exit_action: None,
                 }),
                 ready: std::sync::Condvar::new(),
@@ -2659,7 +2773,7 @@ mod process_exit_tests {
         });
         let cleaned = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let done = cleaned.clone();
-        assert!(proof.run_after_exit(Box::new(move || {
+        assert!(proof.run_after_exit(Box::new(move |_| {
             done.store(true, std::sync::atomic::Ordering::Release);
         })));
         assert!(cleaned.load(std::sync::atomic::Ordering::Acquire));
@@ -2793,10 +2907,10 @@ mod process_exit_tests {
         let proof = proof(41);
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let action_runs = runs.clone();
-        assert!(proof.run_after_exit(Box::new(move || {
+        assert!(proof.run_after_exit(Box::new(move |_| {
             action_runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         })));
-        assert!(!proof.run_after_exit(Box::new(|| {
+        assert!(!proof.run_after_exit(Box::new(|_| {
             panic!("only one erasure continuation may be registered")
         })));
 

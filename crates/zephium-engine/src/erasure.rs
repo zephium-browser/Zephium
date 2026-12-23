@@ -12,7 +12,7 @@ mod windows;
 use zephium_core::ids::ProfileId;
 use zephium_core::ports::engine::ProfileDataErasureOutcome;
 
-const ERASURE_TIMEOUT: Duration = Duration::from_secs(8);
+pub(crate) const ERASURE_TIMEOUT: Duration = Duration::from_secs(8);
 #[cfg(any(not(target_os = "macos"), test))]
 const REMOVE_ATTEMPTS: usize = 40;
 #[cfg(any(not(target_os = "macos"), test))]

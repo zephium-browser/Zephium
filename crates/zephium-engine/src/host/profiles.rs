@@ -22,6 +22,17 @@ use super::EngineHost;
 #[cfg(target_os = "windows")]
 use super::MAX_WINDOWS_CLEANUP_DEBTS;
 
+#[cfg(windows)]
+pub(super) fn profile_exit_handler(
+    profile: ProfileId,
+) -> impl Fn(crate::platform::imp::BrowserProcessExitEvent) {
+    move |event| {
+        with_profile_exit(profile, event.generation(), move |host| {
+            host.on_browser_process_exit_event(profile, event);
+        });
+    }
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 const MAX_LINUX_RETAINED_DATA_MANAGERS: usize = zephium_core::session::MAX_SESSION_PROFILES * 2;
 
@@ -430,7 +441,7 @@ impl EngineHost {
                     Some((
                         observer.expected_process_id(),
                         observer.is_invalid(),
-                        observer.observed_expected_exit(),
+                        observer.group_drained(),
                     )),
                 )
                 .then_some((
@@ -460,13 +471,13 @@ impl EngineHost {
         )
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(all(windows, feature = "agentic-browser"))]
     pub(super) fn capture_windows_environment(
         &mut self,
         profile: ProfileId,
         environment: ICoreWebView2Environment,
     ) -> windows_core::Result<(u32, crate::platform::imp::BrowserProcessGeneration)> {
-        self.capture_windows_environment_impl(profile, environment, None)
+        self.capture_windows_environment_impl(profile, environment, None, None)
     }
 
     #[cfg(all(feature = "agentic-browser", target_os = "windows"))]
@@ -481,7 +492,7 @@ impl EngineHost {
                 windows::Win32::Foundation::E_UNEXPECTED,
             ));
         }
-        self.capture_windows_environment_impl(profile, environment, Some(deadline))
+        self.capture_windows_environment_impl(profile, environment, Some(deadline), None)
     }
 
     #[cfg(target_os = "windows")]
@@ -490,8 +501,10 @@ impl EngineHost {
         profile: ProfileId,
         environment: ICoreWebView2Environment,
         work_deadline: Option<std::time::Instant>,
+        starting: Option<&crate::platform::imp::StartingBrowser>,
     ) -> windows_core::Result<(u32, crate::platform::imp::BrowserProcessGeneration)> {
-        let process = match crate::platform::imp::browser_process_for_environment(&environment) {
+        let mut process = match crate::platform::imp::browser_process_for_environment(&environment)
+        {
             Ok(process) => process,
             Err(error) => {
                 #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
@@ -527,7 +540,8 @@ impl EngineHost {
             let environment_matches = self.environments.get(&profile).is_some_and(|existing| {
                 crate::platform::imp::same_environment(existing, &environment)
             });
-            if !observer_matches
+            if starting.is_some()
+                || !observer_matches
                 || !environment_matches
                 || !self.browser_version_observers.contains_key(&profile)
             {
@@ -597,15 +611,21 @@ impl EngineHost {
             ));
         }
 
-        let observer = match crate::platform::imp::install_browser_process_exit_observer(
-            &environment,
-            process_id,
-            move |event| {
-                with_profile_exit(profile, event.generation(), move |host| {
-                    host.on_browser_process_exit_event(profile, event);
-                });
-            },
-        ) {
+        let registration = starting
+            .map_or(Ok(None), |early| {
+                early.hand_off(&mut process, |observer| {
+                    observer.matches_environment(&environment)
+                })
+            })
+            .and_then(|early| match early {
+                Some(observer) => Ok(observer),
+                None => crate::platform::imp::install_browser_process_exit_observer(
+                    &environment,
+                    process_id,
+                    profile_exit_handler(profile),
+                ),
+            });
+        let observer = match registration {
             Ok(observer) => observer,
             Err(error) => {
                 // Exact environment and process HANDLE are retained. The
@@ -1279,7 +1299,7 @@ impl EngineHost {
                     observer.expected_process_id(),
                     process_id,
                     observer.generation() == generation,
-                    observer.observed_expected_exit(),
+                    observer.group_drained(),
                     observer.is_invalid(),
                 )
             },
@@ -1390,6 +1410,12 @@ impl EngineHost {
         process_id: u32,
         generation: crate::platform::imp::BrowserProcessGeneration,
     ) {
+        // The last controller can deliver its event between stop and the
+        // shutdown worker taking ownership. Leave the pair (including any
+        // FAILED result) for that worker even if the handle is still live.
+        if crate::ViewConstruction::current().stopping() {
+            return;
+        }
         if !self.finalize_browser_process_exit(profile, process_id, generation) {
             return;
         }

@@ -164,6 +164,19 @@ fn none_left(children: &[Opened]) -> bool {
     })
 }
 
+/// The caller holds the original, signalled browser handle. Its PID cannot
+/// be reused and it can no longer start a child after the snapshot.
+pub(super) fn children_gone(id: u32, handle: &OwnedHandle) -> bool {
+    let Some(created) = created(handle) else {
+        return false;
+    };
+    children_of(
+        BrowserProcessRecord { id, created },
+        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+    )
+    .is_some_and(|children| none_left(&children))
+}
+
 /// The record for a running browser process, read from the process itself.
 pub fn browser_process_record(process_id: u32) -> Option<BrowserProcessRecord> {
     // SAFETY: OpenProcess returns an owned handle or an error.

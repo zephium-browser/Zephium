@@ -18,8 +18,14 @@ mod private;
 mod profiles;
 mod store;
 mod system;
+#[cfg(target_os = "macos")]
 pub(super) use system::foreground;
 mod two;
+
+#[cfg(windows)]
+pub(super) fn foreground(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<bool> {
+    system::check_foreground(handle, cx, true)
+}
 
 #[cfg(windows)]
 impl<H: Capture> Check<'_, H> {

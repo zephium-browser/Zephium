@@ -1283,7 +1283,17 @@ impl Desktop {
                 saved.push(row)
             }
             session.saves.push(save);
-            session.retiring.push(Closing::new(link.finish(writer)));
+            // Hiding on quit skips the visibility callback. Queue the last
+            // reads now so they can run during the saves. Controller closure
+            // still waits for both the writer barrier and these replies.
+            #[cfg(windows)]
+            let finish = {
+                let reads = link.host.borrow_mut().final_positions();
+                link.finish_with_reads(writer, reads)
+            };
+            #[cfg(not(windows))]
+            let finish = link.finish(writer);
+            session.retiring.push(Closing::new(finish));
         }
         // A quit during startup must keep the windows still waiting their turn.
         for row in session.restoring.drain(..) {
@@ -1369,6 +1379,14 @@ impl Link {
     }
     async fn finish(self, writer: Option<Writer>) -> bool {
         let reads = self.host.borrow_mut().final_positions();
+        self.finish_with_reads(writer, reads).await
+    }
+
+    async fn finish_with_reads(
+        self,
+        writer: Option<Writer>,
+        reads: Vec<tokio::sync::oneshot::Receiver<bool>>,
+    ) -> bool {
         let limit = tokio::time::Instant::now() + Duration::from_secs(1);
         let _ = tokio::time::timeout_at(limit, async move {
             for read in reads {

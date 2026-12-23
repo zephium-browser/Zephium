@@ -2,15 +2,27 @@
 use super::*;
 use std::time::Instant;
 
-#[derive(Default)]
 pub(crate) struct StartingBrowser {
     process: std::cell::OnceCell<BrowserProcess>,
-    observer: std::cell::OnceCell<BrowserProcessExitObserver>,
+    observer: RefCell<Option<BrowserProcessExitObserver>>,
+    on_exit: Rc<dyn Fn(BrowserProcessExitEvent)>,
     changes: RefCell<Option<(ICoreWebView2Environment8, i64)>>,
     conflict: Cell<bool>,
+    handed_off: Cell<bool>,
 }
 
 impl StartingBrowser {
+    pub(crate) fn new(on_exit: impl Fn(BrowserProcessExitEvent) + 'static) -> Rc<Self> {
+        Rc::new(Self {
+            process: Default::default(),
+            observer: Default::default(),
+            on_exit: Rc::new(on_exit),
+            changes: Default::default(),
+            conflict: Cell::new(false),
+            handed_off: Cell::new(false),
+        })
+    }
+
     pub(crate) fn watch(self: &Rc<Self>, environment: &ICoreWebView2Environment) {
         let weak = Rc::downgrade(self);
         let handler = webview2_com::ProcessInfosChangedEventHandler::create(Box::new(
@@ -31,6 +43,9 @@ impl StartingBrowser {
     }
 
     fn capture(&self, environment: &ICoreWebView2Environment) {
+        if self.handed_off.get() {
+            return;
+        }
         let Ok(process) = browser_process_for_environment(environment) else {
             return;
         };
@@ -47,27 +62,65 @@ impl StartingBrowser {
     }
 
     fn retain(&self, environment: &ICoreWebView2Environment, process: BrowserProcess) {
+        self.retain_with(process, |id| {
+            let on_exit = self.on_exit.clone();
+            install_browser_process_exit_observer(environment, id, move |event| on_exit(event))
+        });
+    }
+
+    fn retain_with(
+        &self,
+        process: BrowserProcess,
+        register: impl FnOnce(u32) -> windows_core::Result<BrowserProcessExitObserver>,
+    ) {
+        if self.handed_off.get() {
+            return;
+        }
         let id = process.id();
         let retained = self.process.get_or_init(|| process);
         if retained.id() != id {
             self.conflict.set(true);
-        } else if self.observer.get().is_none()
-            && let Ok(observer) = install_browser_process_exit_observer(environment, id, |_| {})
+        } else if let Ok(mut slot) = self.observer.try_borrow_mut()
+            && slot.is_none()
         {
-            let _ = self.observer.set(observer);
+            *slot = register(id).ok();
         }
     }
 
-    pub(crate) fn matches(&self, id: u32) -> bool {
-        !self.conflict.get()
-            && self
-                .process
-                .get()
-                .is_none_or(|process| process.id() == id && process.is_running())
-            && self
-                .observer
-                .get()
-                .is_none_or(BrowserProcessExitObserver::is_pending)
+    /// Keep the first handle and registration together. Only the temporary
+    /// process-list subscription ends when the controller succeeds.
+    pub(crate) fn hand_off(
+        &self,
+        process: &mut BrowserProcess,
+        same_environment: impl FnOnce(&BrowserProcessExitObserver) -> bool,
+    ) -> windows_core::Result<Option<BrowserProcessExitObserver>> {
+        if self.handed_off.replace(true) || self.conflict.get() {
+            return Err(windows_core::Error::from_hresult(
+                windows::Win32::Foundation::E_UNEXPECTED,
+            ));
+        }
+        if let Some((env, token)) = self.changes.take() {
+            let _ = unsafe { env.remove_ProcessInfosChanged(token) };
+        }
+        if let Some(early) = self.process.get() {
+            if early.id() != process.id() || !early.is_running() {
+                return Err(windows_core::Error::from_hresult(
+                    windows::Win32::Foundation::E_UNEXPECTED,
+                ));
+            }
+            *process = early.clone();
+        }
+        let observer = self.observer.take();
+        if let Some(observer) = &observer
+            && (!same_environment(observer)
+                || observer.expected_process_id() != process.id()
+                || !observer.is_pending())
+        {
+            return Err(windows_core::Error::from_hresult(
+                windows::Win32::Foundation::E_UNEXPECTED,
+            ));
+        }
+        Ok(observer)
     }
 
     pub(crate) fn finish(&self, environment: &ICoreWebView2Environment, deadline: Instant) -> bool {
@@ -75,8 +128,30 @@ impl StartingBrowser {
         if self.conflict.get() {
             return false;
         }
-        if let (Some(process), Some(observer)) = (self.process.get(), self.observer.get()) {
-            return wait_for_browser_process_exit(process, &observer.proof(), deadline)
+        let proof = self
+            .observer
+            .borrow()
+            .as_ref()
+            .map(BrowserProcessExitObserver::proof);
+        if let (Some(process), Some(proof)) = (self.process.get(), proof) {
+            if crate::ViewConstruction::current().stopping() {
+                // A failed constructor still owns the apartment. Pump while
+                // checking the same terminal evidence as the shutdown worker.
+                let Some(group) = BrowserProcessShutdownObligation::new(process.clone(), proof)
+                else {
+                    return false;
+                };
+                return wait_for_exact_exit_with_pump(
+                    deadline,
+                    || match group.poll_group() {
+                        Some(false) => Some(false),
+                        Some(true) if process.has_exited() => Some(true),
+                        _ => None,
+                    },
+                    pump_browser_exit_callbacks,
+                ) && !self.conflict.get();
+            }
+            return wait_for_browser_process_exit(process, &proof, deadline)
                 && !self.conflict.get();
         }
         let count = || -> windows_core::Result<u32> {
@@ -88,7 +163,7 @@ impl StartingBrowser {
         // A broken environment cannot certify its own absence.
         untracked_group_gone(count(), leftover_processes::no_runtime_processes)
             && self.process.get().is_none_or(BrowserProcess::has_exited)
-            && self.observer.get().is_none()
+            && self.observer.borrow().is_none()
             && !self.conflict.get()
     }
 }
@@ -121,6 +196,170 @@ impl Drop for StartingBrowser {
     fn drop(&mut self) {
         if let Some((env, token)) = self.changes.get_mut().take() {
             let _ = unsafe { env.remove_ProcessInfosChanged(token) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+    use std::time::Duration;
+
+    // Keep an actual kernel process alive through the controller handoff.
+    // Only the COM registration is replaced, so the callback can be withheld.
+    fn constructed() -> (
+        Child,
+        BrowserProcess,
+        BrowserProcessExitObserver,
+        BrowserProcessExitProof,
+    ) {
+        let child = Command::new("cmd.exe")
+            .args(["/d", "/q"])
+            .creation_flags(0x08000000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let starting = StartingBrowser::new(|_| {});
+        let original = open_browser_process(child.id()).unwrap();
+        let proof = process_exit_tests::proof(child.id());
+        starting.retain_with(original.clone(), |id| {
+            assert_eq!(id, proof.expected_process_id());
+            Ok(BrowserProcessExitObserver {
+                registration: ExitRegistration::Test,
+                proof: proof.clone(),
+            })
+        });
+        let mut process = open_browser_process(child.id()).unwrap();
+        starting.retain_with(process.clone(), |_| panic!("duplicate registration"));
+        let observer = starting.hand_off(&mut process, |_| true).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&original.handle, &process.handle));
+        assert!(Arc::ptr_eq(&proof.shared, &observer.proof.shared));
+        assert!(starting.hand_off(&mut process, |_| true).is_err());
+        drop(starting);
+        (child, process, observer, proof)
+    }
+
+    fn end(mut child: Child) {
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"exit 0\r\n")
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
+    fn event(proof: &BrowserProcessExitProof, failed: bool) {
+        proof.record(BrowserProcessExitEvent::Exited {
+            expected_process_id: proof.expected_process_id(),
+            observed_process_id: proof.expected_process_id(),
+            generation: proof.generation(),
+            failed,
+        });
+    }
+
+    #[test]
+    fn successful_first_controller_drains_with_missing_early_or_late_exit_event() {
+        enum Delivery {
+            Missing,
+            Before,
+            During,
+            After,
+        }
+        for delivery in [
+            Delivery::Missing,
+            Delivery::Before,
+            Delivery::During,
+            Delivery::After,
+        ] {
+            let (child, process, observer, proof) = constructed();
+            end(child);
+            if matches!(delivery, Delivery::Before) {
+                event(&proof, false);
+            }
+            let obligation =
+                BrowserProcessShutdownObligation::new(process, observer.proof()).unwrap();
+            let result =
+                wait_for_browser_process_shutdown(vec![obligation], Duration::ZERO, || {
+                    if matches!(delivery, Delivery::During) {
+                        event(&proof, false);
+                    }
+                });
+            assert_eq!(result, (true, true));
+            if matches!(delivery, Delivery::After) {
+                event(&proof, false);
+            }
+            assert_eq!(
+                observer.observed_expected_exit(),
+                !matches!(delivery, Delivery::Missing)
+            );
+        }
+    }
+
+    #[test]
+    fn a_live_handle_or_invalid_event_blocks_shutdown_and_failure_is_unclean() {
+        for invalid in [false, true] {
+            let (child, process, observer, proof) = constructed();
+            let drain = || {
+                let obligation =
+                    BrowserProcessShutdownObligation::new(process.clone(), observer.proof())
+                        .unwrap();
+                wait_for_browser_process_shutdown(vec![obligation], Duration::ZERO, || {})
+            };
+            assert_eq!(drain(), (false, false));
+            if invalid {
+                proof.record(BrowserProcessExitEvent::Invalid {
+                    expected_process_id: process.id(),
+                    generation: proof.generation(),
+                });
+            } else {
+                event(&proof, true);
+            }
+            assert_eq!(drain(), (false, false));
+            end(child);
+            assert_eq!(drain(), (!invalid, false));
+        }
+    }
+
+    #[test]
+    fn private_erasure_rechecks_the_handle_without_a_second_callback() {
+        use zephium_core::{ids::ProfileId, ports::engine::ProfileDataErasureOutcome};
+        for early_event in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = crate::erasure::canonical_owned_root(&temp.path().join("profiles")).unwrap();
+            let profile = ProfileId::generate();
+            let path = crate::erasure::prepare_profile_directory(&root, profile).unwrap();
+            let (child, process, observer, proof) = constructed();
+            let (send, receive) = std::sync::mpsc::channel();
+            let completion = crate::erasure::Completion::start(
+                Box::new(move |result| send.send(result).unwrap()),
+                Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            );
+            if early_event {
+                event(&proof, false);
+            }
+            wait_for_exit_and_remove(
+                Some(process),
+                Some(observer.proof()),
+                vec![root],
+                profile,
+                completion,
+            );
+            assert!(matches!(
+                receive.recv_timeout(Duration::from_millis(40)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+            assert!(path.exists());
+            end(child);
+            assert_eq!(
+                receive.recv_timeout(Duration::from_secs(3)).unwrap(),
+                ProfileDataErasureOutcome::Verified
+            );
+            assert!(!path.exists());
         }
     }
 }

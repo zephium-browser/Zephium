@@ -208,7 +208,7 @@ impl EngineHost {
                 {
                     return None;
                 }
-                Rc::new(crate::platform::imp::StartingBrowser::default())
+                crate::platform::imp::StartingBrowser::new(|_| {})
             }
         };
         if starting.finish(environment, deadline) {
@@ -1931,9 +1931,11 @@ impl EngineHost {
             presentation_permit.clone(),
         );
         #[cfg(windows)]
-        let starting = cached_environment
-            .is_none()
-            .then(|| Rc::new(crate::platform::imp::StartingBrowser::default()));
+        let starting = cached_environment.is_none().then(|| {
+            crate::platform::imp::StartingBrowser::new(super::profiles::profile_exit_handler(
+                partition.profile(),
+            ))
+        });
         #[cfg(windows)]
         let step = Rc::new(Cell::new("environment"));
         #[cfg(windows)]
@@ -2638,30 +2640,18 @@ impl EngineHost {
                 }
                 return None;
             }
-            let captured =
-                self.capture_windows_environment_impl(profile, environment, Some(deadline));
+            let captured = self.capture_windows_environment_impl(
+                profile,
+                environment,
+                Some(deadline),
+                starting.as_deref(),
+            );
             // From this point, successful capture is represented by the exact
             // environment/process/observer maps; failed capture is represented
             // by sticky unproven/unverifiable obligations. The temporary marker
             // is no longer needed in either case.
             self.construction_unproven.remove(&profile);
             match captured {
-                Ok(captured)
-                    if starting
-                        .as_ref()
-                        .is_some_and(|early| !early.matches(captured.0)) =>
-                {
-                    self.quarantine_unverifiable_windows_profile(profile);
-                    eprintln!(
-                        "engine: view failed step=browser-identity quit={}",
-                        crate::ViewConstruction::current().stopping()
-                    );
-                    if report_failure {
-                        event_permit
-                            .emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
-                    }
-                    return None;
-                }
                 Ok(captured) => {
                     if joinable_browser == Some(captured.1) {
                         super::profiles::withdraw_private_browser(
@@ -3762,9 +3752,11 @@ impl EngineHost {
             return Err(WindowsProfileEnvironmentFailure::Busy);
         }
         let step = Rc::new(Cell::new("environment"));
-        let starting = existing_environment
-            .is_none()
-            .then(|| Rc::new(crate::platform::imp::StartingBrowser::default()));
+        let starting = existing_environment.is_none().then(|| {
+            crate::platform::imp::StartingBrowser::new(super::profiles::profile_exit_handler(
+                profile,
+            ))
+        });
         let builder = {
             let early = starting.clone();
             let controller_step = step.clone();
@@ -3898,17 +3890,13 @@ impl EngineHost {
                     self.quarantine_unverifiable_windows_profile(profile);
                     return Err(WindowsProfileEnvironmentFailure::Mismatch);
                 }
-                let captured = if retain_bootstrap {
-                    self.capture_windows_environment_impl(profile, environment, Some(deadline))
-                } else {
-                    self.capture_windows_environment(profile, environment)
-                };
-                let (id, _) =
-                    captured.map_err(|_| WindowsProfileEnvironmentFailure::Construction)?;
-                if starting.as_ref().is_some_and(|early| !early.matches(id)) {
-                    self.quarantine_unverifiable_windows_profile(profile);
-                    return Err(WindowsProfileEnvironmentFailure::Mismatch);
-                }
+                self.capture_windows_environment_impl(
+                    profile,
+                    environment,
+                    retain_bootstrap.then_some(deadline),
+                    starting.as_deref(),
+                )
+                .map_err(|_| WindowsProfileEnvironmentFailure::Construction)?;
                 Ok(())
             })
             .err();
