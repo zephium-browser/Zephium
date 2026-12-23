@@ -3545,6 +3545,7 @@ pub(super) enum WindowsProfileEnvironmentFailure {
     Mismatch,
     /// The page-inert bootstrap controller failed to build or close.
     Construction,
+    /// The same failure, where one more try is safe.
     Retryable,
 }
 

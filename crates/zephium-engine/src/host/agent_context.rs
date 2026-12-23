@@ -5063,7 +5063,7 @@ fn map_windows_profile_environment_failure(
     match failure {
         Failure::Busy => ContextPortFailure::ProfileBusy,
         Failure::Mismatch => ContextPortFailure::ProfileUnavailable,
-        Failure::Construction => ContextPortFailure::NativeRefused,
+        Failure::Construction | Failure::Retryable => ContextPortFailure::NativeRefused,
     }
 }
 
