@@ -13,7 +13,7 @@ use gpui::Pixels;
 
 /// Who does a step.
 #[derive(Clone)]
-pub enum By {
+pub(in crate::shell) enum By {
     /// Their name, and what they are known by.
     You(SharedString, Face),
     /// Anybody else.
@@ -29,7 +29,7 @@ pub struct Made {
 }
 
 #[derive(Clone)]
-pub struct LegView {
+pub(in crate::shell) struct LegView {
     pub title: SharedString,
     /// What it does, asks, found or failed at.
     pub line: SharedString,
@@ -50,7 +50,7 @@ pub struct LegView {
 
 #[derive(Clone)]
 pub struct RoadView {
-    pub legs: Vec<LegView>,
+    pub(in crate::shell) legs: Vec<LegView>,
     pub begun: bool,
     /// The answer is finished, so it can be changed and started.
     pub open: bool,

@@ -133,7 +133,7 @@ pub(in crate::shell) fn subjects(
         word.chars()
             .next()
             .is_some_and(|c| c.is_uppercase() || c.is_ascii_digit())
-            .then(|| word)
+            .then_some(word)
             .filter(|w| named(w))
             .map(str::to_lowercase)
     };
