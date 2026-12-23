@@ -1062,6 +1062,29 @@ mod tests {
         }
     }
     #[test]
+    fn quit_before_cleanup_leaves_only_a_recoverable_stage() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("file.txt");
+        let pending = Destination::prepare(DownloadId::generate(), target.clone(), None).unwrap();
+        let stage = pending.staging_path.clone();
+        let mut record = interrupted_record(&stage, pending.staging_identity.clone());
+        record.destination = Some(target.clone());
+        record.total = Some(100);
+        fs::write(pending.payload(), b"partial").unwrap();
+        pending.abandon();
+        assert!(stage.exists() && !target.exists());
+        recover_staging(&record).unwrap();
+        assert!(!stage.exists() && !target.exists());
+        let pending = Destination::prepare(DownloadId::generate(), target.clone(), None).unwrap();
+        fs::write(pending.payload(), b"partial").unwrap();
+        assert!(matches!(
+            pending.finish("https://example.com", Some(100)),
+            Err(DownloadError::Integrity)
+        ));
+        assert!(!target.exists());
+    }
+
+    #[test]
     fn publication_accepts_a_payload_a_backup_client_also_links() {
         // Google Drive links each new file in a backed-up folder into its own
         // upload folder while the download is still being written.

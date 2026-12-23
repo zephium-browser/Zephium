@@ -9,6 +9,8 @@ use zephium_host::launch::Target;
 #[derive(Clone)]
 pub(super) struct Desktop(Rc<RefCell<State>>);
 struct State {
+    #[cfg(windows)]
+    shutdown: Option<(Instant, ShutdownProgress)>,
     session: Option<Session>,
     closing: Option<Closing>,
     requests: async_channel::Receiver<Request>,
@@ -192,6 +194,8 @@ impl Desktop {
         let (core, events) = CardHost::start(profile, window, dispatch, advisories)?;
         let core = Rc::new(core);
         let desktop = Self(Rc::new(RefCell::new(State {
+            #[cfg(windows)]
+            shutdown: None,
             session: Some(Session {
                 profiles: vec![OpenProfile {
                     core: core.clone(),
@@ -218,8 +222,12 @@ impl Desktop {
         let weak = Rc::downgrade(&desktop.0);
         zephium_shell::launcher::install(cx, move |cx| {
             let link = weak.upgrade().and_then(|state| {
+                let state = state.borrow();
+                #[cfg(windows)]
+                if state.shutdown.is_some() {
+                    return None;
+                }
                 state
-                    .borrow()
                     .session
                     .as_ref()?
                     .windows
@@ -287,12 +295,16 @@ impl Desktop {
             let Some(front) = cx.active_window() else {
                 return;
             };
-            owner.close(front, cx);
+            owner.request_close(front, cx);
             #[cfg(target_os = "macos")]
             let _ = front.update(cx, |_, window, _| host::platform::hide_on_close(window));
         });
         #[cfg(windows)]
-        desktop.install_quit(cx);
+        desktop.install_quit(
+            cx,
+            |owner, cx| owner.leave_question(None, cx),
+            host::platform::hide_on_quit,
+        );
         // GPUI starts its 200 ms timer *after* collecting these callbacks.
         // WM_ENDSESSION may terminate us immediately on return.
         cx.on_app_quit(move |cx| {
@@ -415,6 +427,10 @@ impl Desktop {
             }
             other => other,
         };
+        #[cfg(windows)]
+        if self.0.borrow().shutdown.is_some() {
+            return;
+        }
         let source = match request {
             Request::NewWindowFrom(id) => Some(id),
             Request::Private(id)
@@ -810,6 +826,13 @@ impl Desktop {
             .and_then(|s| s.windows.iter().rev().find(|v| !v.private))
             .cloned();
         if let Some(link) = link {
+            // A launch can arrive while the restored window is still waiting
+            // for native receipts. Keep its targets until that window can
+            // actually present them, or the quit writer takes ownership.
+            #[cfg(windows)]
+            if !link.host.borrow().core.ready() {
+                return;
+            }
             let _ = link.app.update(cx, |app, cx| {
                 app.shell.update(cx, |shell, cx| {
                     for target in state.pending.drain(..) {
@@ -822,6 +845,10 @@ impl Desktop {
 
     fn route(&self, event: Event, cx: &mut gpui::App) {
         let state = self.0.borrow();
+        #[cfg(windows)]
+        if state.shutdown.is_some() {
+            return;
+        }
         let Some(s) = &state.session else { return };
         let item = match &event {
             Event::Page(e) => Host::event_item(e),
@@ -922,6 +949,10 @@ impl Desktop {
         }
         let mut links = links.into_iter().cloned().collect::<Vec<_>>();
         drop(state);
+        #[cfg(windows)]
+        if matches!(&event, Event::Page(EngineEvent::ContentRulesSettled { .. })) {
+            self.deliver_pending(cx);
+        }
         let Some(last) = links.pop() else { return };
         for link in links {
             let copy = match &event {
@@ -974,7 +1005,15 @@ impl Desktop {
         });
     }
 
-    pub(super) fn close(&self, id: AnyWindowHandle, cx: &mut gpui::App) {
+    pub(super) fn request_close(&self, id: AnyWindowHandle, cx: &mut gpui::App) {
+        #[cfg(windows)]
+        if self.0.borrow().shutdown.is_some() || self.leave_question(Some(id), cx) {
+            return;
+        }
+        self.close(id, cx);
+    }
+
+    fn close(&self, id: AnyWindowHandle, cx: &mut gpui::App) {
         let mut state = self.0.borrow_mut();
         let Some(s) = state.session.as_mut() else {
             return;
@@ -1072,21 +1111,76 @@ impl Desktop {
     }
 
     #[cfg(windows)]
-    fn install_quit(&self, cx: &mut gpui::App) {
-        // PostQuitMessage stops the STA pump. Both final position reads
-        // and BrowserProcessExited need that pump until the drain settles.
+    fn leave_question(&self, only: Option<AnyWindowHandle>, cx: &mut gpui::App) -> bool {
+        let waiting = self.0.borrow().session.as_ref().and_then(|session| {
+            session.windows.iter().rev().find_map(|link| {
+                (only.is_none_or(|id| id == link.handle)
+                    && link
+                        .app
+                        .read_with(cx, |app, cx| app.shell.read(cx).leave_question_open())
+                        .unwrap_or(false))
+                .then_some(link.handle)
+            })
+        });
+        let Some(window) = waiting else { return false };
+        // A close callback still holds its own window. Release it before activation.
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                cx.activate(true);
+                window.activate_window();
+            });
+        });
+        true
+    }
+
+    #[cfg(windows)]
+    fn install_quit(
+        &self,
+        cx: &mut gpui::App,
+        blocked: impl Fn(&Desktop, &mut gpui::App) -> bool + 'static,
+        hide: impl Fn(AnyWindowHandle, &mut AsyncApp) + Clone + 'static,
+    ) {
         let owner = self.clone();
         cx.on_action(move |_: &zephium_shell::actions::Quit, cx| {
-            zephium_host::cards::stop_view_construction(
-                &zephium_host::cards::ViewConstruction::current(),
-            );
-            let owner = owner.clone();
-            cx.spawn(async move |cx| {
-                if !wait_for_views(cx).await {
-                    return;
+            if owner.0.borrow().shutdown.is_some() || blocked(&owner, cx) {
+                return;
+            }
+            let (deadline, _) = owner.begin_shutdown();
+            if let Some(session) = &owner.0.borrow().session {
+                for link in &session.windows {
+                    // SW_HIDE would otherwise abandon starting surfaces via
+                    // the visibility observer while their constructors pump.
+                    let _ = link.app.update(cx, |app, _| app.live = false);
                 }
-                let closing = cx.update(|cx| owner.quit(cx));
-                if let Some(closing) = closing {
+            }
+            let owner = owner.clone();
+            let hide = hide.clone();
+            // ShowWindow can synchronously re-enter the app. Run outside its
+            // borrow, before the first await, with native parents still alive.
+            cx.spawn(async move |cx| {
+                for window in cx.update(|cx| cx.windows()) {
+                    hide(window, cx);
+                }
+                #[cfg(all(debug_assertions, feature = "check-app"))]
+                if flags().any(|a| a == "--check-app")
+                    && std::env::var("ZEPHIUM_CHECK_REOPEN").as_deref() == Ok("first")
+                {
+                    println!("PASS quit hidden");
+                    if tokio::time::timeout(
+                        Duration::from_secs(4),
+                        zephium_host::launch::CHECK_WAITING.notified(),
+                    )
+                    .await
+                    .is_ok()
+                    {
+                        println!("PASS launch waiting");
+                    } else {
+                        println!("FAIL launch did not reach closing owner");
+                    }
+                }
+                // Reserve half the shared work budget for saving and teardown.
+                let settled = wait_until_idle(cx, deadline - SHUTDOWN_WORK / 2).await;
+                if let Some(closing) = cx.update(|cx| owner.drain(cx, settled)) {
                     closing.exit().await;
                     cx.update(|cx| cx.quit());
                 }
@@ -1095,21 +1189,32 @@ impl Desktop {
         });
     }
 
-    fn quit(&self, cx: &mut gpui::App) -> Option<Closing> {
+    fn begin_shutdown(&self) -> (Instant, ShutdownProgress) {
+        let mut state = self.0.borrow_mut();
         #[cfg(windows)]
-        zephium_host::cards::stop_view_construction(
-            &zephium_host::cards::ViewConstruction::current(),
-        );
-        zephium_shell::Shell::clear_copied_password(cx);
-        if let Some(closing) = self.0.borrow().closing.clone() {
-            return Some(closing);
+        if let Some(started) = &state.shutdown {
+            return started.clone();
         }
         let deadline = Instant::now() + SHUTDOWN_WORK;
-        #[cfg(all(debug_assertions, feature = "check-app"))]
-        if zephium_shell::check::windows::asked() {
-            println!("DRAIN");
-        }
         let progress = ShutdownProgress::watch();
+        #[cfg(windows)]
+        {
+            state.shutdown = Some((deadline, progress.clone()));
+            // Close admission before SW_HIDE can pump a second launch.
+            // Even a peer already past READY will get CLOSING on send.
+            state.requests.close();
+            zephium_host::cards::ViewConstruction::current().stop();
+        }
+        if state.session.is_some() {
+            Self::watch_shutdown(deadline, &progress);
+        }
+        state.opening.take();
+        #[cfg(not(windows))]
+        state.requests.close();
+        (deadline, progress)
+    }
+
+    fn watch_shutdown(deadline: Instant, progress: &ShutdownProgress) {
         let watch = progress.clone();
         std::thread::spawn(move || {
             watch.wait_for_timeout(deadline);
@@ -1131,10 +1236,30 @@ impl Desktop {
             }
             std::process::exit(1)
         });
+    }
+
+    fn quit(&self, cx: &mut gpui::App) -> Option<Closing> {
+        // End-session cannot yield to a nested constructor. Keep the same
+        // drain and report the missing construction barrier on forced exit.
+        #[cfg(windows)]
+        let settled = !zephium_host::cards::ViewConstruction::current().busy();
+        #[cfg(not(windows))]
+        let settled = true;
+        self.drain(cx, settled)
+    }
+
+    fn drain(&self, cx: &mut gpui::App, settled: bool) -> Option<Closing> {
+        zephium_shell::Shell::clear_copied_password(cx);
+        if let Some(closing) = self.0.borrow().closing.clone() {
+            return Some(closing);
+        }
+        let (deadline, progress) = self.begin_shutdown();
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if zephium_shell::check::windows::asked() {
+            println!("DRAIN");
+        }
         {
             let mut state = self.0.borrow_mut();
-            state.opening.take();
-            state.requests.close();
             while let Ok(request) = state.requests.try_recv() {
                 if let Request::Show(targets) = request {
                     state.pending.extend(targets);
@@ -1144,6 +1269,7 @@ impl Desktop {
         self.deliver_pending(cx);
         let mut state = self.0.borrow_mut();
         let mut session = state.session.take()?;
+        session.clean &= progress.check(settled);
         let pending = std::mem::take(&mut state.pending);
         for p in &session.profiles {
             p.core.begin_shutdown();
@@ -1179,8 +1305,12 @@ impl Desktop {
 }
 #[cfg(windows)]
 async fn wait_for_views(cx: &AsyncApp) -> bool {
+    wait_until_idle(cx, Instant::now() + SHUTDOWN_WORK).await
+}
+
+#[cfg(windows)]
+async fn wait_until_idle(cx: &AsyncApp, deadline: Instant) -> bool {
     let views = zephium_host::cards::ViewConstruction::current();
-    let deadline = Instant::now() + SHUTDOWN_WORK;
     while views.busy() {
         if Instant::now() >= deadline {
             eprintln!("Window close timed out during view construction");
@@ -1203,10 +1333,12 @@ impl Link {
         let (writer, saved, note) = self
             .app
             .update(cx, |app, cx| {
+                #[cfg(windows)]
+                if app.live {
+                    (app.hide)();
+                }
                 app.live = false;
                 app.host.borrow_mut().set_active(false);
-                #[cfg(windows)]
-                (app.hide)();
                 let mut note = None;
                 let saved = app.shell.update(cx, |shell, cx| {
                     shell.save_before_quit(cx);
@@ -1503,24 +1635,51 @@ fn quit_keeps_the_foreground_executor_available_for_the_browser_reply() {
     let (reply, receive) = async_channel::bounded(1);
     let started = Rc::new(Cell::new(false));
     let finished = Rc::new(Cell::new(false));
+    let hidden = Rc::new(Cell::new(0));
     let closing = Closing::new({
         let started = started.clone();
         let finished = finished.clone();
+        let hidden = hidden.clone();
         async move {
+            assert_eq!(hidden.get(), 2);
             started.set(true);
             receive.recv().await.unwrap();
             finished.set(true);
             true
         }
     });
+    let (send, requests) = async_channel::bounded(1);
     let desktop = Desktop(Rc::new(RefCell::new(State {
+        shutdown: None,
         session: None,
         closing: Some(closing),
-        requests: async_channel::bounded(1).1,
+        requests,
         opening: None,
         pending: Vec::new(),
     })));
-    app.update(|cx| desktop.install_quit(cx));
+    let waiting = Rc::new(Cell::new(true));
+    let views = zephium_host::cards::ViewConstruction::current();
+    app.update(|cx| {
+        let hidden = hidden.clone();
+        let waiting = waiting.clone();
+        let send = send.clone();
+        let views = views.clone();
+        desktop.install_quit(
+            cx,
+            move |_, _| waiting.get(),
+            move |window, cx| {
+                assert!(send.is_closed() && views.stopping());
+                // The close callback must have released its window first.
+                window.update(cx, |_, _, _| ()).unwrap();
+                hidden.set(hidden.get() + 1);
+            },
+        )
+    });
+    let other = app
+        .open_window(size(px(800.), px(600.)), |_, cx| {
+            cx.new(|_| gpui::EmptyView)
+        })
+        .unwrap();
     let window = app
         .open_window(size(px(800.), px(600.)), |_, cx| {
             cx.new(|_| gpui::EmptyView)
@@ -1530,14 +1689,22 @@ fn quit_keeps_the_foreground_executor_available_for_the_browser_reply() {
     app.update_window(window.into(), |_, _, cx| zephium_shell::request_quit(cx))
         .unwrap();
     app.run_until_parked();
+    assert_eq!(hidden.get(), 0);
+    assert!(!started.get() && !send.is_closed() && !views.stopping());
+    waiting.set(false);
+    app.update(|cx| cx.dispatch_action(&zephium_shell::actions::Quit));
+    app.run_until_parked();
     assert!(started.get() && !finished.get());
+    app.update_window(other.into(), |_, _, _| ()).unwrap();
+    app.update_window(window.into(), |_, _, _| ()).unwrap();
     app.update(|cx| {
-        // A second quit joins the same drain while the reply is queued.
+        // A second quit must not hide again or start a second wait.
         cx.dispatch_action(&zephium_shell::actions::Quit);
         cx.spawn(async move |_| reply.send(()).await.unwrap())
             .detach();
     });
     app.run_until_parked();
+    assert_eq!(hidden.get(), 2);
     assert!(finished.get());
 }
 

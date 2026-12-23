@@ -143,6 +143,21 @@ fn main() -> Result<()> {
     else {
         return Ok(());
     };
+    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    if checking && check && std::env::var("ZEPHIUM_CHECK_REOPEN").as_deref() == Ok("second") {
+        // Check before opening even the first database. The old owner
+        // removes its marker only after closing the store and all writers.
+        for entry in std::fs::read_dir(&root)? {
+            anyhow::ensure!(
+                !entry?
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".session-"),
+                "previous session still open"
+            );
+        }
+        println!("PASS previous session closed");
+    }
     let update_root = (!temporary && !cfg!(debug_assertions) && bundled()).then(|| root.clone());
     let (layout, initial) = tokio::sync::oneshot::channel();
     let fresh = temp.is_some() && !measuring;
@@ -162,6 +177,20 @@ fn main() -> Result<()> {
         #[cfg(feature = "measure")]
         println!("MEASURE directory");
         let mut profile = Profile::prepare_for_shell(dir, layout).await?;
+        // The first download list is requested while mounting the shell.
+        // Name the isolated fixture before that read, including on restart.
+        #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+        if checking && std::env::var_os("ZEPHIUM_CHECK_REOPEN").is_some() {
+            anyhow::ensure!(
+                check
+                    && profile.temporary()
+                    && std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("quit")
+                    && zephium_page_surface::check_fixture(
+                        profile.id(),
+                        std::env::var("ZEPHIUM_CHECK_PORT")?.parse()?,
+                    )
+            );
+        }
         #[cfg(all(debug_assertions, feature = "check-app"))]
         if (checking
             && matches!(
@@ -449,7 +478,7 @@ impl App {
             window.on_window_should_close(cx, move |_window, cx| {
                 #[cfg(target_os = "macos")]
                 zephium_host::extensions::extension_window(_window, false);
-                close.close(id, cx);
+                close.request_close(id, cx);
                 #[cfg(target_os = "macos")]
                 host::platform::hide_on_close(_window);
                 false

@@ -32,6 +32,20 @@ fn failed_first_controller_can_retry_once_before_quit_only() {
     assert!(crate::ViewConstruction::begin().is_none());
 }
 
+#[cfg(windows)]
+#[test]
+fn only_the_first_page_of_a_run_may_be_tried_again() {
+    let asked = AtomicBool::new(false);
+    let retry = Rc::new(Cell::new(false));
+    assert!(matches!(
+        first_page(&asked, &retry),
+        NativeViewPurpose::FirstTab(_)
+    ));
+    for _ in 0..2 {
+        assert!(matches!(first_page(&asked, &retry), NativeViewPurpose::Tab));
+    }
+}
+
 #[test]
 fn wry_document_start_selection_preserves_protected_order_and_frame_policy() {
     use zephium_core::ids::ScriptId;

@@ -15,11 +15,31 @@ pub fn enforce_runtime_security_floor() -> Result<RuntimeSecurityAdvisories, Str
         .map_err(|_| "WebView2 runtime not supported".into())
 }
 
-pub fn hide_on_close(window: &gpui::Window) -> anyhow::Result<impl Fn() + use<>> {
+fn hwnd(window: &gpui::Window) -> anyhow::Result<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)?.as_raw() else {
         anyhow::bail!("missing window")
     };
+    Ok(handle.hwnd.get())
+}
+
+pub fn hide_on_quit(window: gpui::AnyWindowHandle, cx: &mut gpui::AsyncApp) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn ShowWindow(hwnd: isize, command: i32) -> i32;
+    }
+    if let Ok(Ok(handle)) = window.update(cx, |_, window, _| hwnd(window)) {
+        // SAFETY: still on the owning thread, with no await since resolving
+        // the live window. Release GPUI's borrow first: hiding synchronously
+        // can deliver activation and focus messages before it returns.
+        unsafe {
+            ShowWindow(handle, 0); // SW_HIDE
+        }
+    }
+}
+
+pub fn hide_on_close(window: &gpui::Window) -> anyhow::Result<impl Fn() + use<>> {
+    let handle = hwnd(window)?;
     #[link(name = "user32")]
     unsafe extern "system" {
         fn ShowWindowAsync(hwnd: isize, command: i32) -> i32;
@@ -28,7 +48,7 @@ pub fn hide_on_close(window: &gpui::Window) -> anyhow::Result<impl Fn() + use<>>
         // SAFETY: the close handler belongs to this live HWND. Posting
         // SW_HIDE avoids re-entering GPUI during the close callback.
         unsafe {
-            ShowWindowAsync(handle.hwnd.get(), 0);
+            ShowWindowAsync(handle, 0);
         }
     })
 }

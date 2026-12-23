@@ -1,4 +1,4 @@
-//! The launch listener can receive quit while the STA is inside WebView2.
+//! A nested message pump can dispatch quit while the STA is building a view.
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -50,16 +50,9 @@ impl ViewConstruction {
         self.state.lock().unwrap().active
     }
 
-    /// Only the first quit that overlaps a build needs a watchdog.
+    /// Returns true on the first refusal if a build is still in progress.
     pub fn stop(&self) -> bool {
         self.state.lock().unwrap().stop()
-    }
-
-    /// Publish the quit and close admission under the same lock as begin().
-    pub fn admit_quit<E>(&self, enqueue: impl FnOnce() -> Result<(), E>) -> Result<bool, E> {
-        let mut state = self.state.lock().unwrap();
-        enqueue()?;
-        Ok(state.stop())
     }
 
     /// Called off the STA so construction can finish pumping callbacks.
@@ -104,9 +97,8 @@ mod tests {
     fn queued_request_cannot_start_after_quit() {
         let queued = ViewConstruction::begin;
         let views = ViewConstruction::current();
-        assert!(views.admit_quit(|| Err(())).is_err());
         assert!(queued().is_some());
-        assert_eq!(views.admit_quit(|| Ok::<_, ()>(())), Ok(false));
+        assert!(!views.stop());
         assert!(queued().is_none());
         assert!(!views.busy());
     }

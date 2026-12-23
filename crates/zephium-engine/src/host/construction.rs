@@ -124,6 +124,26 @@ impl WindowsConstructionSettlement {
     }
 }
 
+/// Hour, minute and second in UTC, to set a line beside another log.
+#[cfg(windows)]
+fn clock() -> String {
+    let day = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |now| now.as_secs() % 86_400);
+    format!("{:02}:{:02}:{:02}Z", day / 3600, day / 60 % 60, day % 60)
+}
+
+/// Only the first page of a run may be tried again. A later page that fails
+/// says so at once.
+#[cfg(windows)]
+fn first_page(asked: &AtomicBool, retry: &Rc<Cell<bool>>) -> NativeViewPurpose {
+    if asked.swap(true, Ordering::Relaxed) {
+        NativeViewPurpose::Tab
+    } else {
+        NativeViewPurpose::FirstTab(retry.clone())
+    }
+}
+
 #[cfg(windows)]
 fn native_failure(kind: &str, step: &str, error: &wry::Error) -> bool {
     use windows::Win32::Foundation::{
@@ -135,7 +155,10 @@ fn native_failure(kind: &str, step: &str, error: &wry::Error) -> bool {
         return false;
     };
     let code = error.code();
-    eprintln!("engine: {kind} failed step={step} quit={quit} hr={code:?}");
+    eprintln!(
+        "engine: {kind} failed step={step} quit={quit} hr={code:?} at={}",
+        clock()
+    );
     matches!(step, "environment" | "controller")
         && [
             E_FAIL,
@@ -474,6 +497,8 @@ impl EngineHost {
             NativeViewPurpose::Tab,
         );
         #[cfg(windows)]
+        static ASKED: AtomicBool = AtomicBool::new(false);
+        #[cfg(windows)]
         let retry = Rc::new(Cell::new(false));
         #[cfg(windows)]
         let built = self.build_view(
@@ -482,7 +507,7 @@ impl EngineHost {
             url,
             bounds,
             event_permit.clone(),
-            NativeViewPurpose::FirstTab(retry.clone()),
+            first_page(&ASKED, &retry),
         );
         #[cfg(windows)]
         let built = if retry.get() {
@@ -496,6 +521,7 @@ impl EngineHost {
                     .emit_for(event_token, EngineEvent::ViewCreationFailed { id });
                 return;
             }
+            eprintln!("engine: first page tried again at={}", clock());
             self.build_view(
                 cell,
                 partition,

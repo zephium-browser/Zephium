@@ -1216,7 +1216,9 @@ pub async fn run<H: Capture>(
     }
     if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("quit") {
         let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
-        ensure!(zephium_page_surface::check_fixture(profile, port));
+        if !cfg!(windows) || std::env::var_os("ZEPHIUM_CHECK_REOPEN").is_none() {
+            ensure!(zephium_page_surface::check_fixture(profile, port));
+        }
         check.quit_with(port).await?;
         // The caller goes straight to App::close and request_quit.
         println!("PASS journey complete");

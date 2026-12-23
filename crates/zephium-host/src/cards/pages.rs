@@ -145,6 +145,91 @@ impl Resident {
     }
 }
 
+/// Shared window admission follows native receipts, never a successful
+/// decode, compile or dispatch. A retained policy needs a previous receipt.
+#[derive(Default)]
+struct RuleReceipts {
+    profile: Option<ContentPolicyGeneration>,
+    public: Option<ContentPolicyGeneration>,
+}
+
+impl RuleReceipts {
+    fn settle(
+        &mut self,
+        public: bool,
+        requested: ContentPolicyGeneration,
+        settlement: ContentRuleSettlement,
+        ready: &AtomicBool,
+    ) -> bool {
+        let applied = if public {
+            &mut self.public
+        } else {
+            &mut self.profile
+        };
+        if applied.is_some_and(|generation| generation.get() >= requested.get()) {
+            return true;
+        }
+        let ok = match settlement {
+            ContentRuleSettlement::Applied { generation } if generation == requested => {
+                *applied = Some(generation);
+                true
+            }
+            ContentRuleSettlement::Retained { generation, .. } => *applied == Some(generation),
+            _ => false,
+        };
+        ready.store(
+            ok && self.profile.is_some() && self.public.is_some(),
+            Ordering::Release,
+        );
+        ok
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn all_windows_wait_for_both_native_receipts_in_either_order() {
+    use zephium_core::blocker::ContentRuleApplyFailure::NativeCompilation;
+    use ContentRuleSettlement::{Applied, Retained, Unavailable};
+    let generation = ContentPolicyGeneration::new(1).unwrap();
+    let next = ContentPolicyGeneration::new(2).unwrap();
+    for first in [true, false] {
+        for refusal in [
+            Unavailable {
+                failure: NativeCompilation,
+            },
+            Retained {
+                generation,
+                failure: NativeCompilation,
+            },
+            Applied { generation: next },
+        ] {
+            let mut rules = RuleReceipts::default();
+            let ready = Arc::new(AtomicBool::new(false));
+            assert!(rules.settle(first, generation, Applied { generation }, &ready));
+            let second_window = ready.clone();
+            assert!(!second_window.load(Ordering::Acquire));
+            assert!(!rules.settle(!first, generation, refusal, &ready));
+            assert!(!ready.load(Ordering::Acquire));
+        }
+        let mut rules = RuleReceipts::default();
+        let ready = AtomicBool::new(false);
+        for public in [first, !first] {
+            assert!(rules.settle(public, generation, Applied { generation }, &ready));
+        }
+        assert!(ready.load(Ordering::Acquire));
+        assert!(rules.settle(
+            first,
+            next,
+            Retained {
+                generation,
+                failure: NativeCompilation
+            },
+            &ready
+        ));
+        assert!(ready.load(Ordering::Acquire));
+    }
+}
+
 pub struct CardPages {
     pub(crate) prompts: Option<Box<dyn Fn(Vec<Prompt>)>>,
     downloads: Weak<crate::downloads::Library>,
@@ -157,7 +242,7 @@ pub struct CardPages {
     pub(super) visible: runs::Presentation,
     binding: Arc<runs::Window>,
     private: bool,
-    public_applied: Option<ContentPolicyGeneration>,
+    rules: RuleReceipts,
     jobs: Arc<workflows::Jobs>,
     product: Product,
     permissions: tokio::sync::watch::Receiver<crate::sites::Catalog>,
@@ -170,7 +255,6 @@ pub struct CardPages {
     named: HashMap<CardId, ItemId>,
     serial: u64,
     active: bool,
-    applied: Option<ContentPolicyGeneration>,
     pub icons: Icons,
     pub(super) panels: async_channel::Receiver<PanelRequest>,
     sign_ins: sign_in::SignIns,
@@ -227,7 +311,7 @@ impl CardPages {
             visible,
             private: profile.private,
             binding: Default::default(),
-            public_applied: None,
+            rules: RuleReceipts::default(),
             jobs: profile.jobs.clone(),
             product: profile.product(),
             permissions: profile.permissions.clone(),
@@ -240,7 +324,6 @@ impl CardPages {
             serial: 0,
             panels,
             active: false,
-            applied: None,
             icons,
             sign_ins: sign_in::SignIns::new(profile),
         }
@@ -382,29 +465,15 @@ impl CardPages {
         requested: ContentPolicyGeneration,
         settlement: ContentRuleSettlement,
     ) -> bool {
-        let applied = if profile == self.partition.profile() {
-            &mut self.applied
+        let public = if profile == self.partition.profile() {
+            false
         } else if profile == self.public.profile() {
-            &mut self.public_applied
+            true
         } else {
             return false;
         };
-        if applied.is_some_and(|generation| generation.get() >= requested.get()) {
-            return true;
-        }
-        let ok = match settlement {
-            ContentRuleSettlement::Applied { generation } if generation == requested => {
-                *applied = Some(generation);
-                true
-            }
-            ContentRuleSettlement::Retained { generation, .. } => *applied == Some(generation),
-            _ => false,
-        };
-        self.ready.store(
-            ok && self.applied.is_some() && self.public_applied.is_some(),
-            Ordering::Release,
-        );
-        ok
+        self.rules
+            .settle(public, requested, settlement, &self.ready)
     }
     pub fn open(&mut self, card: CardId, url: &str, viewport: Option<Rect>) -> Option<ItemId> {
         let own = navigation::extension_page(url).is_some();

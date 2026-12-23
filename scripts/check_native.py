@@ -83,19 +83,118 @@ def fixtures(site, world):
     return Local
 
 
+def reopen_site(site):
+    class Local(site):
+        def do_GET(self):
+            # Restoring the first page must not start a second attachment.
+            if self.path == "/workflow":
+                if getattr(self.server, "journal_requested", False):
+                    self.server.slow_journal = False
+                self.server.journal_requested = True
+            return super().do_GET()
+    return Local
+
+
+def stopped(root, out):
+    from contextlib import closing
+    import sqlite3
+
+    files = list(root.glob("profile-*.sqlite"))
+    if len(files) != 1 or any(out.glob("journal*.txt")):
+        return False
+    with closing(sqlite3.connect(files[0].as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        rows = db.execute("""
+            SELECT terminal, json_extract(payload, '$.state'), json_extract(payload, '$.identity')
+            FROM downloads WHERE json_extract(payload, '$.filename') = 'journal.txt'
+        """).fetchall()
+    return rows in ([(1, "cancelled", None)], [(1, "interrupted", None)])
+
+
+def reopen(binary, out, env, root):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    import quit_windows
+
+    command = [binary, "--temporary", "--check-app"]
+    address = f"http://127.0.0.1:{env['ZEPHIUM_CHECK_PORT']}/window"
+    wake = threading.Event()
+    lock = root / ".store-lock"
+    first_env = dict(env, ZEPHIUM_CHECK_REOPEN="first")
+    second_env = dict(env, ZEPHIUM_CHECK_REOPEN="second", ZEPHIUM_QUIT_WITH="reopen")
+
+    def sole_owner(app):
+        return quit_windows.lock_state(lock, app.pid).startswith("held by child yes,")
+
+    with quit_windows.tree(command, first_env) as (app, active), ThreadPoolExecutor(2) as pool:
+        first = pool.submit(check_quit.supervise, app, root, "download", 8,
+                            trigger=("during", wake), reach=55)
+        first.add_done_callback(lambda _: wake.set())
+        # The closing listener holds the first process here until it has
+        # answered the successor. A missed overlap must fail, even on fast hosts.
+        wake.wait(56)
+        until = time.monotonic() + 4
+        while app.poll() is None and time.monotonic() < until:
+            if quit_windows.launch_window(app.pid) is None:
+                break
+            time.sleep(0.01)
+        if (not wake.is_set() or app.poll() is not None
+                or quit_windows.launch_window(app.pid) is not None or not sole_owner(app)
+                or len(list(root.glob(".session-*"))) != 1):
+            print("FAIL closing window or profile ownership")
+            return 1
+        with quit_windows.tree([*command, address], second_env) as (child, _):
+            if app.poll() is not None:
+                print("FAIL first ended before second start")
+                return 1
+            second = pool.submit(check_quit.supervise, child, root, "reopen", 8, reach=65)
+            # The first session marker must be gone when the successor
+            # reaches the store. Also attribute the live lock to each PID.
+            # Avoid taking a test lock in the gap between the two owners.
+            successor = False
+            conflicts = False
+            while not second.done():
+                if child.poll() is not None:
+                    break
+                if quit_windows.launch_window(child.pid) == "open":
+                    state = quit_windows.lock_state(lock, child.pid)
+                    if state.startswith("held by child yes,"):
+                        successor = True
+                    elif state not in ("free", "missing"):
+                        conflicts = True
+                time.sleep(0.01)
+            old, new = first.result(), second.result()
+            check_quit.check_disk(old, root)
+            old.second = new
+            required = ("quit hidden", "launch waiting")
+            passed = (not old.failures() and not old.hung and not new.hung
+                      and old.status == new.status == 0 and active() == 0
+                      and successor and not conflicts and new.opened is not None
+                      and all("PASS " + step in old.log.splitlines() for step in required)
+                      and "PASS previous session closed" in new.log.splitlines()
+                      and "PASS address visible" in new.log.splitlines()
+                      and "PASS partial stopped" in new.log.splitlines() and stopped(root, out))
+            print(old.summary(), "PASS native reopen" if passed else "FAIL native reopen")
+            return int(not passed)
+
+
 def run(binary, out, part, environment, site):
-    if part not in (*QUIT, *STEPS):
+    if part not in (*QUIT, *STEPS, "reopen"):
         raise SystemExit("Unknown native check")
     with tempfile.TemporaryDirectory(prefix="zn-") as temp:
         folder = Path(temp).resolve()
         token = secrets.token_hex(16)
         world = check_windows.World(folder, "quiet" + secrets.token_hex(12), token)
         world.root.mkdir()
-        quitting = part in QUIT
-        with environment(out, quit_kind=part if quitting else None,
-                         site_type=site if quitting else fixtures(site, world)) as env:
+        quitting = part in QUIT or part == "reopen"
+        kind = "download" if part == "reopen" else part
+        local = site if quitting else fixtures(site, world)
+        if part == "reopen":
+            local = reopen_site(site)
+        with environment(out, quit_kind=kind if quitting else None, site_type=local) as env:
             env.update(ZEPHIUM_BUNDLE_CHECK=token, TMPDIR=f"{folder}/", TMP=temp, TEMP=temp,
                        ZEPHIUM_CHECK_MARK=world.mark)
+            if part == "reopen":
+                return reopen(binary, out, env, world.root)
             if quitting:
                 import quit_windows
                 began = time.monotonic()

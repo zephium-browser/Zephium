@@ -3,7 +3,7 @@ use tokio::sync::Notify;
 use zephium_core::blocker::{BlockerConfig, ContentRules};
 
 pub(super) struct Supply<F> {
-    pub seed: Option<tokio::process::Child>,
+    pub seed: Option<seed::Seed>,
     pub start: F,
     pub policy: tokio::sync::watch::Receiver<zephium_core::blocker::ProfileBlockerConfig>,
     pub lists: tokio::sync::watch::Sender<Arc<Option<crate::sites::Lists>>>,
@@ -23,7 +23,11 @@ pub(super) async fn protect(
         lists,
         notify,
     }: Supply<
-        impl FnOnce() -> Result<(Arc<ManagedBlocker>, Arc<PreparedBlockerSites>)> + Send + 'static,
+        impl FnOnce(
+                Option<blocker_service::Prepared>,
+            ) -> Result<(Arc<ManagedBlocker>, Arc<PreparedBlockerSites>)>
+            + Send
+            + 'static,
     >,
     shutdown: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
@@ -59,24 +63,26 @@ pub(super) async fn protect(
         return restored;
     }
     policy_step!("sites_restored");
-    tokio::select! {
+    let prepared = tokio::select! {
         biased;
         _ = stopping(shutdown) => {
             seed::stop_seed(seed).await;
             return Ok(());
         }
-        _ = Profile::seeded(&mut seed) => {}
-    }
+        prepared = seed::join(&mut seed) => prepared,
+    };
     policy_step!("seed_joined");
     let (blocker, sites) = blocking(shutdown, {
+        #[cfg(not(windows))]
         let engine = engine.clone();
         move || {
+            #[cfg(not(windows))]
             if let Some(dir) = dir {
                 engine.retain_content_rule_cache_digests(blocker_service::cached_webkit_digests(
                     &dir,
                 ));
             }
-            start()
+            start(prepared)
         }
     })
     .await?;
@@ -287,6 +293,28 @@ async fn quit_during_site_install_does_not_wait_for_a_native_receipt() {
 }
 
 #[cfg(all(test, windows))]
+#[tokio::test(start_paused = true)]
+async fn first_rules_wait_for_native_sites_and_fail_closed() {
+    for accepted in [false, true] {
+        let (send, receipt) = oneshot::channel();
+        let (_stop, mut shutdown) = tokio::sync::watch::channel(false);
+        let pending = tokio::spawn(async move {
+            install_sites(&mut shutdown, |done| send.send(done).ok().unwrap()).await
+        });
+        let done = receipt.await.unwrap();
+        assert!(!pending.is_finished());
+        done.finish(accepted);
+        assert_eq!(matches!(pending.await.unwrap(), Ok(true)), accepted);
+    }
+    let (_stop, mut shutdown) = tokio::sync::watch::channel(false);
+    let mut held = None;
+    assert!(install_sites(&mut shutdown, |done| held = Some(done))
+        .await
+        .is_err());
+    held.unwrap().finish(true);
+}
+
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use std::collections::HashMap;
@@ -326,6 +354,9 @@ mod tests {
     impl Run {
         async fn start(candidate: &str) -> Self {
             let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+            // The profile can change after the release was prepared. Its
+            // authenticated current catalog must win for both partitions.
+            let prepared = blocker_service::preload_release(root.path(), Arc::default()).unwrap();
             fixture::stage(
                 root.path().join("blocker-official-v1"),
                 "||always.invalid^\n||old.invalid^",
@@ -339,6 +370,7 @@ mod tests {
                     send.try_send(done).unwrap();
                 }),
                 None,
+                Some(prepared),
             )
             .unwrap();
             let mut run = Self {
@@ -399,6 +431,28 @@ mod tests {
                 .driver
                 .blocker
                 .shutdown_until(Instant::now() + Duration::from_secs(2));
+        }
+    }
+
+    #[tokio::test]
+    async fn refusing_either_native_install_never_commits_the_pair() {
+        for refused in [ProfileId::from(1), ProfileId::from(2)] {
+            let mut run = Run::start(CANDIDATE).await;
+            run.driver.installed = None;
+            let result = run
+                .driver
+                .update(BlockerConfig::default(), |id, _, _| {
+                    if id == refused {
+                        NativeDispatch::Rejected
+                    } else {
+                        NativeDispatch::Scheduled
+                    }
+                })
+                .await;
+            assert!(result.is_err());
+            assert!(run.driver.installed.is_none());
+            run.update().await;
+            assert!(run.driver.installed.is_some());
         }
     }
 

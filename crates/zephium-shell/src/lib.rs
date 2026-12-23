@@ -27,12 +27,7 @@ pub use shell::{
 /// windows. Windows must keep dispatching native messages during that work.
 pub fn request_quit(cx: &mut gpui::App) {
     #[cfg(windows)]
-    {
-        zephium_host::cards::stop_view_construction(
-            &zephium_host::cards::ViewConstruction::current(),
-        );
-        cx.defer(|cx| cx.dispatch_action(&actions::Quit));
-    }
+    cx.defer(|cx| cx.dispatch_action(&actions::Quit));
     #[cfg(not(windows))]
     cx.quit();
 }

@@ -38,6 +38,21 @@ use super::permits::EventPermit;
 use crate::navigation_epoch::{NavigationActivity, NavigationEpochTracker};
 
 type SharedStore = Arc<dyn Store + Send + Sync>;
+
+// Only the named throwaway workspace in the reopen check needs download
+// history across processes. Private windows keep their own ephemeral ids.
+fn volatile_history(partition: Partition) -> bool {
+    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("quit")
+        && std::env::var_os("ZEPHIUM_CHECK_REOPEN").is_some()
+        && super::workflow::CHECK_PAGE
+            .get()
+            .is_some_and(|(id, _)| partition == Partition::Ephemeral(*id))
+    {
+        return false;
+    }
+    matches!(partition, Partition::Ephemeral(_))
+}
 type Notify = Arc<dyn Fn(ProfileId) + Send + Sync>;
 type Watch = Box<dyn Fn(ProfileId)>;
 struct DestinationReply(Option<Box<dyn FnOnce(Option<PathBuf>)>>);
@@ -484,7 +499,7 @@ impl Downloads {
         };
         let revision = record.revision;
         self.work.set(self.work.get() + 1);
-        if matches!(partition, Partition::Ephemeral(_)) {
+        if volatile_history(partition) {
             self.remember_volatile_cleanup(partition.profile(), &record);
             let _ = self
                 .sender
@@ -1059,7 +1074,7 @@ impl Downloads {
                         if self.stopping.get() {
                             // A late save must not refill the retry list cleared by quiesce.
                             transfer.retry = None;
-                            if !matches!(transfer.partition, Partition::Ephemeral(_)) {
+                            if !volatile_history(transfer.partition) {
                                 self.recovery
                                     .borrow_mut()
                                     .remember_stage(profile, &transfer.record);

@@ -182,6 +182,7 @@ impl Shell {
             D::Held => Got::Held,
             D::Completed => Got::Done,
             D::Cancelled => Got::Stopped,
+            D::Interrupted if cfg!(windows) => Got::Stopped,
             D::Failed | D::Interrupted => Got::Failed(
                 d.error
                     .map(zephium_host::downloads::message)
