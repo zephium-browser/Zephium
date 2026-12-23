@@ -378,15 +378,40 @@ fn reclaim_generation_with_scan(
             }
             Err(error) => return Err(error),
         }
-        match fs::remove_dir_all(&canonical) {
+        match remove_generation(&canonical) {
             Ok(()) => return Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => last_error = Some(error),
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     Err(last_error
         .unwrap_or_else(|| io::Error::other("WebView2 generation deletion did not complete")))
+}
+
+// Recursive deletion can encounter a locked file after deleting the marker
+// and process record. Keep both until every payload has been removed so the
+// next launch can still verify and retry the same generation.
+fn remove_generation(root: &Path) -> io::Result<()> {
+    for (index, entry) in fs::read_dir(root)?.enumerate() {
+        if index >= MAX_SCANNED_ENTRIES {
+            return Err(io::Error::other("too many runtime entries"));
+        }
+        let entry = entry?;
+        if entry.file_name() == GENERATION_MARKER || entry.file_name() == PROCESS_RECORD {
+            continue;
+        }
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path)?;
+        if is_reparse(&metadata) || metadata.file_type().is_symlink() {
+            return Err(io::Error::other("runtime entry changed during removal"));
+        }
+        if metadata.is_dir() {
+            fs::remove_dir_all(path)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+    }
+    fs::remove_dir_all(root)
 }
 
 /// Reclaims what earlier runs left in this root and measures what must stay.
@@ -1153,6 +1178,38 @@ mod tests {
             );
             next.cleanup_ticket().cleanup_after_proven_exit().unwrap();
         }
+    }
+
+    #[test]
+    fn a_locked_payload_preserves_same_boot_cleanup_authority() {
+        let temp = tempfile::tempdir().unwrap();
+        let left = unclean_run(
+            temp.path(),
+            RuntimeGenerationKind::RawPrivate,
+            Some(BROWSER),
+        );
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(left.root().join("private-data"))
+            .unwrap();
+        let launch = || {
+            RuntimeGeneration::prepare_private(
+                temp.path(),
+                NoLeftovers,
+                std::time::Duration::from_secs(2),
+            )
+            .unwrap()
+        };
+        let first = launch();
+        assert!(first.report().overdue.is_some());
+        assert!(left.root().join("private-data").exists());
+        first.cleanup_ticket().cleanup_after_proven_exit().unwrap();
+        drop(held);
+        let next = launch();
+        assert!(next.report().overdue.is_none());
+        assert!(!left.root().exists());
+        next.cleanup_ticket().cleanup_after_proven_exit().unwrap();
     }
 
     #[test]

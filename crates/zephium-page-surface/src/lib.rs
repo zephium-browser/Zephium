@@ -32,6 +32,8 @@ pub use platform::Veil;
 pub use platform::{EdgeSlide, MaterialCard, MaterialLayer};
 #[cfg(feature = "reveal")]
 pub use reveal::{Presented, Reveal};
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+pub use zephium_engine::erasure_check;
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub use zephium_engine::{
     check_extension_profile, page_reader::PageReadFailure, workflow::check_fixture,

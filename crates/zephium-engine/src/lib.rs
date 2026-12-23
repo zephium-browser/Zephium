@@ -18,6 +18,8 @@ mod data_kinds;
 #[cfg(all(target_os = "macos", feature = "native-agentic-work-resource-probe"))]
 mod diagnostics;
 mod erasure;
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+pub mod erasure_check;
 #[cfg(target_os = "macos")]
 pub use platform::macos::content_filter::{
     compile_piped_rules, prepare_rule_list, use_rule_helper, RULE_HELPER,

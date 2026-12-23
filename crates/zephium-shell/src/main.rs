@@ -160,8 +160,27 @@ fn main() -> Result<()> {
     }
     // The instance owns the profile now. No window or page may precede
     // recovery, including the opening frame of a temporary launch.
+    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    if checking && std::env::var("ZEPHIUM_CHECK_PART").as_deref() == Ok("erase") {
+        anyhow::ensure!(check && zephium_page_surface::erasure_check::arm());
+    }
     let storage = zephium_host::cards::EngineStorage::prepare(root.join("web-content"))
         .map_err(|_| anyhow::anyhow!("Could not secure private storage"))?;
+    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    if checking
+        && check
+        && let Ok(old) = std::env::var("ZEPHIUM_CHECK_LEFTOVER")
+    {
+        let id = zephium_core::ids::ProfileId::parse(&old)
+            .ok_or_else(|| anyhow::anyhow!("invalid check generation"))?;
+        let previous = storage.private_root().with_file_name(id.to_string());
+        anyhow::ensure!(previous != storage.private_root());
+        if previous.try_exists()? {
+            println!("PASS leftover retained before first window");
+        } else {
+            println!("PASS leftover erased before first window");
+        }
+    }
     let update_root = (!temporary && !cfg!(debug_assertions) && bundled()).then(|| root.clone());
     let (layout, initial) = tokio::sync::oneshot::channel();
     let fresh = temp.is_some() && !measuring;

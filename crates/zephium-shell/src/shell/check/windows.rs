@@ -10,6 +10,8 @@ use zephium_host::{contract::Ask, settings::SettingChange};
 
 #[cfg(windows)]
 mod band;
+#[cfg(windows)]
+mod erasure;
 mod extensions;
 mod leaving;
 #[cfg(windows)]
@@ -172,6 +174,13 @@ async fn walk_part(cx: &mut AsyncApp) -> Result<()> {
         }
     }
     match part().as_deref() {
+        #[cfg(windows)]
+        Some(which @ ("erase" | "erase-reopen" | "erase-locked")) => {
+            walk.erasure(which).await?;
+            record("native complete", true);
+            walk.cx.update(crate::request_quit);
+            Ok(())
+        }
         #[cfg(windows)]
         Some(which @ ("resume" | "private" | "notices" | "limits" | "band")) => {
             walk.front(0).await?;

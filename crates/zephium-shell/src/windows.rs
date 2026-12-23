@@ -200,7 +200,13 @@ impl Desktop {
                 &stop,
                 |reply| save.try_send(reply).is_ok(),
                 Duration::from_secs(2),
-                || std::process::abort(),
+                || {
+                    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+                    if zephium_page_surface::erasure_check::fault().is_some() {
+                        println!("PASS private watchdog stop");
+                    }
+                    std::process::abort()
+                },
             );
         });
         let cleanup_notice = storage.take_cleanup_notice();
@@ -273,7 +279,28 @@ impl Desktop {
         let owner = desktop.clone();
         cx.spawn(async move |cx| {
             if let Ok(reply) = requested.recv().await {
+                #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+                {
+                    use zephium_page_surface::erasure_check::{fault, Fault};
+                    match fault() {
+                        Some(Fault::SaveHangs) => {
+                            println!("PASS private save stalled");
+                            // Keep the sender alive until the watchdog stops us.
+                            std::future::pending::<()>().await;
+                        }
+                        Some(Fault::SaveFails) => {
+                            println!("PASS private save failed");
+                            let _ = reply.send(false);
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 let saved = cx.update(|cx| owner.save_before_stop(cx)).wait().await;
+                #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+                if saved && zephium_page_surface::erasure_check::fault().is_some() {
+                    println!("PASS private final save");
+                }
                 let _ = reply.send(saved);
             }
         })
@@ -1444,6 +1471,21 @@ impl Link {
             }
         })
         .await;
+        #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+        if self.private && zephium_page_surface::erasure_check::suspend() {
+            // Let the final position read finish before freezing the browser.
+            // The parent owns the handle throughout, even across our abort.
+            let ready = std::env::temp_dir().join("erasure-suspended");
+            println!("ERASE suspend");
+            let start = Instant::now();
+            while !ready.is_file() {
+                if start.elapsed() >= Duration::from_secs(3) {
+                    println!("FAIL private suspension");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
         self.host.borrow_mut().close_all();
         match writer {
             Some(w) => w.finish().await,

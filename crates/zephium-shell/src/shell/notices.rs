@@ -17,6 +17,10 @@ use super::Shell;
 /// Long enough to read twice.
 const STAYS: Duration = Duration::from_secs(8);
 
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+const CLEANUP_NOTICE: &str =
+    "Some private data could not be erased yet. Zephium will try again at the next start.";
+
 #[derive(Default)]
 pub(super) struct Notices {
     message: Option<(gpui::SharedString, Sign, gpui::Task<()>)>,
@@ -48,6 +52,10 @@ impl Shell {
         sign: Sign,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+        if &message[..] == CLEANUP_NOTICE {
+            println!("NOTICE {message}");
+        }
         let leaves = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(STAYS).await;
             let _ = this.update(cx, |this, cx| this.quiet(cx));
@@ -86,6 +94,13 @@ impl Shell {
             .message
             .as_ref()
             .map(|(words, sign, _)| (words.clone(), *sign));
+        #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+        if let Some((words, _)) = &said
+            && &words[..] == CLEANUP_NOTICE
+        {
+            static RENDERED: std::sync::Once = std::sync::Once::new();
+            RENDERED.call_once(|| println!("PASS cleanup notice rendered"));
+        }
         if unsaved.is_none() && said.is_none() {
             return None;
         }
