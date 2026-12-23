@@ -217,6 +217,12 @@ impl Walk<'_> {
                 px(at.origin.x + at.size.x * x as f32),
                 px(at.origin.y + at.size.y * y as f32),
             );
+            // A press beside the canvas would say nothing about the page.
+            let (from, to) = (view.origin, view.end());
+            ensure!(
+                (px(from.x)..px(to.x)).contains(&at.x) && (px(from.y)..px(to.y)).contains(&at.y),
+                "that part of the card is out of sight, at {at:?}"
+            );
             anyhow::Ok((card.id, at, s.pages.borrow().presented(card.id)))
         })??;
         if !live {

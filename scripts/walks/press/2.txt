@@ -21,7 +21,11 @@ escape
 expect page
 escape
 expect canvas
-# The same beside other pages.
+# The same beside other pages. The page left last is in the middle and the first
+# one has slid out of the window: the keyboard brings it back, still a picture.
 wait 1500
+key home
+wait 900
+expect asleep
 card 0.625 0.375
 expect named Square 2 1
