@@ -177,6 +177,7 @@ impl SessionLayer {
             listed: told.listed,
             tall: whole.then(zephium_ui::tokens::size::peek),
             answers,
+            own: None,
             scale,
         })
     }

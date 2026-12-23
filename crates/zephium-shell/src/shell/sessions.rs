@@ -10,11 +10,14 @@ mod live;
 mod menu;
 pub(super) mod model;
 mod near;
+mod programs;
 mod start;
 mod turns;
 mod whole;
 mod words;
 
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub(super) use asks::Pick;
 pub use layer::SessionIntent;
 pub(super) use layer::SessionLayer;
 pub(super) use model::{known, Work};
@@ -68,8 +71,11 @@ pub(super) struct Working {
     /// How each stands in the sidebar.
     pub(super) rows: HashMap<CardId, Told>,
     folder: Option<std::path::PathBuf>,
+    /// What connected programs ask about their work.
+    pub(super) programs: programs::Programs,
     /// Those that wait until another is done in their folder.
     held: Vec<turns::Held>,
+    real: turns::Real,
     /// How the last one of each maker was set, for the next.
     set: Vec<(protocol::Provider, Set)>,
     names: files::Names,

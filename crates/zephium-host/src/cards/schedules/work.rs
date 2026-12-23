@@ -128,6 +128,9 @@ impl Schedules {
                     .map(|_| ())
                     .map_err(|e| match e {
                         Error::Capacity => Refusal::Busy,
+                        Error::Conflict => {
+                            Refusal::Said("There may be a key in its notes. Leave them out")
+                        }
                         Error::Invalid => Refusal::Said("Check the agent and its working folder"),
                         _ => Refusal::Said("The coding agent could not start"),
                     })

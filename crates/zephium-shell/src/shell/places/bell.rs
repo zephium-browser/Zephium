@@ -454,6 +454,9 @@ impl Shell {
         if let Some(steps) = need.plan.and_then(|id| self.render_plan(id, cx)) {
             row = row.holds(steps);
         }
+        if let Some(asked) = need.asked.and_then(|run| self.program_card(run, cx)) {
+            row = row.holds(asked);
+        }
         if let Some(opens) = need.opens {
             row = row.on_press(press(opens));
         }

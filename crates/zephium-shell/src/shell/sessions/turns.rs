@@ -1,7 +1,9 @@
 //! Two agents in one folder write over each other. So a person is told before
 //! a second one starts, and may let it wait for the first.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use zephium_core::product::{Along, Doer, ResourceId};
 
 use zephium_ui::parts::answer::{self as look, Scale};
 use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Typed as _};
@@ -13,7 +15,14 @@ use super::*;
 /// One that starts as soon as another is done.
 pub(super) struct Held {
     after: CardId,
-    start: Starting,
+    folder: PathBuf,
+    begins: Begins,
+}
+
+enum Begins {
+    Session(Box<Starting>),
+    /// A task that is given away then.
+    Task(ResourceId, SharedString, Doer, Vec<Along>),
 }
 
 /// The same, as it stands below the one it waits for.
@@ -23,28 +32,44 @@ pub(in crate::shell) struct Next {
     words: SharedString,
 }
 
+/// Folders as they really are, looked up once: this is asked while drawing.
+#[derive(Default)]
+pub(super) struct Real(std::cell::RefCell<HashMap<PathBuf, PathBuf>>);
+
+impl Real {
+    fn of(&self, folder: &Path) -> PathBuf {
+        if let Some(known) = self.0.borrow().get(folder) {
+            return known.clone();
+        }
+        let real = folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
+        let known = (folder.to_owned(), real.clone());
+        self.0.borrow_mut().extend([known]);
+        real
+    }
+}
+
 /// Whether what one writes can be in the way of the other.
 fn meets(one: &Path, other: &Path) -> bool {
-    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
-    let (one, other) = (real(one), real(other));
     one.starts_with(&other) || other.starts_with(&one)
 }
 
 impl Shell {
     /// Who is at work in this folder now, and at what.
-    pub(super) fn works_in(
+    pub(in crate::shell) fn works_in(
         &self,
         folder: &Path,
         cx: &gpui::App,
     ) -> Option<(CardId, SharedString, SharedString)> {
         let layer = self.session_layer.read(cx);
+        let real = &self.working.real;
+        let folder = real.of(folder);
         let mut works = layer.works.iter();
         works.find_map(|work| {
             let live = self.working.live.get(&work.card);
             let there = work.root.as_deref();
             let there = there.or_else(|| live.and_then(|l| l.folder.as_deref()))?;
             let busy = work.works() || work.request().is_some();
-            (busy && meets(there, folder)).then(|| {
+            (busy && meets(&real.of(there), &folder)).then(|| {
                 let title = super::field::clip(&work.title);
                 (work.card, work.who.clone(), title.into())
             })
@@ -53,32 +78,75 @@ impl Shell {
 
     /// Lets it wait for the one that is at work there.
     pub(super) fn hold_start(&mut self, start: Starting, after: CardId, cx: &mut Context<Self>) {
-        self.working.held.push(Held { after, start });
+        self.working.held.push(Held {
+            after,
+            folder: start.folder.clone(),
+            begins: Begins::Session(Box::new(start)),
+        });
         self.tell_held(cx);
     }
 
+    /// The same for a task that goes to an agent.
+    pub(in crate::shell) fn hold_task(
+        &mut self,
+        after: CardId,
+        (task, title): (ResourceId, SharedString),
+        doer: Doer,
+        without: Vec<Along>,
+        cx: &mut Context<Self>,
+    ) {
+        let Doer::Coding { folder, .. } = &doer else {
+            return;
+        };
+        self.working.held.push(Held {
+            after,
+            folder: folder.clone(),
+            begins: Begins::Task(task, title, doer, without),
+        });
+        self.notice("It starts as soon as the other one is done.", cx);
+        self.tell_held(cx);
+    }
+
+    fn begin_held(&mut self, held: Held, cx: &mut Context<Self>) {
+        match held.begins {
+            Begins::Session(start) => self.launch_session(*start, cx),
+            Begins::Task(task, _, doer, without) => self.give_parts(task, doer, without, cx),
+        }
+    }
+
+    fn next_one(&self, held: &Held) -> Option<Next> {
+        Some(match &held.begins {
+            Begins::Session(start) => Next {
+                provider: start.provider.clone(),
+                words: start.words.clone().into(),
+            },
+            Begins::Task(_, title, doer, _) => Next {
+                provider: zephium_host::cards::outside::handed::agent(doer)?,
+                words: title.clone(),
+            },
+        })
+    }
+
     fn tell_held(&mut self, cx: &mut Context<Self>) {
-        let held = &self.working.held;
+        let held = self.working.held.iter();
+        let held = held.filter_map(|h| Some((h.after, self.next_one(h)?)));
+        let held: Vec<_> = held.collect();
         self.session_layer.update(cx, |l, cx| {
             for work in &mut l.works {
-                let mine = held.iter().filter(|h| h.after == work.card);
-                let next = |h: &Held| Next {
-                    provider: h.start.provider.clone(),
-                    words: h.start.words.clone().into(),
-                };
-                work.next = mine.map(next).collect();
+                let mine = held.iter().filter(|h| h.0 == work.card);
+                work.next = mine.map(|h| h.1.clone()).collect();
             }
             cx.notify();
         });
         cx.notify();
     }
 
-    fn take_held(&mut self, card: CardId, n: usize, cx: &mut Context<Self>) -> Option<Starting> {
+    fn take_held(&mut self, card: CardId, n: usize, cx: &mut Context<Self>) -> Option<Held> {
         let mut each = self.working.held.iter().enumerate();
         let (at, _) = each.by_ref().filter(|(_, h)| h.after == card).nth(n)?;
         let held = self.working.held.remove(at);
         self.tell_held(cx);
-        Some(held.start)
+        Some(held)
     }
 
     /// The person does not want it to wait any longer, or not to start.
@@ -89,10 +157,10 @@ impl Shell {
         begins: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(start) = self.take_held(card, n, cx)
+        if let Some(held) = self.take_held(card, n, cx)
             && begins
         {
-            self.launch_session(start, cx);
+            self.begin_held(held, cx);
         }
     }
 
@@ -100,12 +168,17 @@ impl Shell {
     pub(super) fn start_held(&mut self, cx: &mut Context<Self>) {
         while !self.working.starting {
             let mut held = self.working.held.iter();
-            let Some(at) = held.position(|h| self.works_in(&h.start.folder, cx).is_none()) else {
+            let Some(at) = held.position(|h| self.works_in(&h.folder, cx).is_none()) else {
                 return;
             };
             let held = self.working.held.remove(at);
             self.tell_held(cx);
-            self.launch_session(held.start, cx);
+            let task = matches!(held.begins, Begins::Task(..));
+            self.begin_held(held, cx);
+            // It is at work a moment later, and only then in the way.
+            if task {
+                return;
+            }
         }
     }
 

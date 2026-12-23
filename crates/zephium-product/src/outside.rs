@@ -204,6 +204,7 @@ impl Connection {
 
 pub mod asks;
 mod conversation;
+pub mod handed;
 pub use conversation::*;
 pub mod words;
 
@@ -387,6 +388,45 @@ impl Worker<'_> {
         })
     }
 
+    /// A task as it goes to the agent it was given to.
+    fn handed(
+        &self,
+        scope: Scope,
+        task: ResourceId,
+        without: &[Along],
+    ) -> Result<(String, Vec<Selected>), Error> {
+        let View::Task(task) = self.read(scope, Query::TaskDetail(task))? else {
+            return Err(Error::Missing);
+        };
+        let mut words = handed::words(&task, without);
+        let mut selected = vec![];
+        let mut lost = false;
+        let cards = task.context.cards.iter();
+        for card in cards.filter(|c| !without.contains(&Along::Card(**c))) {
+            let one = self.card(scope, *card).map(|item| Selected {
+                card: *card,
+                changed: item.changed,
+                quote: None,
+            });
+            // It may be gone, or be more than an agent may be given.
+            let fits = |one: &Selected| {
+                let alone = std::slice::from_ref(one);
+                self.input(scope, String::from("one"), alone, None).is_ok()
+            };
+            match one.ok().filter(fits) {
+                Some(one) if selected.len() < MAX_CONTEXT_ITEMS => selected.push(one),
+                _ => lost = true,
+            }
+        }
+        if lost {
+            words.push_str("\n\n(Something that belongs to this could not be given along.)");
+        }
+        // Told apart from a folder that is gone: the person can mend this.
+        safe(&words, 16384)
+            .then_some((words, selected))
+            .ok_or(Error::Conflict)
+    }
+
     fn start_session(
         &mut self,
         scope: Scope,
@@ -396,10 +436,11 @@ impl Worker<'_> {
         offered: Option<Vec<ResourceId>>,
         token: Option<ResourceId>,
     ) -> Result<(Session, Prompt), Error> {
-        let title = if words.contains("://") {
+        let first = words.lines().next().unwrap_or_default();
+        let title = if first.contains("://") {
             "Coding session".into()
         } else {
-            words.chars().take(128).collect::<String>()
+            first.chars().take(128).collect::<String>()
         };
         let input = self.input(scope, words, &selected, offered.as_deref())?;
         let cards = selected.iter().map(|s| s.card).collect();
@@ -709,9 +750,15 @@ impl Sessions {
     }
 
     pub async fn assigned(&mut self, job: Dispatch) -> Result<Session, Error> {
+        let (scope, task) = (job.scope, job.item.task);
+        let without = job.item.assignment.without;
         let Doer::Coding { agent, folder } = job.item.assignment.doer else {
             return Err(Error::Invalid);
         };
+        let (words, selected) = self
+            .product
+            .on_worker(move |w| w.handed(scope, task, &without))
+            .await?;
         let provider = serde_json::from_str(&agent).map_err(|_| Error::Invalid)?;
         let spec = agent::StartSpec {
             id: session_id(&job.token.to_string())?,
@@ -730,7 +777,8 @@ impl Sessions {
             job.scope,
             spec,
             Message {
-                words: job.item.title,
+                words,
+                selected,
                 ..Default::default()
             },
             false,

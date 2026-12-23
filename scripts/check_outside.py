@@ -151,13 +151,22 @@ def evening(out):
                 doing, state, last = ends[title]
                 run = z("take", row.split()[0], *where, name=name).splitlines()[-1].split()[0]
                 z("report", "working", doing, "--run", run, *where, name=name)
-                if state != "working":
+                if state == "needs":
+                    told = z("report", state, last, "--choice", "Keep it open", "--choice", "Close it",
+                             "--run", run, *where, name=name)
+                    asked = (run, re.search(r"^\s*(\w+)  question", told, re.M)[1], name)
+                elif state != "working":
                     z("report", state, last, "--run", run, *where, name=name)
                 taken.add(title)
         z.check("every program took its own", taken == set(ends))
+        (out / "evening-done").touch()
+        run, question, name = asked
+        said = z("collect", run, question, "--wait", *where, name=name)
+        z.check("the program collects the answer", "Close it" in said)
     except (AssertionError, IndexError, StopIteration, TypeError, ValueError, subprocess.SubprocessError) as why:
         print("SEEN evening", str(why)[:200], flush=True)
         z.check("evening errands", False)
     finally:
         (out / "evening-done").touch()
+        (out / "evening-collected").touch()
     return z.results

@@ -48,7 +48,17 @@ impl<H: Capture> Check<'_, H> {
             }
         })?;
         self.pause(200).await;
-        self.says(words).await?;
+        // With others at work there it is said again that it shall start.
+        self.update(|s, w, cx| {
+            s.open_words(w, cx);
+            s.set_field(words.into(), w, cx);
+        })?;
+        self.pause(60).await;
+        self.key(if cfg!(target_os = "macos") {
+            "cmd-enter"
+        } else {
+            "ctrl-enter"
+        })?;
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(10) {
             let real = self.shell.read_with(self.cx, |s, cx| {
@@ -62,6 +72,128 @@ impl<H: Capture> Check<'_, H> {
             self.pause(20).await;
         }
         anyhow::bail!("it did not start")
+    }
+
+    /// Another one in the same folder is told of, and waits for its turn.
+    async fn second_waits(&mut self, first: CardId) -> Result<()> {
+        self.look_at(1., false)?;
+        self.update(|s, w, cx| s.choose_session(Some(first), w, cx))?;
+        self.says("stream the dates").await?;
+        let folder = self.out.join("reading-list");
+        self.update(|s, w, cx| {
+            s.begin_session(Provider::Claude, w, cx);
+            if let Some(new) = &mut s.working.new {
+                new.folder = Some(folder);
+            }
+            s.open_words(w, cx);
+            s.set_field("Count the entries".into(), w, cx);
+        })?;
+        self.pause(700).await;
+        self.picture("sessions-20-meets", None).await?;
+        let before = self
+            .shell
+            .read_with(self.cx, |s, cx| s.session_layer.read(cx).works.len())?;
+        self.key("enter")?;
+        self.sees("the second waits", 3, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            layer.works.len() == before && layer.work(first).is_some_and(|w| w.next.len() == 1)
+        })
+        .await?;
+        self.pause(500).await;
+        self.picture("sessions-21-next", None).await?;
+        self.sees("the second starts after the first", 60, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            let new = layer.works.iter().any(|w| w.title == "Count the entries");
+            new && layer.work(first).is_some_and(|w| w.next.is_empty())
+        })
+        .await?;
+        self.sees("both ready", 20, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            layer.works.iter().all(|w| !w.works())
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// A task goes to an agent with what belongs to it, and without what the
+    /// person took out.
+    async fn task_goes(&mut self, first: CardId) -> Result<()> {
+        use crate::shell::places::Panel;
+        use zephium_core::product as p;
+        let page = self
+            .shell
+            .read_with(self.cx, |s, cx| s.session_layer.read(cx).work(first)?.page)?;
+        let folder = self.out.join("reading-list");
+        let id = p::ResourceId::generate();
+        self.update(|s, w, cx| {
+            let step = |title: &str| zephium_core::tasks::TaskStep {
+                id: p::ResourceId::generate().to_string(),
+                title: title.into(),
+                completed: false,
+            };
+            let task = p::Task {
+                plan: Box::new(p::TaskPlan {
+                    steps: vec![step("Give every entry a day"), step("Say which have none")],
+                    ..Default::default()
+                }),
+                id,
+                title: "Name the entries without a day".into(),
+                notes: "The day stands in the first line of each file. Guess nothing.".into(),
+                due: Some(s.today()),
+                due_time: None,
+                deadline: None,
+                repeat: None,
+                project: None,
+                context: p::TaskContext {
+                    owner: p::Owner::Person,
+                    workspace: s.workspace(),
+                    cards: page.into_iter().collect(),
+                    source: None,
+                    watch: None,
+                },
+                state: p::TaskState::Ready,
+                run: false,
+                review: false,
+            };
+            s.commit_plan(p::PlannerEdit::Add(vec![task], None), cx);
+            s.show_panel(Some(Panel::Tasks), cx);
+            s.focus_canvas(w, cx);
+        })?;
+        self.sees("the task is there", 10, |s, _| {
+            s.store.state.attention.tasks.contains_key(&id)
+        })
+        .await?;
+        self.pause(600).await;
+        self.update(|s, w, cx| {
+            let agent = String::from("{\"kind\":\"claude\"}");
+            s.offer_task(id, p::Doer::Coding { agent, folder }, w, cx)
+        })?;
+        self.sees("the task is open", 5, |s, _| s.places.task_open())
+            .await?;
+        self.pause(700).await;
+        self.picture("sessions-22-gives", None).await?;
+        self.update(|s, _, cx| s.leave_out(p::Along::Steps, true, cx))?;
+        self.pause(300).await;
+        self.picture("sessions-23-without", None).await?;
+        self.update(|s, _, cx| s.give_offered(false, cx))?;
+        self.sees("the agent has what was given", 20, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            let mut told = layer.works.iter().filter_map(|w| Some(w.asked()?.0));
+            told.any(|t| t.contains("Guess nothing.") && !t.contains("Say which have none"))
+        })
+        .await?;
+        self.pause(700).await;
+        self.picture("sessions-24-given", None).await?;
+        self.update(|s, w, cx| {
+            s.show_panel(None, cx);
+            s.focus_canvas(w, cx);
+        })?;
+        self.sees("the given task is ready", 20, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            layer.works.iter().all(|w| !w.works())
+        })
+        .await?;
+        Ok(())
     }
 
     fn ready(s: &Shell, cx: &gpui::App, card: CardId) -> bool {
@@ -449,6 +581,9 @@ impl<H: Capture> Check<'_, H> {
             layer.works.iter().all(|w| !w.works())
         })
         .await?;
+
+        self.second_waits(a).await?;
+        self.task_goes(a).await?;
 
         // A narrow window.
         let was = self.cx.update(|w, _| {

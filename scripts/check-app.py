@@ -391,7 +391,7 @@ PARTS = {
     ),
     "evening": (
         "programs let in", "work given away", "work reported", "work is one day",
-        "only the question waits", "looked at and done", "taken back",
+        "only the question waits", "answered from the task", "looked at and done", "taken back",
     ),
     "watch": (
         "watch saved", "watch baseline", "watch changed", "watch seen",
@@ -434,7 +434,8 @@ PARTS = {
         "works again", "stopped", "a question", "chosen", "asks to delete", "refused",
         "asks to test", "the same is not asked again", "more than the same is asked", "asks to change",
         "no yes to what is not shown", "answered where all is shown", "many steps done", "limit reached",
-        "it quit", "goes on after it quit", "five at once", "all ready", "still there",
+        "it quit", "goes on after it quit", "five at once", "all ready",
+        "the second waits", "the second starts after the first", "the agent has what was given", "still there",
     ),
     "live": (
         "live search 1",

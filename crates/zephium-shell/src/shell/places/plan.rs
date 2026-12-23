@@ -221,6 +221,7 @@ mod tests {
                 doer: Doer::Zephium,
                 review: true,
                 start_ms: None,
+                without: vec![],
             },
             after,
         };

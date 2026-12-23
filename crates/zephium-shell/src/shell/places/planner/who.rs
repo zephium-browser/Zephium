@@ -130,6 +130,17 @@ impl Shell {
         doer: p::Doer,
         cx: &mut Context<Self>,
     ) {
+        self.give_parts(id, doer, vec![], cx)
+    }
+
+    /// The same, without some of its parts.
+    pub(in crate::shell) fn give_parts(
+        &mut self,
+        id: ResourceId,
+        doer: p::Doer,
+        without: Vec<p::Along>,
+        cx: &mut Context<Self>,
+    ) {
         let start_ms = self
             .about(id)
             .and_then(|t| {
@@ -142,13 +153,17 @@ impl Shell {
             review: doer != p::Doer::Person,
             doer,
             start_ms,
+            without,
         };
         self.keep_opened(cx);
         self.commit_plan(Edit::Assign(id, given), cx);
     }
 
-    fn hand(&mut self, what: Whose, doer: p::Doer, cx: &mut Context<Self>) {
+    fn hand(&mut self, what: Whose, doer: p::Doer, w: &mut Window, cx: &mut Context<Self>) {
         match what {
+            Whose::Task(id) if matches!(doer, p::Doer::Coding { .. }) => {
+                self.offer_task(id, doer, w, cx)
+            }
             Whose::Task(id) => self.give_to(id, doer, cx),
             Whose::Step(plan, at) => self.change_plan(plan, cx, |steps| {
                 if let Some(step) = steps.get_mut(at) {
@@ -178,10 +193,10 @@ impl Shell {
                 return;
             };
             let Some(folder) = paths.pop() else { return };
-            let _ = weak.update(cx, |s, cx| {
+            let _ = weak.update_in(cx, |s, w, cx| {
                 if s.store.scope().0 == scope {
                     let agent = coder.agent;
-                    s.hand(what, p::Doer::Coding { agent, folder }, cx);
+                    s.hand(what, p::Doer::Coding { agent, folder }, w, cx);
                 }
             });
         })
@@ -204,8 +219,8 @@ impl Shell {
             let on = now.as_ref().unwrap_or(&p::Doer::Person) == &doer;
             let face = self.doer_face(&self.doer(&doer, id));
             let mine = doer == p::Doer::Person;
-            let item = self.item(key, name, cx, move |s, _, cx| {
-                s.hand(what, doer.clone(), cx)
+            let item = self.item(key, name, cx, move |s, w, cx| {
+                s.hand(what, doer.clone(), w, cx)
             });
             let item = if mine {
                 item.sign(Sign::Person)
@@ -333,9 +348,16 @@ impl Shell {
         }
         let at = At::of(item.state);
         let face = self.doer_face(&self.doer(doer, item.run.unwrap_or(id)));
-        let says = says(item);
+        let asked = self.asked_by_program(id);
+        let card = self.program_card(id, cx);
+        let says = match asked.map(|q| (self.program_name(q.client), q.answered)) {
+            Some((who, true)) => format!("{who} gets your answer when it looks here next"),
+            Some((who, false)) => format!("{who} asks you"),
+            None => says(item).to_owned(),
+        };
         let line = item.line.trim();
-        let line = (!line.is_empty() && line != item.title).then(|| line.to_owned());
+        let line =
+            (asked.is_none() && !line.is_empty() && line != item.title).then(|| line.to_owned());
         let run = item.run;
         let press = |key: &'static str, name: &'static str, main: bool| {
             let kind = if main {
@@ -365,6 +387,7 @@ impl Shell {
             .on_press(act(cx, move |s, _, cx| s.give_to(id, p::Doer::Person, cx)));
         let mut buttons = Vec::new();
         match at {
+            _ if asked.is_some() => buttons.push(Some(back)),
             At::Asks => buttons.extend([show("Answer", true), Some(back)]),
             At::Ready => {
                 let done = press("who-done", "It’s done", true)
@@ -380,8 +403,9 @@ impl Shell {
             At::Planned | At::Working => buttons.extend([show("Show the work", false), Some(back)]),
         }
         // A button without a ground begins where its word does.
-        let raised =
-            matches!(at, At::Ready | At::Failed | At::Stopped) || at == At::Asks && run.is_some();
+        let raised = asked.is_none()
+            && (matches!(at, At::Ready | At::Failed | At::Stopped)
+                || at == At::Asks && run.is_some());
         let words = gpui::div()
             .flex()
             .flex_col()
@@ -417,6 +441,7 @@ impl Shell {
                         .child(work::mark(&face, at, size::icon_m(), &look))
                         .child(words),
                 )
+                .children(card.map(|card| gpui::div().py(space::s4()).child(card)))
                 .child(
                     gpui::div()
                         .flex()

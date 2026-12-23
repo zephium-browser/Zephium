@@ -58,7 +58,7 @@ pub(in crate::shell) struct Work {
     /// It waited so long for an answer that it gave up.
     pub(super) outlasted: bool,
     /// What starts in the same folder once this is done.
-    pub(super) next: Vec<super::turns::Next>,
+    pub(in crate::shell) next: Vec<super::turns::Next>,
     /// What it is told once it is done with this.
     pub queued: Vec<SharedString>,
     /// On its way to it, and seen at once.

@@ -141,6 +141,9 @@ pub(super) fn mark(doer: &Face, at: At, side: Pixels, look: &Look) -> AnyElement
     }
 }
 
+/// So many questions of connected programs are read at once.
+const ASKING: usize = 16;
+
 /// When the person was last away, so that they can be told what they missed.
 #[derive(Default)]
 pub(super) struct Work {
@@ -385,6 +388,7 @@ impl Shell {
         ) else {
             return;
         };
+        let outside = self.connected.outside.clone();
         let other = shown.and_then(|day| Some((day, midnight(day)?, midnight(day.add_days(1)?)?)));
         self.work.read = Some(cx.spawn(async move |weak, cx| {
             let time = |from, until| {
@@ -396,6 +400,26 @@ impl Shell {
                 link.work(p::WorkRead::Given(from))
             });
             let (spans, given) = futures_util::future::join(time(from, until), given).await;
+            // Whoever does it from outside may have asked something.
+            let mut asking = Vec::new();
+            if let Ok(p::WorkView::Time(page)) = &spans {
+                let asks = |span: &&p::WorkSpan| {
+                    matches!(span.doer, p::Doer::Offered(_))
+                        && matches!(span.state, WorkState::NeedsYou | WorkState::Paused)
+                };
+                let rows = page.rows.iter().filter(asks);
+                let runs = rows.filter_map(|span| match span.source {
+                    p::Proof::Run(run) => Some(run),
+                    _ => None,
+                });
+                asking.extend(runs.take(ASKING));
+            }
+            let mut asked = Vec::new();
+            if let Some(outside) = outside {
+                for run in asking {
+                    asked.extend(outside.question(scope, run).await.ok().flatten());
+                }
+            }
             let other = match other {
                 Some((day, from, until)) => time(from, until).await.ok().map(|view| (day, view)),
                 None => None,
@@ -410,6 +434,7 @@ impl Shell {
                     return;
                 };
                 s.work.spans = page.rows;
+                s.set_program_questions(asked);
                 if let Ok(p::WorkView::Plan(page, _)) = given {
                     s.work.given = page.rows;
                 }
