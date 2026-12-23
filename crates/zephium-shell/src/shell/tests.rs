@@ -1441,7 +1441,7 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
             })?;
             // Where the talk comes to rest, not on its way in.
             for _ in 0..40 {
-                b.cx.advance_clock(std::time::Duration::from_millis(16));
+                b.cx.advance_clock(std::time::Duration::from_secs_f64(1. / 60.));
                 b.cx.run_until_parked();
                 draw(b)?;
             }
