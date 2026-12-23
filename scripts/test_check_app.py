@@ -17,6 +17,59 @@ spec = importlib.util.spec_from_file_location("check_app", Path(__file__).with_n
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 quit_check = check.check_quit
+import check_native
+
+
+class Native(unittest.TestCase):
+    def test_quit_needs_real_evidence_speed_and_no_surviving_process(self):
+        steps = "".join(f"PASS {step}\n" for step in quit_check.required("early"))
+        row = quit_check.Result("early", 0, False, .25, steps, elapsed=10.24)
+        self.assertTrue(check_native.quit_ok(row, 0))
+        self.assertFalse(check_native.quit_ok(row, 1))
+        row.elapsed = 10.25
+        self.assertFalse(check_native.quit_ok(row, 0))
+        row.seconds = 1
+        self.assertFalse(check_native.quit_ok(row, 0))
+        row.seconds, row.elapsed, row.log = .25, 1, "PASS clean quit\n"
+        self.assertFalse(check_native.quit_ok(row, 0))
+
+    def test_press_needs_a_delegate_and_the_page_returning(self):
+        log = ["PASS " + name for name in (*check_native.STEPS["notices"], "native complete", "clean quit")]
+        self.assertFalse(check_native.verdict("notices", log))
+        for line in log:
+            self.assertTrue(check_native.verdict("notices", [x for x in log if x != line]))
+        self.assertTrue(check_native.verdict("notices", [*log, "FAIL stale"]))
+        self.assertTrue(check_native.verdict("banner", log))
+
+    def test_native_fixture_only_releases_the_background_page_for_its_owner(self):
+        with tempfile.TemporaryDirectory() as temp:
+            world = check.check_windows.World(Path(temp), "quiet" + "a" * 24, "b" * 32)
+            site = check_native.fixtures(check.Site, world)
+            with check.environment(Path(temp), site_type=site) as env:
+                def get(path, headers=None):
+                    with closing(http.client.HTTPConnection("127.0.0.1", int(env["ZEPHIUM_CHECK_PORT"]),
+                                                            timeout=3)) as connection:
+                        connection.request("GET", path, headers=headers or {})
+                        response = connection.getresponse()
+                        return response.status, response.read()
+                self.assertEqual(get("/check/notify")[0], 403)
+                self.assertFalse(world.release.is_set())
+                self.assertEqual(get("/check/notify", {"X-Check": world.token}), (200, b"ready"))
+                self.assertEqual(get("/wait-for-background"), (200, b"ready"))
+                self.assertIn(world.mark.encode(), get("/" + world.mark)[1])
+                self.assertIn(b"Notification.requestPermission", get("/workflow")[1])
+                self.assertIn(b"Walking map", get("/quit/twelve/11")[1])
+
+    @unittest.skipUnless(os.name == "nt", "Windows job objects")
+    def test_job_sees_descendant_after_its_parent_exits(self):
+        import quit_windows
+        code = ("import subprocess,sys; "
+                "subprocess.Popen([sys.executable,'-S','-c','import time; time.sleep(20)'],"
+                "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)")
+        with quit_windows.tree([sys.executable, "-S", "-c", code], os.environ) as (app, active):
+            self.assertEqual(app.wait(timeout=8), 0)
+            self.assertEqual(active(), 1)
+            app.stdout.close()
 
 
 class Launch(unittest.TestCase):

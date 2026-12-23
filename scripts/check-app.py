@@ -130,6 +130,21 @@ class Site(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == "/quit/loading/0":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", "65536")
+            self.end_headers()
+            self.wfile.write(b"<title>Still loading</title><p>Walking map</p>" + b" " * 4096)
+            self.wfile.flush()
+            self.connection.settimeout(60)
+            try:
+                self.connection.recv(1)
+            except OSError:
+                pass
+            return
+        if re.fullmatch(r"/quit/(one|twelve)/[0-9]{1,2}", self.path):
+            return self.html(b"<title>Walking map</title><main>Coastal path</main>")
         title = {"/link": "Coastal journal", "/window": "Walking map"}.get(self.path)
         # Signing out leads to the form at the one address that readers and
         # recorders may look at here.
@@ -532,12 +547,15 @@ def main():
     out = Path(os.getenv("ZEPHIUM_CHECK_ROOT", base)).resolve() / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     out.mkdir(mode=0o700, parents=True)
     binary = ROOT / "target" / profile / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
+    only = os.getenv("ZEPHIUM_CHECK_ONLY")
+    if os.name == "nt" and only and only.startswith("native-"):
+        import check_native
+        return check_native.run(binary, out, only.removeprefix("native-"), environment, Site)
     if os.getenv("ZEPHIUM_CHECK_SAVE_SEARCHES") == "1" and os.getenv("ZEPHIUM_CHECK_ONLY") != "quit":
         cases = ROOT / "crates/zephium-search/tests/fixtures/journeys.tsv"
         rows = cases.read_text(encoding="utf-8").splitlines()[27:]
         os.environ["ZEPHIUM_CHECK_SEARCHES"] = "|".join(row.split("\t")[0] for row in rows)
         return run(binary, out)
-    only = os.getenv("ZEPHIUM_CHECK_ONLY")
     if only == "windows":
         passes, failures = check_windows.verdict(check_windows.run(binary, out, Site))
         print(out, f"{len(passes)} passed", *(f"\n- {name}" for name in failures))
@@ -587,12 +605,16 @@ def wait(app, deadline, sample, scenes):
 
 
 @contextmanager
-def environment(out, *, camera=True, quit_kind=None):
-    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, \
+def environment(out, *, camera=True, quit_kind=None, site_type=Site):
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), site_type) as site, \
             http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as other:
         site.agent_tick = out / "agent-tick"
         site.slow_journal = quit_kind in ("download", "all")
         env = dict(os.environ, GPUI_A11Y_ACTIVE="1", ZEPHIUM_CHECK_OTHER_PORT=str(other.server_port), ZEPHIUM_CHECK_PORT=str(site.server_port), ZEPHIUM_CHECK_OUT=str(out))
+        if env.get("ZEPHIUM_CHECK_ONLY", "").startswith("native-"):
+            for name in ("ZEPHIUM_CHECK_ERRANDS", "ZEPHIUM_MODEL_ORIGIN", "ZEPHIUM_CHECK_PROXIES",
+                         "ZEPHIUM_CHECK_PART", "ZEPHIUM_CHECK_SEARCHES", "ZEPHIUM_CHECK_LIVE_ONLY"):
+                env.pop(name, None)
         if quit_kind:
             for name in ("ZEPHIUM_MODEL_ORIGIN", "ZEPHIUM_CHECK_PART", "ZEPHIUM_CHECK_SEARCHES",
                          "ZEPHIUM_CHECK_LIVE_ONLY", "ZEPHIUM_CHECK_SAVE_SEARCHES", "ZEPHIUM_CHECK_PROXIES"):

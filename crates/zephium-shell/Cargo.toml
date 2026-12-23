@@ -18,6 +18,7 @@ path = "src/main.rs"
 measure = ["zephium-page-surface/measure", "zephium-ui/measure", "dep:mach2", "dep:rusqlite", "gpui/profiler", "gpui/test-support", "gpui_platform/text-system"]
 measure-overlay = ["measure", "dep:serde_json", "zephium-page-surface/measure-overlay"]
 check-app = [
+    "zephium-host/notice-check",
     "dep:serde", "dep:serde_json",
     "zephium-page-surface/check-app",
     "zephium-host/watch-check", "zephium-host/migration-check",

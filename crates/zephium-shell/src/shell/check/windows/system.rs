@@ -135,6 +135,17 @@ pub(in crate::shell::check) fn foreground(
 }
 
 #[cfg(windows)]
+pub(super) fn iconic(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<bool> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn IsIconic(hwnd: isize) -> i32;
+    }
+    let (hwnd, _) = native(handle, cx)?;
+    // SAFETY: query just the live window owned by the check.
+    Ok(unsafe { IsIconic(hwnd) } != 0)
+}
+
+#[cfg(windows)]
 fn native(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(isize, f64)> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     handle.update(cx, |_, window, _| {

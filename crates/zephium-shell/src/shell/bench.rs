@@ -36,6 +36,20 @@ impl Bench {
         done: impl Fn(&Shell) -> bool,
     ) -> anyhow::Result<()> {
         let start = std::time::Instant::now();
+        #[cfg(windows)]
+        let mut start = start;
+        // The Windows writer runs on real threads and commits each edit to a
+        // FULL synchronous WAL. Track only tickets present at entry. Neither
+        // repaints, retries nor new background work can renew the watchdog.
+        #[cfg(windows)]
+        let mut pending = self.read(|s| s.store.link.feeds().pending.clone());
+        #[cfg(windows)]
+        let mut outstanding: Vec<_> = pending
+            .borrow_and_update()
+            .entries
+            .iter()
+            .map(|p| p.ticket)
+            .collect();
         loop {
             self.cx.run_until_parked();
             self.cx
@@ -44,8 +58,33 @@ impl Bench {
             if self.read(&done) {
                 return Ok(());
             }
-            anyhow::ensure!(start.elapsed() < Duration::from_secs(20), "did not settle");
-            std::thread::yield_now();
+            #[cfg(windows)]
+            {
+                let before = outstanding.len();
+                {
+                    let state = pending.borrow();
+                    outstanding.retain(|ticket| state.entries.iter().any(|p| p.ticket == *ticket));
+                }
+                if outstanding.len() < before {
+                    start = std::time::Instant::now();
+                }
+                anyhow::ensure!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "did not settle ({} original saves left, {} cards, {} callbacks)",
+                    outstanding.len(),
+                    self.read(|s| s.cards().len()),
+                    self.read(|s| s.waiting_edits.borrow().len())
+                );
+                // Wake on a save, but keep pumping frames for unrelated UI work.
+                tokio::runtime::Handle::current().block_on(async {
+                    let _ = tokio::time::timeout(Duration::from_millis(4), pending.changed()).await;
+                });
+            }
+            #[cfg(not(windows))]
+            {
+                anyhow::ensure!(start.elapsed() < Duration::from_secs(20), "did not settle");
+                std::thread::yield_now();
+            }
         }
     }
 

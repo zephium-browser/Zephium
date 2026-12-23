@@ -10,6 +10,8 @@ use zephium_host::{contract::Ask, settings::SettingChange};
 
 mod extensions;
 mod leaving;
+#[cfg(windows)]
+mod native;
 mod private;
 mod profiles;
 mod store;
@@ -61,6 +63,8 @@ impl<H: Capture> Check<'_, H> {
 
 #[derive(Clone)]
 struct Opened {
+    #[cfg(windows)]
+    opened_at: Instant,
     handle: AnyWindowHandle,
     shell: WeakEntity<Shell>,
     pages: Weak<RefCell<Surfaces>>,
@@ -93,6 +97,8 @@ pub fn opened(handle: AnyWindowHandle, shell: WeakEntity<Shell>, pages: &Rc<RefC
         let pages = Rc::downgrade(pages);
         OPENED.with_borrow_mut(|all| {
             all.push(Opened {
+                #[cfg(windows)]
+                opened_at: Instant::now(),
                 handle,
                 shell,
                 pages,
@@ -157,6 +163,19 @@ async fn walk_part(cx: &mut AsyncApp) -> Result<()> {
         }
     }
     match part().as_deref() {
+        #[cfg(windows)]
+        Some(which @ ("resume" | "private" | "notices" | "limits")) => {
+            walk.front(0).await?;
+            match which {
+                "resume" => walk.two().await?,
+                "private" => walk.private_close().await?,
+                "notices" => walk.notifications(port).await?,
+                _ => walk.extension_limits().await?,
+            }
+            record("native complete", true);
+            walk.cx.update(crate::request_quit);
+            Ok(())
+        }
         Some("first") => walk.first(port).await,
         Some("second") => walk.second().await,
         Some("third") => walk.third().await,
