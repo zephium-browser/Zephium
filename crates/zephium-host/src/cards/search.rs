@@ -1,6 +1,8 @@
 mod owner;
 pub use owner::*;
 mod rates;
+mod steps;
+pub use steps::Guide;
 mod tiles;
 use super::*;
 use std::collections::HashMap;

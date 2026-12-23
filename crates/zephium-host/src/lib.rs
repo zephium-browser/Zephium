@@ -1,5 +1,6 @@
 //! Native services for workspace cards.
 mod account;
+pub mod awake;
 mod blocker_service;
 pub mod cards;
 pub mod data_export;
