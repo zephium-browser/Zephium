@@ -7,7 +7,7 @@ use crate::shell::downloads::{Downloading, Got};
 
 /// What was read: whether it followed from the one before, its address, its
 /// title and its picture.
-const READ: [(bool, &str, &str, &str); 8] = [
+const READ: [(bool, &str, &str, &str); 5] = [
     (
         false,
         "https://en.wikipedia.org/wiki/Warsaw",
@@ -38,8 +38,12 @@ const READ: [(bool, &str, &str, &str); 8] = [
         "Comprehensive Rust",
         "comprehensive",
     ),
+];
+/// What was opened from one question.
+const ASKED: &str = "Films about music";
+const FOUND: [(bool, &str, &str, &str); 3] = [
     (
-        false,
+        true,
         "https://en.wikipedia.org/wiki/Whiplash_(2014_film)",
         "Whiplash (2014 film)",
         "wiki-whiplash",
@@ -58,20 +62,48 @@ const READ: [(bool, &str, &str, &str); 8] = [
     ),
 ];
 
-fn read(shots: &mut Shots, what: &[(bool, &str, &str, &str)]) -> anyhow::Result<()> {
+/// A question that was asked, as a search leaves it.
+fn ask(shots: &mut Shots, words: &str) -> anyhow::Result<CardId> {
+    let scope = shots.bench.read(|s| s.store.scope());
+    let product = shots.bench.product.as_ref();
+    let product = product.ok_or_else(|| anyhow::anyhow!("no throwaway profile"))?;
+    let open = zephium_host::product::CanvasEdit::Intent(Intent::Open {
+        content: Open::Search(words.into()),
+        origin: Origin::Field,
+    });
+    let opened = tokio::runtime::Handle::current()
+        .block_on(product.edit(scope.0, scope.1, open))
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let card = opened.changes.iter().find_map(|change| match change {
+        zephium_core::product::Change::Card(_, id) => Some(*id),
+        _ => None,
+    });
+    let card = card.ok_or_else(|| anyhow::anyhow!("no card"))?;
+    shots.bench.settle(|_| true, |s| s.card(card).is_some())?;
+    Ok(card)
+}
+
+fn read(
+    shots: &mut Shots,
+    what: &[(bool, &str, &str, &str)],
+    from: Option<CardId>,
+) -> anyhow::Result<()> {
     let dir = PathBuf::from(std::env::var("ZEPHIUM_PAGES").unwrap_or_default());
-    let mut root = None;
+    let mut root = from.map(Origin::Search);
     for (follows, url, title, file) in what {
         let before: Vec<_> = shots
             .bench
             .read(|s| s.cards().iter().map(|c| c.id).collect());
-        let origin = root
-            .filter(|_| *follows)
-            .map_or(Origin::Field, Origin::Card);
+        let origin = root.filter(|_| *follows).unwrap_or(Origin::Field);
         shots.bench.update(|s, _, _| {
             let content = Open::Page {
                 url: (*url).into(),
                 title: (*title).into(),
+            };
+            // What was found is opened as a set, even when it is one.
+            let content = match origin {
+                Origin::Search(_) => Open::Batch(vec![(content, None)]),
+                _ => content,
             };
             s.enqueue(Ask::Edit(Intent::Open { content, origin }));
         })?;
@@ -83,7 +115,7 @@ fn read(shots: &mut Shots, what: &[(bool, &str, &str, &str)]) -> anyhow::Result<
             cards.find(|id| !before.contains(id))
         });
         if !follows {
-            root = new;
+            root = new.map(Origin::Card);
         }
         let picture = std::fs::read(dir.join(format!("{file}.png"))).ok();
         let picture = picture.and_then(|bytes| media::decode(&bytes, 640));
@@ -136,7 +168,9 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         .bench
         .update(|s, w, cx| s.switch_workspace(today, w, cx))?;
     shots.bench.settle(|_| true, |s| s.is_today())?;
-    read(shots, &READ)?;
+    read(shots, &READ, None)?;
+    let asked = ask(shots, ASKED)?;
+    read(shots, &FOUND, Some(asked))?;
     workspace(shots, "Reading in the evening")?;
     read(
         shots,
@@ -146,6 +180,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
             "Kindle Paperwhite",
             "kindle",
         )],
+        None,
     )?;
     shots.bench.update(|s, _, _| {
         s.new_note("# What matters\n\nLight enough to hold in one hand, warm light, no buttons that click at night.".into())
@@ -174,5 +209,17 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         workspace(shots, &format!("Project {}", n + 1))?;
     }
     workspace(shots, "")?;
-    three(shots, "2-thirty")
+    three(shots, "2-thirty")?;
+    shots.bench.update(|s, w, cx| s.focus_canvas(w, cx))?;
+    tools::press(shots, tools::keys("down", 1))?;
+    shots.rest()?;
+    shots.take("3-walked")?;
+    tools::press(shots, tools::keys("enter", 1))?;
+    shots.bench.settle(|_| true, |s| s.cards().len() == 3)?;
+    let name = shots
+        .bench
+        .read(|s| s.store.state.canvas.workspace.name.clone());
+    anyhow::ensure!(name == ASKED, "the workspace is called {name}");
+    shots.rest()?;
+    shots.take("4-taken")
 }

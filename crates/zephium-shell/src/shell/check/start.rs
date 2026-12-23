@@ -2,22 +2,18 @@
 //! hand, and what is taken stands on its canvas.
 use super::*;
 
-/// What is asked for in the field, and the pages that are opened from it.
-const ASKED: [(&str, &[&str]); 2] = [
+/// What is read: a page, and those that are opened from it.
+const READ: [(&str, &[&str]); 2] = [
     (
-        "Tokyo in January",
+        "https://en.wikivoyage.org/wiki/Tokyo",
         &[
-            "https://en.wikipedia.org/wiki/Nezu_Museum",
             "https://en.wikipedia.org/wiki/Yanaka,_Tait%C5%8D",
-            "https://en.wikivoyage.org/wiki/Tokyo",
+            "https://en.wikipedia.org/wiki/Nezu_Museum",
         ],
     ),
     (
-        "How a window is drawn",
-        &[
-            "https://github.com/zed-industries/zed",
-            "https://doc.rust-lang.org/book/",
-        ],
+        "https://doc.rust-lang.org/book/",
+        &["https://github.com/rust-lang/rustlings"],
     ),
 ];
 const ALONE: &str = "https://en.wikipedia.org/wiki/The_Great_Wave_off_Kanagawa";
@@ -73,27 +69,10 @@ impl<H: Capture> Check<'_, H> {
 
         self.enter_day().await?;
         self.read_page(ALONE, Origin::Field).await?;
-        for (words, pages) in ASKED {
-            let before = self.update(|s, _, _| s.cards().len())?;
-            // Kept as a question without asking anybody: a real engine first
-            // wants an answer about cookies, which is the person's to give.
-            self.update(|s, _, _| {
-                s.enqueue(m::Ask::Edit(Intent::Open {
-                    content: Open::Search(words.into()),
-                    origin: Origin::Field,
-                }));
-            })?;
-            ensure!(self.wait("asked", |s| s.cards().len() > before).await?);
-            let search = self.update(|s, _, _| {
-                let mut cards = s.cards().iter();
-                let found = cards.find(|c| {
-                    matches!(c.kind, CardKind::Search(_)) && c.title.eq_ignore_ascii_case(words)
-                });
-                found.map(|c| c.id)
-            })?;
-            let search = search.context("missing search")?;
-            for page in pages {
-                self.read_page(page, Origin::Search(search)).await?;
+        for (first, others) in READ {
+            let first = self.read_page(first, Origin::Field).await?;
+            for page in others {
+                self.read_page(page, Origin::Card(first)).await?;
             }
         }
 
