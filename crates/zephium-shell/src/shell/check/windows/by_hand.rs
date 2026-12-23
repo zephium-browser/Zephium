@@ -135,6 +135,41 @@ impl Walk<'_> {
                 "cards" => said(s.cards().len() == count, s.cards().len().to_string()),
                 "asks" => said(s.asking.len() == count, s.asking.len().to_string()),
                 _ => anyhow::bail!("nothing to expect"),
+                "title" => {
+                    let title = front.and_then(|id| s.card(id)).map(|c| c.title.clone());
+                    let title = title.unwrap_or_default();
+                    said(title == rest, title)
+                }
+                "address" => {
+                    let at = front.and_then(|id| s.page_address(id)).unwrap_or_default();
+                    said(at.ends_with(rest), "another".into())
+                }
+                "found" => {
+                    let (all, at) = s.front.tools.matches.unwrap_or_default();
+                    let found = format!("{} of {all}", at.unwrap_or(0));
+                    said(found == rest, found)
+                }
+                "zoom" => said(s.page_zoom() as usize == count, s.page_zoom().to_string()),
+                "downloads" => {
+                    let open = s.downloads_place.open;
+                    said(open == (rest == "open"), open.to_string())
+                }
+                "finding" | "not-finding" => {
+                    let finds = s.front.find.is_some();
+                    said(finds == (what == "finding"), finds.to_string())
+                }
+                // The pages of the workspace in front, as the sidebar lists them.
+                "rows" | "first-row" => {
+                    let rows = s.sidebar_model(w, cx).rows.into_iter();
+                    let inside: Vec<_> = rows.flat_map(|r| r.inside).collect();
+                    let first = inside.first().map(|r| r.name.to_string());
+                    let first = first.unwrap_or_default();
+                    if what == "rows" {
+                        said(inside.len() == count, inside.len().to_string())
+                    } else {
+                        said(first == rest, first)
+                    }
+                }
             }
         })?
     }

@@ -15,6 +15,8 @@ use crate::shell::Shell;
 
 pub(super) struct Find {
     input: Entity<InputState>,
+    /// What was looked for last.
+    asked: String,
     _typed: Subscription,
 }
 
@@ -29,12 +31,13 @@ impl Shell {
         if self.front.find.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in this page"));
             let typed = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| match e {
-                InputEvent::Change => this.find_next(true, cx),
-                InputEvent::PressEnter { secondary, .. } => this.find_next(!secondary, cx),
+                InputEvent::Change => this.find_typed(cx),
+                InputEvent::PressEnter { shift, .. } => this.find_next(!shift, cx),
                 _ => {}
             });
             self.front.find = Some(Find {
                 input,
+                asked: String::new(),
                 _typed: typed,
             });
         }
@@ -47,10 +50,21 @@ impl Shell {
         cx.notify();
     }
 
+    /// Other words are looked for at once; the same ones only when asked.
+    fn find_typed(&mut self, cx: &mut Context<Self>) {
+        let other = |find: &Find| find.input.read(cx).value() != find.asked;
+        if self.front.find.as_ref().is_some_and(other) {
+            self.find_next(true, cx);
+        }
+    }
+
     /// The next one, or the one before.
     pub(in crate::shell) fn find_next(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some(find) = &self.front.find else { return };
+        let Some(find) = &mut self.front.find else {
+            return;
+        };
         let query = find.input.read(cx).value().to_string();
+        find.asked.clone_from(&query);
         let ask = if query.is_empty() {
             PageAsk::EndFind
         } else {

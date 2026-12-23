@@ -39,6 +39,22 @@ color:#174c42;border:0;border-radius:8px;font:18px/48px system-ui;text-align:cen
 <button style="top:380px" onclick="document.title=prompt('Name this walk','Cliffs')??'Skipped'">Name walk</button>"""
 
 
+def paper():
+    """The least a reader takes for a document, one line of it for each mile."""
+    lines = b"".join(b"(Mile %d, and then the coast.) Tj T* " % n for n in range(1, 13))
+    words = b"BT /F 14 Tf 60 720 Td 40 TL " + lines + b"ET"
+    parts = (b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+             b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>",
+             b"<</Length %d>>stream\n%s\nendstream" % (len(words), words),
+             b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>")
+    data, at = b"%PDF-1.4\n", []
+    for n, part in enumerate(parts, 1):
+        at.append(len(data))
+        data += b"%d 0 obj%s endobj\n" % (n, part)
+    table = b"".join(b"%010d 00000 n \n" % n for n in at)
+    return data + b"xref\n0 6\n0000000000 65535 f \n%strailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % (table, len(data))
+
+
 # Only fake values. The browser reports fixed outcomes, never form contents.
 def sign_in(title, user="ana", secret="", *, split=False, same=False):
     name = "" if split else f'<input id="who" autocomplete="username" value="{user}">'
@@ -132,6 +148,21 @@ class Site(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == "/locked":
+            # Opens for nobody, and has nothing to say to who leaves again.
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="Fixture"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/paper.pdf":
+            data = paper()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path == "/quit/loading/0":
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
@@ -212,6 +243,16 @@ class Site(http.server.BaseHTTPRequestHandler):
             <button id="listen" style="top:230px" onclick="sample.play().catch(e => document.title = e.name)">Play recording</button>
             <aside id="banner" style="padding:24px 48px;background:white">Weekly bulletin</aside>
             <audio id="sample" loop src="data:audio/wav;base64,""" + recording() + b""""></audio>"""
+        elif self.path.split("?")[0] == "/words":
+            # The page itself says which of its words is selected.
+            data = b"<!doctype html><title>Words</title><style>p{margin:0;padding:24px}</style>" + b"".join(
+                b"<p data-n='%d'>Mile %d, and then the coast.</p>" % (n, n) for n in range(1, 13)) + b"""<script>
+                document.onselectionchange = () => {
+                    const at = getSelection();
+                    const mile = at.rangeCount && !at.isCollapsed && at.anchorNode.parentElement.dataset.n;
+                    if (mile) document.title = `Mile ${mile} ${at}`;
+                };
+                </script>"""
         elif self.path == "/long":
             # Tall enough to scroll, with the place written down its side.
             data = (SITE.split(b"<a ")[0].replace(b"Field notes", b"Long walk")

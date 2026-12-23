@@ -1,0 +1,47 @@
+# Looking for words on a page.
+key secondary-t
+type {site}/words
+key enter
+expect page
+expect title Words
+key secondary-f
+type coa
+# Every letter stays at the first place that has the words.
+expect title Mile 1 coa
+type st
+expect title Mile 1 coast
+expect found 1 of 12
+key enter
+expect title Mile 2 coast
+expect found 2 of 12
+key enter
+expect title Mile 3 coast
+expect found 3 of 12
+key shift-enter
+expect title Mile 2 coast
+expect found 2 of 12
+key shift-enter
+key shift-enter
+expect title Mile 12 coast
+expect found 12 of 12
+key enter
+expect title Mile 1 coast
+expect found 1 of 12
+key escape
+expect typing
+expect shortcuts
+# The same in a document.
+key secondary-t
+type {site}/paper.pdf
+key enter
+expect address paper.pdf
+expect page
+loads 10
+key secondary-f
+type coast
+expect found 1 of 12
+key enter
+expect found 2 of 12
+key shift-enter
+expect found 1 of 12
+photo paper
