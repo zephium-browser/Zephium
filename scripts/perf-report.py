@@ -28,8 +28,8 @@ POLICY_SPANS = (
     ("Helper · open and verify record", "seed_persisted", "seed_record"),
     ("Helper · parse and check cosmetics", "seed_record", "seed_structure"),
     ("Helper · build scriptlets", "seed_structure", "seed_program"),
-    ("Helper · validate selectors and controls", "seed_program", "seed_selectors"),
-    ("Helper · decode matchers", "seed_program", "seed_matchers"),
+    ("Helper · validate selectors and controls", "seed_structure", "seed_selectors"),
+    ("Helper · decode matchers", "seed_structure", "seed_matchers"),
     ("Helper · total to verified rules", "seed_begin", "seed_compiled"),
     ("Restore sites and extensions", "policy_begin", "sites_restored"),
     ("Remaining helper wait", "sites_restored", "seed_joined"),
@@ -39,8 +39,8 @@ POLICY_SPANS = (
     ("Browser · dispatch and verify record", "rules_requested", "browser_record"),
     ("Browser · parse and check cosmetics", "browser_record", "browser_structure"),
     ("Browser · build scriptlets", "browser_structure", "browser_program"),
-    ("Browser · validate selectors and controls", "browser_program", "browser_selectors"),
-    ("Browser · decode matchers", "browser_program", "browser_matchers"),
+    ("Browser · validate selectors and controls", "browser_structure", "browser_selectors"),
+    ("Browser · decode matchers", "browser_structure", "browser_matchers"),
     ("Browser · total to verified rules", "rules_requested", "rules_received"),
     ("Settle both policies", "rules_received", "policy_ready"),
     ("Ready to protected frame", "policy_ready", "interactive"),
@@ -336,7 +336,7 @@ def markdown(launches, idle, peak, status):
         rows.append(f"| {step} | {fresh:.1f} | {warm:.1f} |")
     if os.name == "nt":
         rows.extend(["", "Protection work starts before the workspace frame. "
-                     "Selector and matcher checks run in parallel. Durations overlap.", "",
+                     "Scriptlet builds, selector checks and matcher decoding overlap.", "",
                      "| Median duration per launch (ms) | Fresh | Warm |", "|---|---:|---:|"])
         for label, start, end in POLICY_SPANS:
             cells = []

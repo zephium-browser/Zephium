@@ -13,6 +13,7 @@
 //! any other host is not admitted.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use adblock::lists::{FilterSet, ParseOptions, RuleTypes};
@@ -364,7 +365,25 @@ fn library() -> impl Iterator<Item = (&'static Scriptlet, PermissionMask)> {
         )
 }
 
-fn resources() -> Vec<Resource> {
+// The matcher emits dependencies before every host's calls. It only needs
+// the function name from a declaration. Keep the same delimiter, aliases,
+// permissions and dependency graph, and emit the reviewed bodies once.
+// Anything outside this restricted declaration form takes the full path.
+fn declaration(text: &str) -> std::borrow::Cow<'_, str> {
+    if let Some((name, _)) = text
+        .strip_prefix("function ")
+        .and_then(|s| s.split_once('('))
+        && !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+    {
+        return format!("function {name}() {{}}\n{END}").into();
+    }
+    text.into()
+}
+
+fn resources(source: &mut String) -> Vec<Resource> {
     library()
         .map(|(scriptlet, permission)| Resource {
             name: scriptlet.name.to_owned(),
@@ -379,8 +398,14 @@ fn resources() -> Vec<Resource> {
             } else {
                 MimeType::ApplicationJavascript
             }),
-            content: base64::engine::general_purpose::STANDARD
-                .encode(function_text(scriptlet.source)),
+            content: {
+                let text = function_text(scriptlet.source);
+                if !source.is_empty() {
+                    source.push('\n');
+                }
+                source.push_str(&text);
+                base64::engine::general_purpose::STANDARD.encode(declaration(&text).as_bytes())
+            },
             dependencies: scriptlet
                 .dependencies
                 .iter()
@@ -472,6 +497,10 @@ fn split(line: &str) -> Option<(bool, &str, &str)> {
 }
 
 pub(crate) fn classify(line: &str) -> Kind {
+    classify_with_keys(line, |_| {})
+}
+
+fn classify_with_keys(line: &str, admit: impl FnOnce(Vec<String>)) -> Kind {
     let Some((exception, domains, body)) = split(line) else {
         return Kind::None;
     };
@@ -484,8 +513,10 @@ pub(crate) fn classify(line: &str) -> Kind {
     {
         return Kind::Unsupported;
     }
-    let keys = domain_keys(domains);
-    if keys.is_none() || (!exception && domains.is_empty()) {
+    let Some(keys) = domain_keys(domains) else {
+        return Kind::Unsupported;
+    };
+    if !exception && domains.is_empty() {
         return Kind::Unsupported;
     }
     let arguments = arguments(&body[..body.len() - 1]);
@@ -516,6 +547,7 @@ pub(crate) fn classify(line: &str) -> Kind {
     if !exception && bare == EDIT_INBOUND_OBJECT && !edits_an_object(&body[..body.len() - 1]) {
         return Kind::Unsupported;
     }
+    admit(keys);
     Kind::Rule {
         unknown: !exception && !known(name),
         substituted: !exception
@@ -1011,15 +1043,15 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
     let mut keys = BTreeSet::new();
     let mut lists: BTreeMap<ScriptletTrust, Vec<&str>> = BTreeMap::new();
     for rule in rules {
+        if crate::priority::preparation_cancelled() {
+            return Err(crate::CosmeticError::Cancelled);
+        }
         // A stored policy is admitted again, so it cannot run what compiling
         // it would have left out.
-        if !matches!(classify(&rule.line), Kind::Rule { .. }) {
+        let kind = classify_with_keys(&rule.line, |domains| keys.extend(domains));
+        if !matches!(kind, Kind::Rule { .. }) {
             return Err(crate::CosmeticError::InvalidPolicy);
         }
-        let Some((_, domains, _)) = split(&rule.line) else {
-            return Err(crate::CosmeticError::InvalidPolicy);
-        };
-        keys.extend(domain_keys(domains).ok_or(crate::CosmeticError::InvalidPolicy)?);
         lists
             .entry(rule.trust)
             .or_default()
@@ -1030,6 +1062,9 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
     }
     let mut filters = FilterSet::new(false);
     for (trust, lines) in lists {
+        if crate::priority::preparation_cancelled() {
+            return Err(crate::CosmeticError::Cancelled);
+        }
         filters.add_filter_list(
             lines.join("\n"),
             ParseOptions {
@@ -1040,7 +1075,8 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
         );
     }
     let mut engine = Engine::new_with_filter_set(filters);
-    engine.use_resources(resources());
+    let mut source = String::new();
+    engine.use_resources(resources(&mut source));
     // A key's entry is what adblock-rust injects on that host; an entity is
     // asked about under a suffix no rule names.
     let mut calls: BTreeMap<String, usize> = BTreeMap::new();
@@ -1048,14 +1084,20 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
     let mut hosts = 0;
     // Each key's call set, by its index in `calls`; None when it has none.
     let mut found: Vec<(&String, Option<usize>)> = Vec::with_capacity(keys.len());
+    let mut url = String::from("https://");
     for key in &keys {
-        let host = match key.strip_suffix(".*") {
-            Some(name) => format!("{name}.invalid"),
-            None => key.clone(),
-        };
-        let script = engine
-            .url_cosmetic_resources(&format!("https://{host}/"))
-            .injected_script;
+        if crate::priority::preparation_cancelled() {
+            return Err(crate::CosmeticError::Cancelled);
+        }
+        url.truncate("https://".len());
+        if let Some(name) = key.strip_suffix(".*") {
+            url.push_str(name);
+            url.push_str(".invalid");
+        } else {
+            url.push_str(key);
+        }
+        url.push('/');
+        let script = engine.url_cosmetic_resources(&url).injected_script;
         // adblock-rust gathers a host's calls in a hash map; a fixed order
         // keeps the program the same for the same rules.
         let mut blocks: Vec<&str> = script
@@ -1073,6 +1115,7 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
         });
         found.push((key, index));
     }
+    drop(engine);
     let with_calls: BTreeSet<&str> = found
         .iter()
         .filter(|(_, index)| index.is_some())
@@ -1097,26 +1140,31 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
         };
         table.push((key_hash(key), index));
     }
-    let mut ordered: Vec<(&String, &usize)> = calls.iter().collect();
-    ordered.sort_unstable_by_key(|(_, index)| **index);
-    let library: Vec<String> = library()
-        .map(|(scriptlet, _)| function_text(scriptlet.source))
-        .collect();
-    let entries: Vec<String> = table
-        .iter()
-        .map(|(hash, index)| format!("[{hash},{index}]"))
-        .collect();
-    let runs: Vec<String> = ordered
-        .iter()
-        .map(|(invocations, _)| format!("function () {{\n{invocations}\n}}"))
-        .collect();
+    let mut ordered = vec![String::new(); calls.len()];
+    for (invocations, index) in calls {
+        ordered[index] = invocations;
+    }
+    let mut entries = String::new();
+    for (hash, index) in &table {
+        if !entries.is_empty() {
+            entries.push(',');
+        }
+        write!(entries, "[{hash},{index}]").unwrap();
+    }
+    let mut runs = String::new();
+    for invocations in &ordered {
+        if !runs.is_empty() {
+            runs.push_str(",\n");
+        }
+        write!(runs, "function () {{\n{invocations}\n}}").unwrap();
+    }
     let second = serde_json::to_string(SUFFIX_SECOND_LABELS)
         .map_err(|_| crate::CosmeticError::InvalidPolicy)?;
     let script = format!(
         "(() => {{\n{PAGE_HASH}\nconst table = new Map([{}]);\nconst host = location.hostname.replace(/\\.$/, '');\nif (host === '') {{ return; }}\nconst labels = host.split('.');\nlet entry;\nfor (let i = 0; i < labels.length && entry === undefined; i++) {{ entry = table.get(hash(labels.slice(i).join('.'))); }}\nconst second = new Set({second});\nconst suffix = (rest) => rest.length === 1 || (rest.length === 2 && second.has(rest[0]));\nfor (let i = 0; i < labels.length - 1 && entry === undefined; i++) {{ if (suffix(labels.slice(i + 1))) {{ entry = table.get(hash(labels[i] + '.*')); }} }}\nif (entry === undefined) {{ return; }}\n(function () {{\n{}\nconst runs = [{}];\nruns[entry]();\n}})();\n}})();\n",
-        entries.join(","),
-        library.join("\n"),
-        runs.join(",\n"),
+        entries,
+        source,
+        runs,
     );
     if script.len() > MAX_PROGRAM_BYTES {
         return Err(crate::CosmeticError::ResourceLimit);
@@ -1124,17 +1172,11 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
     Ok(Some(Program {
         script: script.into(),
         hosts,
-        calls: ordered
-            .iter()
-            .filter(|(invocations, _)| !invocations.is_empty())
-            .count(),
+        calls: ordered.iter().filter(|calls| !calls.is_empty()).count(),
         #[cfg(test)]
         table,
         #[cfg(test)]
-        runs: ordered
-            .iter()
-            .map(|(invocations, _)| (*invocations).clone())
-            .collect(),
+        runs: ordered,
     }))
 }
 
@@ -1150,6 +1192,44 @@ mod tests {
             } else {
                 ScriptletTrust::Plain
             },
+        }
+    }
+
+    #[test]
+    fn compact_resources_preserve_calls_aliases_and_permissions() {
+        use adblock::resources::{InMemoryResourceStorage, ResourceStorage};
+
+        let mut source = String::new();
+        let compact = resources(&mut source);
+        let mut full = compact.clone();
+        let mut bodies = Vec::new();
+        for (resource, (scriptlet, _)) in full.iter_mut().zip(library()) {
+            let body = function_text(scriptlet.source);
+            resource.content = base64::engine::general_purpose::STANDARD.encode(&body);
+            bodies.push(body);
+        }
+        assert_eq!(source, bodies.join("\n"));
+        let storage = |resources: Vec<Resource>| {
+            ResourceStorage::from_backend(InMemoryResourceStorage::from_resources(resources))
+        };
+        let full = storage(full);
+        let compact = storage(compact);
+        for (scriptlet, _) in library() {
+            for name in std::iter::once(scriptlet.name).chain(scriptlet.aliases.iter().copied()) {
+                let call = format!("{name}, foo.bar, 'one, two'");
+                for permission in [PermissionMask::default(), TRUSTED, ZEPHIUM] {
+                    let render = |storage: &ResourceStorage| {
+                        storage.get_scriptlet_resources([(call.as_str(), permission)])
+                    };
+                    let expected = render(&full);
+                    let actual = render(&compact);
+                    assert_eq!(
+                        actual.rsplit(END).next(),
+                        expected.rsplit(END).next(),
+                        "{name}"
+                    );
+                }
+            }
         }
     }
 

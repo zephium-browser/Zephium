@@ -932,34 +932,60 @@ pub(crate) struct PreparedCosmetics {
     pub(crate) policy: Arc<CosmeticPolicy>,
 }
 
-impl PreparedCosmetics {
-    /// Finish the temporary scriptlet engine before allocating either network
-    /// matcher. Borrow the record for its fingerprint without retaining an
-    /// encoding that only a cache writer would need.
-    #[cfg(feature = "runtime")]
-    pub(crate) fn runtime_decoder(
-        bytes: &[u8],
-    ) -> Result<impl FnOnce() -> Option<Self> + '_, CosmeticError> {
+/// Both checks borrow the same structurally checked record. Only the joined
+/// result can move its rules and controls into a policy.
+#[cfg(feature = "runtime")]
+pub(crate) struct CosmeticDecoder<'a> {
+    data: Data,
+    bytes: Cow<'a, [u8]>,
+}
+
+#[cfg(feature = "runtime")]
+impl<'a> CosmeticDecoder<'a> {
+    pub(crate) fn parse(bytes: Cow<'a, [u8]>) -> Result<Self, CosmeticError> {
         if bytes.len() > MAX_POLICY_BYTES {
             return Err(CosmeticError::ResourceLimit);
         }
-        let mut data = CosmeticPolicy::parse(bytes)?;
+        let data = CosmeticPolicy::parse(&bytes)?;
         CosmeticPolicy::check_structure(&data)?;
         #[cfg(all(windows, feature = "measure"))]
         crate::cache::decode_step("structure");
-        let program = crate::scriptlets::build(&std::mem::take(&mut data.scriptlets))?;
-        #[cfg(all(windows, feature = "measure"))]
-        crate::cache::decode_step("program");
-        Ok(move || {
-            let generic = CosmeticPolicy::validate_styles(&data).ok()?;
-            #[cfg(all(windows, feature = "measure"))]
-            crate::cache::decode_step("selectors");
-            let policy =
-                CosmeticPolicy::finish(data, generic, program, Sha256::digest(bytes), None);
-            Self::new(policy, crate::CompileTarget::Runtime).ok()
-        })
+        Ok(Self { data, bytes })
     }
 
+    pub(crate) fn program(&self) -> Option<Option<crate::scriptlets::Program>> {
+        let program = crate::scriptlets::build(&self.data.scriptlets).ok()?;
+        #[cfg(all(windows, feature = "measure"))]
+        crate::cache::decode_step("program");
+        Some(program)
+    }
+
+    pub(crate) fn selectors(&self) -> Option<Vec<usize>> {
+        let generic = CosmeticPolicy::validate_styles(&self.data).ok()?;
+        #[cfg(all(windows, feature = "measure"))]
+        crate::cache::decode_step("selectors");
+        Some(generic)
+    }
+
+    pub(crate) fn finish(
+        self,
+        program: Option<crate::scriptlets::Program>,
+        generic: Vec<usize>,
+        target: crate::CompileTarget,
+    ) -> Result<PreparedCosmetics, CosmeticError> {
+        let fingerprint = Sha256::digest(&self.bytes);
+        // WebKit retains its owned encoding. A runtime hit borrows the
+        // record and keeps only the fingerprint.
+        let encoded = match self.bytes {
+            Cow::Owned(bytes) => Some(bytes),
+            Cow::Borrowed(_) => None,
+        };
+        let policy = CosmeticPolicy::finish(self.data, generic, program, fingerprint, encoded);
+        PreparedCosmetics::new(policy, target)
+    }
+}
+
+impl PreparedCosmetics {
     pub(crate) fn new(
         policy: Arc<CosmeticPolicy>,
         target: crate::CompileTarget,
