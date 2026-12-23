@@ -1398,7 +1398,7 @@ fn a_search_keeps_its_first_words_in_a_window_that_narrows() -> anyhow::Result<(
             b.update(|_, w, _| w.resize(gpui::size(gpui::px(wide), gpui::px(high))))?;
             for _ in 0..80 {
                 draw(b)?;
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                b.cx.advance_clock(zephium_ui::motion::LOADER_FRAME);
             }
             anyhow::Ok(())
         };
