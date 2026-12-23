@@ -137,7 +137,7 @@ impl Walk<'_> {
         let other = self.at(window).update(move |s, _, _| !bound(s))?;
         observed("the other keeps its own", other, !other);
         for (n, dark, moves) in [(0, false, true), (window, true, false), (0, false, true)] {
-            self.cover(if n == 0 { window } else { 0 }, n).await?;
+            let _covered = self.cover(if n == 0 { window } else { 0 }, n).await?;
             let look = self.at(n).update(|_, _, cx| cx.look().appearance)?;
             observed(
                 &format!("look of the window in front {n}"),

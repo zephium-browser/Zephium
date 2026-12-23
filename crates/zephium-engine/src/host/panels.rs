@@ -19,12 +19,14 @@ pub(super) use mac::Delegate;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(super) use windows::{install, location};
+pub(super) use windows::{install, location, notifications};
 
 #[derive(Clone)]
 pub enum Panel {
     #[cfg(windows)]
     Location { origin: PageOrigin },
+    #[cfg(windows)]
+    Notifications { origin: PageOrigin },
     Files {
         origin: PageOrigin,
         directories: bool,

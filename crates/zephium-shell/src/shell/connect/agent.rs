@@ -1195,6 +1195,8 @@ fn a_late_reply_never_lands_in_another_conversation() -> anyhow::Result<()> {
                 ..Agent::default()
             };
             let done = zephium_host::contract::Done {
+                #[cfg(feature = "measure")]
+                timing: None,
                 run: Some(first),
                 revision: 1,
                 card: None,

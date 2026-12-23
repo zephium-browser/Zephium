@@ -31,12 +31,17 @@ pub fn prepare_blocker_cache(bundle: BundledBlocker) -> Result<()> {
     let path = std::env::var_os("ZEPHIUM_SEED_ROOT").context("missing blocker destination")?;
     let dir = ProfileDirectory::open(path.into())?;
     zephium_blocker::watch_compile_parent();
+    policy_step!("seed_begin");
     if let Some(record) = bundle.record
         && let Ok(cache) = zephium_blocker::CompiledArtifactCacheConfig::new(
             dir.path.join(blocker_service::COMPILED_CACHE_DIRECTORY),
         )
     {
-        cache.seed_if_empty(flate2::read::GzDecoder::new(record));
+        let _persisted = cache.seed_if_empty(flate2::read::GzDecoder::new(record));
+        #[cfg(all(windows, feature = "measure"))]
+        if _persisted {
+            policy_step!("seed_persisted");
+        }
     }
     if zephium_blocker::preparation_cancelled() {
         return Ok(());
@@ -74,6 +79,10 @@ pub fn prepare_blocker_cache(bundle: BundledBlocker) -> Result<()> {
                     && zephium_engine::prepare_rule_list(&dir.path.join("web-content"), &rules);
                 ready
             });
+    #[cfg(all(windows, feature = "measure"))]
+    if ready {
+        policy_step!("seed_compiled");
+    }
     ensure!(
         worker.shutdown_until(Instant::now() + Duration::from_secs(8))
             == BlockerShutdownOutcome::Clean

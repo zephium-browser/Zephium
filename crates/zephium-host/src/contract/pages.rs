@@ -1292,6 +1292,13 @@ impl Window {
                 kind: r.kind,
             },
             #[cfg(windows)]
+            Question::Panel(crate::cards::Panel::Notifications { origin }) => Allowed {
+                origin: origin.clone(),
+                kind: zephium_core::permissions::PagePermissionRequestKind::Single(
+                    zephium_core::permissions::PagePermissionKind::Notifications,
+                ),
+            },
+            #[cfg(windows)]
             Question::Panel(crate::cards::Panel::Location { origin }) => Allowed {
                 origin: origin.clone(),
                 kind: zephium_core::permissions::PagePermissionRequestKind::Single(

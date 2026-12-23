@@ -970,11 +970,15 @@ pub(super) fn person_name() -> String {
     }
 }
 
-/// Marks a band as the window's title bar.
+/// Marks a band as the window's title bar. A press on a button in it is the
+/// button's: the window must not go along with a hand that moves a little.
 pub(super) fn drag_area(el: Stateful<Div>, chrome: Chrome) -> Stateful<Div> {
     match chrome {
         Chrome::Windows => el.window_control_area(WindowControlArea::Drag),
         Chrome::Mac => el.on_mouse_down(MouseButton::Left, |e, window, _| {
+            if window.default_prevented() {
+                return;
+            }
             if e.click_count >= 2 {
                 window.titlebar_double_click();
             } else {
