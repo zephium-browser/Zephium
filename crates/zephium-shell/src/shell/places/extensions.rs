@@ -233,6 +233,7 @@ impl Shell {
             .flex()
             .flex_col()
             .size_full()
+            .px(space::s8())
             .gap(space::s2())
             .child(at_button(head, mark))
             .child(
