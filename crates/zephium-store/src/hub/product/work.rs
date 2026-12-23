@@ -3,6 +3,7 @@
 use super::*;
 use WorkState::*;
 
+mod questions;
 mod reads;
 
 const ITEM:&str="SELECT a.task,u.title,a.spec,a.deps,a.run,a.state,a.line,a.at_ms,a.token,a.workspace,w.space_id
@@ -40,7 +41,7 @@ fn plain(s: &str) -> String {
         .join(" ")
 }
 fn room(db: &Connection) -> Result<bool> {
-    db.query_row("SELECT (SELECT count(*) FROM assignments WHERE state IN ('working','needs_you') AND run IS NOT NULL)<slots FROM work_limit",[],|r|r.get(0))
+    db.query_row("SELECT (SELECT count(*) FROM assignments WHERE (state IN ('working','needs_you') OR run IN (SELECT run FROM outside_questions)) AND run IS NOT NULL)<slots FROM work_limit",[],|r|r.get(0))
 }
 const FREE:&str=" AND a.state='planned' AND (a.due IS NULL OR a.due<=?1) AND w.archived=0 AND u.completed=0
  AND NOT EXISTS (SELECT 1 FROM json_each(a.deps) d LEFT JOIN user_resources p ON p.id=d.value WHERE p.status IS NOT 'done' OR p.trashed=1)";
@@ -120,7 +121,7 @@ impl ProductEdit<'_> {
             .map_err(error)
     }
     pub fn wake_at(&self, now: i64) -> std::result::Result<Option<i64>, Error> {
-        self.tx.query_row("SELECT min(t) FROM (SELECT min(due) t FROM assignments WHERE state='planned' AND due>?1 UNION ALL SELECT min(lease) FROM remote_work WHERE lease IS NOT NULL UNION ALL SELECT min(lease) FROM assignments WHERE lease IS NOT NULL)",[now],|r|r.get(0)).map_err(error)
+        self.tx.query_row("SELECT min(t) FROM (SELECT min(due) t FROM assignments WHERE state='planned' AND due>?1 UNION ALL SELECT min(lease) FROM remote_work WHERE lease IS NOT NULL AND run NOT IN (SELECT run FROM outside_questions) UNION ALL SELECT min(lease) FROM assignments WHERE lease IS NOT NULL AND run NOT IN (SELECT run FROM outside_questions))",[now],|r|r.get(0)).map_err(error)
     }
 }
 
@@ -325,6 +326,7 @@ impl Edit<'_> {
         };
         if matches!(state, TaskState::Running | TaskState::NeedsYou)
             && !matches!(row.state, Working | NeedsYou)
+            && !contains(self.db, "SELECT 1 FROM outside_questions WHERE run=?1", run)?
         {
             limit(room(self.db)?)?;
         }
@@ -354,6 +356,23 @@ impl Edit<'_> {
         let w = self.current()?;
         canvas::workspace(db, w, Some(self.scope.space))?;
         let start = match action {
+            Drive::Question {
+                client,
+                run,
+                words,
+                choices,
+            } => return self.ask_person(client, run, words, choices),
+            Drive::Answer {
+                run,
+                question,
+                answer,
+            } => return self.answer_person(run, question, answer),
+            Drive::Collect {
+                client,
+                run,
+                question,
+                withdraw,
+            } => return self.collect(client, run, question, withdraw),
             Drive::Start(token, owner, title, cards) => {
                 let row = db
                     .prepare_cached(&format!(
@@ -404,6 +423,11 @@ impl Edit<'_> {
                 line,
             } => {
                 require(bounded(&line, 512) && !line.chars().any(char::is_control))?;
+                require(!contains(
+                    db,
+                    "SELECT 1 FROM outside_questions WHERE run=?1",
+                    run,
+                )?)?;
                 let task:Option<ResourceId>=db.query_row("SELECT task FROM assignments WHERE run=?1 AND client=?2 AND workspace=?3 AND lease>?4",
                     params![run.to_string(),client.to_string(),w.to_string(),self.now],|r|parse(r.get(0)?)).optional()?;
                 let status = match state {
@@ -511,7 +535,10 @@ impl Edit<'_> {
         require(!matches!(state, Working | NeedsYou) || run.is_none())?;
         require(matches!(next, Done | Cancelled | Planned) || t.context.owner == Owner::Person)?;
         if let Some(run) = run {
-            require(next != Planned)?;
+            require(
+                next != Planned
+                    && !contains(db, "SELECT 1 FROM outside_questions WHERE run=?1", &run)?,
+            )?;
             db.execute("UPDATE runs SET review=0 WHERE id=?1", [run])?;
         }
         db.execute(
@@ -566,10 +593,10 @@ impl ProductEdit<'_> {
         let sql = if startup {
             "SELECT w.id,w.space_id,r.id,r.workflow IS NOT NULL OR EXISTS(SELECT 1 FROM remote_work WHERE run=r.id) OR a.client IS NOT NULL OR EXISTS(SELECT 1 FROM outside_runs WHERE id=r.id)
             FROM runs r JOIN live_workspaces w ON w.id=r.context->>'$.workspace' LEFT JOIN assignments a ON a.run=r.id
-            WHERE r.state IN ('running','needs_you') OR (r.state='waiting' AND (r.workflow IS NOT NULL OR EXISTS(SELECT 1 FROM outside_runs WHERE id=r.id))) LIMIT 64"
+            WHERE (r.state IN ('running','needs_you') AND r.id NOT IN (SELECT run FROM outside_questions)) OR (r.state='waiting' AND (r.workflow IS NOT NULL OR EXISTS(SELECT 1 FROM outside_runs WHERE id=r.id))) LIMIT 64"
         } else {
-            "SELECT w.id,w.space_id,a.run,1 FROM assignments a JOIN live_workspaces w ON w.id=a.workspace WHERE lease<=?1
-            UNION ALL SELECT w.id,w.space_id,r.id,1 FROM remote_work m JOIN runs r ON r.id=m.run JOIN live_workspaces w ON w.id=r.context->>'$.workspace' WHERE m.lease<=?1 LIMIT 64"
+            "SELECT w.id,w.space_id,a.run,1 FROM assignments a JOIN live_workspaces w ON w.id=a.workspace WHERE lease<=?1 AND a.run NOT IN (SELECT run FROM outside_questions)
+            UNION ALL SELECT w.id,w.space_id,r.id,1 FROM remote_work m JOIN runs r ON r.id=m.run JOIN live_workspaces w ON w.id=r.context->>'$.workspace' WHERE m.lease<=?1 AND m.run NOT IN (SELECT run FROM outside_questions) LIMIT 64"
         };
         let mut stmt = self.tx.prepare_cached(sql).map_err(error)?;
         if !startup {

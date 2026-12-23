@@ -681,6 +681,7 @@ impl Worker {
                     Ask::Edit(intent) => CanvasEdit::Intent(intent),
                     Ask::DropText(text, bounds) => CanvasEdit::DropText(text, bounds),
                     Ask::KeepNote(answer, text) => CanvasEdit::KeepNote(answer, text),
+                    Ask::Compare(cards, on) => CanvasEdit::Compare(cards, on),
                     Ask::Note {
                         note: Some(id),
                         text,

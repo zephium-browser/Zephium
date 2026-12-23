@@ -342,6 +342,38 @@ impl WorkspaceControl {
         Ok(grants.values().map(|g| g.grant.clone()).collect())
     }
     pub fn revoke(&self, client: &str, space: SpaceId) -> Told<()> {
+        self.disconnect(client, space)?;
+        let client = ResourceId::parse(client).ok_or(Refusal::Invalid)?;
+        let profile = self.profile;
+        // The grant is already gone. Close its suspended runs on the same
+        // writer that might still be finishing an admitted question.
+        self.product
+            .send(Request::Job(Box::new(move |state| {
+                let _ = state.transact(true, |w| {
+                    for (workspace, run) in w.store.questions_for(client, space)? {
+                        let scope = Scope {
+                            profile,
+                            space,
+                            workspace: Some(workspace),
+                        };
+                        w.apply(
+                            scope,
+                            w.store.current_revision()?,
+                            Intent::SetRun {
+                                run,
+                                state: TaskState::Cancelled,
+                                result: None,
+                            },
+                        )?;
+                    }
+                    Ok(())
+                });
+            })))
+            .map_err(refusal)
+    }
+
+    /// Transport shutdown only. A durable grant can reconnect on startup.
+    pub fn disconnect(&self, client: &str, space: SpaceId) -> Told<()> {
         self.grants
             .lock()
             .map_err(|_| Refusal::Unavailable)?
@@ -587,6 +619,7 @@ impl ActionHost for WorkspaceControl {
                 Action::Plan(_) => self.plan(place).await,
                 Action::Take(p) => self.take_offered(place, p).await,
                 Action::Report(p) => self.report_work(place, p).await,
+                Action::Collect(p) => self.collect(place, p).await,
                 Action::Task(p) => self.task(place, p).await,
                 Action::Time(_) => self.time(place).await,
                 Action::Ask(p) => self.question(place, p).await,

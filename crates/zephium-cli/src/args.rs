@@ -108,6 +108,21 @@ pub enum Command {
         line: Vec<String>,
         #[arg(long)]
         run: Option<String>,
+        /// Offer a choice with needs. Repeat up to four times
+        #[arg(long = "choice")]
+        choices: Vec<String>,
+        #[command(flatten)]
+        place: Place,
+    },
+    /// Check once for a person's answer, or withdraw the question
+    Collect {
+        run: String,
+        question: String,
+        #[arg(long)]
+        withdraw: bool,
+        /// Poll for up to five minutes
+        #[arg(long, conflicts_with = "withdraw")]
+        wait: bool,
         #[command(flatten)]
         place: Place,
     },
@@ -282,14 +297,26 @@ impl Command {
             }
             Self::Plan { place } => (Name::Plan, json!({}), Some(place)),
             Self::Take { task, place } => (Name::Take, json!({"task":task}), Some(place)),
+            Self::Collect {
+                run,
+                question,
+                withdraw,
+                place,
+                ..
+            } => (
+                Name::Collect,
+                json!({"run":run,"question":question,"withdraw":withdraw}),
+                Some(place),
+            ),
             Self::Report {
+                choices,
                 state,
                 line,
                 run,
                 place,
             } => (
                 Name::Report,
-                json!({"state":word(state),"line":line.join(" "),"run":run}),
+                json!({"state":word(state),"line":line.join(" "),"run":run,"choices":choices}),
                 Some(place),
             ),
             Self::Time => (Name::Time, json!({}), None),

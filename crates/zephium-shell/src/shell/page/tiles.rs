@@ -29,6 +29,41 @@ pub(super) fn bounds(r: Rect) -> Bounds<Pixels> {
         size(px(r.width as f32), px(r.height as f32)),
     )
 }
+/// In how many columns so many pages stand. Each is wide enough to be read.
+fn columns(wide: Pixels, pages: usize) -> usize {
+    let least = sizes::find() * 1.25 + gap();
+    let fit = ((wide + gap()) / least) as usize;
+    fit.clamp(2, pages.max(2))
+}
+
+/// The pages in rows, as they are read: the last ones stand under the others
+/// where there is no room beside them.
+fn grid(pages: &[CardId], columns: usize) -> Option<Pane> {
+    let below = pages.len().saturating_sub(columns);
+    let column = |at: usize| {
+        let under = (at + below).checked_sub(columns);
+        let under = under.and_then(|n| pages.get(columns + n));
+        let both = pages.get(at).into_iter().chain(under);
+        evenly(both.map(|page| Pane::leaf(key(*page))).collect(), Axis::Col)
+    };
+    evenly((0..columns).filter_map(column).collect(), Axis::Row)
+}
+
+/// All of them along one axis, each with the same share.
+fn evenly(panes: Vec<Pane>, axis: Axis) -> Option<Pane> {
+    let mut panes = panes.into_iter().rev();
+    let mut all = panes.next()?;
+    for (n, pane) in panes.enumerate() {
+        all = Pane::Branch {
+            axis,
+            ratio: 1. / (n as f64 + 2.),
+            a: Box::new(pane),
+            b: Box::new(all),
+        };
+    }
+    Some(all)
+}
+
 impl Beside {
     pub(super) fn tree(&self, first: CardId) -> Pane {
         self.layout.clone().unwrap_or_else(|| {
@@ -127,6 +162,31 @@ impl Shell {
         }
         true
     }
+    /// Opens all of these beside each other, the first where the person is.
+    pub(in crate::shell) fn open_all(
+        &mut self,
+        pages: &[CardId],
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (first, second, rest) = match pages {
+            [] => return,
+            [one] => return self.open_card(*one, w, cx),
+            [first, second, rest @ ..] => (*first, *second, rest),
+        };
+        self.open_both(first, second, w, cx);
+        if rest.is_empty() {
+            return;
+        }
+        for page in rest {
+            self.touch(*page);
+        }
+        let columns = columns(self.well().size.width, pages.len());
+        if let Some(beside) = &mut self.front.beside {
+            beside.layout = grid(pages, columns);
+        }
+        cx.notify();
+    }
     pub(super) fn remove_pane(&mut self, id: CardId, w: &mut Window, cx: &mut Context<Self>) {
         let Some(b) = self.front.beside.take() else {
             return;
@@ -202,5 +262,38 @@ impl Shell {
             b.part = ratio as f32;
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_opened_together_stand_in_the_order_they_were_chosen() {
+        let pages: Vec<_> = (0..4).map(|_| CardId::generate()).collect();
+        let at = |wide: f32, n: usize| {
+            let columns = columns(px(wide), n);
+            let tree = grid(&pages[..n], columns).expect("pages");
+            let rooms = split::layout(&tree, area(px(wide), px(wide / 2.)), gap().into());
+            let left = |page: &CardId| {
+                let room = rooms.iter().find(|(id, _)| *id == key(*page));
+                let r = room.expect("a place").1;
+                ((r.x / 10.).round() as i32, r.y > 200.)
+            };
+            pages[..n].iter().map(left).collect::<Vec<_>>()
+        };
+        // Three in a row where each can be read, and the last one under the
+        // second where not.
+        let wide = at(1600., 3);
+        assert!(wide[0].0 < wide[1].0 && wide[1].0 < wide[2].0);
+        assert!(wide.iter().all(|(_, below)| !below));
+        let slim = at(1100., 3);
+        assert_eq!((slim[1].0, slim[1].1), (slim[2].0, false));
+        assert!(slim[2].1);
+        // Four in two rows, read from the left.
+        let four = at(1100., 4);
+        assert_eq!((four[0].0, four[1].0), (four[2].0, four[3].0));
+        assert!(!four[1].1 && four[2].1 && four[3].1);
     }
 }

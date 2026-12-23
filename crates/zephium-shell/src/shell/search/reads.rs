@@ -119,6 +119,11 @@ impl Reads {
         });
     }
 
+    /// It did not come, and is not asked for again.
+    pub(super) fn is_lost(&self, url: &Url) -> bool {
+        self.failed.contains(url)
+    }
+
     /// Some pictures only exist as they were on the page.
     pub(super) fn only_captured(&mut self, subject: &Subject) {
         for url in subject.page_pictures() {
@@ -134,6 +139,19 @@ impl Reads {
             self.previous
                 .leave(id, &mut self.ready, &self.used, |v| v.image.clone(), cx);
         }
+    }
+
+    /// The same with only those that are the card's own, where another one
+    /// stays.
+    pub(super) fn leave_own(
+        &mut self,
+        card: CardId,
+        own: &HashSet<Url>,
+        cx: &mut Context<SearchLayer>,
+    ) {
+        let used = self.used.intersection(own).cloned().collect();
+        self.previous
+            .leave(card, &mut self.ready, &used, |v| v.image.clone(), cx);
     }
 
     pub(super) fn restore(&mut self, id: CardId) {
@@ -298,6 +316,9 @@ impl SearchLayer {
 
     /// Asks for every picture the open search will show.
     pub(super) fn ask_for_pictures(&mut self, cx: &mut Context<Self>) {
+        if self.both().is_some() {
+            return self.ask_for_both(cx);
+        }
         let Some(now) = &self.now else { return };
         let sheet = now.row.sheet.clone();
         let first = sheet.first_pages().max(zephium_search::FIRST_PAGES);
@@ -308,10 +329,7 @@ impl SearchLayer {
         for badge in sheet.badges() {
             self.load(badge, ICON * 2, cx);
         }
-        for (i, shot) in sheet.shots.iter().take(SHOTS).enumerate() {
-            let side = if i == 0 { LARGE } else { 720 };
-            self.load(&shot.picture.url, side, cx);
-        }
+        self.load_shots(&sheet, SHOTS, cx);
         let small = pages()
             .map(|p| &p.picture)
             .chain(sheet.clips.iter().map(|c| &c.picture));
@@ -320,7 +338,14 @@ impl SearchLayer {
         }
     }
 
-    fn load(&mut self, url: &Url, side: u32, cx: &mut Context<Self>) {
+    pub(super) fn load_shots(&mut self, sheet: &Sheet, most: usize, cx: &mut Context<Self>) {
+        for (i, shot) in sheet.shots.iter().take(most).enumerate() {
+            let side = if i == 0 { LARGE } else { 720 };
+            self.load(&shot.picture.url, side, cx);
+        }
+    }
+
+    pub(super) fn load(&mut self, url: &Url, side: u32, cx: &mut Context<Self>) {
         let Some(reader) = self.reads.reader.clone() else {
             return;
         };

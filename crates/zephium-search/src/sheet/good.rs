@@ -243,6 +243,16 @@ impl Sheet {
             for page in all[..row].iter_mut().filter(|page| !named(page)) {
                 page.good.words = None;
             }
+        } else if long * 2 >= row {
+            // An empty card among those is a hole. It says what it has, though
+            // some of that was told.
+            for page in all[..row].iter_mut() {
+                let is_bare =
+                    page.good.note.is_empty() || page.when.as_ref() == Some(&page.good.note);
+                if is_bare && page.good.words.is_none() && page.text != page.offers {
+                    page.good.words = page.text.clone();
+                }
+            }
         }
         self.pages.extend(all);
     }
@@ -352,6 +362,32 @@ fn a_page_says_what_only_it_has() {
     let titles = |sheet: &Sheet| sheet.pages.iter().map(|p| p.good.title.clone()).collect();
     let told: Vec<String> = titles(&sheet);
     assert!(!told.iter().any(|title| title.contains("ratings")));
+}
+
+#[test]
+fn a_card_among_full_ones_is_no_hole() {
+    let story = "Two sisters walk the whole coast in one summer after their father dies.";
+    let mut sheet = Sheet {
+        name: "The Long Shore".into(),
+        words: Some(story.into()),
+        pages: vec![
+            found(
+                "Paths",
+                "Coast paths",
+                "Every beach, harbour and lighthouse on one map.",
+            ),
+            found(
+                "Songs",
+                "Its songs",
+                "Fourteen pieces for piano, written within a week.",
+            ),
+            found("Tide", "How it was made", story),
+        ],
+        ..Sheet::default()
+    };
+    sheet.weigh();
+    assert_eq!(sheet.behind, 0);
+    assert!(sheet.pages.iter().all(|page| page.good.words.is_some()));
 }
 
 #[test]

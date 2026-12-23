@@ -45,6 +45,7 @@ impl Shell {
     pub(in crate::shell) fn glancing(&self, cx: &gpui::App) -> bool {
         self.field.target == super::Target::New
             && self.field.site.is_none()
+            && self.field.against.is_none()
             && (self.agent_first() || self.field.text(cx).trim().is_empty())
             && !self.glances().is_empty()
     }

@@ -174,6 +174,9 @@ impl Shell {
             if let Some((mark, token, _)) = self.site_token(cx) {
                 field = field.lead(mark).token(token);
             }
+            if let Some((mark, token)) = self.against_token(cx) {
+                field = field.lead(mark).token(token);
+            }
         }
         // What the closed line offers has no place beside words being typed.
         if let Some(end) = end.filter(|_| open == 0.) {
@@ -504,6 +507,8 @@ impl Shell {
         let writes = self.field.open || self.field_part() > 0.;
         if let Some(site) = self.field_site().filter(|_| writes) {
             format!("Search {}", site.name).into()
+        } else if writes && self.field.against.is_some() {
+            "what else?".into()
         } else if writes && self.agent_first() {
             ASK_HINT.into()
         } else if self.store.link.private {
