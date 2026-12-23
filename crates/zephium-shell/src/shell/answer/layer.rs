@@ -620,6 +620,11 @@ impl AnswerLayer {
         self.first.as_ref().is_some_and(|f| f.name != view.name())
     }
 
+    /// Whether it says yet what it comes to.
+    pub(in crate::shell) fn says(&self) -> bool {
+        (self.doc.as_ref()).is_some_and(|(doc, _)| doc.stands.is_some())
+    }
+
     /// Whether one line says all of it.
     pub(in crate::shell) fn is_a_line(&self) -> bool {
         use zephium_host::cards::runs::Stands;
