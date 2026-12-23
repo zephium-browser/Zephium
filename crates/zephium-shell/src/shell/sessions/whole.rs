@@ -74,7 +74,7 @@ impl Whole {
             card,
             stage,
             talk: gpui::ScrollHandle::new(),
-            show: ListState::new(0, ListAlignment::Top, px(400.)),
+            show: ListState::new(0, ListAlignment::Top, zephium_ui::tokens::size::ask()),
             rows: Rc::default(),
             read: HashMap::new(),
             across: 0.,
@@ -194,7 +194,7 @@ impl SessionLayer {
         if whole.follows {
             whole.talk.scroll_to_bottom();
         }
-        let foot = self.foot.max(px(96.)) + space::s24();
+        let foot = self.foot.max(size::control_m() * 3.) + space::s24();
         let earlier = (hidden > 0).then(|| {
             let layer = cx.weak_entity();
             div().child(
@@ -295,10 +295,10 @@ impl SessionLayer {
 
     /// Whoever goes up reads there in peace, and follows again at the foot.
     fn read_on(&mut self, e: &gpui::ScrollEvent, cx: &mut Context<Self>) {
-        let up = e.delta.pixel_delta(px(20.)).y > px(0.);
+        let up = e.delta.pixel_delta(text::body().line).y > px(0.);
         let Some(whole) = &mut self.whole else { return };
         let left = whole.talk.max_offset().y + whole.talk.offset().y;
-        whole.follows = !up && left < px(24.);
+        whole.follows = !up && left < space::s24();
         cx.notify();
     }
 
@@ -538,7 +538,7 @@ impl SessionLayer {
             .on_scroll(cx.listener(move |this, e: &gpui::ScrollEvent, _, cx| {
                 // About as wide as one letter of these lines.
                 const LETTER: f32 = 7.3;
-                let by = f32::from(e.delta.pixel_delta(px(20.)).x);
+                let by = f32::from(e.delta.pixel_delta(text::body().line).x);
                 if let Some(whole) = this.whole.as_mut().filter(|_| by != 0.) {
                     let most = (widest as f32 * LETTER - 240.).max(0.);
                     whole.across = (whole.across - by).clamp(0., most);

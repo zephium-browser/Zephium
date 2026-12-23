@@ -11,9 +11,6 @@ use zephium_host::cards::outside::protocol::{self as agent, OptionKind, Request,
 const NEAR: usize = 10;
 /// Signs in one line there, about.
 const LINE: usize = 50;
-/// How long a question stands there before it takes an answer. A press that
-/// was meant for the one before it is no answer to this one.
-const SETTLES: Duration = Duration::from_millis(400);
 
 /// From how far it is read.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,7 +58,7 @@ impl Asking {
     }
 
     pub fn settled(&self) -> bool {
-        self.since.elapsed() >= SETTLES
+        self.since.elapsed() >= zephium_ui::tokens::motion::settles()
     }
 
     fn lines(&self) -> usize {

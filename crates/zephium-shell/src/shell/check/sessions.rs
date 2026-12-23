@@ -380,8 +380,11 @@ impl<H: Capture> Check<'_, H> {
         .await?;
 
         // A narrow window.
-        self.cx
-            .update(|w, _| w.resize(gpui::size(gpui::px(900.), gpui::px(700.))))?;
+        let was = self.cx.update(|w, _| {
+            let was = w.viewport_size();
+            w.resize(gpui::size(was.width * 0.625, was.height * 0.78));
+            was
+        })?;
         self.pause(900).await;
         self.look_at(0.7, false)?;
         self.pause(700).await;
@@ -390,8 +393,7 @@ impl<H: Capture> Check<'_, H> {
         self.pause(700).await;
         self.picture("sessions-19-narrow-whole", None).await?;
         self.key("escape")?;
-        self.cx
-            .update(|w, _| w.resize(gpui::size(gpui::px(1440.), gpui::px(900.))))?;
+        self.cx.update(|w, _| w.resize(was))?;
         self.pause(1500).await;
 
         // They are still there after going away and coming back.

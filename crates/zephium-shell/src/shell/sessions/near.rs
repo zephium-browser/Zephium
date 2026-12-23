@@ -220,7 +220,7 @@ impl SessionLayer {
         let changes = counts.reduce(|a, b| a + b).filter(|c| !c.is_empty());
         let look = cx.look();
         let waits = work.request().is_some();
-        let answers: Vec<_> = match width > px(240.) {
+        let answers: Vec<_> = match width > zephium_ui::tokens::size::menu_wide() {
             true => {
                 let each = self.answers(work, Reading::Far, cx).into_iter().enumerate();
                 each.map(|(i, mut answer)| {
@@ -246,7 +246,7 @@ impl SessionLayer {
             exact,
             facts,
             changes: changes.filter(|_| !waits),
-            width: width.max(px(200.)),
+            width: width.max(zephium_ui::tokens::size::menu_choices()),
             answers,
         };
         self.opens(work.card, "plate", plate, cx)
