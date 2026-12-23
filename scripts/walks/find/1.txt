@@ -35,6 +35,7 @@ key secondary-t
 type {site}/paper.pdf
 key enter
 expect address paper.pdf
+expect title paper.pdf
 expect page
 loads 10
 key secondary-f

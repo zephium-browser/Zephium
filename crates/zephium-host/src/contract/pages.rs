@@ -268,6 +268,8 @@ pub struct Page {
     /// A page read without the person's session names its card once, from
     /// the title it first shows, so it reads as itself and not as its site.
     titled: bool,
+    /// Where it was when its title last came.
+    titled_at: String,
     used: Instant,
 }
 
@@ -350,10 +352,10 @@ pub struct MainThread {
     held: bool,
     positions: position::Positions,
     stopped: HashMap<CardId, Arc<PageState>>,
-    thread: std::marker::PhantomData<*const ()>,
-    canvas: Arc<CanvasView>,
     /// Turned silent by hand. A page that rests comes back silent.
     muted: std::collections::HashSet<CardId>,
+    thread: std::marker::PhantomData<*const ()>,
+    canvas: Arc<CanvasView>,
     current: super::Feed<CanvasView>,
     runs: Option<super::Feed<super::RunsView>>,
     pub(super) queue: Queue,
@@ -387,9 +389,9 @@ impl MainThread {
             held: false,
             positions: Default::default(),
             stopped: Default::default(),
+            muted: Default::default(),
             thread: Default::default(),
             canvas: window.issued.canvas.clone(),
-            muted: Default::default(),
             current: window.feeds.canvas.clone(),
             runs: (!window.private).then(|| window.runs.views.subscribe()),
             queue: window.queue.clone(),
@@ -465,11 +467,11 @@ impl MainThread {
         self.children.retain(|_, c| c.opener != item);
         let _ = self.engine.release_window(stage);
         to.stopped.remove(&id);
-        to.items.insert(item, id);
-        self.publish();
         if self.muted.remove(&id) {
             to.muted.insert(id);
         }
+        to.items.insert(item, id);
+        self.publish();
         to.publish();
         true
     }
@@ -569,9 +571,9 @@ impl MainThread {
                     && self.canvas.app(id).is_none_or(|old| old.muted != app.muted)
                 {
                     let _ = self.engine.set_muted(p.item, app.muted);
+                    Arc::make_mut(&mut p.state).muted = app.muted;
                 }
                 p.scope = canvas.scope;
-                    Arc::make_mut(&mut p.state).muted = app.muted;
             }
         }
         if self.canvas.scope == canvas.scope {
@@ -828,15 +830,15 @@ impl MainThread {
             id,
             Page {
                 playback: Default::default(),
+                named_icons: vec![],
                 app,
                 item,
-                named_icons: vec![],
                 stage,
                 scope: self.canvas.scope,
                 state: Arc::new(PageState {
+                    muted,
                     url: self.canvas.addresses.get(&id).cloned().unwrap_or_default(),
                     title: self
-                    muted,
                         .canvas
                         .card(id)
                         .map(|c| c.title.clone())
@@ -856,6 +858,7 @@ impl MainThread {
                 foreground: false,
                 adopted: false,
                 titled: false,
+                titled_at: String::new(),
                 used: Instant::now(),
             },
         );
@@ -889,10 +892,10 @@ impl MainThread {
             id,
             Page {
                 playback: Default::default(),
+                named_icons: vec![],
                 app: None,
                 item,
                 stage,
-                named_icons: vec![],
                 scope: self.canvas.scope,
                 state: Arc::new(PageState {
                     url: self.canvas.addresses.get(&id).cloned().unwrap_or_default(),
@@ -912,6 +915,7 @@ impl MainThread {
                 foreground,
                 adopted: true,
                 titled: false,
+                titled_at: String::new(),
                 used: Instant::now(),
             },
         );
@@ -1006,10 +1010,6 @@ impl MainThread {
             let _ = self.engine.hard_reload(item);
         }
     }
-    pub fn reload(&mut self, id: CardId) {
-        if !self.canvas.bindings.pages.contains(&id) {
-            return;
-        }
     /// Silent or not. An app is asked itself, it keeps this for good.
     pub fn mute(&mut self, id: CardId, muted: bool) -> NativeDispatch {
         let Some(p) = self.pages.get_mut(&id) else {
@@ -1028,6 +1028,10 @@ impl MainThread {
         sent
     }
 
+    pub fn reload(&mut self, id: CardId) {
+        if !self.canvas.bindings.pages.contains(&id) {
+            return;
+        }
         self.stopped.remove(&id);
         self.publish();
         if let Some(item) = self.resident(id).map(|p| p.item) {
@@ -1113,11 +1117,11 @@ impl MainThread {
     fn close(&mut self, id: CardId) {
         self.positions.forget(id);
         self.stopped.remove(&id);
+        self.muted.remove(&id);
         self.release(id);
     }
 
     fn release(&mut self, id: CardId) {
-        self.muted.remove(&id);
         self.cancel_icon(id);
         if let Some(p) = self.pages.remove(&id) {
             self.items.remove(&p.item);
@@ -1561,11 +1565,11 @@ fn moving_a_live_document_keeps_its_item_and_navigation_but_retires_its_stage() 
         id,
         Page {
             playback: Default::default(),
+            named_icons: vec![],
             app: None,
             scope,
             item,
             stage,
-            named_icons: vec![],
             state: state.clone(),
             url: "https://example.org/".into(),
             pending: None,
@@ -1576,6 +1580,7 @@ fn moving_a_live_document_keeps_its_item_and_navigation_but_retires_its_stage() 
             foreground: true,
             adopted: false,
             titled: true,
+            titled_at: String::new(),
             used: Instant::now(),
         },
     )]);

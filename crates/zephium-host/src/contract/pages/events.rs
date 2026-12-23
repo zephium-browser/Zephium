@@ -5,6 +5,25 @@ use zephium_core::ports::engine::FullscreenPresentation;
 /// How many addresses a page may name for its icon before it has none.
 const ICONS_TRIED: usize = 4;
 
+/// What a document or a picture at this address is called: by its file.
+fn document_name(url: &str) -> Option<String> {
+    const FILES: [&str; 10] = [
+        "pdf", "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "txt", "mp4",
+    ];
+    let url = url::Url::parse(url).ok()?;
+    let file = url.path_segments()?.next_back()?;
+    let (stem, kind) = file.rsplit_once('.')?;
+    if stem.is_empty() || !FILES.contains(&&*kind.to_ascii_lowercase()) {
+        return None;
+    }
+    let plain = file
+        .replace('+', "%2B")
+        .replace('&', "%26")
+        .replace('=', "%3D");
+    let (name, _) = url::form_urlencoded::parse(plain.as_bytes()).next()?;
+    Some(zephium_core::downloads::safe_filename(&name))
+}
+
 /// The addresses worth asking for a page's icon, the best first. The one every
 /// site has at the same address is the last of them, however many are named.
 fn named_icons(page: &str, candidates: &[IconCandidate]) -> Vec<String> {
@@ -155,8 +174,19 @@ impl MainThread {
                         state.refused = None;
                     }
                 }
-                if !loading && self.page_of(id).is_some_and(|card| !self.core.own(card)) {
-                    let _ = self.engine.discover_favicon(id);
+                if !loading && let Some(card) = self.page_of(id) {
+                    if !self.core.own(card) {
+                        let _ = self.engine.discover_favicon(id);
+                    }
+                    // A document has no title, and would keep that of the
+                    // page that led to it.
+                    let untitled = |p: &&Page| p.titled_at != p.url && !p.state.failed;
+                    if !self.core.anonymous(card)
+                        && let Some(p) = self.pages.get(&card).filter(untitled)
+                        && let Some(name) = document_name(&p.url)
+                    {
+                        self.title(card, name);
+                    }
                 }
             }
             NavState {
@@ -453,11 +483,13 @@ impl MainThread {
         // A page that opens again has no title at first. It keeps the one it had.
         if !title.trim().is_empty()
             && let Some(p) = self.pages.get_mut(&id)
-            && title != p.state.title
             && (title != "Untitled" || p.state.title.is_empty())
         {
-            Arc::make_mut(&mut p.state).title = title;
-            self.save(id);
+            p.titled_at.clone_from(&p.url);
+            if title != p.state.title {
+                Arc::make_mut(&mut p.state).title = title;
+                self.save(id);
+            }
         }
     }
 
@@ -550,6 +582,27 @@ fn retiring_an_uncommitted_view_preserves_the_load_error_only_for_creation_failu
     assert!(!page.stopped(false).failed);
     page.navigation = Some(NavigationPresentationId::from_raw(1));
     assert!(!page.stopped(true).failed);
+}
+
+#[test]
+fn a_document_is_called_by_its_file() {
+    let name = |url| document_name(url);
+    let ends = |url, file: &str| assert_eq!(name(url).as_deref(), Some(file));
+    ends(
+        "https://example.org/plans/Two%20days.pdf?page=2",
+        "Two days.pdf",
+    );
+    ends("https://example.org/a+b=c&d.PNG", "a+b=c&d.PNG");
+    for page in [
+        "https://example.org/",
+        "https://example.org/pdf",
+        "https://example.org/.pdf",
+        "https://example.org/index.html",
+        "https://example.org/v1.2",
+        "nowhere",
+    ] {
+        assert_eq!(name(page), None, "{page}");
+    }
 }
 
 #[test]
