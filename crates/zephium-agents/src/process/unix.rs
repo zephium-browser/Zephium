@@ -238,11 +238,21 @@ impl Tree {
             .map_err(|_| Failure::Spawn)
     }
     pub(super) async fn stop(mut self) {
-        tokio::time::sleep(super::GRACE).await;
+        self.over().await;
         unsafe { libc::kill(-self.pid, libc::SIGTERM) };
-        tokio::time::sleep(super::GRACE).await;
+        self.over().await;
         self.kill_group();
         let _ = (&mut self.reaped).await;
+    }
+    /// Until nothing of the group runs any more, or its time is up. The
+    /// first of it is not reaped before `release`, so the number stays ours.
+    async fn over(&self) {
+        let _ = tokio::time::timeout(super::GRACE, async {
+            while self.release.is_some() && unsafe { libc::kill(-self.pid, 0) } == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await;
     }
     fn kill_group(&mut self) {
         if let Some(release) = self.release.take() {

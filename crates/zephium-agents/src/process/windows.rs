@@ -8,8 +8,10 @@ use ::windows::{
         Security::SECURITY_ATTRIBUTES,
         System::{
             JobObjects::{
-                CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-                TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                CreateJobObjectW, JobObjectBasicAccountingInformation,
+                JobObjectExtendedLimitInformation, QueryInformationJobObject,
+                SetInformationJobObject, TerminateJobObject,
+                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
                 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             },
             Pipes::CreatePipe,
@@ -254,12 +256,31 @@ impl Tree {
         (&mut self.exit).await.map_err(|_| Failure::Spawn)?
     }
     pub(super) async fn stop(mut self) {
-        tokio::time::sleep(super::GRACE).await;
+        let _ = tokio::time::timeout(super::GRACE, async {
+            while running(&self.job) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await;
         unsafe {
             let _ = TerminateJobObject(handle(&self.job), 1);
         }
         let _ = self.exited().await;
     }
+}
+/// Whether anything of the job still runs. If it cannot be asked, it does.
+fn running(job: &OwnedHandle) -> bool {
+    let mut now = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    let asked = unsafe {
+        QueryInformationJobObject(
+            Some(handle(job)),
+            JobObjectBasicAccountingInformation,
+            (&raw mut now).cast(),
+            size_of_val(&now) as u32,
+            None,
+        )
+    };
+    asked.is_err() || now.ActiveProcesses > 0
 }
 pub(super) fn spawn(spec: &super::Command) -> Result<super::Pipes, Failure> {
     use std::path::{Component, Prefix};

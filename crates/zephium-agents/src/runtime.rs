@@ -306,6 +306,7 @@ impl Runtime {
             first_attachments: leases,
             auto_refused: self.auto_refused.clone(),
             pending: Default::default(),
+            behind: Default::default(),
             finish: None,
             entry: e,
             events: self.events.clone(),
@@ -641,6 +642,8 @@ struct SessionEnv {
     custom: Option<Located>,
     auto_refused: RejectedAutoMode,
     pending: Mutex<Option<HostEvent>>,
+    /// The item some new words of which were not sent on.
+    behind: Mutex<Option<ItemId>>,
     entry: Arc<Entry>,
     events: Arc<Delivery>,
     finish: Option<watch::Sender<bool>>,
@@ -670,7 +673,8 @@ impl SessionEnv {
             self.log.state(state);
         }
         let id = self.entry.id.clone();
-        if matches!(event, SessionEvent::Delta { .. }) {
+        if let SessionEvent::Delta { item, .. } = &event {
+            let item = item.clone();
             if self.events.staged.capacity() == bounds::EVENTS
                 && self.events.output.capacity() > 1
                 && self.events.output.max_capacity() - self.events.output.capacity()
@@ -678,9 +682,23 @@ impl SessionEnv {
                 && (Arc::strong_count(&self.entry.observers) > 1
                     || self.focus.lock().expect("focus").as_ref() == Some(&id))
             {
+                // What was dropped before is made up for by the item as it is now.
+                let behind = self.behind.lock().expect("behind").take();
+                let whole = behind.filter(|b| *b == item).and_then(|b| {
+                    let view = self.entry.view.lock().expect("view");
+                    view.history.live(&b).map(SessionEvent::Item)
+                });
+                let event = whole.unwrap_or(event);
                 // Use the same FIFO as the item so a delta cannot overtake its start.
-                let _ = self.events.stage(HostEvent::Session { id, event });
+                if self
+                    .events
+                    .stage(HostEvent::Session { id, event })
+                    .is_none()
+                {
+                    return Ok(());
+                }
             }
+            *self.behind.lock().expect("behind") = Some(item);
             return Ok(());
         }
         let event = HostEvent::Session { id, event };

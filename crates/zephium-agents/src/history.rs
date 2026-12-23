@@ -299,6 +299,11 @@ impl History {
         v.reverse();
         v
     }
+    pub fn live(&self, id: &ItemId) -> Option<Item> {
+        let all = self.items.iter().rev();
+        let mut live = all.filter(|r| r.item.status == ItemStatus::Running);
+        live.find(|r| r.item.id == *id).map(|r| r.snapshot())
+    }
     pub fn running(&self) -> Vec<Item> {
         self.items
             .iter()

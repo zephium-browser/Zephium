@@ -172,7 +172,7 @@ impl Shell {
                 self.session_layer.update(cx, |l, cx| l.open(None, cx));
                 self.open_page(url.clone(), crate::model::Origin::Field);
             }
-            SessionIntent::Serve(card) => self.open_served(*card, cx),
+            SessionIntent::Serve(card) => self.open_served(*card, window, cx),
             SessionIntent::Copy(words) => self.copy_words(words.clone(), cx),
             SessionIntent::Moved(card, at) => {
                 if let Some(known) = self.run_cards().get(card) {
@@ -240,7 +240,9 @@ impl Shell {
                 .map(|url| url.split_once("://").map_or(url, |(_, rest)| rest))
                 .map(|url| url.trim_end_matches('/').to_owned().into())
                 .unwrap_or_default(),
-            loading: state.is_some_and(|p| p.loading),
+            loading: state.as_ref().is_some_and(|p| p.loading),
+            failed: state.is_some_and(|p| p.failed),
+            there: self.pages.borrow().presented(page),
         };
         let layer = self.session_layer.clone();
         cx.defer(move |cx| layer.update(cx, |l, cx| l.stands_at(address, cx)));

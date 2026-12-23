@@ -197,7 +197,10 @@ impl<H: Capture> Check<'_, H> {
         let page = self.shell.read_with(self.cx, |s, cx| {
             let page = s.session_layer.read(cx).work(a).and_then(|w| w.page)?;
             let state = s.store.state.pages.cards.get(&page)?;
-            Some(format!("{} {:?} {:?}", state.failed, state.failure, state.refused))
+            Some(format!(
+                "{} {:?} {:?}",
+                state.failed, state.failure, state.refused
+            ))
         })?;
         println!("SEEN page {page:?}");
         self.pause(1200).await;

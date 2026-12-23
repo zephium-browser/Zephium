@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gpui::Task;
+use gpui::{Task, Window};
 use zephium_host::cards::outside::protocol::{
     self as agent, Answer, NativeId, RequestKind, SessionEvent, State,
 };
@@ -465,7 +465,9 @@ impl Shell {
         let work = self.session_layer.read(cx).work(card);
         let request = work.and_then(Work::request);
         let refused = request.and_then(|r| {
-            let Answer::Option(chosen) = &answer else { return None };
+            let Answer::Option(chosen) = &answer else {
+                return None;
+            };
             let option = r.options.iter().find(|o| o.native == *chosen)?;
             let no = matches!(
                 option.kind,
@@ -485,7 +487,8 @@ impl Shell {
             w.answered = true;
             w.refused.extend(refused);
         };
-        self.session_layer.update(cx, |l, cx| l.change(card, done, cx));
+        self.session_layer
+            .update(cx, |l, cx| l.change(card, done, cx));
         live_answering(self, card, receipt, cx);
     }
 
@@ -776,6 +779,13 @@ impl Shell {
         let Some(outside) = self.connected.outside.clone() else {
             return;
         };
+        let rests = match self.room_for_one(cx) {
+            Ok(rests) => rests,
+            Err(why) => {
+                self.unstarted(why, start, cx);
+                return;
+            }
+        };
         let scope = self.store.scope().0;
         let (selected, files) = self.goes_along(&start.given);
         let Starting {
@@ -801,7 +811,11 @@ impl Shell {
             };
             agent::ModeId(asks.into())
         });
-        let begins = SharedString::from(mode.0.clone());
+        let begins = match mode.0.as_str() {
+            "default" => "ask",
+            named => named,
+        };
+        let begins = super::model::mode_name(&Default::default(), begins);
         // It is there with the words before the agent itself is.
         let shown = SharedString::from(words.clone());
         let old = instead.as_ref().map(|(key, _)| key.card);
@@ -839,8 +853,15 @@ impl Shell {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let kept = words.clone();
-            // How everything was before, so that it can be taken back.
-            let review = Review::repository(None, folder.clone()).await.ok();
+            if let Some(key) = rests {
+                let _ = outside.act(key, Action::Finish).await;
+            }
+            // How everything was before, so that it can be taken back. Only
+            // what begins anew can be told that.
+            let review = match launch {
+                agent::Launch::New { .. } => Review::repository(None, folder.clone()).await.ok(),
+                _ => None,
+            };
             let (review, changes) = review.unzip();
             let started = async {
                 let spec = agent::StartSpec {
@@ -907,6 +928,46 @@ impl Shell {
         .detach();
     }
 
+    /// Only so many programs run at once. The one that rests the longest
+    /// gives its place to the next; it goes on when it is told something.
+    fn room_for_one(&mut self, cx: &mut Context<Self>) -> Result<Option<Key>, &'static str> {
+        let here = self.working.live.values().filter(|l| l.here);
+        if here.count() < agent::bounds::LIVE {
+            return Ok(None);
+        }
+        let layer = self.session_layer.read(cx);
+        let rests = |card: &CardId| {
+            let work = layer.work(*card);
+            work.is_some_and(|w| !w.works() && w.request().is_none() && w.queued.is_empty())
+        };
+        let free = self.working.live.iter_mut();
+        let free = free.filter(|(card, l)| l.here && l.serves.is_empty() && rests(card));
+        let Some((_, live)) = free.min_by_key(|(_, l)| l.key.run) else {
+            return Err(
+                "As many agents as can run at once are at work. Stop one, or wait for one.",
+            );
+        };
+        live.here = false;
+        live._follow = None;
+        Ok(Some(live.key))
+    }
+
+    /// Nothing began. What was typed is in the field again.
+    fn unstarted(&mut self, why: &'static str, start: Starting, cx: &mut Context<Self>) {
+        if let Some((old, _)) = start.instead {
+            self.unsaid(old.card, start.words.into(), start.given, false, why, cx);
+            return;
+        }
+        self.working.new = Some(super::New {
+            provider: start.provider,
+            folder: Some(start.folder),
+        });
+        self.working.unsent = Some((start.words, start.given));
+        self.working.again = true;
+        self.notice(why, cx);
+        cx.notify();
+    }
+
     fn session_started(
         &mut self,
         key: Key,
@@ -968,8 +1029,13 @@ impl Shell {
         }));
     }
 
-    /// Puts the page it serves beside it.
-    pub(super) fn open_served(&mut self, card: CardId, cx: &mut Context<Self>) {
+    /// Puts the page it serves beside it, and shows both.
+    pub(super) fn open_served(
+        &mut self,
+        card: CardId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(outside), Some(live)) =
             (self.connected.outside.clone(), self.working.live.get(&card))
         else {
@@ -978,10 +1044,13 @@ impl Shell {
         let (key, Some(&address)) = (live.key, live.serves.first()) else {
             return;
         };
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let opened = outside.open_preview(key, address).await;
-            let _ = this.update(cx, |s, cx| match opened {
-                Ok(page) => s.served_opened(card, page, cx),
+            let _ = this.update_in(cx, |s, window, cx| match opened {
+                Ok(page) => {
+                    s.served_opened(card, page, cx);
+                    s.open_whole(card, None, window, cx);
+                }
                 Err(_) => s.notice("The page is not served any more.", cx),
             });
         })

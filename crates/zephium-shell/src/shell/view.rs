@@ -155,10 +155,13 @@ impl Shell {
             // The page of an agent whose work is open in full.
             let staged = self.session_layer.read(cx).staged();
             let staged = staged.filter(|_| self.place == Place::Canvas && !placed);
-            board.staged = staged.is_some();
             if let Some((id, _)) = staged {
                 self.tell_stage(id, cx);
             }
+            // One that failed gives its place to what is said about that.
+            let fails = |id| self.page_state(id).is_some_and(|p| p.failed);
+            let staged = staged.filter(|(id, _)| !fails(*id));
+            board.staged = staged.is_some();
             let tiles = match staged {
                 Some((id, at)) => vec![super::board::Beside { id, at, seen: at }],
                 None => tiles,

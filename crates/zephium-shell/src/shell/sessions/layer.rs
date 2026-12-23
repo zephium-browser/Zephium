@@ -62,6 +62,9 @@ pub enum SessionIntent {
 pub(in crate::shell) struct Address {
     pub words: SharedString,
     pub loading: bool,
+    pub failed: bool,
+    /// It is on the screen, and nothing may be drawn over it.
+    pub there: bool,
 }
 
 /// A piece of work that is being moved.

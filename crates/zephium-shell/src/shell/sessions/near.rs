@@ -744,9 +744,8 @@ impl Work {
             && items
                 .last()
                 .is_some_and(|i| i.status == ItemStatus::Running);
-        let failed = |i: &&agent::Item| {
-            i.status == ItemStatus::Failed && !self.refused.contains(&i.id)
-        };
+        let failed =
+            |i: &&agent::Item| i.status == ItemStatus::Failed && !self.refused.contains(&i.id);
         let failed = items.iter().copied().any(|i| failed(&i));
         let words = match (live, items) {
             (true, [.., last]) => self.did(last),

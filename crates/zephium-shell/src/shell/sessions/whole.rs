@@ -248,9 +248,7 @@ impl SessionLayer {
                     )
                     .child(fading(space::s16(), &look, true)),
             );
-        let bar = self
-            .stages(whole, files.len(), served_by, serves, cx)
-            .into_any_element();
+        let bar = self.stages(whole, files.len(), served_by, serves, cx);
         let inside = match whole.stage {
             Stage::Changes if files.is_empty() => nothing(
                 "It has changed nothing yet. What it writes shows up here, line by line.",
@@ -259,6 +257,23 @@ impl SessionLayer {
             Stage::Changes => self.lines(whole, files, &look, cx),
             Stage::Page => self.shows_page(whole, card, served, serves, &look, cx),
         };
+        // The page itself lies below, so the ground is left out where it is.
+        let open = served && whole.stage == Stage::Page && self.address.there;
+        let ground = || div().absolute().bg(look.tone.well).occlude();
+        let around = open.then(|| {
+            let edge = space::s16();
+            [
+                ground()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(super::super::head::bar()),
+                ground().bottom_0().left_0().right_0().h(edge),
+                ground().top_0().bottom_0().right_0().w(edge),
+                ground().top_0().bottom_0().left_0().w(px(wide)),
+            ]
+        });
+        let bar = bar.when(open, |el| el.relative().bg(look.tone.well).occlude());
         let stage = div()
             .flex()
             .flex_col()
@@ -272,22 +287,23 @@ impl SessionLayer {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .bg(look.tone.raised)
-                    .shadow(look.shadow(Depth::Card))
+                    .when(!open, |el| {
+                        el.bg(look.tone.raised).shadow(look.shadow(Depth::Card))
+                    })
                     .overflow_hidden()
                     .child(inside)
                     .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel)),
             );
         div()
             .id("session-whole")
-            .occlude()
+            .when(!open, |el| el.occlude().bg(look.tone.well))
             .absolute()
             .top_0()
             .left_0()
             .size_full()
             .flex()
             .pt(super::super::head::bar())
-            .bg(look.tone.well)
+            .children(around.into_iter().flatten())
             .child(said)
             .child(stage)
             .into_any_element()
@@ -339,8 +355,8 @@ impl SessionLayer {
             .flex_none()
             .items_center()
             .gap(space::s8())
-            .h(size::control_l())
-            .mb(space::s12())
+            .h(size::control_l() + space::s12())
+            .pb(space::s12())
             .when(files > 0 || page.is_some() || serves, |el| el.child(choice))
             .children(page.filter(|_| whole.stage == Stage::Page).map(|page| {
                 let again = self.tells(move || SessionIntent::Reload(page), cx);
@@ -388,22 +404,49 @@ impl SessionLayer {
         look: &Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let failed = self
+            .work(card)
+            .and_then(|w| w.page)
+            .filter(|_| served && self.address.failed);
+        if let Some(page) = failed {
+            let again = self.tells(move || SessionIntent::Reload(page), cx);
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(space::s12())
+                .child(
+                    div()
+                        .step(text::body())
+                        .text_color(look.ink.secondary)
+                        .child(format!("Nothing answers at {}", self.address.words)),
+                )
+                .child(
+                    Button::new("session-page-again", "Try again")
+                        .sign(Sign::Reload)
+                        .on_press(move |w, cx| again(w, cx)),
+                )
+                .into_any_element();
+        }
         if served {
             let place = whole.place.clone();
             let layer = cx.weak_entity();
             return div()
                 .relative()
                 .size_full()
-                .bg(gpui::white())
                 .overflow_hidden()
-                .children(self.picture.clone().map(|picture: Arc<RenderImage>| {
-                    // From its top, as wide as it is here, like the page
-                    // that comes in its place.
-                    let size = picture.size(0);
-                    let wide = place.get().map_or(px(0.), |at| at.size.width);
-                    let high = wide * (size.height.0 as f32 / size.width.0.max(1) as f32);
-                    gpui::img(picture).w(wide).h(high)
-                }))
+                .children(self.picture.clone().filter(|_| !self.address.there).map(
+                    |picture: Arc<RenderImage>| {
+                        // From its top, as wide as it is here, like the page
+                        // that comes in its place.
+                        let size = picture.size(0);
+                        let wide = place.get().map_or(px(0.), |at| at.size.width);
+                        let high = wide * (size.height.0 as f32 / size.width.0.max(1) as f32);
+                        gpui::img(picture).w(wide).h(high)
+                    },
+                ))
                 .child(
                     gpui::canvas(
                         move |bounds, _, cx| {

@@ -606,7 +606,11 @@ impl Cards for Painter {
             let place = Live {
                 bounds: slot,
                 clip,
-                radius: entered.map_or(0., |e| e.corner),
+                radius: match entered {
+                    Some(e) => e.corner,
+                    None if board.staged => zephium_ui::tokens::radius::card().into(),
+                    None => 0.,
+                },
                 foot: entered.is_some(),
                 scale,
                 laid,

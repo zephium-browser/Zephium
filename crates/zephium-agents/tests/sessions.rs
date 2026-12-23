@@ -416,7 +416,7 @@ async fn staged_image_lives_until_its_own_turn_settles_or_stops() {
                 TurnInput {
                     text: "read".into(),
                     attachments: vec![attachment],
-                    handoff: None,
+                    ..Default::default()
                 },
                 vec![lease],
             )
@@ -1075,6 +1075,46 @@ async fn stalled_consumer_drops_cosmetic_deltas_and_receives_complete_upsert() {
         }
     }
     assert!(full && deltas < 100000);
+    f.host.stop(&f.id).await;
+}
+
+#[tokio::test]
+async fn words_dropped_at_the_start_are_made_up_for_before_the_end() {
+    let script = format!(
+        "{}\n{}",
+        codex_init(),
+        r#"{"read":{"/method":"turn/start"},"reply":{}}
+{"emit":{"method":"turn/started","params":{"threadId":"native","turn":{"id":"t"}}}}
+{"emit":{"method":"item/started","params":{"threadId":"native","item":{"id":"a","type":"agentMessage","text":""}}}}
+{"emit":{"method":"item/agentMessage/delta","params":{"threadId":"native","itemId":"a","delta":"x"}},"repeat":5000}
+{"delay_ms":300}
+{"emit":{"method":"item/agentMessage/delta","params":{"threadId":"native","itemId":"a","delta":"x"}}}
+{"delay_ms":300}
+{"emit":{"method":"item/completed","params":{"threadId":"native","item":{"id":"a","type":"agentMessage","text":""}}}}
+{"emit":{"method":"turn/completed","params":{"threadId":"native","turn":{"id":"t","status":"completed"}}}}"#
+    );
+    let mut f = Fixture::new(Provider::Codex, &script);
+    f.start().await;
+    f.host.focus(Some(&f.id));
+    f.send();
+    let mut shown = 0;
+    loop {
+        match f.next().await {
+            SessionEvent::Delta { append, .. } => shown += append.len(),
+            SessionEvent::Item(Item {
+                status,
+                body: ItemBody::Agent { markdown },
+                ..
+            }) => {
+                if status == ItemStatus::Done {
+                    break;
+                }
+                shown = markdown.len();
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(shown, 5001);
     f.host.stop(&f.id).await;
 }
 
