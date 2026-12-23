@@ -25,6 +25,9 @@ pub(super) struct Proposed {
     /// What will be there once it is done, by its name.
     #[serde(default)]
     pub makes: String,
+    /// The day the person named for it.
+    #[serde(default)]
+    pub day: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +76,8 @@ impl Road {
                 }
             };
             let code = p.doer == Does::Code;
+            // A day that is none is as good as no day.
+            let due = p.day.trim().parse().ok();
             let assignment = Assignment {
                 doer,
                 review: code,
@@ -83,6 +88,7 @@ impl Road {
                     title,
                     assignment,
                     after: p.after,
+                    due,
                 },
                 code,
                 makes,
@@ -175,6 +181,7 @@ mod tests {
             doer,
             after,
             makes: String::new(),
+            day: String::new(),
         }
     }
 

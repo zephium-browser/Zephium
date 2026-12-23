@@ -151,9 +151,9 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
         doers.extend(request.workflows.iter().map(|id| json!({ "workflow": id })));
         add(
             "propose_plan",
-            "Offer the way there, where what they want takes steps after your answer: something set up, made, sent, followed over days. Not for a question that the answer settles. Write the whole answer first and call it once in the same turn, right after its last word; the answer itself never lists these steps. Two to six steps, as few as it takes, each one outcome in two to six words, without its number; what one of you does in one sitting is one step. doer: zephium for what you can do in their browser (find, compare, read, watch, write, check that it works), code for work in files and programs on this computer, person for what only they can do: decide, make an account, sign in, pay, publish, send, be there. after: the earlier steps it needs, counted from 0. makes: the thing that will stand on their canvas once it is done, a table, a text, a page, a file, a film, by its name in two to five words; empty for a decision, an account, a sign-in, an approval, a check, a recommendation or a note. Only what is still to do: never what this answer already holds, and never a step for reading or writing what you read or wrote for it. They change it and start it themselves; nothing starts before.",
-            json!({"steps":{"type":"array","maxItems":12,"items":{"type":"object","required":["title","doer","after","makes"],"properties":{
-                "title":string,"doer":{"enum":doers},"after":{"type":"array","items":integer},"makes":string}}}}),
+            "Offer the way there, where what they want takes steps after your answer: something set up, made, sent, followed over days. Not for a question that the answer settles. Write the whole answer first and call it once in the same turn, right after its last word; the answer itself never lists these steps. Two to six steps, as few as it takes, each one outcome in two to six words, without its number; what one of you does in one sitting is one step. doer: zephium for what you can do in their browser (find, compare, read, watch, write, check that it works), code for work in files and programs on this computer, person for what only they can do: decide, make an account, sign in, pay, publish, send, be there. after: the earlier steps it needs, counted from 0. makes: the thing that will stand on their canvas once it is done, a table, a text, a page, a file, a film, by its name in two to five words; day: the day they named for it, YYYY-MM-DD, empty if they named none. makes is empty for a decision, an account, a sign-in, an approval, a check, a recommendation or a note. Only what is still to do: never what this answer already holds, and never a step for reading or writing what you read or wrote for it. They change it and start it themselves; nothing starts before.",
+            json!({"steps":{"type":"array","maxItems":12,"items":{"type":"object","required":["title","doer","after","makes","day"],"properties":{
+                "title":string,"doer":{"enum":doers},"after":{"type":"array","items":integer},"makes":string,"day":string}}}}),
         );
         add(
             "visit_site",
@@ -164,7 +164,7 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
     if offered.unnamed {
         add(
             "name_workspace",
-            "Name this new workspace with your first call. Copy a short topic from the question word for word.",
+            "Name this new workspace with your first call. Copy what it is about from the question, word for word, two to five words: the things themselves, never a condition or what they want to avoid.",
             json!({"name":string}),
         );
     }

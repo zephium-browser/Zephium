@@ -174,6 +174,7 @@ mod tests {
                 start_ms: None,
             },
             after,
+            due: None,
         }
     }
     async fn edit(p: &ProductService, s: Scope, e: PlannerEdit) -> Result<Operation, Error> {

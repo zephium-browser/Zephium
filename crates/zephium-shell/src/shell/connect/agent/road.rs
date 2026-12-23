@@ -9,6 +9,7 @@ use zephium_ui::parts::{Avatar, Menu, MenuItem, RunState, Stand, Turning};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::size;
 
+use super::super::places::words::say_day;
 use super::*;
 use answer::road::{By, LegView, Made, OnRoad, RoadView};
 use p::{Doer, WorkRead, WorkState, WorkView};
@@ -91,11 +92,14 @@ impl Shell {
             .is_some_and(|(s, _)| s == self.store.scope().0);
         let begun =
             !road.tasks.is_empty() && (!read || (0..road.legs.len()).any(|i| item(i).is_some()));
+        let today = self.today();
         let coder = agent.road.coders.as_deref().and_then(|c| c.first());
         let legs = road.legs.iter().enumerate().map(|(i, leg)| {
             let doer = &leg.step.assignment.doer;
             let title = leg.step.title.clone().into();
             let makes: gpui::SharedString = leg.makes.clone().into();
+            let day = leg.step.due.map(|due| say_day(due, today).into());
+            let day: gpui::SharedString = day.unwrap_or_default();
             let Some(item) = item(i).filter(|_| begun) else {
                 let asks = leg.code && *doer == Doer::Person;
                 let (by, who) = match (asks, coder) {
@@ -111,7 +115,7 @@ impl Shell {
                         .map(|name| format!("In {}", name.to_string_lossy()).into())
                         .unwrap_or_default(),
                     _ if asks && coder.is_some() => "In a folder you choose".into(),
-                    _ => "".into(),
+                    _ => day,
                 };
                 return LegView {
                     title,
@@ -153,7 +157,7 @@ impl Shell {
             LegView {
                 title,
                 line: match (item.state, mine) {
-                    (WorkState::Planned, _) | (_, true) => "".into(),
+                    (WorkState::Planned, _) | (_, true) => day,
                     _ => item.line.clone().into(),
                 },
                 loud: matches!(item.state, WorkState::NeedsYou | WorkState::Review),
