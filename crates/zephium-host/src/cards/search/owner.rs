@@ -222,6 +222,7 @@ impl Searches {
                 let Intent::SearchFinished { results, .. } = subject.archive(card)? else {
                     return Err(Error::Unavailable);
                 };
+                let title = subject.display_name();
                 publish(
                     SearchState::Running(card),
                     Some(card),
@@ -234,6 +235,7 @@ impl Searches {
                         zephium_product::CanvasEdit::FinishSearch {
                             card,
                             opened: op.revision,
+                            title,
                             results,
                         },
                     )

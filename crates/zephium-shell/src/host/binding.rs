@@ -511,12 +511,11 @@ impl Shell {
                 zephium_ui::theme::set_reduce_motion(now.enabled(Preference::Motion), cx);
                 self.set_look(cx.look(), cx);
             }
+            if before.value(Preference::Tools) != now.value(Preference::Tools) {
+                self.read_pins(&now.value(Preference::Tools), cx);
+            }
             if before.value(Preference::Sidebar) != now.value(Preference::Sidebar) {
-                let hidden = matches!(now.value(Preference::Sidebar), PreferenceValue::Text(mode) if mode=="hidden");
-                self.side_aside = false;
-                self.sidebar
-                    .set(if hidden { 0. } else { 1. }, self.reduce());
-                cx.notify();
+                self.follow_kept(cx);
             }
         }
         let placed = !self.store.placing.is_empty() || !self.store.seats.is_empty();

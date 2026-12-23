@@ -11,7 +11,7 @@ use gpui::{
 use zephium_core::ids::ExtensionInstallId;
 use zephium_host::extensions::{requested, Extension, ExtensionAsk, Extensions, SiteAccess};
 use zephium_ui::material::{Lit as _, Reach, Relief};
-use zephium_ui::parts::place::{Empty, GroupHead, PlaceHead};
+use zephium_ui::parts::place::{self, Empty, GroupHead, PlaceHead};
 use zephium_ui::parts::{
     Button, ButtonKind, ButtonSize, Chip, KeyHint, Segment, Segmented, Switch, TextField, Tone,
     Turning, Typed as _,
@@ -19,7 +19,8 @@ use zephium_ui::parts::{
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{line, radius, size, space, text, ActiveLook as _};
 
-use super::{act, Panel};
+use super::{act, hands::At, Panel};
+use crate::shell::extension_bar::{at_button, Mark};
 use crate::shell::Shell;
 
 #[derive(Default)]
@@ -201,6 +202,52 @@ impl Shell {
         picture(found, &e.name, side, cx)
     }
 
+    /// Those that are on, in the sidebar: a press uses one, the pin keeps it
+    /// in the page bar.
+    pub(super) fn extensions_beside(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mark = Mark::default();
+        let lines = self.extension_lines(&mark, cx);
+        let head = self
+            .first_line(true)
+            .gap(space::s4())
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .one_line()
+                    .step(text::title())
+                    .child("Extensions"),
+            )
+            .child(
+                place::split_button("beside-extensions", true)
+                    .on_press(act(cx, |s, _, cx| s.show_extension(None, cx))),
+            );
+        let none = lines.is_empty().then(|| {
+            Empty::new("None are on", "They add small tools to the pages you open.").action(
+                Button::new("find-extensions", "Look around")
+                    .size(ButtonSize::Small)
+                    .on_press(act(cx, |s, _, cx| s.show_extension(None, cx))),
+            )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .px(space::s8())
+            .gap(space::s2())
+            .child(at_button(head, mark))
+            .child(
+                div()
+                    .id("extensions-beside")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(none)
+                    .children(lines),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_extensions(
         &mut self,
         wide: Pixels,
@@ -261,7 +308,7 @@ impl Shell {
             column = column.child(self.lines_of(all, window, cx));
         }
         column = column.children(self.worth(all, wide, cx));
-        self.place_frame("extensions-place", cx)
+        self.place_frame(At::Middle, "extensions-place", cx)
             .child(
                 div()
                     .id("extensions-scroll")

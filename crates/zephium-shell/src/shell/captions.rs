@@ -96,26 +96,13 @@ pub(super) fn captions(window: &Window, cx: &gpui::App) -> AnyElement {
     let strip = div().absolute().top_0().right_0().flex().occlude();
     #[cfg(windows)]
     let strip = {
-        use gpui::{canvas, HitboxBehavior};
         use zephium_ui::tokens::space;
         // The head already reserves this gap before the buttons. Keep the
         // drag target independent of their widths and of the page's bounds.
         let strip = strip.id("windows-caption");
-        let strip = if look.sidebar_cover < 1. && contrast.is_none() {
-            strip.child(
-                canvas(
-                    |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-                    move |_, hitbox, window, _| {
-                        window.paint_caption_backdrop(&hitbox, look.tone.material)
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            )
-        } else {
-            let solid = contrast.map_or(look.tone.material, |colors| colors[0].0);
-            strip.bg(solid)
-        };
+        // The frame opens the rounded corner through both the canvas and
+        // live pages. A second rectangular eraser would cut off its edge.
+        let strip = strip.when_some(contrast, |strip, colors| strip.bg(colors[0].0));
         strip.child(
             div()
                 .id("caption-drag")

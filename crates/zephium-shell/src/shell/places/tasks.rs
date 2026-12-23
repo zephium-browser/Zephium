@@ -13,6 +13,7 @@ use zephium_ui::parts::{Button, ButtonKind, ButtonSize, RunState, Tone, Turning,
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
 
+use super::hands::At;
 use super::words::say_day;
 use super::{act, PlaceIntent, TaskRow, TaskState};
 use crate::model::ResourceId;
@@ -171,12 +172,13 @@ impl Shell {
                         .collect::<Vec<_>>()
                 }),
             )
-            .track_scroll(&self.places.list)
+            .track_scroll(&self.places.hands.tasks.list)
             .size_full()
             .pb(space::s32())
             .into_any_element()
         };
         let compose = self.render_compose(narrow, window, cx);
+        let apart = self.lists_in_card(super::Panel::Tasks);
         let head = div()
             .flex()
             .flex_col()
@@ -186,12 +188,12 @@ impl Shell {
             .mx_auto()
             .child(
                 place::toolbar()
-                    .child(
+                    .children((!apart).then(|| {
                         place::task_back("back-to-tasks").on_press(act(cx, |s, w, cx| {
-                            s.leave_task_view(cx);
-                            s.focus_place(w, cx);
-                        })),
-                    )
+                            s.leave_view(At::Tasks, cx);
+                            s.focus_at(At::Tasks, w, cx);
+                        }))
+                    }))
                     .child(
                         place::title()
                             .when(narrow, |el| el.step(text::title()))
@@ -199,7 +201,7 @@ impl Shell {
                     ),
             )
             .child(compose);
-        self.place_frame("tasks-place", cx)
+        self.place_frame(At::Tasks, "tasks-place", cx)
             .on_key_down(cx.listener(Self::tasks_key))
             .child(head)
             .child(
@@ -218,11 +220,18 @@ impl Shell {
     /// The line itself, with what it understood underlined.
     pub(super) fn compose_field(
         &mut self,
+        side: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let line = self.line("Add a task, or say it", Self::write_task, window, cx);
-        let mut compose = Compose::new(&line, "Add a task");
+        let line = self.line(
+            At::Tasks,
+            "Add a task, or say it",
+            Self::write_task,
+            window,
+            cx,
+        );
+        let mut compose = Compose::new(&line, "Add a task").quiet(side);
         match self.places.planner.command() {
             Some("/") => compose = compose.sign(Sign::Search),
             Some(_) => compose = compose.sign(Sign::Rename),
@@ -247,6 +256,8 @@ impl Shell {
         }
         let marks = self
             .places
+            .hands
+            .tasks
             .written
             .as_ref()
             .map(|w| w.marks.clone())
@@ -256,7 +267,7 @@ impl Shell {
             .flex_none()
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "down" && !e.keystroke.modifiers.modified() {
-                    this.focus_place(window, cx);
+                    this.focus_at(At::Tasks, window, cx);
                     if this.places.planner.runs {
                         this.move_cursor(1, cx);
                     } else {
@@ -307,20 +318,20 @@ impl Shell {
     ) {
         if !self.places.planner.runs {
             if secondary && !self.has_plan_command() {
-                self.places.to_agent = true;
+                self.places.hands.tasks.to_agent = true;
             }
             return self.submit_plan(window, cx);
         }
-        let Some(mut task) = self.places.written.take() else {
+        let Some(mut task) = self.places.hands.tasks.written.take() else {
             return;
         };
-        let agent = self.places.to_agent || secondary;
+        let agent = self.places.hands.tasks.to_agent || secondary;
         // What an agent does without a day is done now.
         if task.due.is_none() && !task.later && !agent {
             task.due = Some(self.today());
         }
-        self.places.to_agent = false;
-        self.clear_line(window, cx);
+        self.places.hands.tasks.to_agent = false;
+        self.clear_line(At::Tasks, window, cx);
         self.place_intent(PlaceIntent::Write { task, agent }, window, cx);
     }
 
@@ -377,9 +388,9 @@ impl Shell {
     ) -> AnyElement {
         let look = cx.look();
         let id = task.id;
-        let focus = self.places.focus.as_ref();
+        let focus = self.places.hands.tasks.focus.as_ref();
         let here = focus.is_some_and(|f| f.contains_focused(window, cx));
-        let cursor = here && self.places.cursor == Some(id);
+        let cursor = here && self.places.hands.tasks.cursor == Some(id);
         let waits = task.state == TaskState::Waiting;
         let closed = matches!(task.state, TaskState::Done | TaskState::Stopped);
         let detail = self.say_row(task);
@@ -427,7 +438,7 @@ impl Shell {
                     }),
             )
             .on_click(cx.listener(move |s, _, w, cx| {
-                s.places.cursor = Some(id);
+                s.places.hands.tasks.cursor = Some(id);
                 s.open_row(id, w, cx);
             }))
             .into_any_element()
@@ -454,9 +465,11 @@ impl Shell {
     ) -> AnyElement {
         let id = task.id;
         let key = |what: &str| SharedString::from(format!("{what}-{id}"));
-        let cursor = self.places.cursor == Some(id)
+        let cursor = self.places.hands.tasks.cursor == Some(id)
             && self
                 .places
+                .hands
+                .tasks
                 .focus
                 .as_ref()
                 .is_some_and(|focus| focus.contains_focused(window, cx));
@@ -495,7 +508,7 @@ impl Shell {
             .lead(lead)
             .cursor(cursor, cursor && window.last_input_was_keyboard())
             .on_press(act(cx, move |this, window, cx| {
-                this.places.cursor = Some(id);
+                this.places.hands.tasks.cursor = Some(id);
                 this.open_row(id, window, cx);
             }));
         let waits = matches!(task.state, TaskState::Waiting | TaskState::Failed);
@@ -598,22 +611,24 @@ impl Shell {
             .collect();
         let at = rows
             .iter()
-            .position(|(_, id)| Some(*id) == self.places.cursor);
+            .position(|(_, id)| Some(*id) == self.places.hands.tasks.cursor);
         let to = match at {
             Some(at) => at as isize + step,
             None if step > 0 => 0,
             None => -1,
         };
         if to < 0 {
-            self.places.cursor = None;
+            self.places.hands.tasks.cursor = None;
             return false;
         }
         let to = (to as usize).min(rows.len().saturating_sub(1));
         if let Some((line, id)) = rows.get(to) {
-            self.places.cursor = Some(*id);
+            self.places.hands.tasks.cursor = Some(*id);
             // The head of a group comes into sight with its first row.
             let show = if to == 0 { 0 } else { *line };
             self.places
+                .hands
+                .tasks
                 .list
                 .scroll_to_item(show, ScrollStrategy::Nearest);
         }
@@ -625,6 +640,8 @@ impl Shell {
         let k = &e.keystroke;
         let alone = self
             .places
+            .hands
+            .tasks
             .focus
             .as_ref()
             .is_some_and(|focus| focus.is_focused(window));
@@ -634,18 +651,23 @@ impl Shell {
         if k.modifiers.platform || k.modifiers.control || k.modifiers.alt {
             return;
         }
-        let task = self.places.cursor.and_then(|id| self.places_task(id));
+        let task = self
+            .places
+            .hands
+            .tasks
+            .cursor
+            .and_then(|id| self.places_task(id));
         match (k.key.as_str(), task) {
             ("down" | "j", _) => {
                 self.move_cursor(1, cx);
             }
             ("up" | "k", _) => {
                 if !self.move_cursor(-1, cx) {
-                    self.focus_line(window, cx);
+                    self.focus_line(At::Tasks, window, cx);
                 }
             }
             ("enter" | "space" | "o", Some(task)) => self.open_row(task.id, window, cx),
-            ("n" | "/", _) => self.focus_line(window, cx),
+            ("n" | "/", _) => self.focus_line(At::Tasks, window, cx),
             _ => return,
         }
         cx.stop_propagation();

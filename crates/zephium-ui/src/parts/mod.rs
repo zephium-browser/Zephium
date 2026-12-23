@@ -34,6 +34,7 @@ mod statement;
 mod tell;
 mod text_field;
 mod todo;
+pub mod tools;
 
 pub use ask::{Ask, AskFact};
 pub use button::{Button, ButtonKind, ButtonSize, MenuButton, SplitButton};
@@ -42,7 +43,7 @@ pub use coming::coming;
 pub use dial::{Dial, DialMark};
 pub use download::DownloadRow;
 pub use find::FindBar;
-pub use flyout::{covers, flyouts, menu_at, panel_size, Body, Flyout, Opens};
+pub use flyout::{covers, flyouts, menu_at, menus_open, panel_size, Body, Flyout, Opens};
 pub use halt::Halt;
 pub use marks::{
     site, to_render, AppIcon, AppTile, Badge, Dot, KeyHint, Lead, Private, Progress, RunMark,
@@ -307,6 +308,13 @@ impl Step {
     }
 }
 
+/// What makes all figures equally wide.
+fn tabular() -> FontFeatures {
+    static TABULAR: LazyLock<FontFeatures> =
+        LazyLock::new(|| FontFeatures::new(FontFeatureTag::new(*b"tnum").map(|tag| (tag, 1))));
+    TABULAR.clone()
+}
+
 /// Type steps on any element.
 pub trait Typed: Styled + Sized {
     fn step(self, step: Step) -> Self {
@@ -319,9 +327,7 @@ pub trait Typed: Styled + Sized {
     /// Figures that are all equally wide, so they stand under each other and
     /// a clock does not wobble.
     fn figures(self) -> Self {
-        static TABULAR: LazyLock<FontFeatures> =
-            LazyLock::new(|| FontFeatures::new(FontFeatureTag::new(*b"tnum").map(|tag| (tag, 1))));
-        self.font_features(TABULAR.clone())
+        self.font_features(tabular())
     }
 
     /// Keep a whole number of lines, with an ellipsis on the last one.

@@ -44,10 +44,6 @@ impl Shell {
     }
 
     pub(in crate::shell) fn cancel_side_drag(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.side.resize.take().is_some() {
-            cx.notify();
-            return true;
-        }
         if let Some(drag) = self.side.drag.take() {
             self.side.list.set_offset(drag.scroll);
             cx.notify();
@@ -81,7 +77,7 @@ impl Shell {
         }
         let from_canvas = self.side.drag.is_none();
         if from_canvas
-            && at.x < self.side_width()
+            && at.x < self.side_end()
             && self.place == Place::Canvas
             && let Some(id) = self.canvas.update(cx, |canvas, cx| canvas.take_drag(cx))
         {
@@ -175,7 +171,7 @@ impl Shell {
             self.side.list.set_offset(drag.scroll);
             return;
         }
-        let outside = at.x > self.side_width();
+        let outside = at.x > self.side_end();
         if outside
             && let [id] = drag.cards.as_slice()
             && self.drop_pane(*id, at, w, cx)
@@ -183,7 +179,7 @@ impl Shell {
             return;
         }
         let on_canvas = outside
-            && self.well().contains(&at)
+            && self.seen().contains(&at)
             && self.place == Place::Canvas
             && self.places.open.is_none();
         if outside && let Carry::App(id) = drag.from {
@@ -192,7 +188,7 @@ impl Shell {
                 && !self.island_bounds.is_some_and(|b| b.contains(&at))
                 && let Some(workspace) = drag.workspace
             {
-                self.side.floating = false;
+                self.go_in(cx);
                 let bounds = self.drop_bounds(at, true, cx);
                 self.enqueue(m::Ask::App(zephium_core::product::AppAction::Keep(
                     id.into(),
@@ -206,7 +202,7 @@ impl Shell {
             return;
         }
         if outside {
-            self.side.floating = false;
+            self.go_in(cx);
         }
         if on_canvas {
             if let Carry::Row { id, .. } = drag.from
@@ -258,9 +254,8 @@ impl Shell {
     }
 
     pub(super) fn track_pointer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        use super::layout::{MAX_WIDTH, MIN_WIDTH};
         let owner = cx.weak_entity();
-        let held = self.side.drag.is_some() || self.side.resize.is_some();
+        let held = self.side.drag.is_some();
         let targets = self.side.targets.clone();
         gpui::canvas(
             move |_, _, _| targets.clear(),
@@ -283,31 +278,12 @@ impl Shell {
                     if phase == DispatchPhase::Capture
                         && (held || e.pressed_button == Some(MouseButton::Left))
                     {
-                        let _ = moving.update(cx, |s, cx| {
-                            if s.side.resize.is_some() {
-                                s.side.resize = (e.pressed_button == Some(MouseButton::Left))
-                                    .then(|| e.position.x.clamp(px(MIN_WIDTH), px(MAX_WIDTH)));
-                                cx.notify();
-                            } else {
-                                s.move_drag(e, cx);
-                            }
-                        });
+                        let _ = moving.update(cx, |s, cx| s.move_drag(e, cx));
                     }
                 });
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
                     if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
-                        let _ = owner.update(cx, |s, cx| {
-                            if s.side.resize.take().is_some() {
-                                if e.position.x < px(MIN_WIDTH) - space::s12() {
-                                    s.toggle_sidebar(cx);
-                                } else {
-                                    s.set_width(e.position.x.clamp(px(MIN_WIDTH), px(MAX_WIDTH)));
-                                }
-                                cx.notify();
-                            } else {
-                                s.let_go_side(e.position, w, cx);
-                            }
-                        });
+                        let _ = owner.update(cx, |s, cx| s.let_go_side(e.position, w, cx));
                     }
                 });
             },
@@ -372,7 +348,7 @@ impl Shell {
                 window.request_animation_frame();
             }
         }
-        let outside = drag.at.x > self.side_width();
+        let outside = drag.at.x > self.side_end();
         let look = cx.look();
         let (name, lead) = match drag.from {
             Carry::Row { id, .. } => {
@@ -410,7 +386,7 @@ impl Shell {
             .gap(space::s8())
             .px(space::s12())
             .h(size::row())
-            .max_w(size::sidebar())
+            .max_w(size::card())
             .step(text::label())
             .text_color(look.ink.primary)
             .child(lead.draw(look.ink.secondary, &look))
@@ -509,7 +485,7 @@ impl Shell {
                     overlay = overlay.child(
                         gpui::anchored()
                             .snap_to_window()
-                            .position(point(self.side_width(), drag.at.y))
+                            .position(point(self.side_end(), drag.at.y))
                             .child(quick_look(&self.peek(id.into()), cx)),
                     );
                 }
@@ -598,8 +574,8 @@ mod tests {
                         s.open_menu(Subject::App(tile.id), s.well().center(), w, cx);
                     } else {
                         s.side.focus.focus(w, cx);
-                        // Tab past the sidebar button and the first tile.
-                        for _ in 0..3 {
+                        // Tab past the space, the new workspace and the first tile.
+                        for _ in 0..4 {
                             w.focus_next(cx);
                         }
                     }

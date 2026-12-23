@@ -253,7 +253,7 @@ mod tests {
             // A long one moves once, as the fingers lift.
             swipe(b, &[(Started, 10.), (Moved, 200.)])?;
             let held = b.read(Shell::swipe_offset);
-            assert!(held > b.read(Shell::side_width) / 2.);
+            assert!(held > size::card() / 2.);
             frames(b)?;
             assert_eq!(b.read(Shell::swipe_offset), held);
             assert_eq!(here(b), Some(2));
@@ -261,7 +261,7 @@ mod tests {
             b.cx.update_window(b.window, |_, w, cx| {
                 w.dispatch_event(
                     gpui::PlatformInput::Scroll(ScrollEvent {
-                        position: point(size::sidebar() * 2., size::row()),
+                        position: point(size::card() * 2., size::row()),
                         delta: ScrollDelta::Pixels(point(px(0.), px(0.))),
                         touch_phase: Ended,
                         ..Default::default()
@@ -272,7 +272,8 @@ mod tests {
             swipe(b, &[(Moved, 400.)])?;
             // The sidebar can be out of sight before the landing finishes.
             b.update(|s, _, cx| {
-                s.sidebar.jump(0.);
+                s.tools.kept.jump(false);
+                s.tools.out.jump(false);
                 cx.notify();
             })?;
             frames(b)?;

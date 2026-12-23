@@ -73,10 +73,10 @@ colours! {
     /// are `raised`.
     Tones { well, material, raised, overlay, }
     /// Text and glyphs, strongest first.
-    Ink { primary, secondary, tertiary, faint, on_ink, }
+    Ink { primary, name, secondary, tertiary, faint, on_ink, }
     /// Fills laid over whatever is below, so a control keeps its panel's tone.
     Fills {
-        quiet, quiet_hover, quiet_pressed, quiet_on, slip,
+        quiet, quiet_hover, quiet_pressed, quiet_on, slip, card, plate,
         rest, hover, pressed, on,
         paper, groove, slab, slab_hover, slab_off, slab_on,
     }
@@ -179,6 +179,7 @@ pub struct Edges {
     #[serde(deserialize_with = "colour")]
     pub base_ink: Hsla,
     pub raised: EdgeStrength,
+    pub sheet: EdgeStrength,
     pub level: EdgeStrength,
     pub sunken: EdgeStrength,
     pub hover_gain: f32,
@@ -252,6 +253,10 @@ pub struct Look {
     pub chosen_row: Pieces,
     #[serde(deserialize_with = "colour")]
     pub guide: Hsla,
+    #[serde(deserialize_with = "colour")]
+    pub stem: Hsla,
+    #[serde(deserialize_with = "colour")]
+    pub stem_lit: Hsla,
     #[serde(deserialize_with = "colour")]
     pub grid: Hsla,
     #[serde(deserialize_with = "colour")]
@@ -624,16 +629,18 @@ numbers! {
         icon_m: Pixels,
         icon_l: Pixels,
         mark: Pixels,
+        favicon: Pixels,
         dot: Pixels,
+        waits: Pixels,
         ring_s: Pixels,
         ring_m: Pixels,
         row: Pixels,
         table_row: Pixels,
         menu_row: Pixels,
+        menu_tall: Pixels,
         menu_pad: Pixels,
         menu_choices: Pixels,
         menu_wide: Pixels,
-        tool: Pixels,
         peek: Pixels,
         indent: Pixels,
         pad_s: (Pixels, Pixels),
@@ -661,6 +668,13 @@ numbers! {
         window_button: Pixels,
         window_buttons: Pixels,
         caption_button: Pixels,
+        tools: Pixels,
+        tool: Pixels,
+        tool_step: Pixels,
+        tool_icon: Pixels,
+        card: Pixels,
+        agent: Pixels,
+        corner: Pixels,
         rim: Pixels,
         app: Pixels,
         app_icon: Pixels,
@@ -705,7 +719,13 @@ numbers! {
         menu_light: f32,
         menu_next: Duration,
         fresh: Duration,
+        takes_long: Duration,
         peek: Duration,
+        near: Duration,
+        near_page: Duration,
+        near_edge: Duration,
+        near_along: Duration,
+        card_stays: Duration,
         warm: Duration,
         cool: Duration,
         fold: Duration,

@@ -5,10 +5,10 @@ use super::place::{Below, Beside};
 use super::*;
 use url::Url;
 use zephium_host::cards::runs::regional;
-use zephium_search::{Clip, Jump, Page};
+use zephium_search::{answers::Meet, Clip, Jump, Page};
 use zephium_ui::parts::found::{
-    ClipRow, Fact, Facts, Foot, Head, Mark, PageCard, PageRow, Scale, Shelf, Short, Still, Told,
-    Way, Whose,
+    ClipRow, Fact, Facts, Foot, Head, Mark, PageCard, PageRow, Party, Scale, Shelf, Short, Still,
+    Told, Versus, VersusRow, Way, Whose,
 };
 use zephium_ui::sign::Sign;
 
@@ -93,7 +93,7 @@ impl SearchLayer {
         let words = words.filter(|_| sheet.thing && !apart);
         Some(Head {
             name: now.row.name(),
-            grand: sheet.thing,
+            grand: sheet.thing || sheet.is_chain,
             icon: self.own_icon(sheet),
             about: about.unwrap_or(note).into(),
             words: words.unwrap_or_default().into(),
@@ -132,6 +132,7 @@ impl SearchLayer {
                 name: figure.note.clone().into(),
                 icon: figure.of.as_ref().and_then(|url| self.site_icon(url, None)),
             },
+            shelf: Shelf::default(),
             scale,
         };
         figures.iter().map(mark).collect()
@@ -166,6 +167,89 @@ impl SearchLayer {
             shelf,
             scale,
         }
+    }
+
+    /// How many ways more there are, or none, when they can be put away.
+    pub(super) fn rest(more: usize, shelf: Shelf, scale: Scale) -> Way {
+        Way {
+            name: match more {
+                0 => "Fewer".into(),
+                more => format!("{more} more").into(),
+            },
+            note: SharedString::default(),
+            icon: None,
+            main: false,
+            shelf,
+            scale,
+        }
+    }
+
+    /// What was asked cannot be answered without one more word.
+    pub(super) fn missing(shelf: Shelf, scale: Scale) -> Way {
+        Way {
+            name: "Add a town".into(),
+            note: SharedString::default(),
+            icon: None,
+            main: true,
+            shelf,
+            scale,
+        }
+    }
+
+    fn parties(&self, meet: &Meet) -> [Party; 2] {
+        std::array::from_fn(|i| {
+            let side = &meet.sides[i];
+            Party {
+                name: side.name.clone().into(),
+                badge: side.badge.as_ref().and_then(|url| self.reads.still(url)),
+                score: side.score.clone().map(Into::into),
+                lost: meet.won(1 - i),
+            }
+        })
+    }
+
+    /// The time two sides meet that is looked for.
+    pub(super) fn versus(&self, shelf: Shelf, scale: Scale) -> Option<Versus> {
+        let meet = self.sheet()?.meets.first()?;
+        let day = meet.day.clone().unwrap_or_default();
+        let time = meet.time.clone().filter(|_| !meet.has_begun());
+        let (at, state) = match (time, meet.has_begun()) {
+            (Some(time), _) => (time, None),
+            (None, true) => (String::new(), Some(meet.stands())),
+            (None, false) => (day.clone(), None),
+        };
+        let day = Some(day).filter(|day| *day != at);
+        let recap = meet.recap.as_ref().map(|(_, long)| match long {
+            Some(long) => format!("Highlights {long}"),
+            None => "Highlights".to_owned(),
+        });
+        let told = [state, day, meet.cup.clone(), recap];
+        let told = told.into_iter().flatten().filter(|told| !told.is_empty());
+        Some(Versus {
+            sides: self.parties(meet),
+            at: at.into(),
+            told: told.map(Into::into).collect(),
+            wide: self.breadth.list,
+            shelf,
+            scale,
+        })
+    }
+
+    /// Another time they meet.
+    pub(super) fn versus_row(&self, i: usize, shelf: Shelf, scale: Scale) -> Option<VersusRow> {
+        let meet = self.sheet()?.meets.get(i)?;
+        let state = match (meet.has_begun(), &meet.time) {
+            (true, _) => meet.stands(),
+            (false, time) => time.clone().unwrap_or_default(),
+        };
+        Some(VersusRow {
+            sides: self.parties(meet),
+            day: meet.day.clone().unwrap_or_default().into(),
+            state: state.into(),
+            wide: self.breadth.side,
+            shelf,
+            scale,
+        })
     }
 
     /// A page around a thing, by what it is good for.
@@ -217,7 +301,8 @@ impl SearchLayer {
     /// What a thing is, where it stands under its pictures or its pages.
     pub(super) fn told(&self, scale: Scale) -> Option<Told> {
         let sheet = self.sheet().filter(|sheet| sheet.thing)?;
-        let under = self.is_beside() || !self.laid.band.is_empty();
+        let pictured = self.laid.awaited || !self.laid.band.is_empty();
+        let under = self.is_beside() || pictured;
         let words = sheet
             .words
             .clone()
@@ -225,6 +310,7 @@ impl SearchLayer {
         Some(Told {
             words: words.into(),
             whose: None,
+            grand: false,
             wide: match self.is_beside() {
                 true => zephium_canvas::model::search::SLIM,
                 false => self.breadth.list,
@@ -259,6 +345,7 @@ impl SearchLayer {
                 name: page.site.clone().into(),
                 icon,
             }),
+            grand: self.sheet().is_some_and(|sheet| sheet.is_word),
             wide: self.breadth.list,
             shelf,
             scale,
@@ -278,7 +365,8 @@ impl SearchLayer {
                     page: None,
                 })
                 .collect(),
-            lines: Facts::LINES,
+            // One alone, such as where a word comes from, is told in full.
+            lines: if facts.len() == 1 { 6 } else { Facts::LINES },
             open: None,
             trace: None,
             scale,
@@ -296,6 +384,7 @@ impl SearchLayer {
             Below::Fewer => ("Fewer".to_owned(), Some(Sign::Up)),
             Below::Again => ("Try again".to_owned(), Some(Sign::Reload)),
             Below::Deeper => ("Look deeper".to_owned(), Some(Sign::Search)),
+            Below::Agent => (crate::shell::creature::ask().to_string(), Some(Sign::Agent)),
             Below::Engine => {
                 let engine = self.subject().and_then(|s| s.engine());
                 mark = self
@@ -346,15 +435,23 @@ impl SearchLayer {
                 page.text.clone().unwrap_or_default(),
             )
         };
+        // Where a match or a chain is the answer, no page is.
+        let is_led = self
+            .sheet()
+            .is_some_and(|sheet| sheet.is_chain || !sheet.meets.is_empty());
         PageRow {
-            first: i == 0 && !(site.is_empty() && page.site.is_empty()),
+            first: i == 0 && !is_led && !(site.is_empty() && page.site.is_empty()),
             title: title.into(),
             site: site.into(),
             aside: page.when.clone().unwrap_or_default().into(),
-            price: regional(page.price.as_deref().unwrap_or_default()).into(),
+            price: match &page.open {
+                Some(open) => open.clone().into(),
+                None => regional(page.price.as_deref().unwrap_or_default()).into(),
+            },
             words: words.into(),
             icon,
             picture,
+            slight: page.is_story,
             wide: 0.,
             slim_from: self.is_beside().then_some(self.breadth.list),
             shelf,
@@ -390,7 +487,7 @@ impl SearchLayer {
                 let offer = sheet.offers.get(i)?;
                 (offer.shop.clone(), regional(&offer.price))
             }
-            Beside::Clips | Beside::Voices => return None,
+            Beside::Clips | Beside::Voices | Beside::About => return None,
         };
         Some(Short {
             words: words.into(),

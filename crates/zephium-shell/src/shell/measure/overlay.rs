@@ -1,5 +1,5 @@
-//! Drive the real edge sensor, focus handoff and spring with a content-sized
-//! test card. All pointer changes go through normal window dispatch.
+//! Exercise material openings independently of the tool strip. The fixture
+//! owns its edge, motion and focus loan. Input uses normal window dispatch.
 use super::*;
 use anyhow::ensure;
 use gpui::{
@@ -16,6 +16,9 @@ use zephium_ui::tokens::{radius, space, Depth};
 struct Fixture {
     window: gpui::WindowId,
     card: MaterialCard,
+    floating: bool,
+    slide: Spring,
+    return_page: Option<CardId>,
     expanded: bool,
     failed: Cell<bool>,
     moves: Cell<u64>,
@@ -84,6 +87,35 @@ fn receive(z: usize) -> impl Fn(&MouseMoveEvent, &mut Window, &mut gpui::App) {
     }
 }
 
+fn edge(w: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
+    div()
+        .id("overlay-edge")
+        .child(zephium_ui::parts::covers("overlay-sensor", w, cx))
+        .absolute()
+        .left_0()
+        .top_0()
+        .h_full()
+        .w(space::s4())
+        .on_mouse_move(cx.listener(|s, _, w, cx| {
+            let Some(probe) = cx.try_global::<Fixture>() else {
+                return;
+            };
+            if probe.floating {
+                return;
+            }
+            if let Some(id) = s.open_page_id()
+                && w.is_window_active()
+                && s.pages.borrow().has_keyboard(id, w, cx)
+            {
+                cx.global_mut::<Fixture>().return_page = Some(id);
+                s.pages.borrow_mut().blur(id, &s.side.focus, w, cx);
+            }
+            cx.global_mut::<Fixture>().floating = true;
+            gpui::App::notify(cx, s.side.layer.entity_id());
+        }))
+        .into_any_element()
+}
+
 pub(in crate::shell) fn fixture(
     s: &mut Shell,
     w: &mut Window,
@@ -95,13 +127,30 @@ pub(in crate::shell) fn fixture(
     }
     let (expanded, agent, tooltip) = (probe.expanded, probe.agent, probe.tooltip);
     let (mut bounds, corner) = dimensions(expanded);
-    let slide = s.side_slide(s.side.floating, bounds.right(), w, cx);
+    let now = cx.background_executor().now();
+    let probe = cx.global_mut::<Fixture>();
+    let slide =
+        zephium_page_surface::EdgeSlide::from_left(w, bounds.right(), probe.floating, |target| {
+            probe.slide.set(target, s.reduce());
+            let moving = probe.slide.step(now);
+            (probe.slide.value(), moving)
+        });
+    let progress = probe.slide.value().clamp(0., 1.);
+    if slide.is_none()
+        && let Some(id) = probe.return_page.take()
+        && s.side.focus.is_focused(w)
+        && w.is_window_active()
+        && s.open_page_id() == Some(id)
+        && s.pages.borrow().presented(id)
+    {
+        s.pages.borrow_mut().focus(id, w, cx);
+    }
     if agent.is_none() && slide.is_none() {
         let probe = cx.global::<Fixture>();
         if probe.card.hide().is_err() {
             probe.failed.set(true);
         }
-        return Some(s.edge_sensor(w, cx));
+        return Some(edge(w, cx));
     }
     let look = zephium_ui::tokens::ActiveLook::look(&**cx);
     let mut layers = Vec::new();
@@ -110,7 +159,7 @@ pub(in crate::shell) fn fixture(
         bounds.origin.x = slide.left(bounds.left());
         let mut shadows = look.shadow(Depth::Overlay);
         for shadow in &mut shadows {
-            shadow.color.a *= s.side.slide.value().clamp(0., 1.);
+            shadow.color.a *= progress;
         }
         let rows = ROWS.into_iter().take(row_count(expanded)).enumerate();
         let content = div()
@@ -125,11 +174,12 @@ pub(in crate::shell) fn fixture(
             .on_mouse_move(receive(LEFT))
             .on_hover(cx.listener(|s, over, _, cx| {
                 if !over
-                    && s.side.floating
-                    && cx.try_global::<Fixture>().is_some_and(|p| !p.tooltip)
+                    && cx
+                        .try_global::<Fixture>()
+                        .is_some_and(|p| p.floating && !p.tooltip)
                 {
-                    s.side.floating = false;
-                    cx.notify();
+                    cx.global_mut::<Fixture>().floating = false;
+                    gpui::App::notify(cx, s.side.layer.entity_id());
                 }
             }))
             .children(rows.map(|(i, label)| {
@@ -179,8 +229,8 @@ pub(in crate::shell) fn fixture(
                             if !matches!(probe.card.hit_test(w, e.position), Some(LEFT | TIP)) {
                                 cx.global_mut::<Fixture>().tooltip = false;
                                 let _ = shell.update(cx, |s, cx| {
-                                    s.side.floating = false;
-                                    cx.notify();
+                                    cx.global_mut::<Fixture>().floating = false;
+                                    gpui::App::notify(cx, s.side.layer.entity_id());
                                 });
                             }
                         });
@@ -207,7 +257,7 @@ pub(in crate::shell) fn fixture(
             });
         }
     } else {
-        root = root.child(s.edge_sensor(w, cx));
+        root = root.child(edge(w, cx));
     }
     if let Some(bounds) = agent {
         layers.push(MaterialLayer {
@@ -284,7 +334,7 @@ fn move_pointer(
                 let pages = s.pages.borrow();
                 Some((
                     pages.measured_surface(id)?.1.overlay_moves()?,
-                    s.side.floating,
+                    cx.global::<Fixture>().floating,
                     cx.global::<Fixture>().moves.get(),
                 ))
             })
@@ -388,8 +438,8 @@ fn sample(
         "card": card, "failed": probe.failed.get(), "card_moves": probe.moves.get(),
         "mask_activity": p.as_ref().map(|p| p.mask_activity),
         "masked": p.as_ref().is_some_and(|p| p.masked),
-        "floating": s.side.floating, "edge_dip": card.map_or_else(|| hit_edge(w), |b| b[0] + b[2]), "scale": w.scale_factor(),
-        "progress": s.side.slide.value(), "moving": s.side.slide.moving(),
+        "floating": probe.floating, "edge_dip": card.map_or_else(|| hit_edge(w), |b| b[0] + b[2]), "scale": w.scale_factor(),
+        "progress": probe.slide.value(), "moving": probe.slide.moving(),
         "card_focus": s.side.focus.is_focused(w),
         "presented": pages.presented(id), "live": p.as_ref().is_some_and(|p| p.live),
         "replaced": surface.is_none_or(|(current, _)| current != stage) || s.open_page_id() != Some(id),
@@ -430,8 +480,10 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
     let url = format!("http://127.0.0.1:{port}/overlay");
     open(shell, &url, cx).await?;
     shell.update_in(cx, |s, w, cx| {
-        if s.sidebar.target() != 0. {
+        if s.keeps_card() {
             s.command(Command::Sidebar, w, cx);
+        } else {
+            s.go_in(cx);
         }
     })?;
     if !until(shell, cx, |s| {
@@ -445,7 +497,7 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
         return Err(rejected("fixture"));
     }
     if !until(shell, cx, |s| {
-        s.sidebar.value() == 0. && s.sidebar.target() == 0. && !s.sidebar.moving()
+        !s.keeps_card() && !s.card_out() && !s.tools.kept.moving() && !s.tools.out.moving()
     })
     .await?
     {
@@ -480,6 +532,32 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
     // Keep the synthetic return point inside the physical client even if
     // the test scale makes the logical viewport extend beyond it.
     let visible = (native / scale.unwrap_or(native)).min(1.);
+    // The closed field and the caption sit above this page. Release any
+    // stack left over from navigation before the fixture takes ownership.
+    shell.update(cx, |s, _| s.field.frame = None)?;
+    let (small, radius) = dimensions(false);
+    cx.update(|w, cx| -> Result<()> {
+        let card = MaterialCard::new(w, cx).map_err(|_| rejected("backdrop"))?;
+        card.prepare(w, small, radius)
+            .map_err(|_| rejected("mask"))?;
+        cx.set_global(Fixture {
+            window,
+            card,
+            floating: false,
+            slide: Spring::new(0.),
+            return_page: None,
+            expanded: false,
+            failed: Cell::default(),
+            moves: Cell::default(),
+            recipient: Cell::new("card"),
+            agent: None,
+            tooltip: false,
+        });
+        Ok(())
+    })??;
+    shell.update(cx, |s, cx| gpui::App::notify(cx, s.side.layer.entity_id()))?;
+    tick(cx).await?;
+    tick(cx).await?;
     let (width, height, sensor) = cx.update(|w, _| {
         let size = w.viewport_size();
         (
@@ -488,14 +566,9 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
             hit_edge(w),
         )
     })?;
-    let floating = shell.read_with(cx, |s, _| s.side.floating)?;
-    let (small, radius) = dimensions(false);
     let sidebar = f32::from(small.right());
     let right = width.min((bounds.x + bounds.width) as f32);
     let bottom = height.min((bounds.y + bounds.height) as f32);
-    if floating {
-        return Err(rejected("floating"));
-    }
     if sensor <= 0. || sensor >= sidebar {
         return Err(rejected("sensor"));
     }
@@ -509,22 +582,6 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
     let away = (sidebar + right) * 0.5;
     let y = (bounds.y as f32 + f32::from(small.bottom())) * 0.5;
     let lower = f32::from(small.bottom() + dimensions(true).0.bottom()) * 0.5;
-    cx.update(|w, cx| -> Result<()> {
-        let card = MaterialCard::new(w, cx).map_err(|_| rejected("backdrop"))?;
-        card.prepare(w, small, radius)
-            .map_err(|_| rejected("mask"))?;
-        cx.set_global(Fixture {
-            window,
-            card,
-            expanded: false,
-            failed: Cell::default(),
-            moves: Cell::default(),
-            recipient: Cell::new("card"),
-            agent: None,
-            tooltip: false,
-        });
-        Ok(())
-    })??;
     let _trace = Trace(gpui::set_trace_enabled(true));
     let start = cx.background_executor().now();
     let epoch = ms(SystemTime::now().duration_since(UNIX_EPOCH)?);
@@ -564,7 +621,10 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
                 && (!capture
                     || open_shot
                         .is_some_and(|at: Instant| at.elapsed() >= Duration::from_millis(100)))
-                && shell.read_with(cx, |s, _| s.side.floating && !s.side.slide.moving())?
+                && cx.update(|_, cx| {
+                    let probe = cx.global::<Fixture>();
+                    probe.floating && !probe.slide.moving()
+                })?
             {
                 resize_ms = Some(at(cx.background_executor().now()));
                 shell.update(cx, |s, cx| {
@@ -788,7 +848,10 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
     }
     // Leave the fixture alive through its final bounded telemetry batch.
     pause(cx, 650).await;
-    cx.update(|_, cx| drop(cx.remove_global::<Fixture>()))?;
+    shell.update(cx, |s, cx| {
+        drop(cx.remove_global::<Fixture>());
+        gpui::App::notify(cx, s.side.layer.entity_id());
+    })?;
     println!("MEASURE overlay");
     Ok(())
 }

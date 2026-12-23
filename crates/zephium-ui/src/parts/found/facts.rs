@@ -8,6 +8,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 
+use super::sheet::width_of_figures;
 use super::{fit, lines, say, site_mark, width, Scale, Whose};
 use crate::parts::answer::Trace;
 use crate::parts::{Tooltip, Typed as _};
@@ -53,6 +54,8 @@ impl Facts {
     /// The least and the most a name has in a row, with the air after it.
     const LABEL: (f32, f32) = (116., 176.);
     const AIR: f32 = 12.;
+    /// What is left of a long value beside others.
+    const LEAST: f32 = 200.;
     /// A few names or a school with its city need a second line.
     pub const LINES: usize = 2;
     const SIGN: f32 = 14.;
@@ -236,13 +239,15 @@ impl RenderOnce for Facts {
             .gap(s.at(28.))
             .overflow_hidden()
             .children(facts.map(|(i, fact)| {
+                // Only where they do not all fit is a long one cut.
+                let least = width_of_figures(&fact.value, text::title(), cx).min(Self::LEAST);
                 let value = say(fact.value, text::title(), 1, look.ink.primary, s).figures();
                 div()
                     .flex()
                     .flex_col()
                     .items_start()
-                    .flex_none()
-                    .max_w(s.at(240.))
+                    .flex_initial()
+                    .min_w(s.at(least))
                     .child(say(fact.name, text::small(), 1, look.ink.tertiary, s))
                     .child(sourced(value, (i, self.rows), fact.page, open, &look, s))
             }))

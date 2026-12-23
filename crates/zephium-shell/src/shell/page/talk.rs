@@ -4,23 +4,20 @@ use super::*;
 use crate::{
     model as m,
     pages::runs,
-    shell::{
-        answer::{self, AnswerIntent, Now},
-        head,
-    },
+    shell::answer::{self, AnswerIntent, Now},
 };
 use gpui::{
-    div, point, AppContext as _, Bounds, Entity, InteractiveElement, KeyDownEvent, Pixels,
-    ScrollHandle, StatefulInteractiveElement as _, Window,
+    div, AppContext as _, Entity, InteractiveElement, KeyDownEvent, Pixels, ScrollHandle,
+    StatefulInteractiveElement as _, Window,
 };
-use std::rc::Rc;
+use std::{rc::Rc, time::Instant};
 use zephium_ui::{
     parts::{
         answer::{citation, Trace},
         inline::{self, InputEvent, TextareaState},
         ButtonKind, Lead, ListRow,
     },
-    tokens::radius,
+    tokens::{motion, radius},
 };
 
 pub(in crate::shell) struct Talk {
@@ -30,6 +27,9 @@ pub(in crate::shell) struct Talk {
     /// The words of its answers that are marked.
     pub(in crate::shell) marks: zephium_ui::parts::answer::Marks,
     epoch: u64,
+    /// Since when the page is being read, and what wakes the card to say so
+    /// where it takes long.
+    reads: (Instant, gpui::Task<()>),
     pub(in crate::shell) changed: bool,
     last: String,
     mentions: Vec<(CardId, String)>,
@@ -85,18 +85,22 @@ impl Shell {
     }
 
     pub(in crate::shell) fn toggle_talk(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.front.talk.take().is_some() {
+        if self.aside_out() {
+            let written = self.writes_aside(w, cx);
+            self.show_aside(false, cx);
             if self.front.tools.presented
                 && !self.store.link.private
                 && let Some(id) = self.front.card
             {
                 let _ = self.pages.borrow().ask_page(id, PageAsk::EndAbout);
             }
-            self.canvas.update(cx, |_, cx| cx.notify());
-            self.return_focus(w, cx);
-            cx.notify();
-        } else {
+            if written {
+                self.return_focus(w, cx);
+            }
+        } else if self.open_page_id().is_some() {
             self.open_talk(w, cx)
+        } else {
+            self.show_aside(true, cx);
         }
     }
 
@@ -109,30 +113,45 @@ impl Shell {
         if self.own_page().is_some() {
             return self.notice("The agent stays out of an extension’s page.", cx);
         }
-        if self.front.beside.is_some() {
-            self.end_beside(w, cx);
-            if self.place.card() != Some(id) {
-                self.show_page(id, w, cx);
-            }
-        }
         self.end_reading(cx);
         self.follow_page(cx);
         self.pages.borrow_mut().blur(id, &self.focus, w, cx);
+        self.show_aside(true, cx);
+        self.begin_talk(true, w, cx);
+    }
+
+    /// Turns the agent's card to the page in front. It takes the keyboard
+    /// only from a person who asked for it.
+    pub(in crate::shell) fn begin_talk(
+        &mut self,
+        writes: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open_page_id().is_none() {
+            return;
+        }
         if let Some(talk) = &self.front.talk {
-            talk.input.update(cx, |input, cx| input.focus(w, cx));
+            if writes {
+                talk.input.update(cx, |input, cx| input.focus(w, cx));
+            }
             if self.front.tools.presented && !self.store.link.private {
-                self.ask_page(PageAsk::About, cx);
+                self.read_for_talk(cx);
             }
             return;
         }
-        let input = cx.new(|cx| {
-            let state = TextareaState::new(w, cx)
-                .auto_grow(1, 6)
-                .submit_on_enter(true)
-                .placeholder("Ask about this page");
-            state.focus(w, cx);
-            state
+        // What was being written goes along to the next page.
+        let input = self.front.draft.take().unwrap_or_else(|| {
+            cx.new(|cx| {
+                TextareaState::new(w, cx)
+                    .auto_grow(1, 6)
+                    .submit_on_enter(true)
+                    .placeholder("Ask about this page")
+            })
         });
+        if writes {
+            input.update(cx, |input, cx| input.focus(w, cx));
+        }
         let sub = cx.subscribe_in(&input, w, |this, editor, event: &InputEvent, w, cx| {
             if !this.front.talk.as_ref().is_some_and(|t| t.input == *editor) {
                 return;
@@ -149,6 +168,7 @@ impl Shell {
             scroll: ScrollHandle::new(),
             marks: Default::default(),
             epoch: 0,
+            reads: (Instant::now(), self.say_if_long(cx)),
             changed: false,
             last: String::new(),
             mentions: vec![],
@@ -209,6 +229,21 @@ impl Shell {
             .collect()
     }
 
+    fn say_if_long(&self, cx: &mut Context<Self>) -> gpui::Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(motion::takes_long()).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+    }
+
+    fn read_for_talk(&mut self, cx: &mut Context<Self>) -> bool {
+        let wake = self.say_if_long(cx);
+        if let Some(talk) = &mut self.front.talk {
+            talk.reads = (Instant::now(), wake);
+        }
+        self.ask_page(PageAsk::About, cx)
+    }
+
     pub(super) fn refresh_talk(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.open_page_id() else {
             return;
@@ -222,7 +257,7 @@ impl Shell {
             && epoch != 0
             && (epoch != talk.epoch || self.front.tools.needs_about())
             && !self.store.link.private
-            && self.ask_page(PageAsk::About, cx)
+            && self.read_for_talk(cx)
             && let Some(talk) = &mut self.front.talk
         {
             talk.changed |= talk.epoch != 0 && talk.epoch != epoch;
@@ -755,15 +790,9 @@ impl Shell {
         &self,
         area: gpui::Size<Pixels>,
         cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, Bounds<Pixels>)> {
+    ) -> Option<AnyElement> {
         let t = self.front.talk.as_ref()?;
         let page = self.open_page_id()?;
-        let width = Self::talk_width().min(area.width);
-        let top = head::bar();
-        let at = Bounds::new(
-            point(area.width - width, top),
-            gpui::size(width, area.height - top),
-        );
         let look = cx.look();
         let title = &self.card(page)?.title;
         let title = if title.trim().is_empty() {
@@ -777,10 +806,13 @@ impl Shell {
             .icon(page, site)
             .map_or(Lead::Sign(Sign::Page), Lead::Picture);
         drop(board);
+        // The face stands at its end.
         let header = div()
             .flex()
             .flex_none()
             .items_center()
+            .h(size::field_bar())
+            .pr(size::control_m() + space::s8())
             .gap(space::s8())
             .child(mark.draw(look.ink.secondary, &look))
             .child(
@@ -790,10 +822,6 @@ impl Shell {
                     .truncate()
                     .step(text::title())
                     .child(title),
-            )
-            .child(
-                Button::icon("end-talk", Sign::Close, "Close page questions")
-                    .on_press(self.on_shell(cx, |s, w, cx| s.toggle_talk(w, cx))),
             );
         let mut body = div().flex().flex_col().gap(space::s16()).py(space::s16());
         if let Some(talk) = &self.front.talk {
@@ -830,12 +858,12 @@ impl Shell {
         } else if tools.epoch == 0 && self.page_state(page).is_some_and(|p| !p.loading) {
             Some("This page isn’t ready to read. You can still copy its link.")
         } else if tools.about.is_none() {
-            Some("Reading the page…")
+            (t.reads.0.elapsed() >= motion::takes_long()).then_some("Reading the page…")
         } else {
             None
         };
         let pad = space::s16();
-        let wide = width - pad * 2.;
+        let wide = area.width - pad * 2.;
         #[cfg(debug_assertions)]
         if let Some((view, quote)) = &t.sample {
             body = body.child(self.talk_answer(
@@ -914,16 +942,23 @@ impl Shell {
                     .child("The page changed. New questions use this page."),
             );
         }
+        // Whoever opens it writes at its foot, so what it has to say first
+        // stands there too.
+        if empty && can_ask {
+            body = body.min_h_full().pb(space::s2()).child(div().flex_grow(1.));
+        }
         if let Some(message) = message {
             body = body.child(
                 div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .min_h(size::control_l())
+                    .px(space::s8())
                     .step(text::body())
                     .text_color(look.ink.secondary)
-                    .child(message),
+                    .child(div().flex_1().min_w_0().child(message)),
             );
-        }
-        if empty {
-            body = body.min_h_full().pb(space::s2()).child(div().flex_grow(1.));
         }
         if can_ask && let Some(about) = &tools.about {
             if let Some(marked) = &about.marked {
@@ -992,15 +1027,9 @@ impl Shell {
         }
         let mut panel = div()
             .id("page-talk")
-            .absolute()
-            .right_0()
-            .top(top)
-            .bottom_0()
-            .w(width)
-            .occlude()
-            .rounded(radius::well())
-            .bg(look.tone.well)
-            .p(pad)
+            .size_full()
+            .px(pad)
+            .pb(pad)
             .flex()
             .flex_col()
             .gap(space::s8())
@@ -1048,6 +1077,6 @@ impl Shell {
                         .child(send),
                 );
         }
-        Some((panel.into_any_element(), at))
+        Some(panel.into_any_element())
     }
 }

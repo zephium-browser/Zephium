@@ -314,6 +314,8 @@ pub enum Outcome {
 }
 #[derive(Debug)]
 pub struct Done {
+    #[cfg(feature = "measure")]
+    pub timing: Option<zephium_store::WriteTiming>,
     pub run: Option<runs::Key>,
     pub revision: Revision,
     pub card: Option<CardId>,

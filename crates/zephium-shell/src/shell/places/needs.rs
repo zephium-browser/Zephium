@@ -167,7 +167,7 @@ impl Shell {
         let there = needs.find(|known| known.key == need.key);
         match there.and_then(|mut known| known.answers.pop()) {
             Some((_, _, act @ (Act::Open(_) | Act::Page(_)))) => self.need_act(&act, window, cx),
-            _ => self.show_panel(Some(Panel::Needs), cx),
+            _ => self.bring(Panel::Needs, cx),
         }
     }
 
@@ -240,7 +240,7 @@ impl Shell {
         if let Some(card) = page.next() {
             self.need_act(&Act::Page(card), window, cx);
         } else if self.answers_here(run) {
-            self.show_panel(Some(Panel::Needs), cx);
+            self.bring(Panel::Needs, cx);
         } else {
             self.place_intent(PlaceIntent::OpenTask(run), window, cx);
         }

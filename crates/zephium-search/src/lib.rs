@@ -6,6 +6,7 @@ pub mod calculation;
 mod contract;
 mod field;
 pub mod formula;
+pub mod hours;
 mod instant;
 pub use instant::{answer_at, currency_query, instant, InstantAnswer, Quick, Rates};
 mod catalog;

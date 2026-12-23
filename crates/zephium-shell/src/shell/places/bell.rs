@@ -21,6 +21,7 @@ use zephium_ui::parts::{
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{motion, size, space, text, ActiveLook as _};
 
+use super::hands::At;
 use super::needs::{Act, Need};
 use super::{act, words, Panel, TaskState};
 use crate::model::ResourceId;
@@ -498,9 +499,9 @@ impl Shell {
         row.into_any_element()
     }
 
-    fn bell_head(&self, side: bool, news: bool, cx: &Context<Self>) -> gpui::Div {
-        place::toolbar()
-            .pl(space::s12())
+    fn bell_head(&self, side: bool, cx: &Context<Self>) -> gpui::Div {
+        self.first_line(side)
+            .when(!side, |el| el.pl(space::s12()))
             .gap(space::s4())
             .child(
                 div()
@@ -510,17 +511,9 @@ impl Shell {
                     .step(if side { text::title() } else { text::heading() })
                     .child("Notifications"),
             )
-            .when(news, |el| {
-                el.child(
-                    Button::new("clear-news", "Clear")
-                        .kind(ButtonKind::Bare)
-                        .size(ButtonSize::Small)
-                        .on_press(act(cx, |s, w, cx| s.put_all_away(w, cx))),
-                )
-            })
             .child(
                 place::split_button("beside-bell", side)
-                    .on_press(act(cx, |s, _, cx| s.split_panel(cx))),
+                    .on_press(act(cx, |s, _, cx| s.split_panel(Panel::Needs, cx))),
             )
     }
 
@@ -538,7 +531,7 @@ impl Shell {
         };
         let shown = window.last_input_was_keyboard() || window.last_input_was_touch();
         let (waits, news) = (self.waits(), self.news(cx));
-        let head = self.bell_head(side, !news.is_empty(), cx);
+        let head = self.bell_head(side, cx);
         if self.reduce() {
             self.places.lines = Lines::default();
         } else {
@@ -564,19 +557,29 @@ impl Shell {
             }
             // How many wait is worth knowing, how much happened is not.
             let count = if key == "bell-waits" { rows.len() } else { 0 };
-            list =
-                list.child(GroupHead::new(key, name, count))
-                    .children(rows.into_iter().flat_map(|need| {
-                        let high = lines.high(&need.key);
-                        let gaps = lines.gaps_after(Some(&need.key));
-                        let row = div()
-                            .relative()
-                            .flex_none()
-                            .child(self.told(need, shown, cx))
-                            .child(measured(high))
-                            .into_any_element();
-                        std::iter::once(row).chain(gaps)
-                    }));
+            let clear = (key == "bell-news").then(|| {
+                Button::new("clear-news", "Clear")
+                    .kind(ButtonKind::Bare)
+                    .size(ButtonSize::Small)
+                    .on_press(act(cx, |s, w, cx| s.put_all_away(w, cx)))
+            });
+            let head = div()
+                .flex()
+                .flex_none()
+                .items_end()
+                .child(div().flex_1().child(GroupHead::new(key, name, count)))
+                .children(clear.map(|clear| div().pb(space::s2()).child(clear)));
+            list = list.child(head).children(rows.into_iter().flat_map(|need| {
+                let high = lines.high(&need.key);
+                let gaps = lines.gaps_after(Some(&need.key));
+                let row = div()
+                    .relative()
+                    .flex_none()
+                    .child(self.told(need, shown, cx))
+                    .child(measured(high))
+                    .into_any_element();
+                std::iter::once(row).chain(gaps)
+            }));
         }
         let watched = self.connected.watch.rows.len();
         if watched > 0 {
@@ -600,7 +603,7 @@ impl Shell {
                     vec![body.into_any_element()],
                 ));
         }
-        self.place_frame("needs-place", cx)
+        self.place_frame(At::Bell, "needs-place", cx)
             .gap(if side { space::s2() } else { space::s16() })
             .child(div().flex_none().w(wide).mx_auto().child(head))
             .child(
@@ -609,7 +612,7 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .track_scroll(&self.places.scroll)
+                    .track_scroll(&self.places.hands.bell.scroll)
                     .child(list),
             )
             .into_any_element()
@@ -623,7 +626,7 @@ impl Shell {
     #[cfg(test)]
     pub(in crate::shell) fn fold_watches(&mut self, open: bool, cx: &mut Context<Self>) {
         self.places.watching = open;
-        self.places.scroll.scroll_to_bottom();
+        self.places.hands.bell.scroll.scroll_to_bottom();
         cx.notify();
     }
 
@@ -642,9 +645,7 @@ impl Shell {
         empty.action(
             Button::new("see-tasks", "Show them")
                 .size(ButtonSize::Small)
-                .on_press(act(cx, |this, _, cx| {
-                    this.show_panel(Some(Panel::Tasks), cx)
-                })),
+                .on_press(act(cx, |this, _, cx| this.bring(Panel::Tasks, cx))),
         )
     }
 }

@@ -15,6 +15,8 @@ use crate::media::{bytes, Cache};
 /// The most pictures asked for to fill a band.
 const SHOTS: usize = 12;
 const PICTURE_TIME: Duration = Duration::from_secs(8);
+/// The first picture of a thing is looked at large.
+const LARGE: u32 = 1280;
 /// Those that came with the page are small already.
 const STILL: u32 = 480;
 /// How large the mark of a site is read.
@@ -303,8 +305,12 @@ impl SearchLayer {
         for icon in pages().filter_map(|p| p.icon.as_ref()) {
             self.load(icon, ICON, cx);
         }
-        for shot in sheet.shots.iter().take(SHOTS) {
-            self.load(&shot.picture.url, 720, cx);
+        for badge in sheet.badges() {
+            self.load(badge, ICON * 2, cx);
+        }
+        for (i, shot) in sheet.shots.iter().take(SHOTS).enumerate() {
+            let side = if i == 0 { LARGE } else { 720 };
+            self.load(&shot.picture.url, side, cx);
         }
         let small = pages()
             .map(|p| &p.picture)
@@ -358,6 +364,9 @@ impl SearchLayer {
                     Some(mut ready) => {
                         ready.since = Some(Instant::now());
                         this.reads.keep(url, ready, cx);
+                        if this.laid.awaited {
+                            this.lay(cx);
+                        }
                         cx.notify();
                     }
                     None => {

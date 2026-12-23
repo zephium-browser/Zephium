@@ -52,7 +52,8 @@ impl Bench {
             .collect();
         loop {
             self.cx.run_until_parked();
-            self.cx
+            let _callbacks = self
+                .cx
                 .update_window(self.window, |_, w, cx| w.simulate_next_frame(cx))?;
             anyhow::ensure!(self.read(&always), "changed while saving");
             if self.read(&done) {
@@ -82,8 +83,16 @@ impl Bench {
             }
             #[cfg(not(windows))]
             {
-                anyhow::ensure!(start.elapsed() < Duration::from_secs(20), "did not settle");
-                std::thread::yield_now();
+                if start.elapsed() >= Duration::from_secs(20) {
+                    let (cards, waiting) =
+                        self.read(|s| (s.cards().len(), s.waiting_edits.borrow().len()));
+                    anyhow::bail!("did not settle ({cards} cards, {waiting} pending replies)");
+                }
+                // The writer uses real threads and disk. Yielding can immediately
+                // reschedule this same loop, simulating frames faster than it can save.
+                if _callbacks == 0 {
+                    std::thread::sleep(zephium_ui::motion::LOADER_FRAME / 2);
+                }
             }
         }
     }

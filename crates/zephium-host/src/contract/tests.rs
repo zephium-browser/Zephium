@@ -60,6 +60,35 @@ async fn text(link: &Window, id: CardId) -> Arc<str> {
     text
 }
 
+#[cfg(feature = "measure")]
+#[tokio::test]
+async fn queued_notes_return_their_own_commits_and_reads_return_none() {
+    use std::time::Instant;
+
+    let (_temp, profile, mut link, writer) = open().await;
+    let mut previous = Instant::now();
+    let requests = ["First note", "Second note"].map(|text| {
+        link.ask(Ask::Note {
+            note: None,
+            text: text.into(),
+        })
+    });
+    for request in requests {
+        let Outcome::Done(reply) = request.settled.await.unwrap() else {
+            panic!("note was refused")
+        };
+        let t = reply.timing.expect("missing disk transaction");
+        assert!(previous <= t.begin && t.begin <= t.committing);
+        assert!(t.committing <= t.committed && t.committed <= Instant::now());
+        previous = t.committed;
+    }
+    link.advance();
+    assert!(done(&mut link, Ask::Visible(vec![])).await.timing.is_none());
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+}
+
 #[tokio::test]
 async fn external_pages_and_files_leave_the_active_project_and_survive_quit() {
     let (temp, profile, mut link, writer) = open().await;

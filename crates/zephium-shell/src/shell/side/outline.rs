@@ -150,11 +150,11 @@ impl Shell {
         let open = !choice.closed;
         row.arrow = Some(open);
         if outline.len() <= SHORT {
-            row.inside = self.outline_rows(outline);
+            row.inside = self.outline_rows(outline, &row.name);
             return;
         }
         if choice.all {
-            row.inside = self.outline_rows(outline);
+            row.inside = self.outline_rows(outline, &row.name);
         } else {
             // Choose by recency, then keep the person's manual order.
             let mut ids = Vec::with_capacity(SHORT);
@@ -171,7 +171,7 @@ impl Shell {
                 }
             }
             ids.sort_by_key(|key| outline.iter().position(|v| v == key));
-            row.inside = self.outline_rows(&ids);
+            row.inside = self.outline_rows(&ids, &row.name);
         }
         let Some(label) = self.more_label(id) else {
             return;

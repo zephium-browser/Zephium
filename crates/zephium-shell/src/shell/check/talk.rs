@@ -417,7 +417,7 @@ impl<H: Capture> Check<'_, H> {
             .context("Kept link")?;
         self.click(kept).await?;
         self.talk_step("kept opens note", "Notes open from Kept", |s| {
-            s.places.open == Some(places::Panel::Notes)
+            s.card_shows(places::Panel::Notes)
         })
         .await
     }

@@ -1,7 +1,8 @@
 //! Searches as they are really found. `ZEPHIUM_CAPTURES` names a directory
 //! of saved results pages, kept out of the repository: `<name>.json` with the
 //! page's `url` and the `snapshot` the reader made of it, and `pictures.tsv`
-//! with the address and the file of each small picture they show. In `known`
+//! with the address and the file of each small picture they show. What an
+//! engine tells of the day on a page of its own is `<name>.news.json`. In `known`
 //! lies what open sources say of the same things, in the parts a sheet takes.
 
 use super::*;
@@ -15,15 +16,19 @@ use zephium_search::{
     Subject,
 };
 
-struct Saved(String);
+/// A page of results, and the news to the same words.
+struct Saved(String, Option<String>);
 
 impl ResultsSource for Saved {
     fn load(&self, url: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
-        let html = self.0.clone();
+        let html = match url.query_pairs().any(|(k, v)| k == "tbm" && v == "nws") {
+            true => self.1.clone(),
+            false => Some(self.0.clone()),
+        };
         Box::pin(async move {
             Ok(ResultsPage {
                 url,
-                html,
+                html: html.ok_or(PageFailure::External)?,
                 truncated: false,
             })
         })
@@ -66,7 +71,7 @@ fn named(query: &str, rows: &[[String; 3]]) -> anyhow::Result<Subject> {
         format!("<article><h2><a href='{url}'>{title}</a></h2><p>{text}</p></article>")
     });
     let page = HiddenPage {
-        reader: &Saved(format!("<main>{}</main>", rows.collect::<String>())),
+        reader: &Saved(format!("<main>{}</main>", rows.collect::<String>()), None),
         engine: SearchEngine::DuckDuckGo,
     };
     let request = Request::new(query, zephium_search::Mode::Everything);
@@ -88,9 +93,19 @@ pub(super) fn found(name: &str) -> anyhow::Result<Subject> {
         .find(|(key, _)| key == "q")
         .map(|(_, words)| words.into_owned())
         .unwrap_or_default();
-    let html = text("snapshot").trim_start_matches(|c: char| c.is_ascii_digit());
+    let read = |page: &serde_json::Value| {
+        let html = page["snapshot"].as_str()?;
+        Some(with_marks(
+            html.trim_start_matches(|c: char| c.is_ascii_digit()),
+        ))
+    };
+    let news = std::fs::read(captures().join(format!("{name}.news.json"))).ok();
+    let news = news.and_then(|file| serde_json::from_slice(&file).ok());
     let page = HiddenPage {
-        reader: &Saved(with_marks(html)),
+        reader: &Saved(
+            read(&page).unwrap_or_default(),
+            news.as_ref().and_then(read),
+        ),
         engine,
     };
     let request = Request::new(&query, zephium_search::Mode::Everything);
@@ -121,6 +136,7 @@ fn looks(name: &str, subject: &Subject) -> Looks {
         .chain(clips)
         .map(|p| &p.url)
         .chain(icons)
+        .chain(sheet.badges())
         .filter(|url| matches!(url.scheme(), "https") && url.fragment() != Some("still"))
         .cloned()
         .collect();
@@ -216,6 +232,7 @@ fn asked_for(
     let finish = CanvasEdit::FinishSearch {
         card,
         opened: opened.revision,
+        title: subject.display_name(),
         results,
     };
     runtime
@@ -288,6 +305,30 @@ pub(super) fn ordinary(shots: &mut Shots) -> anyhow::Result<()> {
         shots.take(name)?;
     }
     Ok(())
+}
+
+/// The pointer on a page of a search, and the search handed to the agent.
+pub(super) fn handed(shots: &mut Shots) -> anyhow::Result<()> {
+    still(shots)?;
+    let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
+    let name = if only.is_empty() { "en-place" } else { &only };
+    ask(shots.bench, name, None)?;
+    shots.take("found")?;
+    let page = shots.bench.update(|s, _, cx| {
+        let at = s.search.read(cx).a_page(1)?;
+        let canvas = s.canvas.read(cx);
+        let at = canvas.camera().screen(at, canvas.viewport());
+        Some(gpui::point(gpui::px(at.x), gpui::px(at.y)))
+    })?;
+    if let Some(page) = page {
+        shots.point(page)?;
+        shots.take("pointed")?;
+        shots.point(gpui::Point::default())?;
+    }
+    shots.bench.update(|s, _, cx| {
+        s.search.update(cx, |layer, cx| layer.hand_over(cx));
+    })?;
+    shots.take("handed")
 }
 
 /// The weather with another day chosen, an hour pointed at, and a page beside.
@@ -372,6 +413,9 @@ fn told(name: &str) -> anyhow::Result<zephium_search::Known> {
             offers: None,
             picture: None,
             good: zephium_search::Good::default(),
+            hours: None,
+            open: None,
+            is_story: false,
         })
     };
     let figure = |f: &serde_json::Value| {

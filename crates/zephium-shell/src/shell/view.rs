@@ -38,24 +38,24 @@ impl Shell {
 
     /// Everything in the window, from the back to the front.
     fn parts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut moving = false;
+        self.follow_tools();
         let now = cx.background_executor().now();
-        let aside = f32::from(self.panel_beside());
-        if self.aside.target() != aside {
-            self.aside.set(aside, self.reduce());
-        }
-        for spring in [
-            &mut self.sidebar,
-            &mut self.aside,
-            &mut self.dock,
-            &mut self.top,
-        ] {
+        // The sidebar and the canvas's own side are one movement.
+        let mut moving = self.tools.kept.step(now);
+        moving |= self.tools.out.step(now);
+        moving |= self.tools.aside.step(now);
+        for spring in [&mut self.dock, &mut self.top] {
             moving |= spring.step(now);
         }
         if moving {
-            let sidebar = self.side.layer.entity_id();
-            window.on_next_frame(move |_, cx| cx.notify(sidebar));
+            let side = self.side.layer.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(side));
             window.request_animation_frame();
+        }
+        self.tools.corner = self.corner(window);
+        #[cfg(windows)]
+        {
+            self.tools.fullscreen = window.is_fullscreen();
         }
         let look = cx.look();
         let whole = window.viewport_size();
@@ -64,14 +64,14 @@ impl Shell {
         let resized = std::mem::replace(&mut self.size, size) != size;
         // A narrow window gives the canvas the room; the sidebar comes back
         // when the window widens, unless the person moved it themselves.
-        let narrow = vw < NARROW;
+        let narrow = whole.width < px(NARROW) + self.asks_width();
         if narrow != self.narrow {
             self.narrow = narrow;
-            if narrow && self.sidebar.target() > 0.5 {
-                self.sidebar.set(0., self.reduce());
+            if narrow && self.keeps_card() {
+                self.keep_card(false, cx);
                 self.side_aside = true;
             } else if !narrow && self.side_aside {
-                self.sidebar.set(1., self.reduce());
+                self.keep_card(true, cx);
                 self.side_aside = false;
             }
             window.request_animation_frame();
@@ -83,10 +83,13 @@ impl Shell {
         }
         let well = self.well();
         let (cw, ch) = (f32::from(well.size.width), f32::from(well.size.height));
-        let settled = self.settled_well();
+        let settled_well = self.settled_well();
+        let (seen, cut) = (self.seen(), self.cut_corners());
         {
             let mut b = self.board.borrow_mut();
-            b.doc_width = f32::from(settled.size.width).max(320.);
+            b.seen.at = seen;
+            b.seen.cut = [cut.0.is_some(), cut.1.is_some()];
+            b.doc_width = f32::from(settled_well.size.width).max(320.);
             b.center = well.center();
         }
         self.keep_day(resized, cx);
@@ -96,13 +99,14 @@ impl Shell {
             window.request_animation_frame();
         }
         self.follow_page(cx);
+        self.keep_aside(window, cx);
         let drawn = self.render_field(well, self.beside(), window, cx);
         self.keep_clear(cx);
         let mut overlays = Vec::new();
         let head = self.render_head(well, cx);
         let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
         let switcher = self.render_switcher(well.size.width, window, cx);
-        let placed = self.places.open.is_some() && !self.panel_beside();
+        let placed = self.places.open.is_some();
         let question = (self.top.value() > 0.99 && !placed)
             .then(|| self.render_question(cw, bar, cx))
             .flatten()
@@ -152,12 +156,24 @@ impl Shell {
                     seen: (*at + well.origin).intersect(&well),
                 })
                 .collect();
-            let resizing = self.side.resize.is_some()
-                || self.sidebar.moving()
-                || self.aside.moving()
+            let slides = self.tools.kept.moving() || self.tools.aside.moving();
+            // Elsewhere a page keeps its layout until everything lies still.
+            let ahead: Vec<_> = if slides && cfg!(target_os = "macos") {
+                let last = self.sides(settled_well.size.width.into(), ch).into_iter();
+                last.map(|(id, at)| (id, at + settled_well.origin))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let resizing = slides && ahead.is_empty()
                 || self.front.beside.as_ref().is_some_and(|b| b.held.is_some());
-            let ended =
-                std::mem::replace(&mut self.pages.borrow_mut().resizing, resizing) && !resizing;
+            let ended = {
+                let mut pages = self.pages.borrow_mut();
+                pages.room = self.widest_well();
+                let was = std::mem::replace(&mut pages.resizing, resizing)
+                    || !std::mem::replace(&mut pages.ahead, ahead).is_empty();
+                was && !resizing && !slides
+            };
             let changed = ended || tiles != board.tiles;
             board.tiles = tiles;
             board.beside =
@@ -223,15 +239,10 @@ impl Shell {
                 overlays.push(b);
                 el
             });
-        let talk = self.render_talk(well.size, cx).map(|(el, b)| {
-            overlays.push(b);
-            el
-        });
         let panel = self.render_panel(cw, ch, window, cx).map(|(el, b)| {
             overlays.push(b);
             el
         });
-        let tool = self.render_tool(window, cx);
         let account = self.account_sheet(cx);
         if account.is_some() || self.carrying_page() {
             overlays.push(gpui::Bounds::new(Default::default(), well.size))
@@ -253,17 +264,30 @@ impl Shell {
             bottom: tokens::space::s24(),
             ..Default::default()
         }));
+        let aside = self.render_aside(whole, cx);
         self.page_overlays = overlays;
 
-        // Everything in the canvas counts from its corner.
+        // Everything in the canvas counts from its corner, and ends where a
+        // side begins.
         let place = || {
             div()
                 .absolute()
-                .left(well.left())
-                .top(well.top())
+                .left(well.left() - seen.left())
+                .top_0()
                 .w(well.size.width)
                 .h(well.size.height)
+        };
+        let within = |content: AnyElement| {
+            div()
+                .absolute()
+                .left(seen.left())
+                .top(seen.top())
+                .w(seen.size.width)
+                .h(seen.size.height)
+                .rounded(tokens::radius::well())
                 .overflow_hidden()
+                .child(content)
+                .into_any_element()
         };
         let empty = (1. - self.dock.value()).clamp(0., 1.);
         let today = self.is_today();
@@ -404,7 +428,6 @@ impl Shell {
                     .into_any_element()
             })
             .children(offers)
-            .children(talk)
             .children(panel)
             .children(stopped)
             .child(head);
@@ -422,15 +445,16 @@ impl Shell {
             .children(account);
 
         // A real window has its own corners.
-        let mut parts = vec![ground::material(whole, well, px(0.), &look).into_any_element()];
-        parts.extend(tool);
-        parts.push(content.into_any_element());
-        parts.push(ground::corners(well, &look).into_any_element());
+        let mut parts = vec![ground::material(px(0.), &look).into_any_element()];
+        parts.push(within(content.into_any_element()));
+        parts.push(ground::turning(seen).into_any_element());
         parts.push(drawn.outline.into_any_element());
         parts.push(drawn.field.into_any_element());
         parts.push(head::rim(self.chrome).into_any_element());
+        parts.push(within(over.into_any_element()));
+        parts.extend(aside);
         parts.extend(caption);
-        parts.push(over.into_any_element());
+        parts.extend(self.render_face(whole.width, cx));
         parts
     }
 }
@@ -459,7 +483,13 @@ impl Render for Shell {
             .access_sheet(window, cx)
             .or_else(|| self.store_sheet(window, cx));
         let mut parts = match self.follow_screen(window, cx) {
-            Some(id) => self.render_screen(id, window, cx),
+            Some(id) => {
+                #[cfg(windows)]
+                {
+                    self.field.frame = None;
+                }
+                self.render_screen(id, window, cx)
+            }
             None => {
                 let style = gpui::StyleRefinement::default().absolute().size_full();
                 let mut parts = vec![

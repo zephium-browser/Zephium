@@ -102,6 +102,22 @@ impl Shape {
         })
     }
 
+    // The frame snaps each edge independently, unlike a translating card.
+    // Hide the top arcs above the canvas and the caption's right arcs past it.
+    fn hanging(bounds: Bounds<Pixels>, radius: Pixels, scale: f32, caption: bool) -> Result<Self> {
+        let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+        let top = snap(bounds.top()) - snap(radius);
+        let mut right = snap(bounds.right());
+        if caption {
+            right += snap(radius);
+        }
+        let bounds = Bounds::from_corners(
+            point(snap(bounds.left()), top),
+            point(right, snap(bounds.bottom())),
+        );
+        Self::new(bounds, radius, scale)
+    }
+
     fn pixels(self) -> i64 {
         i64::from(self.size.width) * i64::from(self.size.height)
     }
@@ -225,7 +241,6 @@ impl MaterialCard {
             portals: RefCell::new(std::array::from_fn(|_| None)),
         };
         CARDS.with_borrow_mut(|cards| cards.insert(key, EMPTY));
-        owner.portal(window, 0)?;
         Ok(owner)
     }
 
@@ -273,6 +288,7 @@ impl MaterialCard {
         );
         ensure!(current(self.hwnd) == EMPTY, "card already showing");
         let shape = Shape::new(bounds, radius, window.scale_factor())?;
+        self.portal(window, 0)?;
         let mut stack = EMPTY;
         stack[0] = Some(shape);
         for page in pointer::pages(self.hwnd) {
@@ -288,6 +304,32 @@ impl MaterialCard {
             }
         }
         Ok(())
+    }
+
+    /// The window already erases its own frame in the base scene. Cut the
+    /// same openings through the native pages without adding another element
+    /// or registering a second input target. Extend the top arcs above the
+    /// canvas so that only the two bottom corners round into the page.
+    pub fn cut_frame(
+        &self,
+        window: &Window,
+        field: Bounds<Pixels>,
+        caption: Option<Bounds<Pixels>>,
+        radius: Pixels,
+    ) -> Result<()> {
+        ensure!(window.window_handle() == self.window.window_handle());
+        let mut stack = EMPTY;
+        let mut pixels = 0;
+        for (z, bounds) in [Some(field), caption].into_iter().enumerate() {
+            let Some(bounds) = bounds.filter(|b| !b.is_empty()) else {
+                continue;
+            };
+            let shape = Shape::hanging(bounds, radius, window.scale_factor(), z == 1)?;
+            pixels += shape.pixels();
+            ensure!(pixels <= MAX_MASK_PIXELS, "frame exceeds pixel budget");
+            stack[z] = Some(shape);
+        }
+        self.set(stack)
     }
 
     /// The bounds and radius are window logical pixels. Re-submit on motion,
@@ -451,6 +493,9 @@ impl Drop for MaterialCard {
             .flatten()
             .map(WindowCompositionSurface::id)
             .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return;
+        }
         self.window
             .spawn(async move |cx| {
                 let _ = cx.update(|w, _| {
@@ -795,6 +840,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn frame_edges_match_the_opening_at_fractional_scale() -> Result<()> {
+        let bounds = Bounds::new(point(px(10.), px(8.)), size(px(101.), px(41.)));
+        for scale in [1., 1.25, 1.5] {
+            let field = Shape::hanging(bounds, px(12.), scale, false)?;
+            let caption = Shape::hanging(bounds, px(12.), scale, true)?;
+            let x = (111. * scale).round() as i32 - 1;
+            let y = (49. * scale).round() as i32 - 1;
+            assert!(field.contains(POINT {
+                x,
+                y: (8. * scale) as i32
+            }));
+            assert!(!field.contains(POINT {
+                x: x + 1,
+                y: (8. * scale) as i32
+            }));
+            assert!(!field.contains(POINT { x, y }));
+            assert!(caption.contains(POINT { x, y }));
+            assert!(!caption.contains(POINT { x, y: y + 1 }));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn settled_resize_keeps_the_live_page_in_the_same_visual_tree() -> Result<()> {
         use windows::Win32::Graphics::{
             Direct3D::D3D_DRIVER_TYPE_WARP,
@@ -823,6 +891,8 @@ mod tests {
         let page = Placement {
             bounds,
             clip: bounds,
+            within: None,
+            room: None,
             laid: None,
             radius: 8.,
             round: Round::Foot,
@@ -910,6 +980,8 @@ mod tests {
         let page = Placement {
             bounds,
             clip: bounds,
+            within: None,
+            room: None,
             laid: None,
             radius: 8.,
             round: Round::Foot,

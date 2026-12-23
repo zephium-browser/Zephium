@@ -78,6 +78,11 @@ impl ProductStore {
         Ok(rows)
     }
 
+    #[cfg(feature = "measure")]
+    pub fn take_write_timing(&mut self) -> Option<super::WriteTiming> {
+        self.write_timing.take()
+    }
+
     pub fn edit_with_records<T>(
         &mut self,
         work: impl FnOnce(ProductEdit<'_>) -> std::result::Result<T, Error>,
@@ -93,6 +98,8 @@ impl ProductStore {
         work: impl FnOnce(ProductEdit<'_>) -> std::result::Result<T, Error>,
     ) -> std::result::Result<T, Error> {
         use rusqlite::TransactionBehavior::{Deferred, Immediate};
+        #[cfg(feature = "measure")]
+        let begin = (writing && self._lock.is_some()).then(std::time::Instant::now);
         let tx = self
             .db
             .transaction_with_behavior(if writing { Immediate } else { Deferred })
@@ -102,7 +109,17 @@ impl ProductStore {
             media: &self.media,
             profile: self.profile,
         })?;
+        #[cfg(feature = "measure")]
+        let committing = begin.map(|_| std::time::Instant::now());
         tx.commit().map_err(error)?;
+        #[cfg(feature = "measure")]
+        if let Some((begin, committing)) = begin.zip(committing) {
+            self.write_timing = Some(super::WriteTiming {
+                begin,
+                committing,
+                committed: std::time::Instant::now(),
+            });
+        }
         Ok(result)
     }
 }

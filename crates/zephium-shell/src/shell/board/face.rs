@@ -577,7 +577,10 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
                         .text_color(look.ink.secondary)
                         .child(words.clone()),
                 )
-                .child(RunMark::new(state).size(plan.mark()))
+                .child(crate::shell::creature::works(
+                    state,
+                    plan.mark() * (size::icon_l() / size::icon_m()),
+                ))
         }));
     Some(div().id("over").size_full().child(line).into_any_element())
 }

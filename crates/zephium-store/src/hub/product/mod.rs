@@ -23,7 +23,18 @@ mod work;
 mod workflows;
 pub use window::CanvasEdit;
 
+/// Monotonic boundaries of one successful writer transaction.
+#[cfg(feature = "measure")]
+#[derive(Debug, Clone, Copy)]
+pub struct WriteTiming {
+    pub begin: std::time::Instant,
+    pub committing: std::time::Instant,
+    pub committed: std::time::Instant,
+}
+
 pub struct ProductStore {
+    #[cfg(feature = "measure")]
+    write_timing: Option<WriteTiming>,
     db: Connection,
     profile: ProfileId,
     media: crate::MediaStore,
@@ -116,6 +127,20 @@ impl ProductStore {
         drop(check);
         let db = filesystem::open_database(&path).map_err(error)?;
         filesystem::configure(&db).map_err(error)?;
+        #[cfg(feature = "measure")]
+        {
+            // Validate this connection once, outside the timed path. A private
+            // in-memory store takes a separate path and never reports timings.
+            let mode: String = db
+                .pragma_query_value(None, "journal_mode", |r| r.get(0))
+                .map_err(error)?;
+            let sync: i64 = db
+                .pragma_query_value(None, "synchronous", |r| r.get(0))
+                .map_err(error)?;
+            if !mode.eq_ignore_ascii_case("wal") || sync != 2 {
+                return Err(Error::Unavailable);
+            }
+        }
         crate::migrations::verify_product(&db).map_err(error)?;
         revision(&db, profile).map_err(error)?;
         Self::upgrade(db, profile, root, Some(lock), existing)
@@ -193,6 +218,8 @@ impl ProductStore {
             drop(backup);
         }
         Ok(Self {
+            #[cfg(feature = "measure")]
+            write_timing: None,
             db,
             profile,
             media: crate::MediaStore::new(root.join("media")),

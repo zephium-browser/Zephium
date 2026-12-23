@@ -21,7 +21,7 @@ use zephium_ui::material::{Lit as _, Reach, Relief};
 use zephium_ui::movement::{between, Spring};
 use zephium_ui::parts::{
     AppIcon, AppTile, Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem, Opens,
-    Progress, RunMark, RunState, TextField, Turning, Typed as _,
+    Progress, RunState, TextField, Turning, Typed as _,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook as _};
@@ -809,9 +809,9 @@ impl Shell {
                         .color(look.status.good.text)
                         .into_any_element(),
                 ),
-                Some(Bringing::Bookmarks | Bringing::History { .. }) => {
-                    end.push(RunMark::new(RunState::Working(Turning::Going)).into_any_element())
-                }
+                Some(Bringing::Bookmarks | Bringing::History { .. }) => end.push(
+                    crate::shell::creature::at_work(RunState::Working(Turning::Going)),
+                ),
                 other => {
                     let again = other.is_some();
                     let profile = profile.id.clone();
@@ -1105,7 +1105,7 @@ impl Shell {
         div()
             .id(("start-step", step as usize))
             .absolute()
-            .top(size::sidebar_top())
+            .top(size::rim() + size::field_bar())
             .bottom(foot())
             .left(apart() * off)
             .w_full()
@@ -1262,6 +1262,8 @@ impl Shell {
         let field = self.trial_field(way - 1., window, cx);
         let focus = self
             .places
+            .hands
+            .middle
             .focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
@@ -1299,7 +1301,7 @@ impl Shell {
                         .top_0()
                         .left_0()
                         .w_full()
-                        .h(size::sidebar_top()),
+                        .h(size::rim() + size::field_bar()),
                     chrome,
                 ))
                 .children(field)

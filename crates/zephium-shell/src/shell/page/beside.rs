@@ -1,6 +1,7 @@
 //! Two pages side by side, with a divider that moves. The field, its tools and
 //! the keys belong to the one the person is in.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, point, px, AnyElement, Bounds, Context, CursorStyle, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Role,
@@ -200,23 +201,15 @@ impl Shell {
         let id = self.front.talk.as_ref()?.compare?;
         (self.card(id).is_some()
             && self.place.card() != Some(id)
-            && wide >= Self::talk_width() + size::find())
-        .then_some(id)
+            && self.front.sides.card.is_none()
+            && wide >= size::find() * 2.)
+            .then_some(id)
     }
 
     /// How wide the canvas is, which the first page fills.
     pub(in crate::shell) fn first_width(&self, wide: Pixels) -> Pixels {
-        if self.front.talk.is_some()
-            && matches!(self.place, Place::Open(_))
-            && self.front.sides.card.is_none()
-            && wide >= Self::talk_width() + size::find()
-        {
-            let room = wide - Self::talk_width();
-            return if self.comparison_page(wide).is_some() {
-                ((room - gap()) / 2.).round()
-            } else {
-                room
-            };
+        if self.comparison_page(wide).is_some() {
+            return ((wide - gap()) / 2.).round();
         }
         let way = self.front.sides.way();
         (wide + (self.first_settled(wide) - wide) * way).round()
@@ -242,13 +235,8 @@ impl Shell {
         let mut sides = vec![(id, Bounds::new(point(px(0.), top), gpui::size(first, high)))];
         if let Some(second) = self.comparison_page(wide) {
             let at = first + gap();
-            sides.push((
-                second,
-                Bounds::new(
-                    point(at, top),
-                    gpui::size(wide - Self::talk_width() - at, high),
-                ),
-            ));
+            let room = Bounds::new(point(at, top), gpui::size(wide - at, high));
+            sides.push((second, room));
         } else if let Some(second) = self.front.sides.card.filter(|_| first < wide) {
             let room = (wide - gap() - self.first_settled(wide)).max(px(1.));
             let room = Bounds::new(point(first + gap(), top), gpui::size(room, high));
@@ -320,7 +308,6 @@ impl Shell {
         {
             self.pages.borrow_mut().blur(was, &self.focus, window, cx);
         }
-        self.front.talk = None;
         self.touch(card);
         self.pages.borrow_mut().focus_beside(card, window, cx);
         self.front.beside = Some(Beside {
@@ -492,16 +479,21 @@ impl Shell {
         }
         let front = self.front_room(cw, ch);
         let look = cx.look();
-        let mut el = div().absolute().top_0().left_0().child(
-            div()
-                .absolute()
-                .left(front.left())
-                .top(front.top() - line::coming())
-                .w(front.size.width)
-                .h(line::coming())
-                .rounded_full()
-                .bg(look.ink.tertiary),
-        );
+        // The field hangs over the page they are in. One in a lower row is
+        // marked by a line instead.
+        let below = front.top() > head::bar();
+        let mut el = div().absolute().top_0().left_0().when(below, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .left(front.left())
+                    .top(front.top() - line::coming())
+                    .w(front.size.width)
+                    .h(line::coming())
+                    .rounded_full()
+                    .bg(look.ink.tertiary),
+            )
+        });
         let mut covers = Vec::new();
         for (i, d) in dividers.iter().enumerate() {
             let grip = bounds(d.strip);

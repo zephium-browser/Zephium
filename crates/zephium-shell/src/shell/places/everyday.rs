@@ -19,6 +19,7 @@ use zephium_ui::parts::{Button, ButtonSize, KeyHint, Lead, Notice, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
+use super::hands::At;
 use super::{act, Panel};
 use crate::model::{Intent, Open, Origin};
 use crate::shell::Shell;
@@ -297,15 +298,15 @@ impl Shell {
             return;
         }
         self.everyday.address = true;
-        self.places.line = None;
+        self.places.hands.middle.line = None;
         self.everyday.at = None;
-        self.line("Address", Self::save_address, w, cx);
-        self.focus_line(w, cx);
+        self.line(At::Middle, "Address", Self::save_address, w, cx);
+        self.focus_line(At::Middle, w, cx);
         cx.notify()
     }
     fn dismiss_address(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.everyday.address = false;
-        self.places.line = None;
+        self.places.hands.middle.line = None;
         self.focus_place(w, cx);
         cx.notify()
     }
@@ -313,9 +314,16 @@ impl Shell {
         if !self.everyday.address {
             return;
         }
-        let Some(address) = self.places.line.as_ref().and_then(|(input, _)| {
-            zephium_core::navigation::web_address(input.read(cx).value().trim())
-        }) else {
+        let Some(address) = self
+            .places
+            .hands
+            .middle
+            .line
+            .as_ref()
+            .and_then(|(input, _)| {
+                zephium_core::navigation::web_address(input.read(cx).value().trim())
+            })
+        else {
             return self.notice("Enter a web address", cx);
         };
         let title = address.host_str().unwrap_or_default().to_owned();
@@ -344,7 +352,7 @@ impl Shell {
     ) -> (AnyElement, String) {
         if self.everyday.address {
             let download = self.places.open == Some(Panel::Downloads);
-            let line = self.line("Address", Self::save_address, window, cx);
+            let line = self.line(At::Middle, "Address", Self::save_address, window, cx);
             let help = if download {
                 "Paste a fresh download link"
             } else {
@@ -375,7 +383,7 @@ impl Shell {
                 self.everyday.asked.clone().unwrap_or_default(),
             );
         }
-        let line = self.line(placeholder, Self::open_at_cursor, window, cx);
+        let line = self.line(At::Middle, placeholder, Self::open_at_cursor, window, cx);
         let words = line.read(cx).value().trim().to_owned();
         let mut compose = Compose::new(&line, placeholder).sign(Sign::Search);
         if !words.is_empty() && rows > 0 {
@@ -410,6 +418,8 @@ impl Shell {
         };
         self.everyday.at = Some(rows[next]);
         self.places
+            .hands
+            .middle
             .list
             .scroll_to_item(rows[next], ScrollStrategy::Nearest);
         cx.notify();
@@ -451,6 +461,8 @@ impl Shell {
     ) {
         let typing = !self
             .places
+            .hands
+            .middle
             .focus
             .as_ref()
             .is_some_and(|focus| focus.is_focused(window));
@@ -466,7 +478,7 @@ impl Shell {
             "up" => {
                 let first = self.rows_to_choose(cx).first().copied();
                 if self.everyday.at == first {
-                    self.focus_line(window, cx);
+                    self.focus_line(At::Middle, window, cx);
                     self.everyday.at = None;
                 } else {
                     self.step(-1, cx);
@@ -485,10 +497,10 @@ impl Shell {
             _ if !k.modifiers.modified() && k.key_char.is_some() => {
                 // Letters belong to the search line, wherever the cursor is.
                 if let (Some(line), Some(typed)) = (
-                    self.places.line.as_ref().map(|l| l.0.clone()),
+                    self.places.hands.middle.line.as_ref().map(|l| l.0.clone()),
                     k.key_char.clone(),
                 ) {
-                    self.focus_line(window, cx);
+                    self.focus_line(At::Middle, window, cx);
                     self.everyday.at = None;
                     line.update(cx, |line, cx| {
                         let words = format!("{}{typed}", line.value());
@@ -602,13 +614,13 @@ impl Shell {
                             .collect::<Vec<_>>()
                     }),
                 )
-                .track_scroll(&self.places.list)
+                .track_scroll(&self.places.hands.middle.list)
                 .size_full()
                 .pb(space::s32())
                 .into_any_element(),
             };
         let said = self.render_said(cx);
-        self.place_frame(name, cx)
+        self.place_frame(At::Middle, name, cx)
             .on_key_down(cx.listener(Self::list_key))
             .child(
                 div()
@@ -636,14 +648,11 @@ impl Shell {
     /// The whole room of a place, holding the keyboard.
     pub(in crate::shell) fn place_frame(
         &mut self,
+        at: At,
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let focus = self
-            .places
-            .focus
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
+        let focus = self.places.hands.at_mut(at).focus(cx);
         div()
             .id(id)
             .key_context("Place")

@@ -23,7 +23,7 @@ use gpui::{
 use gpui_component::input::{Input, InputState};
 
 use super::{Changed, Handler, Held, KeyHint, Lead, ListRow, Place, Pointer, Slip, Touch, Typed};
-use crate::material::{focus_ring, CanvasCut, Outline, Reach, Relief};
+use crate::material::{focus_ring, CanvasCut, Frame, Outline, Reach, Relief};
 use crate::movement;
 use crate::tokens::{motion, radius, size, space, text, ActiveLook, Depth, Look};
 
@@ -55,16 +55,25 @@ pub fn closed(wide: Pixels, beside: Pixels) -> Pixels {
 /// How far the field hangs into the canvas.
 #[derive(Clone, Copy, Debug)]
 pub struct Hang {
+    /// The canvas as far as it is seen.
     pub well: Bounds<Pixels>,
+    /// All of it. The field keeps to its middle while something comes out
+    /// over a side of it.
+    pub whole: Bounds<Pixels>,
     /// From 0 to 1.
     pub open: f32,
     /// Its height when it is open.
     pub tall: Pixels,
+    /// How far its sheet goes on below that, for what the words lead to.
+    pub below: Pixels,
     /// What stays free on each side of it while it is closed.
     pub beside: Pixels,
     /// Where it lies closed when that isn't the middle: its left and right
     /// edge, counted from the canvas's corner. It opens around the same place.
     pub over: Option<(Pixels, Pixels)>,
+    /// Where the window's own buttons end, where they stand in the canvas's
+    /// left or right upper corner.
+    pub corners: (Option<Pixels>, Option<Pixels>),
 }
 
 impl Hang {
@@ -72,36 +81,52 @@ impl Hang {
     fn cut(&self) -> CanvasCut {
         let Self {
             well,
+            whole,
             open,
             tall,
+            below,
             beside,
             over,
+            corners,
         } = *self;
         let mix = |a: Pixels, b: Pixels, t: f32| a + (b - a) * t;
         let wide = (open / motion::width_ahead()).min(1.);
-        let room = well.size.width - space::s32() * 2.;
+        // Clear of the sides, and of the window's own buttons.
+        let from = corners.0.map_or(well.left() + space::s32(), |end| {
+            (end + space::s24()).max(well.left() + space::s32())
+        });
+        let to = corners.1.map_or(well.right() - space::s32(), |end| {
+            (end - space::s24()).min(well.right() - space::s32())
+        });
         // At rest both sides lie on whole points; on the way they glide.
         let closed = match over {
-            Some((left, right)) => (well.left() + left, well.left() + right),
+            Some((left, right)) => (whole.left() + left, whole.left() + right),
             None => {
-                let width = closed(well.size.width, beside);
-                let middle = well.center().x.round();
+                let width = closed(whole.size.width, beside);
+                let middle = whole.center().x.round();
                 (middle - width / 2., middle + width / 2.)
             }
         };
-        let opened = size::field_open().min(room);
+        let aside = (from - closed.0).max(Pixels::ZERO);
+        let back = (closed.1 + aside - to).max(Pixels::ZERO);
+        let closed = (
+            (closed.0 + aside - back).max(from),
+            (closed.1 + aside - back).max(from),
+        );
+        let opened = size::field_open().min((to - from).max(Pixels::ZERO));
         let left = (closed.0 + closed.1 - opened) / 2.;
-        let left = left
-            .min(well.right() - space::s32() - opened)
-            .max(well.left() + space::s32());
+        let left = left.min(to - opened).max(from);
         CanvasCut {
             well,
             radius: radius::well(),
             field_left: mix(closed.0, left, wide),
             field_right: mix(closed.1, left + opened, wide),
-            field_bottom: well.top() + mix(size::field_bar(), tall, open),
+            field_bottom: well.top() + mix(size::field_bar(), tall, open) + below,
             field_radius: radius::window(),
             shoulder: radius::well(),
+            left: corners.0,
+            right: corners.1,
+            corner_bottom: well.top() + size::field_bar(),
         }
     }
 
@@ -109,8 +134,15 @@ impl Hang {
         self.cut().field_radius
     }
 
-    /// Where it lies in the window.
+    /// Where it lies in the window, without what is under it.
     pub fn bounds(&self) -> Bounds<Pixels> {
+        let mut line = self.sheet();
+        line.size.height -= self.below;
+        line
+    }
+
+    /// All of the sheet.
+    pub fn sheet(&self) -> Bounds<Pixels> {
         let cut = self.cut();
         Bounds::from_corners(
             point(cut.field_left, self.well.top()),
@@ -119,16 +151,30 @@ impl Hang {
     }
 }
 
+/// What lies where the field hangs.
+pub enum Under {
+    /// Only what the window draws itself, which makes room for its material.
+    Own,
+    /// A live page. The window's material is laid over it, or a solid tone
+    /// where the system has none for that.
+    Page(Option<AnyElement>),
+}
+
 /// The field's body and the one edge around it and the canvas, over the whole
 /// window.
-pub fn body(hang: Hang) -> impl IntoElement {
-    canvas(
+pub fn body(hang: Hang, under: Under) -> impl IntoElement {
+    let layer = || div().absolute().top_0().left_0().size_full();
+    let (solid, veil) = match under {
+        Under::Own => (false, None),
+        Under::Page(veil) => (veil.is_none(), veil),
+    };
+    let ground = canvas(
         |_, _, _| (),
         move |_, _, window, cx| {
             let look = cx.look();
             let Hang { well, open, .. } = hang;
             let cut = hang.cut();
-            let hung = hang.bounds();
+            let hung = hang.sheet();
             // What is under the open field falls into its shadow.
             window.with_content_mask(Some(gpui::ContentMask { bounds: well }), |window| {
                 let mut shadow = look.shadow(Depth::Overlay);
@@ -137,21 +183,52 @@ pub fn body(hang: Hang) -> impl IntoElement {
                 }
                 window.paint_drop_shadows(hung, gpui::Corners::all(cut.field_radius), &shadow);
             });
-            let tone = look.tone.material;
-            #[cfg(feature = "measure")]
-            let tone = if cx.try_global::<MeasureField>().is_some_and(|m| m.0) {
-                gpui::transparent_black()
+            let frame = Frame::of(&look);
+            #[cfg(windows)]
+            let frame = if solid {
+                Frame {
+                    cover: look.tone.material,
+                }
             } else {
-                tone
+                frame
             };
-            cut.paint_field(tone, window);
-            Outline::Cut(cut).paint(&look.edge(Relief::Raised, Reach::Window), window);
+            cut.open_corners(&frame, window);
+            #[cfg(feature = "measure")]
+            let hangs = !cx.try_global::<MeasureField>().is_some_and(|m| m.0);
+            #[cfg(not(feature = "measure"))]
+            let hangs = true;
+            if hangs {
+                let cover = if solid {
+                    look.tone.material
+                } else {
+                    frame.cover
+                };
+                cut.open_field(&Frame { cover }, window);
+            }
         },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
+    );
+    let edge = canvas(
+        |_, _, _| (),
+        move |_, _, window, cx| {
+            let look = cx.look();
+            Outline::Cut(hang.cut()).paint(&look.edge(Relief::Raised, Reach::Window), window);
+        },
+    );
+    let at = hang.sheet();
+    layer()
+        .child(ground.absolute().size_full())
+        .children(veil.map(|veil| {
+            div()
+                .absolute()
+                .left(at.left())
+                .top(at.top())
+                .w(at.size.width)
+                .h(at.size.height)
+                .rounded_b(hang.corner())
+                .overflow_hidden()
+                .child(veil)
+        }))
+        .child(edge.absolute().size_full())
 }
 
 #[cfg(feature = "measure")]

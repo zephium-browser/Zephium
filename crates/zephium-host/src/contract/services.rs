@@ -100,6 +100,8 @@ pub(super) async fn settle(entry: Command, reply: Reply, revision: Revision) -> 
             workspace: None,
             card: None,
             preview: None,
+            #[cfg(feature = "measure")]
+            timing: None,
         }),
         Err(owner::BUSY) => Outcome::Refused(Refusal::Busy),
         Err(owner::STALE) => Outcome::Refused(Refusal::Stale),

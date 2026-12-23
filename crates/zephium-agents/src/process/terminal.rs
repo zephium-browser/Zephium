@@ -1,5 +1,5 @@
 //! Host-only PTY. The parser consumes escape sequences locally. It never
-//! answers clipboard queries or sends bytes back on behalf of the person.
+//! answers clipboard queries. Only the opening console handshake gets replies.
 use crate::Failure;
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::{
@@ -174,7 +174,7 @@ type Grid = Arc<Mutex<vt100::Parser<Signals>>>;
 // so the input thread must finish this exchange before draining its queue.
 // Recognize only the opening query and an immediately following DA1, even
 // across reads. Never respond to queries later in the shell's output.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn conpty_start(replies: std::sync::mpsc::SyncSender<&'static [u8]>) -> impl FnMut(&[u8]) {
     const CURSOR: &[u8] = b"\x1b[6n";
     const ATTRIBUTES: &[u8] = b"\x1b[c";
@@ -414,7 +414,6 @@ impl Drop for Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(windows)]
     #[test]
     fn only_the_initial_conpty_queries_get_replies() {
         let greeting = b"\x1b[6n\x1b[c";
@@ -431,13 +430,16 @@ mod tests {
                 Err(std::sync::mpsc::TryRecvError::Disconnected)
             );
         }
-        let (tx, rx) = std::sync::mpsc::sync_channel(2);
-        let mut observe = conpty_start(tx);
-        observe(b"\x1b]52;c;?\x07\x1b[6n");
-        assert_eq!(
-            rx.try_recv(),
-            Err(std::sync::mpsc::TryRecvError::Disconnected)
-        );
+        for prefix in [b"prompt".as_slice(), b"\x1b]52;c;?\x07", b"\x1b[5n"] {
+            let (tx, rx) = std::sync::mpsc::sync_channel(2);
+            let mut observe = conpty_start(tx);
+            observe(prefix);
+            observe(greeting);
+            assert_eq!(
+                rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Disconnected)
+            );
+        }
         let (tx, rx) = std::sync::mpsc::sync_channel(2);
         let mut observe = conpty_start(tx);
         observe(b"\x1b[6n");
@@ -509,9 +511,10 @@ mod tests {
             .unwrap();
         let mut events = one.changes();
         let mut other = two.changes();
+        let resized = Size::new(16, 90).unwrap();
+        one.resize(resized).unwrap();
         #[cfg(target_os = "macos")]
         {
-            one.resize(Size::new(16, 90).unwrap()).unwrap();
             one.send(b"printf '%s-%s\\n' $CHECK_LOGIN terminal\r")
                 .unwrap();
         }
@@ -524,13 +527,18 @@ mod tests {
                         assert_eq!(*changes.borrow(), State::Running);
                     }
                 }
-                let resized = Size::new(16, 90).unwrap();
-                one.resize(resized).unwrap();
+
                 while one.read(0, Screen::size) != Some((resized.rows, resized.cols)) {
                     events.changed().await.unwrap();
                     assert_eq!(*events.borrow(), State::Running);
                 }
-                one.send(b"echo hello-terminal\r").unwrap();
+                // The expected line cannot occur in the echoed command.
+                let shell = login_shell().unwrap();
+                if PathBuf::from(&shell.get_argv()[0]).ends_with("cmd.exe") {
+                    one.send(b"echo hello-^terminal\r").unwrap();
+                } else {
+                    one.send(b"echo ('hello-' + 'terminal')\r").unwrap();
+                }
             }
             loop {
                 events.changed().await.unwrap();
@@ -542,7 +550,7 @@ mod tests {
                         .any(|line| line.trim() == "hello-terminal");
                     #[cfg(target_os = "macos")]
                     let output = s.contents().contains("hello-terminal");
-                    s.size().0.get() == 16 && output
+                    s.size() == (resized.rows, resized.cols) && output
                 }) == Some(true)
                 {
                     break;

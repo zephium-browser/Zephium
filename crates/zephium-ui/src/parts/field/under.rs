@@ -1,78 +1,62 @@
-//! The card under the open field: what the words lead to, the places the
-//! person was at, or the models to choose from.
+//! What lies under the line of the open field, on the same sheet: what the
+//! words lead to, the places the person was at, or the models to choose from.
 
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, relative, AnyElement, App, Bounds, Div, ElementId, FontWeight, HighlightStyle,
+    div, img, relative, AnyElement, App, Div, ElementId, FontWeight, HighlightStyle,
     InteractiveElement, IntoElement, ObjectFit, ParentElement, Pixels, RenderImage, RenderOnce,
     Role, SharedString, StatefulInteractiveElement, Styled, StyledImage as _, StyledText, Window,
 };
 
 use super::Hang;
-use crate::material::{edge_layer, focus_ring, Lit, Reach, Relief};
+use crate::material::{edge_layer, focus_ring};
 use crate::parts::card::pane_edge;
 use crate::parts::slip::Ground;
 use crate::parts::{covers, Changed, Handler, Held, Place, Slip, Touch, Typed};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{line, motion, radius, size, space, text, ActiveLook, Depth};
 
-/// The room between the field and the card.
-pub fn gap() -> Pixels {
-    space::s8()
-}
-
-/// Between the card's edge and what is in it.
+/// Between the sheet's edge and what is in it.
 pub fn pad() -> Pixels {
     space::s6()
 }
 
-/// Where the card lies for a field that hangs like this.
-pub fn bounds(hang: &Hang, high: Pixels) -> Bounds<Pixels> {
-    let field = hang.bounds();
-    Bounds::new(
-        gpui::point(field.left(), field.bottom() + gap()),
-        gpui::size(field.size.width, high),
-    )
+/// The corners of what lies in the foot of the sheet.
+pub fn corner() -> Pixels {
+    radius::inner(radius::window(), pad())
 }
 
-/// The card itself, `shown` of the way there. It comes from under the field
-/// and is whole from its first frame.
-pub fn card(
+/// What is under the line, `shown` of the way there. It has the width of the
+/// field at rest from its first frame, and the sheet unrolls over it.
+pub fn under(
     hang: &Hang,
-    high: Pixels,
+    settled: &Hang,
     shown: f32,
     content: impl IntoElement,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let look = cx.look();
-    let place = bounds(hang, high);
-    let away = 1. - shown;
+    let (line, sheet, rest) = (hang.bounds(), hang.sheet(), settled.bounds());
     div()
         .absolute()
-        .left(place.left())
-        .top(place.top() - motion::menu_rise() * away)
-        .w(place.size.width)
-        .h(place.size.height)
-        .opacity(shown)
+        .left(sheet.left())
+        .top(line.bottom())
+        .w(sheet.size.width)
+        .h(hang.below)
         .occlude()
-        .bg(look.tone.overlay)
-        .shadow(look.shadow(Depth::Overlay))
-        .lit(
-            radius::card(),
-            look.edge(Relief::Raised, Reach::Panel)
-                .turned(-motion::menu_light() * away),
-        )
+        .rounded_b(radius::window())
+        .overflow_hidden()
         .child(covers("under-field", window, cx))
         .child(
             div()
-                .relative()
-                .size_full()
-                .rounded(radius::card())
-                .overflow_hidden()
+                .absolute()
+                .left(rest.left() - sheet.left())
+                .top(-motion::menu_rise() * (1. - shown))
+                .w(rest.size.width)
+                .opacity(shown)
                 .child(content),
         )
 }
@@ -139,7 +123,7 @@ impl RenderOnce for Hit {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let touch = Touch::new(&self.id, self.held, window, cx);
-        let corner = radius::inner(radius::card(), pad());
+        let corner = corner();
         let own = self.typed.min(self.name.len());
         let own = if self.name.is_char_boundary(own) {
             own
@@ -269,7 +253,7 @@ impl Hits {
 impl RenderOnce for Hits {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let place = Place::default();
-        let corner = radius::inner(radius::card(), pad());
+        let corner = corner();
         let slip = Slip::new(self.id.clone(), &place, corner)
             .ground(Ground::Menu)
             .at_once(!self.by_keys);
@@ -386,7 +370,7 @@ impl Glances {
 impl RenderOnce for Glances {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
-        let corner = radius::inner(radius::card(), pad());
+        let corner = corner();
         let inner = radius::inner(corner, space::s4());
         let (chosen, over, press) = (self.chosen, self.over, self.press);
         let id = self.id.clone();

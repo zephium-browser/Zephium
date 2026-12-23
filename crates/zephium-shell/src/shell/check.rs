@@ -2,6 +2,7 @@
 //! questions with system side effects are supplied by the harness.
 use super::*;
 mod a11y;
+mod card;
 mod everyday_places;
 mod front;
 mod home;
@@ -18,6 +19,7 @@ mod quit;
 mod resize;
 mod searches;
 mod services;
+mod stand;
 mod talk;
 mod voice;
 mod watches;
@@ -1068,7 +1070,7 @@ impl<H: Capture> Check<'_, H> {
         for target in [0., 1.] {
             self.update(|s, w, cx| s.command(Command::Sidebar, w, cx))?;
             self.wait("sidebar", |s| {
-                s.sidebar.value() == target && !s.sidebar.moving()
+                s.tools.kept.part() == target && !s.tools.kept.moving()
             })
             .await?;
             if target == 0. {
@@ -1311,11 +1313,15 @@ pub async fn run<H: Capture>(
         return Ok(());
     }
     // One part alone, for work on it.
-    if let Ok(only @ ("browse" | "workflow" | "agent" | "morning" | "places" | "map" | "outside")) =
-        std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
+    if let Ok(
+        only @ ("browse" | "card" | "stand" | "workflow" | "agent" | "morning" | "places" | "map"
+        | "outside"),
+    ) = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
             "places" => check.everyday_places().await,
+            "card" => check.card().await,
+            "stand" => check.stand().await,
             "morning" => check.morning().await,
             "map" => check.map().await,
             "browse" => check.browse(false).await,
