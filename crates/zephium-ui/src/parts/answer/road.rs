@@ -131,18 +131,27 @@ impl Leg {
             ));
         let by = match self.choose {
             Some(choose) => {
-                let down = Glyph::new(Sign::Down);
+                let arrow = Glyph::new(Sign::Down);
+                let down = choose.clone();
                 by.role(Role::Button)
                     .aria_label(format!("{} does this. Give it to somebody else", self.who))
                     .tab_index(0)
                     .cursor_pointer()
-                    .child(down.size(s.at(11.)).color(look.ink.tertiary))
+                    .child(arrow.size(s.at(11.)).color(look.ink.tertiary))
                     .hover(|el| el.bg(look.fill.quiet_hover))
                     .focus_visible(|el| el.bg(look.fill.quiet_hover))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    // Opens on the way down, so the press can be held and
+                    // taken to a name; a key comes as a click.
+                    .on_mouse_down(MouseButton::Left, move |e, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        down(e.position, window, cx);
+                    })
                     .on_click(move |e, window, cx| {
                         cx.stop_propagation();
-                        choose(e.position(), window, cx);
+                        if e.is_keyboard() {
+                            choose(e.position(), window, cx);
+                        }
                     })
             }
             None => by,

@@ -25,6 +25,7 @@ mod name;
 mod notice;
 mod person;
 pub mod place;
+mod release;
 mod row;
 mod scene;
 pub mod session;
@@ -57,6 +58,7 @@ pub use month::{Month, MonthDay};
 pub use name::{whole_words, Name};
 pub use notice::Notice;
 pub use person::{Avatar, Face, FaceChoice};
+use release::Release;
 pub use row::{Fold, ListRow, TabRow};
 pub use scene::{PictureTile, Scene, SceneCard, Swatch, Word};
 pub use setting::{KeyPlate, SettingRow};
@@ -67,20 +69,25 @@ pub use tell::TellRow;
 pub use text_field::{SearchField, TextField};
 pub use todo::{Stand, StandButton, StandMark, Weight};
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
 use gpui::{
-    App, ElementId, Entity, FocusHandle, Font, FontFeatureTag, FontFeatures, FontWeight, Hsla,
-    InteractiveElement, KeyDownEvent, MouseButton, StatefulInteractiveElement, Styled, Window,
+    point, px, AccessibleAction, App, Bounds, ElementId, Entity, FocusHandle, Font, FontFeatureTag,
+    FontFeatures, FontWeight, Hsla, InteractiveElement, KeyDownEvent, MouseButton, Pixels, Point,
+    StatefulInteractiveElement, Styled, Window,
 };
 
 use crate::material::{mix, Edge};
 use crate::movement::Opening;
-use crate::tokens::{text, ActiveLook as _, Step};
+use crate::tokens::{space, text, ActiveLook as _, Step};
 
 pub type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type Changed<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
+/// Opens something at the point it is given: under the pointer, or under the
+/// control for the keys.
+pub type OpensAt = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 
 /// Where the pointer is on a control.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -254,6 +261,43 @@ impl Touch {
     where
         E: InteractiveElement + StatefulInteractiveElement + Styled,
     {
+        self.follow(el, press, None)
+    }
+
+    /// Like [`Self::wire`] for a control that opens something: it opens on the
+    /// way down, so the press can be held and taken to what came out. `from`
+    /// is where the control stands, so a press there closes it again.
+    pub fn opens<E>(&self, el: E, from: Rc<Cell<Bounds<Pixels>>>, open: OpensAt) -> E
+    where
+        E: InteractiveElement + StatefulInteractiveElement + Styled,
+    {
+        if self.held.disabled {
+            return el.aria_disabled(true);
+        }
+        let under =
+            |from: &Rc<Cell<Bounds<Pixels>>>| from.get().bottom_left() + point(px(0.), space::s4());
+        let (spot, keys) = (from.clone(), open.clone());
+        let (by_reader, said) = (from.clone(), open.clone());
+        let down: OpensAt =
+            Rc::new(move |at, window, cx| flyout::opening(&from, false, || open(at, window, cx)));
+        self.follow(el, None, Some(down))
+            .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    if !e.is_held {
+                        flyout::opening(&spot, true, || keys(under(&spot), window, cx));
+                    }
+                }
+            })
+            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                flyout::opening(&by_reader, true, || said(under(&by_reader), window, cx))
+            })
+    }
+
+    fn follow<E>(&self, el: E, press: Option<Handler>, down_opens: Option<OpensAt>) -> E
+    where
+        E: InteractiveElement + StatefulInteractiveElement + Styled,
+    {
         if self.held.disabled {
             return el.aria_disabled(true);
         }
@@ -280,10 +324,15 @@ impl Touch {
         let el = el
             .track_focus(&self.focus)
             .on_hover(move |inside, _, cx| if *inside { over(cx) } else { away(cx) })
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            .on_mouse_down(MouseButton::Left, move |e, window, cx| {
                 // A click acts without taking the keyboard from where it was.
                 window.prevent_default();
                 down(cx);
+                if let Some(open) = &down_opens {
+                    // Nor is the row it stands in pressed.
+                    cx.stop_propagation();
+                    open(e.position, window, cx);
+                }
             })
             .on_mouse_up(MouseButton::Left, move |_, _, cx| up(cx))
             .on_mouse_up_out(MouseButton::Left, move |_, _, cx| left(cx));
@@ -291,13 +340,21 @@ impl Touch {
             return el;
         };
         let keys = press.clone();
-        el.on_click(move |_, window, cx| press(window, cx))
-            .on_key_down(move |e: &KeyDownEvent, window, cx| {
-                if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                    cx.stop_propagation();
+        el.on_click(move |click, window, cx| {
+            // A key has acted on its way down; its release is no second press.
+            if !click.is_keyboard() {
+                press(window, cx)
+            }
+        })
+        .on_key_down(move |e: &KeyDownEvent, window, cx| {
+            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                // A key held down presses once.
+                if !e.is_held {
                     keys(window, cx);
                 }
-            })
+            }
+        })
     }
 }
 

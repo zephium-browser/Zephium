@@ -656,6 +656,7 @@ numbers! {
         menu_row: Pixels,
         menu_tall: Pixels,
         menu_pad: Pixels,
+        menu_slop: Pixels,
         menu_choices: Pixels,
         menu_wide: Pixels,
         peek: Pixels,

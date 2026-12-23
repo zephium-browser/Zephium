@@ -342,6 +342,9 @@ menu_row = 30
 menu_tall = 34
 # Between a menu's edge and its rows.
 menu_pad = 5
+# How far the pointer goes from where a menu came out under it before letting
+# go takes what is there.
+menu_slop = 6
 # How wide a menu is: of a few choices, and of things to do with their keys.
 menu_choices = 200
 menu_wide = 220

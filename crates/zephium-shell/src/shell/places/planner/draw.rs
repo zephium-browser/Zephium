@@ -1,5 +1,5 @@
 use super::super::{
-    act,
+    act, act_at,
     words::{say_day, say_whole_day},
 };
 use super::lines::{day, works};
@@ -403,7 +403,10 @@ impl Shell {
                             .size(size::icon_s())
                             .color(look.ink.tertiary),
                     )
-                    .on_click(move |_, w, cx| lists(w, cx))
+                    .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                        cx.stop_propagation();
+                        lists(w, cx)
+                    })
             });
         let title = self
             .spot(TaskMenu::Lists.key(), title.into_any_element())
@@ -441,7 +444,7 @@ impl Shell {
                     TaskMenu::List.key(),
                     icon("list-more", Sign::More, "More")
                         .on(self.menu_subject(cx) == Some(Subject::Task(TaskMenu::List)))
-                        .on_press(act(cx, |s, w, cx| s.task_menu(TaskMenu::List, w, cx)))
+                        .on_open(act_at(cx, |s, _, w, cx| s.task_menu(TaskMenu::List, w, cx)))
                         .into_any_element(),
                 ),
             )

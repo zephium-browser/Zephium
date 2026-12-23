@@ -1,7 +1,7 @@
 //! The notes there are, the head of an open one, and what can be done with
 //! them.
 use super::super::{
-    act,
+    act, act_at,
     words::{clock, local_date, say_day},
 };
 use super::*;
@@ -206,8 +206,7 @@ impl Shell {
             .child(
                 icon("notes-more", Sign::More, "More")
                     .on(self.menu_subject(cx) == Some(Subject::Notes))
-                    .on_press(act(cx, |s, w, cx| {
-                        let at = w.mouse_position();
+                    .on_open(act_at(cx, |s, at, w, cx| {
                         s.open_menu(Subject::Notes, at, w, cx)
                     })),
             )
@@ -519,8 +518,7 @@ impl Shell {
                 icon("note-more", Sign::More, "More")
                     .help_keys(if cfg!(windows) { "Shift F10" } else { "⇧F10" })
                     .on(self.menu_subject(cx) == Some(Subject::Note(id)))
-                    .on_press(act(cx, move |s, w, cx| {
-                        let at = w.mouse_position();
+                    .on_open(act_at(cx, move |s, at, w, cx| {
                         s.open_menu(Subject::Note(id), at, w, cx)
                     }))
             }))

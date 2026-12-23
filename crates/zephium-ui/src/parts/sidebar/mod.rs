@@ -509,7 +509,7 @@ impl Sidebar {
                 el = el.action(
                     Button::icon(key.element(b"menu"), Sign::More, "Row menu")
                         .size(ButtonSize::Small)
-                        .on_press(move |w, cx| menu((key, w.mouse_position()), w, cx)),
+                        .on_open(move |at, w, cx| menu((key, at), w, cx)),
                 );
             }
             if row.moves

@@ -378,6 +378,9 @@ impl RenderOnce for TabRow {
                         .flex()
                         .flex_none()
                         .mr(-space::s4())
+                        // A press on one of them is not a press on the row,
+                        // nor on what holds it.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .children(self.actions),
                 )
             })
@@ -635,6 +638,9 @@ impl RenderOnce for ListRow {
                         .flex()
                         .flex_none()
                         .gap(space::s2())
+                        // A press on one of them is not a press on the row,
+                        // nor on what holds it.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .children(self.actions),
                 )
             })

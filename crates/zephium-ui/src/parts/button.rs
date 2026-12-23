@@ -3,12 +3,14 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, linear_color_stop, linear_gradient, px, App, Background, Div, ElementId, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Point, RenderOnce, Role, SharedString,
     StatefulInteractiveElement, Styled, Window,
 };
 
 use super::menu::Tooltip;
-use super::{held, Handler, Held, Pointer, RunMark, RunState, Touch, Turning, Typed, Warm};
+use super::{
+    flyout, held, Handler, Held, OpensAt, Pointer, RunMark, RunState, Touch, Turning, Typed, Warm,
+};
 use crate::material::{focus_ring, Edge, Lit, Reach, Relief};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{opacity, size, space, text, ActiveLook, Buttons, Depth, Look, Near, Step};
@@ -221,6 +223,7 @@ pub struct Button {
     near: Near,
     held: Held,
     press: Option<Handler>,
+    open: Option<OpensAt>,
 }
 
 held!(Button);
@@ -245,6 +248,7 @@ impl Button {
             near: Near::HERE,
             held: Held::default(),
             press: None,
+            open: None,
         }
     }
 
@@ -328,6 +332,14 @@ impl Button {
         self.press = Some(Rc::new(press));
         self
     }
+    /// What it opens at a point, on the way down, in place of a press.
+    pub fn on_open(
+        mut self,
+        open: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.open = Some(Rc::new(open));
+        self
+    }
 }
 
 impl RenderOnce for Button {
@@ -344,6 +356,10 @@ impl RenderOnce for Button {
         let h = near.of(self.size.height());
         let round = h / 2.;
         let has_sign = self.sign.is_some();
+        let from = self
+            .open
+            .as_ref()
+            .map(|_| flyout::opener(&self.id, window, cx));
         // A small ring takes the place of the icon, or of the words where they
         // stand alone. The button stays as wide as it is.
         let ring = self.busy.map(|turning| {
@@ -471,7 +487,10 @@ impl RenderOnce for Button {
         let el = el.when_some(help, |el, help| {
             el.tooltip(move |_, cx| help.clone().view(cx))
         });
-        touch.wire(el, self.press.filter(|_| self.busy.is_none()))
+        match (self.open, from) {
+            (Some(open), Some((spot, records))) => touch.opens(el.child(records), spot, open),
+            _ => touch.wire(el, self.press.filter(|_| self.busy.is_none())),
+        }
     }
 }
 

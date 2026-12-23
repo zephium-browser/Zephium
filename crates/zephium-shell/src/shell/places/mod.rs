@@ -938,6 +938,17 @@ fn act(
     }
 }
 
+/// [`act`] for what opens at a point.
+fn act_at(
+    cx: &Context<Shell>,
+    f: impl Fn(&mut Shell, gpui::Point<gpui::Pixels>, &mut Window, &mut Context<Shell>) + 'static,
+) -> impl Fn(gpui::Point<gpui::Pixels>, &mut Window, &mut gpui::App) + 'static {
+    let shell = cx.entity().downgrade();
+    move |at, window, cx| {
+        let _ = shell.update(cx, |this, cx| f(this, at, window, cx));
+    }
+}
+
 impl Shell {
     pub(super) fn place_subjects(&self) -> Vec<crate::model::CardId> {
         use zephium_core::product::CardKind;
