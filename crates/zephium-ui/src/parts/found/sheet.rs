@@ -475,7 +475,9 @@ pub struct Head {
     pub time: SharedString,
     /// How wide it stands there.
     pub wide: f32,
-    /// Pressing the name folds it all away.
+    /// Pressing the name leads to all that is known of it. Otherwise it folds
+    /// that away.
+    pub leads: bool,
     pub shelf: Shelf,
     pub scale: Scale,
 }
@@ -594,7 +596,7 @@ impl RenderOnce for Head {
                     .child(say(self.name, step, 2, ink, s))
                     .when(self.shelf.over || self.shelf.focused, |el| {
                         el.child(
-                            Glyph::new(Sign::Up)
+                            Glyph::new(if self.leads { Sign::Next } else { Sign::Up })
                                 .size(s.of(size::icon_s()))
                                 .color(look.ink.secondary),
                         )
@@ -725,6 +727,8 @@ pub struct Strip {
     pub found: SharedString,
     /// The pages opened from it, by name.
     pub opened: Vec<(SharedString, Option<Arc<RenderImage>>)>,
+    /// What says that it was written down.
+    pub noted: SharedString,
     pub time: SharedString,
     /// It continues the search over it.
     pub follows: bool,
@@ -736,12 +740,16 @@ pub struct Strip {
 
 impl Strip {
     pub fn height(&self) -> f32 {
-        if self.opened.is_empty() {
-            self.height_line()
-        } else {
-            // Its pages lie in it, small.
+        if self.is_tall() {
+            // What came of it lies in it, small.
             TALL
+        } else {
+            self.height_line()
         }
+    }
+
+    fn is_tall(&self) -> bool {
+        !self.opened.is_empty() || !self.noted.is_empty()
     }
 }
 
@@ -760,8 +768,10 @@ impl RenderOnce for Strip {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
-        let tall = !self.opened.is_empty();
-        let more = self.opened.len().saturating_sub(2);
+        let tall = self.is_tall();
+        // There is room for two lines of what came of it.
+        let named = 2 - usize::from(!self.noted.is_empty());
+        let more = self.opened.len().saturating_sub(named);
         let line_high = self.height_line();
         let name = if self.follows {
             text::label()
@@ -807,10 +817,24 @@ impl RenderOnce for Strip {
                 s,
             ))
             .child(line)
+            .when(!self.noted.is_empty(), |el| {
+                let sign = Glyph::new(Sign::Note)
+                    .size(s.at(TINY))
+                    .color(look.ink.tertiary);
+                let noted = say(self.noted, text::body(), 1, look.ink.secondary, s);
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s.at(8.))
+                        .child(sign)
+                        .child(noted),
+                )
+            })
             .children(
                 self.opened
                     .into_iter()
-                    .take(2)
+                    .take(named)
                     .enumerate()
                     .map(|(i, (title, mark))| {
                         let title = say(title, text::body(), 1, look.ink.secondary, s);
@@ -826,7 +850,7 @@ impl RenderOnce for Strip {
                                     .into_any_element(),
                             })
                             .child(title.min_w_0())
-                            .when(i == 1 && more > 0, |el| {
+                            .when(i + 1 == named && more > 0, |el| {
                                 el.child(quiet(format!("and {more} more").into()).flex_none())
                             })
                     }),

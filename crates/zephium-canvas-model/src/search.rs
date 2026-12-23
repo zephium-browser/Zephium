@@ -3,9 +3,11 @@
 //! column, the oldest first, and all but one are folded to a line.
 //! Coordinates begin at the column's top left corner.
 
+mod pair;
 mod stills;
 
 use crate::{Point, Rect};
+pub use pair::{pair, Halves, PairPlace, PairPlan};
 pub use stills::{stills, stills_high};
 
 /// How wide a search is at most. Wider lines are harder to read.
@@ -656,6 +658,10 @@ pub enum Spot {
     Missing,
     /// A row of a group beside the pages.
     Side(usize, usize),
+    /// One of two that are held against each other.
+    Half(usize),
+    /// What a page says of one of them: which row, and which of the two.
+    Held(usize, usize),
     Foot(usize),
     /// An earlier search.
     Past(usize),

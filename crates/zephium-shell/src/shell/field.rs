@@ -1,5 +1,6 @@
 //! The field: type an address or words, or find a card, workspace or app.
 
+mod against;
 mod draw;
 mod find;
 mod glance;
@@ -54,6 +55,8 @@ pub enum Pick {
         words: String,
     },
     Card(CardId),
+    /// Puts an answer that is here beside another one.
+    Beside(CardId),
     /// A page open in another workspace.
     Away(WorkspaceId, CardId),
     Workspace(WorkspaceId),
@@ -127,6 +130,8 @@ pub struct FieldState {
     veils: [Option<Option<zephium_page_surface::Veil>>; 2],
     /// The one site the words go to.
     site: Option<String>,
+    /// The answer that what is found is to stand beside.
+    against: Option<CardId>,
     pub(super) models: models::Choice,
     /// What the question is about.
     pub(super) attached: Vec<CardId>,
@@ -174,6 +179,7 @@ impl FieldState {
             #[cfg(target_os = "macos")]
             veils: [None, None],
             site: None,
+            against: None,
             models,
             attached: Vec::new(),
             glance: None,
@@ -241,6 +247,7 @@ impl FieldState {
         self.mode = None;
         self.agent = None;
         self.site = None;
+        self.against = None;
         self.attached.clear();
     }
 
@@ -580,6 +587,9 @@ impl Shell {
         let here = self.field.target == Target::New;
         self.field.other = None;
         let rows = match words {
+            words if self.field.against.is_some() && words.len() <= 4096 => {
+                self.offer_against(words, cx)
+            }
             words if self.field.site.is_some() && words.len() <= 4096 => {
                 self.offer_site(words, here).unwrap_or_default()
             }
@@ -594,7 +604,7 @@ impl Shell {
             _ => self.offer(&typed, here, selected),
         };
         let mut rows = rows;
-        let everywhere = self.field.site.is_none();
+        let everywhere = self.field.site.is_none() && self.field.against.is_none();
         if everywhere
             && self.open_page_id().is_some()
             && !self.agent_first()
@@ -716,6 +726,7 @@ impl Shell {
     pub(super) fn turn_agent(&mut self, asks: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.field.suggestions = None;
         self.field.site = None;
+        self.field.against = None;
         self.field.agent = Some(asks);
         self.field.focus(window, cx);
         self.suggest(cx);
@@ -788,6 +799,9 @@ impl Shell {
             }
             if self.place != Place::Canvas {
                 self.go_back(window, cx);
+            }
+            if self.field.against.take().is_some_and(|_| !spoken) {
+                self.search.update(cx, |l, _| l.compare_next());
             }
             self.begin_search(
                 super::search::Search {
@@ -925,6 +939,10 @@ impl Shell {
                 let about = self.attached();
                 self.begin_agent(words, None, (about, true), window, cx)
             }
+            (Pick::Beside(id), _) => {
+                self.search.update(cx, |l, cx| l.compare(id, cx));
+                self.focus_canvas(window, cx);
+            }
             (Pick::Card(id), _) => {
                 if self.place == Place::Canvas
                     && !self
@@ -1057,6 +1075,11 @@ impl Shell {
             }
             cx.stop_propagation();
             window.prevent_default();
+            return;
+        }
+        if key == "backspace" && words.is_empty() && self.field.against.is_some() {
+            self.compare_no_more(window, cx);
+            cx.stop_propagation();
             return;
         }
         if key == "backspace" && words.is_empty() && self.field.site.is_some() {

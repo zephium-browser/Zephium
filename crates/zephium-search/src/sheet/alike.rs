@@ -187,6 +187,18 @@ pub(super) fn bare(name: &str) -> String {
     }
 }
 
+/// A name without the words that ask what it costs: "WH-1000XM5 price" is a
+/// WH-1000XM5.
+pub fn thing_name(name: &str) -> String {
+    let is_cost = |w: &&str| COST.contains(&w.to_lowercase().as_str());
+    let kept: Vec<&str> = name.split_whitespace().filter(|w| !is_cost(w)).collect();
+    if kept.is_empty() {
+        name.to_owned()
+    } else {
+        kept.join(" ")
+    }
+}
+
 /// Whether a search wants to know what something costs.
 pub(super) fn costs(query: &str) -> bool {
     tokens(query).iter().any(|w| COST.contains(&w.as_str()))

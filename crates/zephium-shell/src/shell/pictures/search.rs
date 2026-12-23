@@ -307,6 +307,94 @@ pub(super) fn ordinary(shots: &mut Shots) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Two searches beside each other: the field for the second one, both, one of
+/// them alone, and the line they fold to.
+pub(super) fn both(shots: &mut Shots) -> anyhow::Result<()> {
+    still(shots)?;
+    let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
+    let mut names = only.split(',').filter(|name| !name.is_empty());
+    while let (Some(one), Some(other)) = (names.next(), names.next()) {
+        let card = ask(shots.bench, one, None)?;
+        shots.take(&format!("{one}-1"))?;
+        shots
+            .bench
+            .update(|s, w, cx| s.compare_in_field(card, w, cx))?;
+        shots.take(&format!("{one}-2-field"))?;
+        shots.bench.update(|s, w, cx| {
+            s.search.update(cx, |layer, _| layer.compare_next());
+            s.field.close(w, cx);
+        })?;
+        ask(shots.bench, other, None)?;
+        shots.take(&format!("{one}-3-both"))?;
+        shots.bench.update(|s, _, cx| {
+            s.search.update(cx, |layer, cx| layer.look_at(0, cx));
+        })?;
+        shots.take(&format!("{one}-4-alone"))?;
+        shots.bench.update(|s, _, cx| {
+            s.search.update(cx, |layer, cx| {
+                layer.back_to_both(cx);
+                layer.fold(cx);
+            });
+        })?;
+        shots.take(&format!("{one}-5-folded"))?;
+    }
+    Ok(())
+}
+
+/// Pages chosen with the keyboard, one of them pointed at, and what is kept
+/// of them and of the whole answer.
+pub(super) fn several(shots: &mut Shots) -> anyhow::Result<()> {
+    still(shots)?;
+    let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
+    for name in only.split(',').filter(|name| !name.is_empty()) {
+        ask(shots.bench, name, None)?;
+        let at = shots.bench.update(|s, _, cx| {
+            let at = s.search.read(cx).a_page(2)?;
+            let canvas = s.canvas.read(cx);
+            let at = canvas.camera().screen(at, canvas.viewport());
+            Some(gpui::point(gpui::px(at.x), gpui::px(at.y)))
+        })?;
+        if let Some(at) = at {
+            shots.point(at)?;
+            shots.take(&format!("{name}-1-pointed"))?;
+        }
+        shots.bench.update(|s, _, cx| {
+            s.search.update(cx, |layer, cx| {
+                layer.pick_pages(&[1, 3, 2], cx);
+                layer.pick_figure(cx);
+            });
+        })?;
+        shots.take(&format!("{name}-2-chosen"))?;
+        shots.point(gpui::Point::default())?;
+        let notes = |s: &Shell| {
+            let is_note = |c: &&Arc<m::Card>| matches!(c.kind, m::CardKind::Note(_));
+            s.cards().iter().filter(is_note).count()
+        };
+        let before = shots.bench.read(notes);
+        shots.bench.update(|s, _, cx| {
+            s.search.update(cx, |layer, cx| layer.note(cx));
+        })?;
+        shots.bench.settle(|_| true, |s| notes(s) > before)?;
+        shots.take(&format!("{name}-3-noted"))?;
+        shots.bench.update(|s, _, cx| {
+            s.search.update(cx, |layer, cx| layer.note(cx));
+        })?;
+        shots.rest()?;
+        shots.bench.update(|s, _, cx| s.show_everything(cx))?;
+        shots.take(&format!("{name}-4-whole"))?;
+        let note = shots.bench.read(|s| {
+            let is_note = |c: &&Arc<m::Card>| matches!(c.kind, m::CardKind::Note(_));
+            s.cards().iter().rfind(is_note).map(|c| c.id)
+        });
+        if let Some(note) = note {
+            shots.bench.update(|s, w, cx| s.open_card(note, w, cx))?;
+            shots.take(&format!("{name}-5-note"))?;
+            shots.bench.update(|s, _, cx| s.show_panel(None, cx))?;
+        }
+    }
+    Ok(())
+}
+
 /// The pointer on a page of a search, and the search handed to the agent.
 pub(super) fn handed(shots: &mut Shots) -> anyhow::Result<()> {
     still(shots)?;

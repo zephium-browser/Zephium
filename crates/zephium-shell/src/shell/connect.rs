@@ -8,6 +8,7 @@ use zephium_host::cards::outside;
 use zephium_host::product as p;
 
 pub(super) mod agent;
+mod kept;
 pub(super) mod maps;
 mod place;
 mod workflows;
@@ -18,8 +19,10 @@ pub(super) struct Connected {
     pub(super) agent: agent::Agent,
     pub(super) workflow: workflows::Workflow,
     map: maps::Map,
+    together: kept::Together,
     /// The search that was open in each workspace when the person left it.
     pub(super) left_open: HashMap<WorkspaceId, search::LeftOpen>,
+    pub(super) tied: maps::Tied,
 
     pub(super) outside: Option<outside::Outside>,
     pub(super) setting: Option<Task<()>>,

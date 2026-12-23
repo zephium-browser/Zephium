@@ -1815,6 +1815,35 @@ fn names_are_spelled_as_found_and_leave_the_site_out() {
 }
 
 #[test]
+fn two_searches_are_kept_beside_each_other_and_noted_once() {
+    let (_dir, mut store, s) = setup();
+    let pair = [
+        search(&mut store, s, "Moor tower"),
+        search(&mut store, s, "Fenn tower"),
+    ];
+    let ties = |store: &ProductStore| {
+        let canvas = snapshot(store, s, day()).canvas.unwrap();
+        canvas.connections.clone()
+    };
+    edit(&mut store, s, CanvasEdit::Compare(pair, true));
+    edit(&mut store, s, CanvasEdit::Compare(pair, true));
+    assert_eq!(ties(&store), [(pair[0], pair[1])]);
+    // It is about both, and written down once.
+    for _ in 0..2 {
+        let words = "# Moor tower and Fenn tower\n\n30 m".to_owned();
+        edit(&mut store, s, CanvasEdit::KeepNote(pair[0], words));
+    }
+    let canvas = snapshot(&store, s, day()).canvas.unwrap();
+    let is_note = |c: &&Card| matches!(c.kind, CardKind::Note(_));
+    let notes: Vec<_> = canvas.cards.iter().filter(|c| is_note(c)).collect();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].title, "Moor tower and Fenn tower");
+    assert_eq!(notes[0].origin, Origin::Card(pair[0]));
+    edit(&mut store, s, CanvasEdit::Compare(pair, false));
+    assert!(ties(&store).is_empty());
+}
+
+#[test]
 fn a_workspace_that_began_with_a_search_is_called_what_was_asked() {
     let (_dir, mut store, mut s) = setup();
     s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;

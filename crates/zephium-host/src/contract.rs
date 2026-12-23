@@ -255,6 +255,8 @@ pub enum Ask {
     },
     KeepAnswer(CardId, bool),
     KeepNote(CardId, String),
+    /// Two searches stand beside each other from now on, or no longer.
+    Compare([CardId; 2], bool),
     /// Issued cards whose full content the window currently needs.
     Visible(Vec<CardId>),
     DropText(String, Bounds),
