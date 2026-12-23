@@ -125,8 +125,20 @@ impl Shell {
         }
     }
 
+    /// What lies in the workspace in front, in its order. A program from
+    /// outside is here while it works; what it left stands for itself.
+    fn outline(&self) -> std::borrow::Cow<'_, [CardId]> {
+        let all = &self.store.state.canvas.outline;
+        let gone = |id: &CardId| self.guest(*id).is_some_and(|guest| guest.is_none());
+        if all.iter().any(gone) {
+            all.iter().copied().filter(|id| !gone(id)).collect()
+        } else {
+            all.as_ref().into()
+        }
+    }
+
     pub(super) fn more_label(&self, id: WorkspaceId) -> Option<String> {
-        let len = self.store.state.canvas.outline.len();
+        let len = self.outline().len();
         (len > SHORT).then(|| {
             if self.side.outline.choice(id).all {
                 "Show fewer".to_owned()
@@ -143,7 +155,7 @@ impl Shell {
         active: Option<CardId>,
     ) {
         let choice = self.side.outline.choice(id);
-        let outline = &self.store.state.canvas.outline;
+        let outline = &self.outline();
         if outline.is_empty() {
             return;
         }

@@ -88,6 +88,7 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
             beside: false,
             workspace: false,
             workflows: vec![],
+            before: vec![],
         };
         let mut run = service.start(scope, request).await.unwrap();
         let control = run.control();
@@ -174,6 +175,7 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
             beside: false,
             workspace: false,
             workflows: vec![],
+            before: vec![],
         };
         let mut next = service.start(scope, request).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -225,6 +227,7 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
             selected: page.clone().into_iter().chain(previous.take()).collect(),
             workspace: false,
             workflows: vec![],
+            before: vec![],
         };
         let mut run = service.start(scope, request).await.unwrap();
         let mut streamed = false;
@@ -286,6 +289,7 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
                 selected: page.into_iter().chain(previous).collect(),
                 workspace: false,
                 workflows: vec![],
+                before: vec![],
             },
         )
         .await

@@ -6,6 +6,7 @@ pub use owner::{Fate, RunAsk, RunView, RunsView};
 mod browser;
 mod guest;
 mod pages;
+mod reply;
 pub(super) use guest::Guests;
 pub use pages::public_page;
 mod model;
@@ -40,8 +41,8 @@ pub use zephium_product::workspace::{
     Event, Fetch, Input, Key, Op, Output, Part, Permission, Request, Result, Selection, Source,
 };
 pub use zephium_product::workspace::{
-    spoken, Cost, Costs, Day, Item, Known, Layout, Place, Row, Section, Shows, Span, Stands, Stop,
-    Style, Thing, Wait, Words, MOST_WORDS,
+    spoken, Chapter, Cost, Costs, Day, Hand, Item, Known, Layout, Leg, Place, Road, Row, Section,
+    Shows, Span, Spot, Stands, Stop, Style, Thing, Travel, Wait, Words, MOST_WORDS,
 };
 use zephium_product::{
     self as p,
@@ -97,8 +98,9 @@ pub enum Update {
     Show(CardId),
     Responding,
     Agent(Event),
-    /// A program from outside has asked nothing of it for a while.
-    Resting,
+    /// A page a program from outside opened is there. True once what was
+    /// asked of it last is done, and nothing else was asked since.
+    Resting(bool),
     Workflow(workflows::Progress),
     End(Result<p::TaskState>),
 }
@@ -146,6 +148,7 @@ pub struct Runs {
     partition: Partition,
     search: Search,
     store: Arc<SqliteStore>,
+    media: zephium_store::MediaStore,
 }
 pub(super) fn asks_deeper(question: &str) -> bool {
     let words = question.trim_start().to_ascii_lowercase();
@@ -207,7 +210,7 @@ impl Runs {
         jobs: Arc<workflows::Jobs>,
         partition: Partition,
         search: Search,
-        store: Arc<SqliteStore>,
+        (store, media): (Arc<SqliteStore>, zephium_store::MediaStore),
     ) -> Option<Self> {
         let scope = visible.0.lock().ok()?.window.scope?;
         if scope.profile != partition.profile() || scope.workspace.is_none() {
@@ -223,6 +226,7 @@ impl Runs {
             partition,
             search,
             store,
+            media,
         })
     }
     /// Whether the person lets the agent work at all.
@@ -325,6 +329,11 @@ impl Runs {
         }
         let s = self.visible.0.lock().map_err(|_| Error::Unavailable)?;
         let mut selected = HashMap::new();
+        // What a task brings is the person's choice too, also where its
+        // workspace is not the one they look at now.
+        if self.product.assignment().is_some() && s.window.scope != Some(self.scope) {
+            return Ok(selected);
+        }
         for selection in &request.selected {
             let id = &selection.card;
             if s.window.scope != Some(self.scope)
@@ -424,6 +433,17 @@ impl Runs {
             return Err(Error::Stale);
         }
         self.at_rest().resume(key).await?.adjust(id, value).await
+    }
+    /// What the person changes in a finished answer themselves.
+    async fn by_hand(&self, key: Key, hand: &Hand) -> Result<()> {
+        self.check(key)?;
+        let _owner = self.claim(key.run)?;
+        self.at_rest().resume(key).await?.by_hand(hand).await
+    }
+    async fn on_road(&self, key: Key, change: Travel) -> Result<()> {
+        self.check(key)?;
+        let _owner = self.claim(key.run)?;
+        self.at_rest().resume(key).await?.on_road(change).await
     }
     async fn launch(
         &self,

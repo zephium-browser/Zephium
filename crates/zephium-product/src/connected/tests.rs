@@ -825,6 +825,7 @@ async fn offers_and_reports_are_bound_to_the_granted_client() {
             start_ms: None,
         },
         after: vec![],
+        due: None,
     };
     p.edit(
         s,
@@ -1199,6 +1200,7 @@ async fn workspace_turn(
             start_ms: None,
         },
         after: vec![],
+        due: None,
     };
     f.product
         .edit(

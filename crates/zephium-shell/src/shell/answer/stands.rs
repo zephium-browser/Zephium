@@ -4,23 +4,26 @@
 
 use std::hash::{Hash, Hasher};
 
-use zephium_host::cards::runs::{Layout, Stands, Words};
+use zephium_host::cards::runs::{spoken, Layout, Spot, Stands, Words};
 use zephium_ui::parts::answer::{self as look, Hears, Prose, Run, Trace};
 use zephium_ui::parts::found::lines;
 use zephium_ui::tokens::{motion, space, text, Step};
 
+use super::hands::Where;
 use super::layer::{eased, AnswerLayer, Sight};
 use super::*;
 use gpui::canvas;
 
 mod choice;
-mod comes;
+pub(super) mod comes;
 mod days;
 mod fact;
 mod foot;
 pub(super) mod glide;
 mod idea;
+mod parts;
 mod see;
+mod sheets;
 mod waits;
 
 use glide::Glide;
@@ -104,7 +107,7 @@ impl AnswerLayer {
     }
 
     /// `el` as it comes in where it stays.
-    fn coming(&mut self, what: impl Hash, el: impl IntoElement, sight: &Sight) -> Div {
+    pub(super) fn coming(&mut self, what: impl Hash, el: impl IntoElement, sight: &Sight) -> Div {
         let part = self.came(what);
         div()
             .relative()
@@ -122,6 +125,23 @@ impl AnswerLayer {
             spots: self.spots.clone(),
             sight: sight.frame(),
             still: sight.look.reduce_motion,
+            rides: false,
+            child: el.size_full().into_any_element(),
+        }
+        .into_any_element()
+    }
+
+    /// The same for something that is moved by what it stands in. Where it is
+    /// gets noted, so that it can go on from there.
+    fn rides(&self, key: u64, wide: f32, high: f32, el: Div, sight: &Sight) -> AnyElement {
+        let size = gpui::size(sight.scale.at(wide), sight.scale.at(high));
+        Glide {
+            key,
+            size,
+            spots: self.spots.clone(),
+            sight: sight.frame(),
+            still: true,
+            rides: true,
             child: el.size_full().into_any_element(),
         }
         .into_any_element()
@@ -156,6 +176,7 @@ impl AnswerLayer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.settled = true;
+        self.free = false;
         let on = On {
             doc,
             sight,
@@ -177,6 +198,7 @@ impl AnswerLayer {
     ) -> AnyElement {
         let trace = self.trace(cx);
         self.settled = self.came.is_empty() || sight.look.reduce_motion;
+        self.free = true;
         let on = On {
             doc,
             sight,
@@ -184,14 +206,11 @@ impl AnswerLayer {
             width,
             free: true,
         };
-        let (large, small) = match layout.stands {
-            Stands::Coming => {
-                let (large, small) = self.pages_read(sight, cx);
-                (large, Some(small))
-            }
-            _ => (vec![], self.later(layout, on)),
+        self.reads.went.clear();
+        let (reads, small) = match layout.stands {
+            Stands::Coming => (self.still_reads(width, sight, cx), Some(vec![])),
+            _ => (None, self.later(layout, on)),
         };
-        let large = self.large(large, width, (sight, &trace), cx);
         // What they moved stands last, and what it changes right under it.
         let again = window.is_some().then(|| self.again(doc, sight, cx));
         let again = again.flatten().map(|again| {
@@ -203,9 +222,15 @@ impl AnswerLayer {
             Stands::Fact(_) | Stands::Said => self.small_foot(on, window, cx),
             _ => self.foot_of(small, on, window, cx),
         };
-        self.stand(layout, on, large, cx)
+        let gone = match layout.stands {
+            Stands::Coming => None,
+            _ => self.reads_gone(width, sight, cx),
+        };
+        self.stand(layout, on, reads, cx)
+            .relative()
             .children(again)
             .child(div().pt(sight.scale.at(APART)).child(foot))
+            .children(gone)
             .into_any_element()
     }
 
@@ -218,17 +243,34 @@ impl AnswerLayer {
         cx: &mut Context<Self>,
     ) -> Div {
         let s = on.sight.scale;
+        let road = on
+            .doc
+            .road
+            .clone()
+            .filter(|_| !matches!(layout.stands, Stands::Coming));
+        // The steps stand beside what was held against each other, where both
+        // have their room.
+        let abreast =
+            road.is_some() && on.width >= super::road::ABREAST && self.flat(layout, on, cx);
+        let main = match abreast {
+            true => super::road::before(on.width),
+            false => on.width,
+        };
         let (head, main) = match &layout.stands {
             Stands::Work { .. } => {
                 let (head, main) = self.see(layout, on, cx);
                 (head, Some(main))
             }
             Stands::Choice { .. } => {
-                let main = self.choice(layout, on, cx);
+                let main = self.choice(layout, on.wide(main), cx);
                 (self.verdict(layout, on, cx), Some(main))
             }
             Stands::Waits { .. } => {
                 let main = self.waits(layout, on, cx);
+                (self.verdict(layout, on, cx), Some(main))
+            }
+            Stands::Parts(parts) => {
+                let main = self.parts(parts, on, cx);
                 (self.verdict(layout, on, cx), Some(main))
             }
             Stands::Days { days, costs } => {
@@ -250,15 +292,54 @@ impl AnswerLayer {
             Stands::Coming | Stands::Page => (&layout.plain, false),
             _ => (&layout.rest, true),
         };
-        let rest = self.others(below, after, on, cx);
+        let rest = match layout.stands {
+            Stands::Parts(_) => self.sheets(below, on, cx),
+            _ => self.others(below, after, on, cx).map(Div::into_any_element),
+        };
+        let (mut main, mut places) = (main, None);
+        let mut way = None;
+        if let Some(road) = &road {
+            let road = (on.doc.card, &**road);
+            let width = match abreast {
+                true => on.width - super::road::before(on.width) - 16.,
+                false => on.width,
+            };
+            let steps = self.road(road, width, on.sight, cx);
+            let steps = self.coming("the-way", steps, on.sight);
+            places = self.places(road, on.width, on.sight, cx);
+            main = match (main, abreast) {
+                (Some(main), true) => Some(
+                    div()
+                        .flex()
+                        .items_start()
+                        .justify_between()
+                        .child(main)
+                        .child(steps)
+                        .into_any_element(),
+                ),
+                (main, _) => {
+                    way = Some(steps.into_any_element());
+                    main
+                }
+            };
+        }
+        let near = |el: AnyElement| div().pt(s.at(16.)).child(el);
         let below = |el: AnyElement| div().pt(s.at(APART)).child(el);
+        // What parts are made from lies right under them.
+        let (under, rest) = match layout.stands {
+            Stands::Parts(_) => (rest.map(near), None),
+            _ => (None, rest.map(below)),
+        };
         div()
             .w(s.at(on.width))
             .flex()
             .flex_col()
             .child(head)
             .children(main.map(below))
-            .children(rest.map(|rest| below(rest.into_any_element())))
+            .children(under)
+            .children(way.map(below))
+            .children(places.map(|places| near(places.into_any_element())))
+            .children(rest)
     }
 
     /// What it comes to, and the few words that decide.
@@ -273,8 +354,22 @@ impl AnswerLayer {
             .head
             .clone()
             .unwrap_or_else(|| on.doc.asked.to_string());
-        let wide = self.even(&head, step, on.width.min(BROAD), cx);
-        let head = (on.trace.words(head, step, 4, ink.primary, s)).max_w(s.at(wide));
+        let wide = self.even(&head, step, on.width.min(BROAD), 4, cx);
+        let drawn = on.trace.words(head.clone(), step, 4, ink.primary, s);
+        let block = super::hands::head_of(on.doc).filter(|_| on.free && self.theirs(on.doc, cx));
+        let head = match block {
+            Some(block) => {
+                let place = Where {
+                    block,
+                    at: Spot::All,
+                    words: head,
+                };
+                let step = (step, ink.primary);
+                self.writable("the-head", place, drawn, step, on.sight, cx)
+            }
+            None => drawn.into_any_element(),
+        };
+        let head = div().max_w(s.at(wide)).child(head);
         let head = self.coming("head", head, on.sight);
         let words = self.told(layout, on, cx);
         div()
@@ -288,7 +383,7 @@ impl AnswerLayer {
 
     /// How wide a head may run for its lines to be of about one length, so
     /// that no single word is left on the last.
-    fn even(&mut self, words: &str, step: Step, most: f32, cx: &gpui::App) -> f32 {
+    fn even(&mut self, words: &str, step: Step, most: f32, rows: usize, cx: &gpui::App) -> f32 {
         // While it is written, every word more is another head.
         if self.evened.len() > 32 {
             self.evened.clear();
@@ -297,7 +392,7 @@ impl AnswerLayer {
             .evened
             .entry(key((words, most.to_bits(), f32::from(step.size).to_bits())))
             .or_insert_with(|| {
-                let lines = |wide: f32| lines(words, step, wide, 4, cx);
+                let lines = |wide: f32| lines(words, step, wide, rows, cx);
                 let full = lines(most);
                 if full == 1 {
                     return most;
@@ -326,25 +421,41 @@ impl AnswerLayer {
         } else {
             text::reading()
         };
-        let told: Vec<_> = words
-            .iter()
-            .enumerate()
-            .map(|(i, words)| Prose {
+        let ink = on.sight.look.ink.secondary;
+        let mut told = Vec::new();
+        for (i, words) in words.iter().enumerate() {
+            let drawn = Prose {
                 id: format!("told-{i}").into(),
                 runs: match layout.stands {
                     Stands::Waits { .. } => self.unrepeated(self.runs(on.doc, words, on.sight)),
                     _ => self.runs(on.doc, words, on.sight),
                 },
                 step,
-                ink: on.sight.look.ink.secondary,
+                ink,
                 lines: None,
                 trace: on.trace.clone(),
                 open: self.follows(cx),
                 scale: s,
-            })
-            .collect();
+            };
+            told.push(match super::written::of_block(on.doc, words) {
+                Some(block) => {
+                    let place = Where {
+                        block,
+                        at: Spot::All,
+                        words: spoken(words),
+                    };
+                    self.open_to(on.doc, place, drawn, (step, ink), on.sight, cx)
+                }
+                None => drawn.into_any_element(),
+            });
+        }
+        // One paragraph never leaves a word alone on its last line.
+        let most = match &words[..] {
+            [only] => self.even(&spoken(only), step, on.width.min(LINE), 24, cx),
+            _ => LINE,
+        };
         let told = div()
-            .max_w(s.at(LINE))
+            .max_w(s.at(most))
             .flex()
             .flex_col()
             .gap(s.of(space::s8()))

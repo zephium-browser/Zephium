@@ -98,6 +98,12 @@ impl AnswerLayer {
             .sum()
     }
 
+    /// What a page looks like, to be drawn again later.
+    #[cfg(feature = "check-app")]
+    pub(in crate::shell) fn look_now(&self, url: &str) -> Option<Arc<RenderImage>> {
+        self.looks.ready.get(url).map(|ready| ready.image.clone())
+    }
+
     /// What pages look like, where nothing can read them.
     #[cfg(test)]
     pub(in crate::shell) fn show_looks(&mut self, looks: Vec<(String, Arc<RenderImage>)>) {

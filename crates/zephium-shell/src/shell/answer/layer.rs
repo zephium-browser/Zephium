@@ -35,6 +35,8 @@ pub struct AnswerLayer {
     pub(super) evened: HashMap<u64, f32>,
     /// All of it was there before it was first drawn, so nothing comes in.
     pub(super) settled: bool,
+    /// It stands on the canvas, where the person can write in it.
+    pub(super) free: bool,
     /// The thing the pointer is on, and the one that is asked about.
     pub(super) at: Option<usize>,
     pub(super) about: Option<(usize, SharedString)>,
@@ -94,9 +96,13 @@ pub struct AnswerLayer {
     pub(super) fold_high: std::rc::Rc<std::cell::Cell<f32>>,
     /// When each page was first opened.
     pub(super) landed: HashMap<String, Instant>,
+    /// The search as it branches out while it is read.
+    pub(super) reads: super::stands::comes::Reads,
     /// The person has had the finished answer before them.
     seen: bool,
     pub(super) further: Option<(Entity<InputState>, gpui::Subscription)>,
+    /// The place in it that is written in.
+    pub(super) writing: Option<super::hands::Writing>,
     /// Where the light of a ring stands, for a still picture.
     pub(super) turning: zephium_ui::parts::Turning,
 }
@@ -263,6 +269,7 @@ impl AnswerLayer {
             came: HashMap::new(),
             evened: HashMap::new(),
             settled: false,
+            free: false,
             at: None,
             about: None,
             spots: Default::default(),
@@ -297,8 +304,10 @@ impl AnswerLayer {
             far: Opening::fold(),
             fold_high: Default::default(),
             landed: HashMap::new(),
+            reads: Default::default(),
             seen: false,
             further: None,
+            writing: None,
             turning: zephium_ui::parts::Turning::Going,
         }
     }
@@ -317,7 +326,7 @@ impl AnswerLayer {
         self.turning = zephium_ui::parts::Turning::Caught(seconds);
     }
 
-    pub(super) fn place(&self) -> Option<(CardId, Point)> {
+    pub(in crate::shell) fn place(&self) -> Option<(CardId, Point)> {
         self.doc.as_ref().map(|(v, at)| (v.card, *at))
     }
 
@@ -332,9 +341,12 @@ impl AnswerLayer {
     pub fn extend_answer(&mut self, asked: SharedString, at: Point, cx: &mut Context<Self>) {
         if let Some(doc) = self.doc.take() {
             self.further = None;
+            self.writing = None;
             let next = QuestionCard {
                 hits: vec![],
+                threads: vec![],
                 pages: vec![],
+                shows: None,
                 at,
                 words: asked.clone(),
                 plan: vec![],
@@ -436,6 +448,7 @@ impl AnswerLayer {
             Some(q) => self.note_landed(q, q.done || cx.look().reduce_motion),
             None => {
                 self.landed.clear();
+                self.forget_reads(cx);
                 self.history.clear();
             }
         }
@@ -453,6 +466,7 @@ impl AnswerLayer {
             self.unfolded = false;
             self.failures = false;
             self.landed.clear();
+            self.forget_reads(cx);
             self.fold = Opening::fold();
             self.seen = false;
         }
@@ -493,6 +507,7 @@ impl AnswerLayer {
         };
         if other {
             self.further = None;
+            self.writing = None;
             self.hover = None;
             self.over = None;
             self.arrived.clear();
@@ -584,6 +599,16 @@ impl AnswerLayer {
     /// Remembers where rows and bars were, so they travel to where they go,
     /// and which values are new.
     fn note_moves(&mut self, old: &AnswerView, new: &AnswerView, now: Instant) {
+        use zephium_host::cards::runs::Stands;
+        let pick = |view: &AnswerView| match &view.stands.as_ref()?.stands {
+            Stands::Choice { pick, table, .. } => Some((*table, (*pick)?)),
+            _ => None,
+        };
+        if let (Some((table, was)), Some((_, now_at))) = (pick(old), pick(new))
+            && was != now_at
+        {
+            self.left.insert(table, (was, now));
+        }
         for b in &new.blocks {
             let Some(before) = old.blocks.iter().find(|o| o.id == b.id) else {
                 continue;
@@ -688,7 +713,8 @@ impl AnswerLayer {
             || self.came.values().any(|at| at.elapsed() < open)
             || self.spots.borrow().moving()
             || self.fresh.values().any(|at| at.elapsed() < motion::fresh())
-            || self.landed.values().any(|at| at.elapsed() < open)
+            || self.landed.values().any(|at| at.elapsed() < motion::pen())
+            || self.reads.moving()
             || self
                 .wide
                 .is_some_and(|(from, to, at)| from != to && at.elapsed() < open)
@@ -900,6 +926,7 @@ pub(super) fn test_answer(card: u128) -> AnswerView {
         sources: vec![],
         next: None,
         stands: None,
+        road: None,
     }
 }
 

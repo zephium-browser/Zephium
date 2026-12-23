@@ -320,6 +320,7 @@ pub(super) fn given(shots: &mut Shots) -> anyhow::Result<()> {
     plan(shots, false)?;
     let coder = |kind: &str| format!("{{\"kind\":\"{kind}\"}}");
     let step = |title: &str, doer: p::Doer, after: Vec<u8>| p::PlanStep {
+        due: None,
         title: title.into(),
         assignment: p::Assignment {
             review: doer != p::Doer::Person,

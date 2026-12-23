@@ -434,6 +434,7 @@ fn status_refusal(status: u16) -> StatusRefusal {
         401 => StatusRefusal::LoginRequired,
         403 | 451 => StatusRefusal::Denied,
         429 | 503 => StatusRefusal::RateLimited,
+        404 | 410 => StatusRefusal::Missing,
         400..=499 => StatusRefusal::Client,
         500..=599 => StatusRefusal::Server,
         _ => StatusRefusal::Unexpected,

@@ -354,10 +354,12 @@ impl<H: Capture> Check<'_, H> {
             "page thread restored",
             "both camera answers and Keep button",
             |s| {
-                s.front
-                    .talk
-                    .as_ref()
-                    .is_some_and(|t| t.keep.get().is_some())
+                // While it slides, a press is nobody's.
+                !s.tools.aside.moving()
+                    && s.front
+                        .talk
+                        .as_ref()
+                        .is_some_and(|t| t.keep.get().is_some())
                     && [FIRST, SECOND].iter().all(|words| {
                         s.run_cards().values().any(|c| {
                             let CardKind::AgentSession(run) = c.kind else {

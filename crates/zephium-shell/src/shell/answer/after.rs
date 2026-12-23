@@ -194,9 +194,18 @@ impl AnswerLayer {
                         this.focus_further(card, window, cx);
                     }
                 }))
-                .child("Ask further")
+                .child(self.further_says())
         };
         (field.into_any_element(), acts)
+    }
+
+    /// What it asked is answered here.
+    fn further_says(&self) -> &'static str {
+        let layout = self.doc.as_ref().and_then(|(doc, _)| doc.stands.as_ref());
+        match layout.is_some_and(|layout| layout.asks.is_some()) {
+            true => "Your answer",
+            false => "Ask further",
+        }
     }
 
     /// Asks on about one thing of it.
@@ -234,7 +243,8 @@ impl AnswerLayer {
                 state.clone()
             }
             None => {
-                let state = cx.new(|cx| InputState::new(window, cx).placeholder("Ask further"));
+                let says = self.further_says();
+                let state = cx.new(|cx| InputState::new(window, cx).placeholder(says));
                 let sub = cx.subscribe_in(&state, window, |this, state, e, window, cx| {
                     if matches!(e, InputEvent::PressEnter { .. }) {
                         this.submit_further(state, window, cx);

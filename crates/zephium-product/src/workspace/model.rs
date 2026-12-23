@@ -54,7 +54,7 @@ pub(super) enum Tool {
         block: Block,
     },
     ProposePlan {
-        steps: Vec<PlanStep>,
+        steps: Vec<road::Proposed>,
     },
     ProposeWatch {
         source: Citation,
@@ -131,7 +131,7 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
     };
     add(
         "web_search",
-        "Search the public web and read the best results. One question per search, a few plain words. pages is how many to read: 1 or 2 to settle a fact, up to 8 to know a field. step says in the person's language and in a few words what this is to find out; they see it while you work.",
+        "Search the public web and read the best results. One question per search, a few plain words. pages is how many to read: 1 or 2 to settle a fact, up to 8 to know a field. step is the heading over what this finds, in the person's language, two to five words and never a sentence: \"What each costs\", \"How long it lasts\", or the name of the thing it is about. They see it while you work.",
         json!({"query":string,"step":string,"pages":{"type":"integer","minimum":1,"maximum":8}}),
     );
     if offered.results {
@@ -147,12 +147,14 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
         json!({"url":string}),
     );
     if !request.beside {
-        let mut doers = vec![json!("Person"), json!("Zephium")];
-        doers.extend(request.workflows.iter().map(|id| json!({"Workflow":id})));
-        add("propose_plan","When asked to plan work, offer one ordered list for approval. Use earlier zero-based indices for prerequisites. Set start_ms to null unless given a time. Nothing starts until accepted.",
-            json!({"steps":{"type":"array","maxItems":32,"items":{"type":"object","required":["title","assignment","after"],"properties":{
-                "title":string,"assignment":{"type":"object","properties":{"doer":{"enum":doers},"review":{"type":"boolean"},"start_ms":{"type":["integer","null"]}},"required":["doer","review","start_ms"]},
-                "after":{"type":"array","items":integer}}}}}));
+        let mut doers = vec![json!("person"), json!("zephium"), json!("code")];
+        doers.extend(request.workflows.iter().map(|id| json!({ "workflow": id })));
+        add(
+            "propose_plan",
+            "Offer the way there, where what they want takes steps after your answer: something set up, made, sent, followed over days. Not for a question that the answer settles. Write the whole answer first and call it once in the same turn, right after its last word; the answer itself never lists these steps. Two to six steps, as few as it takes, each one outcome in two to six words, without its number; what one of you does in one sitting is one step. doer: zephium for what you can do in their browser (find, compare, read, watch, write, check that it works), code for work in files and programs on this computer, person for what only they can do: decide, make an account, sign in, pay, publish, send, be there. after: the earlier steps it needs, counted from 0. makes: the thing that will stand on their canvas once it is done, a table, a text, a page, a file, a film, by its name in two to five words; day: the day they named for it, YYYY-MM-DD, empty if they named none. makes is empty for a decision, an account, a sign-in, an approval, a check, a recommendation or a note. Only what is still to do: never what this answer already holds, and never a step for reading or writing what you read or wrote for it. They change it and start it themselves; nothing starts before.",
+            json!({"steps":{"type":"array","maxItems":12,"items":{"type":"object","required":["title","doer","after","makes","day"],"properties":{
+                "title":string,"doer":{"enum":doers},"after":{"type":"array","items":integer},"makes":string,"day":string}}}}),
+        );
         add(
             "visit_site",
             "Open up to six pages of one site the person named or attached, in their own session and where they can watch: what is new for them, their orders, their lists. First, together in one call, the lists the site itself keeps for them: what is new, what others ask of them, what they were given to do, what of their own is not finished. Then once more, if a list leaves open what it is about, the few pages whose insides decide. Read only.",
@@ -162,7 +164,7 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
     if offered.unnamed {
         add(
             "name_workspace",
-            "Name this new workspace with your first call. Copy a short topic from the question word for word.",
+            "Name this new workspace with your first call. Copy what it is about from the question, word for word, two to five words: the things themselves, never a condition or what they want to avoid.",
             json!({"name":string}),
         );
     }

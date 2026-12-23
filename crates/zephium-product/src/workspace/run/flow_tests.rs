@@ -230,6 +230,7 @@ async fn run(
         beside: false,
         workspace: false,
         workflows: vec![],
+        before: vec![],
     };
     let run = service.start(scope, request).await.unwrap();
     let script = Arc::new(Script(Mutex::new(replies), Mutex::default()));
@@ -399,6 +400,7 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
                 beside: false,
                 workspace: false,
                 workflows: vec![],
+                before: vec![],
             },
         )
         .await
@@ -596,7 +598,7 @@ fn a_bad_table_leaves_the_other_one_intact() {
 fn a_search_under_way_is_not_cut_off_by_the_pages_already_read() {
     let seconds = |pages, searching| flow::patience(pages, searching).as_secs();
     assert_eq!((seconds(9, false), seconds(9, true)), (3, 10));
-    assert_eq!((seconds(0, false), seconds(0, true)), (40, 40));
+    assert_eq!((seconds(0, false), seconds(0, true)), (25, 25));
 }
 
 fn page(text: &str) -> Source {
@@ -794,6 +796,35 @@ async fn a_guide_is_opened_once_and_stays_out_of_the_initial_context() {
 }
 
 #[tokio::test]
+async fn the_way_there_is_offered_after_the_answer_and_not_in_its_place() {
+    let step = json!({"title":"Record it","doer":"person","after":[],"makes":""});
+    let offer = json!({"steps":[step]});
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (0, vec![("propose_plan", offer.clone())]),
+        (
+            0,
+            vec![
+                ("say", json!("Here is what you say.")),
+                ("propose_plan", offer),
+            ],
+        ),
+    ])
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !run.state.status.closed() {
+            run.advance(&lead).await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(&script.1.lock().unwrap()[1].messages[..],
+        [.., WorkModelMessage::ToolResults(results)] if results[0].content.contains("Too early")));
+    assert!(run.has_answer() && run.state.road.is_some());
+    assert_eq!(run.state.chat.page, "Here is what you say.");
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_live_challenge_overrules_a_successful_background_read() {
     let (_dir, service, mut run, _, _) = run(vec![]).await;
     let challenge = "Just a moment… Performing security verification";
@@ -979,6 +1010,60 @@ async fn an_answer_cut_off_is_written_once_more_whole_and_without_tools() {
 }
 
 #[tokio::test]
+async fn what_rests_on_pages_is_not_shown_before_any_was_read() {
+    let laid = "# A film\n\n```parts\n0:00-0:20 | Opening\nsaid: One frame.\n```\n";
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (150, vec![("say", json!(laid)), ("say", json!("More."))]),
+        (0, vec![("say", json!(laid))]),
+    ])
+    .await;
+    let mut shown = 0;
+    while !run.state.status.closed() {
+        let events = tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
+            .await
+            .unwrap()
+            .unwrap();
+        if script.1.lock().unwrap().len() == 1 {
+            shown += events
+                .iter()
+                .filter(|e| {
+                    matches!(e, Event::Part(..)) || matches!(e, Event::Text(t) if !t.is_empty())
+                })
+                .count();
+        }
+    }
+    assert_eq!(shown, 0);
+    assert!(run.answer().blocks().len() > 1);
+    assert_eq!(script.1.lock().unwrap().len(), 2);
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn who_looked_and_read_nothing_is_sent_back_once() {
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (0, vec![("say", json!("The one you want is A."))]),
+        (0, vec![("say", json!("I could not find it out."))]),
+    ])
+    .await;
+    run.log(Activity::Search(CardId::generate()));
+    while !run.state.status.closed() {
+        tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let saved = service.load(run.key()).await.unwrap();
+    assert_eq!(saved.chat.page, "I could not find it out.");
+    {
+        let turns = script.1.lock().unwrap();
+        assert_eq!(turns.len(), 2);
+        // It can look again, and is not only told to.
+        assert!(!turns[1].tools.is_empty());
+    }
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn what_was_too_long_is_tried_once_more_shorter() {
     let (_dir, service, mut run, lead, script) = run(vec![
         (0, vec![("too_long", Value::Null)]),
@@ -1018,6 +1103,7 @@ fn a_long_letter_may_be_pasted_and_no_more_than_can_be_read() {
         workspace: false,
         workflows: vec![],
         typed: false,
+        before: vec![],
     };
     asked("word ".repeat(6000)).validate().unwrap();
     assert!(asked("w".repeat(MOST_WORDS + 1)).validate().is_err());

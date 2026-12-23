@@ -244,6 +244,9 @@ pub struct Look {
     /// Behind words that are marked.
     #[serde(deserialize_with = "colour")]
     pub marked: Hsla,
+    /// Behind words taken from a page, as they are marked on the page itself.
+    #[serde(deserialize_with = "colour")]
+    pub taken: Hsla,
     pub status: Status,
     pub raised: Raised,
     pub shadow: Casts,
@@ -719,6 +722,7 @@ numbers! {
         menu_light: f32,
         menu_next: Duration,
         fresh: Duration,
+        pen: Duration,
         takes_long: Duration,
         peek: Duration,
         near: Duration,

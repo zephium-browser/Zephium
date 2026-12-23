@@ -11,8 +11,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let view = self.store.state.canvas.clone();
+        let unlaid = view.cards.iter().filter(|c| !self.laid(c));
+        let unlaid: std::collections::HashSet<CardId> = unlaid.map(|c| c.id).collect();
         if old.is_some_and(|o| {
-            Arc::ptr_eq(&o.cards, &view.cards)
+            unlaid == self.unlaid
+                && Arc::ptr_eq(&o.cards, &view.cards)
                 && Arc::ptr_eq(&o.outline, &view.outline)
                 && Arc::ptr_eq(&o.app_pages, &view.app_pages)
                 && Arc::ptr_eq(&o.files, &view.files)
@@ -32,6 +35,7 @@ impl Shell {
         let mut changed_notes = Vec::new();
         let mut shapes = old.is_none_or(|o| !Arc::ptr_eq(&o.groups, &view.groups));
         let switched = old.is_some_and(|o| o.scope != view.scope);
+        let hidden = std::mem::replace(&mut self.unlaid, unlaid);
         let mut board = self.board.borrow_mut();
         if let Some(old) = old {
             for (i, c) in old.cards.iter().enumerate() {
@@ -137,6 +141,14 @@ impl Shell {
             }
         }
         drop(board);
+        if !switched {
+            let stood = |id: &CardId| before.iter().any(|c| c.id == *id);
+            let gone = self.unlaid.difference(&hidden).filter(|id| stood(id));
+            removed.extend(gone.map(|id| canvas_id(*id)));
+            let back = view.cards.iter().filter(|c| hidden.contains(&c.id));
+            changed.extend(back.map(|c| (canvas_id(c.id), c.bounds.rect())));
+        }
+        changed.retain(|(id, _)| !self.unlaid.contains(&CardId::from(*id)));
         self.refresh_calendar_cards();
         self.recent
             .retain(|id| view.bindings.cards.contains_key(id));
@@ -152,6 +164,7 @@ impl Shell {
         } else {
             self.canvas.update(cx, |_, cx| cx.notify())
         }
+        self.open_without_way(window, cx);
         for note in changed_notes {
             self.canvas_note_changed(note, window, cx)
         }
