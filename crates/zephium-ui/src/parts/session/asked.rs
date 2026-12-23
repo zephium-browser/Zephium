@@ -124,6 +124,14 @@ impl RenderOnce for Asked {
         let corner = s.of(radius::card());
         let change = self.change;
         let exact = self.exact.lines().map(|line| {
+            // Where a change begins, in words instead of signs for a program.
+            let begins = line.strip_prefix("@@ -").filter(|_| change);
+            let begins = begins.and_then(|l| l.split_once(" +")?.1.split([',', ' ']).next());
+            if let Some(at) = begins {
+                return div()
+                    .text_color(look.ink.tertiary)
+                    .child(format!("from line {at}"));
+            }
             let ink = match line.chars().next() {
                 Some('+') if change => look.status.good.text,
                 Some('-') if change => look.status.bad.text,

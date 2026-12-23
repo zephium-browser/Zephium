@@ -121,7 +121,7 @@ pub(in crate::shell) fn said(item: &Item) -> String {
         ItemBody::Tool { name, .. } if name == "AskUserQuestion" => return "Asked you".into(),
         _ => return words,
     };
-    if looks(command) {
+    if item.status != ItemStatus::Declined && looks(command) {
         return match item.status {
             ItemStatus::Running => "Looking through the files",
             _ => "Looked through the files",
@@ -152,6 +152,27 @@ pub(in crate::shell) fn said(item: &Item) -> String {
     }
 }
 
+/// The single commands of a line. A sign in a text parts nothing.
+fn parts(line: &str) -> Vec<&str> {
+    let (mut all, mut from, mut quote, mut past) = (vec![], 0, None, false);
+    for (at, c) in line.char_indices() {
+        match (quote, c) {
+            _ if past => past = false,
+            (Some('"') | None, '\\') => past = true,
+            (Some(q), _) if q == c => quote = None,
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '&' | ';' | '|' | '\n') => {
+                all.push(line[from..at].trim());
+                from = at + 1;
+            }
+            _ => {}
+        }
+    }
+    all.push(line[from..].trim());
+    all.retain(|p| !p.is_empty());
+    all
+}
+
 /// It only looks: every command in it is one that reads and tells.
 pub(super) fn looks(command: &str) -> bool {
     const LOOKS: &[&str] = &[
@@ -163,13 +184,9 @@ pub(super) fn looks(command: &str) -> bool {
     if command.contains(['>', '`', '(']) {
         return false;
     }
-    let mut parts = command
-        .split(['&', ';', '|', '\n'])
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .peekable();
-    parts.peek().is_some()
-        && parts.all(|part| {
+    let parts = parts(&command);
+    !parts.is_empty()
+        && parts.into_iter().all(|part| {
             let words: Vec<_> = part.split_ascii_whitespace().collect();
             match words.as_slice() {
                 [_, "--version"] | ["sed", "-n", ..] => !part.contains("-i"),
@@ -218,8 +235,7 @@ fn plain_name(command: &str) -> Option<String> {
         let does = p.split_ascii_whitespace().next().unwrap_or_default();
         !p.contains('>') && ["", "cd", "head", "tail"].contains(&does)
     };
-    let parts = command.split(['&', ';', '|', '\n']).map(str::trim);
-    let mut parts = parts.filter(|p| !idle(p));
+    let mut parts = parts(&command).into_iter().filter(|p| !idle(p));
     let first = parts.next()?;
     let plain = |w: &&str| {
         w.len() <= 24
@@ -868,7 +884,7 @@ impl Work {
 
     /// What it does or did, as one line.
     pub fn did(&self, item: &Item) -> String {
-        if !self.refused.contains(&item.id) {
+        if !self.refused.contains(&item.id) && item.status != ItemStatus::Declined {
             return said(item);
         }
         let name = match &item.body {
@@ -949,6 +965,8 @@ mod tests {
         assert_eq!(name("npm test 2>&1 | tail -20"), "npm test");
         assert_eq!(name("TOKEN=abc npm test"), "");
         assert_eq!(name("/bin/zsh -lc 'npm run dev'"), "npm run dev");
+        assert_eq!(name("node -e 'a(); b()'"), "node");
+        assert_eq!(name("node -e 'a()' && rm x"), "node and more");
         for command in [
             "/bin/zsh -lc \"git status --short && rg --files -g '\"'!.git'\"' && cat src/list.ts\"",
             "cat README.md && command -v tsc && node --version",

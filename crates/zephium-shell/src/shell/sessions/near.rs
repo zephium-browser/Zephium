@@ -808,7 +808,9 @@ impl Work {
 
 /// A command that only looks.
 fn peeks(item: &agent::Item) -> bool {
-    matches!(&item.body, agent::ItemBody::Command { command, .. } if super::model::looks(command))
+    item.status != ItemStatus::Declined
+        && matches!(&item.body, agent::ItemBody::Command { command, .. }
+            if super::model::looks(command))
 }
 
 /// "Read 6 files, changed 2 and ran 3 commands".

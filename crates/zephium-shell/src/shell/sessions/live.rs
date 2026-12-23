@@ -34,7 +34,8 @@ pub(in crate::shell) struct Live {
     _follow: Option<Task<()>>,
     answering: Option<Task<()>>,
     /// Puts back what its last turn changed.
-    undo: Option<Undo>,
+    /// The way back from the last turn that changed something, and which.
+    undo: Option<(Undo, protocol::TurnId)>,
     looking: Option<Task<()>>,
 }
 
@@ -489,7 +490,9 @@ impl Shell {
             let option = r.options.iter().find(|o| o.native == *chosen)?;
             let no = matches!(
                 option.kind,
-                agent::OptionKind::Deny | agent::OptionKind::DenyAndStop
+                agent::OptionKind::Deny
+                    | agent::OptionKind::DenyAndStop
+                    | agent::OptionKind::Cancel
             );
             r.item.clone().filter(|_| no)
         });
@@ -666,20 +669,25 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let Some(changes) = changes else { return };
-        if let Some(live) = self.working.live.get_mut(&card) {
-            live.undo = None;
-        }
         cx.spawn(async move |this, cx| {
+            // A turn that changed nothing leaves the way back from the one
+            // before. Where it is not known what it changed there is none.
             let undo = match changes.await {
-                Ok(Ok(turn)) => turn.repository.and_then(Result::ok),
-                _ => None,
+                Ok(Ok(turn)) => match turn.repository {
+                    Some(Ok(undo)) if undo.edits().is_empty() => None,
+                    Some(Ok(undo)) => Some(Some((undo, turn.turn))),
+                    _ => Some(None),
+                },
+                _ => Some(None),
             };
-            let undo = undo.filter(|u| !u.edits().is_empty());
             let _ = this.update(cx, |s, cx| {
-                let some = undo.is_some();
-                if let Some(live) = s.working.live.get_mut(&card) {
+                let Some(live) = s.working.live.get_mut(&card) else {
+                    return;
+                };
+                if let Some(undo) = undo {
                     live.undo = undo;
                 }
+                let some = live.undo.is_some();
                 s.session_layer
                     .update(cx, |l, cx| l.change(card, |w| w.undoes = some, cx));
             });
@@ -690,12 +698,10 @@ impl Shell {
     }
 
     pub(super) fn undo_turn(&mut self, card: CardId, cx: &mut Context<Self>) {
-        let Some(undo) = self.working.live.get_mut(&card).and_then(|l| l.undo.take()) else {
+        let live = self.working.live.get_mut(&card);
+        let Some((undo, turn)) = live.and_then(|l| l.undo.take()) else {
             return;
         };
-        let layer = self.session_layer.read(cx);
-        let turn = layer.work(card).and_then(|w| w.items.last());
-        let turn = turn.map(|i| i.turn.clone());
         self.session_layer
             .update(cx, |l, cx| l.change(card, |w| w.undoes = false, cx));
         cx.spawn(async move |this, cx| {
@@ -707,7 +713,7 @@ impl Shell {
             let _ = this.update(cx, |s, cx| {
                 if matches!(done, Ok(Ok(_))) {
                     s.session_layer
-                        .update(cx, |l, cx| l.change(card, |w| w.undone.extend(turn), cx));
+                        .update(cx, |l, cx| l.change(card, |w| w.undone.extend([turn]), cx));
                 }
                 match done {
                     Ok(Ok(1)) => s.confirmed("One file is as it was before.", cx),
