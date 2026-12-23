@@ -27,6 +27,20 @@ pub enum Run {
     Mark(Cited),
 }
 
+impl Run {
+    /// Its words alone.
+    pub fn said(&self) -> &str {
+        match self {
+            Self::Plain(words)
+            | Self::Strong(words)
+            | Self::Soft(words)
+            | Self::Code(words)
+            | Self::Link(words, _) => words,
+            Self::Mark(_) => "",
+        }
+    }
+}
+
 /// A page that is relied on.
 #[derive(Clone)]
 pub struct Cited {

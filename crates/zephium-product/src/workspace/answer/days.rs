@@ -54,7 +54,7 @@ const DAYS: usize = 14;
 const STOPS: usize = 12;
 const COSTS: usize = 8;
 
-fn time(text: &str) -> Option<(&str, &str)> {
+pub(super) fn time(text: &str) -> Option<(&str, &str)> {
     let (at, rest) = text.split_once(char::is_whitespace)?;
     let clock = |t: &str| t.parse::<jiff::civil::Time>().is_ok();
     let clock = |t: &str| t.contains(':') && (clock(t) || clock(&format!("0{t}")));

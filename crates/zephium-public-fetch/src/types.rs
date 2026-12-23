@@ -70,6 +70,8 @@ pub enum StatusRefusal {
     RateLimited,
     /// A response marked by a well-known bot-challenge header, whatever its status.
     Challenge,
+    /// 404 or 410: there is no such page.
+    Missing,
     Client,
     Server,
     /// Informational, non-redirect 3xx, or a success status other than 200/203.
@@ -103,7 +105,7 @@ pub enum ReadRefusal {
 }
 
 impl ReadRefusal {
-    pub const ALL: [ReadRefusal; 22] = [
+    pub const ALL: [ReadRefusal; 23] = [
         ReadRefusal::NotPublicHttps,
         ReadRefusal::RedirectRefused,
         ReadRefusal::TooManyRedirects,
@@ -126,6 +128,7 @@ impl ReadRefusal {
         ReadRefusal::Encoding,
         ReadRefusal::Transport,
         ReadRefusal::Status(StatusRefusal::LoginRequired),
+        ReadRefusal::Status(StatusRefusal::Missing),
     ];
 
     pub(crate) fn index(self) -> usize {
@@ -152,6 +155,7 @@ impl ReadRefusal {
             ReadRefusal::Encoding => 19,
             ReadRefusal::Transport => 20,
             ReadRefusal::Status(StatusRefusal::LoginRequired) => 21,
+            ReadRefusal::Status(StatusRefusal::Missing) => 22,
         }
     }
 }

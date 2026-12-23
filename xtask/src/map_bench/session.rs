@@ -819,6 +819,7 @@ mod tests {
             F::Unreadable,
             F::Unavailable,
             F::LoginRequired,
+            F::Client,
         ];
         assert_eq!(
             ReadRefusal::ALL.map(|class| failure(FetchRefusal::Reader(class))),

@@ -6,7 +6,11 @@ use super::*;
 pub(in crate::workspace) type Fix = (String, String);
 
 /// What is asked. The lines are the writer's own.
-pub(in crate::workspace) fn ask(doubtful: &[String], missing: &[String]) -> String {
+pub(in crate::workspace) fn ask(
+    doubtful: &[String],
+    missing: &[String],
+    unsold: &[String],
+) -> String {
     let mut text = "Read your page once more, as someone who will act on it, against what you read. Wrong is a figure, name, date or condition nobody states and you do not know for certain, a feature given to the wrong thing, a value that does not answer its column or label, a claim turned around, a choice that what you read speaks against. A sum from their figures is right if the arithmetic is.".to_owned();
     if !doubtful.is_empty() {
         text.push_str(" These lines hold figures found nowhere you looked; what you know for certain may stand:\n");
@@ -21,6 +25,14 @@ pub(in crate::workspace) fn ask(doubtful: &[String], missing: &[String]) -> Stri
         for line in missing.iter().take(12) {
             text.push_str("- ");
             text.push_str(&truncate(line, 160).0);
+            text.push('\n');
+        }
+    }
+    if !unsold.is_empty() {
+        text.push_str(" The page you took the price from says that nobody can buy these today, or only used. They leave the table by themselves: leave them out of your sentences too, and take another where one of them is your choice:\n");
+        for name in unsold.iter().take(12) {
+            text.push_str("- ");
+            text.push_str(&truncate(name, 100).0);
             text.push('\n');
         }
     }

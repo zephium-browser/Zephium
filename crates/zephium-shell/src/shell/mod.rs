@@ -12,6 +12,7 @@ mod camera;
 mod captions;
 #[path = "../host/canvas.rs"]
 mod cards;
+mod companion;
 mod connect;
 pub mod creature;
 mod day;
@@ -405,6 +406,8 @@ pub struct Shell {
     captures: HashMap<CardId, Task<()>>,
     decoding: HashMap<CardId, Task<()>>,
     visible: Vec<CardId>,
+    /// Pages an agent read, which the canvas doesn't show.
+    unlaid: std::collections::HashSet<CardId>,
     window_visible: bool,
     details_at_rest: Option<gpui::Subscription>,
     details: Vec<CardId>,
@@ -424,6 +427,7 @@ pub struct Shell {
     focus: FocusHandle,
     field: FieldState,
     island: island::IslandState,
+    companion: companion::Companion,
     voice: voice::VoiceState,
     side: SideState,
     window_layer: Entity<view::WindowLayer>,
@@ -442,6 +446,8 @@ pub struct Shell {
     followed: Option<(Rect, f32)>,
     /// How far down the field reached when the view last kept clear of it.
     cleared: gpui::Pixels,
+    /// How wide the canvas was drawn last.
+    held: gpui::Pixels,
     top: Spring,
     place: Place,
     front: page::Front,
@@ -715,6 +721,11 @@ impl Shell {
                 }
             },
         ));
+        subs.push(cx.subscribe_in(
+            &answer_layer,
+            window,
+            |this: &mut Self, _, _: &answer::Seats, window, cx| this.seat_pages(window, cx),
+        ));
         let day_layer = {
             let (shell, canvas) = (cx.weak_entity(), canvas.clone());
             cx.new(|cx| day::DayLayer::new(shell, canvas, cx))
@@ -762,6 +773,7 @@ impl Shell {
             captures: Default::default(),
             decoding: Default::default(),
             visible: Vec::new(),
+            unlaid: Default::default(),
             window_visible: window.is_visible(),
             details_at_rest: None,
             details: Vec::new(),
@@ -789,7 +801,9 @@ impl Shell {
             side_aside: false,
             followed: None,
             cleared: gpui::px(0.),
+            held: gpui::px(0.),
             island: Default::default(),
+            companion: Default::default(),
             voice: Default::default(),
             top: Spring::new(0.),
             place: Place::Canvas,
@@ -1100,16 +1114,24 @@ impl Shell {
 
     /// Lays the pages of the searches where the column has room for them.
     fn seat_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let clear = self.search.read(cx).clearing();
-        if std::mem::replace(&mut self.board.borrow_mut().clear, clear) != clear {
+        let read: Vec<(CardId, Rect)> = self.answer_layer.read(cx).seats().to_vec();
+        self.answer_layer.update(cx, |l, cx| l.have_seats(cx));
+        let clear: Vec<Rect> = (self.search.read(cx).clearing().into_iter())
+            .chain(self.answer_layer.read(cx).clearing())
+            .collect();
+        if self.board.borrow().clear != clear {
+            self.board.borrow_mut().clear = clear;
             self.canvas.update(cx, |_, cx| cx.notify());
         }
-        self.board.borrow_mut().seated = self.search.read(cx).seated();
+        self.board.borrow_mut().seated = (self.search.read(cx).seated().into_iter())
+            .chain(read.iter().map(|(card, _)| (*card, board::READ_WIDE)))
+            .collect();
         let seats: HashMap<CardId, Bounds> = self
             .search
             .read(cx)
             .seats()
             .into_iter()
+            .chain(read)
             .map(|(card, r)| (card, Bounds::from_rect(r)))
             .collect();
         if seats == self.store.seats {
@@ -1135,7 +1157,8 @@ impl Shell {
     /// A free place on the canvas to the right of every card, for something
     /// new that should sit beside them: a search, pieces, a run's board.
     pub fn free_spot(&self) -> Point {
-        match self.cards().iter().map(|c| c.bounds.rect()).reduce(join) {
+        let laid = self.cards().iter().filter(|c| self.laid(c));
+        match laid.map(|c| c.bounds.rect()).reduce(join) {
             Some(all) => Point::new(all.end().x + 160., all.origin.y),
             None => Point::new(0., 0.),
         }
@@ -1425,6 +1448,12 @@ impl Shell {
         self.drop_sides();
         self.show_panel(None, cx);
         self.field.close(window, cx);
+        // Behind this one the canvas is not drawn, and a keyboard left with it
+        // would take every shortcut along.
+        let canvas = self.canvas.read(cx).focus_handle(cx);
+        if self.has_no_place(id) && canvas.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
         self.focus_note = None;
         self.touch(id);
         self.save_camera(cx);
@@ -1445,8 +1474,24 @@ impl Shell {
         self.arrived(Some(id), window, cx);
     }
 
+    /// An app's page, or one an agent only read: the canvas has nothing to
+    /// travel to or back from.
+    fn has_no_place(&self, id: CardId) -> bool {
+        self.store.state.canvas.app(id).is_some() || self.unlaid.contains(&id)
+    }
+
+    /// A page on its way may be left out of the canvas from now on. The way
+    /// to it then leads nowhere, and it is there at once.
+    fn open_without_way(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Place::Opening(id) = self.place
+            && self.unlaid.contains(&id)
+        {
+            self.show_page(id, window, cx);
+        }
+    }
+
     fn enter_card(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.store.state.canvas.app(id).is_some() {
+        if self.has_no_place(id) {
             return self.show_page(id, window, cx);
         }
 
@@ -1554,7 +1599,7 @@ impl Shell {
             let mut pages = self.pages.borrow_mut();
             pages.blur(beside.card, &self.focus, window, cx);
         }
-        if immediately || self.store.state.canvas.app(id).is_some() {
+        if immediately || self.has_no_place(id) {
             self.canvas
                 .update(cx, |c, cx| c.set_camera(c.home().unwrap_or(c.camera()), cx));
             self.top.set(0., true);
@@ -1705,7 +1750,7 @@ impl Shell {
         }) {
             return self.restore_space(window, cx);
         }
-        if self.undo_in_sidebar(window, cx) {
+        if self.undo_in_sidebar(window, cx) || self.undo_by_hand(window, cx) {
             return;
         }
         if self.pages.borrow_mut().undo(false) {

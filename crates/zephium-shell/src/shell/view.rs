@@ -81,6 +81,7 @@ impl Shell {
             let search = self.search.clone();
             cx.defer(move |cx| search.update(cx, |l, cx| l.set_room(room, cx)));
         }
+        self.hold_sides(resized, cx);
         let well = self.well();
         let (cw, ch) = (f32::from(well.size.width), f32::from(well.size.height));
         let settled_well = self.settled_well();
@@ -339,7 +340,7 @@ impl Shell {
                 this.drop_files(paths.paths().to_vec(), at, window, cx);
             }))
             .children(self.beside_ground(cx))
-            .child(if matches!(self.place, Place::Open(id) if self.store.state.canvas.app(id).is_some()) {
+            .child(if matches!(self.place, Place::Open(id) if self.has_no_place(id)) {
                 div().size_full().rounded(tokens::radius::well()).bg(look.tone.well)
                     .child(self.page_surfaces(sides, false)).into_any_element()
             } else {

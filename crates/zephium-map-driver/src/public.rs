@@ -241,7 +241,7 @@ pub fn failure(refusal: ReadRefusal) -> Failure {
         R::Status(S::Denied) => Failure::Denied,
         R::Status(S::LoginRequired) => Failure::LoginRequired,
         R::Timeout(_) => Failure::Timeout,
-        R::Status(S::Client) => Failure::Client,
+        R::Status(S::Client | S::Missing) => Failure::Client,
         R::Status(S::RateLimited) => Failure::Backoff,
         R::Status(S::Server) => Failure::Server,
         R::Status(S::Challenge) => Failure::Challenge,
@@ -333,6 +333,7 @@ mod tests {
             F::Unreadable,
             F::Unavailable,
             F::LoginRequired,
+            F::Client,
         ];
         assert_eq!(ReadRefusal::ALL.map(failure), expected);
     }

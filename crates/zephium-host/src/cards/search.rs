@@ -24,10 +24,16 @@ use zephium_search::{
 /// How long rows that are there wait for what belongs to them.
 const FILLING: Duration = Duration::from_millis(900);
 
-/// What is read now, and word of each that ended.
+/// Result pages an agent has open at once. More wait their turn.
+const AGENT_READS: usize = 3;
+/// How long an agent leaves an engine alone that shut it out.
+const SHUT_OUT: Duration = Duration::from_secs(20 * 60);
+
+/// What is read now, how agents share it, and word of each that ended.
 #[derive(Default, Clone)]
 pub(super) struct HiddenReads {
     slots: Arc<Mutex<HashMap<ItemId, Slot>>>,
+    agents: Arc<Agents>,
     ended: Arc<tokio::sync::Notify>,
     /// Single reads of a page the person has open. Everything else such a
     /// page tells goes to its window.
@@ -36,9 +42,33 @@ pub(super) struct HiddenReads {
 
 type OpenRead = Result<zephium_core::ports::engine::DocumentSnapshot, DocumentReadRefusal>;
 
+struct Agents {
+    turns: Arc<tokio::sync::Semaphore>,
+    shut: Mutex<Vec<(SearchEngine, tokio::time::Instant)>>,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Self {
+            turns: Arc::new(tokio::sync::Semaphore::new(AGENT_READS)),
+            shut: Default::default(),
+        }
+    }
+}
+
+/// Whom a results page is read for. An agent never takes the person's place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum For {
+    Person,
+    /// More of a search the person is looking at.
+    More,
+    Agent,
+}
+
 struct Slot {
     events: async_channel::Sender<EngineEvent>,
     yield_slot: Option<oneshot::Receiver<()>>,
+    of: For,
 }
 
 impl HiddenReads {
@@ -102,12 +132,14 @@ struct Read {
     search: Search,
     id: ItemId,
     _released: oneshot::Sender<()>,
+    _turn: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 impl Read {
     async fn begin(
         this: &Search,
         url: &str,
-        continuation: bool,
+        of: For,
+        turn: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> Result<
         (
             Self,
@@ -121,7 +153,8 @@ impl Read {
         let (released, wait) = oneshot::channel();
         let slot = Slot {
             events: send.clone(),
-            yield_slot: continuation.then_some(wait),
+            yield_slot: (of == For::More).then_some(wait),
+            of,
         };
         loop {
             let wait = {
@@ -133,11 +166,12 @@ impl Read {
                 if !this.ready.load(Ordering::Acquire) {
                     return Err(PageFailure::Denied);
                 }
-                if reads.len() < 2 {
+                let people = reads.values().filter(|r| r.of != For::Agent).count();
+                if of == For::Agent || people < 2 {
                     reads.insert(id, slot);
                     break;
                 }
-                if continuation {
+                if of == For::More {
                     return Err(PageFailure::Limit);
                 }
                 let old = reads
@@ -154,6 +188,7 @@ impl Read {
             search: this.clone(),
             id,
             _released: released,
+            _turn: turn,
         };
         if !this
             .engine
@@ -193,7 +228,7 @@ pub(super) fn check_results(partition: Partition) -> Option<String> {
 
 impl ResultsSource for Search {
     fn load(&self, url: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
-        let read = self.illustrated(url, false);
+        let read = self.shown(url, For::Person);
         Box::pin(async move { read.await.map(|(page, _)| page) })
     }
 
@@ -209,7 +244,40 @@ impl ResultsSource for Search {
         url: url::Url,
         continuation: bool,
     ) -> Reading<Result<zephium_search::IllustratedPage, PageFailure>> {
+        self.shown(url, if continuation { For::More } else { For::Person })
+    }
+}
+
+/// The same results pages, read for an agent.
+struct ForAgent<'a>(&'a Search);
+
+impl ResultsSource for ForAgent<'_> {
+    fn load(&self, url: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
+        let read = self.0.shown(url, For::Agent);
+        Box::pin(async move { read.await.map(|(page, _)| page) })
+    }
+
+    fn misread(&self, what: &'static str) {
+        self.0.misread(what)
+    }
+
+    fn illustrated(
+        &self,
+        url: url::Url,
+        _: bool,
+    ) -> Reading<Result<zephium_search::IllustratedPage, PageFailure>> {
+        self.0.shown(url, For::Agent)
+    }
+}
+
+impl Search {
+    fn shown(
+        &self,
+        url: url::Url,
+        of: For,
+    ) -> Reading<Result<zephium_search::IllustratedPage, PageFailure>> {
         let this = self.clone();
+        let continuation = of == For::More;
         Box::pin(async move {
             let engine = SearchEngine::of_results_url(&url).ok_or(PageFailure::External)?;
             let query = url
@@ -234,6 +302,18 @@ impl ResultsSource for Search {
                     .await
                     .map_err(|_| PageFailure::Denied)?;
             }
+            let turn = match of {
+                For::Agent => Some(
+                    this.hidden
+                        .agents
+                        .turns
+                        .clone()
+                        .acquire_owned()
+                        .await
+                        .map_err(|_| PageFailure::Unavailable)?,
+                ),
+                _ => None,
+            };
             let started = tokio::time::Instant::now();
             if !this.ready.load(Ordering::Acquire) {
                 return Err(PageFailure::Denied);
@@ -244,12 +324,8 @@ impl ResultsSource for Search {
                 .flatten();
             #[cfg(not(debug_assertions))]
             let fixture: Option<String> = None;
-            let (lease, send, recv) = Read::begin(
-                &this,
-                fixture.as_deref().unwrap_or(url.as_str()),
-                continuation,
-            )
-            .await?;
+            let (lease, send, recv) =
+                Read::begin(&this, fixture.as_deref().unwrap_or(url.as_str()), of, turn).await?;
             let id = lease.id;
             let read = async {
                 let mut attempt = 0;
@@ -534,8 +610,85 @@ impl Search {
         !self.private && configured().is_some()
     }
 
+    /// What an agent asks for: the person's own engine, and where that shuts
+    /// it out, the next free results page.
+    pub(crate) async fn agent_results(
+        &self,
+        request: Request,
+        mut update: impl FnMut(&Subject) + Send,
+    ) -> zephium_search::Result<(Subject, Option<ResultReader>)> {
+        use zephium_search::{Error, Wall};
+        let reader = ForAgent(self);
+        if request.depth != Depth::Engine {
+            return self
+                .results_of(&reader, self.engine_choice(), request, update)
+                .await;
+        }
+        let own = self.engine_choice();
+        let next = [
+            SearchEngine::DuckDuckGo,
+            SearchEngine::Bing,
+            SearchEngine::Brave,
+        ];
+        let mut order: Vec<_> = std::iter::once(own)
+            .chain(next.into_iter().filter(|e| *e != own))
+            .collect();
+        if let Ok(mut shut) = self.hidden.agents.shut.lock() {
+            shut.retain(|(_, at)| at.elapsed() < SHUT_OUT);
+            let open = |engine: &SearchEngine| !shut.iter().any(|(e, _)| e == engine);
+            if order.iter().any(open) {
+                order.retain(open);
+            } else if let Some((engine, _)) = shut.first() {
+                // Shut out everywhere: the one that did so first may have
+                // changed its mind, and nothing is found without asking.
+                order = vec![*engine];
+            }
+        }
+        let mut why = None;
+        for engine in order {
+            let found = self
+                .results_of(&reader, engine, request.clone(), &mut update)
+                .await;
+            #[cfg(debug_assertions)]
+            if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
+                let said = found.as_ref().map(|(s, _)| s.hits().len());
+                eprintln!("TRACE {engine:?} found {said:?}");
+            }
+            let error = match found {
+                Ok(found) => return Ok(found),
+                Err(e) => e,
+            };
+            match &error {
+                Error::Invalid => return Err(error),
+                Error::Wall(
+                    Wall::Consent | Wall::Challenge | Wall::LoginRequired | Wall::Denied,
+                ) => {
+                    if let Ok(mut shut) = self.hidden.agents.shut.lock() {
+                        shut.retain(|(e, _)| *e != engine);
+                        shut.push((engine, tokio::time::Instant::now()));
+                    }
+                }
+                _ => {}
+            }
+            // What the first of them said is why there is nothing.
+            why.get_or_insert(error);
+        }
+        Err(why.unwrap_or(Error::Unavailable))
+    }
+
     pub(crate) async fn results(
         &self,
+        request: Request,
+        update: impl FnMut(&Subject) + Send,
+    ) -> zephium_search::Result<(Subject, Option<ResultReader>)> {
+        self.results_of(self, self.engine_choice(), request, update)
+            .await
+    }
+
+    async fn results_of(
+        &self,
+        reader: &dyn ResultsSource,
+        engine: SearchEngine,
         request: Request,
         update: impl FnMut(&Subject) + Send,
     ) -> zephium_search::Result<(Subject, Option<ResultReader>)> {
@@ -544,10 +697,7 @@ impl Search {
             request.system_languages()
         }
         dispatch(
-            HiddenPage {
-                reader: self,
-                engine: self.engine_choice(),
-            },
+            HiddenPage { reader, engine },
             request,
             if self.private {
                 Access::Private
@@ -770,7 +920,7 @@ impl WorkspaceSearch {
         let turn = async {
             loop {
                 let ended = search.hidden.ended.notified();
-                match Read::begin(search, link.as_str(), false).await {
+                match Read::begin(search, link.as_str(), For::Person, None).await {
                     Err(PageFailure::Limit) if active() => ended.await,
                     read => return read.ok(),
                 }

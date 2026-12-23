@@ -2,7 +2,10 @@ use super::*;
 use crate::check::{Frame, PixelsReady, Press};
 use anyhow::{ensure, Context, Result};
 use zephium_core::ports::engine::{Engine, TabPreviewTarget, TabPreviewTiming};
-use zephium_core::{ports::engine::NativeDispatch, product::PagePosition};
+use zephium_core::{
+    ports::engine::{NativeDispatch, NavigationPresentationId},
+    product::PagePosition,
+};
 
 // Never print a prompt's text, file name or address.
 pub(crate) fn prompt_name(prompt: Option<&Prompt>) -> &'static str {
@@ -292,6 +295,15 @@ impl crate::check::Capture for Surfaces {
             });
         }
         Ok(captures)
+    }
+
+    fn shown(&self, except: Option<CardId>) -> Vec<(CardId, Option<NavigationPresentationId>)> {
+        let Some(main) = self.main.as_ref() else {
+            return vec![];
+        };
+        let main = main.borrow();
+        let pages = main.shown_pages().filter(|(id, _)| except != Some(*id));
+        pages.map(|(id, p)| (id, p.presented)).collect()
     }
 
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()> {

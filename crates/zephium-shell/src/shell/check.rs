@@ -5,6 +5,8 @@ mod a11y;
 mod card;
 mod evening;
 mod everyday_places;
+#[cfg(feature = "measure")]
+mod feel;
 mod front;
 mod home;
 mod live;
@@ -91,6 +93,7 @@ pub trait Capture {
     fn previews(&self, except: Option<CardId>) -> Result<Vec<PixelsReady>>;
     /// Only whether the agent reader and workflow recorder got access.
     fn access(&self, id: CardId) -> Result<[tokio::sync::oneshot::Receiver<bool>; 2]>;
+    fn shown(&self, except: Option<CardId>) -> Vec<(CardId, Option<NavigationPresentationId>)>;
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
@@ -352,8 +355,21 @@ impl<H: Capture> Check<'_, H> {
         }
         Ok(())
     }
-    /// The pages on screen now. One still loading has no picture yet.
+    /// The pages on screen now. While an agent reads, one can leave or come
+    /// as its picture is taken, and then all of them are looked at again.
     async fn held(&self, except: Option<CardId>) -> Result<Vec<Held>> {
+        let mut pages = self.held_now(except).await?;
+        for _ in 0..2 {
+            let shown = self.host()?.borrow().shown(except);
+            let have = pages.iter().map(|p| (p.id, Some(p.navigation)));
+            if shown == have.collect::<Vec<_>>() {
+                break;
+            }
+            pages = self.held_now(except).await?;
+        }
+        Ok(pages)
+    }
+    async fn held_now(&self, except: Option<CardId>) -> Result<Vec<Held>> {
         let mut pages = vec![];
         // A page on its way to the screen has no picture until it is there.
         let since = std::time::Instant::now();
@@ -467,7 +483,8 @@ impl<H: Capture> Check<'_, H> {
                 }
             }
             // A live search is looked at as sharp as it was.
-            let sharp = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("live");
+            let only = std::env::var("ZEPHIUM_CHECK_ONLY");
+            let sharp = matches!(only.as_deref(), Ok("live" | "asks"));
             let wide = if sharp { width } else { 1500 };
             let frame = resize::resize(image, wide, height * wide / width);
             // Kept even when a condition below fails, so it can be looked at.
@@ -1127,11 +1144,11 @@ async fn live<H: Capture>(check: &mut Check<'_, H>) {
     // Only these questions, one on each line, each seen near and from afar.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_ASK") {
         for (i, words) in asked.lines().enumerate() {
-            let asked = check.live_agent(words, 60 + i as u8 * 10, true).await;
-            if let Err(e) = asked {
-                eprintln!("CHECK {e:#}");
-                record(&format!("question {i}"), false);
+            let asked = check.asked(words, i).await;
+            if let Err(e) = &asked {
+                println!("SEEN {e:#}");
             }
+            record(&format!("question {i}"), asked.is_ok());
         }
         return;
     }
@@ -1146,7 +1163,7 @@ async fn live<H: Capture>(check: &mut Check<'_, H>) {
         if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| !words.contains(only.as_str())) {
             continue;
         }
-        if let Err(e) = check.live_agent(words, n, false).await {
+        if let Err(e) = check.live_agent(words, n).await {
             if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
                 eprintln!("CHECK {e:#}");
             }
@@ -1338,7 +1355,7 @@ pub async fn run<H: Capture>(
     // One part alone, for work on it.
     if let Ok(
         only @ ("browse" | "card" | "stand" | "workflow" | "agent" | "morning" | "places" | "map"
-        | "outside" | "evening"),
+        | "outside" | "evening" | "feel"),
     ) = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
@@ -1351,6 +1368,10 @@ pub async fn run<H: Capture>(
             "browse" => check.browse(false).await,
             "agent" => check.agent(port, today).await,
             "outside" => check.outside(port).await,
+            #[cfg(feature = "measure")]
+            "feel" => check.feel().await,
+            #[cfg(not(feature = "measure"))]
+            "feel" => Err(anyhow::anyhow!("not the measuring build")),
             _ => check.workflow().await,
         };
         if let Err(why) = part {
@@ -1395,6 +1416,9 @@ pub async fn run<H: Capture>(
     );
     if scene!(agent, check.agent(port, today)).is_err() {
         record("agent interrupted", false);
+    }
+    if scene!(talk, check.talk(port)).is_err() {
+        record("talk interrupted", false);
     }
     if scene!(workflow, check.workflow()).is_err() {
         record("workflow interrupted", false);

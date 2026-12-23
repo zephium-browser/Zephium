@@ -134,12 +134,20 @@ impl<H: Capture> Check<'_, H> {
             s.focus_canvas(w, cx);
         })?;
         self.pause(150).await;
-        self.key("down")?;
-        self.key("down")?;
-        let walked = self
-            .shell
-            .read_with(self.cx, |s, _| s.field.tile == Some(1))?;
-        record("keyboard walk", walked);
+        let mut way = vec![];
+        for press in [None, Some("down"), Some("down")] {
+            if let Some(key) = press {
+                self.key(key)?;
+            }
+            way.push(self.update(|s, w, cx| {
+                let there = s.canvas.read(cx).focus_handle(cx);
+                (s.field.tile, there.contains_focused(w, cx))
+            })?);
+        }
+        let walked = way.last().is_some_and(|(tile, ..)| *tile == Some(1));
+        if !record("keyboard walk", walked) {
+            println!("SEEN offer, canvas has the keyboard: {way:?}");
+        }
         self.picture("29-keyboard", None).await?;
         self.key("up")?;
         self.key("up")?;

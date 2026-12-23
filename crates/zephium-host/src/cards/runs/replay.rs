@@ -251,10 +251,11 @@ pub async fn run(runs: Runs) -> Result<()> {
     }
 }
 
-/// What the budget leaves for a lens, with the first body and the second.
+/// What the budget leaves for a lens, with the first body and the second. The
+/// head takes the one that leaves less, so the table marks neither.
 pub fn left(outputs: &std::collections::BTreeMap<u16, w::Output>) -> Option<[&str; 2]> {
     match outputs.get(&3)? {
-        w::Output::Table(rows, _) => match rows.first()?.as_slice() {
+        w::Output::Table(rows, None) => match rows.first()?.as_slice() {
             [_, first, second] => Some([first, second]),
             _ => None,
         },
@@ -271,6 +272,7 @@ async fn compare(runs: Runs) -> Result<()> {
         beside: false,
         workspace: false,
         workflows: vec![],
+        before: vec![],
     };
     let mut session = runs
         .launch(Ok((request, 0)), model(script.clone()), HashMap::new())
@@ -328,9 +330,10 @@ impl Scripted {
         if port == 0 {
             return Err(Error::Invalid);
         }
-        page_reader::CAMERA_REPLAY
-            .set(port)
-            .map_err(|_| Error::Invalid)?;
+        // One process plays from one place, however often it plays.
+        if *page_reader::CAMERA_REPLAY.get_or_init(|| port) != port {
+            return Err(Error::Invalid);
+        }
         Ok(Self(Arc::new(Script(AtomicUsize::new(0), replay))))
     }
     pub fn calls(&self) -> usize {

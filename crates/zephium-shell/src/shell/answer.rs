@@ -22,10 +22,12 @@ use super::Shell;
 use crate::model::{CanvasBounds, CardId};
 
 mod after;
+mod hands;
 mod layer;
 mod parts;
 mod pictures;
 pub(super) mod read;
+pub(in crate::shell) mod road;
 mod run;
 mod sheet;
 mod stands;
@@ -37,7 +39,8 @@ pub use layer::AnswerLayer;
 pub(in crate::shell) use layer::TURN;
 pub use read::{short, shown};
 pub use run::{Now, Remedy, RunIntent, RunView, Running};
-pub(in crate::shell) use stands::{stands_as, BROAD as WIDE};
+pub(in crate::shell) use stands::comes::{belongs, subjects, Seats};
+pub(in crate::shell) use stands::stands_as;
 pub use world::{Listing, Twofold};
 
 /// A citation: the place of a source in [`AnswerView::sources`], from 1.
@@ -194,6 +197,8 @@ pub struct AnswerView {
     pub next: Option<SharedString>,
     /// How it stands on the canvas, where it is more than a page.
     pub stands: Option<Arc<zephium_host::cards::runs::Layout>>,
+    /// The way there, where what they want takes more than the answer.
+    pub road: Option<Arc<road::RoadView>>,
 }
 
 impl Block {
@@ -349,6 +354,10 @@ pub enum AnswerIntent {
     },
     /// Keep these words as a card of their own.
     Keep(String),
+    /// Something of it is changed by hand.
+    Hand(CardId, zephium_host::cards::runs::Hand),
+    /// Something on the way there.
+    Road(CardId, road::OnRoad),
     /// Show this much of the canvas.
     Look(Rect),
     Run(RunIntent),
@@ -367,10 +376,17 @@ impl AnswerIntent {
 
 pub use zephium_host::cards::runs::Fate;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Hit {
     pub url: String,
     pub open: Option<AnswerIntent>,
+    /// The card it is open in, on the canvas.
+    pub card: Option<CardId>,
+    /// Which of the things that are looked for it is about.
+    pub thread: usize,
+    /// What the search said of it, before it is read.
+    pub says: SharedString,
+    /// What was taken from it.
     pub found: SharedString,
     pub title: SharedString,
     pub site: SharedString,
@@ -380,11 +396,22 @@ pub struct Hit {
     pub fate: Fate,
 }
 
+impl Hit {
+    /// What it is known by, before its address is settled too.
+    pub fn id(&self) -> String {
+        (self.card).map_or_else(|| self.url.clone(), |card| card.to_string())
+    }
+}
+
 /// What was asked, and the lines of work that came out of it.
 pub struct QuestionCard {
     pub hits: Vec<Hit>,
+    /// What is looked for, each in a search of its own.
+    pub threads: Vec<SharedString>,
     /// Pages the run opened on the canvas, by their addresses.
     pub pages: Vec<(CardId, Option<String>)>,
+    /// The one it is at now.
+    pub shows: Option<CardId>,
     pub at: Point,
     pub words: SharedString,
     pub plan: Vec<SharedString>,

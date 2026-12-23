@@ -19,6 +19,8 @@ pub struct Layout {
     /// Every thing in it as it was written, for where they stand plainly one
     /// below the other.
     pub plain: Vec<u16>,
+    /// The person settled on the one it takes.
+    pub chosen: bool,
 }
 
 pub enum Stands {
@@ -41,6 +43,8 @@ pub enum Stands {
         facts: Vec<(String, Known)>,
         further: Vec<Item>,
     },
+    /// Parts that follow one another, and all that belongs to them below.
+    Parts(Vec<Chapter>),
     /// Days, stop by stop, and what they come to.
     Days {
         days: Vec<Day>,
@@ -103,6 +107,26 @@ const SHORT: usize = 280;
 const FIGURES: usize = 4;
 
 impl Layout {
+    /// With the one the person took, whatever the head of it says.
+    pub(crate) fn settled(mut self, answer: &Answer) -> Self {
+        if let (
+            true,
+            Stands::Choice {
+                things,
+                pick,
+                table,
+                ..
+            },
+        ) = (answer.chosen(), &mut self.stands)
+            && let Some(name) = answer.taken(*table)
+            && let Some(at) = things.iter().position(|t| t.name == name)
+        {
+            *pick = Some(at);
+            self.chosen = true;
+        }
+        self
+    }
+
     /// The same while it is being written. What compares or describes things
     /// is shown whole, so that nothing changes its place with every line.
     pub fn so_far(blocks: &[Block], sources: &[Source], request: &str) -> Self {
@@ -134,6 +158,7 @@ impl Layout {
             next: vec![],
             rest: vec![],
             plain: vec![],
+            chosen: false,
         };
         let mut found = Found::default();
         let next = |b: &Block| {
@@ -214,6 +239,7 @@ struct Found {
     further: Vec<Item>,
     waits: Vec<Wait>,
     days: Vec<Day>,
+    parts: Vec<Chapter>,
     costs: Option<(u16, Costs)>,
     drawn: Option<u16>,
     steps: Option<(u16, Vec<Words>)>,
@@ -237,6 +263,7 @@ impl Found {
         !self.things.is_empty()
             || self.of.iter().any(|ids| !ids.is_empty())
             || !self.days.is_empty()
+            || !self.parts.is_empty()
             || !self.waits.is_empty()
             || self.drawn.is_some()
     }
@@ -323,6 +350,7 @@ impl Found {
             Section::Waits { items } if self.waits.is_empty() => {
                 self.waits.clone_from(items);
             }
+            Section::Parts { parts } if self.parts.is_empty() => self.parts.clone_from(parts),
             Section::Days { days } if self.days.is_empty() => self.days.clone_from(days),
             Section::Costs { costs } if self.costs.is_none() => {
                 self.costs = Some((id, costs.clone()));
@@ -405,7 +433,13 @@ impl Found {
             self.costs.as_ref().map(|c| c.0),
             self.steps.as_ref().map(|s| s.0),
         );
-        let stands = if !self.waits.is_empty() {
+        let stands = if !self.parts.is_empty() {
+            left(&[&shows, &facts, &further, &drawn, &fact]);
+            if !self.things.is_empty() {
+                rest.push(self.table);
+            }
+            Stands::Parts(self.parts)
+        } else if !self.waits.is_empty() {
             left(&[&shows, &facts, &further, &drawn, &fact]);
             if !self.things.is_empty() {
                 rest.push(self.table);
@@ -417,9 +451,13 @@ impl Found {
         } else if !self.things.is_empty() {
             // The pictures of a choice are those of the things themselves.
             left(&[&facts, &further, &fact]);
+            let (things, pick) = on_sale(self.things, self.pick, head, pages);
             Stands::Choice {
-                pick: self.pick.filter(|i| agrees(head, &self.things, *i)),
-                things: telling(self.things),
+                pick: pick.filter(|i| {
+                    let names = things.iter().map(|t| t.name.as_str());
+                    agrees(head, names, *i)
+                }),
+                things: telling(things),
                 drawn: self.drawn,
                 table: self.table,
             }
@@ -560,11 +598,16 @@ fn letters(text: &str) -> HashSet<String> {
 }
 
 /// Whether the head does not speak for another of these things than the one
-/// in bold. Where the two differ, none of them is held out as the one.
-fn agrees(head: &str, things: &[Thing], pick: usize) -> bool {
+/// picked out. Where the two differ, none of them is held out as the one.
+pub(super) fn agrees<'a>(
+    head: &str,
+    names: impl IntoIterator<Item = &'a str>,
+    pick: usize,
+) -> bool {
     let head = letters(head);
-    let names = things.iter().map(|t| letters(&t.name));
     let named: Vec<(usize, HashSet<String>)> = names
+        .into_iter()
+        .map(letters)
         .enumerate()
         .filter(|(_, name)| !name.is_empty() && name.is_subset(&head))
         .collect();
@@ -577,6 +620,57 @@ fn agrees(head: &str, things: &[Thing], pick: usize) -> bool {
         })
         .peekable();
     whole.peek().is_none() || whole.any(|(i, _)| *i == pick)
+}
+
+/// What of these can be bought today, where that leaves a choice, and which
+/// of it the head takes. The one it takes stays whatever its page says: an
+/// answer never takes what it does not show.
+fn on_sale(
+    things: Vec<Thing>,
+    pick: Option<usize>,
+    head: &str,
+    pages: &Pages,
+) -> (Vec<Thing>, Option<usize>) {
+    let used = sold::wants_used(pages.request);
+    let head = letters(head);
+    let named = |t: &Thing| {
+        let name = letters(&t.name);
+        !name.is_empty() && name.is_subset(&head)
+    };
+    let stays: Vec<bool> = things
+        .iter()
+        .map(|t| named(t) || sold::sold(t, pages, used))
+        .collect();
+    if stays.iter().filter(|s| **s).count() < 2 {
+        return (things, pick);
+    }
+    let pick = pick.filter(|i| stays.get(*i) == Some(&true));
+    let pick = pick.map(|i| stays[..i].iter().filter(|s| **s).count());
+    let mut stays = stays.iter();
+    let things: Vec<Thing> = things
+        .into_iter()
+        .filter(|_| stays.next() == Some(&true))
+        .collect();
+    let pick = pick.or_else(|| {
+        let mut heads = (0..things.len()).filter(|i| named(&things[*i]));
+        heads.next().filter(|_| heads.next().is_none())
+    });
+    (things, pick)
+}
+
+/// What these blocks offer to buy that nobody sells today, by name.
+pub(crate) fn unsold(blocks: &[Block], sources: &[Source], request: &str) -> Vec<String> {
+    let pages = Pages::new(sources, request);
+    let used = sold::wants_used(request);
+    let mut gone = vec![];
+    for block in blocks {
+        if let Part::Written { section } = &block.part {
+            let (things, _) = things(section, &pages);
+            let not = things.into_iter().filter(|t| !sold::sold(t, &pages, used));
+            gone.extend(not.map(|t| t.name));
+        }
+    }
+    gone
 }
 
 /// The things without what is the same of all of them, which helps nobody to
@@ -955,6 +1049,19 @@ mod tests {
     }
 
     #[test]
+    fn a_script_stands_by_its_scenes_with_what_it_rests_on_under_them() {
+        let words = "# The film\n\nTwo scenes.\n\n```parts\n0:00 | Opening\nOne frame.\n0:20 | The end\nGood night.\n```\n\n## What others made\n\n- [A talk](https://a.example/x): short\n\n## The numbers\n\n| | Price |\n|---|---|\n| RTX 5060 Ti [2] | €499 |\n| RTX 3090 [1] | €829.00 |\n";
+        let mut sources = cards().to_vec();
+        sources.push(page("https://a.example/x", "A talk", false));
+        let got = laid(words, &sources, "");
+        let Stands::Parts(parts) = got.stands else {
+            panic!("no parts")
+        };
+        assert_eq!((parts.len(), parts[1].at.as_str()), (2, "0:20"));
+        assert_eq!(got.rest.len(), 4);
+    }
+
+    #[test]
     fn what_is_said_of_one_thing_is_no_choice() {
         let mut sources = [page(
             "https://film.example/w",
@@ -996,16 +1103,10 @@ mod tests {
 
     #[test]
     fn what_the_head_speaks_against_is_not_held_out() {
-        let thing = |name: &str| Thing {
-            name: name.into(),
-            page: None,
-            own: false,
-            places: vec![],
-        };
-        let phones = [thing("iPhone 17"), thing("iPhone 17 Pro")];
-        assert!(!agrees("Choose the iPhone 17 Pro for the kids", &phones, 0));
-        assert!(agrees("Choose the iPhone 17 Pro for the kids", &phones, 1));
-        assert!(agrees("The iPhone 17 is plenty", &phones, 0));
-        assert!(agrees("The cheaper one is plenty", &phones, 0));
+        let phones = ["iPhone 17", "iPhone 17 Pro"];
+        assert!(!agrees("Choose the iPhone 17 Pro for the kids", phones, 0));
+        assert!(agrees("Choose the iPhone 17 Pro for the kids", phones, 1));
+        assert!(agrees("The iPhone 17 is plenty", phones, 0));
+        assert!(agrees("The cheaper one is plenty", phones, 0));
     }
 }

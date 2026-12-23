@@ -18,6 +18,12 @@ pub(super) struct Conversation {
     /// The stronger model has taken over.
     #[serde(default)]
     pub stronger: bool,
+    /// It was told once that what it had read carries no answer.
+    #[serde(default)]
+    pub thin: bool,
+    /// It was told once to answer before it offers a way there.
+    #[serde(default)]
+    pub early: bool,
     /// The answer as it was written.
     #[serde(default)]
     pub page: String,
@@ -151,6 +157,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             let context = json!({"workspace":outline,"today":now.date().to_string(),"time_zone":now.time_zone().iana_name(),
                 "offset":now.offset().to_string(),"languages":sys_locale::get_locales().filter(|s|safe(s,40)).take(5).collect::<Vec<_>>()});
             let mut parts = vec![Text(boundary.evidence(context.to_string()))];
+            if !self.state.request.before.is_empty() {
+                let before = json!({"earlier_steps":self.state.request.before});
+                parts.push(Text(boundary.evidence(before.to_string())));
+            }
             for (i, s) in self.state.sources.iter().enumerate() {
                 if s.page.is_some() || !matches!(s.kind, CardKind::Search(_)) {
                     let mut entry = evidence(i, s);

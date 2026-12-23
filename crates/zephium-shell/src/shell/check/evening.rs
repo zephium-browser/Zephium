@@ -145,6 +145,7 @@ impl<H: Capture> Check<'_, H> {
         let mut steps: Vec<_> = GIVEN
             .iter()
             .map(|[title, who, ..]| PlanStep {
+                due: None,
                 title: (*title).into(),
                 assignment: Assignment {
                     doer: Doer::Offered(ids[who.parse::<usize>().unwrap_or(0)]),
@@ -155,6 +156,7 @@ impl<H: Capture> Check<'_, H> {
             })
             .collect();
         steps.push(PlanStep {
+            due: None,
             title: "Write what is new".into(),
             assignment: Assignment {
                 doer: Doer::Person,

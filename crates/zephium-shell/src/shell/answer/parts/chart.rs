@@ -44,6 +44,7 @@ impl AnswerLayer {
                     new: self.fresh(block.id, i),
                 })
                 .collect(),
+            dense: false,
             unit: if says == title.as_ref() { "" } else { says }.into(),
             trace: self.trace(cx),
             scale: sight.scale,

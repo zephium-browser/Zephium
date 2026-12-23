@@ -1,20 +1,278 @@
-//! How an answer comes. What was asked stands first, where the answer will
-//! be said, and the pages stand large under it while they are read.
+//! How an answer comes. What was asked stands first, where the answer will be
+//! said. Under it the search branches out: a line for each thing that is
+//! looked for, the pages on it as they are read, and under each what is taken
+//! from it. Once the answer stands, the pages go to its foot.
 
-use gpui::prelude::FluentBuilder as _;
-use zephium_ui::parts::found::{PageCard, Shelf, Still, Whose};
-use zephium_ui::tokens::size;
+use zephium_ui::parts::answer::Scale;
+use zephium_ui::parts::card;
+use zephium_ui::parts::found::{cables, say, Cable, PageSeen, Still, Taken, Whose};
+use zephium_ui::tokens::{line, size};
 
-use super::foot::{Go, Leaf, LEAF};
+use super::foot::Go;
 use super::*;
 use crate::shell::creature;
 
-/// How many pages are seen large.
-const LARGE: usize = 2;
-/// How many more stand under them.
-const SMALL: usize = 5;
 /// A question longer than this is set smaller.
 const LONG: usize = 140;
+/// The trunk goes down from the middle of who reads, and what hangs on it
+/// stands this far in.
+const TRUNK: f32 = 12.;
+const IN: f32 = 32.;
+/// How far down the trunk parts, and the middle of the first name under that.
+const PARTS: f32 = 14.;
+const NAMED: f32 = 24.;
+/// Under a page, and after what was taken from it.
+const UNDER: f32 = 8.;
+const NEXT: f32 = 16.;
+/// How many pages stand under the first of a line, and what is said of each.
+const MORE: usize = 3;
+const FIRST_LINES: usize = 3;
+const LINES: usize = 2;
+
+/// What is looked for in one place: its name, its pages, and how many more
+/// there are.
+#[derive(Debug, PartialEq)]
+struct Lane {
+    name: SharedString,
+    pages: Vec<usize>,
+    more: usize,
+}
+
+/// The search as it branches out, kept between frames.
+#[derive(Default)]
+pub(in crate::shell::answer) struct Reads {
+    /// The pages in the order they came up, so that none takes another's
+    /// place.
+    order: Vec<String>,
+    /// Where each stands in it: from, to, since.
+    slots: HashMap<u64, (Rect, Rect, Instant)>,
+    /// It is seen now, or since when it no longer is.
+    on: bool,
+    left: Option<Instant>,
+    /// Pages of it that went to the foot, which are not seen to go twice.
+    pub(super) went: HashSet<u64>,
+    /// The pages that are open on the canvas, and where the way to the answer
+    /// has a place for each.
+    open: Vec<(CardId, u64)>,
+    seats: Vec<(CardId, Rect)>,
+    /// Those that lie there, so that nothing is drawn over them.
+    seated: HashSet<CardId>,
+}
+
+/// Pages that are open found their places in what is read.
+pub(in crate::shell) struct Seats;
+impl EventEmitter<Seats> for AnswerLayer {}
+
+impl Reads {
+    pub fn note(&mut self, q: &QuestionCard) {
+        for hit in q.hits.iter().filter(|h| h.fate != Fate::Failed) {
+            if !self.order.iter().any(|id| *id == hit.id()) {
+                self.order.push(hit.id());
+            }
+        }
+        // The page it is at leads its line, and changes places with the one
+        // that led it until now. Nothing else moves.
+        let Some(now) = (q.hits.iter()).find(|h| h.card.is_some() && h.card == q.shows) else {
+            return;
+        };
+        let of = |id: &String| {
+            let mut line = (q.hits.iter())
+                .filter(|h| q.threads.len() <= 1 || h.thread == now.thread)
+                .filter(|h| h.card.is_some() && h.fate != Fate::Failed);
+            line.any(|h| h.id() == *id)
+        };
+        let leads = self.order.iter().position(of);
+        let at = self.order.iter().position(|id| *id == now.id());
+        if let (Some(leads), Some(at)) = (leads, at) {
+            self.order.swap(leads, at);
+        }
+    }
+
+    pub fn moving(&self) -> bool {
+        let goes = |since: &Instant| since.elapsed() < motion::open();
+        self.slots.values().any(|s| goes(&s.2)) || self.left.as_ref().is_some_and(goes)
+    }
+
+    /// Where the thing is, on its way to `to`.
+    fn slot(&mut self, key: u64, to: Rect, still: bool) -> Rect {
+        let now = Instant::now();
+        let slot = self
+            .slots
+            .entry(key)
+            .or_insert((to, to, now - motion::open()));
+        if slot.1 != to {
+            *slot = (between(slot), to, now);
+        }
+        if still {
+            slot.0 = to;
+        }
+        between(slot)
+    }
+}
+
+fn between((from, to, since): &(Rect, Rect, Instant)) -> Rect {
+    let part = eased(*since);
+    let mid = |a: Point, b: Point| a + (b - a).scaled(part);
+    Rect {
+        origin: mid(from.origin, to.origin),
+        size: mid(from.size, to.size),
+    }
+}
+
+/// What a run looks for, by the thing it is about: searches that set out from
+/// the same name belong together. Says each thing once, and which of them
+/// each search is for. `named` tells whether a word is a name at all: many
+/// headings begin with "What".
+pub(in crate::shell) fn subjects(
+    asked: &[SharedString],
+    named: impl Fn(&str) -> bool,
+) -> (Vec<SharedString>, Vec<usize>) {
+    let first = |s: &str| {
+        let word = s.split_whitespace().next().unwrap_or_default();
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        word.chars()
+            .next()
+            .is_some_and(|c| c.is_uppercase() || c.is_ascii_digit())
+            .then_some(word)
+            .filter(|w| named(w))
+            .map(str::to_lowercase)
+    };
+    let firsts: Vec<_> = asked.iter().map(|s| first(s)).collect();
+    let all = |w: &Option<String>| w.is_some() && firsts.iter().all(|f| f == w);
+    let mut names: Vec<SharedString> = Vec::new();
+    let mut known: Vec<Option<&String>> = Vec::new();
+    let mut of = Vec::new();
+    for (i, (name, word)) in asked.iter().zip(&firsts).enumerate() {
+        let same = |w: &&String| firsts.iter().filter(|f| f.as_ref() == Some(w)).count() > 1;
+        let shared = word.as_ref().filter(same).filter(|_| !all(word));
+        if let Some(at) = shared.and_then(|w| known.iter().position(|k| *k == Some(w))) {
+            of.push(at);
+            continue;
+        }
+        // As much of it as they all begin with.
+        let mut words: Vec<&str> = name.split_whitespace().collect();
+        if shared.is_some() {
+            for (other, _) in asked
+                .iter()
+                .zip(&firsts)
+                .skip(i + 1)
+                .filter(|o| o.1 == word)
+            {
+                let same = (words.iter().zip(other.split_whitespace()))
+                    .take_while(|(a, b)| a.eq_ignore_ascii_case(b))
+                    .count();
+                words.truncate(same.max(1));
+            }
+        }
+        let mut letters = words.join(" ");
+        if let Some(c) = letters.chars().next() {
+            letters.replace_range(..c.len_utf8(), &c.to_uppercase().to_string());
+        }
+        of.push(names.len());
+        names.push(letters.into());
+        known.push(shared);
+    }
+    (names, of)
+}
+
+/// Which of them a page belongs to that no search led to, by its address and
+/// its name. One that names none stands where it finds room.
+pub(in crate::shell) fn belongs(names: &[SharedString], url: &str, title: &str) -> Option<usize> {
+    let plain = |s: &str| {
+        let letters = s.chars().filter(|c| c.is_alphanumeric());
+        letters.flat_map(char::to_lowercase).collect::<String>()
+    };
+    let (url, title) = (plain(url), plain(title));
+    let named = |s: &str| {
+        let word = s.split_whitespace().next().map(plain).unwrap_or_default();
+        word.chars().count() > 2 && (url.contains(&word) || title.contains(&word))
+    };
+    names.iter().position(|n| named(n))
+}
+
+/// How the pages stand side by side in this width: how many columns there
+/// are, and what stands in each, from the top.
+fn lanes(
+    hits: &[Hit],
+    threads: &[SharedString],
+    order: &[String],
+    width: f32,
+) -> (usize, Vec<Vec<Lane>>) {
+    let most = match width {
+        w if w >= 1000. => 4,
+        w if w >= BOTH => 3,
+        w if w >= 460. => 2,
+        _ => 1,
+    };
+    let mut seen = HashSet::new();
+    let mut shown: Vec<usize> = (0..hits.len())
+        .filter(|i| hits[*i].fate != Fate::Failed && seen.insert(hits[*i].id()))
+        .collect();
+    shown.sort_by_key(|i| {
+        let id = hits[*i].id();
+        let came = order.iter().position(|o| *o == id);
+        (hits[*i].card.is_none(), came.unwrap_or(usize::MAX))
+    });
+    if threads.len() <= 1 {
+        // One thing is looked for: the page that is open leads, and the
+        // others stand beside it.
+        let columns = most.min(3);
+        let beside = columns - 1;
+        let lane = |pages: Vec<usize>, room: usize| Lane {
+            name: SharedString::default(),
+            more: pages.len().saturating_sub(room),
+            pages: pages.into_iter().take(room).collect(),
+        };
+        if beside == 0 {
+            return (1, vec![vec![lane(shown, MORE + 1)]]);
+        }
+        let mut out: Vec<Vec<usize>> = vec![Vec::new(); columns];
+        for (n, i) in shown.into_iter().enumerate() {
+            out[if n == 0 { 0 } else { 1 + (n - 1) % beside }].push(i);
+        }
+        out.retain(|pages| !pages.is_empty());
+        let lanes = out.into_iter().map(|pages| vec![lane(pages, MORE)]);
+        return (columns, lanes.collect());
+    }
+    let columns = threads.len().min(most);
+    let mut out: Vec<Vec<Lane>> = (0..columns).map(|_| Vec::new()).collect();
+    for (t, name) in threads.iter().enumerate() {
+        let pages: Vec<usize> = shown
+            .iter()
+            .copied()
+            .filter(|i| hits[*i].thread == t)
+            .collect();
+        // With more to look for than there are columns, each says less.
+        let room = 1 + if threads.len() > columns { 1 } else { MORE };
+        out[t % columns].push(Lane {
+            name: name.clone(),
+            more: pages.len().saturating_sub(room),
+            pages: pages.into_iter().take(room).collect(),
+        });
+    }
+    (columns, out)
+}
+
+/// The first `part` of a way through these points.
+fn grown(points: &[Point], part: f32) -> Vec<Point> {
+    let long = |a: Point, b: Point| (a.x - b.x).abs() + (a.y - b.y).abs();
+    let all: f32 = points.windows(2).map(|w| long(w[0], w[1])).sum();
+    let mut left = all * part.clamp(0., 1.);
+    let mut out: Vec<Point> = points.first().copied().into_iter().collect();
+    for two in points.windows(2) {
+        let step = long(two[0], two[1]);
+        if step <= 0. {
+            continue;
+        }
+        if left < step {
+            out.push(two[0] + (two[1] - two[0]).scaled(left / step));
+            break;
+        }
+        left -= step;
+        out.push(two[1]);
+    }
+    out
+}
 
 impl AnswerLayer {
     pub(in super::super) fn asked_large(
@@ -35,132 +293,362 @@ impl AnswerLayer {
         let asked = look::words(asked, step, 4, look.ink.primary, s);
         let asked = self.coming("asked", asked, sight);
         let state = self.state(q, sight).map(IntoElement::into_any_element);
+        let ended = state.is_some();
         let now = state.or_else(|| {
             let mark = creature::small(creature::State::Reads, s.of(size::control_s()));
             Some(
                 div()
                     .flex()
                     .items_center()
-                    .gap(s.of(space::s12()))
+                    .gap(s.at(IN - TRUNK * 2.))
                     .child(mark)
                     .child(look::words(
                         self.step_now()?,
                         text::lead(),
-                        2,
+                        1,
                         look.ink.secondary,
                         s,
                     ))
                     .into_any_element(),
             )
         });
-        let trace = self.trace(cx);
-        let (large, small) = self.leaves_of(q, sight, cx);
-        let most = ((width + NEAR) / (LEAF + NEAR)) as usize;
-        let small: Vec<_> = small.into_iter().take(SMALL.min(most)).collect();
-        let high = small.iter().map(|l| l.card.height(LEAF, cx));
-        let high = high.fold(0., f32::max);
-        let small: Vec<_> = small
-            .into_iter()
-            .map(|leaf| self.leaf(leaf, (LEAF, high), sight, &trace, cx))
-            .collect();
-        let large = self.large(large, width, (sight, &trace), cx);
+        let rooted = now.is_some() && !ended;
+        let reads = self.reads_of(q, width, rooted, sight, cx);
+        let over = if rooted { space::s4() } else { space::s16() };
         div()
             .w(s.at(width))
             .flex()
             .flex_col()
             .child(asked)
             .children(now.map(|now| div().pt(s.of(space::s12())).child(now)))
-            .children(large.map(|row| div().pt(s.at(APART)).child(row)))
-            .when(!small.is_empty(), |el| {
-                let row = div().flex().gap(s.at(NEAR)).children(small);
-                el.child(div().pt(s.at(NEAR)).child(row))
-            })
+            .children(reads.map(|reads| div().pt(s.of(over)).child(reads)))
             .into_any_element()
     }
 
-    /// The pages that are read for it, those worth their size first.
-    pub(super) fn pages_read(
+    /// The same while the answer is being said over it.
+    pub(super) fn still_reads(
         &mut self,
-        sight: &Sight,
-        cx: &mut Context<Self>,
-    ) -> (Vec<Leaf>, Vec<Leaf>) {
-        let Some(q) = self.question.take() else {
-            return Default::default();
-        };
-        let leaves = self.leaves_of(&q, sight, cx);
-        self.question = Some(q);
-        leaves
-    }
-
-    fn leaves_of(
-        &mut self,
-        q: &QuestionCard,
-        sight: &Sight,
-        cx: &mut Context<Self>,
-    ) -> (Vec<Leaf>, Vec<Leaf>) {
-        let mut seen = HashSet::new();
-        let mut read: Vec<&Hit> = q
-            .hits
-            .iter()
-            .filter(|h| h.fate == Fate::Read && seen.insert(h.url.as_str()))
-            .collect();
-        // In the order they were opened, so that none takes another's place.
-        read.sort_by_key(|h| self.landed.get(&h.url).copied());
-        let (mut large, mut small) = (Vec::new(), Vec::new());
-        for hit in read {
-            let own = || hit.picture.clone().map(super::super::parts::still);
-            let picture = match self.look_of(&hit.url, cx) {
-                Still::None => own().unwrap_or(Still::None),
-                still => still,
-            };
-            let leaf = Leaf {
-                key: key(("page", &hit.url)),
-                go: hit.open.clone().map_or(Go::Nowhere, Go::Found),
-                card: PageCard {
-                    title: hit.title.clone(),
-                    whose: Whose {
-                        name: hit.site.clone(),
-                        icon: self.tuned(&hit.icon, &sight.look),
-                    },
-                    note: SharedString::default(),
-                    words: SharedString::default(),
-                    price: SharedString::default(),
-                    picture,
-                    wide: 0.,
-                    high: None,
-                    shelf: Shelf::default(),
-                    scale: sight.scale,
-                },
-            };
-            if leaf.card.picture.is_none() || large.len() >= LARGE {
-                small.push(leaf);
-            } else {
-                large.push(leaf);
-            }
-        }
-        (large, small)
-    }
-
-    pub(super) fn large(
-        &mut self,
-        leaves: Vec<Leaf>,
         width: f32,
-        (sight, trace): (&Sight, &Trace),
+        sight: &Sight,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if leaves.is_empty() {
+        let q = self.question.take()?;
+        let reads = self.reads_of(&q, width, false, sight, cx);
+        self.question = Some(q);
+        reads
+    }
+
+    /// The search as it branches out, in a place of its own that moves as one.
+    fn reads_of(
+        &mut self,
+        q: &QuestionCard,
+        width: f32,
+        rooted: bool,
+        sight: &Sight,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.reads.open.clear();
+        let (el, high) = self.branches(q, width, rooted, None, sight, cx)?;
+        (self.reads.on, self.reads.left) = (true, None);
+        Some(self.glide(key("reads"), width, high, el, sight))
+    }
+
+    /// What of it does not go to the foot fades where it stood.
+    pub(super) fn reads_gone(
+        &mut self,
+        width: f32,
+        sight: &Sight,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if std::mem::take(&mut self.reads.on) && !sight.look.reduce_motion {
+            self.reads.left = Some(Instant::now());
+        }
+        self.reads.open.clear();
+        let part = eased(self.reads.left?);
+        if part >= 1. {
+            self.reads.left = None;
             return None;
         }
-        let half = ((width - NEAR * (LARGE as f32 - 1.)) / LARGE as f32).round();
-        let row: Vec<_> = leaves
+        let at = self.spots.borrow().of(key("reads"))?;
+        let from = self.paper()?.origin;
+        let q = self.question.take()?;
+        let gone = self.branches(&q, width, false, Some(1. - part), sight, cx);
+        self.question = Some(q);
+        let (el, high) = gone?;
+        let s = sight.scale;
+        Some(
+            el.absolute()
+                .left(s.at(at.origin.x - from.x))
+                .top(s.at(at.origin.y - from.y))
+                .w(s.at(width))
+                .h(s.at(high)),
+        )
+    }
+
+    /// Everything that branches out, and how high it is. `goes` is how much of
+    /// it is still seen once it is over.
+    fn branches(
+        &mut self,
+        q: &QuestionCard,
+        width: f32,
+        rooted: bool,
+        goes: Option<f32>,
+        sight: &Sight,
+        cx: &mut Context<Self>,
+    ) -> Option<(Div, f32)> {
+        let (columns, lanes) = lanes(&q.hits, &q.threads, &self.reads.order, width);
+        if lanes.iter().flatten().all(|l| l.pages.is_empty()) && q.threads.len() <= 1 {
+            return None;
+        }
+        let s = sight.scale;
+        let trace = self.trace(cx);
+        let still = sight.look.reduce_motion;
+        let column = ((width - APART * (columns - 1) as f32) / columns as f32).floor();
+        let wide = column - IN;
+        let mut lines: Vec<Vec<Point>> = Vec::new();
+        let mut dots: Vec<(Point, f32)> = Vec::new();
+        let mut kids: Vec<AnyElement> = Vec::new();
+        let mut tall = 0f32;
+        for (n, lane) in lanes.iter().enumerate() {
+            let x = n as f32 * (column + APART);
+            let trunk = x + TRUNK;
+            let mut y = 0.;
+            let mut from = Vec::new();
+            if rooted {
+                from.extend([Point::new(TRUNK, 0.), Point::new(TRUNK, PARTS)]);
+                from.push(Point::new(trunk, PARTS));
+                y = PARTS;
+            }
+            for group in lane {
+                if group.name.is_empty() {
+                    y += if rooted { NEAR } else { 0. };
+                } else {
+                    let mid = y + NAMED - NEAR + 9.;
+                    let at = Point::new(trunk, mid);
+                    let part = self.came(("branch", &group.name));
+                    from.push(at);
+                    lines.push(grown(&from, part));
+                    dots.push((at, part));
+                    from = vec![at];
+                    let name = say(
+                        group.name.clone(),
+                        text::label(),
+                        1,
+                        sight.look.ink.primary,
+                        s,
+                    );
+                    let name = place(Rect::new(x + IN, mid - 9., wide, 18.), s).child(name);
+                    kids.push(name.opacity(part * goes.unwrap_or(1.)).into_any_element());
+                    y = mid + 9. + NEAR;
+                }
+                for (nth, i) in group.pages.iter().enumerate() {
+                    let hit = &q.hits[*i];
+                    let first = nth == 0;
+                    let url = key(("page", hit.url.as_str()));
+                    let own = key(("reads", hit.id()));
+                    let picture = self.seen_of(hit, first, cx);
+                    let high = PageSeen::height(wide, !picture.is_none());
+                    let to = Rect::new(x + IN, y, wide, high);
+                    let at = match goes {
+                        Some(_) => to,
+                        None => self.reads.slot(own, to, still),
+                    };
+                    let (part, seen) = (self.came(("reads", hit.id())), goes.unwrap_or(1.));
+                    let mid = at.origin.y + f32::from(card::head()) / 2.;
+                    from.push(Point::new(trunk, mid));
+                    from.push(Point::new(at.origin.x, mid));
+                    lines.push(grown(&from, part));
+                    from = vec![Point::new(trunk, mid)];
+                    y += high;
+                    if goes.is_none() || !self.reads.went.contains(&url) {
+                        let live = first && goes.is_none() && self.lies_open(hit, url);
+                        let page = PageSeen {
+                            title: hit.title.clone(),
+                            whose: Whose {
+                                name: hit.site.clone(),
+                                icon: self.tuned(&hit.icon, &sight.look),
+                            },
+                            picture,
+                            live,
+                            reads: hit.fate == Fate::Reading,
+                            over: self.at == Some(url as usize),
+                            focused: false,
+                            turning: self.turning,
+                            scale: s,
+                        };
+                        let go = hit.open.clone().map_or(Go::Nowhere, Go::Found);
+                        let name = format!("{}, {}", hit.title, hit.site);
+                        let page = self
+                            .opens(url as usize, name, go, sight, &trace, cx)
+                            .child(page);
+                        let page = div().opacity(part * seen).child(page);
+                        let page = match goes {
+                            None => self.rides(url, at.size.x, at.size.y, page, sight),
+                            Some(_) => page.size_full().into_any_element(),
+                        };
+                        kids.push(place(at, s).child(page).into_any_element());
+                    }
+                    let (words, most) = match hit.fate {
+                        Fate::Read => (&hit.found, if first { FIRST_LINES } else { LINES }),
+                        _ => (&hit.says, LINES),
+                    };
+                    if !words.is_empty() {
+                        let under = Rect::new(
+                            at.origin.x + UNDER,
+                            at.origin.y + at.size.y + UNDER,
+                            wide - UNDER,
+                            Taken::height(words, wide - UNDER, most, cx),
+                        );
+                        y += UNDER + under.size.y;
+                        let taken = Taken {
+                            words: words.clone(),
+                            lines: most,
+                            wide: wide - UNDER,
+                            drawn: match hit.fate {
+                                Fate::Read => self.pen_at(&hit.url).max(0.001),
+                                _ => 0.,
+                            },
+                            scale: s,
+                        };
+                        let taken = place(under, s).opacity(part * seen).child(taken);
+                        kids.push(taken.into_any_element());
+                    }
+                    y += NEXT;
+                }
+                if group.more > 0 {
+                    let more = match group.more {
+                        1 => "1 more page".to_string(),
+                        n => format!("{n} more pages"),
+                    };
+                    let more = say(more, text::small(), 1, sight.look.ink.tertiary, s);
+                    let at = Rect::new(x + IN + UNDER, y - UNDER, wide, 16.);
+                    let more = place(at, s).opacity(goes.unwrap_or(1.)).child(more);
+                    kids.push(more.into_any_element());
+                    y += NEXT;
+                }
+            }
+            tall = tall.max(y - NEXT);
+        }
+        let ink = sight.ink(false);
+        let lines: Vec<Cable> = lines
             .into_iter()
-            .map(|leaf| {
-                let high = leaf.card.height(half, cx);
-                self.leaf(leaf, (half, high), sight, trace, cx)
+            .map(|line| Cable {
+                points: line
+                    .iter()
+                    .map(|p| gpui::point(s.at(p.x), s.at(p.y)))
+                    .collect(),
+                ink,
+                dot: false,
             })
             .collect();
-        let row = div().flex().gap(sight.scale.at(NEAR)).children(row);
-        Some(row.into_any_element())
+        let dots = dots.into_iter().map(|(at, part)| {
+            let r = f32::from(line::dot()) * 1.5 * part;
+            place(Rect::new(at.x - r, at.y - r, r * 2., r * 2.), s)
+                .rounded_full()
+                .bg(ink)
+        });
+        let under = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .opacity(goes.unwrap_or(1.))
+            .child(cables(lines, s))
+            .children(dots);
+        let el = div().relative().child(under).children(kids);
+        Some((el, tall.max(0.)))
+    }
+
+    /// What a page is seen by while it is read. Only the first of a line has
+    /// the room for it.
+    fn seen_of(&mut self, hit: &Hit, first: bool, cx: &mut Context<Self>) -> Still {
+        if !first {
+            return Still::None;
+        }
+        let own = || hit.picture.clone().map(super::super::parts::still);
+        if hit.card.is_some() {
+            return own().unwrap_or(Still::Coming);
+        }
+        match self.look_of(&hit.url, cx) {
+            Still::None => own().unwrap_or(Still::None),
+            look => look,
+        }
+    }
+
+    /// Whether the canvas draws the page there itself. One that is open and
+    /// not there yet is asked to come.
+    fn lies_open(&mut self, hit: &Hit, key: u64) -> bool {
+        let Some(card) = hit.card.filter(|_| self.doc.is_none()) else {
+            return false;
+        };
+        self.reads.open.push((card, key));
+        self.reads.seated.contains(&card)
+    }
+
+    /// How far the pen has come along what was taken from a page.
+    fn pen_at(&self, url: &str) -> f32 {
+        self.landed.get(url).map_or(1., |at| {
+            let part = at.elapsed().as_secs_f32() / motion::pen().as_secs_f32().max(0.001);
+            let part = part.clamp(0., 1.);
+            // It sets out at once and comes to rest.
+            1. - (1. - part).powi(2)
+        })
+    }
+
+    /// Another question begins, and what was open for this one goes back.
+    pub(in super::super) fn forget_reads(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.reads).seats.is_empty() {
+            cx.emit(Seats);
+        }
+    }
+
+    /// Says where the open pages belong, once that has changed.
+    pub(in super::super) fn settle_seats(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.doc.is_some() {
+            self.reads.open.clear();
+        }
+        let seats: Vec<(CardId, Rect)> = {
+            let spots = self.spots.borrow();
+            let open = self.reads.open.iter();
+            let rect = |r: Rect| {
+                let whole = |p: Point| Point::new(p.x.round(), p.y.round());
+                Rect {
+                    origin: whole(r.origin),
+                    size: whole(r.size),
+                }
+            };
+            open.filter_map(|(card, key)| Some((*card, rect(spots.of(*key)?))))
+                .collect()
+        };
+        if seats.len() < self.reads.open.len() {
+            // Its place is known once it was laid out.
+            window.request_animation_frame();
+        }
+        if seats != self.reads.seats {
+            self.reads.seats = seats;
+            cx.emit(Seats);
+        }
+    }
+
+    /// Where open pages lie while they are read.
+    pub(in crate::shell) fn seats(&self) -> &[(CardId, Rect)] {
+        &self.reads.seats
+    }
+
+    /// The canvas has them there now.
+    pub(in crate::shell) fn have_seats(&mut self, cx: &mut Context<Self>) {
+        let seated = self.reads.seats.iter().map(|(card, _)| *card).collect();
+        if self.reads.seated != seated {
+            self.reads.seated = seated;
+            cx.notify();
+        }
+    }
+
+    /// The ground that open pages and words share while they are read.
+    pub(in crate::shell) fn clearing(&self) -> Option<Rect> {
+        (self.doc.is_none() && !self.reads.seated.is_empty())
+            .then(|| self.paper())
+            .flatten()
     }
 
     /// What the run does right now, in words.
@@ -172,5 +660,126 @@ impl AnswerLayer {
             Now::NeedsPage(_) => "Waiting for a page to open".into(),
             _ => return None,
         })
+    }
+}
+
+fn place(at: Rect, s: Scale) -> Div {
+    div()
+        .absolute()
+        .left(s.at(at.origin.x))
+        .top(s.at(at.origin.y))
+        .w(s.at(at.size.x))
+        .h(s.at(at.size.y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(url: &str, thread: usize, fate: Fate) -> Hit {
+        Hit {
+            url: url.into(),
+            thread,
+            fate,
+            ..Hit::default()
+        }
+    }
+
+    #[test]
+    fn pages_stand_under_what_they_were_looked_for() {
+        let hits = [
+            hit("a", 0, Fate::Read),
+            hit("b", 1, Fate::Reading),
+            hit("c", 0, Fate::Failed),
+            hit("d", 0, Fate::Reading),
+        ];
+        let order = ["d", "a", "b"].map(String::from);
+        let names = ["Price".into(), "Privacy".into()];
+        let (columns, all) = lanes(&hits, &names, &order, 1108.);
+        assert_eq!(columns, 2);
+        assert_eq!(all[0][0].pages, vec![3, 0]);
+        assert_eq!(all[1][0].pages, vec![1]);
+        let (columns, all) = lanes(&hits, &names, &order, 400.);
+        assert_eq!((columns, all[0].len()), (1, 2));
+    }
+
+    #[test]
+    fn searches_for_one_thing_stand_together_and_pages_find_theirs() {
+        let asked = [
+            "Plausible Analytics pricing",
+            "Umami analytics pricing",
+            "Plausible cookies consent",
+            "best folding bike",
+            "best small bike",
+            "Umami self hosting",
+        ];
+        let (names, of) = subjects(&asked.map(SharedString::from), |_| true);
+        let first = "Best folding bike";
+        assert_eq!(names, ["Plausible", "Umami", first, "Best small bike"]);
+        assert_eq!(of, [0, 1, 0, 2, 3, 1]);
+        let page = belongs(&names, "https://umami.is/pricing", "Pricing");
+        assert_eq!(page, Some(1));
+        assert_eq!(belongs(&names, "https://a.example/", "Bikes"), None);
+        // All about one thing: what sets them apart is the rest.
+        let (names, _) = subjects(&["GPUI layout".into(), "GPUI text".into()], |_| true);
+        assert_eq!(names, ["GPUI layout", "GPUI text"]);
+        // "What" is no name, however often a heading begins with it.
+        let asked = ["What it is", "What it costs", "How it feels"].map(SharedString::from);
+        let (names, _) = subjects(&asked, |w| w == "GPUI");
+        assert_eq!(names, asked);
+    }
+
+    #[test]
+    fn the_page_it_is_at_leads_its_line() {
+        let card = |n: usize, thread| Hit {
+            card: Some(CardId::generate()),
+            ..hit(["a", "b", "c"][n], thread, Fate::Reading)
+        };
+        let hits = vec![card(0, 0), card(1, 1), card(2, 0)];
+        let mut q = QuestionCard {
+            shows: hits[2].card,
+            threads: vec!["One".into(), "Two".into()],
+            hits,
+            pages: vec![],
+            at: Point::new(0., 0.),
+            words: "".into(),
+            plan: vec![],
+            kept: "".into(),
+            done: false,
+        };
+        let mut reads = Reads::default();
+        reads.note(&q);
+        let (_, all) = lanes(&q.hits, &q.threads, &reads.order, 1108.);
+        assert_eq!(all[0][0].pages, vec![2, 0]);
+        assert_eq!(all[1][0].pages, vec![1]);
+        // It goes on to the other line, and this one keeps its order.
+        q.shows = q.hits[1].card;
+        reads.note(&q);
+        let (_, all) = lanes(&q.hits, &q.threads, &reads.order, 1108.);
+        assert_eq!(all[0][0].pages, vec![2, 0]);
+    }
+
+    #[test]
+    fn one_line_of_search_leads_with_the_page_that_is_open() {
+        let mut hits: Vec<Hit> = ["a", "b", "c", "d"]
+            .map(|url| hit(url, 0, Fate::Read))
+            .into();
+        hits[2].card = Some(CardId::generate());
+        let order: Vec<String> = hits.iter().map(Hit::id).collect();
+        let (columns, all) = lanes(&hits, &[], &order, 1108.);
+        let pages: Vec<_> = all.iter().map(|l| l[0].pages.clone()).collect();
+        assert_eq!((columns, pages), (3, vec![vec![2], vec![0, 3], vec![1]]));
+    }
+
+    #[test]
+    fn a_line_grows_along_its_way() {
+        let way = [
+            Point::new(0., 0.),
+            Point::new(0., 10.),
+            Point::new(30., 10.),
+        ];
+        assert_eq!(grown(&way, 1.), way.to_vec());
+        assert_eq!(grown(&way, 0.5), vec![way[0], way[1], Point::new(10., 10.)]);
+        assert_eq!(grown(&way, 0.), vec![way[0], way[0]]);
     }
 }
