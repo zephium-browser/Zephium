@@ -355,6 +355,7 @@ impl AnswerLayer {
             let next = QuestionCard {
                 hits: vec![],
                 early: None,
+                leans: None,
                 asks: None,
                 threads: vec![],
                 pages: vec![],

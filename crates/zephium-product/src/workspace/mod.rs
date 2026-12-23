@@ -572,6 +572,8 @@ pub enum Event {
     /// What it would like to know from the person while it goes on working.
     /// Empty once they said it.
     Asks(String),
+    /// Which way it leans while it looks on, and why.
+    Leans(String),
     /// A short passage from evidence admitted for this run.
     Finding(CardId, String, String, String),
     Card(CardId, CardKind),

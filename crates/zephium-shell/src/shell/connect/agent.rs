@@ -1076,6 +1076,7 @@ impl Shell {
         let question = answer::QuestionCard {
             hits,
             early,
+            leans: row.leans.clone().map(Into::into),
             asks: row.asks.clone().map(Into::into),
             threads,
             pages: open.into_iter().map(|(id, url, _)| (id, url)).collect(),

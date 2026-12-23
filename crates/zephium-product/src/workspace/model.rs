@@ -59,6 +59,16 @@ pub(super) enum Tool {
     },
     AskPerson {
         question: String,
+        #[serde(default)]
+        standing: String,
+    },
+    Aim {
+        wanted: String,
+        decides: Vec<String>,
+    },
+    Lean {
+        to: String,
+        says: String,
     },
     ProposeWatch {
         source: Citation,
@@ -91,6 +101,8 @@ impl Tool {
             Self::Publish { .. } => "publish",
             Self::ProposePlan { .. } => "propose_plan",
             Self::AskPerson { .. } => "ask_person",
+            Self::Aim { .. } => "aim",
+            Self::Lean { .. } => "lean",
             Self::ProposeWatch { .. } => "propose_watch",
             Self::Learned { .. } => "learned",
             Self::Finish {} => "finish",
@@ -136,6 +148,13 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
             }),
         });
     };
+    if !request.beside {
+        add(
+            "aim",
+            "Set out what decides, before anything else and in the same turn as your first searches, whenever they want something for a use, have to choose, or ask whether it is worth it. wanted: what they want it for, in their own words. decides: two to four things that have to be true of it for exactly that, the weightiest first, each in two to six words. Ask yourself what goes wrong there with the wrong one: what matters for any other use just as much is not on this list. Then search for these, the first above all. Again only if they say something that changes it. Nobody but you reads it.",
+            json!({"wanted":string,"decides":{"type":"array","minItems":1,"maxItems":4,"items":string}}),
+        );
+    }
     add(
         "web_search",
         "Search the public web and read the best results. One question per search, a few plain words. pages is how many to read: 1 or 2 to settle a fact, up to 8 to know a field. step is the heading over what this finds, in the person's language, two to five words and never a sentence: \"What each costs\", \"How long it lasts\", or the name of the thing it is about. They see it while you work.",
@@ -156,8 +175,15 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
     if !request.beside && offered.unasked {
         add(
             "ask_person",
-            "Ask them the one thing that only they know and that changes what you make: the address of their site, whom it is for. With your very first calls, beside the searches, and go on with everything that does not hang on it. Not for what you can find, or can choose yourself and say so, and not for which of two things their words mean: take what most people mean by them, and let your first words name it. One short question, answered in a few words. What they answer comes to you as their words.",
-            json!({"question":string}),
+            "Ask them the one thing that only they know and that changes what you make: the address of their site, whom it is for. With your very first calls, beside the searches, and go on with everything that does not hang on it. Not for what you can find, or can choose yourself and say so, and not for which of two things their words mean: take what most people mean by them, and let your first words name it. One short question, answered in a few words. What they answer comes to you as their words. standing: the same as it stands under your finished answer if they have not said it by then, with what you took instead and what else it could be, never the bare question again: \"I took Spain. Somewhere else?\"",
+            json!({"question":string,"standing":string}),
+        );
+    }
+    if !request.beside {
+        add(
+            "lean",
+            "Show them which way it leans, beside calls that look for more, as soon as pages you read speak for one of the things they choose from, or for yes or no. to: its name as they would say it. says: in their language and in up to twelve words, which one and the one reason for their use: \"Leaning to the Fold One: it fits under a train seat\". They see it at once. Call it again when it leans another way. Not beside the answer itself, and not where there is nothing to choose.",
+            json!({"to":string,"says":string}),
         );
     }
     if !request.beside {

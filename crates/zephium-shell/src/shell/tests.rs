@@ -2235,6 +2235,7 @@ fn a_question_that_stands_there_again_is_seen_whole() -> anyhow::Result<()> {
         let asked = QuestionCard {
             hits: vec![],
             early: None,
+            leans: None,
             asks: None,
             threads: vec![],
             pages: vec![],

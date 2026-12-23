@@ -348,7 +348,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.state.answer.heard(&words);
                 self.state.corrections.push(words);
                 // What it takes now follows from what they said.
-                self.state.chat.took = None;
+                (self.state.chat.took, self.state.chat.leans) = (None, None);
+                self.events.push(Event::Leans(String::new()));
                 if self.state.asked.as_ref().is_some_and(|a| !a.is_empty()) {
                     self.state.asked = Some(String::new());
                     self.events.push(Event::Asks(String::new()));
@@ -566,6 +567,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 | Tool::ProposePlan { .. }
                 | Tool::ProposeWatch { .. }
                 | Tool::AskPerson { .. }
+                | Tool::Aim { .. }
+                | Tool::Lean { .. }
                 | Tool::NameWorkspace { .. }
                 | Tool::Workflow { .. } => return Err(Error::Invalid),
                 _ => {}
@@ -908,9 +911,29 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 road.offer(&self.product, key.scope()).await?;
                 self.state.road = Some(road);
             }
-            Tool::AskPerson { question } => {
+            Tool::Aim { wanted, decides } => {
+                let line = |words: &str, most| safe(words, most) && !words.contains('\n');
+                require(
+                    line(&wanted, 240)
+                        && (1..=4).contains(&decides.len())
+                        && decides.iter().all(|what| line(what, 120)),
+                )?;
+                self.state.chat.aim = Some(super::conversation::Aim { wanted, decides });
+            }
+            Tool::Lean { to, says } => {
+                let line = |words: &str, most| safe(words, most) && !words.contains('\n');
+                require(
+                    line(&to, 120) && line(&says, 160) && self.pages() > 0 && !self.has_answer(),
+                )?;
+                self.events.push(Event::Leans(says));
+                self.state.chat.leans = Some(to.clone());
+                self.state.chat.took = Some(to);
+            }
+            Tool::AskPerson { question, standing } => {
                 let question = question.trim().to_owned();
                 require(self.state.asked.is_none() && safe(&question, 240))?;
+                let standing = Some(standing).filter(|s| safe(s, 240) && !s.contains('\n'));
+                self.state.chat.standing = standing.unwrap_or_default();
                 self.events.push(Event::Asks(question.clone()));
                 self.state.asked = Some(question);
             }
@@ -1414,6 +1437,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
         }
         self.state.chat.renews = false;
+        // Nobody told it, so it says what it took instead.
+        let standing = std::mem::take(&mut self.state.chat.standing);
+        if !standing.is_empty() && self.state.asked.as_ref().is_some_and(|a| !a.is_empty()) {
+            self.events.push(Event::Asks(standing.clone()));
+            self.state.asked = Some(standing);
+        }
         self.status(TaskState::Done).await?;
         self.log(Activity::Finished);
         Ok(())

@@ -1259,6 +1259,79 @@ async fn what_only_they_know_is_asked_while_the_work_goes_on() {
 }
 
 #[tokio::test]
+async fn what_decides_is_set_out_first_and_where_it_leans_is_told_and_put_right() {
+    let decides = "quiet beside a bed";
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (
+            0,
+            vec![
+                (
+                    "aim",
+                    json!({"wanted":"tea at night","decides":[decides,"boils fast"]}),
+                ),
+                look().1.remove(0),
+            ],
+        ),
+        (
+            0,
+            vec![
+                (
+                    "lean",
+                    json!({"to":"Kettle 2","says":"Leaning to the Kettle 2: it is quiet"}),
+                ),
+                (
+                    "web_search",
+                    json!({"query":"kettle noise","step":"How loud they are"}),
+                ),
+            ],
+        ),
+    ])
+    .await;
+    let mut leans = false;
+    while !leans {
+        for event in run.advance(&lead).await.unwrap() {
+            leans |= matches!(event, Event::Leans(says) if says.contains("it is quiet"));
+        }
+    }
+    let (a, b) = (source_of(&run, "Kettle 2"), source_of(&run, "Kettle 3"));
+    let page = format!("# Take the Kettle 3\n\nIt boils while you wait [{b}].\n\n| Two tested | Boils in |\n|---|---|\n| **Kettle 3** [{b}] | 3 minutes [{b}] |\n| Kettle 2 [{a}] | 2 minutes [{a}] |\n");
+    let fixes =
+        json!({"fixes":[{"wrong":"It boils while you wait","right":"Nobody says how loud it is"}]});
+    script.0.lock().unwrap().extend([
+        (0, vec![("say", json!(page))]),
+        (0, vec![("say", json!(fixes.to_string()))]),
+    ]);
+    while !run.state.status.closed() {
+        run.advance(&lead).await.unwrap();
+    }
+    {
+        let turns = script.1.lock().unwrap();
+        let told = |i: usize| match turns[i].messages.last() {
+            Some(WorkModelMessage::User(parts)) => match &parts[..] {
+                [WorkModelPart::Text(words)] => words.clone(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        };
+        // It is reminded of it when it has read, and held to it at the end.
+        assert!(told(1).contains(decides) && told(turns.len() - 1).contains(decides));
+    }
+    let says: Vec<_> = (run.answer().blocks().iter())
+        .filter_map(|b| match &b.part {
+            Part::Written {
+                section: Section::Turned { words } | Section::Text { words },
+            } => Some(answer::spoken(words)),
+            _ => None,
+        })
+        .collect();
+    let [turned, why] = &says[..] else {
+        panic!("{says:?}")
+    };
+    assert!(turned.starts_with("Kettle 2 was ahead") && why.starts_with("Nobody says"));
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_live_challenge_overrules_a_successful_background_read() {
     let (_dir, service, mut run, _, _) = run(vec![]).await;
     let challenge = "Just a moment… Performing security verification";

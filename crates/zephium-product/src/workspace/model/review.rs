@@ -24,6 +24,8 @@ pub(in crate::workspace) fn ask(
     unsold: &[String],
     unmarked: bool,
     took: Option<&str>,
+    // Where they choose: what decides for them, as it was set out.
+    reason: Option<&str>,
 ) -> String {
     let mut text = "Read your page once more, as someone who will act on it, against what you read. Wrong is a figure, name, date or condition nobody states and you do not know for certain, a feature given to the wrong thing, a value that does not answer its column or label, a row that tells more of one than of the others (what holds for one alone goes into a sentence, or the other's cell says exactly: not stated), your own opinion where a value belongs, a claim turned around, a choice that what you read speaks against. A sum from their figures is right if the arithmetic is.".to_owned();
     if !doubtful.is_empty() {
@@ -82,6 +84,13 @@ pub(in crate::workspace) fn ask(
     }
     if unmarked {
         text.push_str(" No name in your table is marked. If your first line would have them take one of these, put its name in the table in **bold**: wrong is the bar before it and the name, \"| Fold One\", right the same with the name in bold, \"| **Fold One**\".");
+    }
+    if let Some(decides) = reason {
+        text.push_str(
+            " Then ask yourself: what do they want it for, and does the reason you give name that?",
+        );
+        text.push_str(decides);
+        text.push_str(" A reason that would be as good for any other use is none. If what you read says how these compare in what decides, and your paragraph does not, wrong is its first sentence as it stands and right the one that says it, with its page. If it speaks for another one, that is the choice, and the first line and the bold name change with it. If nothing you read says it, the sentence says in a few words that nobody does.");
     }
     if let Some(took) = took {
         text.push_str(&format!(" They have seen you take {}. Only if your corrections make it another one, correct the first line with them and add to the reply \"turned\":\"one short sentence, said to them, with what turned it round and the name of the one before\".", truncate(took, 100).0));
