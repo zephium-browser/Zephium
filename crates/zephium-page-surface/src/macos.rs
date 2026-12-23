@@ -729,7 +729,7 @@ impl Host {
 #[cfg(all(debug_assertions, feature = "check-app"))]
 impl Host {
     /// A point of the window, from its top left, as the page is laid out.
-    pub(super) fn from_window(&self, x: f64, y: f64) -> Result<(f64, f64)> {
+    pub(super) fn page_point(&self, x: f64, y: f64) -> Result<(f64, f64)> {
         let window = self.scaler.window().context("missing window")?;
         let content = window.contentView().context("missing content")?;
         let y = if content.isFlipped() {

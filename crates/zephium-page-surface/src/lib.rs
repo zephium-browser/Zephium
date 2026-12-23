@@ -640,7 +640,7 @@ impl Surface {
             .ok_or_else(|| anyhow::anyhow!("missing placement"))?;
         ensure!(self.shown && p.contains(x, y, &[]), "no page there");
         #[cfg(target_os = "macos")]
-        let (x, y) = self.native.from_window(x, y)?;
+        let (x, y) = self.native.page_point(x, y)?;
         #[cfg(windows)]
         let (x, y) = (x - p.bounds.x, y - p.bounds.y);
         self.native.press(x, y)
