@@ -292,7 +292,7 @@ impl Desktop {
             let _ = front.update(cx, |_, window, _| host::platform::hide_on_close(window));
         });
         #[cfg(windows)]
-        desktop.install_quit(cx);
+        desktop.install_quit(cx, host::platform::hide_on_quit);
         // GPUI starts its 200 ms timer *after* collecting these callbacks.
         // WM_ENDSESSION may terminate us immediately on return.
         cx.on_app_quit(move |cx| {
@@ -1054,13 +1054,23 @@ impl Desktop {
     }
 
     #[cfg(windows)]
-    fn install_quit(&self, cx: &mut gpui::App) {
+    fn install_quit(
+        &self,
+        cx: &mut gpui::App,
+        hide: impl Fn(AnyWindowHandle, &mut AsyncApp) + Clone + 'static,
+    ) {
         // PostQuitMessage stops the STA pump. Both final position reads
         // and BrowserProcessExited need that pump until the drain settles.
         let owner = self.clone();
         cx.on_action(move |_: &zephium_shell::actions::Quit, cx| {
             let owner = owner.clone();
+            let hide = hide.clone();
             cx.spawn(async move |cx| {
+                // Quit has been accepted. Include windows still opening and
+                // those already draining. Leave native dialogs to their owners.
+                for window in cx.update(|cx| cx.windows()) {
+                    hide(window, cx);
+                }
                 let closing = cx.update(|cx| owner.quit(cx));
                 if let Some(closing) = closing {
                     closing.exit().await;
@@ -1459,10 +1469,13 @@ fn quit_keeps_the_foreground_executor_available_for_the_browser_reply() {
     let (reply, receive) = async_channel::bounded(1);
     let started = Rc::new(Cell::new(false));
     let finished = Rc::new(Cell::new(false));
+    let hidden = Rc::new(Cell::new(0));
     let closing = Closing::new({
         let started = started.clone();
         let finished = finished.clone();
+        let hidden = hidden.clone();
         async move {
+            assert_eq!(hidden.get(), 2);
             started.set(true);
             receive.recv().await.unwrap();
             finished.set(true);
@@ -1476,7 +1489,18 @@ fn quit_keeps_the_foreground_executor_available_for_the_browser_reply() {
         opening: None,
         pending: Vec::new(),
     })));
-    app.update(|cx| desktop.install_quit(cx));
+    app.update(|cx| {
+        desktop.install_quit(cx, move |window, cx| {
+            // The close callback must have released its window first.
+            window.update(cx, |_, _, _| ()).unwrap();
+            hidden.set(hidden.get() + 1);
+        })
+    });
+    let other = app
+        .open_window(size(px(800.), px(600.)), |_, cx| {
+            cx.new(|_| gpui::EmptyView)
+        })
+        .unwrap();
     let window = app
         .open_window(size(px(800.), px(600.)), |_, cx| {
             cx.new(|_| gpui::EmptyView)
@@ -1487,6 +1511,8 @@ fn quit_keeps_the_foreground_executor_available_for_the_browser_reply() {
         .unwrap();
     app.run_until_parked();
     assert!(started.get() && !finished.get());
+    app.update_window(other.into(), |_, _, _| ()).unwrap();
+    app.update_window(window.into(), |_, _, _| ()).unwrap();
     app.update(|cx| {
         // A second quit joins the same drain while the reply is queued.
         cx.dispatch_action(&zephium_shell::actions::Quit);
