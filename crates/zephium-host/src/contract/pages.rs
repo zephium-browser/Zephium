@@ -1093,6 +1093,27 @@ impl MainThread {
         }
     }
 
+    /// Whether a dialog the site put over the page is what a picture of it
+    /// would show now.
+    pub fn covered(&self, id: CardId) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        let page = self.resident(id).filter(|p| p.shown)?;
+        let (send, reply) = tokio::sync::oneshot::channel();
+        self.engine.read_page_frame(
+            TabPreviewTarget {
+                scroll_y: 0,
+                window: page.stage,
+                id: page.item,
+                url: page.url.clone(),
+                navigation: Some(page.presented?),
+                timing: TabPreviewTiming::BeforeLayout,
+            },
+            Box::new(move |read| {
+                let _ = send.send(read.veiled);
+            }),
+        );
+        Some(reply)
+    }
+
     pub fn capture(&mut self, id: CardId) -> bool {
         let Some(p) = self.resident(id) else {
             return false;

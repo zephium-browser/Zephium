@@ -34,7 +34,7 @@ const SMALL: u32 = 200;
 
 /// What stands for a page or a file.
 #[derive(Clone)]
-pub(super) enum Seen {
+pub(in crate::shell) enum Seen {
     Coming,
     None,
     /// The file is no longer where it was saved.
@@ -556,7 +556,11 @@ impl Shell {
             .picture()
     }
 
-    pub(super) fn file_face(&mut self, id: &SharedString, cx: &mut Context<Self>) -> Seen {
+    pub(in crate::shell) fn file_face(
+        &mut self,
+        id: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> Seen {
         let file = id.to_string();
         let read = move |s: &Self| {
             let read = s.store.link.face_of(file);
@@ -598,7 +602,15 @@ impl Shell {
             .store
             .link
             .picture_bookmark(url, move || crate::media::pixels(bytes.as_ref(), 960));
+        // Not one of a site's own question. The next is taken when they leave
+        // the page, which is after they have answered it.
+        let covered = self.pages.borrow().covered(id);
         cx.spawn(async move |this, cx| {
+            if let Some(covered) = covered
+                && covered.await.unwrap_or(false)
+            {
+                return;
+            }
             if kept.await {
                 let _ = this.update(cx, |this, cx| {
                     for small in [false, true] {

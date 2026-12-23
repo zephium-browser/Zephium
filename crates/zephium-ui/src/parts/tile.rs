@@ -5,16 +5,16 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderImage, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled,
-    StyledImage as _, Window,
+    div, img, AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, RenderImage, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled, StyledImage as _, Window,
 };
 
 use super::place::apart;
 use super::{Handler, Held, Pointer, Touch, Typed as _};
 use crate::material::{edge_layer, focus_ring, Lit as _, Reach, Relief};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{radius, size, space, text, ActiveLook as _, Depth};
+use crate::tokens::{radius, size, space, text, ActiveLook as _, Depth, Look};
 
 /// The least width of one.
 fn least() -> Pixels {
@@ -119,6 +119,55 @@ fn fill(picture: Arc<RenderImage>, round: Pixels) -> impl IntoElement {
         .rounded(round)
 }
 
+/// The colour of a site's icon, where it has one.
+fn colour(icon: &RenderImage) -> Option<Hsla> {
+    let (mut sum, mut all) = ([0u32; 3], 0);
+    // Its pixels are blue, green, red and how much is seen.
+    for pixel in icon.as_bytes(0)?.chunks_exact(4).step_by(3) {
+        let [b, g, r, seen] = [pixel[0], pixel[1], pixel[2], pixel[3]].map(u32::from);
+        let strong = r.max(g).max(b) - r.min(g).min(b);
+        if seen > 200 && strong > 60 {
+            sum = [sum[0] + r, sum[1] + g, sum[2] + b];
+            all += 1;
+        }
+    }
+    (all > 12).then(|| {
+        let [r, g, b] = sum.map(|part| part / all);
+        gpui::rgb((r << 16) | (g << 8) | b).into()
+    })
+}
+
+/// What stands for a page as long as there is no picture of it: its site's
+/// icon on the icon's own colour.
+pub fn stand_in(
+    icon: Option<Arc<RenderImage>>,
+    name: &str,
+    round: Pixels,
+    look: &Look,
+) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(round)
+        .when_some(icon.as_deref().and_then(colour), |el, ink| {
+            el.bg(ink.opacity(0.14))
+        })
+        .child(match icon {
+            Some(icon) => img(icon)
+                .size(size::control_m())
+                .rounded(radius::row())
+                .into_any_element(),
+            None => div()
+                .step(text::heading())
+                .text_color(look.ink.tertiary)
+                .child(super::marks::first_letter(name))
+                .into_any_element(),
+        })
+        .into_any_element()
+}
+
 impl RenderOnce for Tile {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
@@ -140,19 +189,7 @@ impl RenderOnce for Tile {
                 picture: Some(picture),
                 ..
             } => fill(picture, round).into_any_element(),
-            Shown::Page { icon, name, .. } => middle()
-                .child(match icon {
-                    Some(icon) => img(icon)
-                        .size(size::control_m())
-                        .rounded(radius::row())
-                        .into_any_element(),
-                    None => div()
-                        .step(text::heading())
-                        .text_color(look.ink.tertiary)
-                        .child(super::marks::first_letter(&name))
-                        .into_any_element(),
-                })
-                .into_any_element(),
+            Shown::Page { icon, name, .. } => stand_in(icon, &name, round, &look),
             Shown::Folder(inside) if inside.is_empty() => middle()
                 .child(
                     Glyph::new(Sign::Folder)
