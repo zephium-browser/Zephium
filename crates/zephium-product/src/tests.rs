@@ -338,6 +338,7 @@ async fn concurrent_turns_do_not_mix_logs_or_resurrect_stopped_tasks() {
         effort: None,
         mode: ModeId("ask".into()),
         mcp: None,
+        own_setup: false,
         attachments_dir: dir.path().join("attachments"),
         #[cfg(target_os = "macos")]
         group_record: None,
@@ -655,6 +656,7 @@ async fn conversation(
         effort: None,
         mode: a::ModeId("ask".into()),
         mcp: None,
+        own_setup: false,
         attachments_dir: folder.join("attachments"),
         #[cfg(target_os = "macos")]
         group_record: None,
@@ -890,4 +892,28 @@ async fn conversation_survives_killing_the_writer_with_a_queued_request() {
         .iter()
         .any(|q| q == "Check facts"));
     p.close().await.unwrap();
+}
+
+#[test]
+fn a_session_has_a_short_name() {
+    for (words, name) in [
+        (
+            "Please fix the login form. It fails twice.",
+            "Fix the login form",
+        ),
+        (
+            "Add a function to src/list.ts that sorts the entries by the day they were saved",
+            "Add a function to src/list.ts that sorts the…",
+        ),
+        (
+            "In the reading list, give every entry a day and say which of them have none",
+            "In the reading list",
+        ),
+        ("\n\nсделай список короче", "Сделай список короче"),
+        ("Look at https://shop1.example/lamp", "Coding session"),
+        ("ok", "Ok"),
+        ("", "Coding session"),
+    ] {
+        assert_eq!(outside::named(words), name);
+    }
 }

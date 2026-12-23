@@ -128,10 +128,9 @@ impl<H: Capture> Check<'_, H> {
     async fn task_goes(&mut self) -> Result<()> {
         use crate::shell::places::Panel;
         use zephium_core::product as p;
-        let host = self
-            .update(|s, _, _| s.connected.outside.clone())?
-            .context("no place for other agents")?;
-        ensure!(host.enable(true).await.is_ok());
+        // The press is enough: nobody is let in from outside for it.
+        let open = self.update(|s, _, _| s.connected.outside.as_ref().map(|o| o.enabled()))?;
+        record("nobody is let in from outside", open == Some(false));
         let page = self.shell.read_with(self.cx, |s, _| {
             let mut cards = s.cards().iter();
             let page = cards.find(|c| matches!(c.kind, p::CardKind::Page(_)));
@@ -421,6 +420,12 @@ impl<H: Capture> Check<'_, H> {
             layer.work(a).is_some_and(|w| w.files().is_empty())
         })
         .await?;
+        self.picture("sessions-25-back", None).await?;
+        self.update(|s, w, cx| s.open_whole(a, None, w, cx))?;
+        self.pause(700).await;
+        self.picture("sessions-26-back-whole", None).await?;
+        self.key("escape")?;
+        self.pause(700).await;
 
         // It is told something while it works, and stopped.
         self.update(|s, w, cx| s.choose_session(Some(a), w, cx))?;
@@ -600,6 +605,16 @@ impl<H: Capture> Check<'_, H> {
         let first = self.shell.read_with(self.cx, |s, _| s.working.chosen)?;
         self.second_waits(first.context("none is chosen")?).await?;
         self.task_goes().await?;
+        self.update(|s, _, cx| {
+            s.show_settings(crate::shell::places::SettingsGroup::Connections, cx)
+        })?;
+        self.pause(900).await;
+        self.picture("sessions-27-own-setup", None).await?;
+        self.update(|s, w, cx| {
+            s.show_panel(None, cx);
+            s.focus_canvas(w, cx);
+        })?;
+        self.pause(500).await;
 
         // A narrow window.
         let was = self.cx.update(|w, _| {

@@ -107,6 +107,9 @@ impl Shell {
             work.queued = told.unsent.iter().cloned().map(Into::into).collect();
             work.state = State::Ready { awake: false };
             work.seen = true;
+            if let Some(folder) = told.folder.clone() {
+                self.what_it_brings(key.card, folder, provider.clone(), cx);
+            }
             if let Some(before) = self.working.before.remove(&key.card) {
                 work.older = before;
             }
@@ -148,6 +151,26 @@ impl Shell {
             self.session_came(come, cx);
         }
         cx.notify();
+    }
+
+    /// Looks whether its folder brings something that was left out.
+    fn what_it_brings(
+        &self,
+        card: CardId,
+        folder: std::path::PathBuf,
+        provider: agent::Provider,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let look = async move { agent::brings(&folder, &provider) };
+            if cx.background_executor().spawn(look).await {
+                let _ = this.update(cx, |s, cx| {
+                    s.session_layer
+                        .update(cx, |l, cx| l.change(card, |w| w.brings = true, cx));
+                });
+            }
+        })
+        .detach();
     }
 
     /// A new one takes the place that was kept for it.
@@ -877,7 +900,7 @@ impl Shell {
                 let id = zephium_core::product::ResourceId::generate().bytes();
                 let here = CardId::from(u128::from_be_bytes(id));
                 let at = at.unwrap_or_else(|| self.free_place(here, cx));
-                let title = super::field::clip(words.lines().next().unwrap_or_default());
+                let title = zephium_host::cards::outside::named(&words);
                 let name = folder.file_name().map(|f| f.to_string_lossy());
                 let mut work = Work::new(here, &provider, &title, name.as_deref().unwrap_or(""));
                 work.root = Some(folder.clone());
@@ -930,6 +953,7 @@ impl Shell {
                     effort,
                     mode,
                     mcp: None,
+                    own_setup: false,
                     attachments_dir: Default::default(),
                     #[cfg(target_os = "macos")]
                     group_record: None,
