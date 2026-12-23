@@ -426,7 +426,12 @@ impl<H: Capture> Check<'_, H> {
         self.look_at(0.7, false)?;
         self.pause(700).await;
         self.picture("sessions-18-narrow", None).await?;
-        self.update(|s, w, cx| s.open_whole(a, None, w, cx))?;
+        // What went on after the limit has a card of its own.
+        self.update(|s, w, cx| {
+            if let Some(now) = s.working.chosen {
+                s.open_whole(now, None, w, cx);
+            }
+        })?;
         self.pause(700).await;
         self.picture("sessions-19-narrow-whole", None).await?;
         self.key("escape")?;

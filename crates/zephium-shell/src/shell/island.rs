@@ -352,6 +352,19 @@ impl Shell {
                 tools,
             })
             .into_any_element();
+        // Its shadow ends with the talk and leaves the page beside it clean.
+        let el = match whole {
+            Some(talk) => div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w(talk)
+                .h_full()
+                .overflow_hidden()
+                .child(el)
+                .into_any_element(),
+            None => el,
+        };
         Some((el, covers))
     }
 

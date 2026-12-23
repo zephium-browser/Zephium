@@ -218,8 +218,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Something else may have gone on from it meanwhile.
+        let Some(page) = self.session_layer.read(cx).work(card).map(|w| w.page) else {
+            return;
+        };
         self.choose_session(Some(card), window, cx);
-        let page = self.session_layer.read(cx).work(card).and_then(|w| w.page);
         let picture = page.and_then(|p| self.board.borrow().media.picture(p));
         self.session_layer.update(cx, |l, cx| {
             l.picture = picture;

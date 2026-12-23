@@ -47,6 +47,9 @@ fn begun(markdown: &str) -> String {
         let kept = if rows == 1 { long } else { 0 };
         return before[..before.len() - kept].into();
     }
+    if last.trim_start().starts_with("```") {
+        return before.into();
+    }
     let lone = |c: char| "#*-_`~>+=".contains(c) || c.is_whitespace();
     if last.chars().all(lone) {
         return before.into();
@@ -282,7 +285,7 @@ mod tests {
 
     #[test]
     fn a_message_that_is_still_written_shows_no_signs() {
-        let whole = "It is **done** in `list.ts`, see [the page](https://example.org/a).\n\n| Entry | Saved |\n|---|---|\n| **One** | today |\n\n## Next\n\n- the archive\n";
+        let whole = "It is **done** in `list.ts`, see [the page](https://example.org/a).\n\n| Entry | Saved |\n|---|---|\n| **One** | today |\n\n## Next\n\n- the archive\n\n```sh\nls\n```\n";
         for end in (0..=whole.len()).filter(|n| whole.is_char_boundary(*n)) {
             let shown = format!("{:?}", read_begun(&whole[..end]));
             for sign in ["|", "**", "`", "](", "##", "--"] {
