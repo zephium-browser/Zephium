@@ -10,11 +10,9 @@ use gpui::{
     div, AppContext as _, Entity, InteractiveElement, KeyDownEvent, Pixels, ScrollHandle,
     StatefulInteractiveElement as _, Window,
 };
-use std::{
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{rc::Rc, time::Instant};
 use zephium_ui::{
+    motion,
     parts::{
         answer::{citation, Trace},
         inline::{self, InputEvent, TextareaState},
@@ -46,9 +44,6 @@ pub(in crate::shell) struct Talk {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) keep: crate::shell::check::Target,
 }
-
-/// A page is mostly read before anybody could read that it is.
-const LONG: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Actions {
@@ -237,7 +232,7 @@ impl Shell {
 
     fn say_if_long(&self, cx: &mut Context<Self>) -> gpui::Task<()> {
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(LONG).await;
+            cx.background_executor().timer(motion::READ_LONG).await;
             let _ = this.update(cx, |_, cx| cx.notify());
         })
     }
@@ -864,7 +859,7 @@ impl Shell {
         } else if tools.epoch == 0 && self.page_state(page).is_some_and(|p| !p.loading) {
             Some("This page isn’t ready to read. You can still copy its link.")
         } else if tools.about.is_none() {
-            (t.reads.0.elapsed() >= LONG).then_some("Reading the page…")
+            (t.reads.0.elapsed() >= motion::READ_LONG).then_some("Reading the page…")
         } else {
             None
         };
