@@ -610,7 +610,7 @@ impl<H: Capture> Check<'_, H> {
         for (i, picture) in looks {
             let size = picture.size(0);
             let mut bytes = picture.as_bytes(0).unwrap_or_default().to_vec();
-            for px in bytes.chunks_exact_mut(4) {
+            for px in bytes.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
             }
             let (wide, high) = (size.width.0 as u32, size.height.0 as u32);

@@ -317,8 +317,7 @@ impl CardPages {
             self.jobs.clone(),
             self.partition,
             search.anonymous(self.public),
-            self.store.clone(),
-            self.media.clone(),
+            (self.store.clone(), self.media.clone()),
         )
     }
     pub(crate) fn profile(&self) -> zephium_core::ids::ProfileId {

@@ -210,8 +210,7 @@ impl Runs {
         jobs: Arc<workflows::Jobs>,
         partition: Partition,
         search: Search,
-        store: Arc<SqliteStore>,
-        media: zephium_store::MediaStore,
+        (store, media): (Arc<SqliteStore>, zephium_store::MediaStore),
     ) -> Option<Self> {
         let scope = visible.0.lock().ok()?.window.scope?;
         if scope.profile != partition.profile() || scope.workspace.is_none() {
