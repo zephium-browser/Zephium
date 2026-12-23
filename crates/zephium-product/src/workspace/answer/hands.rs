@@ -111,7 +111,14 @@ impl Answer {
         !self.hands.before.is_empty()
     }
 
-    /// What they asked, and what they wrote into the answer since.
+    /// Something they said while it was being worked out is theirs as well.
+    pub(crate) fn heard(&mut self, words: &str) {
+        self.hands.words.push(words.to_owned());
+        let over = self.hands.words.len().saturating_sub(64);
+        self.hands.words.drain(..over);
+    }
+
+    /// What they asked, and what they said and wrote into the answer since.
     pub fn their_words<'a>(&self, asked: &'a str) -> std::borrow::Cow<'a, str> {
         if self.hands.words.is_empty() {
             return asked.into();
@@ -400,7 +407,7 @@ mod tests {
         let said = |p: &Place| match p {
             Place::Known(k) => spoken(k.words()),
             Place::Said(w) => spoken(w),
-            Place::Empty | Place::Due(_) => String::new(),
+            Place::Open | Place::Empty | Place::Due(_) => String::new(),
         };
         let row = |t: &super::super::layout::Thing| {
             let places = t.places.iter().map(|(_, p)| said(p));

@@ -114,6 +114,13 @@ pub enum Section {
         /// It says what it is of before it is filled in: things to choose from.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         named: bool,
+        /// Which of its values can be drawn, and by what.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        measures: Vec<Drawn>,
+    },
+    /// Why it takes another one than it did at first.
+    Turned {
+        words: Words,
     },
     Items {
         items: Vec<Item>,
@@ -176,11 +183,12 @@ const WORDS: usize = 4096;
 /// What an answer may point at.
 pub(crate) struct Pages<'a> {
     pub(super) sources: &'a [Source],
-    pub(super) request: &'a str,
+    pub(super) request: std::borrow::Cow<'a, str>,
     figures: std::cell::OnceCell<Figures>,
     folded: std::cell::OnceCell<Vec<String>>,
     missing: std::cell::RefCell<Vec<String>>,
     unproven: std::cell::RefCell<Vec<String>>,
+    unlike: std::cell::RefCell<Vec<String>>,
     pub(super) stage: Stage,
 }
 
@@ -211,6 +219,8 @@ pub(crate) struct Left {
     pub(crate) missing: Vec<String>,
     /// Said of one of several things, without the words that say so.
     pub(crate) unproven: Vec<String>,
+    /// Words where another of the things has a measured figure.
+    pub(crate) unlike: Vec<String>,
 }
 
 /// Only its letters and figures, so that how something is set, spaced and
@@ -232,14 +242,18 @@ fn folded(text: &str) -> String {
 }
 
 impl<'a> Pages<'a> {
-    pub(crate) fn new(sources: &'a [Source], request: &'a str) -> Self {
+    pub(crate) fn new(
+        sources: &'a [Source],
+        request: impl Into<std::borrow::Cow<'a, str>>,
+    ) -> Self {
         Self {
             sources,
-            request,
+            request: request.into(),
             figures: Default::default(),
             folded: Default::default(),
             missing: Default::default(),
             unproven: Default::default(),
+            unlike: Default::default(),
             stage: Stage::Written,
         }
     }
@@ -264,6 +278,7 @@ impl<'a> Pages<'a> {
         Left {
             missing: self.missing.into_inner(),
             unproven: self.unproven.into_inner(),
+            unlike: self.unlike.into_inner(),
         }
     }
 
@@ -329,7 +344,7 @@ impl<'a> Pages<'a> {
     /// All figures on them, gathered when the first is looked for.
     pub(super) fn figures(&self) -> &Figures {
         self.figures
-            .get_or_init(|| Figures::of(self.sources, self.request))
+            .get_or_init(|| Figures::of(self.sources, &self.request))
     }
 
     pub(super) fn get(&self, n: Citation) -> Option<&Source> {
@@ -381,14 +396,14 @@ impl<'a> Pages<'a> {
                     .is_none_or(|c| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '|'))
             })
         };
-        (self.sources.iter().any(|s| stands(&s.text)) || stands(self.request))
+        (self.sources.iter().any(|s| stands(&s.text)) || stands(&self.request))
             .then(|| address.to_owned())
     }
 
     /// The page that carries a sentence cited to `n`, or none. An amount of
     /// money that page does not state is looked for on the others.
     fn carries(&self, n: Citation, sentence: &str) -> Option<Citation> {
-        let holds = |s: &Source| unsourced_amount(sentence, [s], self.request).is_none();
+        let holds = |s: &Source| unsourced_amount(sentence, [s], &self.request).is_none();
         if self.get(n).is_some_and(holds) {
             return Some(n);
         }
@@ -924,7 +939,7 @@ fn day(date: &str, body: &str, pages: &Pages) -> Vec<Part> {
         events,
     };
     let ctx = Context {
-        request: pages.request,
+        request: &pages.request,
         sources: pages.sources,
         controls: BTreeMap::new(),
         left: 0,
@@ -1078,6 +1093,10 @@ impl Page {
     fn paragraph(&mut self, pages: &Pages) {
         let words = self.line.end(pages);
         if words.is_empty() {
+            return;
+        }
+        if let Some(words) = turned::why(&words) {
+            self.piece(Section::Turned { words });
             return;
         }
         if self.quote {
@@ -1243,7 +1262,7 @@ impl Page {
             Mark::End(TagEnd::TableRow) => self.row(pages),
             Mark::End(TagEnd::Table) => {
                 let mut rows = std::mem::take(&mut self.rows);
-                let columns = std::mem::take(&mut self.columns);
+                let mut columns = std::mem::take(&mut self.columns);
                 let heads = std::mem::take(&mut self.heads);
                 let names = std::mem::take(&mut self.names);
                 rows = in_order(rows, &names, columns.len(), pages);
@@ -1256,6 +1275,8 @@ impl Page {
                 if rows.iter().filter(|r| r.picked).count() > 1 {
                     rows.iter_mut().for_each(|r| r.picked = false);
                 }
+                let across = pick.is_some() || !heads.is_empty();
+                let measures = measures::taken(&mut columns, &mut rows, across);
                 if !rows.is_empty() {
                     self.piece(Section::Grid {
                         columns,
@@ -1264,6 +1285,7 @@ impl Page {
                         heads,
                         told: None,
                         named: !names.is_empty(),
+                        measures,
                     });
                 }
             }
@@ -1445,7 +1467,8 @@ fn guarded(words: &str) -> std::borrow::Cow<'_, str> {
 }
 
 pub(crate) fn read(words: &str, pages: &Pages) -> Vec<Part> {
-    let words = guarded(words);
+    let words = turned::apart(words);
+    let words = guarded(&words);
     let mut page = Page::default();
     for event in Parser::new_ext(&words, options()) {
         page.mark(event, pages);
@@ -1486,7 +1509,9 @@ fn grounded(mut section: Section, pages: &Pages) -> Option<Section> {
             pick,
             told: of_all,
             named,
+            measures,
         } => {
+            measures.retain(|m| measures::given(&m.by, pages));
             if columns.len() < 2 {
                 return Some(section);
             }
@@ -1494,6 +1519,16 @@ fn grounded(mut section: Section, pages: &Pages) -> Option<Section> {
             let proves = of_all.is_none() && pages.speak_of(rows, heads, *pick);
             let waits = pages.stage.waits() && (proves || *named);
             let mut told = vec![false; columns.len()];
+            if proves {
+                let across = pick.is_some() || !heads.is_empty();
+                let line = |(r, c): (usize, usize)| {
+                    let of = |c: usize| spoken(&rows[r].cells[c]);
+                    format!("{} | {}", of(0), of(c + 1))
+                };
+                let unlike = measures::unlike(&places, across);
+                let mut said = pages.unlike.borrow_mut();
+                said.extend(unlike.into_iter().map(line));
+            }
             for (row, places) in rows.iter_mut().zip(places) {
                 for (i, mut place) in (1..).zip(places) {
                     if proves && let Place::Said(words) = &place {
@@ -1520,7 +1555,7 @@ fn grounded(mut section: Section, pages: &Pages) -> Option<Section> {
             // What was asked of every thing and answered for none goes. A
             // thing stays, also when nothing is known of it.
             if pick.is_some() || !heads.is_empty() {
-                rows.retain(|r| r.cells[1..].iter().any(|c| !c.is_empty()));
+                rows.retain(|r| r.cells[1..].iter().any(is_said));
             } else {
                 // What speaks for a thing and what against keep their places.
                 let keeps = |(i, told): (usize, &bool)| i == 0 || *told || of_all.is_some();
@@ -1607,7 +1642,7 @@ pub(super) fn in_order(rows: Vec<Row>, names: &[String], wide: usize, pages: &Pa
 /// What only one of three things or more has an answer for sets none of them
 /// against another. It goes, as long as something else does.
 fn lone(told: &mut [bool], rows: &mut Vec<Row>, abreast: bool) {
-    let holds = |c: &Words| !c.is_empty();
+    let holds = is_said;
     if abreast {
         let compares = |r: &Row| r.cells[1..].iter().filter(|c| holds(c)).count() > 1;
         if told.len() > 3 && rows.iter().any(compares) {
@@ -1622,6 +1657,11 @@ fn lone(told: &mut [bool], rows: &mut Vec<Row>, abreast: bool) {
     }
 }
 
+/// Whether a cell has a value, and not only that nobody measured one.
+fn is_said(words: &Words) -> bool {
+    !words.is_empty() && !measures::is_open(&spoken(words))
+}
+
 /// Puts what was found in its place, and says whether anything was.
 fn fill(words: &mut Words, place: Place, pages: &Pages) -> bool {
     if place == Place::Empty && !words.is_empty() {
@@ -1630,9 +1670,10 @@ fn fill(words: &mut Words, place: Place, pages: &Pages) -> bool {
     *words = match place {
         Place::Known(known) => known.words().to_vec(),
         Place::Said(words) => words,
+        Place::Open => vec![Span::Plain(spoken(words))],
         Place::Empty | Place::Due(_) => vec![],
     };
-    !words.is_empty()
+    is_said(words)
 }
 
 impl Section {
@@ -1643,6 +1684,7 @@ impl Section {
         match self {
             Self::Title { text } | Self::Heading { text } => safe(text, 240),
             Self::Text { words } => line(words),
+            Self::Turned { words } => line(words) && spoken(words).chars().count() <= turned::LONG,
             Self::List { items, .. } => (1..=64).contains(&items.len()) && items.iter().all(line),
             Self::Facts { items } => {
                 (1..=24).contains(&items.len())
@@ -1711,7 +1753,7 @@ impl Section {
         let lines = |items: &[Words]| items.iter().map(|w| plainly(w)).collect::<Vec<_>>();
         match self {
             Self::Title { text } | Self::Heading { text } => text.clone(),
-            Self::Text { words } => plainly(words),
+            Self::Text { words } | Self::Turned { words } => plainly(words),
             Self::List { items, .. } => lines(items).join("\n"),
             Self::Facts { items } => items
                 .iter()
@@ -1952,7 +1994,8 @@ pub(super) mod tests {
 
     /// Reads answers that were written for recorded pages, so that they can
     /// be drawn: `asked.txt`, `page.md` and `pages.json` of every directory
-    /// in `ZEPHIUM_ANSWERS` become its `answer.json`, after what `tools.json`
+    /// in `ZEPHIUM_ANSWERS`, and `said.txt` where they said more on the way,
+    /// become its `answer.json`, after what `tools.json`
     /// holds, where there is one. What was written first, in `first.md`, and
     /// how that was filled become `steps.json`.
     #[test]
@@ -1965,6 +2008,8 @@ pub(super) mod tests {
             let (Ok(words), Ok(request)) = (file("page.md"), file("asked.txt")) else {
                 continue;
             };
+            let said = file("said.txt").unwrap_or_default();
+            let request = format!("{request}\n{said}");
             let sources: Vec<Source> =
                 serde_json::from_str(&file("pages.json").expect("pages")).expect("sources");
             let pages = Pages::new(&sources, &request).settled();

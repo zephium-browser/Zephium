@@ -16,6 +16,7 @@ impl Section {
                 pick,
                 told,
                 named,
+                measures,
             },
             Self::Grid {
                 columns: labels,
@@ -57,6 +58,7 @@ impl Section {
             pick: *pick,
             told: told.clone(),
             named: *named,
+            measures: measures.clone(),
         })
     }
 }

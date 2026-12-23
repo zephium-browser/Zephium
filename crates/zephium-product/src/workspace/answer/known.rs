@@ -40,6 +40,8 @@ pub enum Place {
     Known(Known),
     /// The agent's own judgement. It never holds a figure.
     Said(Words),
+    /// Another of the things was measured in this, and this one was not.
+    Open,
     Empty,
     /// It stands there before its value does, while the agent is at work.
     Due(Lacking),
@@ -198,7 +200,7 @@ fn is_free(text: &str) -> bool {
 
 /// The numbers a value stands on, without those that only name something.
 /// One that says only that it is free stands on nothing being asked for it.
-fn sought(text: &str) -> Vec<Figure> {
+pub(super) fn sought(text: &str) -> Vec<Figure> {
     let mut out = figures(text);
     out.retain(|f| !f.named);
     if out.is_empty() && only_free(text) {
@@ -207,7 +209,7 @@ fn sought(text: &str) -> Vec<Figure> {
     out
 }
 
-fn only_free(text: &str) -> bool {
+pub(super) fn only_free(text: &str) -> bool {
     text.split_whitespace().count() <= 2 && is_free(text)
 }
 
@@ -414,6 +416,9 @@ impl Pages<'_> {
         if text.is_empty() {
             return Place::Empty;
         }
+        if measures::is_open(&text) {
+            return Place::Open;
+        }
         let known = |mut words: Words, basis| {
             // Every value from a page names it.
             if let Basis::Page(n) | Basis::Here(n) = basis
@@ -535,7 +540,7 @@ impl Pages<'_> {
     /// Every place of a table but the names. `heads` are the pages of the
     /// things in its head, where they stand there.
     pub(super) fn places(&self, rows: &[Row], heads: &[Citation]) -> Vec<Vec<Place>> {
-        let asked: Vec<i128> = super::numbers(self.request).take(6).collect();
+        let asked: Vec<i128> = super::numbers(&self.request).take(6).collect();
         let columns = rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
         let mut above = vec![Vec::new(); columns];
         rows.iter()

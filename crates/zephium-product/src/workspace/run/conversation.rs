@@ -25,6 +25,9 @@ pub(super) struct Conversation {
     /// until it has written it again.
     #[serde(default)]
     pub filling: bool,
+    /// The one they saw it take first.
+    #[serde(default)]
+    pub took: Option<String>,
     /// It was told once to answer before it offers a way there.
     #[serde(default)]
     pub early: bool,
@@ -377,6 +380,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let mut parts = vec![Text(words.clone())];
         parts.extend(now.map(|now| Text(boundary.evidence(now))));
         parts.push(Text(REPLIED.into()));
+        self.state.answer.heard(&words);
         self.state.corrections.push(words);
         self.append_results()?;
         let chat = &mut self.state.chat;
@@ -386,6 +390,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         chat.messages.push(WorkModelMessage::User(parts));
         (chat.renews, chat.filling, chat.conclude) = (true, true, false);
+        chat.took = None;
         self.state.answer.turns();
         Ok(())
     }

@@ -988,7 +988,7 @@ fn standing(run: &Run<Web>) -> Vec<String> {
     let says = |place: &Place| match place {
         Place::Known(known) => crate::workspace::spoken(known.words()),
         Place::Said(words) => crate::workspace::spoken(words),
-        Place::Empty => String::new(),
+        Place::Open | Place::Empty => String::new(),
         Place::Due(Lacking::Written) => "comes".into(),
         Place::Due(Lacking::Sought) => "sought".into(),
         Place::Due(Lacking::Checked(_)) => "checked".into(),
@@ -1065,6 +1065,60 @@ async fn a_table_stands_there_while_it_is_filled_and_nothing_moves() {
     ));
     let written = |a: &&Activity| matches!(a, Activity::Part(_));
     assert!(run.state.record.iter().filter(written).count() < 5);
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_late_value_turns_it_round_and_it_says_why() {
+    use crate::workspace::{spoken, Layout, Stands};
+    let head = "| One; Two | Price | Boils in |\n|---|---|---|\n";
+    let first = format!("# Take the first\n\nIt is quick.\n\n{head}| **One** [1] | $19.50 [1] | 90 s [1] |\n| Two [2] | | 80 s [2] |\n");
+    let then = format!("# Take the second\n\nturned: One was ahead until the price of Two came in: it costs $9.50.\n\nIt is quicker as well.\n\n{head}| One [1] | $19.50 [1] | 90 s [1] |\n| **Two** [2] | $9.50 [2] | 80 s [2] |\n");
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (0, vec![("say", json!(first))]),
+        (40, vec![("say", json!(then))]),
+        (0, vec![("say", json!("{\"fixes\":[]}"))]),
+    ])
+    .await;
+    run.state.sources = vec![
+        page("Kettle 1 costs $19.50 and boils in 90 s."),
+        page("Kettle 2 costs $9.50 and boils in 80 s."),
+    ];
+    let mut seen = vec![];
+    while !run.state.status.closed() {
+        let events = tokio::time::timeout(Duration::from_secs(8), run.advance(&lead));
+        events.await.unwrap().unwrap();
+        let layout = Layout::of(run.answer().blocks(), &run.state.sources, "");
+        let Stands::Choice { things, pick, .. } = &layout.stands else {
+            continue;
+        };
+        let now = (
+            layout.head.clone().unwrap(),
+            pick.map(|i| things[i].name.clone()),
+            layout.turned.as_ref().map(|w| spoken(w)),
+        );
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+    }
+    let why = "One was ahead until the price of Two came in: it costs $9.50.";
+    let state = |head: &str, pick: &str, why: Option<&str>| {
+        let why = why.map(str::to_owned);
+        (head.to_owned(), Some(pick.to_owned()), why)
+    };
+    // What it says, what it takes and why change in one step.
+    let want = [
+        state("Take the first", "One", None),
+        state("Take the second", "Two", Some(why)),
+    ];
+    assert_eq!(seen, want);
+    {
+        let turns = script.1.lock().unwrap();
+        let WorkModelMessage::User(asked) = turns[1].messages.last().unwrap() else {
+            panic!("nothing asked")
+        };
+        assert!(matches!(&asked[0], WorkModelPart::Text(t) if t.contains("turned: ")));
+    }
     service.product.close().await.unwrap();
 }
 

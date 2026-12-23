@@ -2,12 +2,14 @@
 //! written, then once more as a whole.
 use super::*;
 use crate::workspace::answer::layout;
+use crate::workspace::answer::turned;
 use crate::workspace::answer::written::{self, Pages};
 use zephium_core::work::model::{WorkModelMessage, WorkModelPart};
 
 impl<H: Host + Checkpoints + 'static> Run<H> {
     fn paper(&self) -> Pages<'_> {
-        Pages::new(&self.state.sources, &self.state.request.words)
+        let asked = self.answer().their_words(&self.state.request.words);
+        Pages::new(&self.state.sources, asked)
     }
 
     /// Puts the page as written so far in place of what stood there.
@@ -18,7 +20,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         // All of it is there now, and only values may be missing.
         self.state.chat.page = words.to_owned();
-        let parts = written::read(words, &self.paper().sought());
+        let mut parts = written::read(words, &self.paper().sought());
+        turned::settle(&mut parts, self.state.chat.took.as_deref());
         let before = self.events.len();
         self.put(parts).await?;
         // Its places say something else now, though no word of it is new.
@@ -83,7 +86,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) async fn prove(&mut self) -> Result<()> {
         let words = written::whole(&self.state.chat.page, 32 * 1024);
         let pages = self.paper().settled();
-        self.put(written::read(words, &pages)).await
+        let mut parts = written::read(words, &pages);
+        turned::settle(&mut parts, self.state.chat.took.as_deref());
+        self.put(parts).await
     }
 
     async fn put(&mut self, parts: Vec<Part>) -> Result<()> {
@@ -92,6 +97,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return Ok(());
         };
         let values = answer.render(&self.state.sources, &self.state.request.words)?;
+        if self.state.chat.took.is_none() {
+            let parts = answer.blocks().iter().map(|b| &b.part);
+            self.state.chat.took = turned::took(parts);
+        }
         if !self.written {
             self.written = true;
             self.log(Activity::Writing);
@@ -107,6 +116,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         self.state.answer.write(vec![])?;
         self.state.chat.page.clear();
+        self.state.chat.took = None;
         if std::mem::take(&mut self.written) {
             self.events.push(Event::Unwritten);
         }
@@ -256,7 +266,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .filter_map(|(_, place)| match place {
                 answer::Place::Known(known) => Some(answer::spoken(known.words())),
                 answer::Place::Said(words) => Some(answer::spoken(words)),
-                answer::Place::Empty | answer::Place::Due(_) => None,
+                answer::Place::Open | answer::Place::Empty | answer::Place::Due(_) => None,
             })
             .map(|words| words.split_whitespace().count())
             .collect();
@@ -266,16 +276,27 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         // A value or two is put right in the second look.
         let pages = self.paper();
         written::read(&self.state.chat.page, &pages);
-        let guessed = pages.left().unproven;
+        let written::Left {
+            unproven: guessed,
+            unlike,
+            ..
+        } = pages.left();
         if empty.is_empty() && guessed.len() > FEW_GUESSES {
             return Some(format!(
                 "These values of your table show no page, and leave it if they stay so:\n- {}\nPut behind each the few words of a page you read that say it, copied exactly and in its own language, [3 \"slides beneath a train seat\"]. Look up all that no page you read says now, at once. What you think of one of them is no value: it belongs in the paragraph, or goes. Then write the whole answer again. They see only what you write then, so not a word about this.",
                 guessed[..guessed.len().min(MOST_GUESSES)].join("\n- ")
             ));
         }
+        let unlike = match &unlike[..] {
+            [] => String::new(),
+            cells => format!(
+                "\nThese say in words what is a measured figure for another one. Look for theirs as well:\n- {}",
+                cells[..cells.len().min(MOST_GAPS)].join("\n- ")
+            ),
+        };
         (!empty.is_empty()).then(|| {
             format!(
-                "Nothing you read gives these places of your table their value:\n- {}\nLook up all of them now, at once: on the page where whoever makes it states it, its prices, its limits, its manual, or with visit_site where a number shows only once something is set there. Then write the whole answer again, with them. Where a maker keeps one to itself, the cell says so and shows its words for it, No public price [3 \"Talk to sales\"]. What they did not ask for and still has no answer for each of them leaves the table whole. They see only what you write then, so not a word about this.",
+                "Nothing you read gives these places of your table their value:\n- {}{unlike}\nLook up all of them now, at once: on the page where whoever makes it states it, its prices, its limits, its manual, or with visit_site where a number shows only once something is set there. Then write the whole answer again, with them. Where a maker keeps one to itself, the cell says so and shows its words for it, No public price [3 \"Talk to sales\"]. What they did not ask for and still has no answer for each of them leaves the table whole. They see only what you write then, so not a word about this.",
                 empty.join("\n- ")
             )
         })
@@ -305,13 +326,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             &self.state.sources,
             &self.state.request.words,
         );
-        (choice.is_some() || !doubtful.is_empty() || !missing.is_empty())
-            .then(|| model::review::ask(&doubtful, &left, &unsold, choice == Some(false)))
+        (choice.is_some() || !doubtful.is_empty() || !missing.is_empty()).then(|| {
+            let took = self.state.chat.took.as_deref();
+            model::review::ask(&doubtful, &left, &unsold, choice == Some(false), took)
+        })
     }
 
-    pub(super) async fn amend(&mut self, fixes: &[model::review::Fix]) -> Result<()> {
-        let (words, count) = model::review::corrected(&self.state.chat.page, fixes);
-        if count > 0 {
+    pub(super) async fn amend(&mut self, second: &model::review::Second) -> Result<()> {
+        let (mut words, count) = model::review::corrected(&self.state.chat.page, &second.fixes);
+        if let Some(why) = &second.turned {
+            words = turned::put(&words, why);
+        }
+        if count > 0 || second.turned.is_some() {
             self.write(&words).await?;
             self.state.chat.page = words;
         }
@@ -326,6 +352,8 @@ const HELD: usize = 600;
 const MOST_GAPS: usize = 8;
 const FEW_GUESSES: usize = 3;
 const MOST_GUESSES: usize = 24;
+/// Said with whatever sends it to look for values once more.
+pub(super) const TURNS: &str = " They see your choice already. If what you find makes you take another of these, take that one, and say so in the first line. Then one line of its own stands right under the first line: \"turned: \" and one short sentence, said to them, with what turned it round and the name of the one before. If your choice stays, there is no such line.";
 const LOOK_FIRST: &str = "Not yet. What you began rests on nothing you read, and nobody has seen it. Look first, as far as this needs: at those who make it, those who use it, those who measured it. Then write it whole. Only if they gave you all it takes, or it cannot be found, write it as it is, and say what you could not find out.";
 
 /// Whether this lays out what is on sale, on the way, due or to be shown:

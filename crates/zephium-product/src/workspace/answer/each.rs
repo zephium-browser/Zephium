@@ -53,11 +53,12 @@ pub(super) fn read(of: &str, body: &str, pages: &Pages) -> Option<Section> {
         heads: vec![],
         told: Some(all),
         named: !of.is_empty(),
+        measures: vec![],
     })
 }
 
 /// A sentence as one begins, though it was written behind a colon.
-fn begun(mut words: Words) -> Words {
+pub(super) fn begun(mut words: Words) -> Words {
     if let Some(Span::Plain(text) | Span::Strong(text)) = words.first_mut() {
         let mut letters = text.chars();
         let word = text.split(char::is_whitespace).next().unwrap_or_default();

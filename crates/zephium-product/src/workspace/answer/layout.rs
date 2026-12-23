@@ -9,6 +9,8 @@ use super::*;
 pub struct Layout {
     pub head: Option<String>,
     pub words: Vec<Words>,
+    /// Why it takes another one than it did at first.
+    pub turned: Option<Words>,
     pub stands: Stands,
     /// What it asks back, which is answered where one asks on.
     pub asks: Option<Words>,
@@ -37,6 +39,8 @@ pub enum Stands {
         table: u16,
         /// They are told and not measured, and this is true of all of them.
         each: Option<Words>,
+        /// Which of what is said of them can be drawn, and by what.
+        measures: Vec<Drawn>,
     },
     /// One thing to see: a film, a book, a place.
     Work {
@@ -199,6 +203,7 @@ impl Layout {
         let mut out = Self {
             head: None,
             words: vec![],
+            turned: None,
             stands: Stands::Page,
             asks: None,
             next: vec![],
@@ -221,6 +226,7 @@ impl Layout {
             match &block.part {
                 Part::Written { section } => match section {
                     Section::Title { text } if out.head.is_none() => out.head = Some(text.clone()),
+                    Section::Turned { words } => out.turned = Some(words.clone()),
                     // What it asks at its end is no part of what it says.
                     Section::Text { words }
                         if Some(block.id) == last
@@ -284,6 +290,7 @@ struct Found {
     /// The table the things are from.
     table: u16,
     each: Option<Words>,
+    measures: Vec<Drawn>,
     shows: Vec<Shows>,
     facts: Vec<(String, Known)>,
     further: Vec<Item>,
@@ -344,6 +351,7 @@ impl Found {
                 heads,
                 told: None,
                 named: false,
+                ..
             } if self.facts.is_empty()
                     && columns.len() > 2
                     // Two things of which one value is left are still two.
@@ -382,8 +390,9 @@ impl Found {
             }
             Section::Grid { .. } if self.things.is_empty() => {
                 (self.things, self.pick) = things(section, pages);
-                if let Section::Grid { told, .. } = section {
+                if let Section::Grid { told, measures, .. } = section {
                     self.each.clone_from(told);
+                    self.measures.clone_from(measures);
                 }
                 self.table = id;
                 return !self.things.is_empty();
@@ -468,7 +477,7 @@ impl Found {
                 name.chars().count() <= 48 && !own.is_empty() && own.is_subset(&heard)
             })
             .map(|name| name.split('(').next().unwrap_or(name).trim().to_owned())
-            .or_else(|| asked_for(pages.request, head))
+            .or_else(|| asked_for(&pages.request, head))
             .or_else(|| {
                 self.facts
                     .first()
@@ -540,6 +549,7 @@ impl Found {
                 drawn: self.drawn,
                 table: self.table,
                 each: self.each,
+                measures: self.measures,
             }
         } else if !self.days.is_empty() {
             left(&[&shows, &facts, &further, &drawn, &fact]);
@@ -766,7 +776,7 @@ fn on_sale(
     head: &str,
     pages: &Pages,
 ) -> (Vec<Thing>, Option<usize>) {
-    let used = sold::wants_used(pages.request);
+    let used = sold::wants_used(&pages.request);
     let head = letters(head);
     let named = |t: &Thing| {
         let name = letters(bare(&t.name));
@@ -814,7 +824,7 @@ fn telling(mut things: Vec<Thing>) -> Vec<Thing> {
     let said = |place: &Place| match place {
         Place::Known(known) => Some(spoken(known.words()).to_lowercase()),
         Place::Said(words) => Some(spoken(words).to_lowercase()),
-        Place::Empty | Place::Due(_) => None,
+        Place::Open | Place::Empty | Place::Due(_) => None,
     };
     let labels: Vec<String> = match things.as_slice() {
         [first, _, ..] => first.places.iter().map(|p| p.0.clone()).collect(),
@@ -846,6 +856,7 @@ fn things(section: &Section, pages: &Pages) -> (Vec<Thing>, Option<usize>) {
         heads,
         told,
         named,
+        ..
     } = section
     else {
         return Default::default();
@@ -893,6 +904,20 @@ fn things(section: &Section, pages: &Pages) -> (Vec<Thing>, Option<usize>) {
             })
             .collect()
     };
+    let mut of_each: Vec<Vec<Place>> = (things.iter_mut())
+        .map(|t| {
+            t.places
+                .iter_mut()
+                .map(|p| std::mem::replace(&mut p.1, Place::Empty))
+        })
+        .map(Iterator::collect)
+        .collect();
+    measures::beside(&mut of_each, pages.stage.waits());
+    for (thing, places) in things.iter_mut().zip(of_each) {
+        for (to, place) in thing.places.iter_mut().zip(places) {
+            to.1 = place;
+        }
+    }
     let picked = pick
         .map(|i| usize::from(i) - 1)
         .or_else(|| rows.iter().position(|r| r.picked));
