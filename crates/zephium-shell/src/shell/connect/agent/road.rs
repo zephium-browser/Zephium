@@ -4,12 +4,10 @@ use std::path::PathBuf;
 
 use zephium_host::cards::outside::Coder;
 use zephium_host::cards::runs::Travel;
-use zephium_ui::maker::{Maker, MakerMark};
-use zephium_ui::parts::{Avatar, Menu, MenuItem, RunState, Stand, Turning};
-use zephium_ui::sign::Sign;
-use zephium_ui::tokens::size;
+use zephium_ui::parts::Stand;
 
 use super::super::places::words::say_day;
+use super::super::work::At;
 use super::*;
 use answer::road::{By, LegView, Made, OnRoad, RoadView};
 use p::{Doer, WorkRead, WorkState, WorkView};
@@ -20,61 +18,34 @@ pub(in crate::shell) struct Road {
     items: Vec<p::WorkItem>,
     read: Option<(p::Scope, p::Revision)>,
     reading: Option<Task<()>>,
-    /// The agents on this computer, looked for once.
-    coders: Option<Vec<Coder>>,
-    /// Where they let one work last.
-    folder: Option<PathBuf>,
 }
 
-fn maker(name: &str) -> Option<Maker> {
-    let name = name.to_lowercase();
-    let known = [
-        ("claude", Maker::Anthropic),
-        ("codex", Maker::OpenAi),
-        ("gemini", Maker::Google),
-    ];
-    let known = known.into_iter().find(|(word, _)| name.contains(word));
-    known.map(|(_, maker)| maker)
-}
-
-fn at(state: WorkState) -> (Stand, RunState) {
-    match state {
-        WorkState::Planned => (Stand::Todo, RunState::Starting),
-        WorkState::Working => (Stand::Doing, RunState::Working(Turning::Going)),
-        WorkState::NeedsYou => (Stand::Waiting, RunState::Waiting),
-        WorkState::Review => (Stand::Asks, RunState::Done),
-        WorkState::Done => (Stand::Done, RunState::Done),
-        WorkState::Failed => (Stand::Todo, RunState::Failed),
-        WorkState::Paused => (Stand::Waiting, RunState::Stopped),
-        WorkState::Cancelled => (Stand::Dropped, RunState::Stopped),
+fn stand(at: At) -> Stand {
+    match at {
+        At::Planned | At::Failed => Stand::Todo,
+        At::Working => Stand::Doing,
+        At::Asks => Stand::Waiting,
+        At::Ready => Stand::Asks,
+        At::Done => Stand::Done,
+        At::Stopped => Stand::Waiting,
     }
 }
 
 impl Shell {
-    fn coders(&mut self) -> &[Coder] {
-        let road = &mut self.connected.agent.road;
-        road.coders.get_or_insert_with(Coder::here)
+    /// Who does a step, by their mark and their name.
+    fn by(&self, doer: &Doer, id: p::ResourceId) -> (By, gpui::SharedString) {
+        if *doer == Doer::Person {
+            let (name, face) = self.whose();
+            return (By::You(name, face), "You".into());
+        }
+        let doer = self.doer(doer, id);
+        let name = doer.name();
+        (By::Other(self.doer_face(&doer)), name)
     }
 
-    /// Who does a step, by their mark and their name.
-    fn by(&self, doer: &Doer) -> (By, gpui::SharedString) {
-        match doer {
-            Doer::Person => {
-                let (name, face) = self.whose();
-                (By::You(name, face), "You".into())
-            }
-            Doer::Zephium => (By::Zephium, "Zephium".into()),
-            Doer::Coding { agent, .. } => {
-                let name = Coder::of(agent).map_or("An agent".into(), |c| c.name());
-                (By::Agent(maker(&name)), name.into())
-            }
-            Doer::Workflow(id) => {
-                let flows = &self.store.state.attention.workflows;
-                let name = flows.get(id).map_or("A workflow", |w| &w.name);
-                (By::Workflow, name.to_owned().into())
-            }
-            Doer::Offered(_) | Doer::Session(_) => (By::Agent(None), "Another agent".into()),
-        }
+    /// The first agent on this computer, where nobody was chosen yet.
+    fn some_coder(&self) -> Option<&Coder> {
+        self.work.coders.iter().flatten().next()
     }
 
     pub(super) fn road_view(&self, doc: &runs::Document, open: bool) -> Option<Arc<RoadView>> {
@@ -93,7 +64,8 @@ impl Shell {
         let begun =
             !road.tasks.is_empty() && (!read || (0..road.legs.len()).any(|i| item(i).is_some()));
         let today = self.today();
-        let coder = agent.road.coders.as_deref().and_then(|c| c.first());
+        let coder = self.some_coder();
+        let id = agent.key?.run;
         let legs = road.legs.iter().enumerate().map(|(i, leg)| {
             let doer = &leg.step.assignment.doer;
             let title = leg.step.title.clone().into();
@@ -103,11 +75,8 @@ impl Shell {
             let Some(item) = item(i).filter(|_| begun) else {
                 let asks = leg.code && *doer == Doer::Person;
                 let (by, who) = match (asks, coder) {
-                    (true, Some(coder)) => {
-                        let name = coder.name();
-                        (By::Agent(maker(&name)), name.into())
-                    }
-                    _ => self.by(doer),
+                    (true, Some(coder)) => self.by(&somewhere(coder), id),
+                    _ => self.by(doer, id),
                 };
                 let line = match doer {
                     Doer::Coding { folder, .. } => folder
@@ -122,7 +91,7 @@ impl Shell {
                     line,
                     loud: false,
                     stand: if begun { Stand::Dropped } else { Stand::Todo },
-                    at: RunState::Starting,
+                    at: At::Planned,
                     by,
                     who,
                     ends: false,
@@ -131,8 +100,12 @@ impl Shell {
                     made: None,
                 };
             };
-            let (stand, at) = at(item.state);
-            let (by, who) = self.by(&item.assignment.doer);
+            let at = At::of(item.state);
+            let stand = match item.state {
+                WorkState::Cancelled => Stand::Dropped,
+                _ => stand(at),
+            };
+            let (by, who) = self.by(&item.assignment.doer, item.task);
             let mine = item.assignment.doer == Doer::Person;
             let row = item
                 .run
@@ -186,9 +159,8 @@ impl Shell {
         };
         let coding = road.legs.iter().any(|leg| leg.code);
         let begun = !road.tasks.is_empty();
-        if coding && agent.road.coders.is_none() {
-            self.coders();
-            self.draw_answer(cx);
+        if coding {
+            self.find_coders(cx);
         }
         let now = (self.store.scope().0, self.store.state.attention.revision);
         let road = &mut self.connected.agent.road;
@@ -255,7 +227,7 @@ impl Shell {
     pub(super) fn on_road(&mut self, does: OnRoad, w: &mut Window, cx: &mut Context<Self>) {
         match does {
             OnRoad::Give(i, at) => {
-                self.coders();
+                self.find_coders(cx);
                 self.open_menu(crate::shell::menu::Subject::Step(i), at, w, cx)
             }
             OnRoad::Start => self.start_road(cx),
@@ -287,25 +259,19 @@ impl Shell {
             return self.on_the_way(None, true);
         }
         // Without an agent on this computer that work stays theirs.
-        let Some(coder) = self.coders().first().cloned() else {
+        let Some(coder) = self.some_coder().cloned() else {
             return self.on_the_way(Some((open, Doer::Person)), true);
         };
-        self.choose_folder(coder, open, true, cx);
+        self.choose_folder(coder, open, cx);
     }
 
     /// Where it may work is for the person to say, each time.
-    fn choose_folder(
-        &mut self,
-        coder: Coder,
-        steps: Vec<usize>,
-        begins: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn choose_folder(&mut self, coder: Coder, steps: Vec<usize>, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some(format!("Let {} work here", coder.name()).into()),
+            prompt: Some(format!("Let {} work here", coder.name).into()),
         });
         let key = self.connected.agent.key;
         cx.spawn(async move |this, cx| {
@@ -317,113 +283,42 @@ impl Shell {
                 if s.connected.agent.key != key {
                     return;
                 }
-                s.give(&coder, folder, steps, begins, cx);
+                let agent = coder.agent;
+                s.on_the_way(Some((steps, Doer::Coding { agent, folder })), true);
             });
         })
         .detach();
     }
 
-    fn give(
-        &mut self,
-        coder: &Coder,
-        folder: PathBuf,
-        steps: Vec<usize>,
-        begins: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Ok(doer) = coder.takes(folder.clone()) else {
-            return self.notice("It cannot work in that folder", cx);
-        };
-        self.connected.agent.road.folder = Some(folder);
-        self.on_the_way(Some((steps, doer)), begins);
+    /// Who does a step of the way now. Nobody, where one is still chosen.
+    pub(in crate::shell) fn on_the_way_now(
+        &self,
+        i: usize,
+    ) -> Option<(p::ResourceId, Option<Doer>)> {
+        let agent = &self.connected.agent;
+        if let Some(item) = self.task_of(i) {
+            return Some((item.task, Some(item.assignment.doer.clone())));
+        }
+        let road = agent.document.as_ref().and_then(|d| d.road.as_ref());
+        let leg = road.and_then(|road| road.legs.get(i));
+        let doer = leg.map(|leg| match self.some_coder() {
+            Some(coder) if leg.code && leg.step.assignment.doer == Doer::Person => somewhere(coder),
+            _ => leg.step.assignment.doer.clone(),
+        });
+        Some((agent.key?.run, doer))
     }
 
-    /// Everybody a step can be given to.
-    pub(in crate::shell) fn doer_menu(&self, i: usize, cx: &Context<Self>) -> Option<Menu> {
-        let doc = self.connected.agent.document.as_ref()?;
-        let leg = doc.road.as_ref()?.legs.get(i)?;
-        let now = match self.task_of(i) {
-            Some(item) => &item.assignment.doer,
-            None => &leg.step.assignment.doer,
-        };
-        let open = leg.code && *now == Doer::Person;
-        let (name, face) = self.whose();
-        let give = |id: &'static str, name: &'static str, doer: Doer| {
-            let ticked = !open && *now == doer;
-            let item = self.item(id, name, cx, move |s, _, _| {
-                s.on_the_way(Some((vec![i], doer.clone())), false)
-            });
-            if ticked {
-                item.ticked()
-            } else {
-                item
-            }
-        };
-        let mut own: Vec<MenuItem> = vec![
-            give("step-you", "You", Doer::Person).avatar(Avatar::new(name).face(face)),
-            give("step-zephium", "Zephium", Doer::Zephium).lead(crate::shell::creature::small(
-                crate::shell::creature::State::Rests,
-                size::icon_l(),
-            )),
-        ];
-        let flows = &self.store.state.attention.workflows;
-        own.extend(flows.iter().take(6).enumerate().map(|(n, (id, flow))| {
-            let id = *id;
-            self.item(("step-flow", n), flow.name.clone(), cx, move |s, _, _| {
-                s.on_the_way(Some((vec![i], Doer::Workflow(id))), false)
-            })
-            .sign(Sign::Play)
-        }));
-        let menu = Menu::new("who-does-it", size::menu_wide()).group(own);
-        let road = &self.connected.agent.road;
-        let coders = road.coders.iter().flatten();
-        let agents: Vec<_> = coders
-            .enumerate()
-            .map(|(n, coder)| {
-                let name = coder.name();
-                let mark = maker(&name).map(|maker| MakerMark::new(maker).size(size::icon_m()));
-                let folder = road.folder.clone();
-                let within = folder.as_ref().and_then(|f| f.file_name());
-                let within = within.map(|f| format!("in {}", f.to_string_lossy()));
-                let does = matches!(now, Doer::Coding { agent, .. }
-                    if Coder::of(agent).as_ref() == Some(coder));
-                let coder = coder.clone();
-                let item = self.item(("step-coder", n), name, cx, move |s, _, cx| match &folder {
-                    Some(folder) => s.give(&coder, folder.clone(), vec![i], false, cx),
-                    None => s.choose_folder(coder.clone(), vec![i], false, cx),
-                });
-                let item = match mark {
-                    Some(mark) => item.lead(mark),
-                    None => item.sign(Sign::Agent),
-                };
-                let item = match within {
-                    Some(within) => item.end(within),
-                    None => item,
-                };
-                if does {
-                    item.ticked()
-                } else {
-                    item
-                }
-            })
-            .collect();
-        if agents.is_empty() {
-            return Some(menu);
-        }
-        let mut agents = agents;
-        if road.folder.is_some()
-            && let Some(coder) = road.coders.iter().flatten().find(|c| {
-                matches!(now, Doer::Coding { agent, .. } if Coder::of(agent).as_ref() == Some(*c))
-            })
-        {
-            let coder = coder.clone();
-            agents.push(
-                self.item("step-folder", "Another folder…", cx, move |s, _, cx| {
-                    s.choose_folder(coder.clone(), vec![i], false, cx)
-                })
-                .sign(Sign::Folder),
-            );
-        }
-        Some(menu.titled("On this computer", agents))
+    pub(in crate::shell) fn steps_of_the_way(&self) -> Vec<p::PlanStep> {
+        let doc = self.connected.agent.document.as_ref();
+        let road = doc.and_then(|d| d.road.as_ref());
+        road.map(|road| road.steps()).unwrap_or_default()
+    }
+}
+
+/// One that works in a folder which is still to be chosen.
+fn somewhere(coder: &Coder) -> Doer {
+    Doer::Coding {
+        agent: coder.agent.clone(),
+        folder: PathBuf::new(),
     }
 }

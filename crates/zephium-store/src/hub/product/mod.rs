@@ -10,6 +10,7 @@ use zephium_core::product::*;
 mod canvas;
 mod edits;
 mod home;
+mod library;
 mod migrate;
 mod records;
 pub use records::{ProductEdit, RecordRows, RecordTable};
@@ -174,7 +175,7 @@ impl ProductStore {
         let version = db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .map_err(error)?;
-        if version < 69 {
+        if version < crate::migrations::LATEST {
             let backup = existing
                 .then(|| migrate::verified_copy(&db, root, profile))
                 .transpose()

@@ -34,6 +34,7 @@ mod slip;
 mod statement;
 mod tell;
 mod text_field;
+pub mod tile;
 mod todo;
 pub mod tools;
 

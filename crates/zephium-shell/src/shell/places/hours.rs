@@ -354,6 +354,10 @@ impl Shell {
         self.places.hours.site_line = Some((line.clone(), sub));
         line
     }
+    pub(in crate::shell) fn focus_minutes(&self) -> u16 {
+        self.places.hours.minutes.unwrap_or(25)
+    }
+
     pub fn start_focus(&mut self, minutes: u16, task: Option<ResourceId>, cx: &mut Context<Self>) {
         if self.store.link.private {
             return self.notice("Focus is available outside private windows", cx);

@@ -47,6 +47,10 @@ pub(super) fn projects(db: &Connection, space: SpaceId) -> Result<Vec<TaskProjec
 }
 
 const GONE: &str = "kind='task' AND trashed=1 AND task_unreadable=0";
+/// What was given away and is not over, and what of a plan is the person's turn.
+const GIVEN: &str = "SELECT a.task FROM assignments a WHERE a.state NOT IN ('done','cancelled')
+ AND (a.spec->>'$.doer'!='Person' OR a.deps!='[]' AND NOT EXISTS (SELECT 1 FROM json_each(a.deps) d
+ LEFT JOIN user_resources p ON p.id=d.value WHERE p.status IS NOT 'done' OR p.trashed=1))";
 /// How far past today the first list looks.
 const AHEAD: &str = "'+7 days'";
 
@@ -88,7 +92,8 @@ fn shown(list: TaskList) -> (String, String) {
         TaskList::Today => (
             format!(
                 "((completed=0 AND (status IN ('running','needs_you') OR day_due<=date(?2,{AHEAD})
-                    OR task_run IN (SELECT id FROM runs WHERE state IN ('running','waiting','needs_you'))))
+                    OR task_run IN (SELECT id FROM runs WHERE state IN ('running','waiting','needs_you'))
+                    OR someday=0 AND id IN ({GIVEN})))
                 OR (completed=1 AND CAST(coalesce(task_completed_at,updated_at) AS INTEGER)
                     >=unixepoch(?2,'utc')*1000))"
             ),

@@ -7,6 +7,10 @@ use zephium_core::{
 };
 
 fn before_time(db: &Connection) {
+    db.execute_batch(
+        "DROP TABLE kept_pictures; ALTER TABLE canvas_undo DROP COLUMN at; PRAGMA user_version=69;",
+    )
+    .unwrap();
     db.execute_batch("DROP TABLE remote_work; DROP TABLE stop_requests; DROP TABLE assignments; DROP TABLE planner_events; DROP TABLE work_limit; DROP INDEX run_time; DROP INDEX run_active; DROP INDEX run_long; DROP INDEX run_end; DROP INDEX run_place; DROP INDEX work_tasks; DROP INDEX work_days; DROP INDEX one_task_per_run; PRAGMA user_version=68;").unwrap();
     crate::migrations::verify_product(db).unwrap();
     db.execute_batch("DROP TABLE watches; PRAGMA user_version=67;")

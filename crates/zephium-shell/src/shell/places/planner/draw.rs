@@ -4,7 +4,7 @@ use super::super::{
 };
 use super::lines::{day, works};
 use super::*;
-use crate::shell::{creature::at_work, menu::Subject};
+use crate::shell::{creature::at_work, menu::Subject, work};
 use gpui::{
     canvas, div, prelude::FluentBuilder as _, Animation, AnimationExt as _, AnyElement, Bounds,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderImage, SharedString,
@@ -124,6 +124,20 @@ impl gpui::Render for Drag {
 
 impl Shell {
     /// Notes where `el` stands, so a menu can open under it.
+    /// The mark of a task, also while somebody else has it: only a question
+    /// is one for the person to answer.
+    pub(super) fn stand_of(&self, id: ResourceId, state: p::TaskState, ticking: bool) -> Stand {
+        let away = self.work.item(id).filter(|_| self.work.is_away(id));
+        match away.map(|item| item.state) {
+            Some(p::WorkState::Review | p::WorkState::Failed)
+                if state == p::TaskState::NeedsYou =>
+            {
+                stand(p::TaskState::Ready, ticking)
+            }
+            _ => stand(state, ticking),
+        }
+    }
+
     pub(super) fn spot(&self, key: &'static str, el: AnyElement) -> gpui::Div {
         let spots = self.places.planner.spots.clone();
         div().relative().child(el).child(
@@ -647,13 +661,16 @@ impl Shell {
                 tab(at, List::Project(project.id), &project.title, Sign::Folder)
             }))
             .child(div().h(space::s16()))
-            .child(
-                ListRow::new("agent-work", "Agent’s work")
-                    .slim(slim)
-                    .chosen(plan.runs)
-                    .on_press(act(cx, |s, w, cx| s.show_runs(w, cx)))
-                    .lead(Glyph::new(Sign::Agent).color(look.ink.secondary)),
-            )
+            // Nothing speaks of an agent before one has worked.
+            .when(plan.runs || !self.places.tasks.tasks.is_empty(), |el| {
+                el.child(
+                    ListRow::new("agent-work", "Agent’s work")
+                        .slim(slim)
+                        .chosen(plan.runs)
+                        .on_press(act(cx, |s, w, cx| s.show_runs(w, cx)))
+                        .lead(Glyph::new(Sign::Agent).color(look.ink.secondary)),
+                )
+            })
             .child(tab(LISTS.len(), done, name, sign))
     }
 
@@ -931,7 +948,24 @@ impl Shell {
                 look.ink.primary
             })
             .child(t.title.clone());
-        let doing = self.say_doing(t, false, cx);
+        let has = self.who_has(id, cx).filter(|_| !closed);
+        let (has, doing) = match has {
+            Some((at, words, mark)) => {
+                let ink = match at {
+                    work::At::Asks => look.status.wait.text,
+                    work::At::Ready => look.ink.primary,
+                    _ => look.ink.tertiary,
+                };
+                let line = div()
+                    .min_w_0()
+                    .one_line()
+                    .step(text::small())
+                    .text_color(ink)
+                    .child(words);
+                (Some(mark), Some(line.into_any_element()))
+            }
+            None => (None, self.say_doing(t, false, cx)),
+        };
         // Beside a page there is room for one of them.
         let facts = self
             .say_facts(t, two_lines, !when.is_empty(), cx)
@@ -977,26 +1011,30 @@ impl Shell {
             StandButton::new(
                 key("done"),
                 format!("Done: {}", t.title),
-                stand(state, ticking),
+                self.stand_of(id, state, ticking),
             )
             .fresh(ticking)
             .on_press(press)
             .into_any_element()
         };
-        let run = t.run.filter(|_| !closed).map(|(run, state)| {
-            let open = act(cx, move |s, w, cx| s.open_work(run, w, cx));
-            div()
-                .id(key("run"))
-                .flex_none()
-                .cursor_pointer()
-                .child(at_work(self.say_work(run, state).0))
-                .on_click(move |_, w, cx| {
-                    cx.stop_propagation();
-                    open(w, cx)
-                })
-        });
-        let waits = t.agent && run.is_none() && !closed;
-        let ends = known.is_some() || waits || run.is_some() || list == List::Trash;
+        let run = t
+            .run
+            .filter(|_| !closed && has.is_none())
+            .map(|(run, state)| {
+                let open = act(cx, move |s, w, cx| s.open_work(run, w, cx));
+                div()
+                    .id(key("run"))
+                    .flex_none()
+                    .cursor_pointer()
+                    .child(at_work(self.say_work(run, state).0))
+                    .on_click(move |_, w, cx| {
+                        cx.stop_propagation();
+                        open(w, cx)
+                    })
+            });
+        let waits = t.agent && run.is_none() && has.is_none() && !closed;
+        let ends =
+            known.is_some() || has.is_some() || waits || run.is_some() || list == List::Trash;
         let end = div()
             .flex()
             .flex_none()
@@ -1005,6 +1043,7 @@ impl Shell {
             .children(known)
             .when(waits, |el| el.child(at_work(RunState::Starting)))
             .children(run)
+            .children(has)
             .when(list == List::Trash, |el| {
                 el.child(
                     bare(key("back"), "Put back").on_press(act(cx, move |s, _, cx| {
@@ -1337,7 +1376,7 @@ impl Shell {
                 .min_w_0()
                 .one_line()
                 .child(read.join("  ·  "));
-            said = said.child(words).children(self.page_chip(cx)).child(
+            let gives = (agent || self.others_help()).then(|| {
                 Button::new("to-agent", "Give to agent")
                     .sign(Sign::Agent)
                     .help_keys(if cfg!(windows) {
@@ -1351,8 +1390,12 @@ impl Shell {
                     .on_press(act(cx, |s, _, cx| {
                         s.places.hands.tasks.to_agent = !s.places.hands.tasks.to_agent;
                         cx.notify();
-                    })),
-            );
+                    }))
+            });
+            said = said
+                .child(words)
+                .children(self.page_chip(cx))
+                .children(gives);
         } else if command.is_none()
             && let Some(chip) = self.page_chip(cx).filter(|_| plan.card.is_some())
         {

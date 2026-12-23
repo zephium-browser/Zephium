@@ -825,6 +825,11 @@ fn a_page_has_the_screen_until_it_or_the_person_ends_it() -> anyhow::Result<()> 
             s.place = Place::Open(first);
             s.put_beside(second, w, cx);
         })?;
+        // Late news from the owner would take back what these pages say.
+        bench.settle(
+            |_| true,
+            |s| s.store.state.pending.entries.is_empty() && s.waiting_edits.borrow().is_empty(),
+        )?;
         let sidebar = bench.read(|s| s.tools.kept.goal());
         assert_eq!(frame(bench, None)?, (None, false));
         // Either of two pages, and the other is still beside it afterwards.

@@ -213,13 +213,15 @@ fn asked_for(
         s.store.scope()
     })?;
     let runtime = tokio::runtime::Handle::current();
+    let product = bench.product.as_ref();
+    let product = product.ok_or_else(|| anyhow::anyhow!("no throwaway profile"))?;
     let open = CanvasEdit::Intent(Intent::Open {
         content: Open::Search(query),
         origin: Origin::Field,
     });
     let refused = |e| anyhow::anyhow!("{e:?}");
     let opened = runtime
-        .block_on(bench.product.edit(scope.0, scope.1, open))
+        .block_on(product.edit(scope.0, scope.1, open))
         .map_err(refused)?;
     let card = opened.changes.iter().find_map(|change| match change {
         zephium_core::product::Change::Card(_, id) => Some(*id),
@@ -236,7 +238,7 @@ fn asked_for(
         results,
     };
     runtime
-        .block_on(bench.product.edit(scope.0, opened.revision, finish))
+        .block_on(product.edit(scope.0, opened.revision, finish))
         .map_err(refused)?;
     bench.settle(|_| true, |s| s.card(card).is_some())?;
     let mut looks = looks(name, &subject);

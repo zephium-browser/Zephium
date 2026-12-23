@@ -40,7 +40,16 @@ pub(super) enum Go {
 /// Its title, or where it is when that only repeats whose it is.
 fn titled(source: &Source) -> SharedString {
     if !source.title.eq_ignore_ascii_case(&source.site) {
-        return source.title.clone();
+        // The site stands over it already.
+        let after = |sep: &str| {
+            let (site, rest) = source.title.split_once(sep)?;
+            let same = site.trim().eq_ignore_ascii_case(&source.site) && !rest.trim().is_empty();
+            same.then(|| SharedString::from(rest.trim().to_owned()))
+        };
+        let rest = [" - ", " – ", " | ", " · ", ": "]
+            .into_iter()
+            .find_map(after);
+        return rest.unwrap_or_else(|| source.title.clone());
     }
     let place = source.url.as_ref().and_then(|url| {
         let (_, rest) = url.split_once("://")?;

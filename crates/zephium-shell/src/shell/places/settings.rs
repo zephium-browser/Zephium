@@ -385,7 +385,7 @@ impl Shell {
         view.settings.value.values.get(&what).cloned()
     }
 
-    pub(super) fn is_on(&self, what: P, otherwise: bool) -> bool {
+    pub(in crate::shell) fn is_on(&self, what: P, otherwise: bool) -> bool {
         match self.value(what) {
             Some(V::Switch(on)) => on,
             _ => otherwise,

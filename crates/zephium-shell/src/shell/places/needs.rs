@@ -9,11 +9,12 @@ use zephium_ui::parts::{ButtonKind, RunState, Tone, Turning};
 use zephium_ui::sign::Sign;
 
 use super::{Panel, PlaceIntent, TaskState};
-use crate::model::{CardId, ResourceId, SpaceId};
+use crate::model::{CardId, ResourceId, SpaceId, WorkspaceId};
 use crate::shell::ask::{self, Question};
 use crate::shell::connect::agent;
 use crate::shell::downloads::{DownloadIntent, Got};
 use crate::shell::flow::FlowIntent;
+use crate::shell::work::At;
 use crate::shell::Shell;
 
 /// Something an agent would like to remember. Nothing is kept until the
@@ -28,11 +29,13 @@ pub struct Suggestion {
     pub holds: SharedString,
     /// A page to watch for a task rather than something to know.
     pub watches: bool,
+    /// A few tasks in an order, and who would do each.
+    pub steps: Vec<zephium_core::product::PlanStep>,
 }
 
 /// What a button on a line of the bell does.
 #[derive(Clone)]
-pub(super) enum Act {
+pub(in crate::shell) enum Act {
     Flow(FlowIntent),
     Open(ResourceId),
     Page(CardId),
@@ -40,6 +43,8 @@ pub(super) enum Act {
     Refuse(CardId, u64),
     Download(DownloadIntent),
     Decide(ResourceId, bool),
+    /// Lets a plan begin as it stands now.
+    Begin(ResourceId),
     /// The person's own task, in the list of all.
     Task(ResourceId),
     Tick(ResourceId),
@@ -57,20 +62,26 @@ pub(super) enum Act {
 }
 
 /// One line of the bell.
-pub(super) struct Need {
+pub(in crate::shell) struct Need {
     pub key: SharedString,
     pub sign: Sign,
     pub tone: Tone,
     /// The agent that says it, in place of the sign.
     pub by: Option<RunState>,
+    /// The run it is about.
+    pub run: Option<ResourceId>,
     pub asks: SharedString,
     pub means: SharedString,
     pub facts: Vec<(&'static str, SharedString)>,
     /// When it was and what it belongs to.
     pub about: SharedString,
+    /// The workspace it is asked in.
+    pub place: Option<WorkspaceId>,
     /// In reading order; the last is the safe one or the plain next step.
     pub answers: Vec<(SharedString, ButtonKind, Act)>,
     pub waits: bool,
+    /// The plan that stands under it.
+    pub plan: Option<ResourceId>,
     pub opens: Option<Act>,
     pub more: Vec<(Sign, &'static str, Act)>,
     /// Takes it off the list without doing anything else.
@@ -84,12 +95,15 @@ impl Need {
             sign,
             tone: Tone::Plain,
             by: None,
+            run: None,
             asks: asks.into(),
             means: "".into(),
             facts: vec![],
             about: "".into(),
+            place: None,
             answers: vec![],
             waits: false,
+            plan: None,
             opens: None,
             more: vec![],
             leaves: None,
@@ -99,7 +113,8 @@ impl Need {
 
 /// What it belongs to, after the space it is in where that is another one.
 fn named(name: Option<SharedString>, space: Option<SharedString>) -> SharedString {
-    let parts: Vec<_> = [space, name].into_iter().flatten().collect();
+    let parts = [space, name].into_iter().flatten();
+    let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
     parts.join(" · ").into()
 }
 
@@ -107,27 +122,17 @@ fn named(name: Option<SharedString>, space: Option<SharedString>) -> SharedStrin
 pub(in crate::shell) struct DayNeed {
     key: SharedString,
     pub sign: Sign,
-    pub tone: Tone,
     pub asks: SharedString,
     pub about: SharedString,
 }
 
-impl Shell {
-    pub(in crate::shell) fn day_needs(&self) -> Vec<DayNeed> {
-        // What an answer would mean is said where it is given.
-        let short = |need: Need| DayNeed {
-            sign: need.sign,
-            tone: need.tone,
-            asks: need.asks,
-            about: if need.about.is_empty() || need.key.starts_with("remember-") {
-                need.means
-            } else {
-                need.about
-            },
-            key: need.key,
-        };
-        self.needs().into_iter().map(short).collect()
+impl DayNeed {
+    pub fn key(&self) -> &SharedString {
+        &self.key
     }
+}
+
+impl Shell {
     pub(in crate::shell) fn day_changes(&self) -> Vec<DayNeed> {
         self.findings()
             .into_iter()
@@ -137,7 +142,6 @@ impl Shell {
                 DayNeed {
                     key: format!("watch-{}-{}", r.key.task, f.id).into(),
                     sign: Sign::Show,
-                    tone: Tone::Plain,
                     asks: format!("{title} {change}").into(),
                     about: details.into(),
                 }
@@ -145,29 +149,21 @@ impl Shell {
             .collect()
     }
 
-    /// Goes to where this is answered: the work or the page itself, else the
-    /// list of everything that waits.
-    pub(in crate::shell) fn go_to_need(
+    /// Shows what a watched page brought.
+    pub(in crate::shell) fn open_change(
         &mut self,
-        need: &DayNeed,
+        change: &SharedString,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        if need.key.starts_with("watch-")
-            && let Some((key, id)) = self
-                .findings()
-                .into_iter()
-                .take(3)
-                .find(|(r, f)| format!("watch-{}-{}", r.key.task, f.id) == need.key.as_ref())
-                .map(|(r, f)| (r.key, f.id.clone()))
-        {
-            return self.read_finding(key, &id, true, window, cx);
-        }
-        let mut needs = self.needs().into_iter();
-        let there = needs.find(|known| known.key == need.key);
-        match there.and_then(|mut known| known.answers.pop()) {
-            Some((_, _, act @ (Act::Open(_) | Act::Page(_)))) => self.need_act(&act, window, cx),
-            _ => self.bring(Panel::Needs, cx),
+        let there = self
+            .findings()
+            .into_iter()
+            .take(3)
+            .find(|(r, f)| format!("watch-{}-{}", r.key.task, f.id) == change.as_ref())
+            .map(|(r, f)| (r.key, f.id.clone()));
+        if let Some((key, id)) = there {
+            self.read_finding(key, &id, true, window, cx);
         }
     }
 
@@ -227,7 +223,7 @@ impl Shell {
     }
 
     /// Goes to an agent's work: to its question where it has one.
-    pub(super) fn open_work(
+    pub(in crate::shell) fn open_work(
         &mut self,
         run: ResourceId,
         window: &mut gpui::Window,
@@ -291,6 +287,7 @@ impl Shell {
             );
             let about = Some(stop.command.clone()).filter(|c| !c.is_empty());
             needs.push(Need {
+                place: self.workspace(),
                 tone: stop.kind.tone(),
                 about: about
                     .or_else(|| self.running.as_ref().map(|run| run.view.asked.clone()))
@@ -356,6 +353,7 @@ impl Shell {
             needs.push(Need {
                 tone: Tone::Wait,
                 by: Some(RunState::Waiting),
+                place: key.scope().workspace,
                 about: named(task.map(|t| t.title.clone()), space),
                 means: "It goes on as soon as you can see the page.".into(),
                 opens: Some(shows.clone()),
@@ -372,31 +370,54 @@ impl Shell {
             if !failed && task.state != TaskState::Waiting || self.answers_here(task.id) {
                 continue;
             }
+            // Its run says the same, with the words of who does it.
+            if !task.run && self.work.is_away(task.id) {
+                continue;
+            }
+            let job = self.job_of(task.id).filter(|job| job.at == At::Asks);
+            let asked = job.as_ref().map(|job| job.line.clone());
+            let asked = asked.filter(|line| !line.is_empty()).or_else(|| {
+                let run = self.store.state.runs.entries.get(&task.id)?;
+                agent::asks(run)
+            });
+            let elsewhere = job.filter(|_| self.runs_elsewhere(task.id));
+            let home = named(
+                task.workspace.as_ref().map(|(_, name)| name.clone()),
+                task.space.clone(),
+            );
+            let (asks, about, means) = match asked {
+                Some(asked) if !failed => (
+                    asked,
+                    named(Some(home), Some(task.title.clone())),
+                    elsewhere.map_or_else(
+                        || "".into(),
+                        |job| format!("Answer it in {}.", job.doer.name()).into(),
+                    ),
+                ),
+                _ if !task.detail.is_empty() => (task.title.clone(), home, task.detail.clone()),
+                _ => (
+                    task.title.clone(),
+                    home,
+                    "It stopped at a step only you can allow. Open it to see the step.".into(),
+                ),
+            };
             needs.push(Need {
+                place: task.workspace.as_ref().map(|(id, _)| *id),
                 tone: if failed { Tone::Bad } else { Tone::Wait },
                 by: Some(if failed {
                     RunState::Failed
                 } else {
                     RunState::Waiting
                 }),
-                about: named(
-                    task.workspace.as_ref().map(|(_, name)| name.clone()),
-                    task.space.clone(),
-                ),
-                means: if task.detail.is_empty() {
-                    let run = self.store.state.runs.entries.get(&task.id);
-                    run.and_then(|run| agent::asks(run)).unwrap_or_else(|| {
-                        "It stopped at a step only you can allow. Open it to see the step.".into()
-                    })
-                } else {
-                    task.detail.clone()
-                },
+                run: Some(task.id),
+                about,
+                means,
                 opens: Some(Act::Open(task.id)),
                 answers: vec![("Open".into(), ButtonKind::Usual, Act::Open(task.id))],
                 ..Need::new(
                     format!("task-{}", task.id),
                     if failed { Sign::Wrong } else { Sign::Agent },
-                    task.title.clone(),
+                    asks,
                 )
             });
         }
@@ -425,7 +446,34 @@ impl Shell {
                 )
             });
         }
-        needs.extend(self.places.suggestions.iter().map(|s| Need {
+        let (plans, known): (Vec<_>, Vec<_>) = self
+            .places
+            .suggestions
+            .iter()
+            .partition(|s| !s.steps.is_empty());
+        needs.extend(plans.into_iter().map(|s| {
+            let steps = self.plan_steps(s.id).unwrap_or(&s.steps);
+            let titles = steps.iter().map(|step| step.title.as_str());
+            let titles: Vec<_> = titles.collect();
+            let mut need = Need::new(
+                format!("plan-{}", s.id),
+                Sign::Task,
+                if steps.len() == 1 {
+                    "Shall this begin?".into()
+                } else {
+                    format!("Shall these {} begin?", steps.len())
+                },
+            );
+            need.means = titles.join(" · ").into();
+            need.plan = Some(s.id);
+            need.place = self.workspace();
+            need.answers = vec![
+                ("Not now".into(), ButtonKind::Bare, Act::Decide(s.id, false)),
+                ("Begin".into(), ButtonKind::Usual, Act::Begin(s.id)),
+            ];
+            need
+        }));
+        needs.extend(known.into_iter().map(|s| Need {
             means: {
                 match (s.watches, s.holds.is_empty()) {
                     (true, true) => "May Zephium watch this?".into(),
@@ -452,7 +500,7 @@ impl Shell {
         needs
     }
 
-    pub(super) fn need_act(
+    pub(in crate::shell) fn need_act(
         &mut self,
         act: &Act,
         window: &mut gpui::Window,
@@ -479,6 +527,7 @@ impl Shell {
                 window,
                 cx,
             ),
+            Act::Begin(id) => self.begin_plan(*id, window, cx),
             Act::Task(id) => {
                 self.ring(Some(*id), cx);
                 self.open_pin(*id, window, cx);

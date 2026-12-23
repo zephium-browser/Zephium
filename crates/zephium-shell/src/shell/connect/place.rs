@@ -56,7 +56,20 @@ impl Shell {
         let state = &self.store.state;
         Some(match &pending.proposal {
             // It stands with the answer it belongs to, and is started there.
-            records::Proposal::Plan(_) => return None,
+            records::Proposal::Plan(_) if pending.client.is_none() => return None,
+            records::Proposal::Plan(steps) => Suggestion {
+                id: pending.id,
+                text: steps
+                    .iter()
+                    .map(|s| s.title.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+                    .into(),
+                from: "".into(),
+                holds: "".into(),
+                watches: false,
+                steps: steps.clone(),
+            },
             records::Proposal::Learn(l) => Suggestion {
                 id: pending.id,
                 text: l.text.clone().into(),
@@ -70,6 +83,7 @@ impl Shell {
                     ),
                 },
                 watches: false,
+                steps: vec![],
             },
             records::Proposal::Watch(start) => Suggestion {
                 id: pending.id,
@@ -77,6 +91,7 @@ impl Shell {
                 from: start.source_name().into(),
                 holds: "Checks public pages only".into(),
                 watches: true,
+                steps: vec![],
             },
             records::Proposal::Check(check) => Suggestion {
                 id: pending.id,
@@ -91,6 +106,7 @@ impl Shell {
                     .unwrap_or_default(),
                 holds: "".into(),
                 watches: true,
+                steps: vec![],
             },
         })
     }
@@ -191,6 +207,7 @@ impl Shell {
 
     pub(in crate::shell) fn project_places(&mut self, cx: &mut Context<Self>) {
         self.refresh_today_badge(cx);
+        self.refresh_work(cx);
         self.outcome_pictures(cx);
         self.ring_again(cx);
         let date = self.today();
@@ -551,7 +568,10 @@ impl Shell {
                 }
             }
             Teach(words) => self.teach_fact(words.clone()),
-            Decide { suggestion, keep } => self.decide(*suggestion, *keep),
+            Decide { suggestion, keep } => {
+                self.work.drafts.remove(suggestion);
+                self.decide(*suggestion, *keep)
+            }
             OpenTask(id) => {
                 let Some((_, workspace)) = self.store.state.attention.tasks.get(id) else {
                     return;

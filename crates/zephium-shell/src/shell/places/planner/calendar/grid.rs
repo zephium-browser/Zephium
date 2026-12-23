@@ -23,18 +23,25 @@ fn inset() -> Pixels {
 }
 
 impl Grid {
-    pub(super) fn new(room: Pixels, days: i32) -> Self {
+    /// `own` is the part of the room that is the person's.
+    pub(super) fn new(room: Pixels, days: i32, own: f32) -> Self {
         let gutter = text::caption().size * 3.6;
         // A name still reads in the narrowest column.
         let least = size::table_row() * 1.8;
+        let column = ((room - gutter) * own / days as f32).max(least);
         Self {
             gutter,
-            column: ((room - gutter) / days as f32).max(least),
+            column,
             days,
+            others: if own < 1. {
+                room - gutter - column
+            } else {
+                Pixels::ZERO
+            },
         }
     }
     pub(super) fn width(&self) -> Pixels {
-        self.gutter + self.column * self.days as f32
+        self.gutter + self.column * self.days as f32 + self.others
     }
     fn left(&self, day: i32) -> Pixels {
         self.gutter + self.column * day as f32
@@ -185,11 +192,12 @@ impl Shell {
         let mut sheet = div().absolute().inset_0();
         for h in 0..=24u16 {
             let top = inset() + y(h * HOUR);
+            // What others do lies on no lines of its own.
             sheet = sheet.child(
                 div()
                     .absolute()
                     .left(grid.gutter)
-                    .right_0()
+                    .right(grid.others)
                     .top(top)
                     .h(line::edge())
                     .bg(look.guide),
@@ -550,7 +558,7 @@ impl Shell {
         let grid = cal.grid;
         let today = self.today();
         let first = cal.start();
-        let current = cal.shows(today).then(now);
+        let current = cal.shows(today).then(|| self.minute_now());
         let findings = self.calendar_findings(first, cal.days());
         let rounds = self.places.hours.under_way(today);
         let held = cal.hold.filter(|h| h.moved);
@@ -651,7 +659,13 @@ impl Shell {
             }
         }
         let current_day = today.epoch_days() - first.epoch_days();
-        let high = y(DAY) + inset() * 2.;
+        // What others do keeps its words below the line, also at midnight.
+        let after = if grid.others > Pixels::ZERO {
+            height() * 2.
+        } else {
+            Pixels::ZERO
+        };
+        let high = y(DAY) + inset() * 2. + after;
         let mut layer = div()
             .id("hours-sheet")
             .relative()
@@ -660,6 +674,10 @@ impl Shell {
             .h(high)
             .child(self.hour_lines(grid, current, cx))
             .children(blocks)
+            .children(
+                (grid.others > Pixels::ZERO)
+                    .then(|| self.render_threads(cal, (grid.left(1), grid.others), inset(), cx)),
+            )
             .children(current.map(|m| self.now_line(grid, current_day, m, cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -871,7 +889,7 @@ impl Shell {
             })
             .child(
                 div()
-                    .flex_1()
+                    .flex_grow(1.)
                     .min_w_0()
                     .one_line()
                     .step(if chip { text::small() } else { text::label() })

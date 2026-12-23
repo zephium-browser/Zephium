@@ -49,12 +49,12 @@ impl Shell {
                 .canvas
                 .closed
                 .iter()
-                .filter(|(_, _, title)| closed || title.to_lowercase().contains(&lower))
+                .filter(|page| closed || page.title.to_lowercase().contains(&lower))
                 .take(if words.is_empty() { 2 } else { 8 })
-                .map(|(id, rev, title)| Row {
-                    pick: Pick::Reopen(*id, *rev),
+                .map(|page| Row {
+                    pick: Pick::Reopen(page.card, page.revision),
                     lead: Lead::Sign(Sign::Clock),
-                    name: title.clone().into(),
+                    name: page.title.clone().into(),
                     detail: "Recently closed".into(),
                     tag: None,
                 });

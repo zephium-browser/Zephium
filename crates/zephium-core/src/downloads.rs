@@ -261,6 +261,13 @@ pub enum DownloadCall {
     Reveal {
         id: String,
     },
+    /// Where a finished file lies, once it is seen to be that file. Only the
+    /// host asks: a window never learns a path.
+    #[serde(skip)]
+    #[specta(skip)]
+    Locate {
+        id: String,
+    },
     Forget {
         id: String,
     },
@@ -294,6 +301,7 @@ impl DownloadCall {
             | Self::Discard { id }
             | Self::Open { id }
             | Self::Reveal { id }
+            | Self::Locate { id }
             | Self::Forget { id } => canonical_id(id),
             Self::ClearSince { since } => *since > 0,
             _ => true,
@@ -551,6 +559,9 @@ pub enum DownloadResponse {
     #[serde(skip)]
     #[specta(skip)]
     Restart(RetryAddress),
+    #[serde(skip)]
+    #[specta(skip)]
+    Located(PathBuf),
     Updates {
         entries: Vec<DownloadView>,
         removed: Vec<String>,

@@ -549,7 +549,7 @@ impl Shell {
                     StandButton::new(
                         "opened-done",
                         format!("Done: {}", e.task.title),
-                        draw::stand(e.task.state, ticking),
+                        self.stand_of(id, e.task.state, ticking),
                     )
                     .fresh(ticking)
                     .on_press(act(cx, move |s, _, cx| s.tick_task(id, done, cx))),
@@ -793,7 +793,9 @@ impl Shell {
             .rows()
             .iter()
             .find(|r| r.id == e.task.id);
-        if let Some((run, state)) = row.and_then(|r| r.run) {
+        if let Some(line) = self.who_line(e.task.id, cx) {
+            about.push(line);
+        } else if let Some((run, state)) = row.and_then(|r| r.run) {
             let (mark, doing) = self.say_work(run, state);
             let go = match mark {
                 RunState::Waiting => "Answer",
@@ -844,6 +846,14 @@ impl Shell {
                     .picture(state.size(size::icon_s() - space::s2())),
             ),
         )];
+        parts.push((
+            TaskMenu::Who(id),
+            self.who_chip(id, cx).map(|chip| {
+                let menu = TaskMenu::Who(id);
+                chip.on(self.menu_subject(cx) == Some(Subject::Task(menu)))
+                    .on_press(open(menu))
+            }),
+        ));
         let when = match (t.due, &t.due_time) {
             (Some(day), Some(time)) => Some(format!("{} {time}", words::say_day(day, today))),
             (Some(day), None) => Some(words::say_day(day, today)),
@@ -879,7 +889,10 @@ impl Shell {
         let labels = t.plan.labels.iter().map(|l| format!("#{l}"));
         let labels = labels.collect::<Vec<_>>().join(" ");
         parts.push((menu, (!labels.is_empty()).then(|| chip(menu, labels))));
-        let whole = parts.iter().all(|(_, chip)| chip.is_some());
+        let known = |(menu, chip): &(TaskMenu, Option<Chip>)| {
+            chip.is_some() || matches!(menu, TaskMenu::Who(_))
+        };
+        let whole = parts.iter().all(known);
         for (menu, chip) in parts {
             match chip {
                 Some(chip) => facts = facts.child(self.spot(menu.key(), chip.into_any_element())),
@@ -900,15 +913,19 @@ impl Shell {
         facts
             .child(div().flex_1())
             .when(
-                row.is_some_and(|r| r.run.is_none()) && t.state == p::TaskState::Ready,
+                row.is_some_and(|r| r.run.is_none())
+                    && t.state == p::TaskState::Ready
+                    && t.repeat.is_none()
+                    && self.work.item(id).is_none()
+                    && self.others_help(),
                 |el| {
-                    el.child(
-                        Button::new("give", "Give to agent")
-                            .size(ButtonSize::Small)
-                            .kind(ButtonKind::Bare)
-                            .sign(Sign::Agent)
-                            .on_press(act(cx, move |s, w, cx| s.give_task(id, w, cx))),
-                    )
+                    let who = TaskMenu::Who(id);
+                    let give = Button::new("give", "Give it to…")
+                        .size(ButtonSize::Small)
+                        .kind(ButtonKind::Bare)
+                        .sign(Sign::Person)
+                        .on_press(open(who));
+                    el.child(self.spot(who.key(), give.into_any_element()))
                 },
             )
             .child(self.spot(

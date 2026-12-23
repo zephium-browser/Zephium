@@ -13,8 +13,7 @@ use std::sync::Arc;
 use zephium_canvas::model::Point;
 use zephium_host::cards::runs::{Block, Fate, Layout, Output, Part, Section, Source};
 
-use zephium_ui::maker::Maker;
-use zephium_ui::parts::{RunState, Stand, Turning};
+use zephium_ui::parts::Stand;
 
 use super::super::answer::road::{By, LegView, Made, RoadView};
 use super::super::answer::{self, AnswerView, Hit, Now, QuestionCard, RunView};
@@ -179,27 +178,30 @@ fn way(road: &serde_json::Value, s: &Shell) -> Option<Arc<RoadView>> {
         .filter(|legs| !legs.is_empty())?
         .iter()
         .map(|leg| {
-            let (by, who) = match leg["by"].as_str().unwrap_or_default() {
-                "you" => (By::You(s.whose().0, s.whose().1), "You"),
-                "codex" => (By::Agent(Some(Maker::OpenAi)), "Codex"),
-                "claude code" => (By::Agent(Some(Maker::Anthropic)), "Claude Code"),
-                _ => (By::Zephium, "Zephium"),
+            let doer = match leg["by"].as_str().unwrap_or_default() {
+                "codex" => work::Doer::Agent("Codex".into()),
+                "claude code" => work::Doer::Agent("Claude Code".into()),
+                _ => work::Doer::Zephium,
+            };
+            let (by, who) = match leg["by"].as_str() {
+                Some("you") => (By::You(s.whose().0, s.whose().1), "You".into()),
+                _ => (By::Other(s.doer_face(&doer)), doer.name()),
             };
             let (stand, at) = match leg["at"].as_str().unwrap_or_default() {
-                "done" => (Stand::Done, RunState::Done),
-                "works" => (Stand::Doing, RunState::Working(Turning::Going)),
-                "asks" => (Stand::Waiting, RunState::Waiting),
-                _ => (Stand::Todo, RunState::Starting),
+                "done" => (Stand::Done, work::At::Done),
+                "works" => (Stand::Doing, work::At::Working),
+                "asks" => (Stand::Waiting, work::At::Asks),
+                _ => (Stand::Todo, work::At::Planned),
             };
             let made = &leg["made"];
             LegView {
                 title: said(&leg["title"]),
                 line: said(&leg["line"]),
-                loud: at == RunState::Waiting,
+                loud: at == work::At::Asks,
                 stand,
                 at,
                 by,
-                who: who.into(),
+                who,
                 ends: who == "You" && !stand.closed(),
                 opens: false,
                 makes: said(&leg["makes"]),
@@ -224,12 +226,12 @@ fn offered(road: &RoadView) -> RoadView {
     road.begun = false;
     for leg in &mut road.legs {
         leg.stand = Stand::Todo;
-        leg.at = RunState::Starting;
+        leg.at = work::At::Planned;
         leg.loud = false;
         leg.ends = false;
         leg.made = None;
-        leg.line = match leg.by {
-            By::Agent(_) => "In a folder you choose".into(),
+        leg.line = match leg.who.as_ref() {
+            "Codex" | "Claude Code" => "In a folder you choose".into(),
             _ => "".into(),
         };
     }

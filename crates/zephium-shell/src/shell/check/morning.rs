@@ -109,8 +109,18 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, _, cx| s.show_panel(Some(Panel::Needs), cx))?;
         self.pause(400).await;
         self.picture("bell", None).await?;
-        self.locate_again().await?;
-        let done = self.located()?;
+        ensure!(
+            self.wait("nothing says it twice", |s| s.notices.quiet())
+                .await?
+        );
+        self.update(|s, _, cx| {
+            s.places.answer.set(None);
+            cx.notify();
+        })?;
+        self.pause(300).await;
+        let done = self
+            .update(|s, _, _| s.places.answer.take())?
+            .context("the answer is not on screen")?;
         self.click(done).await?;
         ensure!(
             self.wait("answered from the bell", |s| s.first_due() != Some(id)
@@ -139,6 +149,9 @@ impl<H: Capture> Check<'_, H> {
         let is = |time: &str, long: u32| (Some(time.to_owned()), Some(long));
         let below = |p: gpui::Point<gpui::Pixels>, by: f32| gpui::point(p.x, p.y + gpui::px(by));
 
+        // At night noon is far below.
+        self.update(|s, _, cx| s.bring_hour(12 * 60, cx))?;
+        self.pause(200).await;
         let way = [
             self.hour_at(12 * 60 + 1)?,
             self.hour_at(12 * 60 + 40)?,

@@ -405,6 +405,12 @@ impl Surfaces {
             .as_ref()
             .is_some_and(|m| m.borrow_mut().adopt(child, id))
     }
+    /// Where the page goes once it shows this address.
+    pub fn return_to(&self, id: CardId, url: String, at: zephium_core::product::PagePosition) {
+        if let Some(main) = &self.main {
+            main.borrow_mut().return_to(id, url, at);
+        }
+    }
     pub fn navigate(&self, id: CardId, url: &str) -> bool {
         self.main
             .as_ref()

@@ -43,6 +43,8 @@ pub struct Downloading {
     pub got: Got,
     /// Came over a connection that is not encrypted.
     pub insecure: bool,
+    /// When it was begun, in Unix seconds.
+    pub at: i64,
 }
 
 /// What the person asked of a download.
@@ -61,7 +63,7 @@ pub enum DownloadIntent {
 
 impl EventEmitter<DownloadIntent> for Shell {}
 
-fn size(bytes: u64) -> String {
+pub(super) fn size(bytes: u64) -> String {
     const MB: f64 = 1_000_000.;
     let b = bytes as f64;
     if b >= 1000. * MB {
@@ -499,6 +501,7 @@ mod tests {
             total: Some(18_000_000),
             got: Got::Coming,
             insecure: false,
+            at: 0,
         };
         assert_eq!(status(&d), "4.2 MB of 18 MB");
         d.total = None;

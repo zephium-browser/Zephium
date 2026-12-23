@@ -121,3 +121,43 @@ def drive(out):
     finally:
         (out / "outside-done").touch()
     return z.results
+
+
+def evening(out):
+    """Several programs take what the person gave them, and say how it goes."""
+    def when(name):
+        while not (out / name).exists():
+            time.sleep(0.2)
+        return (out / name).read_text()
+
+    z = Terminal(out, when("evening-ready"))
+    try:
+        *names, place = when("evening-names").splitlines()
+        where = ("--in", place)
+        for name in names:
+            z("plan", *where, name=name)
+        (out / "evening-in").touch()
+        when("evening-given")
+        ends = {}
+        for line in when("evening-lines").splitlines():
+            title, doing, state, last = line.split("\t")
+            ends[title] = (doing, state, last)
+        taken = set()
+        for name in names:
+            for row in z("plan", *where, name=name).splitlines():
+                title = next((t for t in ends if t in row), None)
+                if "offered" not in row or title is None:
+                    continue
+                doing, state, last = ends[title]
+                run = z("take", row.split()[0], *where, name=name).splitlines()[-1].split()[0]
+                z("report", "working", doing, "--run", run, *where, name=name)
+                if state != "working":
+                    z("report", state, last, "--run", run, *where, name=name)
+                taken.add(title)
+        z.check("every program took its own", taken == set(ends))
+    except (AssertionError, IndexError, StopIteration, TypeError, ValueError, subprocess.SubprocessError) as why:
+        print("SEEN evening", str(why)[:200], flush=True)
+        z.check("evening errands", False)
+    finally:
+        (out / "evening-done").touch()
+    return z.results

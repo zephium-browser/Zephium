@@ -102,7 +102,7 @@ impl Shell {
     /// One row that says it all, and starts or pauses it.
     fn focus_line_of(&self, open: bool, whole: bool, cx: &Context<Self>) -> AnyElement {
         let look = cx.look();
-        let minutes = self.places.hours.minutes.unwrap_or(25);
+        let minutes = self.focus_minutes();
         let running = self.places.hours.running.is_some();
         let (name, about, left) = match &self.places.hours.running {
             Some(r) => {

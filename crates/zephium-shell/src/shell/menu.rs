@@ -7,6 +7,7 @@ use gpui::{
 use zephium_ui::parts::sidebar::RowKey;
 use zephium_ui::parts::{menu_at, Flyout, Menu, MenuItem};
 
+use super::places::planner::who::Whose;
 use super::Shell;
 use crate::model::CardId;
 
@@ -23,6 +24,10 @@ pub(super) enum Subject {
     Note(crate::model::ResourceId),
     /// All of the notes.
     Notes,
+    /// A page of the history.
+    Visit(i64),
+    /// A bookmark or a folder of them.
+    Kept(i64),
     /// Something of a task, or of its list.
     Task(super::places::planner::TaskMenu),
     /// Who does a step on the way there.
@@ -129,8 +134,12 @@ impl Shell {
             Subject::Extension(id) => self.extension_menu(id, cx),
             Subject::Note(id) => self.render_note_menu(id, cx),
             Subject::Notes => self.render_notes_menu(cx),
+            Subject::Visit(id) => self.render_visit_menu(id, cx),
+            Subject::Kept(id) => self.render_kept_menu(id, cx),
             Subject::Task(menu) => self.render_task_menu(menu, cx),
-            Subject::Step(i) => self.doer_menu(i, cx),
+            Subject::Step(i) => self
+                .on_the_way_now(i)
+                .map(|_| self.who_menu(Whose::Way(i), cx)),
         }?;
         let element = menu_at(&flyout, menu, window, cx);
         if element.is_none() {

@@ -11,7 +11,8 @@ pub(super) struct Bench {
     pub(super) window: AnyWindowHandle,
     /// Puts things in the store that a window may not ask for.
     #[cfg(test)]
-    pub(super) product: zephium_host::product::Fixture,
+    /// None where the profile is kept as a person's own.
+    pub(super) product: Option<zephium_host::product::Fixture>,
 }
 
 impl Bench {
@@ -80,6 +81,8 @@ pub(super) struct Stage {
     pub(super) high: f32,
     pub(super) look: zephium_ui::Appearance,
     pub(super) renderer: Renderer,
+    /// Its profile keeps what a person's own does, as history.
+    pub(super) kept: bool,
 }
 
 impl Default for Stage {
@@ -89,6 +92,7 @@ impl Default for Stage {
             high: 820.,
             look: zephium_ui::Appearance::Light,
             renderer: || Ok(None),
+            kept: false,
         }
     }
 }
@@ -106,15 +110,17 @@ pub(super) fn run_on(
         .enable_all()
         .build()?;
     let _guard = runtime.enter();
-    let (directory, _temp) = ProfileDirectory::throwaway()?;
+    let (mut directory, temp) = ProfileDirectory::throwaway()?;
+    if stage.kept {
+        drop(directory);
+        directory = ProfileDirectory::open(temp.path().to_owned())?;
+    }
     let profile = runtime.block_on(Profile::prepare(directory))?;
     let (product, writer) = runtime
         .block_on(Product::connect(&profile))
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     #[cfg(test)]
-    let fixture = profile
-        .fixture()
-        .ok_or_else(|| anyhow::anyhow!("no throwaway profile"))?;
+    let fixture = profile.fixture();
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_text_system(),
         std::sync::Arc::new(zephium_ui::Assets),

@@ -1,5 +1,6 @@
 //! The engine owns file identities, recovery and publication. Only ids and
 //! revisions cross the window boundary.
+pub mod files;
 use crate::{
     cards::Event,
     owner::{Feed, Owner, Receipt, Result, STALE},
@@ -30,6 +31,8 @@ pub struct Library {
     owner: Owner<Request, Downloads>,
     notify: tokio::sync::mpsc::Sender<()>,
     task: tokio::task::JoinHandle<()>,
+    native: crate::profiles::Native,
+    partition: Partition,
 }
 impl Library {
     pub fn feed(&self) -> Feed<Downloads> {
@@ -57,6 +60,7 @@ impl Library {
         self.owner.drain().await && settled
     }
     pub(crate) fn new(native: crate::profiles::Native, partition: Partition) -> Self {
+        let own = native.clone();
         let owner = Owner::new(Downloads::default(), move |req: Request, old| {
             let (engine, events) = native.get().ok_or("Downloads aren’t ready.")?;
             let engine = engine.upgrade().ok_or(crate::owner::CLOSED)?;
@@ -128,6 +132,8 @@ impl Library {
             owner,
             notify,
             task,
+            native: own,
+            partition,
         }
     }
 }

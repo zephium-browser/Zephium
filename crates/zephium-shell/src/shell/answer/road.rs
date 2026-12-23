@@ -1,16 +1,14 @@
 //! The way there that an answer comes with: its steps, who does each, and
 //! the places of what they make.
 
-use zephium_ui::maker::{Maker, MakerMark};
 use zephium_ui::parts::answer::{self as look, Act, WHO};
 use zephium_ui::parts::found::Scale;
-use zephium_ui::parts::{Avatar, Face, Handler, RunState, Stand};
-use zephium_ui::sign::{Glyph, Sign};
+use zephium_ui::parts::{Avatar, Face, Handler, Stand};
 use zephium_ui::tokens::{space, text, Look};
 
 use super::layer::Sight;
 use super::*;
-use crate::shell::creature;
+use crate::shell::work::{self, At};
 use gpui::Pixels;
 
 /// Who does a step.
@@ -18,11 +16,8 @@ use gpui::Pixels;
 pub enum By {
     /// Their name, and what they are known by.
     You(SharedString, Face),
-    Zephium,
-    /// Another agent, by its maker.
-    Agent(Option<Maker>),
-    /// Something that was recorded once.
-    Workflow,
+    /// Anybody else.
+    Other(work::Face),
 }
 
 /// What a step made, as it is seen before it is opened.
@@ -41,7 +36,7 @@ pub struct LegView {
     /// The line is for the person to act on.
     pub loud: bool,
     pub stand: Stand,
-    pub at: RunState,
+    pub at: At,
     pub by: By,
     pub who: SharedString,
     /// One press ends it: it is theirs, or waits for their look.
@@ -98,17 +93,7 @@ impl LegView {
                 .face(face.clone())
                 .size(size)
                 .into_any_element(),
-            By::Zephium => creature::works(self.at, s.at(side * 1.2)),
-            _ if self.at == RunState::Failed => creature::works(self.at, size),
-            By::Agent(Some(maker)) => MakerMark::new(*maker).size(size).into_any_element(),
-            By::Agent(None) => Glyph::new(Sign::Agent)
-                .size(size)
-                .color(look.ink.secondary)
-                .into_any_element(),
-            By::Workflow => Glyph::new(Sign::Play)
-                .size(size)
-                .color(look.ink.secondary)
-                .into_any_element(),
+            By::Other(face) => work::mark(face, self.at, size, look),
         }
     }
 }
@@ -131,7 +116,7 @@ impl AnswerLayer {
         let mut legs = Vec::with_capacity(road.legs.len());
         for (i, leg) in road.legs.iter().enumerate() {
             let ink = match (leg.at, leg.loud) {
-                (RunState::Failed, _) => look.status.bad.text,
+                (At::Failed, _) => look.status.bad.text,
                 (_, true) => look.status.wait.text,
                 _ => look.ink.secondary,
             };

@@ -197,7 +197,9 @@ impl Downloads {
                     self.ui_store(token, partition, DownloadStoreCall::Preferences);
                 }
             }
-            DownloadCall::Open { id } | DownloadCall::Reveal { id } => {
+            DownloadCall::Open { id }
+            | DownloadCall::Reveal { id }
+            | DownloadCall::Locate { id } => {
                 let id = DownloadId::parse(&id).expect("validated download id");
                 let recent = self
                     .recent
@@ -334,7 +336,9 @@ impl Downloads {
                 self.choose_directory(token, partition, preferences, done)
             }
             (
-                call @ (DownloadCall::Open { .. } | DownloadCall::Reveal { .. }),
+                call @ (DownloadCall::Open { .. }
+                | DownloadCall::Reveal { .. }
+                | DownloadCall::Locate { .. }),
                 DownloadStoreReply::Record(Some(record)),
             ) => {
                 if record.state != DownloadState::Completed {
@@ -350,7 +354,7 @@ impl Downloads {
                     return;
                 };
                 #[cfg(target_os = "windows")]
-                let reveal = matches!(call, DownloadCall::Reveal { .. });
+                let reveal = !matches!(call, DownloadCall::Open { .. });
                 #[cfg(target_os = "windows")]
                 let source = record.source;
                 self.calls.borrow_mut().insert(
@@ -449,6 +453,9 @@ impl Downloads {
             return;
         }
         let result = match request.call {
+            DownloadCall::Locate { .. } => {
+                return request.done.finish(DownloadResponse::Located(path));
+            }
             DownloadCall::Reveal { .. } => platform::reveal(&path),
             DownloadCall::Open { .. } => platform::open(&path),
             _ => Err(DownloadError::Invalid),

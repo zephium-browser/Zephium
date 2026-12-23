@@ -9,6 +9,7 @@ use zephium_ui::tokens::{size, space};
 
 mod draw;
 mod grid;
+mod threads;
 
 /// How long a thing is that nobody gave a length.
 const HOUR: u16 = 60;
@@ -127,6 +128,8 @@ struct Grid {
     gutter: Pixels,
     column: Pixels,
     days: i32,
+    /// Beside the person's own hours: what others do in them.
+    others: Pixels,
 }
 
 pub(super) struct Calendar {
@@ -275,6 +278,11 @@ pub(in crate::shell::places) fn hour_from_now() -> Option<u16> {
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 impl Shell {
+    pub(in crate::shell) fn bring_hour(&mut self, m: u16, cx: &mut Context<Self>) {
+        self.calendar().reveal(m);
+        cx.notify();
+    }
+
     /// Where a minute of the first day stands in the window, and where the
     /// hours begin.
     pub(in crate::shell) fn hour_spot(&self, m: u16) -> Option<(Point<Pixels>, Pixels)> {
@@ -409,6 +417,10 @@ impl Shell {
             cal.selected = None;
         }
         cal.key = Some(key);
+        self.refresh_work(cx);
+        let Some(cal) = &mut self.places.planner.calendar else {
+            return;
+        };
         cal.loading = Some(cx.spawn(async move |weak, cx| {
             let (agenda, projects) = futures_util::future::join(
                 super::super::load(&weak, cx, scope, |link| {
@@ -439,8 +451,14 @@ impl Shell {
         }));
     }
 
+    /// The day whose hours are open.
+    pub(in crate::shell) fn shown_day(&self) -> Option<Date> {
+        self.places.planner.calendar.as_ref().map(|cal| cal.day)
+    }
+
     pub fn present_calendar(&mut self, agenda: p::Agenda, cx: &mut Context<Self>) {
         let (today, (scope, rev)) = (self.today(), self.store.scope());
+        let current = self.minute_now();
         let plan = &mut self.places.planner;
         let Some(cal) = &mut plan.calendar else {
             return;
@@ -449,7 +467,7 @@ impl Shell {
         cal.loading = None;
         if !std::mem::replace(&mut cal.placed, true) {
             let first = if cal.shows(today) {
-                Some(now())
+                Some(current)
             } else {
                 let tasks = agenda.tasks.iter().filter_map(Slot::of);
                 tasks.filter(|s| cal.shows(s.day)).map(|s| s.from).min()

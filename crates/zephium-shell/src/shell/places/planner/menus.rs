@@ -21,6 +21,8 @@ pub(in crate::shell) enum TaskMenu {
     Project(ResourceId),
     Priority(ResourceId),
     Labels(ResourceId),
+    /// Whose it is.
+    Who(ResourceId),
     /// What is not said about it yet.
     Add(ResourceId),
     /// The lists there are.
@@ -30,14 +32,14 @@ pub(in crate::shell) enum TaskMenu {
 }
 
 /// The six weeks a month is drawn in.
-pub(super) fn planner_month(of: Date) -> Vec<Date> {
+pub(in crate::shell::places) fn planner_month(of: Date) -> Vec<Date> {
     let first = of.add_days(1 - i32::from(of.day())).unwrap_or(of);
     let before = (7 + first.weekday() - week_start()) % 7;
     let days = (0..42).filter_map(|n| first.add_days(n - i32::from(before)));
     days.collect()
 }
 
-pub(super) fn week_letters() -> [SharedString; 7] {
+pub(in crate::shell::places) fn week_letters() -> [SharedString; 7] {
     std::array::from_fn(|n| words::weekday_letter((week_start() + n as u8) % 7).into())
 }
 
@@ -53,6 +55,7 @@ impl TaskMenu {
             Self::Project(_) => "task-project",
             Self::Priority(_) => "task-priority",
             Self::Labels(_) => "task-labels",
+            Self::Who(_) => "task-who",
             Self::Add(_) => "task-add",
             Self::Lists => "task-lists",
             Self::List => "list-more",
@@ -68,6 +71,7 @@ impl TaskMenu {
             | Self::Project(id)
             | Self::Priority(id)
             | Self::Add(id)
+            | Self::Who(id)
             | Self::Labels(id) => Some(id),
             Self::Lists | Self::List => None,
         }
@@ -104,10 +108,10 @@ pub(super) fn say_minutes(m: u32) -> String {
 
 /// What a menu says about the task it is for.
 #[derive(Default)]
-struct About {
+pub(super) struct About {
     state: p::TaskState,
-    due: Option<Date>,
-    time: Option<String>,
+    pub due: Option<Date>,
+    pub time: Option<String>,
     deadline: Option<Date>,
     repeat: Option<Repeat>,
     someday: bool,
@@ -117,6 +121,13 @@ struct About {
     minutes: Option<u32>,
     /// An agent can take it.
     free: bool,
+}
+
+impl About {
+    /// It can be given to somebody.
+    pub(super) fn free(&self) -> bool {
+        self.free && self.repeat.is_none()
+    }
 }
 
 impl Shell {
@@ -129,6 +140,8 @@ impl Shell {
     ) {
         let plan = &mut self.places.planner;
         plan.month = None;
+        self.find_coders(cx);
+        let plan = &mut self.places.planner;
         let spots = plan.spots.borrow();
         let add = menu.task().map(TaskMenu::Add);
         let under = spots.get(menu.key());
@@ -157,7 +170,7 @@ impl Shell {
         }
     }
 
-    fn about(&self, id: ResourceId) -> Option<About> {
+    pub(super) fn about(&self, id: ResourceId) -> Option<About> {
         let plan = &self.places.planner;
         let row = plan.rows().iter().find(|r| r.id == id);
         if let Some(e) = plan.editor.as_ref().filter(|e| e.task.id == id) {
@@ -212,6 +225,7 @@ impl Shell {
             TaskMenu::Project(_) => self.project_menu(id, &t, cx),
             TaskMenu::Priority(_) => self.priority_menu(id, &t, cx),
             TaskMenu::Labels(_) => self.label_menu(id, &t, cx),
+            TaskMenu::Who(_) => self.who_menu(super::who::Whose::Task(id), cx),
             TaskMenu::Add(_) => self.add_menu(id, &t, cx),
             _ => self.whole_task_menu(id, &t, cx),
         })
@@ -595,7 +609,16 @@ impl Shell {
             let menu = self.label_menu(id, t, cx);
             items.push(opens("label", "Label", Sign::Bookmark, menu));
         }
-        Menu::new("add-menu", size::menu_choices()).group(items)
+        let menu = Menu::new("add-menu", size::menu_choices()).group(items);
+        if !(t.free() && self.work.item(id).is_none()) {
+            return menu;
+        }
+        menu.group(vec![opens(
+            "who",
+            "Give it to…",
+            Sign::Person,
+            self.who_menu(super::who::Whose::Task(id), cx),
+        )])
     }
 
     fn whole_task_menu(&self, id: ResourceId, t: &About, cx: &Context<Self>) -> Menu {
@@ -683,13 +706,11 @@ impl Shell {
             .keys("E"),
         );
         let mut work = Vec::new();
-        if many == 1 && t.free {
+        if many == 1 && t.free() {
             work.push(
-                self.item("give", "Give to agent", cx, move |s, w, cx| {
-                    s.give_task(id, w, cx)
-                })
-                .sign(Sign::Agent)
-                .keys("A"),
+                self.item("who", "Give it to…", cx, |_, _, _| {})
+                    .sign(Sign::Person)
+                    .opens(self.who_menu(super::who::Whose::Task(id), cx)),
             );
         }
         if many == 1 && !done {
