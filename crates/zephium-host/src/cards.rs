@@ -113,7 +113,7 @@ pub struct Profile {
     blocker: Arc<OnceLock<Arc<ManagedBlocker>>>,
     blocker_ready: tokio::sync::watch::Sender<bool>,
     pub(crate) lists: tokio::sync::watch::Sender<Arc<Option<crate::sites::Lists>>>,
-    seed: Option<tokio::process::Child>,
+    seed: Option<seed::Seed>,
     /// The binary dispatches the blocker helpers, see [`Profile::prepare_for_shell`].
     helper: bool,
     policy: tokio::sync::watch::Receiver<zephium_core::blocker::ProfileBlockerConfig>,
@@ -276,9 +276,8 @@ fn seed_helper() {
 
 impl Profile {
     /// Only call from a binary that dispatches PREPARE_BLOCKER before startup.
-    /// A first launch compiles the blocker cache in a helper process while the
-    /// profile opens, so the window never waits for it and this process only
-    /// reads the result.
+    /// On first launch the helper fills the cache while the profile opens.
+    /// Windows also decodes the release record behind the opening window.
     pub async fn prepare_for_shell(
         dir: ProfileDirectory,
         layout: oneshot::Sender<Option<SavedWindow>>,
@@ -305,6 +304,8 @@ impl Profile {
                 .kill_on_drop(true);
             Some(cmd.spawn()?)
         };
+        #[cfg(windows)]
+        let seed = Some(seed::preload(dir.path.clone(), seed));
         let mut profile = match Self::prepare_inner(dir, None, None, Some(layout)).await {
             Ok(profile) => profile,
             Err(error) => {
@@ -317,8 +318,8 @@ impl Profile {
         Ok(profile)
     }
 
-    /// Waits for a first launch's helper, then starts the blocker. Without a
-    /// cache the worker compiles in this process instead.
+    /// Wait for the cache writer to release its lock. A miss still takes the
+    /// selected catalog's normal compilation path.
     async fn seeded(seed: &mut Option<tokio::process::Child>) {
         let Some(child) = seed.as_mut() else { return };
         // Child::wait closes stdin. Keep the cancellation pipe open until exit.
@@ -334,8 +335,11 @@ impl Profile {
 
     fn blocker_start(
         &self,
-    ) -> impl FnOnce() -> Result<(Arc<ManagedBlocker>, Arc<PreparedBlockerSites>)> + Send + 'static
-    {
+    ) -> impl FnOnce(
+        Option<blocker_service::Prepared>,
+    ) -> Result<(Arc<ManagedBlocker>, Arc<PreparedBlockerSites>)>
+           + Send
+           + 'static {
         let root = self.dir.path.clone();
         let target = self.validator.clone();
         let started = self.blocker.clone();
@@ -343,7 +347,7 @@ impl Profile {
         let ready = self.blocker_ready.clone();
         let sites = self.sites.borrow().clone();
         let elsewhere = self.helper.then(|| compile_elsewhere(root.clone()));
-        move || {
+        move |prepared| {
             ensure!(!*stopping.borrow(), "profile closing");
             let blocker = blocker_service::start_with_updates(
                 &root,
@@ -353,6 +357,7 @@ impl Profile {
                     }
                 }),
                 elsewhere,
+                prepared,
             )?;
             let _ = started.set(blocker.clone());
             if *stopping.borrow() {
@@ -1231,7 +1236,7 @@ impl CardHost {
                 }
                 let blocker = protection::Supply {
                     seed,
-                    start: move || {
+                    start: move |prepared| {
                         if let Some((shared, _)) = shared {
                             let blocker = shared.get().context("policy unavailable")?.clone();
                             let _ = local.set(blocker.clone());
@@ -1240,7 +1245,7 @@ impl CardHost {
                                 .context("site policy")?;
                             Ok((blocker, sites))
                         } else {
-                            start()
+                            start(prepared)
                         }
                     },
                     policy,
@@ -1401,7 +1406,10 @@ mod tests {
             .await
             .unwrap();
         let seed = profile.seed.as_mut().unwrap();
+        #[cfg(not(windows))]
         assert!(seed.try_wait().unwrap().is_none());
+        #[cfg(windows)]
+        assert!(!seed.task.is_finished());
         let start = Instant::now();
         seed::stop_seed(profile.seed.take()).await;
         eprintln!("seed shutdown {:?}", start.elapsed());
@@ -1616,7 +1624,8 @@ async fn cold_profile_measurement() {
     eprintln!("profile ready {:?}", launch.elapsed());
     Profile::seeded(&mut profile.seed).await;
     eprintln!("cache prepared {:?}", launch.elapsed());
-    let (blocker, _) = tokio::task::spawn_blocking(profile.blocker_start())
+    let start = profile.blocker_start();
+    let (blocker, _) = tokio::task::spawn_blocking(move || start(None))
         .await
         .unwrap()
         .unwrap();

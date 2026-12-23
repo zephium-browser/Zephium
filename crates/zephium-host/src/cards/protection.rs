@@ -3,7 +3,7 @@ use tokio::sync::Notify;
 use zephium_core::blocker::{BlockerConfig, ContentRules};
 
 pub(super) struct Supply<F> {
-    pub seed: Option<tokio::process::Child>,
+    pub seed: Option<seed::Seed>,
     pub start: F,
     pub policy: tokio::sync::watch::Receiver<zephium_core::blocker::ProfileBlockerConfig>,
     pub lists: tokio::sync::watch::Sender<Arc<Option<crate::sites::Lists>>>,
@@ -23,7 +23,11 @@ pub(super) async fn protect(
         lists,
         notify,
     }: Supply<
-        impl FnOnce() -> Result<(Arc<ManagedBlocker>, Arc<PreparedBlockerSites>)> + Send + 'static,
+        impl FnOnce(
+                Option<blocker_service::Prepared>,
+            ) -> Result<(Arc<ManagedBlocker>, Arc<PreparedBlockerSites>)>
+            + Send
+            + 'static,
     >,
     shutdown: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
@@ -59,24 +63,30 @@ pub(super) async fn protect(
         return restored;
     }
     policy_step!("sites_restored");
-    tokio::select! {
+    #[cfg(windows)]
+    if !policy.borrow().config.enabled {
+        seed::stop_seed(seed.take()).await;
+    }
+    let prepared = tokio::select! {
         biased;
         _ = stopping(shutdown) => {
             seed::stop_seed(seed).await;
             return Ok(());
         }
-        _ = Profile::seeded(&mut seed) => {}
-    }
+        prepared = seed::join(&mut seed) => prepared,
+    };
     policy_step!("seed_joined");
     let (blocker, sites) = blocking(shutdown, {
+        #[cfg(not(windows))]
         let engine = engine.clone();
         move || {
+            #[cfg(not(windows))]
             if let Some(dir) = dir {
                 engine.retain_content_rule_cache_digests(blocker_service::cached_webkit_digests(
                     &dir,
                 ));
             }
-            start()
+            start(prepared)
         }
     })
     .await?;
@@ -85,22 +95,28 @@ pub(super) async fn protect(
     // A private window shares the blocker and its one waker with the profile.
     let mut driver = Protection::new(profiles, blocker.clone(), lists, changes.is_none());
     loop {
-        if let Some(sites) = next.take()
-            && !install_sites(shutdown, |done| {
-                engine.set_blocker_site_preferences(id, sites, done)
-            })
-            .await?
-        {
+        let mut receipt = next
+            .take()
+            .map(|sites| apply_sites(|done| engine.set_blocker_site_preferences(id, sites, done)));
+        // Never start a disabled policy before the site receipt.
+        let early = (cfg!(windows) && driver.installed.is_none())
+            .then(|| policy.borrow_and_update().config)
+            .filter(|config| config.enabled);
+        let config = if let Some(config) = early {
+            config
+        } else {
+            if let Some(applied) = receipt.take()
+                && !until_stopped(shutdown, applied).await?
+            {
+                return Ok(());
+            }
+            policy.borrow_and_update().config
+        };
+        let update = driver.update(config, receipt, |id, generation, rules| {
+            engine.install_content_rules(id, generation, rules)
+        });
+        if !until_stopped(shutdown, update).await? {
             return Ok(());
-        }
-        let config = policy.borrow_and_update().config;
-        policy_step!("sites_applied");
-        tokio::select! {
-            biased;
-            _ = stopping(shutdown) => return Ok(()),
-            result = driver.update(config, |id, generation, rules| {
-                engine.install_content_rules(id, generation, rules)
-            }) => { result?; }
         }
         tokio::select! {
             biased;
@@ -182,6 +198,7 @@ impl Protection {
     async fn update(
         &mut self,
         config: BlockerConfig,
+        receipt: Option<impl Future<Output = Result<()>>>,
         install: impl Fn(ProfileId, ContentPolicyGeneration, Arc<ContentRules>) -> NativeDispatch,
     ) -> Result<BlockerCatalogSnapshot> {
         let catalog = self.blocker.maintain();
@@ -206,9 +223,13 @@ impl Protection {
         if self.installed != Some(next) {
             self.revision += 1;
             let generation = ContentPolicyGeneration::new(self.revision).context("generation")?;
-            policy_step!("rules_requested");
-            let rules = compile(self.profiles[0], generation, &self.blocker, config).await?;
-            policy_step!("rules_received");
+            let rules = verified_rules(receipt, async {
+                policy_step!("rules_requested");
+                let rules = compile(self.profiles[0], generation, &self.blocker, config).await?;
+                policy_step!("rules_received");
+                Ok(rules)
+            })
+            .await?;
             for id in self.profiles {
                 ensure!(install(id, generation, rules.clone()) == NativeDispatch::Scheduled);
             }
@@ -218,24 +239,36 @@ impl Protection {
     }
 }
 
-async fn install_sites(
+async fn until_stopped<T>(
     shutdown: &mut tokio::sync::watch::Receiver<bool>,
-    install: impl FnOnce(BlockerSiteCompletion),
+    work: impl Future<Output = Result<T>>,
 ) -> Result<bool> {
     tokio::select! {
         biased;
         _ = stopping(shutdown) => Ok(false),
-        result = async {
-            let (send, recv) = oneshot::channel();
-            install(BlockerSiteCompletion::new(move |ok| {
-                let _ = send.send(ok);
-            }));
-            tokio::time::timeout(Duration::from_secs(8), recv).await
-        } => {
-            ensure!(result??);
-            Ok(true)
-        }
+        result = work => result.map(|_| true),
     }
+}
+
+async fn apply_sites(install: impl FnOnce(BlockerSiteCompletion)) -> Result<()> {
+    let (send, recv) = oneshot::channel();
+    install(BlockerSiteCompletion::new(move |ok| {
+        let _ = send.send(ok);
+    }));
+    ensure!(tokio::time::timeout(Duration::from_secs(8), recv).await??);
+    policy_step!("sites_applied");
+    Ok(())
+}
+
+async fn verified_rules<T>(
+    receipt: Option<impl Future<Output = Result<()>>>,
+    rules: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let Some(applied) = receipt else {
+        return rules.await;
+    };
+    let ((), rules) = tokio::try_join!(biased; applied, rules)?;
+    Ok(rules)
 }
 
 async fn compile(
@@ -276,7 +309,8 @@ async fn quit_during_site_install_does_not_wait_for_a_native_receipt() {
     let (stop, mut shutdown) = tokio::sync::watch::channel(false);
     let (send, recv) = oneshot::channel();
     let pending = tokio::spawn(async move {
-        install_sites(&mut shutdown, |done| send.send(done).ok().unwrap()).await
+        let sites = apply_sites(|done| send.send(done).ok().unwrap());
+        until_stopped(&mut shutdown, verified_rules(Some(sites), async { Ok(()) })).await
     });
     let receipt = recv.await.unwrap();
     let start = tokio::time::Instant::now();
@@ -284,6 +318,28 @@ async fn quit_during_site_install_does_not_wait_for_a_native_receipt() {
     assert!(!pending.await.unwrap().unwrap());
     assert_eq!(start.elapsed(), Duration::ZERO);
     receipt.finish(true);
+}
+
+#[cfg(all(test, windows))]
+#[tokio::test(start_paused = true)]
+async fn first_rules_wait_for_native_sites_and_fail_closed() {
+    for accepted in [false, true] {
+        let (send, receipt) = oneshot::channel();
+        let (compiled, ready) = oneshot::channel();
+        let pending = tokio::spawn(async move {
+            let sites = apply_sites(|done| send.send(done).ok().unwrap());
+            verified_rules(Some(sites), async {
+                compiled.send(()).unwrap();
+                Ok(())
+            })
+            .await
+        });
+        let done = receipt.await.unwrap();
+        ready.await.unwrap();
+        assert!(!pending.is_finished());
+        done.finish(accepted);
+        assert_eq!(pending.await.unwrap().is_ok(), accepted);
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -339,6 +395,7 @@ mod tests {
                     send.try_send(done).unwrap();
                 }),
                 None,
+                None,
             )
             .unwrap();
             let mut run = Self {
@@ -370,10 +427,14 @@ mod tests {
 
         async fn update(&mut self) -> BlockerCatalogSnapshot {
             self.driver
-                .update(BlockerConfig::default(), |id, _, rules| {
-                    self.installed.write().unwrap().insert(id, rules);
-                    NativeDispatch::Scheduled
-                })
+                .update(
+                    BlockerConfig::default(),
+                    None::<std::future::Ready<Result<()>>>,
+                    |id, _, rules| {
+                        self.installed.write().unwrap().insert(id, rules);
+                        NativeDispatch::Scheduled
+                    },
+                )
                 .await
                 .unwrap()
         }

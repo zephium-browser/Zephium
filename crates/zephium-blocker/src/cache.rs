@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 #[cfg(feature = "webkit")]
 use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-#[cfg(feature = "webkit")]
+#[cfg(any(feature = "webkit", all(windows, feature = "runtime")))]
 use std::sync::{Arc, Mutex};
 
 use crate::Sha256;
@@ -69,6 +69,14 @@ pub struct CompiledArtifactCacheConfig {
     root: PathBuf,
     pub(crate) elsewhere: Option<CompileElsewhere>,
     pub(crate) compiler_process: bool,
+    #[cfg(all(windows, feature = "runtime"))]
+    startup: Option<Arc<Mutex<Option<StartupRecord>>>>,
+}
+
+#[cfg(all(windows, feature = "runtime"))]
+struct StartupRecord {
+    checksum: [u8; RECORD_CHECKSUM_BYTES],
+    decoded: Result<Option<LoadedArtifact>, CacheError>,
 }
 
 /// Fills the cache from another process, so this one never holds the
@@ -103,7 +111,53 @@ impl CompiledArtifactCacheConfig {
             root,
             elsewhere: None,
             compiler_process: false,
+            #[cfg(all(windows, feature = "runtime"))]
+            startup: None,
         })
+    }
+
+    /// Decode only a current record for the authenticated release. This
+    /// neither selects a catalog nor compiles a miss. The worker reopens the
+    /// cache under its own lock and checks the selected key and exact bytes.
+    #[cfg(all(windows, feature = "runtime"))]
+    #[must_use]
+    pub fn preload_release(
+        mut self,
+        manifest: [u8; 32],
+        stop: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        let prepared = crate::priority::with_stop(Some(stop), || {
+            let target = CompileTarget::Runtime;
+            let limits = crate::Compiler::default().limits();
+            let key = CacheKey::for_authenticated_catalog(target, limits, manifest);
+            let cache = PersistentArtifactCache::open(&self).ok()?;
+            let bytes =
+                read_bounded_regular(&cache.root.join(CURRENT_FILE), max_record_bytes(target))
+                    .ok()??;
+            drop(cache);
+            if crate::priority::preparation_cancelled() {
+                return None;
+            }
+            let record = decode_record(&bytes, key, target)?;
+            let checksum = bytes[bytes.len() - RECORD_CHECKSUM_BYTES..]
+                .try_into()
+                .ok()?;
+            let decoded = std::panic::catch_unwind(|| validate_payload(record, limits, true))
+                .unwrap_or(Err(CacheError::Decoder));
+            Some(StartupRecord { checksum, decoded })
+        });
+        self.startup = prepared.map(|record| Arc::new(Mutex::new(Some(record))));
+        self
+    }
+
+    #[cfg(all(windows, feature = "runtime"))]
+    fn take_startup(&self) -> Option<StartupRecord> {
+        self.startup.as_ref()?.lock().ok()?.take()
+    }
+
+    #[cfg(all(windows, feature = "runtime"))]
+    pub(crate) fn discard_startup(&self) {
+        drop(self.take_startup());
     }
 
     /// Installs a packaged record only in an empty, private, locked cache.
@@ -316,8 +370,12 @@ impl PersistentArtifactCache {
         limits: CompileLimits,
         parallel: bool,
     ) -> Result<Option<LoadedArtifact>, CacheError> {
+        #[cfg(all(windows, feature = "runtime"))]
+        let mut startup = self.config.take_startup();
         let max_record_bytes = max_record_bytes(target);
         for name in [CURRENT_FILE, PREVIOUS_FILE] {
+            #[cfg(all(windows, feature = "runtime"))]
+            let prepared = startup.take();
             #[cfg(feature = "webkit")]
             if target == CompileTarget::WebKit {
                 match load_webkit_record(&self.root.join(name), key, limits, parallel) {
@@ -337,7 +395,17 @@ impl PersistentArtifactCache {
             let Some(record) = decode_record(&bytes, key, target) else {
                 continue;
             };
-            if let Some(artifact) = validate_payload(record, limits, parallel)? {
+            #[cfg(all(windows, feature = "runtime"))]
+            let decoded = match prepared {
+                Some(p) if bytes.ends_with(&p.checksum) => p.decoded,
+                other => {
+                    drop(other);
+                    validate_payload(record, limits, parallel)
+                }
+            };
+            #[cfg(not(all(windows, feature = "runtime")))]
+            let decoded = validate_payload(record, limits, parallel);
+            if let Some(artifact) = decoded? {
                 return Ok(Some(artifact));
             }
         }
@@ -2447,6 +2515,119 @@ mod tests {
             .unwrap(),
             coverage,
         )
+    }
+
+    #[cfg(all(windows, feature = "runtime"))]
+    #[test]
+    fn release_preload_cannot_override_the_selected_catalog_or_changed_bytes() {
+        let root = private_root();
+        let target = CompileTarget::Runtime;
+        let limits = crate::Compiler::default().limits();
+        let manifest = [1; 32];
+        let release = CacheKey::for_authenticated_catalog(target, limits, manifest);
+        let update = CacheKey::for_authenticated_catalog(target, limits, [2; 32]);
+        let (bytes, _) = runtime_record(release);
+        let path = root.path().join(CURRENT_FILE);
+        let prepare = || {
+            let config = CompiledArtifactCacheConfig::new(root.path()).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            config.preload_release(manifest, Arc::default())
+        };
+        let prepared = prepare();
+        let cache = PersistentArtifactCache::open(&prepared).unwrap();
+        let original = {
+            let slot = prepared.startup.as_ref().unwrap().lock().unwrap();
+            match &slot.as_ref().unwrap().decoded {
+                Ok(Some(LoadedArtifact::Runtime { rules, .. })) => std::ptr::from_ref(&**rules),
+                _ => panic!("missing release matcher"),
+            }
+        };
+        match cache.load_with(release, target, limits, true).unwrap() {
+            Some(LoadedArtifact::Runtime { rules, .. }) => {
+                assert_eq!(original, std::ptr::from_ref(&*rules));
+            }
+            _ => panic!("missing release matcher"),
+        }
+        assert!(prepared.take_startup().is_none());
+        drop(cache);
+
+        let prepared = prepare();
+        let cache = PersistentArtifactCache::open(&prepared).unwrap();
+        assert!(cache
+            .load_with(update, target, limits, true)
+            .unwrap()
+            .is_none());
+        drop(cache);
+
+        let prepared = prepare();
+        // A rotation may also replace a record under the very same key.
+        // Give the replacement a distinct policy digest and a valid checksum.
+        let record = decode_record(&bytes, release, target).unwrap();
+        let replacement = encode_record(
+            release,
+            target,
+            [7; 32],
+            [0; 32],
+            record.coverage,
+            0,
+            record.payload,
+        )
+        .unwrap();
+        fs::write(&path, replacement).unwrap();
+        let cache = PersistentArtifactCache::open(&prepared).unwrap();
+        assert!(matches!(
+            cache.load_with(release, target, limits, true),
+            Ok(Some(LoadedArtifact::Runtime { digest, .. })) if digest == ContentRuleDigest::from_bytes([7; 32])
+        ));
+        drop(cache);
+
+        let prepared = prepare();
+        let mut damaged = bytes.clone();
+        damaged[RECORD_HEADER_BYTES] ^= 1;
+        fs::write(&path, damaged).unwrap();
+        let cache = PersistentArtifactCache::open(&prepared).unwrap();
+        assert!(cache
+            .load_with(release, target, limits, true)
+            .unwrap()
+            .is_none());
+    }
+
+    #[cfg(all(windows, feature = "runtime"))]
+    #[test]
+    fn release_preload_preserves_previous_record_fallback_and_decoder_failure() {
+        let root = private_root();
+        let target = CompileTarget::Runtime;
+        let limits = crate::Compiler::default().limits();
+        let key = |n| CacheKey::for_authenticated_catalog(target, limits, [n; 32]);
+        let config = CompiledArtifactCacheConfig::new(root.path()).unwrap();
+        let (bytes, _) = runtime_record(key(1));
+        fs::write(root.path().join(CURRENT_FILE), bytes).unwrap();
+        let (previous, _) = runtime_record(key(2));
+        fs::write(root.path().join(PREVIOUS_FILE), previous).unwrap();
+        let prepared = config.clone().preload_release([1; 32], Arc::default());
+        let cache = PersistentArtifactCache::open(&prepared).unwrap();
+        assert!(cache
+            .load_with(key(2), target, limits, true)
+            .unwrap()
+            .is_some());
+        assert!(prepared.take_startup().is_none());
+        drop(cache);
+
+        let prepared = config.preload_release([1; 32], Arc::default());
+        prepared
+            .startup
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .decoded = Err(CacheError::Decoder);
+        let cache = PersistentArtifactCache::open(&prepared).unwrap();
+        assert!(matches!(
+            cache.load_with(key(1), target, limits, true),
+            Err(CacheError::Decoder)
+        ));
     }
 
     #[cfg(all(feature = "runtime", feature = "webkit"))]

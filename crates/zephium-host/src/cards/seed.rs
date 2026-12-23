@@ -4,7 +4,74 @@ use super::*;
 mod rule_seed;
 const CANCEL_GRACE: Duration = Duration::from_millis(250);
 
-pub(super) async fn stop_seed(seed: Option<tokio::process::Child>) {
+#[cfg(not(windows))]
+pub(super) type Seed = tokio::process::Child;
+
+#[cfg(windows)]
+pub(super) struct Seed {
+    cancel: oneshot::Sender<()>,
+    pub(super) task: tokio::task::JoinHandle<Option<blocker_service::Prepared>>,
+}
+
+#[cfg(windows)]
+pub(super) fn preload(root: PathBuf, mut child: Option<tokio::process::Child>) -> Seed {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (cancel, mut cancelled) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        tokio::select! {
+            biased;
+            _ = &mut cancelled => {
+                stop_child(child).await;
+                return None;
+            }
+            _ = Profile::seeded(&mut child) => {}
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut decode = tokio::task::spawn_blocking({
+            let stop = stop.clone();
+            move || blocker_service::preload_release(&root, stop)
+        });
+        // A slow speculative read must yield to the normal bounded compile.
+        // Join before releasing the profile or starting any replacement work.
+        tokio::select! {
+            _ = cancelled => {}
+            result = tokio::time::timeout(Duration::from_secs(60), &mut decode) => {
+                if let Ok(result) = result {
+                    return result.ok().flatten();
+                }
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+        decode.abort();
+        let _ = decode.await;
+        None
+    });
+    Seed { cancel, task }
+}
+
+pub(super) async fn stop_seed(seed: Option<Seed>) {
+    #[cfg(windows)]
+    if let Some(seed) = seed {
+        let _ = seed.cancel.send(());
+        let _ = seed.task.await;
+    }
+    #[cfg(not(windows))]
+    stop_child(seed).await;
+}
+
+pub(super) async fn join(seed: &mut Option<Seed>) -> Option<blocker_service::Prepared> {
+    #[cfg(windows)]
+    {
+        (&mut seed.as_mut()?.task).await.ok().flatten()
+    }
+    #[cfg(not(windows))]
+    {
+        Profile::seeded(seed).await;
+        None
+    }
+}
+
+async fn stop_child(seed: Option<tokio::process::Child>) {
     if let Some(mut child) = seed {
         drop(child.stdin.take());
         if !matches!(
@@ -41,6 +108,12 @@ pub fn prepare_blocker_cache(bundle: BundledBlocker) -> Result<()> {
         #[cfg(all(windows, feature = "measure"))]
         if _persisted {
             policy_step!("seed_persisted");
+        }
+        // The Windows browser now does the full decode as soon as we exit.
+        // Keep the source compiler here for unpackaged builds and misses.
+        #[cfg(windows)]
+        if _persisted {
+            return Ok(());
         }
     }
     if zephium_blocker::preparation_cancelled() {

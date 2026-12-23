@@ -101,6 +101,7 @@ async fn quit_during_native_validation_leaves_the_update_retryable() {
         &dir.path,
         Arc::new(move |_, done| send.try_send(done).unwrap()),
         None,
+        None,
     )
     .unwrap();
     let id = ProfileId::generate();
@@ -128,6 +129,7 @@ async fn quit_during_native_validation_leaves_the_update_retryable() {
     let next = blocker_service::start_with_updates(
         &dir.path,
         Arc::new(move |_, done| send.try_send(done).unwrap()),
+        None,
         None,
     )
     .unwrap();
