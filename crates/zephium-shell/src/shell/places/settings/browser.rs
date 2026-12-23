@@ -461,6 +461,7 @@ impl Shell {
                             move |this, done, cx| {
                                 if done.is_ok() {
                                     this.forget_cookies_of(&site);
+                                    this.forget_site_pictures(site, cx);
                                 }
                                 this.clear_done(done, cx);
                             },
