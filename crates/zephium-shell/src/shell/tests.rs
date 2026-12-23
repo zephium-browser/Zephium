@@ -1697,6 +1697,48 @@ fn sidebar_swipe_cost() -> anyhow::Result<()> {
 }
 
 #[test]
+fn the_keys_choose_an_offer_wherever_the_pointer_rests() -> anyhow::Result<()> {
+    run(|b| {
+        let first = b.read(|s| s.workspace());
+        b.update(Shell::create_workspace)?;
+        b.settle(|_| true, |s| s.workspace() != first)?;
+        b.update(|s, w, cx| {
+            s.escape(w, cx);
+            s.focus_canvas(w, cx);
+        })?;
+        draw(b)?;
+        let point = |b: &mut Bench, at| {
+            let event = gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: at,
+                ..Default::default()
+            });
+            b.cx.update_window(b.window, |_, w, cx| {
+                w.dispatch_event(event, cx);
+            })?;
+            draw(b)
+        };
+        let well = b.update(|s, _, _| s.area().view)?;
+        let mut at = gpui::point(gpui::px(well.origin.x + well.size.x / 2.), gpui::px(0.));
+        while b.read(|s| s.field.tile) != Some(0) {
+            at.y += gpui::px(6.);
+            anyhow::ensure!(at.y < gpui::px(well.end().y), "no offer is drawn");
+            point(b, at)?;
+        }
+        // Between the heading and the first of them.
+        at.y -= gpui::px(12.);
+        point(b, at)?;
+        b.update(|s, _, _| s.field.tile = None)?;
+        for next in 0..3 {
+            let key = gpui::Keystroke::parse("down")?;
+            b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+            draw(b)?;
+            assert_eq!(b.read(|s| s.field.tile), Some(next));
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn dragging_a_row_can_be_cancelled_or_undone() -> anyhow::Result<()> {
     use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
     run(|b| {
