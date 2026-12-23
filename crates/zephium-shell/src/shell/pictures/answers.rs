@@ -201,8 +201,8 @@ fn way(road: &serde_json::Value, s: &Shell) -> Option<Arc<RoadView>> {
                 stand,
                 at,
                 by,
-                who,
                 ends: who == "You" && !stand.closed(),
+                who,
                 opens: false,
                 makes: said(&leg["makes"]),
                 made: made.is_object().then(|| Made {

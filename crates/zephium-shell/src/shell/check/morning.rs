@@ -149,8 +149,12 @@ impl<H: Capture> Check<'_, H> {
         let is = |time: &str, long: u32| (Some(time.to_owned()), Some(long));
         let below = |p: gpui::Point<gpui::Pixels>, by: f32| gpui::point(p.x, p.y + gpui::px(by));
 
-        // At night noon is far below.
-        self.update(|s, _, cx| s.bring_hour(12 * 60, cx))?;
+        // At night noon is far below or near the lower edge, where pulling
+        // scrolls on. From the top of the day it always comes up high.
+        self.update(|s, _, cx| {
+            s.bring_hour(0, cx);
+            s.bring_hour(12 * 60, cx);
+        })?;
         self.pause(200).await;
         let way = [
             self.hour_at(12 * 60 + 1)?,

@@ -143,16 +143,14 @@ pub(super) fn mark(doer: &Face, at: At, side: Pixels, look: &Look) -> AnyElement
             .size(side)
             .color(look.ink.secondary)
             .into_any_element(),
-        Doer::Agent(name) => match image {
-            Some(mark) => img(ImageSource::Render(mark.clone()))
+        Doer::Agent(name) => match (image, maker(name)) {
+            (Some(mark), _) => img(ImageSource::Render(mark.clone()))
                 .size(side)
                 .rounded(side * 0.28)
                 .object_fit(gpui::ObjectFit::Contain)
                 .into_any_element(),
-            None if maker(name).is_some() => maker(name)
-                .map(|maker| MakerMark::new(maker).size(side))
-                .into_any_element(),
-            None => tile()
+            (None, Some(maker)) => MakerMark::new(maker).size(side).into_any_element(),
+            (None, None) => tile()
                 .bg(look.fill.quiet_on)
                 .text_size(side * 0.62)
                 .text_color(look.ink.secondary)

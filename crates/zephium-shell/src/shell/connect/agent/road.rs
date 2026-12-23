@@ -279,7 +279,7 @@ impl Shell {
                 return;
             };
             let Some(folder) = paths.pop() else { return };
-            let _ = this.update(cx, |s, cx| {
+            let _ = this.update(cx, |s, _| {
                 if s.connected.agent.key != key {
                     return;
                 }
