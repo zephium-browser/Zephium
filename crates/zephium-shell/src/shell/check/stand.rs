@@ -11,6 +11,12 @@ impl<H: Capture> Check<'_, H> {
         let Some(told) = std::env::var_os("ZEPHIUM_CHECK_CAMERA") else {
             return Ok(());
         };
+        // Only some of the states, where not all are asked for.
+        if let Ok(only) = std::env::var("ZEPHIUM_CHECK_STATES")
+            && !only.split(' ').any(|state| name.ends_with(state))
+        {
+            return Ok(());
+        }
         self.pause(900).await;
         std::fs::write(&told, name)?;
         for _ in 0..600 {
@@ -75,12 +81,28 @@ impl<H: Capture> Check<'_, H> {
                 s.keep_card(true, cx);
                 s.toggle_talk(w, cx);
             })?;
+            if theme == "dark" {
+                // A page nobody looks at isn't read, so this one still waits.
+                self.stand_for(&name("agent-reads")).await?;
+                self.host()?.borrow_mut().hold_active();
+            }
+            let start = Instant::now();
+            let read = |s: &Shell| s.front.tools.about.is_some();
+            let read = self.within_seconds("page read", 9, read).await?;
+            println!(
+                "SEEN page read {read} after {} ms",
+                start.elapsed().as_millis()
+            );
             self.stand_for(&name("agent")).await?;
             self.update(|s, w, cx| {
                 s.toggle_talk(w, cx);
                 s.new_field(w, cx);
             })?;
             self.stand_for(&name("field")).await?;
+            for key in ["l", "i", "s"] {
+                self.key(key)?;
+            }
+            self.stand_for(&name("found")).await?;
             self.key("escape")?;
             self.key("escape")?;
             for (tool, state) in [

@@ -172,6 +172,8 @@ pub(in crate::shell) struct Tools {
     near: Near,
     wake: Option<(Instant, gpui::Task<()>)>,
     pins: Vec<Tool>,
+    /// How many of the person's presses to keep or hide it aren't saved yet.
+    pub(super) saves: usize,
     slip: Place,
     /// How often the person's menu was asked for by key.
     pub(super) person_asked: usize,
@@ -198,6 +200,7 @@ impl Tools {
             near: Near::default(),
             wake: None,
             pins: pinned(pins),
+            saves: 0,
             slip: Place::default(),
             person_asked: 0,
             corner: px(0.),

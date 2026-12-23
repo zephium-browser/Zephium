@@ -312,17 +312,17 @@ impl RenderOnce for TabRow {
         let here = pointer != Pointer::Away;
         let ink = &look.ink;
         let inked = |strong: bool| {
-            let rest = if strong { ink.primary } else { ink.secondary };
+            let rest = if strong { ink.primary } else { ink.name };
             warm.tone(rest, ink.primary, ink.primary)
         };
         let words = if self.described {
-            ink.tertiary
+            ink.secondary
         } else {
             inked(self.chosen || self.strong)
         };
         let sign_ink = inked(self.chosen);
         let words = if self.mates.iter().any(|mate| mate.front) {
-            ink.secondary
+            ink.name
         } else {
             words
         };
@@ -370,7 +370,7 @@ impl RenderOnce for TabRow {
             .children(
                 self.mates
                     .into_iter()
-                    .map(|mate| mate.draw(ink.primary, ink.secondary, &look)),
+                    .map(|mate| mate.draw(ink.primary, ink.name, &look)),
             )
             .when(here && !self.actions.is_empty(), |el| {
                 el.child(
