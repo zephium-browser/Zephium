@@ -1012,6 +1012,30 @@ impl Shell {
         Ok(Some(live.key))
     }
 
+    /// A task that was given to an agent waits until there is room. One that
+    /// rests makes it, as for what is begun by hand.
+    pub(in crate::shell) fn make_room(&mut self, cx: &mut Context<Self>) {
+        use zephium_core::product as p;
+        let now = self.clock_ms();
+        let waits = self.work.given.iter().any(|t| {
+            t.state == p::WorkState::Planned
+                && t.after.is_empty()
+                && matches!(t.assignment.doer, p::Doer::Coding { .. })
+                && t.assignment.start_ms.is_none_or(|at| at <= now)
+        });
+        if !waits {
+            return;
+        }
+        if let (Some(outside), Ok(Some(key))) =
+            (self.connected.outside.clone(), self.room_for_one(cx))
+        {
+            cx.spawn(async move |_, _| {
+                let _ = outside.act(key, Action::Finish).await;
+            })
+            .detach();
+        }
+    }
+
     /// Nothing began. What was typed is in the field again.
     fn unstarted(&mut self, why: &'static str, start: Starting, cx: &mut Context<Self>) {
         if let Some((old, _)) = start.instead {

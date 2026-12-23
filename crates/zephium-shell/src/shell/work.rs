@@ -437,6 +437,7 @@ impl Shell {
                 s.set_program_questions(asked);
                 if let Ok(p::WorkView::Plan(page, _)) = given {
                     s.work.given = page.rows;
+                    s.make_room(cx);
                 }
                 s.work.shown = other.and_then(|(day, view)| match view {
                     p::WorkView::Time(page) => Some((day, page.rows)),

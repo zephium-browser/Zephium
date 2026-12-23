@@ -160,6 +160,7 @@ impl Shell {
         }
         self.working.rows = rows;
         self.start_held(cx);
+        self.make_room(cx);
         gpui::App::notify(cx, self.side.layer.entity_id());
         true
     }
