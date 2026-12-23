@@ -17,6 +17,8 @@ type {site}/dialog
 key enter
 loads 10
 expect cards 3
+# The page takes the keyboard with the first frame it is seen in.
+expect typing
 escape
 expect page
 escape
