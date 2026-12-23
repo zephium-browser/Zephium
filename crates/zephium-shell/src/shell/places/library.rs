@@ -531,8 +531,9 @@ impl Shell {
         Seen::Coming
     }
 
-    /// The picture of a kept page, `small` on its folder.
-    pub(super) fn kept_picture(
+    /// The picture of a page they have, as it was last seen, `small` where
+    /// several lie together.
+    pub(in crate::shell) fn kept_picture(
         &mut self,
         url: &str,
         small: bool,
@@ -540,13 +541,17 @@ impl Shell {
     ) -> Option<Arc<RenderImage>> {
         let address = url.to_owned();
         let read = move |s: &Self| {
-            let read = s.store.link.bookmark_picture(address);
+            let read = s.store.link.page_picture(address);
             async move {
                 let Some(mut image) = read.await else {
                     return Seen::None;
                 };
+                // The top of it, in the shape of a tile.
+                let (wide, high) = image.dimensions();
+                let high = high.min(wide * 5 / 8).max(1);
+                image = image::imageops::crop_imm(&image, 0, 0, wide, high).to_image();
                 if small {
-                    let high = image.height() * SMALL / image.width().max(1);
+                    let high = high * SMALL / wide.max(1);
                     image = image::imageops::thumbnail(&image, SMALL, high.max(1));
                 }
                 Seen::Picture(Arc::new(crate::media::render(image)))
@@ -580,8 +585,19 @@ impl Shell {
         self.seen_as((id.clone(), false), read, cx)
     }
 
-    /// A page of the workspace was drawn. When it is a bookmark, this is its
-    /// picture.
+    pub(in crate::shell) fn forget_site_pictures(&mut self, site: String, cx: &mut Context<Self>) {
+        self.everyday.library.seen.retain(
+            |(url, _)| {
+                !crate::media::site(url)
+                    .is_some_and(|host| zephium_core::time::site_covers(&site, &host))
+            },
+            release(cx),
+        );
+        let forget = self.store.link.forget_site_pictures(site);
+        cx.background_executor().spawn(forget).detach();
+    }
+
+    /// A page of the workspace was drawn, and this is its picture.
     pub(in crate::shell) fn picture_kept(
         &self,
         id: CardId,
@@ -601,16 +617,18 @@ impl Shell {
         let kept = self
             .store
             .link
-            .picture_bookmark(url, move || crate::media::pixels(bytes.as_ref(), 960));
-        // Not one of a site's own question. The next is taken when they leave
-        // the page, which is after they have answered it.
+            .keep_page_picture(url, move || crate::media::pixels(bytes.as_ref(), 960));
+        // Not one of a site's own question, nor one that may be. The next is
+        // taken when they leave the page, which is after they have answered it.
         let covered = self.pages.borrow().covered(id);
         cx.spawn(async move |this, cx| {
-            if let Some(covered) = covered
-                && covered.await.unwrap_or(false)
-            {
+            let Some(covered) = covered else { return };
+            if covered.await.unwrap_or(true) {
                 return;
             }
+            let _ = this.update(cx, |this, _| {
+                this.board.borrow_mut().media.set_clear(id, true);
+            });
             if kept.await {
                 let _ = this.update(cx, |this, cx| {
                     for small in [false, true] {

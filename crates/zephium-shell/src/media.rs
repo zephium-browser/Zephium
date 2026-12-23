@@ -69,7 +69,7 @@ impl<K: Eq + std::hash::Hash, V, const LIMIT: usize> Cache<K, V, LIMIT> {
             release(old);
         }
     }
-    fn retain(&mut self, keep: impl Fn(&K) -> bool, mut release: impl FnMut(V)) {
+    pub(crate) fn retain(&mut self, keep: impl Fn(&K) -> bool, mut release: impl FnMut(V)) {
         for (_, (value, size)) in self.entries.extract_if(.., |key, _| !keep(key)) {
             self.bytes -= size;
             release(value);
@@ -183,8 +183,22 @@ pub struct Media {
     small: Cache<CardId, Arc<RenderImage>, SMALL_BYTES>,
     icons: Cache<CardId, Arc<RenderImage>, { 2 << 20 }>,
     sites: Cache<String, Arc<RenderImage>, { 1 << 20 }>,
+    /// Pages whose last picture shows them and not a question of their site.
+    clear: std::collections::HashSet<CardId>,
 }
 impl Media {
+    pub fn set_clear(&mut self, id: CardId, clear: bool) {
+        if clear {
+            self.clear.insert(id);
+        } else {
+            self.clear.remove(&id);
+        }
+    }
+    /// The small picture of a page, when nothing lay over it.
+    pub fn clear_picture(&self, id: CardId) -> Option<Arc<RenderImage>> {
+        let clear = self.clear.contains(&id);
+        self.small.get(&id).filter(|_| clear).cloned()
+    }
     pub fn picture(&self, id: CardId) -> Option<Arc<RenderImage>> {
         self.pictures
             .get(&id)
@@ -318,6 +332,7 @@ impl Media {
             .insert(site, icon, size, |old| cx.drop_image(old, None));
     }
     pub fn forget(&mut self, id: CardId, cx: &mut App) {
+        self.clear.remove(&id);
         if let Some((old, _)) = self.pictures.remove(&id) {
             cx.drop_image(old, None);
         }

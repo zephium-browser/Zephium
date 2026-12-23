@@ -1096,8 +1096,8 @@ impl MainThread {
         }
     }
 
-    /// Whether a dialog the site put over the page is what a picture of it
-    /// would show now.
+    /// Whether a dialog the site put over the page may be what a picture of it
+    /// shows. Only a page that was read and has nothing over it is clear.
     pub fn covered(&self, id: CardId) -> Option<tokio::sync::oneshot::Receiver<bool>> {
         let page = self.resident(id).filter(|p| p.shown)?;
         let (send, reply) = tokio::sync::oneshot::channel();
@@ -1111,7 +1111,7 @@ impl MainThread {
                 timing: TabPreviewTiming::BeforeLayout,
             },
             Box::new(move |read| {
-                let _ = send.send(read.veiled);
+                let _ = send.send(read.veiled || read.scroll.is_none());
             }),
         );
         Some(reply)

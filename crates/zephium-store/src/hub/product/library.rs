@@ -4,8 +4,18 @@ use super::window::Step;
 use super::*;
 use zephium_core::time::site_covers;
 
-/// The pictures of the pages seen last are kept.
+/// The pictures of the pages seen last are kept, and all of them together
+/// take no more room than this.
 const MOST_PICTURES: u32 = 2000;
+const PICTURES_BYTES: i64 = 40 << 20;
+
+/// A page somebody still has: in a workspace, in an app, or closed so lately
+/// that it can be brought back.
+const HELD: &str = "SELECT 1 FROM pages u WHERE u.url=k.url AND u.anonymous=0 AND (
+    EXISTS(SELECT 1 FROM app_pages a WHERE a.page=u.id)
+    OR EXISTS(SELECT 1 FROM cards c JOIN placements p ON p.card=c.id
+        WHERE json_extract(c.kind,'$.Page')=u.id AND (p.removed=0 OR c.id IN
+        (SELECT j.value FROM canvas_undo q, json_each(q.step,'$.Removed') j))))";
 
 fn covers(which: &Forgotten, page: &ClosedPage) -> bool {
     let within = |start: i64, end: i64| page.at.is_some_and(|at| at >= start && at < end);
@@ -71,8 +81,40 @@ impl ProductEdit<'_> {
             taken.clear();
             self.scrub().map_err(error)?;
         }
+        self.forget_seen(which)?;
         let changed = changed.then(|| self.closed_changed()).transpose()?;
         Ok((taken, changed))
+    }
+
+    /// What was visited then isn't to be seen in a picture either.
+    pub fn forget_seen(&self, which: &Forgotten) -> std::result::Result<(), Error> {
+        self.unsee(which).map_err(error)
+    }
+    fn unsee(&self, which: &Forgotten) -> Result<()> {
+        match which {
+            Forgotten::All => self.tx.execute("DELETE FROM kept_pictures", []),
+            Forgotten::Between(start, end) => self.tx.execute(
+                "DELETE FROM kept_pictures WHERE seen>=?1 AND seen<?2",
+                params![start, end],
+            ),
+            Forgotten::Page { url, .. } => self
+                .tx
+                .execute("DELETE FROM kept_pictures WHERE url=?1", [url]),
+            Forgotten::Site(site) => {
+                let mut all = self.tx.prepare("SELECT url FROM kept_pictures")?;
+                let all: Vec<String> = all.query_map([], |r| r.get(0))?.collect::<Result<_>>()?;
+                let of_site = |url: &&String| {
+                    url::Url::parse(url)
+                        .is_ok_and(|url| url.host_str().is_some_and(|h| site_covers(site, h)))
+                };
+                for url in all.iter().filter(of_site) {
+                    self.tx
+                        .execute("DELETE FROM kept_pictures WHERE url=?1", [url])?;
+                }
+                Ok(0)
+            }
+        }
+        .map(|_| ())
     }
 
     /// Nothing can bring these pages back, so where they were goes too.
@@ -156,13 +198,27 @@ impl ProductEdit<'_> {
             .map_err(error)
     }
 
+    /// Whether somebody still has a page with this address.
+    pub fn page_held(&self, url: &str) -> std::result::Result<bool, Error> {
+        self.tx
+            .prepare_cached(&format!("SELECT EXISTS({HELD}) FROM (SELECT ?1 AS url) k"))
+            .and_then(|mut read| read.query_row([url], |r| r.get(0)))
+            .map_err(error)
+    }
+
+    /// Keeps it. About once an hour it also says which pictures are of pages
+    /// that were closed for good.
     pub fn keep_picture(
         &self,
         url: &str,
         seen: i64,
         body: &[u8],
-    ) -> std::result::Result<(), Error> {
+    ) -> std::result::Result<Vec<String>, Error> {
         require(valid_url(url)).map_err(error)?;
+        let last: Option<i64> = self
+            .tx
+            .query_row("SELECT max(seen) FROM kept_pictures", [], |r| r.get(0))
+            .map_err(error)?;
         self.tx
             .execute(
                 "INSERT INTO kept_pictures(url,seen,body) VALUES(?1,?2,?3)
@@ -171,12 +227,22 @@ impl ProductEdit<'_> {
             )
             .and_then(|_| {
                 self.tx.execute(
-                    "DELETE FROM kept_pictures WHERE id IN
-                     (SELECT id FROM kept_pictures ORDER BY seen DESC,id DESC LIMIT -1 OFFSET ?1)",
-                    [MOST_PICTURES],
+                    "DELETE FROM kept_pictures WHERE id IN (SELECT id FROM
+                     (SELECT id, row_number() OVER late nth, sum(length(body)) OVER late room
+                      FROM kept_pictures WINDOW late AS (ORDER BY seen DESC,id DESC))
+                     WHERE nth>?1 OR room>?2)",
+                    params![MOST_PICTURES, PICTURES_BYTES],
                 )
             })
-            .map(|_| ())
+            .map_err(error)?;
+        if last.is_some_and(|last| last / 3600 == seen / 3600) {
+            return Ok(Vec::new());
+        }
+        self.tx
+            .prepare(&format!(
+                "SELECT k.url FROM kept_pictures k WHERE NOT EXISTS({HELD})"
+            ))
+            .and_then(|mut read| read.query_map([], |r| r.get(0))?.collect())
             .map_err(error)
     }
 
