@@ -1253,7 +1253,17 @@ impl Shell {
         view.said = agent.said.clone().filter(|_| agent.live);
         // The one they replied to is whole, and so is the one after it.
         if agent.live && agent.said.is_none() {
-            view.stands = answer::stands_as(doc.layout_so_far());
+            let layout = doc.layout_so_far();
+            // Reading a page says more of what goes on than that.
+            let checks = |a: &runs::Activity| matches!(a, runs::Activity::Checking);
+            let last = agent.projected.as_ref().and_then(|row| row.activity.last());
+            if let (Some(says), Some(next)) = (still_due(&layout), &mut view.next)
+                && !next.starts_with("Reading")
+                && !last.is_some_and(checks)
+            {
+                *next = says;
+            }
+            view.stands = answer::stands_as(layout);
         }
         // What they have not said yet is asked under the answer too.
         let asked = agent.projected.as_ref().filter(|_| agent.done);
@@ -1629,6 +1639,20 @@ pub(in crate::shell) fn asks(row: &runs::RunView) -> Option<gpui::SharedString> 
         E::Local | E::Irreversible if q.preview.is_empty() => "Needs your OK".into(),
         E::Local | E::Irreversible => format!("Needs your OK: {}", q.preview).into(),
     })
+}
+
+/// What values it still looks for, where all of the answer but these is there.
+pub(in crate::shell) fn still_due(layout: &runs::Layout) -> Option<gpui::SharedString> {
+    let runs::Stands::Choice { things, .. } = &layout.stands else {
+        return None;
+    };
+    let due = |place: &runs::Place| matches!(place, runs::Place::Due(runs::Lacking::Sought));
+    let places = things.iter().flat_map(|t| &t.places);
+    match places.filter(|(_, place)| due(place)).count() {
+        0 => None,
+        1 => Some("Looking up the last value".into()),
+        n => Some(format!("Looking up {n} values").into()),
+    }
 }
 
 /// What a run is at, in a few words: what goes on, not what was logged last.

@@ -975,6 +975,153 @@ async fn a_value_that_is_missing_is_looked_up_once_and_a_guess_is_not_drawn() {
     service.product.close().await.unwrap();
 }
 
+/// What each place of the things says while the run is at work.
+fn standing(run: &Run<Web>) -> Vec<String> {
+    use crate::workspace::{Lacking, Layout, Place, Stands};
+    let written = !run.state.chat.page.is_empty();
+    let blocks = run.answer().blocks();
+    let Stands::Choice { things, .. } =
+        Layout::so_far(blocks, &run.state.sources, "", written).stands
+    else {
+        return vec![];
+    };
+    let says = |place: &Place| match place {
+        Place::Known(known) => crate::workspace::spoken(known.words()),
+        Place::Said(words) => crate::workspace::spoken(words),
+        Place::Open | Place::Empty => String::new(),
+        Place::Due(Lacking::Written) => "comes".into(),
+        Place::Due(Lacking::Sought) => "sought".into(),
+        Place::Due(Lacking::Checked(_)) => "checked".into(),
+    };
+    let of = things.iter().map(|t| {
+        let places: Vec<_> = t.places.iter().map(|(_, place)| says(place)).collect();
+        format!("{}: {}", t.name, places.join(", "))
+    });
+    of.collect()
+}
+
+#[tokio::test]
+async fn a_table_stands_there_while_it_is_filled_and_nothing_moves() {
+    let head = "# Take the first\n\n| One; Two | Price | Speed |\n|---|---|---|\n";
+    let first = format!("{head}| **One** [1] | $19.50 [1] | fast enough |\n");
+    let (_dir, service, mut run, lead, _script) = run(vec![
+        (
+            40,
+            vec![
+                ("say", json!(first)),
+                ("say", json!("| Two [2] | | boils slowly [2] |")),
+            ],
+        ),
+        (
+            40,
+            vec![
+                ("say", json!(first)),
+                (
+                    "say",
+                    json!("| Two [2] | $29.50 [2] | boils slowly [2] |\n"),
+                ),
+                ("say", json!("\nMeasure your shelf.")),
+            ],
+        ),
+        (0, vec![("say", json!("{\"fixes\":[]}"))]),
+    ])
+    .await;
+    run.state.sources = vec![
+        page("Kettle 1 costs $19.50 and boils fast."),
+        page("Kettle 2 costs $29.50 and boils slowly."),
+    ];
+    let mut seen: Vec<Vec<String>> = vec![];
+    while !run.state.status.closed() {
+        let events = tokio::time::timeout(Duration::from_secs(8), run.advance(&lead));
+        let events = events.await.unwrap().unwrap();
+        // The canvas looks again only when a part came.
+        if !run.state.status.closed() && events.iter().any(|e| matches!(e, Event::Part(..))) {
+            let now = standing(&run);
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+        }
+    }
+    let price = |of: &str, two: &str| {
+        vec![
+            "One: $19.50, checked".to_owned(),
+            format!("Two: {two}, {of}"),
+        ]
+    };
+    let want = [
+        price("comes", "comes"),
+        price("boils slowly", "sought"),
+        price("boils slowly", "$29.50"),
+    ];
+    assert_eq!(seen, want);
+    // Nobody could say how fast the first one is, and that stays open.
+    let layout = crate::workspace::Layout::of(run.answer().blocks(), &run.state.sources, "");
+    let crate::workspace::Stands::Choice { things, .. } = layout.stands else {
+        panic!("no choice")
+    };
+    assert!(matches!(
+        things[0].places[1].1,
+        crate::workspace::Place::Empty
+    ));
+    let written = |a: &&Activity| matches!(a, Activity::Part(_));
+    assert!(run.state.record.iter().filter(written).count() < 5);
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_late_value_turns_it_round_and_it_says_why() {
+    use crate::workspace::{spoken, Layout, Stands};
+    let head = "| One; Two | Price | Boils in |\n|---|---|---|\n";
+    let first = format!("# Take the first\n\nIt is quick.\n\n{head}| **One** [1] | $19.50 [1] | 90 s [1] |\n| Two [2] | | 80 s [2] |\n");
+    let then = format!("# Take the second\n\nturned: One was ahead until the price of Two came in: it costs $9.50.\n\nIt is quicker as well.\n\n{head}| One [1] | $19.50 [1] | 90 s [1] |\n| **Two** [2] | $9.50 [2] | 80 s [2] |\n");
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (0, vec![("say", json!(first))]),
+        (40, vec![("say", json!(then))]),
+        (0, vec![("say", json!("{\"fixes\":[]}"))]),
+    ])
+    .await;
+    run.state.sources = vec![
+        page("Kettle 1 costs $19.50 and boils in 90 s."),
+        page("Kettle 2 costs $9.50 and boils in 80 s."),
+    ];
+    let mut seen = vec![];
+    while !run.state.status.closed() {
+        let events = tokio::time::timeout(Duration::from_secs(8), run.advance(&lead));
+        events.await.unwrap().unwrap();
+        let layout = Layout::of(run.answer().blocks(), &run.state.sources, "");
+        let Stands::Choice { things, pick, .. } = &layout.stands else {
+            continue;
+        };
+        let now = (
+            layout.head.clone().unwrap(),
+            pick.map(|i| things[i].name.clone()),
+            layout.turned.as_ref().map(|w| spoken(w)),
+        );
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+    }
+    let why = "One was ahead until the price of Two came in: it costs $9.50.";
+    let state = |head: &str, pick: &str, why: Option<&str>| {
+        let why = why.map(str::to_owned);
+        (head.to_owned(), Some(pick.to_owned()), why)
+    };
+    // What it says, what it takes and why change in one step.
+    let want = [
+        state("Take the first", "One", None),
+        state("Take the second", "Two", Some(why)),
+    ];
+    assert_eq!(seen, want);
+    {
+        let turns = script.1.lock().unwrap();
+        let WorkModelMessage::User(asked) = turns[1].messages.last().unwrap() else {
+            panic!("nothing asked")
+        };
+        assert!(matches!(&asked[0], WorkModelPart::Text(t) if t.contains("turned: ")));
+    }
+    service.product.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_text_they_asked_for_is_a_note_of_theirs() {
     let script_of = "## 0:00 Hello\n\nSay who you are.\n\n## 0:20 Why now\n\nTell them.";

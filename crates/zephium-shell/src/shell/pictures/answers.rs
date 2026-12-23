@@ -1,7 +1,7 @@
 //! Answers to recorded pages, drawn by the product as it draws its own.
 //!
 //! `ZEPHIUM_ANSWERS` names a directory with one directory for each answer:
-//! `asked.txt`, `answer.json` (its blocks) and `pages.json` (what was read),
+//! `asked.txt` and what they `said.txt`, `answer.json` (its blocks) and `pages.json` (what was read),
 //! `N.img` for what page N looks like and, for the way to it, `run.json`: what
 //! was looked for and what was taken from each page. `ZEPHIUM_ANSWER` keeps those whose
 //! name contains it, and `film:writing` draws one while it is made.
@@ -30,6 +30,8 @@ struct Kept {
     looks: Vec<(String, Arc<gpui::RenderImage>)>,
     blocks: Vec<Block>,
     pages: Vec<Source>,
+    /// What they asked, and what they said on the way.
+    theirs: String,
 }
 
 /// How many of its blocks there are while it is written.
@@ -122,6 +124,10 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
         }
     }
     let asked = String::from_utf8(read("asked.txt")?)?.trim().to_owned();
+    let theirs = match read("said.txt") {
+        Ok(said) => format!("{asked}\n{}", String::from_utf8(said)?.trim()),
+        Err(_) => asked.clone(),
+    };
     Ok(Kept {
         name: dir
             .file_name()
@@ -131,35 +137,11 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
         view: AnswerView {
             card: CardId::generate(),
             asked: asked.clone().into(),
-            blocks: blocks
-                .iter()
-                .filter_map(|b| {
-                    let out = match &b.part {
-                        Part::Control { value, .. } => Output::Control(*value, Default::default()),
-                        Part::Time { at, from, to, .. } => {
-                            let (origin, destination, day_change) =
-                                zephium_search::calculation::time(at, from, to).ok()?;
-                            Output::Time {
-                                origin,
-                                destination,
-                                day_change,
-                            }
-                        }
-                        Part::Conversion {
-                            value, from, to, ..
-                        } => Output::Conversion(zephium_search::calculation::convert(
-                            value, from, to,
-                        )?),
-                        Part::Figures { items } => Output::Figures(vec![None; items.len()]),
-                        _ => Output::Static,
-                    };
-                    answer::read::shown(b, &out)
-                })
-                .collect(),
+            blocks: drawn(&blocks),
             sources,
             said: None,
             next: None,
-            stands: answer::stands_as(Layout::of(&blocks, &pages, &asked)),
+            stands: answer::stands_as(Layout::of(&blocks, &pages, &theirs)),
             road,
         },
         threads,
@@ -167,7 +149,35 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
         looks,
         blocks,
         pages,
+        theirs,
     })
+}
+
+/// What stands in each of them, worked out as the product does.
+fn drawn(blocks: &[Block]) -> Vec<answer::Block> {
+    blocks
+        .iter()
+        .filter_map(|b| {
+            let out = match &b.part {
+                Part::Control { value, .. } => Output::Control(*value, Default::default()),
+                Part::Time { at, from, to, .. } => {
+                    let (origin, destination, day_change) =
+                        zephium_search::calculation::time(at, from, to).ok()?;
+                    Output::Time {
+                        origin,
+                        destination,
+                        day_change,
+                    }
+                }
+                Part::Conversion {
+                    value, from, to, ..
+                } => Output::Conversion(zephium_search::calculation::convert(value, from, to)?),
+                Part::Figures { items } => Output::Figures(vec![None; items.len()]),
+                _ => Output::Static,
+            };
+            answer::read::shown(b, &out)
+        })
+        .collect()
 }
 
 /// The steps after an answer, as if they had been started.
@@ -304,7 +314,7 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
         view.blocks.truncate(WRITTEN);
         view.next = Some(doing);
         let there = &kept.blocks[..kept.blocks.len().min(WRITTEN)];
-        view.stands = answer::stands_as(Layout::so_far(there, &kept.pages, &view.asked));
+        view.stands = answer::stands_as(Layout::so_far(there, &kept.pages, &kept.theirs, false));
     }
     s.answer_layer.update(cx, |l, cx| {
         l.set_answer(None, cx);
@@ -408,7 +418,7 @@ fn comes(shots: &mut Shots, kept: &mut Kept) -> anyhow::Result<()> {
     view.blocks.truncate(WRITTEN);
     view.next = Some("Writing the answer".into());
     let there = &kept.blocks[..kept.blocks.len().min(WRITTEN)];
-    view.stands = answer::stands_as(Layout::so_far(there, &kept.pages, &view.asked));
+    view.stands = answer::stands_as(Layout::so_far(there, &kept.pages, &kept.theirs, false));
     shots.bench.update(|s, w, cx| {
         let run = RunView {
             id: 1 + At::Writing as u64,
@@ -426,6 +436,61 @@ fn comes(shots: &mut Shots, kept: &mut Kept) -> anyhow::Result<()> {
         .bench
         .update(|s, _, cx| s.show_answer(Some(done), cx))?;
     shots.film(&format!("{name}-comes-3"), 4)
+}
+
+/// From its first word to its last value, as `steps.json` has it, and then the
+/// way it stays.
+fn fills(shots: &mut Shots, dir: &Path, kept: &mut Kept) -> anyhow::Result<()> {
+    let name = kept.name.clone();
+    let steps = std::fs::read(dir.join("steps.json"))?;
+    let steps: Vec<(bool, Vec<Block>)> = serde_json::from_slice(&steps)?;
+    shots
+        .bench
+        .update(|s, w, cx| put(s, kept, At::Reading, w, cx))?;
+    shots.rest()?;
+    // The side has folded away by now where the window is narrow.
+    shots
+        .bench
+        .update(|s, _, cx| s.face_question(Point::new(0., 0.), cx))?;
+    shots.rest()?;
+    let done = kept.view.clone();
+    for (n, (written, blocks)) in steps.iter().enumerate() {
+        let mut view = kept.view.clone();
+        view.blocks = drawn(blocks);
+        view.road = None;
+        let layout = Layout::so_far(blocks, &kept.pages, &kept.theirs, *written);
+        let due = crate::shell::connect::agent::still_due(&layout);
+        view.next = Some(match (written, due) {
+            (false, _) => "Writing the answer".into(),
+            (true, Some(due)) => due,
+            (true, None) => "Checking the answer".into(),
+        });
+        view.stands = answer::stands_as(layout);
+        shots.bench.update(|s, w, cx| {
+            let run = RunView {
+                id: 1 + At::Writing as u64,
+                asked: view.asked.clone(),
+                now: Now::Working(view.next.clone().unwrap_or_default()),
+                pages: vec![],
+            };
+            s.set_run(Some(run), w, cx);
+            s.show_answer(Some(view), cx);
+        })?;
+        shots.rest()?;
+        shots.take(&format!("{name}-fills-{n:02}"))?;
+    }
+    shots.bench.update(|s, w, cx| {
+        let run = RunView {
+            id: 1 + At::Writing as u64,
+            asked: done.asked.clone(),
+            now: Now::Done("The answer is on the canvas".into()),
+            pages: vec![],
+        };
+        s.set_run(Some(run), w, cx);
+        s.show_answer(Some(done), cx);
+    })?;
+    shots.rest()?;
+    shots.take(&format!("{name}-fills-end"))
 }
 
 /// Asked on from: the answer stays, and what comes of it stands beside it.
@@ -503,6 +568,9 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
         }
         if state == "comes" {
             comes(shots, &mut kept)?;
+        }
+        if state == "fills" {
+            fills(shots, &dir, &mut kept)?;
         }
         if state == "on" {
             let next = std::env::var("ZEPHIUM_NEXT").unwrap_or_default();

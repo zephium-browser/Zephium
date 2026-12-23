@@ -5,7 +5,8 @@ use super::*;
 
 #[derive(Default)]
 pub(in crate::shell::answer) struct Renewed {
-    /// They replied, so from now on what changes is new to them.
+    /// They replied, or it takes another one now: from here on what changes
+    /// is new to them.
     on: bool,
     /// What each place says, and since when, where that is not what it said.
     said: HashMap<u64, (u64, Option<Instant>)>,
@@ -15,7 +16,8 @@ pub(in crate::shell::answer) struct Renewed {
 
 impl Renewed {
     pub(in crate::shell::answer) fn turn(&mut self, view: &AnswerView) {
-        self.on |= view.said.is_some();
+        let turned = view.stands.as_ref().is_some_and(|l| l.turned.is_some());
+        self.on |= view.said.is_some() || turned;
         if self.on {
             let words = view.blocks.iter().map(|b| match &b.part {
                 Part::Written(section) => format!("{section:?}"),
@@ -40,8 +42,33 @@ impl Renewed {
         at.map_or(1., eased)
     }
 
+    /// The same for a place that got its value while the answer was open.
+    pub(super) fn filled(&mut self, place: impl Hash, says: impl Hash) -> f32 {
+        let on = std::mem::replace(&mut self.on, true);
+        let place = key(place);
+        let new = !self.said.contains_key(&key(place));
+        let part = self.part(place, says);
+        self.on = on;
+        if new && !on {
+            self.said.entry(key(place)).and_modify(|(_, at)| *at = None);
+            return 1.;
+        }
+        part
+    }
+
     pub(super) fn body(&mut self, place: &str) -> f32 {
         let body = self.body;
         self.part(place, body)
     }
+}
+
+#[test]
+fn a_value_comes_in_when_it_takes_an_empty_place() {
+    let mut renewed = Renewed::default();
+    // What was there from the first moment only stands there.
+    assert_eq!(renewed.filled("price", "9 zł"), 1.);
+    assert_eq!(renewed.filled("weight", ""), 1.);
+    assert!(!renewed.moves());
+    assert!(renewed.filled("weight", "3 kg") < 1.);
+    assert!(renewed.moves());
 }
