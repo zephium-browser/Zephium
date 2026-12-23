@@ -6,6 +6,7 @@ use super::*;
 use std::path::Path;
 use zephium_host::cards::outside::asks::{self, About, Covers, Fact, Offer};
 use zephium_host::cards::outside::protocol::{self as agent, OptionKind, Request, RequestKind};
+use zephium_host::cards::outside::{PersonalAnswer, TaskQuestion};
 
 /// How many lines of a command or a change are shown on the canvas.
 const NEAR: usize = 10;
@@ -143,6 +144,26 @@ impl Question {
             note: note.clone(),
         })
         .collect()
+    }
+}
+
+impl From<&TaskQuestion> for Question {
+    fn from(asked: &TaskQuestion) -> Self {
+        let choice = |c: &String| (c.clone().into(), SharedString::default());
+        Self {
+            words: asked.words.clone().into(),
+            choices: asked.choices.iter().map(choice).collect(),
+        }
+    }
+}
+
+impl From<Pick> for PersonalAnswer {
+    fn from(pick: Pick) -> Self {
+        match pick {
+            // It has four choices at most.
+            Pick::Choice(n) => Self::Choice(n.min(usize::from(u8::MAX)) as u8),
+            Pick::Words(words) => Self::Words(words),
+        }
     }
 }
 
