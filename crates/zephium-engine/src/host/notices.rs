@@ -42,7 +42,14 @@ impl EngineHost {
     fn notice_origin(&self, id: ItemId, epoch: NavigationEpoch) -> Option<PageOrigin> {
         let view = self.views.get(&id)?;
         let (current, url) = view.navigation.committed_snapshot()?;
-        if current != epoch || !url.starts_with("https://") || view.notices.is_none() {
+        let secure = url.starts_with("https://");
+        #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+        let secure = secure
+            || self
+                .partitions
+                .get(&id)
+                .is_some_and(|partition| super::workflow::check_page(*partition, &url));
+        if current != epoch || !secure || view.notices.is_none() {
             return None;
         }
         PageOrigin::from_url(&url::Url::parse(&url).ok()?).ok()

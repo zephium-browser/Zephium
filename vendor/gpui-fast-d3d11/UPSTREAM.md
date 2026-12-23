@@ -28,3 +28,9 @@ on the same device uses a different gamma, contrast or subpixel order.
 - `directx_devices.rs` handles an absent optional debug layer separately
   from unexpected DXGI errors. The layer pixel tests import their shared
   fixtures from the sibling `gpui-fast` fork.
+
+## Caption regression
+
+The layer pixel harness checks that an opaque ground becomes fully transparent
+inside a caption cutout, including the first and last pixels, while later ink
+and neighbouring pixels survive. Run with the test-support feature.

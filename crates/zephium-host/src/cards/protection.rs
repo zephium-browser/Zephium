@@ -28,6 +28,7 @@ pub(super) async fn protect(
     shutdown: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
     let id = profiles[0];
+    policy_step!("policy_begin");
     let restored = blocking(shutdown, {
         let engine = engine.clone();
         let dir = dir.clone();
@@ -57,6 +58,7 @@ pub(super) async fn protect(
         seed::stop_seed(seed).await;
         return restored;
     }
+    policy_step!("sites_restored");
     tokio::select! {
         biased;
         _ = stopping(shutdown) => {
@@ -65,6 +67,7 @@ pub(super) async fn protect(
         }
         _ = Profile::seeded(&mut seed) => {}
     }
+    policy_step!("seed_joined");
     let (blocker, sites) = blocking(shutdown, {
         let engine = engine.clone();
         move || {
@@ -77,6 +80,7 @@ pub(super) async fn protect(
         }
     })
     .await?;
+    policy_step!("blocker_started");
     let mut next = Some(sites);
     // A private window shares the blocker and its one waker with the profile.
     let mut driver = Protection::new(profiles, blocker.clone(), lists, changes.is_none());
@@ -90,6 +94,7 @@ pub(super) async fn protect(
             return Ok(());
         }
         let config = policy.borrow_and_update().config;
+        policy_step!("sites_applied");
         tokio::select! {
             biased;
             _ = stopping(shutdown) => return Ok(()),
@@ -201,7 +206,9 @@ impl Protection {
         if self.installed != Some(next) {
             self.revision += 1;
             let generation = ContentPolicyGeneration::new(self.revision).context("generation")?;
+            policy_step!("rules_requested");
             let rules = compile(self.profiles[0], generation, &self.blocker, config).await?;
+            policy_step!("rules_received");
             for id in self.profiles {
                 ensure!(install(id, generation, rules.clone()) == NativeDispatch::Scheduled);
             }

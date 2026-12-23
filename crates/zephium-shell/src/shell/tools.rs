@@ -181,6 +181,8 @@ pub(in crate::shell) struct Tools {
     pub(super) person_asked: usize,
     /// How far the system's buttons reach into the window from the left.
     pub(super) corner: Pixels,
+    #[cfg(windows)]
+    pub(super) fullscreen: bool,
 }
 
 impl Tools {
@@ -207,6 +209,8 @@ impl Tools {
             slip: Place::default(),
             person_asked: 0,
             corner: px(0.),
+            #[cfg(windows)]
+            fullscreen: false,
         }
     }
 }
@@ -814,6 +818,10 @@ impl Shell {
         #[cfg(any(test, feature = "measure"))]
         crate::shell::bench::SIDE.with(|n| n.set(n.get() + 1));
 
+        #[cfg(all(windows, feature = "measure-overlay"))]
+        if let Some(card) = super::measure::overlay::fixture(self, window, cx) {
+            return card;
+        }
         self.follow_tools();
         let layout = self.layout();
         let band = div()

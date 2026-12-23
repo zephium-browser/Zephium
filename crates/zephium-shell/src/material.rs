@@ -47,7 +47,7 @@ impl Material {
             if windows_version::OsVersion::current().build < 22621 {
                 return None;
             }
-            window.set_background_appearance(WindowBackgroundAppearance::MicaBackdrop);
+            window.set_background_appearance(WindowBackgroundAppearance::Blurred);
             Some(Self {})
         }
     }
@@ -59,7 +59,7 @@ impl Material {
         #[cfg(target_os = "macos")]
         let background = WindowBackgroundAppearance::Transparent;
         #[cfg(windows)]
-        let background = WindowBackgroundAppearance::MicaBackdrop;
+        let background = WindowBackgroundAppearance::Blurred;
         window.set_background_appearance(if on {
             background
         } else {

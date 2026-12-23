@@ -132,6 +132,8 @@ Section "Zephium"
   !insertmacro NSIS_HOOK_POSTINSTALL
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Zephium 2.lnk" "$INSTDIR\${EXE}"
+  ; Register the unpackaged application's toast identity at install time.
+  WriteRegStr HKCU "Software\Classes\AppUserModelId\${BUNDLEID}" "DisplayName" "Zephium"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "Zephium 2"
   WriteRegStr HKCU "${UNINSTALL}" "Publisher" "Zephium"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\${EXE}"
@@ -167,6 +169,8 @@ Section "Uninstall"
   ${EndIf}
   !insertmacro NSIS_HOOK_PREUNINSTALL
   Delete "$SMPROGRAMS\Zephium 2.lnk"
+  DeleteRegValue HKCU "Software\Classes\AppUserModelId\${BUNDLEID}" "DisplayName"
+  DeleteRegKey /ifempty HKCU "Software\Classes\AppUserModelId\${BUNDLEID}"
   Delete "$INSTDIR\zephium-cli.exe"
   Delete "$INSTDIR\uninstall.exe"
   Delete "$INSTDIR\licenses\blocker\CC-BY-SA-3.0.txt"

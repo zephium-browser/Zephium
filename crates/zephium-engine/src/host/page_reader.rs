@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
-use zephium_core::ids::ItemId;
+use zephium_core::ids::{ItemId, ProfileId};
+use zephium_core::ports::engine::Partition;
 
 use super::EngineHost;
 use crate::page_reader::{
@@ -30,6 +31,50 @@ pub(super) type Reader = crate::platform::windows::browse_reader::BrowseReader;
 /// A view's reader. The view owns the only strong handle; its native
 /// callbacks hold weak ones, so the reader goes with the view.
 pub(super) type ReaderSlot = Rc<RefCell<Option<Reader>>>;
+
+/// The primary temporary session alone may opt in. Its private windows
+/// have separate profiles, even though they use the same storage class.
+#[derive(Default)]
+pub(crate) struct TemporaryReader(Option<ProfileId>);
+
+impl TemporaryReader {
+    pub(crate) fn name(&mut self, partition: Partition) {
+        if let Partition::Ephemeral(id) = partition
+            && self.0.is_none()
+            && crate::network::owns_route(id)
+        {
+            self.0 = Some(id);
+        }
+    }
+
+    pub(super) fn forget(&mut self, profile: ProfileId) {
+        if self.0 == Some(profile) {
+            self.clear();
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    pub(super) fn allows(
+        &self,
+        partition: Partition,
+        url: &str,
+        public_card: bool,
+        workflow: bool,
+        ai_on: bool,
+    ) -> bool {
+        match partition {
+            Partition::Default(_) | Partition::Persistent(_) => true,
+            Partition::Ephemeral(id) => {
+                public_card
+                    || super::workflow::check_page(partition, url)
+                    || (ai_on && !workflow && self.0 == Some(id))
+            }
+        }
+    }
+}
 
 static POLICY: RwLock<Option<PageReaderPolicy>> = RwLock::new(None);
 
@@ -716,5 +761,57 @@ impl EngineHost {
     #[cfg(target_os = "macos")]
     pub(crate) fn page_reader_idle(&mut self, id: ItemId) {
         self.with_reader(id, Reader::idle);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network;
+
+    #[test]
+    fn temporary_reading_is_confined_to_one_ordinary_session() {
+        let [ordinary, public, private, anonymous, other, other_public] =
+            std::array::from_fn(|_| ProfileId::generate());
+        assert!(network::register(ordinary, public, None, None));
+        assert!(network::register(private, anonymous, Some(ordinary), None));
+        assert!(network::register(other, other_public, None, None));
+
+        let mut reader = TemporaryReader::default();
+        let allows = |reader: &TemporaryReader, id, ai_on| {
+            reader.allows(
+                Partition::Ephemeral(id),
+                "https://example.org/",
+                false,
+                false,
+                ai_on,
+            )
+        };
+        assert!(!allows(&reader, ordinary, true));
+        for id in [private, public, anonymous, ProfileId::generate()] {
+            reader.name(Partition::Ephemeral(id));
+            assert!(!allows(&reader, id, true));
+        }
+        let partition = Partition::Ephemeral(ordinary);
+        reader.name(partition);
+        reader.name(Partition::Ephemeral(other));
+        assert!(allows(&reader, ordinary, true));
+        assert!(!allows(&reader, other, true));
+        assert!(!allows(&reader, private, true));
+        assert!(!allows(&reader, ordinary, false));
+        assert!(!reader.allows(partition, "https://example.org/", false, true, true));
+        assert!(!super::super::workflow::workflow_allowed(partition, None));
+
+        reader.forget(private);
+        assert!(allows(&reader, ordinary, true));
+        reader.forget(ordinary);
+        assert!(!allows(&reader, ordinary, true));
+        reader.name(partition);
+        assert!(allows(&reader, ordinary, true));
+        reader.clear();
+        assert!(!allows(&reader, ordinary, true));
+        network::retire(private, anonymous);
+        network::retire(ordinary, public);
+        network::retire(other, other_public);
     }
 }

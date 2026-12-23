@@ -1,4 +1,18 @@
 //! One ordinary profile, with card-owned views. No tab actor or account startup.
+macro_rules! policy_step {
+    ($step:literal) => {
+        #[cfg(all(windows, feature = "measure"))]
+        {
+            static FIRST: std::sync::Once = std::sync::Once::new();
+            FIRST.call_once(|| {
+                if std::env::var_os("ZEPHIUM_MEASURE_PAIR").is_some() {
+                    println!(concat!("MEASURE ", $step));
+                }
+            });
+        }
+    };
+}
+
 pub mod outside;
 mod pages;
 mod pressure;
@@ -994,6 +1008,9 @@ impl CardHost {
             }
         }));
         let public = profile.register_network(&engine)?;
+        if profile.dir.temporary && !profile.private {
+            engine.name_temporary_reader(profile.partition);
+        }
         let template = CardPages::new(
             engine.clone(),
             &profile,
