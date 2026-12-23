@@ -39,6 +39,7 @@ async fn one_short_turn_each() {
             model: None,
             effort: None,
             mcp: None,
+            own_setup: false,
             attachments_dir: root.path().join("attachments"),
             #[cfg(target_os = "macos")]
             group_record: Some(root.path().join("groups").join(id.0.to_string())),

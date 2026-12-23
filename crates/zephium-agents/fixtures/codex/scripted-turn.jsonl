@@ -2,8 +2,9 @@
 {"read":{"/method":"initialized"}}
 {"read":{"/method":"account/read"},"reply":{"account":{},"requiresOpenaiAuth":true}}
 {"read":{"/method":"model/list"},"reply":{"data":[]}}
-{"read":{"/method":"thread/start"},"reply":{"thread":{"id":"native"},"model":"fixture"}}
-{"read":{"/method":"turn/start"},"without_arg":"fixture prompt","env_check":true,"reply":{"turn":{"id":"turn"}}}
+{"read":{"/method":"config/read"},"reply":{"config":{}}}
+{"read":{"/method":"thread/start","/params/approvalsReviewer":"user"},"reply":{"thread":{"id":"native"},"model":"fixture"}}
+{"read":{"/method":"turn/start","/params/approvalsReviewer":"user"},"without_arg":"fixture prompt","env_check":true,"reply":{"turn":{"id":"turn"}}}
 {"emit":{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"native","turn":{"id":"turn"}}}}
 {"emit":{"jsonrpc":"2.0","method":"item/started","params":{"threadId":"native","turnId":"turn","item":{"id":"reply","type":"agentMessage","text":""}}}}
 {"emit":{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"threadId":"native","turnId":"turn","itemId":"reply","delta":"hello"}}}

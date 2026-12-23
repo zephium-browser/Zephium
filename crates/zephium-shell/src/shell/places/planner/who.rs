@@ -83,10 +83,7 @@ impl Shell {
 
     /// Looks once for the coding agents on this machine.
     pub(in crate::shell) fn find_coders(&mut self, cx: &mut Context<Self>) {
-        if self.work.coders.is_some()
-            || self.store.link.private
-            || !self.is_on(Preference::Outside, true)
-        {
+        if self.work.coders.is_some() || self.store.link.private {
             return;
         }
         self.work.coders = Some(Vec::new());

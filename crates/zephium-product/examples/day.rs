@@ -331,6 +331,7 @@ async fn main() -> Result<(), Error> {
         effort: None,
         mode: ModeId("ask".into()),
         mcp: None,
+        own_setup: false,
         attachments_dir: dir.path().join("attachments"),
         #[cfg(target_os = "macos")]
         group_record: None,

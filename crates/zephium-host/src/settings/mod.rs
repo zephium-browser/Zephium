@@ -50,9 +50,9 @@ impl Settings {
                 | KeepPasswords => {
                     values.insert(key, PreferenceValue::Switch(false));
                 }
-                AgentRules | AnswerModel | Thinking | FirstStart | Startup | StartupPages
-                | Home | NewPage | Archive | Models | SidebarRows | Tools | Retention | Minutes
-                | Goal => {}
+                OwnSetup | AgentRules | AnswerModel | Thinking | FirstStart | Startup
+                | StartupPages | Home | NewPage | Archive | Models | SidebarRows | Tools
+                | Retention | Minutes | Goal => {}
             }
         }
         Self {

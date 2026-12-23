@@ -741,6 +741,34 @@ impl Shell {
                 line,
             ));
         }
+        // Each program of the person keeps what they set up for it to itself.
+        let kept = self.word(P::OwnSetup, "");
+        for coder in self.work.coders.iter().flatten() {
+            let Some(kind) = coder.kind() else { continue };
+            let on = kept.lines().any(|k| k == kind);
+            let name = format!("Use your own {} setup", coder.name);
+            let about = "Its servers, plugins and hooks can then run commands and reach the \
+                         network without a question here.";
+            let weak = cx.weak_entity();
+            let switch = Switch::new(SharedString::from(format!("own-{kind}")), name.clone(), on)
+                .on_change(move |to, _, cx| {
+                    let _ = weak.update(cx, |s, cx| {
+                        let kept = s.word(P::OwnSetup, "");
+                        let all = kept
+                            .lines()
+                            .filter(|k| *k != kind)
+                            .chain(to.then_some(kind));
+                        let all: Vec<_> = all.collect();
+                        s.set(P::OwnSetup, V::Text(all.join("\n")), cx);
+                    });
+                });
+            rows.push(row(
+                "coding agents own setup servers plugins hooks commands network",
+                SettingRow::new(SharedString::from(format!("own-row-{kind}")), name)
+                    .about(about)
+                    .control(switch),
+            ));
+        }
         for (i, o) in self
             .places
             .tasks
