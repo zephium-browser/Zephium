@@ -546,7 +546,7 @@ impl Shell {
         self.session_act(card, Action::Pause, "It could not be stopped just now.", cx);
     }
 
-    pub(super) fn configure_session(
+    pub(in crate::shell) fn configure_session(
         &mut self,
         card: CardId,
         change: agent::ConfigChange,

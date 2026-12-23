@@ -59,6 +59,8 @@ pub(super) struct Working {
     /// The one that is about to be started.
     pub(super) new: Option<New>,
     field: Option<field::Field>,
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) check_modes: usize,
     drafts: HashMap<CardId, (String, Vec<Given>)>,
     /// Words that did not reach the one they were for.
     returned: Option<CardId>,
