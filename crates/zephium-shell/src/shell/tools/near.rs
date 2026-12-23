@@ -28,7 +28,7 @@ pub(super) enum Turn {
     Nothing,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct Near {
     /// Since when the pointer is on the line, and where it last came to rest.
     came: Option<Instant>,
@@ -43,7 +43,7 @@ pub(super) struct Near {
 }
 
 /// Whether the card came by key, and where the pointer lay then.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 enum Called {
     #[default]
     No,
