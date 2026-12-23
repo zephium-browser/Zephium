@@ -340,7 +340,7 @@ impl Shell {
                 this.drop_files(paths.paths().to_vec(), at, window, cx);
             }))
             .children(self.beside_ground(cx))
-            .child(if matches!(self.place, Place::Open(id) if self.store.state.canvas.app(id).is_some()) {
+            .child(if matches!(self.place, Place::Open(id) if self.has_no_place(id)) {
                 div().size_full().rounded(tokens::radius::well()).bg(look.tone.well)
                     .child(self.page_surfaces(sides, false)).into_any_element()
             } else {
