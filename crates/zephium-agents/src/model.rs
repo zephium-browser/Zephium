@@ -66,6 +66,8 @@ pub enum Failure {
     HandshakeTimeout,
     FirstMessageTimeout,
     Overloaded,
+    /// The folder sets the program up in a way it cannot be told to leave out.
+    BringsSetup,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -452,6 +454,7 @@ impl Failure {
                 "The agent did not respond in time. Try again."
             }
             Self::Overloaded => "The agent is busy. Try again later.",
+            Self::BringsSetup => "This folder sets the agent up. It cannot be left out.",
         }
     }
 }

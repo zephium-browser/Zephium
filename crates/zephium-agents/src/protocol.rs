@@ -254,7 +254,7 @@ impl Link {
     pub async fn open(
         loc: &Located,
         spec: &StartSpec,
-        args: Vec<String>,
+        (args, places): (Vec<String>, crate::setup::Places),
         log: Option<crate::diagnostics::SessionLog>,
     ) -> Result<Self, Failure> {
         let mut cmd = loc.command(spec.folder.clone());
@@ -264,6 +264,9 @@ impl Link {
             cmd.group_record.clone_from(&spec.group_record);
         }
         cmd.args.extend(args.into_iter().map(Into::into));
+        for (name, place) in places {
+            cmd.env.push((name.into(), place.into_os_string()));
+        }
         if let Some(endpoint) = &spec.mcp {
             for (name, value) in &endpoint.env {
                 if matches!(name.as_str(), "ZEPHIUM_GRANT" | "ZEPHIUM_CONTROL_CHANNEL") {
@@ -711,13 +714,15 @@ impl Driver {
                 } else {
                     let (approval, sandbox) = codex::policy(&self.mode)?;
                     let policy = match sandbox {
-                        "workspace-write" => json!({"type":"workspaceWrite","networkAccess":false}),
+                        "workspace-write" => {
+                            json!({"type":"workspaceWrite","networkAccess":false,"excludeSlashTmp":true})
+                        }
                         "read-only" => json!({"type":"readOnly"}),
                         _ => json!({"type":"dangerFullAccess"}),
                     };
                     (
                         "turn/start",
-                        json!({"threadId":self.native,"effort":self.effort,"model":self.model,"summary":"concise","approvalPolicy":approval,"sandboxPolicy":policy}),
+                        json!({"threadId":self.native,"effort":self.effort,"model":self.model,"summary":"concise","approvalPolicy":approval,"approvalsReviewer":"user","sandboxPolicy":policy}),
                     )
                 }
             }

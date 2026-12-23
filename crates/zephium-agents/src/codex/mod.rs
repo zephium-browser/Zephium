@@ -44,9 +44,12 @@ pub(crate) fn args(spec: &StartSpec) -> Result<Vec<String>, Failure> {
             ]);
         }
     }
+    args.extend(crate::setup::codex(spec));
     args.extend([
         "-c".into(),
         "sandbox_workspace_write.network_access=false".into(),
+        "-c".into(),
+        "sandbox_workspace_write.exclude_slash_tmp=true".into(),
         "app-server".into(),
     ]);
     Ok(args)
@@ -77,9 +80,25 @@ pub(crate) async fn start(
     let list = link
         .call("model/list", json!({"limit":100}), &mut d.backlog)
         .await?;
+    let own = link
+        .call(
+            "config/read",
+            json!({"cwd":spec.folder,"includeLayers":false}),
+            &mut d.backlog,
+        )
+        .await?;
     let (approval, sandbox) = policy(&spec.mode)?;
     let mut params =
         json!({"cwd":spec.folder,"approvalPolicy":approval,"sandbox":sandbox,"model":spec.model});
+    // The person answers. Without this another model may say yes for them.
+    params["approvalsReviewer"] = json!("user");
+    params["config"] = crate::setup::servers_off(&own["config"], spec)?;
+    // What a project wrote down is left out with the rest of what it brings.
+    if let Some(words) = crate::setup::written(&spec.folder, &spec.provider) {
+        let theirs = own["config"]["developer_instructions"].as_str();
+        let theirs = theirs.map(|w| format!("{w}\n\n")).unwrap_or_default();
+        params["developerInstructions"] = json!(theirs + &words);
+    }
     let method = match &spec.launch {
         Launch::New { .. } => "thread/start",
         Launch::Continue(id) => {

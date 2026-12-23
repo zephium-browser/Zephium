@@ -30,9 +30,11 @@ mod protocol;
 #[cfg(all(feature = "record", debug_assertions))]
 mod record;
 mod runtime;
+mod setup;
 
 pub use host::{AgentHost, StartReceipt};
 pub use model::*;
+pub use setup::{brings, kind};
 use std::path::PathBuf;
 use zephium_control::grants::ScopedMcpEndpoint;
 
@@ -53,6 +55,9 @@ pub struct StartSpec {
     pub effort: Option<String>,
     pub mode: ModeId,
     pub mcp: Option<ScopedMcpEndpoint>,
+    /// The person lets this program start with the servers, plugins and hooks
+    /// they set up for it themselves.
+    pub own_setup: bool,
     pub attachments_dir: PathBuf,
     #[cfg(target_os = "macos")]
     pub group_record: Option<PathBuf>,
