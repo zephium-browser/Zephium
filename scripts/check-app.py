@@ -432,6 +432,7 @@ PARTS = {
     "passwords": (),
     "stand": (),
     "feel": (),
+    "walk": (),
 }
 WINDOWS_VOICE = (
     "voice page releases", "voice repeat", "voice deactivated", "voice minimised", "voice page closed",
@@ -672,6 +673,8 @@ def environment(out, *, camera=True, quit_kind=None, site_type=Site):
         if env.get("ZEPHIUM_CHECK_ONLY") == "extensions":
             env["ZEPHIUM_CHECK_PART"] = "extensions"
             env.setdefault("ZEPHIUM_CHECK_EXTENSIONS", str(ROOT / "target" / "webext-suite"))
+        if env.get("ZEPHIUM_CHECK_ONLY") == "walk":
+            env["ZEPHIUM_CHECK_PART"] = "walk"
         # A live run searches through the local service; otherwise a recording answers.
         if not ("ZEPHIUM_MODEL_ORIGIN" in env and env.get("ZEPHIUM_SEARCH_ORIGIN") in local):
             env["ZEPHIUM_SEARCH_ORIGIN"] = f"http://127.0.0.1:{site.server_port}"
