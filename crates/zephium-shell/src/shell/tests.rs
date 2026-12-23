@@ -2896,12 +2896,20 @@ fn escape_closes_what_opened_last() -> anyhow::Result<()> {
 fn a_page_that_comes_back_shows_what_was_seen_of_it() -> anyhow::Result<()> {
     run(|b| {
         let (first, second) = pages(b)?;
-        let seen = image::RgbaImage::from_pixel(960, 700, [180, 60, 40, 255].into());
-        let keep = b.read(|s| {
-            let url = s.store.address(first).unwrap().to_owned();
-            s.store.link.keep_page_picture(url, || Some(seen))
-        });
-        assert!(tokio::runtime::Handle::current().block_on(keep));
+        let flat = image::RgbaImage::from_pixel(960, 700, [180, 60, 40, 255].into());
+        // A heading across its top.
+        let mut seen = flat.clone();
+        for (x, y) in (60..600).flat_map(|x| (60..110).map(move |y| (x, y))) {
+            seen.put_pixel(x, y, [250, 250, 250, 255].into());
+        }
+        let mut keep = |id, picture: image::RgbaImage| {
+            let keep = b.read(|s| {
+                let url = s.store.address(id).unwrap().to_owned();
+                s.store.link.keep_page_picture(url, || Some(picture))
+            });
+            assert!(tokio::runtime::Handle::current().block_on(keep));
+        };
+        keep(first, seen);
         // As after a start: neither has drawn itself yet.
         b.update(|s, w, cx| {
             for id in [first, second] {
@@ -2913,6 +2921,16 @@ fn a_page_that_comes_back_shows_what_was_seen_of_it() -> anyhow::Result<()> {
         b.settle(|_| true, |s| s.reads.is_empty())?;
         let mut has = |id| b.read(|s| s.board.borrow().media.picture(id).is_some());
         assert!(has(first) && !has(second));
+        // One kept of a page that had drawn nothing is not shown.
+        let keep = b.read(|s| {
+            let url = s.store.address(second).unwrap().to_owned();
+            s.store.link.keep_page_picture(url, || Some(flat))
+        });
+        assert!(tokio::runtime::Handle::current().block_on(keep));
+        b.update(|s, w, cx| s.read_card(second, w, cx))?;
+        b.settle(|_| true, |s| s.reads.is_empty())?;
+        let shown = b.read(|s| s.board.borrow().media.picture(second).is_some());
+        assert!(!shown);
         Ok(())
     })
 }

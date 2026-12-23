@@ -21,8 +21,6 @@ const CALM: f32 = 0.8;
 const AIR: f32 = 24.;
 /// How long a press on a page's picture waits for the page.
 const WAITS: Duration = Duration::from_secs(4);
-/// How often the page is looked at meanwhile.
-const LOOKS: Duration = Duration::from_millis(250);
 
 /// A click on the picture of a page. It goes on to the page once that is up
 /// and shows there what was pressed, and is dropped otherwise: a page read
@@ -238,7 +236,8 @@ impl Shell {
         // Where there was no picture, nothing on the page was pressed.
         self.pressed = seen.map(|seen| {
             let wait = cx.spawn(async move |this, cx| loop {
-                cx.background_executor().timer(LOOKS).await;
+                // As long as a picture of a page that just came waits.
+                cx.background_executor().timer(motion::open()).await;
                 if !this
                     .update(cx, |this, cx| this.look_at_pressed(cx))
                     .unwrap_or(false)
@@ -266,9 +265,9 @@ impl Shell {
             .now()
             .saturating_duration_since(press.since);
         // Also one inside a page, which the canvas never hears of.
-        let again = !cfg!(test)
-            && zephium_page_surface::last_press()
-                .is_some_and(|ago| ago + Duration::from_millis(50) < waited);
+        // The press waited for is older than the wait, any newer one is not.
+        let again =
+            !cfg!(test) && zephium_page_surface::last_press().is_some_and(|ago| ago < waited);
         let stands = !again
             && waited < WAITS
             && self.place == Place::Canvas
