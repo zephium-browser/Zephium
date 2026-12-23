@@ -220,6 +220,11 @@ jobs:
           scripts/ci/linux-test.sh cargo test -p zephium-engine --locked
           platform::linux::stage::tests::stage_parks_pending_views_and_hidden_children_survive_ancestor_show_all
           -- --exact --ignored --test-threads=1
+      - name: Native GTK renderer exit signal ordering
+        run: >-
+          scripts/ci/linux-test.sh cargo test -p zephium-engine --locked --lib
+          platform::linux::tests::renderer_exit_waits_for_the_termination_signal_to_return
+          -- --exact --ignored --test-threads=1
       - name: Native GTK chrome composition
         run: >-
           scripts/ci/linux-test.sh cargo test -p zephium-desktop --locked --lib

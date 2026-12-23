@@ -2543,18 +2543,13 @@ impl EngineHost {
         // blank pane; the shell decides whether to relaunch.
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            use webkit2gtk::WebViewExt;
             use wry::WebViewExtUnix;
-            let permit = crash_permit.clone();
-            view.webview()
-                .connect_web_process_terminated(move |_, reason| {
-                    eprintln!("engine: web process terminated: {reason:?}");
-                    let id = crash_id.get();
-                    let queued_permit = permit.clone();
-                    with_renderer_exit(id, move |host| {
-                        host.on_renderer_process_exit(id, &queued_permit)
-                    });
+            crate::platform::imp::connect_renderer_exit(&view.webview(), move || {
+                let id = crash_id.get();
+                with_renderer_exit(id, move |host| {
+                    host.on_renderer_process_exit(id, &crash_permit)
                 });
+            });
         }
         #[cfg(target_os = "windows")]
         let shortcut_item = id.clone();
