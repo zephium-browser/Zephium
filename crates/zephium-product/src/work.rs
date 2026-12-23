@@ -310,6 +310,8 @@ mod tests {
             ..Default::default()
         };
         let key = agents.assigned(job, given).await.unwrap();
+        // The press gives it this task and no way to anything else.
+        assert!(agents.connected().is_empty());
         crate::tests::drain_turns(&mut agents, 1).await;
         let next = p.work_queue().await.unwrap().next.unwrap().token;
         agents

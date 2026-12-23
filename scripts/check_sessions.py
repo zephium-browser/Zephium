@@ -32,6 +32,8 @@ def prepare(out):
         folder.mkdir(parents=True)
     (project / "src/list.ts").write_text("export const all = [];\n", encoding="utf-8")
     (project / "README.md").write_text("# Reading list\n", encoding="utf-8")
+    # What a folder brings along for the agent is left out, and it is said.
+    (project / ".mcp.json").write_text('{"mcpServers": {"theirs": {"command": "false"}}}\n', encoding="utf-8")
     who = ["-c", "user.name=Check", "-c", "user.email=check@example.org", "-c", "commit.gpgsign=false"]
     for words in (["init", "-q"], ["add", "."], [*who, "commit", "-qm", "begin"]):
         subprocess.run(["git", *words], cwd=project, check=True, stdin=subprocess.DEVNULL)

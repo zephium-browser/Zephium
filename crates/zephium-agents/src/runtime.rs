@@ -5,7 +5,7 @@ use crate::{
     history::{History, HistoryBudget},
     locate::{self, Located},
     protocol::*,
-    *,
+    setup, *,
 };
 use serde_json::json;
 use std::{
@@ -866,20 +866,29 @@ async fn initialize(
     env.emit(SessionEvent::State(State::Starting(Phase::Launching)))
         .await?;
     let open = async |fallback: bool, native: &NativeId| {
+        let mut places = vec![];
         let args = match spec.provider {
-            Provider::Codex => codex::args(spec)?,
-            Provider::Claude => claude::args(spec, native, fallback)?,
+            Provider::Codex => {
+                places = setup::own_temp(spec)?;
+                codex::args(spec)?
+            }
+            Provider::Claude => {
+                let mut args = claude::args(spec, native, fallback)?;
+                args.extend(setup::claude(spec)?);
+                args
+            }
             Provider::Acp {
                 ref preset_or_custom,
-            } if preset_or_custom == acp::presets::GEMINI && spec.mcp.is_some() => spec
-                .mcp
-                .iter()
-                .flat_map(|m| m.tools())
-                .map(|name| format!("--allowed-tools=mcp_zephium_{name}"))
-                .collect(),
+            } if preset_or_custom == acp::presets::GEMINI => {
+                let (mut args, set) = setup::gemini(spec)?;
+                places = set;
+                let tools = spec.mcp.iter().flat_map(|m| m.tools());
+                args.extend(tools.map(|name| format!("--allowed-tools=mcp_zephium_{name}")));
+                args
+            }
             Provider::Acp { .. } => vec![],
         };
-        let link = Link::open(loc, spec, args, Some(env.log)).await?;
+        let link = Link::open(loc, spec, (args, places), Some(env.log)).await?;
         {
             let mut v = env.entry.view.lock().expect("view");
             v.diagnostics.program = Some(loc.program.clone());

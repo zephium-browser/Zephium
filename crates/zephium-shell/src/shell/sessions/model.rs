@@ -70,6 +70,8 @@ pub(in crate::shell) struct Work {
     pub undoes: bool,
     /// The turns of which the changes were taken back.
     pub undone: Vec<TurnId>,
+    /// Its folder has a set-up of its own for this program. It stays off.
+    pub brings: bool,
     /// What was said before this one went on.
     pub older: Vec<Item>,
     /// Where it serves a page, and the card that page is on.
@@ -297,6 +299,7 @@ pub(in crate::shell) enum Stretch<'a> {
 }
 
 pub(in crate::shell) struct Turn<'a> {
+    pub id: Option<&'a TurnId>,
     pub asked: Option<(&'a str, &'a [agent::AttachmentRef])>,
     pub parts: Vec<Stretch<'a>>,
 }
@@ -359,6 +362,7 @@ impl Work {
             answered: false,
             undoes: false,
             undone: vec![],
+            brings: false,
             sending: None,
             older: vec![],
             serves: None,
@@ -714,12 +718,22 @@ impl Work {
             }
             F::Exited { .. } => "It ended in the middle. What it did so far is kept".into(),
             F::Storage => "This could not be saved. Is there room on the disk?".into(),
+            F::BringsSetup => format!(
+                "This project sets {who} up in its own way, and {who} cannot leave that out. So \
+                 it was not started"
+            )
+            .into(),
             F::Overloaded => format!("{who} is too busy right now").into(),
             F::Protocol => format!("{who} said something that could not be read").into(),
             F::Spawn | F::SpawnTimeout | F::HandshakeTimeout | F::FirstMessageTimeout => {
                 format!("{who} did not start").into()
             }
         }
+    }
+
+    /// What it changed last was taken back.
+    pub fn taken_back(&self) -> bool {
+        self.turn().is_some_and(|turn| self.undone.contains(turn))
     }
 
     /// Where it works and as what. The field says the second for the one that
@@ -745,6 +759,7 @@ impl Work {
                 turns.push((
                     &item.turn,
                     Turn {
+                        id: Some(&item.turn),
                         asked: None,
                         parts: vec![],
                     },
@@ -783,6 +798,7 @@ impl Work {
             }
         }
         let sending = self.sending.iter().map(|words| Turn {
+            id: None,
             asked: Some((words, &[])),
             parts: vec![],
         });

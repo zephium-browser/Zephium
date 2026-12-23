@@ -338,6 +338,7 @@ async fn concurrent_turns_do_not_mix_logs_or_resurrect_stopped_tasks() {
         effort: None,
         mode: ModeId("ask".into()),
         mcp: None,
+        own_setup: false,
         attachments_dir: dir.path().join("attachments"),
         #[cfg(target_os = "macos")]
         group_record: None,
@@ -655,6 +656,7 @@ async fn conversation(
         effort: None,
         mode: a::ModeId("ask".into()),
         mcp: None,
+        own_setup: false,
         attachments_dir: folder.join("attachments"),
         #[cfg(target_os = "macos")]
         group_record: None,
@@ -889,5 +891,66 @@ async fn conversation_survives_killing_the_writer_with_a_queued_request() {
         .unsent
         .iter()
         .any(|q| q == "Check facts"));
+    p.close().await.unwrap();
+}
+
+#[test]
+fn a_session_has_a_short_name() {
+    for (words, name) in [
+        (
+            "Please fix the login form. It fails twice.",
+            "Fix the login form",
+        ),
+        (
+            "Add a function to src/list.ts that sorts the entries by the day they were saved",
+            "Add a function to src/list.ts that sorts the…",
+        ),
+        (
+            "In the reading list, give every entry a day and say which of them have none",
+            "In the reading list",
+        ),
+        ("\n\nсделай список короче", "Сделай список короче"),
+        ("Look at https://shop1.example/lamp", "Coding session"),
+        ("ok", "Ok"),
+        ("", "Coding session"),
+    ] {
+        assert_eq!(outside::named(words), name);
+    }
+}
+
+#[tokio::test]
+async fn beside_keys_a_session_never_edits_freely() {
+    use zephium_agents::{ConfigChange, HostConfig, Launch, ModeId, Provider, StartSpec};
+    let (dir, p, s) = setup().await;
+    let mut agents = outside::Sessions::new(p.clone(), HostConfig::Fake);
+    let mut start = async |name: &str, key: bool| {
+        let folder = dir.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        if key {
+            std::fs::write(folder.join("server.pem"), "").unwrap();
+        }
+        let spec = StartSpec {
+            id: crate::admission::session_id(&ResourceId::generate().to_string()).unwrap(),
+            provider: Provider::Codex,
+            folder,
+            launch: Launch::New { prompt: None },
+            model: None,
+            effort: None,
+            mode: ModeId("ask".into()),
+            mcp: None,
+            own_setup: false,
+            attachments_dir: dir.path().join("attachments"),
+            #[cfg(target_os = "macos")]
+            group_record: None,
+        };
+        let key = agents.start(s, spec, "Tidy".into(), vec![], false).await;
+        let mode = |m: &str| ConfigChange::Mode(ModeId(m.into()));
+        let key = key.unwrap();
+        ["edits", "full_access", "plan"].map(|m| agents.allows(key, &mode(m)))
+    };
+    assert_eq!(start("plain", false).await, [true, true, true]);
+    assert_eq!(start("keys", true).await, [false, false, true]);
+    drop(start);
+    agents.shutdown().await.unwrap();
     p.close().await.unwrap();
 }

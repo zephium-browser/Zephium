@@ -17,6 +17,12 @@ pub fn agent(doer: &Doer) -> Option<zephium_agents::Provider> {
     }
 }
 
+/// Whether the folder sets this agent up in a way of its own.
+pub fn brings(agent: &str, folder: &std::path::Path) -> bool {
+    let provider = serde_json::from_str(agent);
+    provider.is_ok_and(|p| zephium_agents::brings(folder, &p))
+}
+
 /// Where a page is, without the rest of its address.
 pub fn site(url: &str) -> String {
     let url = url::Url::parse(url).ok();

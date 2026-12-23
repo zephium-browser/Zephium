@@ -201,9 +201,9 @@ impl Schedules {
                 self.book.play(host, detail.workflow, false)
             }
             Doer::Coding { .. } => {
-                if !self.jobs.guests() {
-                    return Err(Refusal::Said("Outside agents are turned off in Settings"));
-                }
+                // The person pressed for this one task and saw what goes along.
+                // Letting agents in from outside is another matter: this one
+                // gets nothing by which it could reach the workspace.
                 let outside = outside.ok_or(Refusal::NotSetUp)?;
                 let brief = self.brief(&job).await?;
                 let selected = brief.cards.into_iter();

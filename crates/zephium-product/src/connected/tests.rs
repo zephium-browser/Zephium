@@ -1001,7 +1001,7 @@ async fn granted_workspace_replay() {
             "codex",
             a::Provider::Codex,
             include_str!("../../../zephium-agents/fixtures/codex/scripted-turn.jsonl"),
-            7,
+            8,
             3,
         ),
         (
@@ -1086,6 +1086,7 @@ fn failure_kind(f: &zephium_agents::Failure) -> &'static str {
         HandshakeTimeout => "handshake timeout",
         FirstMessageTimeout => "first message timeout",
         Overloaded => "overloaded",
+        BringsSetup => "brings a set-up",
     }
 }
 
@@ -1213,6 +1214,7 @@ async fn workspace_turn(
         effort: None,
         mode: a::ModeId("ask".into()),
         mcp: None,
+        own_setup: false,
         attachments_dir: dir.join("files"),
         #[cfg(target_os = "macos")]
         group_record: None,
