@@ -109,6 +109,8 @@ impl LayerInput {
                 .intersect(&viewport),
             },
             behavior: hitbox.behavior,
+            #[cfg(windows)]
+            caption_target: hitbox.caption_target,
         })
     }
 }
