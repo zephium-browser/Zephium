@@ -3,6 +3,7 @@ use thiserror::Error;
 use url::Url;
 
 mod html;
+pub use html::steps;
 pub use html::watch_text;
 
 pub const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
@@ -19,6 +20,8 @@ pub const MAX_HEAD_ITEMS: usize = 16;
 pub struct DocLimits {
     pub reading_runs: bool,
     pub article_content: bool,
+    /// The page's own records are read whole, however long they are.
+    pub whole_records: bool,
     pub input_bytes: u32,
     pub arena_elements: u32,
     pub arena_depth: u32,
@@ -34,6 +37,7 @@ impl Default for DocLimits {
         Self {
             reading_runs: false,
             article_content: false,
+            whole_records: false,
             input_bytes: MAX_INPUT_BYTES as u32,
             arena_elements: MAX_ARENA_ELEMENTS as u32,
             arena_depth: MAX_ARENA_DEPTH as u32,
@@ -50,6 +54,7 @@ impl DocLimits {
     pub const RESULTS: Self = Self {
         reading_runs: false,
         article_content: false,
+        whole_records: false,
         input_bytes: 2 * 1024 * 1024,
         arena_elements: 64 * 1024,
         arena_depth: 96,
@@ -63,6 +68,7 @@ impl DocLimits {
     pub const SITE_PAGE: Self = Self {
         reading_runs: false,
         article_content: false,
+        whole_records: false,
         input_bytes: 7 * 512 * 1024,
         arena_elements: 96 * 1024,
         arena_depth: 112,
@@ -92,6 +98,12 @@ impl DocLimits {
         text_bytes: 448 * 1024,
         node_text_bytes: 7168,
         ..Self::SITE_PAGE
+    };
+
+    pub const STEPS: Self = Self {
+        reading_runs: false,
+        whole_records: true,
+        ..Self::ARTICLE
     };
 
     fn validate(self) -> Result<Self, DocError> {
