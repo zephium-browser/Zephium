@@ -57,7 +57,7 @@ fn mark(raw: &str) -> Option<Url> {
 fn on_white(pixels: &str) -> Option<String> {
     let plain = base64::engine::general_purpose::STANDARD;
     let mut pixels = plain.decode(pixels).ok()?;
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         let there = u32::from(pixel[3]);
         for part in pixel.iter_mut() {
             let over = u32::from(*part) * there + 255 * (255 - there);
