@@ -446,8 +446,8 @@ pub struct Shell {
     followed: Option<(Rect, f32)>,
     /// How far down the field reached when the view last kept clear of it.
     cleared: gpui::Pixels,
-    /// How wide the canvas was drawn last.
-    held: gpui::Pixels,
+    /// How large the canvas was drawn last.
+    held: gpui::Size<gpui::Pixels>,
     top: Spring,
     place: Place,
     front: page::Front,
@@ -801,7 +801,7 @@ impl Shell {
             side_aside: false,
             followed: None,
             cleared: gpui::px(0.),
-            held: gpui::px(0.),
+            held: Default::default(),
             island: Default::default(),
             companion: Default::default(),
             voice: Default::default(),
@@ -1031,6 +1031,11 @@ impl Shell {
                 std::time::Duration::ZERO
             } else {
                 motion::lead()
+            };
+            // It is there at once, and goes along with a side that still moves.
+            let to = match duration.is_zero() {
+                true => self.before_sides(to),
+                false => to,
             };
             self.canvas
                 .update(cx, |c, cx| c.frame_view(to, duration, cx));

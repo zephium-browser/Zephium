@@ -1392,6 +1392,45 @@ fn the_sidebar_follows_the_host_and_never_promotes_a_search() -> anyhow::Result<
 }
 
 #[test]
+fn a_search_keeps_its_first_words_in_a_window_that_narrows() -> anyhow::Result<()> {
+    run(|b| {
+        let size = |b: &mut Bench, wide: f32, high: f32| {
+            b.update(|_, w, _| w.resize(gpui::size(gpui::px(wide), gpui::px(high))))?;
+            for _ in 0..80 {
+                draw(b)?;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            anyhow::Ok(())
+        };
+        size(b, 1280., 820.)?;
+        b.update(|s, _, cx| {
+            s.place = Place::Canvas;
+            let mode = search::Mode::Everything;
+            let query = "kyoto".into();
+            s.begin_search(search::Search { query, mode }, cx);
+            let to = s.map_camera(cx).unwrap();
+            s.canvas.update(cx, |c, cx| c.set_camera(to, cx));
+        })?;
+        let stands = |b: &mut Bench| {
+            b.update(|s, _, cx| {
+                let (area, camera) = (s.area(), s.canvas.read(cx).camera());
+                let first = s.search.read(cx).first_view().unwrap();
+                let at = area.view.center() + (first.origin - camera.center).scaled(camera.zoom());
+                (at - area.free.origin, first.size.x - area.free.size.x)
+            })
+        };
+        let (before, _) = stands(b)?;
+        for (wide, high) in [(800., 640.), (1100., 760.), (740., 520.), (1280., 820.)] {
+            size(b, wide, high)?;
+            let (at, over) = stands(b)?;
+            assert!((at.x - before.x).abs() < 2. && (at.y - before.y).abs() < 2.);
+            assert!(over < 1., "{over} at {wide}");
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn one_app_returns_in_its_space_without_a_canvas_placement() -> anyhow::Result<()> {
     use anyhow::Context as _;
     use zephium_ui::parts::sidebar::{Carry, Target};
