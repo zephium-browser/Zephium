@@ -1,48 +1,17 @@
-//! What a private window says about itself: in the field at any time, and on
-//! its canvas until something is opened.
+//! What a private window says about itself on its canvas until something is
+//! opened. Its name stands over the list, or beside the field without one.
 
 use gpui::{
-    div, AnyElement, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, StatefulInteractiveElement as _, Styled as _,
+    div, AnyElement, Bounds, Context, IntoElement, ParentElement as _, Pixels, Styled as _,
 };
 use zephium_ui::parts::place::{Empty, PlaceHead};
-use zephium_ui::parts::{Tooltip, Typed as _};
-use zephium_ui::sign::{Glyph, Sign};
+use zephium_ui::parts::Typed as _;
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 use super::places::Panel;
 use super::Shell;
 
 impl Shell {
-    /// The mark in the closed field, whatever the window shows.
-    pub(super) fn private_mark(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        if !self.store.link.private {
-            return None;
-        }
-        let look = cx.look();
-        Some(
-            div()
-                .id("private")
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::s4())
-                .px(space::s6())
-                .step(text::small())
-                .text_color(look.ink.secondary)
-                .child(
-                    Glyph::new(Sign::Private)
-                        .size(size::icon_s())
-                        .color(look.ink.secondary),
-                )
-                .child("Private")
-                .tooltip(|_, cx| {
-                    Tooltip::new("Forgotten when this window closes. Downloads stay.").view(cx)
-                })
-                .into_any_element(),
-        )
-    }
-
     /// A place that only other windows have.
     pub(super) fn render_not_here(
         &mut self,
