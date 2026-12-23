@@ -50,7 +50,7 @@ impl Real {
 
 /// Whether what one writes can be in the way of the other.
 fn meets(one: &Path, other: &Path) -> bool {
-    one.starts_with(&other) || other.starts_with(&one)
+    one.starts_with(other) || other.starts_with(one)
 }
 
 impl Shell {

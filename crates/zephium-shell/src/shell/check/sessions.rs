@@ -133,7 +133,7 @@ impl<H: Capture> Check<'_, H> {
             .context("no place for other agents")?;
         ensure!(host.enable(true).await.is_ok());
         let page = self.shell.read_with(self.cx, |s, _| {
-            let mut cards = s.cards().into_iter();
+            let mut cards = s.cards().iter();
             let page = cards.find(|c| matches!(c.kind, p::CardKind::Page(_)));
             page.map(|c| c.id)
         })?;
