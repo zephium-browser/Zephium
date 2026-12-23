@@ -138,7 +138,8 @@ impl Shell {
             let mut name = (fits && self.dock.target() > 0.5).then(|| self.workspace_name());
             let pad = space::s8();
             let step = text::title();
-            let mut across = room;
+            // Alone it goes on until just before the field.
+            let mut across = room + space::s16();
             let mut stands = None;
             // The words leave as soon as the field begins to open.
             let quiet = (1. - self.field_part() * 4.).clamp(0., 1.);

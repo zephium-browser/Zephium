@@ -5,14 +5,22 @@
 mod draw;
 mod gather;
 
-use gpui::{AppContext as _, ClipboardEntry, Context, Entity, SharedString, Subscription, Window};
+use gpui::{
+    AppContext as _, Bounds, ClipboardEntry, Context, Entity, Pixels, SharedString, Subscription,
+    Window,
+};
 use gpui_component::input::{InputEvent, InputState};
+use zephium_canvas::model::Rect;
 use zephium_core::notes::{NoteCall, NoteQuery, NoteResponse, NoteSummary};
+use zephium_host::bookmarks::BookmarkAsk;
 use zephium_host::product::Book;
+use zephium_ui::movement::Opening;
+use zephium_ui::tokens::size;
 
+pub(super) use self::draw::words_from;
 use self::gather::{Thing, What};
 use super::{side, Shell};
-use crate::model::{Ask, Intent, Open, Origin, ResourceId, WorkspaceId};
+use crate::model::{Ask, CanvasBounds as _, Intent, ResourceId, WorkspaceId};
 
 /// What an empty workspace remembers while it is one.
 #[derive(Default)]
@@ -22,20 +30,34 @@ pub(super) struct Blank {
     listing: Option<gpui::Task<()>>,
     /// Its name, while it is written here.
     name: Option<(Entity<InputState>, Subscription)>,
-    /// Which of the pages the first place shows.
-    page: usize,
-    /// How it is laid out.
-    pub idea: u8,
+    /// Whether anything of another browser was brought over, once known.
+    brought: Option<bool>,
+    /// Where the paper that is written on lies.
+    sheet: Bounds<Pixels>,
+    /// It is on its way from there to its place on the canvas.
+    rise: Option<Rise>,
+}
+
+struct Rise {
+    from: Bounds<Pixels>,
+    /// Its place on the canvas.
+    to: Rect,
+    way: Opening,
+    /// The note is there, under it.
+    lies: bool,
 }
 
 /// Something it can do without anything at hand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Way {
-    Name,
     Note,
     Paste,
     File,
+    Bring,
 }
+
+/// How high the note is that a workspace begins with, as a part of its width.
+const TALL: f32 = 0.34;
 
 impl Shell {
     /// The name of the open workspace, when it has one of its own.
@@ -50,7 +72,18 @@ impl Shell {
             return;
         }
         self.blank.notes = Some((here, Vec::new()));
-        self.blank.page = 0;
+        self.blank.rise = None;
+        self.board.borrow_mut().waits = false;
+        // Until then a paper is not offered that may have to go again.
+        self.browse_then(
+            Ask::Bookmarks(BookmarkAsk::Folder(None)),
+            |this, done, cx| {
+                let view = this.everyday.view.as_ref().filter(|_| done.is_ok());
+                this.blank.brought = view.map(|v| !v.bookmarks.value.rows.is_empty());
+                cx.notify();
+            },
+            cx,
+        );
         let query = NoteQuery {
             search: String::new(),
             trashed: false,
@@ -77,33 +110,17 @@ impl Shell {
         self.field.tile = None;
         match &thing.what {
             What::Pages(pages) => {
-                if thing.asked && self.own_name().is_none() {
-                    let name = thing.name.to_string();
-                    self.enqueue(Ask::Edit(Intent::RenameWorkspace(name)));
-                }
-                let last = pages.len().saturating_sub(1);
-                for (i, page) in pages.iter().enumerate() {
-                    let picture = page.picture.clone();
-                    let content = Open::Page {
-                        url: page.url.clone(),
-                        title: page.name.to_string(),
-                    };
-                    let origin = Origin::Field;
-                    self.then(
-                        Ask::Edit(Intent::Open { content, origin }),
-                        move |this, done, _, cx| {
-                            if let Some(id) = done.and_then(|done| done.card)
-                                && let Some(picture) = picture
-                            {
-                                let mut board = this.board.borrow_mut();
-                                board.media.set_picture(id, picture, cx);
-                            }
-                            if i == last {
-                                this.show_all(cx);
-                            }
-                        },
-                    );
-                }
+                let cards = pages.iter().map(|page| (page.from, page.card)).collect();
+                let name = if thing.asked {
+                    thing.name.to_string()
+                } else {
+                    String::new()
+                };
+                self.then(Ask::TakeIn(cards, name), |this, done, _, cx| {
+                    if done.is_some() {
+                        this.show_all(cx);
+                    }
+                });
             }
             What::File(id, _) => {
                 let path = self.store.link.file_of(id.to_string());
@@ -141,11 +158,67 @@ impl Shell {
     fn go_way(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
         self.field.tile = None;
         match way {
-            Way::Name => self.write_name(window, cx),
-            Way::Note => self.new_note(String::new()),
+            Way::Note => self.begin_note(cx),
+            Way::Bring => self.show_bringing(cx),
             Way::Paste => self.paste_in(window, cx),
             Way::File => self.choose_file(window, cx),
         }
+    }
+
+    /// The papers that wait to be used, after what is at hand. Once they are
+    /// all taken, the same stands in a line under the name.
+    fn blanks(&self, taken: usize) -> Vec<Way> {
+        let bring = self.blank.brought == Some(false) && !self.store.link.private;
+        let ways = Way::ALL.into_iter().chain(bring.then_some(Way::Bring));
+        ways.take(gather::MOST.saturating_sub(taken)).collect()
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn brings(&self) -> bool {
+        self.blank.brought.is_some()
+    }
+
+    fn ways_here(&self, taken: usize) -> Vec<Way> {
+        let blanks = self.blanks(taken);
+        if blanks.is_empty() {
+            Way::ALL.to_vec()
+        } else {
+            blanks
+        }
+    }
+
+    /// The paper comes up and is a note on the canvas, with the name of the
+    /// workspace as its first line.
+    fn begin_note(&mut self, cx: &mut Context<Self>) {
+        let wide = f32::from(size::field_open());
+        let rect = Rect::new(-wide / 2., -wide * TALL / 2., wide, wide * TALL);
+        let to = self.over_card(rect);
+        self.canvas
+            .update(cx, |canvas, cx| canvas.set_camera(to, cx));
+        self.board.borrow_mut().waits = true;
+        self.blank.rise = Some(Rise {
+            from: self.blank.sheet,
+            to: rect,
+            way: Opening::rise(),
+            lies: false,
+        });
+        let words = format!("# {}", self.own_name().unwrap_or_default());
+        self.then(
+            Ask::DropText(words, crate::model::Bounds::from_rect(rect)),
+            |this, done, window, cx| {
+                let card = done.and_then(|done| done.card);
+                let Some(id) = card.or_else(|| this.cards().first().map(|card| card.id)) else {
+                    this.paper_lies(cx);
+                    return cx.notify();
+                };
+                if let Some(rise) = &mut this.blank.rise {
+                    rise.lies = true;
+                }
+                this.focus_note = Some(id);
+                this.open_card(id, window, cx);
+            },
+        );
+        cx.notify();
     }
 
     /// What was copied is read only when it is asked for.
@@ -232,8 +305,8 @@ impl Shell {
         if self.blank.name.is_some() {
             return false;
         }
-        let things = self.offered(cx);
-        let ways = self.ways_here();
+        let things = self.at_hand(cx);
+        let ways = self.ways_here(things.len());
         let last = (things.len() + ways.len()).saturating_sub(1);
         let next = match (key, self.field.tile) {
             ("down" | "right", None) => Some(0),
@@ -252,6 +325,9 @@ impl Shell {
         };
         self.field.tile = next;
         self.field.by_keys = true;
+        if next.is_none() {
+            self.wait_in_field(window, cx);
+        }
         cx.notify();
         true
     }

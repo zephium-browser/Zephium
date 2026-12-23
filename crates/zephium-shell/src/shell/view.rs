@@ -291,19 +291,26 @@ impl Shell {
         };
         let empty = (1. - self.dock.value()).clamp(0., 1.);
         let today = self.is_today();
-        let private = today && self.store.link.private;
+        let private = self.store.link.private;
         let beside = self.beside_card(cx);
-        let offers = (empty > 0.01
+        let offers = ((empty > 0.01 || self.paper_rises())
             && (!today || private)
             && self.place == Place::Canvas
             && !self.search.read(cx).is_shown())
         .then(|| {
-            // It steps back while the field is open over it.
+            // The words are gone before they lie over what has come. They step
+            // back while the field is open over them.
+            let gone = self.dock.target() > 0.5;
+            let empty = if gone {
+                (empty * 2. - 1.).max(0.)
+            } else {
+                empty
+            };
             let strong = empty * (1. - 0.75 * self.field_part());
             if private {
-                self.render_private(strong)
+                self.render_private(well, strong, cx)
             } else {
-                self.render_offers(well, strong, cx)
+                self.render_offers(well, strong, window, cx)
             }
         });
         let content = place()
@@ -382,23 +389,12 @@ impl Shell {
                             this.close_card(window, cx);
                         }
                     }))
-                    .child({
-                        // The first card waits until the field has left the middle.
-                        let d = self.dock.value().clamp(0., 1.);
-                        let arriving = !today
-                            && self.place == Place::Canvas
-                            && self.dock.target() > 0.5
-                            && d < 1.;
+                    .child(
                         div()
-                            .size_full()
-                            .when(arriving, |el| el.opacity(((d - 0.7) / 0.3).clamp(0., 1.)))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(self.first_width(well.size.width))
-                                    .child(self.canvas.clone().cached(gpui::StyleRefinement::default().size_full())),
-                            )
-                    })
+                            .h_full()
+                            .w(self.first_width(well.size.width))
+                            .child(self.canvas.clone().cached(gpui::StyleRefinement::default().size_full())),
+                    )
                     .when(beside > 0., |el| {
                         let mut layers = div().absolute().inset_0().opacity(beside);
                         let fill = || gpui::StyleRefinement::default().absolute().size_full();
@@ -431,6 +427,21 @@ impl Shell {
             .children(panel)
             .children(stopped)
             .child(head);
+        // The tools of the canvas come with its first card.
+        let comes = if self.dock.target() > 0.5 && !today {
+            self.dock.value().clamp(0., 1.)
+        } else {
+            1.
+        };
+        let island = island.map(|el| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .when(comes < 1., |layer| layer.opacity(comes))
+                .child(el)
+        });
         let over = place()
             .children(island)
             .children(switcher)

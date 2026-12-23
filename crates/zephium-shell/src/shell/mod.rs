@@ -836,6 +836,9 @@ impl Shell {
         shell.frame_cards(window, cx);
         shell.listen(window, cx);
         shell.connect(window, cx);
+        if shell.store.link.private {
+            shell.wait_in_field(window, cx);
+        }
         if !shell.store.link.private && shell.pages.borrow().main.is_some() {
             shell.browse(
                 zephium_host::contract::Ask::Extension(
@@ -1315,18 +1318,17 @@ impl Shell {
         let ws = &self.store.state.canvas.workspace;
         if ws.day.is_none() && ws.name.is_empty() && ws.hint.is_none() {
             self.switch_workspace(ws.id, window, cx);
-            return;
+            return self.wait_in_field(window, cx);
         }
         let name = String::new();
+        let old = self.workspace();
         self.leave_workspace(window, cx);
+        self.field_for_new(window, cx);
         self.then(
             m::Ask::Edit(Intent::CreateWorkspace(name)),
-            |this, done, window, cx| {
+            move |this, done, window, cx| {
                 this.switched(done, window, cx);
-                // The keys walk what is at hand there, unless they write already.
-                if this.place == Place::Canvas && this.dock.target() < 0.5 {
-                    this.focus_canvas(window, cx);
-                }
+                this.field_in_new(old, window, cx);
             },
         );
     }
@@ -1863,6 +1865,7 @@ impl Shell {
                 }
                 // Supersede the last capture instead of queuing another encoded image.
                 self.decoding.remove(&id);
+                self.board.borrow_mut().media.set_clear(id, false);
                 self.picture_kept(id, bytes.clone(), cx);
                 let limit = self.read_limit.clone();
                 let decode = cx.background_executor().spawn(async move {

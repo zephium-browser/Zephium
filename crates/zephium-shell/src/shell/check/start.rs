@@ -17,6 +17,12 @@ const READ: [(&str, &[&str]); 2] = [
     ),
 ];
 const ALONE: &str = "https://en.wikipedia.org/wiki/The_Great_Wave_off_Kanagawa";
+type Document = Option<zephium_core::ports::engine::NavigationPresentationId>;
+
+fn is_page(card: &crate::model::Card) -> bool {
+    matches!(card.kind, crate::model::CardKind::Page(_))
+}
+
 const ELSEWHERE: (&str, &str) = (
     "Film about Zephium",
     "https://en.wikipedia.org/wiki/Zoetrope",
@@ -65,7 +71,8 @@ impl<H: Capture> Check<'_, H> {
     pub(super) async fn start(&mut self) -> Result<()> {
         self.fresh().await?;
         self.pause(600).await;
-        self.three("start-0-first").await?;
+        self.picture("start-0-first", None).await?;
+        self.note_rises().await?;
 
         self.enter_day().await?;
         self.read_page(ALONE, Origin::Field).await?;
@@ -90,27 +97,151 @@ impl<H: Capture> Check<'_, H> {
 
         self.fresh().await?;
         self.pause(1500).await;
-        self.three("start-1-day").await?;
+        self.picture("start-1-day", None).await?;
         self.key("down")?;
         self.picture("start-2-walked", None).await?;
+        let live = self.live_pages()?;
         self.key("enter")?;
+        let pages = |s: &Shell| s.cards().iter().filter(|c| is_page(c)).count();
         record(
             "taken in",
-            self.wait("pages put in", |s| !s.cards().is_empty()).await?,
+            self.wait("pages put in", |s| pages(s) > 1).await?,
         );
         self.pause(1500).await;
-        self.picture("start-3-taken", None).await
+        self.picture("start-3-taken", None).await?;
+        record("taken pages live on", self.lives_on(&live)?);
+        self.update(|s, w, cx| s.undo(w, cx))?;
+        let empty = self.wait("empty again", |s| {
+            s.cards().is_empty() && s.store.state.canvas.workspace.name.is_empty()
+        });
+        record("one undo empties it", empty.await?);
+        self.enter_day().await?;
+        self.pause(800).await;
+        record("undone pages live on", self.lives_on(&live)?);
+        self.field_waits().await?;
+        self.second_window().await
     }
 
-    async fn three(&mut self, when: &str) -> Result<()> {
-        for (n, name) in [(1, "piles"), (2, "laid"), (3, "edge")] {
-            self.update(|s, _, cx| {
-                s.blank.idea = n;
-                cx.notify();
-            })?;
-            self.pause(400).await;
-            self.picture(&format!("{when}-{name}"), None).await?;
+    /// In a new workspace the keyboard is in the closed field.
+    async fn field_waits(&mut self) -> Result<()> {
+        self.fresh().await?;
+        self.pause(800).await;
+        let waits = self.update(|s, w, cx| s.field.focused(w, cx) && !s.field.open)?;
+        record("the field waits for words", waits);
+
+        // Whoever types on while the workspace is still being made loses
+        // nothing.
+        self.enter_day().await?;
+        self.pause(400).await;
+        let day = self.update(|s, _, _| s.workspace())?;
+        self.update(Shell::create_workspace)?;
+        for key in ["t", "i", "d", "e", "s"] {
+            self.key(key)?;
+            self.pause(12).await;
         }
+        ensure!(
+            self.wait("workspace there", |s| s.workspace() != day)
+                .await?
+        );
+        self.pause(600).await;
+        let words = self.update(|s, _, cx| s.field.text(cx).to_string())?;
+        record("fast words all arrive", words == "tides");
+        self.update(|s, w, cx| s.escape(w, cx))
+    }
+
+    /// A blank paper becomes a note. The way there is kept as it was drawn.
+    async fn note_rises(&mut self) -> Result<()> {
+        self.update(|_, _, cx| {
+            zephium_ui::theme::install(Appearance::Dark, cx);
+            cx.refresh_windows();
+        })?;
+        self.pause(400).await;
+        self.key("down")?;
+        self.pause(300).await;
+        self.key("enter")?;
+        let since = Instant::now();
+        let mut film = vec![];
+        while !without_camera() && since.elapsed() < Duration::from_millis(900) {
+            let image = self.cx.update(|w, _| w.render_to_image())??;
+            film.push((since.elapsed().as_millis(), image));
+            self.pause(8).await;
+        }
+        record(
+            "a paper becomes a note",
+            self.wait("note there", |s| s.cards().len() == 1).await?,
+        );
+        let out = self.out.clone();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            for (at, image) in film {
+                image.save(out.join(format!("start-rise-{at:04}.png")))?;
+            }
+            Ok(())
+        })
+        .await??;
+        for key in ["t", "i", "d", "e", "s"] {
+            self.key(key)?;
+        }
+        self.pause(600).await;
+        let written = self.update(|s, w, cx| {
+            let mut notes = s.notes.values();
+            notes.any(|note| note.0.read(cx).is_written(w, cx))
+        })?;
+        record("the note is written in", written);
+        self.picture("start-0-note", None).await
+    }
+
+    /// The pages that are alive in this window, each with its document.
+    fn live_pages(&mut self) -> Result<Vec<(CardId, Document)>> {
+        self.update(|s, _, _| {
+            let pages = &s.store.state.pages.cards;
+            let live = pages.iter().map(|(id, page)| (*id, page.navigation));
+            live.filter(|(_, document)| document.is_some()).collect()
+        })
+    }
+
+    /// Whether what was alive before and lies here still shows the very same
+    /// document.
+    fn lives_on(&mut self, before: &[(CardId, Document)]) -> Result<bool> {
+        let here: Vec<CardId> = self.update(|s, _, _| s.cards().iter().map(|c| c.id).collect())?;
+        let now = self.live_pages()?;
+        let known: Vec<_> = before.iter().filter(|(id, _)| here.contains(id)).collect();
+        println!("SEEN alive before {} here {}", before.len(), known.len());
+        Ok(!known.is_empty() && known.iter().all(|page| now.contains(page)))
+    }
+
+    /// The first window shows the day; the second takes pages out of it and
+    /// goes on with the very same documents.
+    async fn second_window(&mut self) -> Result<()> {
+        self.enter_day().await?;
+        self.pause(800).await;
+        let live = self.live_pages()?;
+        let before = self.windows();
+        self.update(|_, w, cx| w.dispatch_action(Box::new(crate::actions::NewWindow), cx))?;
+        let opened = self.arrives("second window", before).await?;
+        let mut cx = opened.0.update(self.cx, |_, w, cx| w.to_async(cx))?;
+        let mut other = self.within(&opened, &mut cx).await?;
+        other.fresh().await?;
+        other.pause(1500).await;
+        other.picture("start-4-second", None).await?;
+        other.key("down")?;
+        other.key("enter")?;
+        let taken = other.wait("taken there", |s| !s.cards().is_empty()).await?;
+        record("second window takes in", taken);
+        let cards: Vec<CardId> =
+            other.update(|s, _, _| s.cards().iter().map(|c| c.id).collect())?;
+        let known = live.iter().find(|(old, _)| cards.contains(old));
+        let page = known.context("no live page came along")?;
+        let id = page.0;
+        let left = self.wait("page left", |s| s.card(id).is_none()).await?;
+        record("the day let it go", left);
+        ensure!(other.open(id).await?);
+        record("same document there", other.live_pages()?.contains(page));
+        other.back().await?;
+        other.update(|s, w, cx| s.undo(w, cx))?;
+        let empty = other.wait("empty", |s| s.cards().is_empty()).await?;
+        record("undone in the second window", empty);
+        let back = self.wait("page back", |s| s.card(id).is_some()).await?;
+        record("back in the first window", back);
         Ok(())
     }
 }

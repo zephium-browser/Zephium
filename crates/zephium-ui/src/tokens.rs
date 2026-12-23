@@ -728,6 +728,7 @@ numbers! {
         card_stays: Duration,
         warm: Duration,
         cool: Duration,
+        rise: Duration,
         fold: Duration,
         lift: Duration,
         lift_by: f32,

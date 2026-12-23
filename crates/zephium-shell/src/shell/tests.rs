@@ -1742,6 +1742,69 @@ fn dragging_a_row_can_be_cancelled_or_undone() -> anyhow::Result<()> {
     })
 }
 
+/// Somebody who opens a workspace to ask something types before it is there.
+#[test]
+fn words_typed_right_after_a_new_workspace_all_arrive() -> anyhow::Result<()> {
+    run(|b| {
+        notes(b, 1)?;
+        b.settle(|_| true, |s| s.notes.len() == 1 && s.focus_note.is_none())?;
+        b.update(|s, w, cx| s.focus_canvas(w, cx))?;
+        let words = "how do tides work";
+        for (at, c) in words.chars().enumerate() {
+            if at == 0 {
+                b.update(|s, w, cx| s.create_workspace(w, cx))?;
+            }
+            let key = gpui::Keystroke {
+                key: if c == ' ' {
+                    "space".into()
+                } else {
+                    c.to_string()
+                },
+                key_char: Some(c.to_string()),
+                ..Default::default()
+            };
+            b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+            // Some of them before it is there, the others after.
+            if at > 8 {
+                b.settle(|_| true, |s| s.cards().is_empty())?;
+            }
+            draw(b)?;
+        }
+        b.settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+        b.update(|s, _, cx| {
+            assert_eq!(s.field.text(cx), words);
+            assert!(s.field.open && s.cards().is_empty());
+        })
+    })
+}
+
+#[test]
+fn a_note_keeps_up_with_what_is_written_and_undo_leaves_its_height() -> anyhow::Result<()> {
+    run(|b| {
+        let id = notes(b, 1)?[0].0;
+        b.settle(|_| true, |s| s.notes.len() == 1 && s.focus_note.is_none())?;
+        let height = |b: &mut Bench| b.read(|s| s.card(id).unwrap().bounds.height);
+        let before = height(b);
+        for _ in 0..12 {
+            b.update(|s, w, cx| {
+                let note = s.notes[&id].0.clone();
+                note.update(cx, |n, cx| n.write("One more line\n".into(), w, cx));
+            })?;
+            for _ in 0..3 {
+                b.cx.advance_clock(zephium_ui::motion::FADE);
+                draw(b)?;
+            }
+        }
+        b.settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+        let grown = height(b);
+        assert!(grown > before, "{before} {grown}");
+        // It is where the store has it, too, and no step of its own.
+        b.settle(|_| true, |s| s.store.placing.is_empty())?;
+        assert_eq!(height(b), grown);
+        Ok(())
+    })
+}
+
 #[test]
 fn camera_motion_reuses_the_field_and_sidebar() -> anyhow::Result<()> {
     run(|b| {

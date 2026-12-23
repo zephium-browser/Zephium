@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement,
+    div, img, px, AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement,
     ParentElement, Pixels, RenderImage, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled, StyledImage as _, Window,
 };
@@ -135,15 +135,16 @@ fn colour(icon: &RenderImage) -> Option<Hsla> {
 }
 
 /// What stands for a page as long as there is no picture of it: its site's
-/// icon on the icon's own colour.
+/// icon on the icon's own colour, in the middle of all but what is `under`.
 pub fn stand_in(
     icon: Option<Arc<RenderImage>>,
     name: &str,
-    round: Pixels,
+    (round, under): (Pixels, Pixels),
     look: &Look,
 ) -> AnyElement {
     div()
         .size_full()
+        .pb(under)
         .flex()
         .items_center()
         .justify_center()
@@ -186,7 +187,7 @@ impl RenderOnce for Tile {
                 picture: Some(picture),
                 ..
             } => fill(picture, round).into_any_element(),
-            Shown::Page { icon, name, .. } => stand_in(icon, &name, round, &look),
+            Shown::Page { icon, name, .. } => stand_in(icon, &name, (round, px(0.)), &look),
             Shown::Folder(inside) if inside.is_empty() => middle()
                 .child(
                     Glyph::new(Sign::Folder)

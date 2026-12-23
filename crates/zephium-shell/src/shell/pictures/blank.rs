@@ -62,6 +62,8 @@ const FOUND: [(bool, &str, &str, &str); 3] = [
     ),
 ];
 
+const WRITTEN: &str = "The old town in the morning, before the groups come. Then over the river to Praga, where the workshops are, and back along the water when the lights go on.\n\nThe museum of the uprising needs three hours, not one. Go there on Thursday, when it is open until eight.\n\nMilk bar near Nowy Świat for lunch\nTram 4 across the bridge\nThe roof garden of the university library";
+
 /// A question that was asked, as a search leaves it.
 fn ask(shots: &mut Shots, words: &str) -> anyhow::Result<CardId> {
     let scope = shots.bench.read(|s| s.store.scope());
@@ -121,10 +123,9 @@ fn read(
         let picture = picture.and_then(|bytes| media::decode(&bytes, 640));
         if let (Some(id), Some(picture)) = (new, picture) {
             shots.bench.update(|s, _, cx| {
-                s.board
-                    .borrow_mut()
-                    .media
-                    .set_picture(id, picture.into(), cx);
+                let media = &mut s.board.borrow_mut().media;
+                media.set_picture(id, picture.into(), cx);
+                media.set_clear(id, true);
             })?;
         }
     }
@@ -143,22 +144,43 @@ fn workspace(shots: &mut Shots, name: &str) -> anyhow::Result<()> {
     )
 }
 
-fn three(shots: &mut Shots, when: &str) -> anyhow::Result<()> {
-    for (n, name) in [(1, "piles"), (2, "laid"), (3, "edge")] {
-        shots.bench.update(|s, _, cx| {
-            s.blank.idea = n;
-            s.quiet(cx);
-            cx.notify();
-        })?;
-        shots.rest()?;
-        shots.take(&format!("{when}-{name}"))?;
-    }
-    Ok(())
-}
-
 pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     workspace(shots, "")?;
-    three(shots, "0-first")?;
+    shots.bench.settle(|_| true, |s| s.brings())?;
+    shots.rest()?;
+    shots.take("0-first")?;
+    shots.bench.update(|s, w, cx| s.focus_canvas(w, cx))?;
+    tools::press(shots, tools::keys("down", 1))?;
+    tools::press(shots, tools::keys("enter", 1))?;
+    shots.film_every("5-rise", 14, frame() * 2)?;
+    shots.rest()?;
+    let written = shots
+        .bench
+        .read(|s| (s.paper_rises(), s.notes.len(), s.focus_note.is_some()));
+    anyhow::ensure!(written == (false, 1, false), "the paper: {written:?}");
+    shots.take("5-written")?;
+    shots.bench.update(|s, w, cx| {
+        let (note, _) = s.notes.values().next().expect("the note");
+        note.clone().update(cx, |note, cx| {
+            note.write("What to see first".into(), w, cx);
+            note.write_words(WRITTEN, w, cx);
+        })
+    })?;
+    shots.rest()?;
+    shots
+        .bench
+        .settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+    shots.rest()?;
+    shots.take("6-grown")?;
+    shots.bench.update(|s, w, cx| s.undo(w, cx))?;
+    shots.bench.settle(|_| true, |s| s.cards().is_empty())?;
+    shots.bench.update(|s, w, cx| {
+        s.store.link.private = true;
+        s.wait_in_field(w, cx);
+    })?;
+    shots.rest()?;
+    shots.take("7-private")?;
+    shots.bench.update(|s, _, _| s.store.link.private = false)?;
     let today = shots.bench.read(|s| {
         let mut rows = s.store.state.places.active.iter();
         rows.find(|row| row.day.is_some()).map(|row| row.id)
@@ -204,12 +226,14 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         )
     })?;
     workspace(shots, "")?;
-    three(shots, "1-day")?;
+    shots.rest()?;
+    shots.take("1-day")?;
     for n in 0..28 {
         workspace(shots, &format!("Project {}", n + 1))?;
     }
     workspace(shots, "")?;
-    three(shots, "2-thirty")?;
+    shots.rest()?;
+    shots.take("2-thirty")?;
     shots.bench.update(|s, w, cx| s.focus_canvas(w, cx))?;
     tools::press(shots, tools::keys("down", 1))?;
     shots.rest()?;

@@ -20,11 +20,16 @@ const STRANDS: usize = 4;
 const ELSEWHERE: usize = 2;
 /// The most pages one of them brings.
 const PAGES: usize = 8;
+/// How many of them are seen at once.
+const SEEN: usize = 3;
 /// The most that is laid out at once.
-const MOST: usize = 6;
+pub(super) const MOST: usize = 4;
 
 #[derive(Clone)]
 pub(super) struct Page {
+    pub card: CardId,
+    /// The workspace it is in now.
+    pub from: WorkspaceId,
     pub url: String,
     pub name: SharedString,
     pub picture: Option<Arc<RenderImage>>,
@@ -50,15 +55,6 @@ pub(super) struct Thing {
 }
 
 impl Thing {
-    /// One page alone.
-    pub fn page(page: &Page) -> Self {
-        Self {
-            name: page.name.clone(),
-            about: crate::media::site(&page.url).unwrap_or_default().into(),
-            what: What::Pages(vec![page.clone()]),
-            asked: false,
-        }
-    }
     pub fn pages(&self) -> &[Page] {
         match &self.what {
             What::Pages(pages) => pages,
@@ -106,9 +102,11 @@ impl Shell {
             .or_else(|| (!card.title.is_empty()).then(|| card.title.clone().into()))
             .map_or_else(|| site.clone().into(), |title| plain(&title, &site));
         Some(Page {
+            card: card.id,
+            from: canvas.workspace.id,
             url: page.url.clone(),
             name,
-            picture: board.media.picture(card.id),
+            picture: board.media.clear_picture(card.id),
             icon: board.icon(card.id, Some(&site)),
         })
     }
@@ -134,7 +132,10 @@ impl Shell {
         strands
             .into_iter()
             .filter_map(|(from, pages)| {
+                // As they were read, one after the other.
                 let mut pages = pages;
+                pages.truncate(PAGES);
+                pages.reverse();
                 // Where it began gives a pile its name and its face.
                 if let Some(at) = pages.iter().position(|card| card.id == from) {
                     let began = pages.remove(at);
@@ -143,7 +144,6 @@ impl Shell {
                 let pages: Vec<_> = pages
                     .into_iter()
                     .filter_map(|card| self.page_of(canvas, card))
-                    .take(PAGES)
                     .collect();
                 let first = pages.first()?;
                 let question = cards.get(&from).filter(|card| {
@@ -267,6 +267,16 @@ impl Shell {
             };
             if all.len() < MOST && !other.pages().iter().any(|page| known(&page.url)) {
                 all.push(other);
+            }
+        }
+        // One not seen since the start is shown as it was kept.
+        for thing in &mut all {
+            if let What::Pages(pages) = &mut thing.what {
+                for page in pages.iter_mut().take(SEEN) {
+                    if page.picture.is_none() {
+                        page.picture = self.kept_picture(&page.url, false, cx);
+                    }
+                }
             }
         }
         all
