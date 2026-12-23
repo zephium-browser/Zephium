@@ -110,6 +110,17 @@ impl IslandState {
     }
 }
 
+impl Shell {
+    /// Something is open at the bottom. One line about a run is not: it can
+    /// stay for hours.
+    pub(super) fn stands_at_bottom(&self) -> bool {
+        !matches!(
+            self.island.over,
+            Over::Nothing | Over::Line(_) | Over::Focus
+        )
+    }
+}
+
 /// Notes how large the thing around it came out.
 fn noted(note: impl Fn(gpui::Size<Pixels>) -> bool + 'static) -> impl IntoElement {
     canvas(

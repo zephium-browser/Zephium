@@ -21,12 +21,15 @@ pub use attachments::{
 mod claude;
 mod codex;
 mod diagnostics;
+mod found;
 pub use diagnostics::SessionStep;
 mod discovery;
 mod history;
 mod host;
 pub mod model;
 mod protocol;
+#[cfg(target_os = "macos")]
+mod reads;
 #[cfg(all(feature = "record", debug_assertions))]
 mod record;
 mod runtime;
@@ -34,7 +37,7 @@ mod setup;
 
 pub use host::{AgentHost, StartReceipt};
 pub use model::*;
-pub use setup::{brings, kind};
+pub use setup::{brings, kind, reads_little};
 use std::path::PathBuf;
 use zephium_control::grants::ScopedMcpEndpoint;
 

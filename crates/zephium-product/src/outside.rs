@@ -53,6 +53,17 @@ pub struct Conversation {
     /// Text only. Reattach context and confirm before resending after a crash.
     #[serde(default)]
     pub unsent: Vec<String>,
+    /// What the person took back, the last of it last.
+    #[serde(default)]
+    pub back: Vec<TakenBack>,
+}
+
+/// A turn whose changes the person took back.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct TakenBack {
+    pub turn: agent::TurnId,
+    /// The files the agent has not been told of yet.
+    pub untold: Vec<String>,
 }
 
 pub struct SessionRecord {

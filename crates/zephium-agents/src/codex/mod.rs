@@ -12,6 +12,27 @@ pub(crate) fn policy(mode: &ModeId) -> Result<(&'static str, &'static str), Fail
         _ => Err(Failure::Protocol),
     }
 }
+/// What its commands may touch, as a thread or a turn is told of it.
+pub(crate) fn within(sandbox: &str, turn: bool) -> (&'static str, V) {
+    // Here it is a box of ours, which also says what may be read. The other
+    // system has not been tried with one: there it can read everything.
+    #[cfg(target_os = "macos")]
+    let told = {
+        let _ = turn;
+        ("permissions", json!(crate::reads::named(sandbox)))
+    };
+    #[cfg(not(target_os = "macos"))]
+    let told = match (turn, sandbox) {
+        (false, _) => ("sandbox", json!(sandbox)),
+        (true, "workspace-write") => (
+            "sandboxPolicy",
+            json!({"type":"workspaceWrite","networkAccess":false,"excludeSlashTmp":true}),
+        ),
+        (true, "read-only") => ("sandboxPolicy", json!({"type":"readOnly"})),
+        (true, _) => ("sandboxPolicy", json!({"type":"dangerFullAccess"})),
+    };
+    told
+}
 pub(crate) fn args(spec: &StartSpec) -> Result<Vec<String>, Failure> {
     let mut args = vec![];
     if let Some(m) = &spec.mcp {
@@ -88,8 +109,9 @@ pub(crate) async fn start(
         )
         .await?;
     let (approval, sandbox) = policy(&spec.mode)?;
-    let mut params =
-        json!({"cwd":spec.folder,"approvalPolicy":approval,"sandbox":sandbox,"model":spec.model});
+    let mut params = json!({"cwd":spec.folder,"approvalPolicy":approval,"model":spec.model});
+    let (key, within) = within(sandbox, false);
+    params[key] = within.clone();
     // The person answers. Without this another model may say yes for them.
     params["approvalsReviewer"] = json!("user");
     params["config"] = crate::setup::servers_off(&own["config"], spec)?;
@@ -115,6 +137,10 @@ pub(crate) async fn start(
         resuming.await?
     }
     let result = link.call(method, params, &mut d.backlog).await?;
+    // An older one does not know the box and would go on without a word.
+    if key == "permissions" && result["activePermissionProfile"]["id"] != within {
+        return Err(Failure::BelowFloor);
+    }
     d.native = NativeId(ident(&result["thread"]["id"])?);
     let thread = &result["thread"];
     d.parent = ident(&thread["parentThreadId"])

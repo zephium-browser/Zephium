@@ -107,6 +107,8 @@ impl Shell {
             work.queued = told.unsent.iter().cloned().map(Into::into).collect();
             work.state = State::Ready { awake: false };
             work.seen = true;
+            work.undone = told.back.iter().map(|b| b.turn.clone()).collect();
+            let untold = told.back.into_iter().flat_map(|b| b.untold).collect();
             if let Some(folder) = told.folder.clone() {
                 self.what_it_brings(key.card, folder, provider.clone(), cx);
             }
@@ -129,7 +131,7 @@ impl Shell {
                     _follow: Some(follow),
                     answering: None,
                     undo: None,
-                    undone: vec![],
+                    undone: untold,
                     looking: None,
                 },
             );
@@ -544,7 +546,7 @@ impl Shell {
         self.session_act(card, Action::Pause, "It could not be stopped just now.", cx);
     }
 
-    pub(super) fn configure_session(
+    pub(in crate::shell) fn configure_session(
         &mut self,
         card: CardId,
         change: agent::ConfigChange,
@@ -751,6 +753,8 @@ impl Shell {
                 if let Ok(Ok(names)) = &done {
                     if let Some(live) = s.working.live.get_mut(&card) {
                         live.undone.extend(names.iter().cloned());
+                        let key = live.key;
+                        s.keep_back(key, turn.clone(), names.clone(), cx);
                     }
                     s.session_layer
                         .update(cx, |l, cx| l.change(card, |w| w.undone.extend([turn]), cx));
@@ -764,6 +768,26 @@ impl Shell {
                     Err(_) => s.notice("This could not be taken back.", cx),
                 }
             });
+        })
+        .detach();
+    }
+
+    /// Said in the talk after the app was closed as well.
+    fn keep_back(
+        &self,
+        key: Key,
+        turn: protocol::TurnId,
+        files: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(outside) = self.connected.outside.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            if outside.took_back(key, turn, files).await.is_err() {
+                let words = "Taken back, but this will not be said once Zephium was closed.";
+                let _ = this.update(cx, |s, cx| s.notice(words, cx));
+            }
         })
         .detach();
     }

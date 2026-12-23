@@ -421,6 +421,9 @@ pub(crate) struct Driver {
     pub chunk: Option<(String, ItemId)>,
     pub queued: VecDeque<TurnId>,
     pub scoped_edits: std::collections::HashSet<ItemId>,
+    /// What it said it comes with, for the log, and whether that is known.
+    pub brings: Option<String>,
+    pub known: bool,
 }
 impl Driver {
     pub fn new(spec: &StartSpec) -> Self {
@@ -450,6 +453,8 @@ impl Driver {
             chunk: None,
             queued: VecDeque::new(),
             scoped_edits: Default::default(),
+            brings: None,
+            known: false,
         }
     }
     pub fn awaiting_reply(&self) -> bool {
@@ -460,6 +465,7 @@ impl Driver {
             native: self.native.clone(),
             parent: self.parent.clone(),
             model: self.model.clone(),
+            mode: Some(self.mode.clone()).filter(|m| !m.0.is_empty()),
             capabilities: self.caps.clone(),
         }
     }
@@ -713,17 +719,10 @@ impl Driver {
                     )
                 } else {
                     let (approval, sandbox) = codex::policy(&self.mode)?;
-                    let policy = match sandbox {
-                        "workspace-write" => {
-                            json!({"type":"workspaceWrite","networkAccess":false,"excludeSlashTmp":true})
-                        }
-                        "read-only" => json!({"type":"readOnly"}),
-                        _ => json!({"type":"dangerFullAccess"}),
-                    };
-                    (
-                        "turn/start",
-                        json!({"threadId":self.native,"effort":self.effort,"model":self.model,"summary":"concise","approvalPolicy":approval,"approvalsReviewer":"user","sandboxPolicy":policy}),
-                    )
+                    let mut turn = json!({"threadId":self.native,"effort":self.effort,"model":self.model,"summary":"concise","approvalPolicy":approval,"approvalsReviewer":"user"});
+                    let (key, within) = codex::within(sandbox, true);
+                    turn[key] = within;
+                    ("turn/start", turn)
                 }
             }
             Provider::Acp { .. } => ("session/prompt", json!({"sessionId":self.native})),

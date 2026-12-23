@@ -144,11 +144,30 @@ fn workspace(shots: &mut Shots, name: &str) -> anyhow::Result<()> {
     )
 }
 
+/// The papers make room for a field at the bottom, and come back.
+fn makes_room(shots: &mut Shots, name: &str) -> anyhow::Result<()> {
+    let agent = zephium_host::cards::outside::protocol::Provider::Claude;
+    let turn = |shots: &mut Shots| {
+        let agent = agent.clone();
+        shots.bench.update(|s, w, cx| s.begin_session(agent, w, cx))
+    };
+    turn(shots)?;
+    shots.film_every(&format!("{name}-sinks"), 8, frame() * 3)?;
+    shots.rest()?;
+    shots.take(&format!("{name}-sunk"))?;
+    // The same press closes it.
+    turn(shots)?;
+    shots.film_every(&format!("{name}-returns"), 8, frame() * 3)?;
+    shots.rest()?;
+    shots.take(&format!("{name}-back"))
+}
+
 pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     workspace(shots, "")?;
     shots.bench.settle(|_| true, |s| s.brings())?;
     shots.rest()?;
     shots.take("0-first")?;
+    makes_room(shots, "8-first")?;
     shots.bench.update(|s, w, cx| s.focus_canvas(w, cx))?;
     tools::press(shots, tools::keys("down", 1))?;
     tools::press(shots, tools::keys("enter", 1))?;
@@ -237,6 +256,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     workspace(shots, "")?;
     shots.rest()?;
     shots.take("1-day")?;
+    makes_room(shots, "9-day")?;
     for n in 0..28 {
         workspace(shots, &format!("Project {}", n + 1))?;
     }

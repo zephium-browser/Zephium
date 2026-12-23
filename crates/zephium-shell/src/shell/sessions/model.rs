@@ -304,15 +304,17 @@ pub(in crate::shell) struct Turn<'a> {
     pub parts: Vec<Stretch<'a>>,
 }
 
+const FULL: &str = "Full access";
+
 /// How a way of working is called. The usual ones have the same plain name for
 /// every maker.
 pub fn mode_name(can: &agent::Capabilities, id: &str) -> SharedString {
     match id {
-        "ask" => "Ask first".into(),
-        "edits" => "Edit freely".into(),
+        "ask" | "default" => "Ask first".into(),
+        "edits" | "autoEdit" => "Edit freely".into(),
         "plan" => "Plan only".into(),
         "read_only" => "Read only".into(),
-        "full_access" => "Full access".into(),
+        "full_access" | "yolo" => FULL.into(),
         _ => {
             let named = can.modes.iter().find(|m| m.id.0 == id);
             named.map_or(id, |m| &m.label).to_owned().into()
@@ -450,6 +452,7 @@ impl Work {
         match event {
             SessionEvent::Started {
                 model,
+                mode,
                 capabilities,
                 ..
             } => {
@@ -459,12 +462,14 @@ impl Work {
                 }
                 self.can = capabilities.clone();
                 // One that comes back asks first, whatever it was told before.
-                let begun = match (self.mode.is_empty(), &self.can.modes[..]) {
-                    (true, modes) => modes
+                let begun = match (mode, self.mode.is_empty(), &self.can.modes[..]) {
+                    // It says itself how it works now.
+                    (Some(told), ..) => Some(told.0.clone()),
+                    (None, true, modes) => modes
                         .iter()
                         .find(|m| matches!(m.id.0.as_str(), "ask" | "default"))
                         .map(|m| m.id.0.clone()),
-                    (false, _) => Some(self.mode.to_string()),
+                    (None, false, _) => Some(self.mode.to_string()),
                 };
                 self.mode = begun.map_or_else(Default::default, |m| mode_name(&self.can, &m));
             }
@@ -743,6 +748,14 @@ impl Work {
             (true, _) => self.folder.clone(),
             (_, true) => self.model.clone(),
             _ => format!("{}  ·  {}", self.folder, self.model).into(),
+        }
+    }
+
+    /// Said wherever it is seen, for as long as nothing holds it back.
+    pub fn free(&self) -> SharedString {
+        match self.mode == FULL {
+            true => self.mode.clone(),
+            false => SharedString::default(),
         }
     }
 

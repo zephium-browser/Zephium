@@ -141,14 +141,24 @@ pub(crate) async fn start(
         .take(64)
         .filter_map(|m| Some(mode(&ident(&m["id"]).ok()?, &field(&m["name"], 512))))
         .collect();
+    // The person can have set another one up as the usual one.
+    if let Ok(now) = ident(&result["modes"]["currentModeId"]) {
+        d.mode = ModeId(now);
+    }
     configs(d, &result["configOptions"])?;
-    if !spec.mode.0.is_empty() && spec.mode.0 != "default" {
-        if !d.caps.modes.iter().any(|m| m.id == spec.mode) {
+    let usual = ["", "default"].contains(&&*spec.mode.0)
+        && (d.mode.0 == "default" || !d.caps.modes.iter().any(|m| m.id.0 == "default"));
+    if !usual {
+        let wanted = match spec.mode.0.is_empty() {
+            true => ModeId("default".into()),
+            false => spec.mode.clone(),
+        };
+        if !d.caps.modes.iter().any(|m| m.id == wanted) {
             return Err(Failure::Protocol);
         }
-        let (method, params) = mode_change(d, &spec.mode);
+        let (method, params) = mode_change(d, &wanted);
         let response = link.call(method, params, &mut d.backlog).await?;
-        d.mode = spec.mode.clone();
+        d.mode = wanted;
         configs(d, &response["configOptions"])?;
     }
     if let Some(model) = &spec.model {

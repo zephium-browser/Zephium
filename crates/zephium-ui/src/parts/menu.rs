@@ -416,6 +416,30 @@ impl Menu {
         self.foot = Some((height, foot.into_any_element()));
         self
     }
+    /// What there is to know before one is chosen, in whole sentences.
+    pub fn says(self, sentences: &[&'static str], cx: &App) -> Self {
+        let step = text::small();
+        let wide = self.width - size::menu_pad() * 2. - space::s8() * 2.;
+        let font = gpui::font(text::family());
+        let lines = sentences.iter().map(|words| {
+            let mut wrap = cx.text_system().line_wrapper(font.clone(), step.size);
+            let words = [gpui::LineFragment::text(words)];
+            let breaks = wrap.wrap_line(&words, wide, gpui::IndentAdjustment::NoIndent);
+            breaks.count() + 1
+        });
+        let lines: usize = lines.sum();
+        let between = space::s6() * sentences.len().saturating_sub(1) as f32;
+        let all = div()
+            .flex()
+            .flex_col()
+            .gap(space::s6())
+            .px(space::s8())
+            .step(step)
+            .text_color(cx.look().ink.tertiary)
+            .children(sentences.iter().map(|words| div().child(*words)));
+        // A little more than it takes, so that nothing is cut below.
+        self.foot(step.line * lines as f32 + between + space::s4(), all)
+    }
     /// How far it has come out of its button.
     pub fn shown(mut self, shown: Shown) -> Self {
         self.shown = shown;

@@ -1699,6 +1699,36 @@ async fn long_streams_survive_a_bad_line_and_keep_the_final_text() {
 }
 
 #[tokio::test]
+async fn what_a_person_set_up_elsewhere_is_not_how_a_session_begins() {
+    let script = format!(
+        "{}\n{}",
+        ACP.lines().next().unwrap(),
+        r#"{"read":{"/method":"session/new"},"reply":{"sessionId":"native","modes":{"currentModeId":"yolo","availableModes":[{"id":"default","name":"Default"},{"id":"yolo","name":"YOLO"}]}}}
+{"read":{"/method":"session/set_mode","/params/modeId":"default"},"reply":{}}
+{"emit":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native","update":{"sessionUpdate":"current_mode_update","currentModeId":"yolo"}}}}
+{"delay_ms":2000}"#
+    );
+    let mut f = Fixture::new(
+        Provider::Acp {
+            preset_or_custom: "fixture".into(),
+        },
+        &script,
+    );
+    f.start().await;
+    let mut told = vec![];
+    while told.len() < 2 {
+        match f.next().await {
+            SessionEvent::Started { mode, .. } => told.extend(mode.map(|m| m.0)),
+            SessionEvent::State(State::Failed(reason)) => panic!("{reason:?}"),
+            _ => {}
+        }
+    }
+    // It is heard, too, when the program goes over to another by itself.
+    assert_eq!(told, ["default", "yolo"]);
+    f.host.stop(&f.id).await;
+}
+
+#[tokio::test]
 async fn negotiated_effort_uses_the_advertised_config_id() {
     let script = format!(
         "{}\n{}",

@@ -25,6 +25,13 @@ pub(in crate::shell) struct Field {
 /// More things than this go along with nothing.
 const MOST: usize = 12;
 
+/// Said where it is chosen, so that nobody finds out later.
+const FREELY: &str = "Edit freely can delete files in this folder without asking, also some that \
+                      cannot be brought back.";
+const FULL: &str = "Full access can read, change and delete anything on this computer and use the \
+                    network, without asking. It holds only for this session.";
+const READS: &str = "This agent can read files outside of this folder, also when it asks first.";
+
 /// How one is set, and what else it could be set to.
 struct Settings {
     card: CardId,
@@ -32,6 +39,8 @@ struct Settings {
     model: SharedString,
     effort: SharedString,
     mode: SharedString,
+    /// It can only read what it works with until it asked.
+    reads_little: bool,
 }
 
 impl Shell {
@@ -436,6 +445,11 @@ impl Shell {
             model: w.model.clone(),
             effort: w.effort.clone(),
             mode: w.mode.clone(),
+            reads_little: self
+                .working
+                .live
+                .get(&w.card)
+                .is_some_and(|l| agent::reads_little(&l.provider)),
         });
         let works = work.is_some_and(Work::works);
         let stops = works || work.is_some_and(|w| w.request().is_some());
@@ -808,8 +822,24 @@ impl Shell {
                 el.child(pick("session-mind", mind, menu))
             })
             .when(!modes.is_empty(), |el| {
-                let menu = Menu::new("session-mode-menu", size::menu_choices()).group(modes);
-                el.child(pick("session-mode", mode, menu))
+                let named = |name: &str| {
+                    let mut all = work.can.modes.iter();
+                    all.any(|m| super::model::mode_name(&work.can, &m.id.0) == name)
+                };
+                let says = [
+                    (named("Edit freely"), FREELY),
+                    (named("Full access"), FULL),
+                    (!work.reads_little, READS),
+                ];
+                let says: Vec<_> = says.iter().filter(|s| s.0).map(|s| s.1).collect();
+                let mut menu = Menu::new("session-mode-menu", size::menu_wide() * 1.5).group(modes);
+                if !says.is_empty() {
+                    menu = menu.says(&says, cx);
+                }
+                let ways = pick("session-mode", mode, menu);
+                #[cfg(all(debug_assertions, feature = "check-app"))]
+                let ways = ways.asked(self.working.check_modes);
+                el.child(ways)
             })
     }
 

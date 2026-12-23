@@ -98,6 +98,8 @@ pub struct Head {
     pub maker: Maker,
     pub state: RunState,
     pub title: SharedString,
+    /// That nothing holds it back, if so. It is read before the rest.
+    pub free: SharedString,
     /// Where it works and with what, as quiet as a caption.
     pub about: SharedString,
     pub end: Option<AnyElement>,
@@ -131,7 +133,20 @@ impl RenderOnce for Head {
                         true => words(self.title, text::title(), 2, look.ink.primary, s),
                         false => words(self.title, text::heading(), 1, look.ink.primary, s),
                     })
-                    .child(words(self.about, text::small(), 1, look.ink.tertiary, s)),
+                    .child(
+                        div()
+                            .flex()
+                            .gap(s.of(space::s8()))
+                            .when(!self.free.is_empty(), |el| {
+                                let free = words(self.free, text::small(), 1, look.ink.primary, s);
+                                el.child(free.flex_none())
+                            })
+                            .child(
+                                words(self.about, text::small(), 1, look.ink.tertiary, s)
+                                    .flex_1()
+                                    .min_w_0(),
+                            ),
+                    ),
             )
             .children(self.end)
     }
@@ -144,6 +159,8 @@ pub struct Plate {
     pub maker: Maker,
     pub state: RunState,
     pub title: SharedString,
+    /// That nothing holds it back, if so.
+    pub free: SharedString,
     /// What it does now, or what it wants.
     pub now: SharedString,
     /// Exactly what it would do, in one line, and what is known of that.
@@ -208,6 +225,10 @@ impl RenderOnce for Plate {
                                         .size(size::key_sign())
                                         .color(look.status.good.text),
                                 )
+                            })
+                            .when(!self.free.is_empty(), |el| {
+                                let free = div().flex_none().text_color(look.ink.primary);
+                                el.child(free.child(self.free))
                             })
                             .child(
                                 div()

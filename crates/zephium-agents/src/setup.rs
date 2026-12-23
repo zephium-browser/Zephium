@@ -84,6 +84,12 @@ pub(crate) fn written(folder: &Path, provider: &Provider) -> Option<String> {
     })
 }
 
+/// Whether a program can only read what it works with until the person says
+/// more. The others and the other system have no such box from us.
+pub fn reads_little(provider: &Provider) -> bool {
+    cfg!(target_os = "macos") && *provider == Provider::Codex
+}
+
 /// Whether the folder brings servers, hooks or settings of its own along.
 pub fn brings(folder: &Path, provider: &Provider) -> bool {
     let names: &[&str] = match provider {
@@ -226,12 +232,19 @@ fn place(spec: &StartSpec) -> Result<&Path, Failure> {
 pub(crate) fn own_temp(spec: &StartSpec) -> Result<Places, Failure> {
     let dir = place(spec)?.join("tmp");
     fs::create_dir_all(&dir).map_err(|_| Failure::Storage)?;
+    // By its own name, or the box does not find it.
+    #[cfg(unix)]
+    let dir = fs::canonicalize(&dir).map_err(|_| Failure::Storage)?;
     let names: &[_] = if cfg!(windows) {
         &["TEMP", "TMP"]
     } else {
         &["TMPDIR"]
     };
-    Ok(names.iter().map(|name| (*name, dir.clone())).collect())
+    let mut places: Places = names.iter().map(|name| (*name, dir.clone())).collect();
+    // The shell of this system asks for the beginning of a name instead.
+    #[cfg(unix)]
+    places.push(("TMPPREFIX", dir.join("zsh")));
+    Ok(places)
 }
 
 /// What this program cannot be told to leave out keeps it from starting.

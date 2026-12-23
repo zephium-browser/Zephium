@@ -596,6 +596,21 @@ async fn conversation_keeps_queued_turns_and_local_identity_after_reopen() {
             .count(),
         2
     );
+    // Two were taken back, and the agent was told of one of them.
+    for (turn, file) in [("first", "a.rs"), ("second", "b.rs")] {
+        let turn = zephium_agents::TurnId(turn.into());
+        driver
+            .took_back(key, turn, vec![file.into()])
+            .await
+            .unwrap();
+    }
+    let told = outside::Message {
+        words: "Go on".into(),
+        undone: vec!["a.rs".into()],
+        ..Default::default()
+    };
+    driver.message(key, told).await.unwrap();
+    drain_turns(&mut driver, 1).await;
     driver.finish(key).await.unwrap();
     driver.shutdown().await.unwrap();
     p.name_session(key, "Drafts".into()).await.unwrap();
@@ -605,11 +620,20 @@ async fn conversation_keeps_queued_turns_and_local_identity_after_reopen() {
     assert!(saved.archived && saved.native.is_some());
     assert_eq!(saved.title, "Drafts");
     assert!(saved.unsent.is_empty());
+    let back: Vec<_> = saved
+        .back
+        .iter()
+        .map(|b| (&*b.turn.0, &b.untold[..]))
+        .collect();
+    assert_eq!(
+        back,
+        [("first", &[][..]), ("second", &["b.rs".to_owned()][..])]
+    );
     assert_eq!(
         p.entry(key, 4).await.unwrap().settled.unwrap().outcome,
         zephium_agents::TurnOutcome::Completed
     );
-    assert_eq!(p.session_log(key, None).await.unwrap().len(), 4);
+    assert_eq!(p.session_log(key, None).await.unwrap().len(), 6);
     p.close().await.unwrap();
 }
 
