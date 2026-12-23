@@ -169,7 +169,7 @@ impl RenderOnce for Leaf {
                         .child(
                             div()
                                 .flex()
-                                .items_baseline()
+                                .items_start()
                                 .gap(s.of(space::s8()))
                                 .when(timed, |el| {
                                     let step = Step {

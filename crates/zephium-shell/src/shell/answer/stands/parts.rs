@@ -19,7 +19,7 @@ const OPENS: f32 = 1.7;
 const NEXT: f32 = 160.;
 
 /// From here on two stand side by side where each has its picture beside it.
-const PAIRED: f32 = 860.;
+const PAIRED: f32 = 1040.;
 /// Longer words show how they begin, and all of them where they are written.
 const LINES: usize = 7;
 
@@ -31,6 +31,15 @@ fn most(width: f32) -> usize {
 fn rows(count: usize, width: f32) -> usize {
     let lines = count.div_ceil(most(width)).max(1);
     count.div_ceil(lines)
+}
+
+/// When one begins. How long it runs is told by the next.
+fn starts(at: &str) -> &str {
+    let clock = |c: char| c.is_ascii_digit() || c == ':';
+    match at.split_once(['-', '–', '—']) {
+        Some((from, to)) if [from, to].iter().all(|t| t.trim().chars().all(clock)) => from.trim(),
+        _ => at,
+    }
 }
 
 /// Where they are written.
@@ -231,7 +240,7 @@ impl AnswerLayer {
         let leaf = Leaf {
             shown,
             seen,
-            at: part.at.clone().into(),
+            at: starts(&part.at).to_owned().into(),
             name,
             said: words,
             width: on.width,
