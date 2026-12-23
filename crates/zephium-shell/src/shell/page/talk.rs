@@ -734,7 +734,7 @@ impl Shell {
                 Button::new("talk-note", "Kept")
                     .kind(ButtonKind::Bare)
                     .size(ButtonSize::Small)
-                    .on_press(self.on_shell(cx, move |s, w, cx| s.open_card(note, w, cx)))
+                    .on_press(self.on_shell(cx, move |s, w, cx| s.open_kept(note, w, cx)))
             } else {
                 let words = copy.clone();
                 Button::icon("talk-note", Sign::Note, "Keep as a note with source").on_press(
@@ -780,6 +780,16 @@ impl Shell {
             .into_any_element();
         }
         body.into_any_element()
+    }
+
+    /// Beside a page the note opens in the sidebar, and the page stays.
+    fn open_kept(&mut self, card: CardId, w: &mut Window, cx: &mut Context<Self>) {
+        match self.card(card).map(|c| &c.kind) {
+            Some(CardKind::Note(note)) if self.open_page_id().is_some() => {
+                self.open_notebook(*note, Default::default(), w, cx)
+            }
+            _ => self.open_card(card, w, cx),
+        }
     }
 
     pub(in crate::shell) fn kept_note(&self, answer: CardId) -> Option<CardId> {
