@@ -55,7 +55,13 @@ impl Shell {
             width
         };
         let days = self.calendar().days();
-        self.calendar().grid = Grid::new(wide, days);
+        let own = if days == 1 && !side {
+            let day = self.calendar().day;
+            self.own_part(day)
+        } else {
+            1.
+        };
+        self.calendar().grid = Grid::new(wide, days, own);
         let list = (apart || side).then(|| {
             let wide = if side { width } else { rail };
             let list = self.calendar_list(wide, side, window, cx);
@@ -415,7 +421,8 @@ impl Shell {
             .iter()
             .filter(|t| side && t.time.is_none() && t.date == Some(cal.day));
         let here: Vec<_> = here.map(|t| self.hourless(t, false, cx)).collect();
-        let loose: Vec<_> = tasks.iter().filter(|t| t.date.is_none()).collect();
+        let mine = |t: &&p::Planned| t.date.is_none() && !self.work.is_away(t.id);
+        let loose: Vec<_> = tasks.iter().filter(mine).collect();
         let open = cal.loose || !side;
         let count = loose.len();
         let rows = loose.into_iter().filter(|_| open);
@@ -513,8 +520,31 @@ impl Shell {
                 .on_click(move |_, w, cx| open(w, cx));
             let few = if weeks { MOST } else { usize::MAX };
             let chips = here.into_iter().take(few);
-            let chips: Vec<_> = chips.map(|t| self.hourless(t, true, cx)).collect();
-            let rest = (weeks && more > 0).then(|| {
+            let chips: Vec<_> = chips.map(|t| self.hourless(t, weeks, cx)).collect();
+            if !weeks {
+                // In one day they stand beside each other, each as wide as
+                // its words.
+                let raised = |chip| {
+                    div()
+                        .flex_none()
+                        .max_w(size::peek())
+                        .rounded(zephium_ui::tokens::radius::row())
+                        .bg(look.tone.raised)
+                        .child(chip)
+                };
+                heads = heads.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .flex_wrap()
+                        .gap(space::s6())
+                        .pl(space::s4())
+                        .pb(space::s4())
+                        .children(chips.into_iter().map(raised)),
+                );
+                continue;
+            }
+            let rest = (more > 0).then(|| {
                 div()
                     .px(space::s6())
                     .step(text::caption())
@@ -530,7 +560,7 @@ impl Shell {
                     .gap(space::s2())
                     .px(space::s4())
                     .pb(space::s4())
-                    .when(weeks, |el| el.child(name))
+                    .child(name)
                     .children(chips)
                     .children(rest),
             );

@@ -30,7 +30,7 @@ use zephium_ui::parts::sidebar::{
 use zephium_ui::parts::tools::DoingRow;
 use zephium_ui::parts::{AppIcon, Lead, RunState, Turning};
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::size;
+use zephium_ui::tokens::{size, ActiveLook as _};
 
 use super::board::run_state as card_run;
 use super::field::card_sign;
@@ -493,7 +493,7 @@ impl Shell {
         };
         DoingRow::new(
             zephium_ui::element_id(role, u128::from_be_bytes(id.bytes())),
-            creature::at_work(mark),
+            self.run_mark(id, mark, size::icon_l(), &cx.look()),
             task.title.clone(),
             about,
         )

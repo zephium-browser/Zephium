@@ -178,7 +178,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         Ask::Position(page, ..) => c.positions.values().any(|v| v.0 == *page),
         Ask::Place(moves) => moves.len() <= MAX_SELECTION && moves.iter().all(|(id, _)| has(id)),
         Ask::Background(url) => zephium_core::navigation::is_allowed_str(url),
-        Ask::Reopen(id, rev) => c.closed.iter().any(|(card, r, _)| card == id && r == rev),
+        Ask::Reopen(id, rev) => c.closed.iter().any(|p| (p.card, p.revision) == (*id, *rev)),
         Ask::BringBack(cards) => cards.len() <= MAX_SELECTION,
         Ask::Remove(cards) => {
             cards.len() <= MAX_SELECTION

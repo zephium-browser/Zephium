@@ -374,14 +374,14 @@ async fn locked_interrupted_then_reopened() {
         drop(history.record(scope, card, url.into()).unwrap());
     }
     history
-        .ask(crate::history::HistoryAsk::Search(String::new()))
+        .ask(crate::history::HistoryAsk::Find(Default::default()))
         .unwrap()
         .await
         .unwrap()
         .unwrap();
     let page = history.feed().borrow().value.clone();
     assert_eq!(page.visits.len(), 2);
-    assert_eq!(page.visits[0].title, "Arrived later");
+    assert_eq!(page.visits.parts()[0][0].title, "Arrived later");
     assert!(profile.close().await);
     let reopened = open().await.unwrap();
     assert_eq!(reopened.id(), id);

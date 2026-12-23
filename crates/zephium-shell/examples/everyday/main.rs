@@ -596,6 +596,7 @@ fn downloads() -> Vec<Downloading> {
         total: Some(total),
         got,
         insecure: false,
+        at: 0,
     };
     vec![
         one(

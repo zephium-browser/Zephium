@@ -12,7 +12,7 @@ use gpui::{
 use super::{Handler, Held, Pointer, Touch};
 use crate::material::{focus_ring, Edge, Outline};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{line, motion, size, space, ActiveLook as _, Look};
+use crate::tokens::{line, motion, size, space, ActiveLook as _, Look, Near};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Stand {
@@ -23,7 +23,7 @@ pub enum Stand {
     Done,
     /// Given up on.
     Dropped,
-    /// It says it is done, and waits to be told so.
+    /// It waits for a word from the person.
     Asks,
 }
 
@@ -138,8 +138,9 @@ impl RenderOnce for StandMark {
         let look = cx.look();
         let tick = match stand {
             Stand::Done => Some(look.tone.well),
-            Stand::Asks => Some(look.status.wait.text),
-            Stand::Todo | Stand::Doing | Stand::Waiting if self.offers => Some(look.ink.secondary),
+            Stand::Todo | Stand::Doing | Stand::Waiting | Stand::Asks if self.offers => {
+                Some(look.ink.secondary)
+            }
             _ => None,
         };
         let plain = !(self.offers && matches!(stand, Stand::Doing | Stand::Waiting));
@@ -188,6 +189,7 @@ pub struct StandButton {
     name: SharedString,
     stand: Stand,
     fresh: bool,
+    near: Near,
     press: Option<Handler>,
 }
 
@@ -198,12 +200,18 @@ impl StandButton {
             name: name.into(),
             stand,
             fresh: false,
+            near: Near::HERE,
             press: None,
         }
     }
     /// It came to this just now, and shows it.
     pub fn fresh(mut self, fresh: bool) -> Self {
         self.fresh = fresh;
+        self
+    }
+    /// On something that is not drawn at its own size.
+    pub fn near(mut self, near: Near) -> Self {
+        self.near = near;
         self
     }
     pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -217,9 +225,10 @@ impl RenderOnce for StandButton {
         let touch = Touch::new(&self.id, Held::default(), window, cx).part();
         let over = touch.pointer(cx) != Pointer::Away && !self.stand.closed();
         let fresh = self.fresh && !cx.look().reduce_motion;
-        let side = size::mark();
+        let side = self.near.of(size::mark());
         // More to press than what is seen.
-        let pad = (size::control_s() - side) / 2.;
+        let room = self.near.of(size::control_s());
+        let pad = (room - side) / 2.;
         let el = div()
             .id(self.id.clone())
             .role(Role::CheckBox)
@@ -234,16 +243,17 @@ impl RenderOnce for StandButton {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(size::control_s())
+            .size(room)
             .m(-pad)
             .cursor_pointer()
             .child(
                 StandMark::new(self.stand)
+                    .size(side)
                     .offers(over)
                     .fresh(fresh.then(|| (self.id, "turn").into())),
             )
             .when(touch.shows_focus(window), |el| {
-                el.child(focus_ring(size::control_s() / 2., &cx.look()))
+                el.child(focus_ring(room / 2., &cx.look()))
             });
         touch.wire(el, self.press)
     }

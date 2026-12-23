@@ -27,6 +27,7 @@ pub struct TellRow {
     facts: Vec<(SharedString, SharedString)>,
     about: Option<SharedString>,
     tools: Vec<AnyElement>,
+    holds: Option<AnyElement>,
     answers: Vec<AnyElement>,
     shown: bool,
     press: Option<Handler>,
@@ -46,6 +47,7 @@ impl TellRow {
             facts: Vec::new(),
             about: None,
             tools: Vec::new(),
+            holds: None,
             answers: Vec::new(),
             shown: false,
             press: None,
@@ -78,6 +80,11 @@ impl TellRow {
     /// Shows the small buttons at any time, for a hand that cannot hover.
     pub fn shown(mut self, shown: bool) -> Self {
         self.shown = shown;
+        self
+    }
+    /// What is asked about, where words don't show it.
+    pub fn holds(mut self, holds: impl IntoElement) -> Self {
+        self.holds = Some(holds.into_any_element());
         self
     }
     pub fn answer(mut self, answer: impl IntoElement) -> Self {
@@ -195,6 +202,7 @@ impl RenderOnce for TellRow {
                             )
                             .child(small().flex_1().text_color(look.ink.primary).child(value))
                     }))
+                    .children(self.holds)
                     .children(about)
                     .when(!self.answers.is_empty(), |el| {
                         el.child(
