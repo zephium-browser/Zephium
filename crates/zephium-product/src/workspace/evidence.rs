@@ -189,19 +189,36 @@ fn ranked(passages: &[Passage], terms: &Terms, room: usize, mut remaining: usize
     )
 }
 
-pub(super) fn finding(text: &str, question: &str) -> String {
-    let terms = Terms::new(std::iter::once(question));
+/// The one sentence of a page that says most about what was looked for, and
+/// that no page before it said.
+pub(super) fn finding(text: &str, title: &str, terms: &Terms, said: &[&str]) -> String {
+    // Lines of a program say nothing to whoever reads along.
+    let code = |l: &str| {
+        let signs = ["//", "`", "{", "}", "=>", "</", "/>", "()", "::", "_"];
+        signs.iter().any(|s| l.contains(s)) || l.ends_with(';')
+    };
     let best = text
         .lines()
         .flat_map(|line| line.split_inclusive(". "))
         .map(str::trim)
-        .filter(|l| !l.contains("://") && l.len() >= 8)
+        .filter(|l| l.len() >= 8 && !code(l))
+        // Its name stands over it already.
+        .filter(|l| !title.contains(*l) && !said.contains(l))
         .max_by_key(|l| {
-            (
-                terms.within(l).len(),
-                l.contains(|c: char| c.is_ascii_digit()),
-                l.len().min(120),
-            )
+            let says = 2 * terms.within(l).len();
+            let counts = l.bytes().any(|b| b.is_ascii_digit());
+            // A heading or a button names a thing and says nothing of it.
+            let whole = l.split_whitespace().count() >= 5;
+            let ends = l.ends_with(['.', '!', '?', '。']);
+            // It is read in passing.
+            let short = l.len() <= 140;
+            let score = says
+                + [counts, priced(l), ends, short]
+                    .map(usize::from)
+                    .iter()
+                    .sum::<usize>()
+                + 2 * usize::from(whole);
+            (score, l.len().min(120))
         });
     let line = best.unwrap_or_default();
     if line.len() <= 240 {
@@ -394,8 +411,86 @@ pub fn access_challenge(title: &str, text: &str) -> bool {
             .to_ascii_lowercase()
             .contains("performing security verification")
 }
+/// A page that only says it has nothing: an error, a door to sign in at, a
+/// notice about cookies, a blank one. It is no source, whatever its site is
+/// worth.
+pub(super) fn says_nothing(title: &str, text: &str) -> bool {
+    const ERRORS: [&str; 26] = [
+        "not found",
+        "404",
+        "error 500",
+        "server error",
+        "bad gateway",
+        "page unavailable",
+        "service unavailable",
+        "temporarily unavailable",
+        "access denied",
+        "just a moment",
+        "attention required",
+        "verify you are human",
+        "are you a robot",
+        "nothing here",
+        "page doesn't exist",
+        "page doesn’t exist",
+        "page does not exist",
+        "page isn't available",
+        "page isn’t available",
+        "something went wrong",
+        "nicht gefunden",
+        "introuvable",
+        "no encontrada",
+        "não encontrada",
+        "non trovata",
+        "не найдена",
+    ];
+    const DOORS: [&str; 18] = [
+        "log in",
+        "login",
+        "sign in",
+        "cookie",
+        "enable javascript",
+        "anmelden",
+        "einloggen",
+        "se connecter",
+        "connexion",
+        "iniciar sesión",
+        "inicia sesión",
+        "iniciar sessão",
+        "accedi",
+        "inloggen",
+        "zaloguj",
+        "войти",
+        "увійти",
+        "ログイン",
+    ];
+    // Said this way it means the page itself, wherever it stands on it.
+    const GONE: [&str; 7] = [
+        "does not contain the path",
+        "page you were looking for",
+        "page you are looking for",
+        "page you're looking for",
+        "page you’re looking for",
+        "couldn't find that page",
+        "couldn’t find that page",
+    ];
+    let title = title.to_lowercase();
+    let start = text[..text.floor_char_boundary(2048)].to_lowercase();
+    let words = split(text).take(250).count();
+    let has = |of: &[&str], s: &str| of.iter().any(|w| s.contains(w));
+    // A long page may well write about a missing page.
+    has(&ERRORS, &title) && words < 120
+        || words < 120
+            && start
+                .lines()
+                .take(6)
+                .any(|l| l.len() < 80 && has(&ERRORS, l))
+        || words < 250 && has(&GONE, &start)
+        || words < 60 && (has(&DOORS, &title) || has(&DOORS, &start))
+        || words == 0
+}
+
 impl super::Found {
-    pub(super) fn blocked(&self) -> bool {
+    pub fn blocked(&self) -> bool {
         self.passages
             .iter()
             .take(8)
@@ -413,6 +508,45 @@ mod tests {
             heading: false,
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn a_page_that_has_nothing_is_no_source() {
+        let shut = "Plausible logo\n404\nOops! There's nothing here\nLog in\nGo to homepage";
+        assert!(says_nothing("Plausible · Web analytics", shut));
+        assert!(says_nothing(
+            "Sign in · Shop",
+            "Welcome back\nEmail\nPassword"
+        ));
+        assert!(says_nothing("Seite nicht gefunden", "Zur Startseite"));
+        assert!(says_nothing("Shop", ""));
+        let menu = "Code\nIssues\nPull requests\nActions\nProjects\nSecurity\n".repeat(20);
+        let gone = format!("{menu}The main branch of shop does not contain the path crates/till.");
+        assert!(says_nothing("shop/crates at main", &gone));
+        let long = "How to answer a missing page\n".to_owned()
+            + &"A good 404 page tells people where to go next. ".repeat(30);
+        assert!(!says_nothing("What a 404 is", &long));
+        assert!(!says_nothing("Metro", "A ride costs €1.90"));
+    }
+
+    #[test]
+    fn what_is_shown_of_a_page_is_a_sentence_and_no_line_of_a_program() {
+        let page = "Cookieless tracking\n// On Flutter web, set `opt_out_cookies` in your snippet instead\nCounts visits without cookies and costs $9 a month.";
+        let terms = Terms::new(["visits without cookies"].into_iter());
+        assert_eq!(
+            finding(page, "Cookieless tracking", &terms, &[]),
+            "Counts visits without cookies and costs $9 a month."
+        );
+        let two = "Counts visits without cookies.\nCounts visits without cookies in the EU.";
+        assert_eq!(
+            finding(
+                two,
+                "",
+                &terms,
+                &["Counts visits without cookies in the EU."]
+            ),
+            "Counts visits without cookies."
+        );
     }
 
     #[test]

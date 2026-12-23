@@ -110,6 +110,7 @@ fn both_sides_have_each_ability_or_a_reason() {
         typed: true,
         workspace: true,
         workflows: vec![zephium_core::ids::ResourceId::generate()],
+        before: vec![],
     };
     let (_, turn) = model::turn(&lead, vec![], &everything, &request);
     let ours: Vec<_> = turn.tools.iter().map(|t| t.name.as_str()).collect();

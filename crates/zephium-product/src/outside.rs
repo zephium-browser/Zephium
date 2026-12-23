@@ -270,7 +270,7 @@ impl Worker<'_> {
         &self,
         scope: Scope,
         words: String,
-        selected: &[Selected],
+        (selected, before): (&[Selected], &[String]),
         offered: Option<&[ResourceId]>,
     ) -> Result<Prompt, Error> {
         let mut pictures = vec![];
@@ -279,6 +279,7 @@ impl Worker<'_> {
             return Err(Error::Invalid);
         }
         let mut data = BTreeMap::new();
+        let mut room_left = MAX_CONTEXT_TOTAL_BYTES / 2;
         for s in selected {
             let item = self.card(scope, s.card)?;
             if item.changed != s.changed || data.contains_key(&item.id) {
@@ -353,12 +354,22 @@ impl Worker<'_> {
                 }
                 _ => item.title,
             };
+            // A long one is given as far as it goes, and none past the room.
+            let room = MAX_CONTEXT_ITEM_BYTES.min(room_left);
+            if room < 64 {
+                break;
+            }
+            let value = zephium_core::work::context::truncate(&value, room).0;
             if !safe(&value, MAX_CONTEXT_ITEM_BYTES) {
                 return Err(Error::Invalid);
             }
+            room_left -= value.len();
             data.insert(item.id, value);
         }
         let mut payload = serde_json::json!({"cards":data});
+        if !before.is_empty() {
+            payload["earlier_steps"] = serde_json::json!(before);
+        }
         if let Some(allowed) = offered {
             let mut library = self.library(scope, &words.chars().take(240).collect::<String>())?;
             library.workflows.retain(|flow| allowed.contains(&flow.id));
@@ -385,7 +396,7 @@ impl Worker<'_> {
         &mut self,
         scope: Scope,
         words: String,
-        selected: Vec<Selected>,
+        (selected, before): (Vec<Selected>, Vec<String>),
         provider: agent::Provider,
         offered: Option<Vec<ResourceId>>,
         token: Option<ResourceId>,
@@ -393,9 +404,15 @@ impl Worker<'_> {
         let title = if words.contains("://") {
             "Coding session".into()
         } else {
-            words.chars().take(128).collect::<String>()
+            words
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(128)
+                .collect::<String>()
         };
-        let input = self.input(scope, words, &selected, offered.as_deref())?;
+        let input = self.input(scope, words, (&selected, &before), offered.as_deref())?;
         let cards = selected.iter().map(|s| s.card).collect();
         Ok((
             self.open_session(scope, title, cards, provider, token)?,
@@ -702,7 +719,7 @@ impl Sessions {
             .await
     }
 
-    pub async fn assigned(&mut self, job: Dispatch) -> Result<Session, Error> {
+    pub async fn assigned(&mut self, job: Dispatch, given: Message) -> Result<Session, Error> {
         let Doer::Coding { agent, folder } = job.item.assignment.doer else {
             return Err(Error::Invalid);
         };
@@ -720,18 +737,8 @@ impl Sessions {
             #[cfg(target_os = "macos")]
             group_record: None,
         };
-        self.begin(
-            job.scope,
-            spec,
-            Message {
-                words: job.item.title,
-                ..Default::default()
-            },
-            false,
-            None,
-            (true, Some(job.token)),
-        )
-        .await
+        self.begin(job.scope, spec, given, false, None, (true, Some(job.token)))
+            .await
     }
     pub async fn stop_run(&mut self, run: ResourceId) -> Result<(), Error> {
         let key = self
@@ -757,6 +764,7 @@ impl Sessions {
             review,
             attachments,
             queue,
+            before,
         } = initial;
         if queue || (review.is_some() && !matches!(spec.launch, agent::Launch::New { .. })) {
             return Err(Error::Invalid);
@@ -843,7 +851,7 @@ impl Sessions {
             .product
             .on_worker(move |w| {
                 let (key, input) =
-                    w.start_session(scope, words, selected, provider, offered, token)?;
+                    w.start_session(scope, words, (selected, before), provider, offered, token)?;
                 w.records
                     .sessions
                     .get_mut(&key.run)

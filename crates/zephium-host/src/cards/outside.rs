@@ -135,7 +135,7 @@ enum Command {
     Terminal(Session, bool, oneshot::Sender<Result<TerminalStart, Error>>),
     Register(Registration, oneshot::Sender<Result<(), Error>>),
     Assigned(
-        Box<zephium_product::Dispatch>,
+        Box<(zephium_product::Dispatch, zephium_product::outside::Message)>,
         oneshot::Sender<Result<Session, Error>>,
     ),
     Reclaim(ResourceId, oneshot::Sender<Result<(), Error>>),
@@ -390,10 +390,14 @@ impl Outside {
             .map_err(|_| Error::Unavailable)?;
         rx.await.map_err(|_| Error::Unavailable)?
     }
-    pub(super) async fn assigned(&self, job: zephium_product::Dispatch) -> Result<Session, Error> {
+    pub(super) async fn assigned(
+        &self,
+        job: zephium_product::Dispatch,
+        given: zephium_product::outside::Message,
+    ) -> Result<Session, Error> {
         let (send, recv) = oneshot::channel();
         self.commands
-            .send(Command::Assigned(Box::new(job), send))
+            .send(Command::Assigned(Box::new((job, given)), send))
             .await
             .map_err(|_| Error::Unavailable)?;
         recv.await.map_err(|_| Error::Unavailable)?
@@ -857,7 +861,8 @@ async fn pump(
                 let _ = reply.send(sessions.cut(&client, space));
             }
             Ok(Err(Input::Command(Command::Assigned(job, tx)))) => {
-                if let Err(Ok(key)) = tx.send(sessions.assigned(*job).await) {
+                let (job, given) = *job;
+                if let Err(Ok(key)) = tx.send(sessions.assigned(job, given).await) {
                     let _ = sessions.stop(key).await;
                 }
             }

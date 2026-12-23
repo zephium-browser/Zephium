@@ -355,7 +355,9 @@ impl Shell {
     /// Keeps the card beside the page, or hides it.
     pub(super) fn keep_card(&mut self, keep: bool, cx: &mut Context<Self>) {
         let reduce = self.reduce();
+        let before = self.settled_well().size.width;
         self.tools.kept.turn(keep, reduce);
+        self.bear_sides(before, cx);
         self.tools.out.turn(keep, reduce);
         self.moves(cx);
         self.tools.over = false;

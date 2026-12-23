@@ -172,7 +172,7 @@ class Site(http.server.BaseHTTPRequestHandler):
             # Live captures verify the same green as Field notes. Leave enough
             # room to move away from the cited passage before clicking it.
             style = ""
-            if os.getenv("ZEPHIUM_CHECK_ONLY") in ("talk", "voice"):
+            if os.getenv("ZEPHIUM_CHECK_ONLY", "talk") in ("talk", "voice"):
                 style = ' style="background:#174c42;color:white;padding:48px;min-height:250vh;font:20px system-ui"'
             data = (f'<title>{name} body</title><main{style}><p>product: {body} | body only</p><label>'
                     '<input type="checkbox" aria-label="Compare body">Compare body</label></main>').encode()
@@ -429,8 +429,12 @@ PARTS = {
     "live": (
         "live search 1",
     ),
+    "asks": (
+        "question 0",
+    ),
     "passwords": (),
     "stand": (),
+    "feel": (),
 }
 WINDOWS_VOICE = (
     "voice page releases", "voice repeat", "voice deactivated", "voice minimised", "voice page closed",
@@ -462,7 +466,7 @@ def required_steps(only):
     if asked and "ZEPHIUM_CHECK_LIVE_ONLY" in os.environ:
         return done + live
     return (*done, *(() if windows else ("saved passwords", "private sign in")), "Today", *AGENT,
-            *(live if asked else ("not set up",)), *WORKFLOW,
+            *(live if asked else ("not set up",)), *PARTS["talk"], *WORKFLOW,
             "tasks", "knowledge corrected", "knowledge forgotten", "search map",
             "page place kept", "page stopped", "page reloaded", "page place restored")
 
@@ -541,7 +545,7 @@ def report(out, log, status, samples, windows, *, camera=True):
             header = stream.read(24)
         # A live search is kept as sharp as it was.
         wide = int.from_bytes(header[16:20], "big")
-        if (header[:8] != b"\x89PNG\r\n\x1a\n" or (wide < 1500 if only == "live" else wide != 1500)
+        if (header[:8] != b"\x89PNG\r\n\x1a\n" or (wide < 1500 if only in ("live", "asks") else wide != 1500)
                 or not int.from_bytes(header[20:24], "big")):
             failures.append(f"invalid picture {picture.stem}")
             continue
@@ -677,7 +681,7 @@ def environment(out, *, camera=True, quit_kind=None, site_type=Site):
         else:
             env["ZEPHIUM_SEARCH_ORIGIN"] = local[0]
         # What asks the real web goes the way an ordinary window goes.
-        if "ZEPHIUM_CHECK_ERRANDS" in env or env.get("ZEPHIUM_CHECK_ONLY") == "live":
+        if "ZEPHIUM_CHECK_ERRANDS" in env or env.get("ZEPHIUM_CHECK_ONLY") in ("live", "asks"):
             env.pop("ZEPHIUM_SEARCH_ORIGIN")
         for server in (other, site):
             threading.Thread(target=server.serve_forever, args=(0.05 if quit_kind else 0.5,), daemon=True).start()

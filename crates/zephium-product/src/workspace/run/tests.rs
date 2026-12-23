@@ -157,6 +157,7 @@ async fn setup() -> (tempfile::TempDir, RunService<Fixture>, Scope, Request) {
         beside: false,
         workspace: false,
         workflows: vec![],
+        before: vec![],
     };
     (directory, service(product), scope, request)
 }
@@ -713,6 +714,7 @@ async fn a_page_the_run_opened_reads_after_it_moves_but_a_chosen_card_does_not()
                 workspace: false,
                 workflows: vec![],
                 typed: false,
+                before: vec![],
             },
         )
         .await
@@ -773,6 +775,7 @@ async fn an_address_opens_once_and_a_site_only_a_few_times() {
                 beside: false,
                 workspace: false,
                 workflows: vec![],
+                before: vec![],
             },
         )
         .await

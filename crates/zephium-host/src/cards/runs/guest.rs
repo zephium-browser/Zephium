@@ -101,7 +101,7 @@ impl Web for Guests {
     }
     fn rest(&self, run: ResourceId) {
         if let Ok(guest) = self.guest(run) {
-            let _ = guest.events.try_send(Update::Resting);
+            let _ = guest.events.try_send(Update::Resting(true));
         }
     }
     fn end(&self, run: ResourceId, state: TaskState) {
@@ -150,7 +150,7 @@ impl Web for Guests {
                     _ = show => {
                         if guest.host.runs.visible.page(key.scope(),card,None).is_some_and(|p|p.anonymous) {
                             guest.host.runs.visible.outdate(card);
-                            let _ = guest.events.try_send(Update::Resting);
+                            let _ = guest.events.try_send(Update::Resting(false));
                         }
                     }
                     () = gone.closed() => {}

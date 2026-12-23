@@ -26,9 +26,9 @@ pub struct Passed {
 pub struct Waiting {
     pub id: SharedString,
     pub name: SharedString,
-    /// Who it is from, or where it is.
+    /// Who it is from, or where it is, if that is not said for all of them.
     pub who: SharedString,
-    pub whose: Whose,
+    pub whose: Option<Whose>,
     pub when: SharedString,
     pub why: Vec<Run>,
     /// Their own words.
@@ -80,30 +80,38 @@ fn face(name: &str, side: f32, look: &Look, s: Scale) -> Div {
 }
 
 impl Waiting {
-    fn head(&self, look: &Look, s: Scale) -> Div {
-        let mark = match self.who.is_empty() {
-            true => site_mark(self.whose.icon.clone(), &self.whose.name, MARK, look, s),
-            false => face(&self.who, FACE, look, s),
+    fn head(&self, look: &Look, s: Scale) -> Option<Div> {
+        let from = match (&self.whose, self.who.is_empty()) {
+            (_, false) => Some((face(&self.who, FACE, look, s), self.who.clone())),
+            (Some(whose), true) => Some((
+                site_mark(whose.icon.clone(), &whose.name, MARK, look, s),
+                whose.name.clone(),
+            )),
+            (None, true) => None,
         };
-        let name = match self.who.is_empty() {
-            true => self.whose.name.clone(),
-            false => self.who.clone(),
-        };
-        div()
+        if from.is_none() && self.when.is_empty() {
+            return None;
+        }
+        let when = (!self.when.is_empty()).then(|| {
+            let when = words(self.when.clone(), text::small(), 1, look.ink.tertiary, s).figures();
+            when.flex_none()
+                .when(from.is_some(), |el| el.max_w(gpui::relative(0.6)))
+        });
+        let head = div()
             .flex()
             .items_center()
             .h(s.at(FACE))
-            .gap(s.of(space::s8()))
-            .child(mark)
-            .child(
-                words(name, text::label(), 1, look.ink.secondary, s)
-                    .when(!self.asked, gpui::Styled::flex_1),
-            )
-            .when(!self.when.is_empty(), |el| {
-                let when = self.when.clone();
-                let when = words(when, text::small(), 1, look.ink.tertiary, s).figures();
-                el.child(when.flex_none().max_w(gpui::relative(0.6)))
-            })
+            .gap(s.of(space::s8()));
+        Some(match from {
+            Some((mark, name)) => head
+                .child(mark)
+                .child(
+                    words(name, text::label(), 1, look.ink.secondary, s)
+                        .when(!self.asked, gpui::Styled::flex_1),
+                )
+                .children(when),
+            None => head.children(when),
+        })
     }
 
     fn told(&mut self, step: Step, look: &Look, s: Scale) -> Option<Prose> {
@@ -242,7 +250,7 @@ impl RenderOnce for Waiting {
                 .flex_col()
                 .gap(s.of(space::s12()))
                 .py(s.of(space::s12()))
-                .child(head)
+                .children(head)
                 .child(self.trace.words(says, figure(), 8, look.ink.primary, s))
                 .children(why)
                 .children(act.map(|act| act.mt(s.of(space::s4()))));
@@ -266,7 +274,7 @@ impl RenderOnce for Waiting {
             .flex_col()
             .gap(s.of(space::s12()))
             .p(s.at(IN))
-            .child(head)
+            .children(head)
             .child(
                 div()
                     .flex()
@@ -289,6 +297,26 @@ impl RenderOnce for Waiting {
                         .children(act),
                 )
             })
+    }
+}
+
+/// Where all of them are.
+#[derive(IntoElement)]
+pub struct There {
+    pub whose: Whose,
+    pub scale: Scale,
+}
+
+impl RenderOnce for There {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (look, s) = (cx.look(), self.scale);
+        let Whose { name, icon } = self.whose;
+        div()
+            .flex()
+            .items_center()
+            .gap(s.of(space::s8()))
+            .child(site_mark(icon, &name, MARK, &look, s))
+            .child(words(name, text::label(), 1, look.ink.secondary, s))
     }
 }
 

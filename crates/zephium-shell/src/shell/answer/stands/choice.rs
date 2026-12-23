@@ -2,21 +2,28 @@
 //! beside it, and the others stand under that, each with when it is better.
 
 use gpui::prelude::FluentBuilder as _;
-use zephium_host::cards::runs::{currency, spoken, Known, Place, Thing};
-use zephium_ui::material::focus_ring;
-use zephium_ui::parts::answer::{figure, site_mark, Act, Against, Offer, Offered, Plate, Run};
-use zephium_ui::parts::found::{lines, Still};
+use zephium_host::cards::runs::{currency, spoken, Hand, Known, Place, Section, Spot, Thing};
+use zephium_ui::material::{focus_ring, Lit as _, Reach, Relief};
+use zephium_ui::parts::answer::{
+    figure, site_mark, Act, Held, Measure, Offer, Offered, Plate, Run,
+};
+use zephium_ui::parts::found::Still;
 use zephium_ui::parts::Typed as _;
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{line, radius, Depth, Step};
 
+use super::super::hands::Where;
 use super::*;
 
 /// How wide its picture stands when it is upright, and when it lies.
 const PLATE: (f32, f32) = (404., 480.);
 const TALL: (f32, f32) = (240., 404.);
+/// From here on a picture lies.
+const LIES: f32 = 1.4;
 /// From here on what is said of one stands two in a row.
 const PAIR: f32 = 440.;
+/// The air inside the sheet of the one to take.
+const ON_SHEET: f32 = 28.;
 /// A figure with more letters than these is words.
 const FIGURE: usize = 14;
 
@@ -40,6 +47,10 @@ fn parted(words: &str) -> (String, String) {
             break;
         }
         end += word.len();
+        // What follows is said with it, and not a part of it.
+        if word.trim_end().ends_with([',', ';']) {
+            break;
+        }
     }
     let (value, note) = words.split_at(end);
     let has = |s: &str| s.contains(|c: char| c.is_ascii_digit());
@@ -48,6 +59,62 @@ fn parted(words: &str) -> (String, String) {
         return (value.into(), note.trim().into());
     }
     (words.into(), String::new())
+}
+
+/// An amount and what it is an amount of: "100,000 events", "$9".
+fn measured(words: &str) -> Option<(f64, String)> {
+    let words = words.trim().trim_start_matches(['~', '≈']).trim_start();
+    let from = words.find(|c: char| c.is_ascii_digit())?;
+    let before = words[..from].trim();
+    if before.chars().count() > 3 || before.contains(['-', '−']) {
+        return None;
+    }
+    let digits = words[from..]
+        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
+        .map_or(words.len(), |n| from + n);
+    let number = words[from..digits].trim_end_matches(['.', ',']);
+    let point = number.rfind(['.', ',']).filter(|at| {
+        // Three figures after the only mark of its kind are thousands.
+        let kinds = number.contains('.') && number.contains(',');
+        kinds || number.len() - at - 1 != 3 && number.matches(&number[*at..=*at]).count() == 1
+    });
+    let whole: String = number
+        .char_indices()
+        .filter(|(at, c)| c.is_ascii_digit() || Some(*at) == point)
+        .map(|(_, c)| if c.is_ascii_digit() { c } else { '.' })
+        .collect();
+    let after = words[digits..].trim_start_matches(|c: char| c == '-' || c.is_whitespace());
+    let unit = after
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | '.'))
+        .next()
+        .unwrap_or_default();
+    // A span or a date is no amount.
+    if unit.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '–' | '-')) {
+        return None;
+    }
+    Some((
+        whole.parse().ok()?,
+        format!("{before}{}", unit.to_lowercase()),
+    ))
+}
+
+/// How much each is of the most of them, where they are amounts of the same.
+fn shares(said: &[String]) -> Vec<Option<f32>> {
+    let amounts: Vec<_> = said.iter().map(|words| measured(words)).collect();
+    let mut known = amounts.iter().flatten();
+    let first = known.next();
+    let same = first.is_some_and(|(_, unit)| known.clone().all(|(_, other)| other == unit));
+    let most = amounts.iter().flatten().map(|(n, _)| *n).fold(0., f64::max);
+    let several = amounts.iter().flatten().count() > 1;
+    let differ = first.is_some_and(|(n, _)| amounts.iter().flatten().any(|(other, _)| other != n));
+    if !same || !several || !differ || most <= 0. {
+        return vec![None; said.len()];
+    }
+    let part = |n: f64| (n / most) as f32;
+    amounts
+        .into_iter()
+        .map(|amount| amount.map(|(n, _)| part(n)))
+        .collect()
 }
 
 impl AnswerLayer {
@@ -122,6 +189,18 @@ impl AnswerLayer {
         }
     }
 
+    /// Whether they stand on one sheet, none of them seen large.
+    pub(super) fn flat(&mut self, layout: &Layout, on: On, cx: &mut Context<Self>) -> bool {
+        let Stands::Choice { things, pick, .. } = &layout.stands else {
+            return false;
+        };
+        let seen = pick.and_then(|i| things.get(i));
+        let seen = seen.is_some_and(|t| !self.one(t, on, cx).is.picture.is_none());
+        !seen
+            && things.first().is_some_and(|t| t.places.len() > 1)
+            && (2..=4).contains(&things.len())
+    }
+
     pub(super) fn choice(&mut self, layout: &Layout, on: On, cx: &mut Context<Self>) -> AnyElement {
         let Stands::Choice {
             things,
@@ -142,8 +221,9 @@ impl AnswerLayer {
         let seen = seen.is_some_and(|one| !one.is.picture.is_none());
         // Without a picture of the one to take there is nothing to stand large, and
         // they are held against each other, line by line.
-        if on.both() && !seen && most > 0 && (2..=4).contains(&things.len()) {
-            let against = self.against(things, ones, *pick, *table, on, cx);
+        let fits = if on.both() { 2..=6 } else { 2..=3 };
+        if !seen && most > 1 && fits.contains(&things.len()) {
+            let held = self.held((things, ones), (*pick, layout.chosen), *table, on, cx);
             let explains = explains.and_then(|b| {
                 let width = on.width.min(super::super::written::MEASURE);
                 self.said(on.doc, b, width, (sight, on.trace), true, cx)
@@ -152,7 +232,7 @@ impl AnswerLayer {
                 .flex()
                 .flex_col()
                 .gap(s.at(APART))
-                .child(self.coming("against", against, sight))
+                .child(self.coming("held", held, sight))
                 .children(explains)
                 .into_any_element();
         }
@@ -169,13 +249,19 @@ impl AnswerLayer {
         let Some((i, mut one)) = taken else {
             return self.offers(others, 3, on, cx).into_any_element();
         };
-        let picture = std::mem::take(&mut one.is.picture);
+        let mut picture = std::mem::take(&mut one.is.picture);
         let seen = !picture.is_none();
         let shape = match &picture {
             Still::Ready { image, .. } => crate::media::aspect(image),
             _ => 1.6,
         };
-        let plate = if shape > 1.4 { PLATE.1 } else { PLATE.0 };
+        // Its place has the shape of a picture that lies, so that it fills it.
+        if let Still::Ready { ground, .. } = &mut picture
+            && shape > LIES
+        {
+            *ground = None;
+        }
+        let plate = if shape > LIES { PLATE.1 } else { PLATE.0 };
         let (left, gap) = match (on.both(), seen) {
             (false, _) => (on.width, 0.),
             (true, true) => (plate, 36.),
@@ -213,13 +299,22 @@ impl AnswerLayer {
             self.thing(i, &one, plate, on, cx)
         });
         let said = !named.contains(&one.is.name.to_lowercase());
-        let words = self.taken(i, one, said, on.wide(right), cx);
-        let explains = explains.and_then(|b| {
-            let width = if seen { right } else { left };
-            self.said(on.doc, b, width, (sight, on.trace), true, cx)
-        });
+        // Where nothing shows it, a sheet of its own lifts it over the others.
+        let inside = if seen { right } else { left - ON_SHEET * 2. };
+        // A picture that lies has its words under it, so that the others
+        // begin as high as it does.
+        let under = seen && (explains.is_some() || shape > LIES && !others.is_empty());
+        let own = if under { left } else { inside };
+        let words = self.taken((i, one), said, *table, on.wide(own), cx);
+        let explains =
+            explains.and_then(|b| self.said(on.doc, b, inside, (sight, on.trace), true, cx));
         let others = (!others.is_empty()).then(|| {
-            let across = if seen { 2 } else { 1 };
+            // Beside a picture with its words under it a few reach as far down.
+            let across = if seen && !(under && others.len() <= 3) {
+                2
+            } else {
+                1
+            };
             self.offers(others, across, on.wide(right), cx)
         });
         let words = self.coming("taken", words, sight);
@@ -233,17 +328,17 @@ impl AnswerLayer {
         };
         let (first, second) = match (seen, explains) {
             // What explains it takes the place of the words beside it.
-            (true, Some(explains)) => (
+            (true, explains) if under => (
                 column(left)
                     .gap(s.at(NEAR))
                     .child(div().h(s.at(tall)).flex_none().children(plate))
                     .child(words),
                 column(right)
                     .justify_between()
-                    .child(explains)
+                    .children(explains)
                     .children(others),
             ),
-            (true, None) => (
+            (true, _) => (
                 // It ends where what is beside it ends, as far as that goes.
                 column(left).child(
                     div()
@@ -258,10 +353,28 @@ impl AnswerLayer {
                     .child(words)
                     .children(others),
             ),
-            (false, explains) => (
-                column(left).child(words).children(explains),
-                column(right).children(others),
-            ),
+            (false, explains) => {
+                let look = sight.look;
+                let whose = match layout.chosen {
+                    true => "Your pick",
+                    false => "My choice",
+                };
+                let sheet = div()
+                    .flex()
+                    .flex_col()
+                    .p(s.at(ON_SHEET))
+                    .rounded(s.of(radius::card()))
+                    .bg(look.tone.raised)
+                    .shadow(look.shadow(Depth::Card))
+                    .lit(
+                        s.of(radius::card()),
+                        look.edge(Relief::Raised, Reach::Panel),
+                    )
+                    .child(look::words(whose, text::label(), 1, look.ink.tertiary, s))
+                    .child(div().pt(s.of(space::s8())).child(words))
+                    .children(explains.map(|el| div().pt(s.at(ON_SHEET)).child(el)));
+                (column(left).child(sheet), column(right).children(others))
+            }
         };
         div()
             .flex()
@@ -275,7 +388,14 @@ impl AnswerLayer {
 
     /// What is said of the one to take, straight on the canvas. Its name is
     /// said again only where the head did not.
-    fn taken(&mut self, i: usize, one: One, named: bool, on: On, cx: &mut Context<Self>) -> Div {
+    fn taken(
+        &mut self,
+        (i, one): (usize, One),
+        named: bool,
+        table: u16,
+        on: On,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (s, look) = (on.sight.scale, on.sight.look);
         let One { is, told, page, .. } = one;
         let labelled = told.len() > 1;
@@ -317,6 +437,51 @@ impl AnswerLayer {
                 None => row,
             }
         });
+        let of = is.name.to_string();
+        // It can be written in where it is a table's.
+        let ruled = on
+            .doc
+            .blocks
+            .iter()
+            .any(|b| b.id == table && matches!(b.part, Part::Written(Section::Grid { .. })));
+        let mut values = Vec::with_capacity(told.len());
+        for (at, (label, runs)) in told.into_iter().enumerate() {
+            let (step, ink) = (text::reading(), look.ink.primary);
+            let place = Where {
+                block: table,
+                at: Spot::Cell {
+                    of: of.clone(),
+                    what: label.to_string(),
+                },
+                words: runs.iter().map(Run::said).collect(),
+            };
+            let drawn = Prose {
+                id: format!("taken-{at}").into(),
+                runs,
+                step,
+                ink,
+                lines: None,
+                trace: on.trace.clone(),
+                open: self.follows(cx),
+                scale: s,
+            };
+            let value = match ruled {
+                true => self.open_to(on.doc, place, drawn, (step, ink), on.sight, cx),
+                false => drawn.into_any_element(),
+            };
+            values.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .w(s.at(each))
+                    .gap(s.of(space::s2()))
+                    .when(labelled, |el| {
+                        el.child(look::words(label, text::small(), 1, look.ink.tertiary, s))
+                    })
+                    .child(value),
+            );
+        }
         div()
             .flex()
             .flex_col()
@@ -343,27 +508,7 @@ impl AnswerLayer {
                     .flex_wrap()
                     .gap_x(s.at(NEAR))
                     .gap_y(s.of(space::s12()))
-                    .children(told.into_iter().enumerate().map(|(at, (label, runs))| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_none()
-                            .w(s.at(each))
-                            .gap(s.of(space::s2()))
-                            .when(labelled, |el| {
-                                el.child(look::words(label, text::small(), 1, look.ink.tertiary, s))
-                            })
-                            .child(Prose {
-                                id: format!("taken-{at}").into(),
-                                runs,
-                                step: text::reading(),
-                                ink: look.ink.primary,
-                                lines: None,
-                                trace: on.trace.clone(),
-                                open: self.follows(cx),
-                                scale: s,
-                            })
-                    })),
+                    .children(values),
             )
             .children(whose.map(|el| div().flex().child(el)))
     }
@@ -435,71 +580,148 @@ impl AnswerLayer {
         )
     }
 
-    fn against(
+    /// The mark each goes by: that of its own site, or of a site that is not
+    /// also another one's.
+    fn marks_of(&self, things: &[Thing], on: On) -> Vec<Option<Arc<RenderImage>>> {
+        let plain = |s: &str| -> String {
+            let letters = s.chars().filter(|c| c.is_alphanumeric());
+            letters.flat_map(char::to_lowercase).collect()
+        };
+        let read = |t: &Thing| t.page.and_then(|n| on.doc.source(n));
+        let site = |s: &Source| {
+            let url = s.url.as_deref().and_then(|u| url::Url::parse(u).ok());
+            url.and_then(|u| u.host_str().map(plain))
+                .unwrap_or_default()
+        };
+        things
+            .iter()
+            .map(|thing| {
+                let name = plain(thing.name.split_whitespace().next().unwrap_or_default());
+                let named = |s: &&Source| name.len() > 2 && site(s).contains(&name);
+                let mut all = on.doc.sources.iter().filter(|s| s.icon.is_some());
+                let own = all.find(named).or_else(|| {
+                    let own = read(thing)?;
+                    let shared = things
+                        .iter()
+                        .filter_map(read)
+                        .filter(|s| site(s) == site(own));
+                    (shared.count() == 1).then_some(own)
+                });
+                own.and_then(|s| self.tuned(&s.icon, &on.sight.look))
+            })
+            .collect()
+    }
+
+    /// All of them on one sheet, in the order they were named, with what
+    /// decides down the side.
+    fn held(
         &mut self,
-        things: &[Thing],
-        ones: Vec<One>,
-        pick: Option<usize>,
+        (things, ones): (&[Thing], Vec<One>),
+        (pick, chosen): (Option<usize>, bool),
         table: u16,
         on: On,
         cx: &mut Context<Self>,
-    ) -> Against {
-        let priced = |thing: &Thing, at: usize| {
-            let own = thing.places.get(at);
-            own.is_some_and(|(_, p)| matches!(p, Place::Known(k) if Some(k) == thing.price()))
-        };
-        // The one to take comes first.
-        let mut order: Vec<usize> = (0..things.len()).collect();
-        order.sort_by_key(|i| Some(*i) != pick);
+    ) -> Held {
+        let (s, look) = (on.sight.scale, on.sight.look);
+        let theirs = on.free && self.theirs(on.doc, cx);
         let labels = things.first().map_or(&[][..], |t| &t.places);
-        let rows = labels
-            .iter()
-            .enumerate()
-            // What each costs stands with its name.
-            .filter(|(at, _)| {
-                let known = |t: &Thing| matches!(t.places.get(*at), Some((_, Place::Known(_))));
-                !things.iter().any(|t| priced(t, *at))
-                    || things.iter().any(|t| known(t) && !priced(t, *at))
-            })
-            .map(|(at, (label, _))| {
-                let cells = order
-                    .iter()
-                    .map(|i| match things[*i].places.get(at).map(|(_, p)| p) {
-                        Some(Place::Known(known)) => self.runs(on.doc, known.words(), on.sight),
-                        Some(Place::Said(words)) => self.runs(on.doc, words, on.sight),
-                        _ => vec![],
-                    });
-                (label.clone().into(), cells.collect())
-            })
-            .collect();
-        let columns = Against::columns(things.len(), pick.is_some(), on.width);
-        let widths = order.iter().zip(&columns);
-        let set = zephium_ui::parts::answer::name();
-        let names = widths.map(|(i, wide)| lines(&ones[*i].is.name, set, wide - 32., 2, cx));
-        let names = names.max().unwrap_or(1);
-        let pictured = ones.iter().any(|o| !o.is.picture.is_none());
-        let mut ones: Vec<Option<One>> = ones.into_iter().map(Some).collect();
-        let mut heads = Vec::new();
-        for (i, wide) in order.iter().zip(&columns) {
-            let Some(mut one) = ones[*i].take() else {
-                continue;
-            };
-            let is = std::mem::take(&mut one.is);
-            one.is.name = is.name.clone();
-            let look = on.sight.look;
-            let picked = Some(*i) == pick;
-            let head = Against::head(is, picked, (*wide, names), pictured, &look, on.sight.scale);
-            heads.push(self.thing(*i, &one, head.into_any_element(), on, cx));
+        let mut rows = Vec::new();
+        for (at, (label, _)) in labels.iter().enumerate() {
+            let said: Vec<String> = things
+                .iter()
+                .map(|t| match t.places.get(at).map(|(_, p)| p) {
+                    Some(Place::Known(known)) => spoken(known.words()),
+                    Some(Place::Said(words)) => spoken(words),
+                    _ => String::new(),
+                })
+                .collect();
+            let parts = shares(&said);
+            let mut cells = Vec::new();
+            for (i, (thing, words)) in things.iter().zip(said).enumerate() {
+                let taken = pick == Some(i);
+                let step = Held::step(taken, things.len(), on.width);
+                let ink = if taken {
+                    look.ink.primary
+                } else {
+                    look.ink.secondary
+                };
+                let runs = match thing.places.get(at).map(|(_, p)| p) {
+                    Some(Place::Known(known)) => self.runs(on.doc, known.words(), on.sight),
+                    Some(Place::Said(words)) => self.runs(on.doc, words, on.sight),
+                    _ => vec![],
+                };
+                // What its own page says of it needs no mark in its column.
+                let own = thing.page.and_then(|n| on.doc.source(n)).map(|s| &s.site);
+                let runs: Vec<_> = runs
+                    .into_iter()
+                    .filter(|run| !matches!(run, Run::Mark(c) if Some(&c.site) == own))
+                    .collect();
+                let id = format!("held-{table}-{at}-{i}");
+                // An empty place can be filled in by them.
+                let drawn = match runs.is_empty() {
+                    true => div().h(s.of(step.line)).into_any_element(),
+                    false => Prose {
+                        id: id.clone().into(),
+                        runs,
+                        step,
+                        ink,
+                        lines: Some(4),
+                        trace: on.trace.clone(),
+                        open: self.follows(cx),
+                        scale: s,
+                    }
+                    .into_any_element(),
+                };
+                let said = match theirs {
+                    true => {
+                        let place = Where {
+                            block: table,
+                            at: Spot::Cell {
+                                of: thing.name.clone(),
+                                what: label.clone(),
+                            },
+                            words,
+                        };
+                        let id = gpui::ElementId::from(SharedString::from(format!("at-{id}")));
+                        self.writable(id, place, drawn, (step, ink), on.sight, cx)
+                    }
+                    false => drawn,
+                };
+                cells.push(Measure {
+                    said,
+                    part: parts.get(i).copied().flatten(),
+                });
+            }
+            rows.push((SharedString::from(label.clone()), cells));
         }
-        Against {
-            id: table,
+        let mut heads = Vec::new();
+        let marks = self.marks_of(things, on);
+        for (i, (one, mark)) in ones.into_iter().zip(marks).enumerate() {
+            let choice = (pick == Some(i)).then(|| match chosen {
+                true => "Your pick".into(),
+                false => "My choice".into(),
+            });
+            let head = Held::head(
+                one.is.name.clone(),
+                mark,
+                choice,
+                (things.len(), on.width),
+                &look,
+                s,
+            );
+            heads.push(self.thing(i, &one, head.into_any_element(), on, cx));
+        }
+        let pick = pick.map(|i| match self.pick_from(table) {
+            Some((from, part)) => from as f32 + (i as f32 - from as f32) * part,
+            None => i as f32,
+        });
+        Held {
             heads,
             rows,
-            pick: pick.is_some(),
+            pick,
+            grown: self.came(("held", table)),
             width: on.width,
-            trace: on.trace.clone(),
-            open: self.follows(cx),
-            scale: on.sight.scale,
+            scale: s,
         }
     }
 
@@ -590,10 +812,35 @@ impl AnswerLayer {
             });
             Act::new("Ask about it", go).sign(Sign::Answer).bare()
         });
-        let acts = open
+        let mut hands = vec![];
+        let own = match on.doc.stands.as_deref().map(|l| &l.stands) {
+            Some(Stands::Choice { table, pick, .. }) => Some((*table, *pick != Some(i))),
+            Some(Stands::Parts(parts)) => super::parts::block_of(parts, on).map(|b| (b, false)),
+            _ => None,
+        };
+        if let Some((block, takes)) = own.filter(|_| on.free && self.theirs(on.doc, cx)) {
+            let name = one.is.name.to_string();
+            if takes {
+                let name = name.clone();
+                let take = self.act(cx, move |this, cx| {
+                    let name = name.clone();
+                    this.change(Hand::Take { block, name }, cx)
+                });
+                hands.push(Act::new("Take this one", take).sign(Sign::Tick).bare());
+            }
+            let drop = self.act(cx, move |this, cx| {
+                let at = Spot::One(name.clone());
+                this.change(Hand::Drop { block, at }, cx)
+            });
+            hands.push(Act::new("Leave it out", drop).sign(Sign::Close).bare());
+        }
+        let leave = hands.pop();
+        let acts = hands
             .into_iter()
+            .chain(open)
             .chain([Act::new("Keep as a note", keep).sign(Sign::Note).bare()])
-            .chain(ask);
+            .chain(ask)
+            .chain(leave);
         div()
             .absolute()
             .top(s.of(space::s8()))
@@ -620,6 +867,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn amounts_of_the_same_are_held_against_each_other() {
+        let part =
+            |said: &[&str]| shares(&said.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        assert_eq!(
+            part(&["1,000,000 events", "100,000 events"]),
+            [Some(1.), Some(0.1)]
+        );
+        assert_eq!(
+            part(&["Nothing, from $9", "50 GB", "100 GB"]),
+            [None, Some(0.5), Some(1.)]
+        );
+        assert_eq!(part(&["€1.299,00", "€649,50"]), [Some(1.), Some(0.5)]);
+        // Of different things, of the same amount, and no amounts at all.
+        assert_eq!(part(&["1.3 KB", "1 MB"]), [None, None]);
+        assert_eq!(part(&["3 seats", "3 seats"]), [None, None]);
+        assert_eq!(part(&["In the EU", "2024-2025"]), [None, None]);
+    }
+
+    #[test]
     fn a_figure_stands_apart_from_what_is_said_with_it() {
         let parts = |s: &str| {
             let (a, b) = parted(s);
@@ -629,5 +895,7 @@ mod tests {
         assert_eq!(parts("1 299 zł"), ["1 299 zł", ""]);
         assert_eq!(parts("EUR 499, used"), ["EUR 499", "used"]);
         assert_eq!(parts("around €70 a night"), ["around €70 a night", ""]);
+        let several = parts("$0/month, 100K events; then Pro $20/month");
+        assert_eq!(several, ["$0/month", "100K events; then Pro $20/month"]);
     }
 }

@@ -226,6 +226,8 @@ pub struct Message {
     pub selected: Vec<Selected>,
     pub attachments: Vec<Attachment>,
     pub queue: bool,
+    /// What the steps before it came to. Data, as the cards are.
+    pub before: Vec<String>,
 }
 
 /// Subscribe before reading the current tail. On lag replace the tail from
@@ -472,6 +474,7 @@ impl Sessions {
             attachments,
             queue,
             review,
+            before,
         } = message;
         let draft = (!words.contains("://")).then(|| words.clone());
         let Prompt {
@@ -481,7 +484,7 @@ impl Sessions {
             .product
             .on_worker(move |w| {
                 w.session(key)?;
-                w.input(key.scope, words, &selected, None)
+                w.input(key.scope, words, (&selected, &before), None)
             })
             .await?;
         let root = self.live.get(&id).ok_or(Error::Missing)?.staging.clone();

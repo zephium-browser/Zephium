@@ -180,6 +180,7 @@ impl Shell {
             sources,
             next: None,
             stands: answer::stands_as(doc.layout()),
+            road: None,
         }
     }
 }

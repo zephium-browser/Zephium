@@ -67,6 +67,10 @@ impl Travel {
         self.to
     }
 
+    pub fn heading(&mut self) -> &mut Place {
+        &mut self.to
+    }
+
     /// Moves on from `at` to `now`. Says where it is and whether it is there.
     pub fn step(
         &mut self,
