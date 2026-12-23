@@ -843,11 +843,7 @@ impl Shell {
         } else if stopped {
             Some("This page stopped. Copy its link or reload it to ask a question.")
         } else if tools.about.as_ref().is_some_and(|a| a.failure.is_some()) {
-            Some(if self.store.link.temporary {
-                "Pages aren’t read in a temporary profile. You can paste a passage below."
-            } else {
-                "Couldn’t read this page. You can paste a passage below."
-            })
+            Some("Couldn’t read this page. You can paste a passage below.")
         } else if tools.about.as_ref().is_some_and(|a| a.questions.is_empty()) {
             Some(
                 if self
