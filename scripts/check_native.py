@@ -9,6 +9,8 @@ import check_windows
 
 QUIT = ("nothing", "one", "twelve", "loading", "download", "early")
 STEPS = {
+    "band": ("band sidebar shown", "band sidebar hidden", "band page", "band maximized",
+             "band page beside agent", "band private"),
     "resume": ("minimised during edits", "moved card on return", "setting on return",
                "new card on return", "new note on return", "note on return"),
     "private": ("private ready", "private refused notifications", "private closed", "private disk clean"),

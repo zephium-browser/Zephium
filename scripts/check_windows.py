@@ -630,7 +630,7 @@ NEEDED = (
       for field in ("workspace", "page", "view", "place", "words", "cards")),
 )
 if sys.platform == "win32":
-    NEEDED += ("location waits before move",)
+    NEEDED += ("location waits before move", "band canvas", "band page", "band private")
 if sys.platform == "darwin":
     NEEDED += ("address reached through proxy", "address by the proxy",
                "windows before the system leaves", "system quit received", "words of the closed window")

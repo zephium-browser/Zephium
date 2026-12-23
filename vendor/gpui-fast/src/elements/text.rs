@@ -967,7 +967,17 @@ impl Element for InteractiveText {
 
                 self.text
                     .prepaint(None, inspector_id, bounds, state, window, cx);
-                let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                // Clickable ranges get their own per-line hitboxes below.
+                // Only character hover and tooltips need the entire paragraph.
+                let hitbox = window.insert_element_hitbox(
+                    bounds,
+                    HitboxBehavior::Normal,
+                    if self.hover_listener.is_some() || self.tooltip_builder.is_some() {
+                        crate::CaptionTarget::Control
+                    } else {
+                        crate::CaptionTarget::Ignore
+                    },
+                );
                 crate::fast::interactive_text::insert_clickable_hitboxes(
                     &mut self.fast_clickable_hitboxes,
                     self.text.layout(),
