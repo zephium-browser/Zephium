@@ -16,6 +16,25 @@ struct Live {
     close: i64,
 }
 
+// Dispatch may refuse the task or drop it during shutdown. In both cases
+// WebView2 still owns a deferral and expects a terminal report.
+struct Pending {
+    native: Option<ICoreWebView2Notification>,
+    deferred: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        // SAFETY: dispatch and its queue retire on the controller apartment.
+        unsafe {
+            if let Some(native) = self.native.take() {
+                let _ = native.ReportClosed();
+            }
+            let _ = self.deferred.Complete();
+        }
+    }
+}
+
 impl Drop for Live {
     fn drop(&mut self) {
         // SAFETY: the registration belongs to this notification in this apartment.
@@ -62,20 +81,24 @@ impl Slot {
                 let origin = string(|s| args.SenderOrigin(s))
                     .and_then(|s| url::Url::parse(&s).ok())
                     .and_then(|url| PageOrigin::from_url(&url).ok());
-                let (Some(epoch), Some(origin)) = (navigation.current(), origin) else {
+                let (Some(epoch), Some(origin)) = (navigation.current_committed(), origin) else {
                     return native.ReportClosed();
                 };
                 let id = item.get();
                 let title = string(|s| native.Title(s)).unwrap_or_default();
                 let body = string(|s| native.Body(s)).unwrap_or_default();
-                let deferred = args.GetDeferral()?;
-                let done = deferred.clone();
-                if !super::super::try_with(move |host| {
-                    host.win_notice(id, epoch, origin, native, title, body);
-                    let _ = done.Complete();
-                }) {
-                    let _ = deferred.Complete();
-                }
+                let Ok(deferred) = args.GetDeferral() else {
+                    return native.ReportClosed();
+                };
+                let mut pending = Pending {
+                    native: Some(native),
+                    deferred,
+                };
+                super::super::try_with(move |host| {
+                    if let Some(native) = pending.native.take() {
+                        host.win_notice(id, epoch, origin, native, title, body);
+                    }
+                });
             }
             Ok(())
         }));
@@ -90,7 +113,7 @@ impl Slot {
 
     pub(super) fn answer(
         &self,
-        _view: &wry::WebView,
+        view: &wry::WebView,
         nav: &NavigationEpochTracker,
         serial: u64,
         click: bool,
@@ -106,6 +129,13 @@ impl Slot {
                 && click
                 && nav.is_current(entry.epoch)
             {
+                // The shell requests the click before the restored window's
+                // first layout can wake this controller. Resume only the
+                // pressed document, then recheck after native message pumping.
+                crate::platform::imp::resume(view);
+                if !nav.is_current(entry.epoch) {
+                    return;
+                }
                 // SAFETY: the retained notification is still on its original thread.
                 let _ = unsafe { entry.native.ReportClicked() };
             }

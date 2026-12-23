@@ -10,6 +10,8 @@ use zephium_host::{contract::Ask, settings::SettingChange};
 
 mod extensions;
 mod leaving;
+#[cfg(windows)]
+mod native;
 mod private;
 mod profiles;
 mod store;
@@ -23,7 +25,9 @@ impl<H: Capture> Check<'_, H> {
         use gpui::{point, px};
         use zephium_ui::tokens::size;
 
-        let width = self.cx.update(|w, _| w.viewport_size().width)?;
+        let (width, maximized) = self
+            .cx
+            .update(|w, _| (w.viewport_size().width, w.is_maximized()))?;
         let middle = (size::rim() + size::field_bar()) / 2.;
         let at = |n: f32| point(width - size::caption_button() * n, middle);
         let handle = self.cx.window_handle();
@@ -37,7 +41,9 @@ impl<H: Capture> Check<'_, H> {
                 system::caption_hit(handle, center, self.cx)?,
                 system::caption_hit(handle, point(center.x, px(1.)), self.cx)?,
             ];
-            observed(name, hits == [expected; 2], hits);
+            // HTTOP owns the restored frame, including the strip over each button.
+            let top = if maximized { expected } else { 12 };
+            observed(name, hits == [expected, top], hits);
         }
 
         for (name, position) in [("maximize", at(1.5)), ("close", at(0.5))] {
@@ -57,6 +63,8 @@ impl<H: Capture> Check<'_, H> {
 
 #[derive(Clone)]
 struct Opened {
+    #[cfg(windows)]
+    opened_at: Instant,
     handle: AnyWindowHandle,
     shell: WeakEntity<Shell>,
     pages: Weak<RefCell<Surfaces>>,
@@ -89,6 +97,8 @@ pub fn opened(handle: AnyWindowHandle, shell: WeakEntity<Shell>, pages: &Rc<RefC
         let pages = Rc::downgrade(pages);
         OPENED.with_borrow_mut(|all| {
             all.push(Opened {
+                #[cfg(windows)]
+                opened_at: Instant::now(),
                 handle,
                 shell,
                 pages,
@@ -153,6 +163,19 @@ async fn walk_part(cx: &mut AsyncApp) -> Result<()> {
         }
     }
     match part().as_deref() {
+        #[cfg(windows)]
+        Some(which @ ("resume" | "private" | "notices" | "limits")) => {
+            walk.front(0).await?;
+            match which {
+                "resume" => walk.two().await?,
+                "private" => walk.private_close().await?,
+                "notices" => walk.notifications(port).await?,
+                _ => walk.extension_limits().await?,
+            }
+            record("native complete", true);
+            walk.cx.update(crate::request_quit);
+            Ok(())
+        }
         Some("first") => walk.first(port).await,
         Some("second") => walk.second().await,
         Some("third") => walk.third().await,

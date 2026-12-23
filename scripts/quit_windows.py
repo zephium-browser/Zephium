@@ -5,6 +5,50 @@ import errno
 import msvcrt
 import os
 import subprocess
+from contextlib import contextmanager
+
+
+@contextmanager
+def tree(command, env):
+    """Assign before the first instruction, so even short-lived parents count."""
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = w.HANDLE
+    kernel.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+    kernel.QueryInformationJobObject.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.c_void_p]
+    kernel.TerminateJobObject.argtypes = [w.HANDLE, w.UINT]
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    resume = c.WinDLL("ntdll").NtResumeProcess
+    resume.argtypes = [w.HANDLE]
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise c.WinError(c.get_last_error())
+
+    def active():
+        # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, including nested jobs.
+        class Accounting(c.Structure):
+            _fields_ = [("times", c.c_longlong * 4), ("faults", w.DWORD),
+                        ("total", w.DWORD), ("active", w.DWORD), ("terminated", w.DWORD)]
+        info = Accounting()
+        if not kernel.QueryInformationJobObject(job, 1, c.byref(info), c.sizeof(info), None):
+            raise c.WinError(c.get_last_error())
+        return info.active
+
+    app = None
+    try:
+        app = subprocess.Popen(command, env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, creationflags=4)  # CREATE_SUSPENDED
+        if not kernel.AssignProcessToJobObject(job, int(app._handle)):
+            raise c.WinError(c.get_last_error())
+        if resume(int(app._handle)):
+            raise OSError("could not resume the check process")
+        yield app, active
+    finally:
+        # Only the unnamed job created above. Observe survivors before cleanup.
+        kernel.TerminateJobObject(job, 1)
+        kernel.CloseHandle(job)
+        if app is not None and app.poll() is None:
+            app.kill()
+            app.wait(timeout=5)
 
 
 def lock_state(path, pid):

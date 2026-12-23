@@ -90,6 +90,8 @@ impl Shell {
     pub(super) fn captions_at(&self, width: Pixels) -> Pixels {
         match self.chrome {
             Chrome::Mac => width,
+            #[cfg(windows)]
+            Chrome::Windows if self.tools.fullscreen => width,
             Chrome::Windows => width - size::caption_button() * 3.,
         }
     }

@@ -289,6 +289,18 @@ impl Shell {
             .pb(space::s32())
             .gap(space::s24())
             .child(head);
+        #[cfg(windows)]
+        {
+            let heading = "Extension limits on Windows";
+            let limits = "Extensions can’t open side panels, replace the new tab page or use native messaging to talk to other apps.";
+            column = column.child(
+                div()
+                    .id("windows-extension-limits")
+                    .role(gpui::Role::Group)
+                    .aria_label(format!("{heading}. {limits}"))
+                    .child(Empty::new(heading, limits)),
+            );
+        }
         if let Some(why) = unread {
             column = column.child(Empty::new("Your extensions couldn’t be read", why));
         }

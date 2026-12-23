@@ -6,6 +6,8 @@ mod desk_pictures;
 mod essentials;
 mod hub;
 pub use hub::media::{admit as admit_media, MediaAdmissionError, MediaStore};
+#[cfg(feature = "measure")]
+pub use hub::product::WriteTiming;
 pub use hub::product::{CanvasEdit, ProductEdit, ProductStore, RecordRows, RecordTable};
 pub use hub::profile_avatars::prepare_avatar_photo;
 pub use hub::{agent_sessions, github, map_cache};

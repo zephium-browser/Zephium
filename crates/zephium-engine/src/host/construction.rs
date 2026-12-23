@@ -1320,6 +1320,8 @@ impl EngineHost {
         let permission_source = event_permit.clone();
         #[cfg(windows)]
         let card_location = panels.is_some() && !public_card && !workflow;
+        #[cfg(windows)]
+        let notice_installed = std::rc::Rc::new(std::cell::Cell::new(false));
         #[cfg(all(debug_assertions, feature = "check-app"))]
         let voice_check = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("voice");
         #[cfg(target_os = "windows")]
@@ -1411,7 +1413,8 @@ impl EngineHost {
                 let permission_window =
                     super::dispatch::permission_window(&permission_source).unwrap_or_default();
                 #[cfg(target_os = "windows")]
-                if (card_location && matches!(kind, wry::PermissionKind::Geolocation))
+                if matches!(kind, wry::PermissionKind::Notifications)
+                    || (card_location && matches!(kind, wry::PermissionKind::Geolocation))
                     || matches!(partition, Partition::Ephemeral(_))
                     || !permission_presentation.load(Ordering::Acquire)
                     || !crate::platform::imp::permission_window_is_foreground(permission_window)
@@ -1801,7 +1804,12 @@ impl EngineHost {
             #[cfg(all(debug_assertions, feature = "check-app"))]
             let card_location = card_location && !voice_check;
             if let Some(location) = panels.clone().filter(|_| card_location) {
-                builder = builder.with_geolocation_handler(super::panels::location(location));
+                builder = builder
+                    .with_notification_permission_handler(super::panels::notifications(
+                        location.clone(),
+                        notice_installed.clone(),
+                    ))
+                    .with_geolocation_handler(super::panels::location(location));
             }
             let observe_clicks = self.downloads.is_some() && !workflow;
             let clicks = super::downloads::Click::default();
@@ -2778,6 +2786,8 @@ impl EngineHost {
         let notices = (!workflow && !public_card)
             .then(|| super::notices::Slot::install(&view, id.clone(), navigation.clone()))
             .flatten();
+        #[cfg(windows)]
+        notice_installed.set(notices.is_some());
         // Private windows run no extensions, so their pages carry no button.
         #[cfg(target_os = "macos")]
         let store_button = if !crate::store_allows_extensions(partition) || !page_of_site {

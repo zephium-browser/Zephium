@@ -53,6 +53,10 @@ impl Shell {
             window.request_animation_frame();
         }
         self.tools.corner = self.corner(window);
+        #[cfg(windows)]
+        {
+            self.tools.fullscreen = window.is_fullscreen();
+        }
         let look = cx.look();
         let whole = window.viewport_size();
         let vw = f32::from(whole.width);
@@ -479,7 +483,13 @@ impl Render for Shell {
             .access_sheet(window, cx)
             .or_else(|| self.store_sheet(window, cx));
         let mut parts = match self.follow_screen(window, cx) {
-            Some(id) => self.render_screen(id, window, cx),
+            Some(id) => {
+                #[cfg(windows)]
+                {
+                    self.field.frame = None;
+                }
+                self.render_screen(id, window, cx)
+            }
             None => {
                 let style = gpui::StyleRefinement::default().absolute().size_full();
                 let mut parts = vec![

@@ -361,8 +361,16 @@ impl Product {
         rev: Revision,
         change: CanvasEdit,
     ) -> Result<Operation, Error> {
+        Ok(self.edit_report(scope, rev, change).await?.operation)
+    }
+    pub(crate) async fn edit_report(
+        &self,
+        scope: Scope,
+        rev: Revision,
+        change: CanvasEdit,
+    ) -> Result<EditReport, Error> {
         self.check(scope.profile)?;
-        self.writer.edit(scope, rev, change).await
+        self.writer.edit_report(scope, rev, change).await
     }
 }
 impl Checkpoints for Product {

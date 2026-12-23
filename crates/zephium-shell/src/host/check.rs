@@ -17,6 +17,8 @@ pub(crate) fn prompt_name(prompt: Option<&Prompt>) -> &'static str {
         Some(Question::Panel(Panel::Files { .. })) => "file picker",
         #[cfg(windows)]
         Some(Question::Panel(Panel::Location { .. })) => "location",
+        #[cfg(windows)]
+        Some(Question::Panel(Panel::Notifications { .. })) => "notifications",
         None => "none",
     }
 }
@@ -40,6 +42,15 @@ pub(super) fn allow_answer(
     };
     let allowed = prompt.is_some_and(|p| match &p.question {
         Question::Panel(Panel::Dialog { .. }) => true,
+        #[cfg(windows)]
+        Question::Panel(Panel::Notifications { origin }) => {
+            matches!(answer, Answer::AllowOnce)
+                && std::env::var("ZEPHIUM_CHECK_PART").as_deref() == Ok("notices")
+                && local(origin.as_str())
+                && main
+                    .resident(p.card)
+                    .is_some_and(|page| page.url == format!("{}/workflow", origin.as_str()))
+        }
         Question::KeepPassword { site, .. } => local(site.as_str()),
         // Only this one-file grant has a destination inside the quit fixture.
         Question::Download(download) => {

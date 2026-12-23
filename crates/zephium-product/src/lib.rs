@@ -185,6 +185,14 @@ impl Worker<'_> {
     }
 }
 
+/// The writer returns the transaction boundaries with the operation that
+/// produced them. Background saves and other windows cannot claim the sample.
+pub struct EditReport {
+    pub operation: Operation,
+    #[cfg(feature = "measure")]
+    pub timing: Option<zephium_store::WriteTiming>,
+}
+
 enum Request {
     Job(Job),
     Read(Scope, Query, oneshot::Sender<Result<View, Error>>),
@@ -192,7 +200,7 @@ enum Request {
         Scope,
         Revision,
         Box<CanvasEdit>,
-        oneshot::Sender<Result<Operation, Error>>,
+        oneshot::Sender<Result<EditReport, Error>>,
     ),
     Resume(oneshot::Sender<Result<Option<(SpaceId, WorkspaceId)>, Error>>),
     Close(oneshot::Sender<()>),
@@ -329,7 +337,14 @@ impl ProductService {
                             let _ = reply.send(worker.transact(false, |w| w.read(scope, query)));
                         }
                         Request::Apply(scope, expected, intent, reply) => {
-                            let _ = reply.send(worker.submit_window(scope, expected, *intent));
+                            #[cfg(feature = "measure")]
+                            let _ = worker.store.take_write_timing();
+                            let result = worker.submit_window(scope, expected, *intent);
+                            let _ = reply.send(result.map(|operation| EditReport {
+                                operation,
+                                #[cfg(feature = "measure")]
+                                timing: worker.store.take_write_timing(),
+                            }));
                         }
                         Request::Resume(reply) => {
                             let _ = reply.send(worker.store.resume());
@@ -531,6 +546,15 @@ impl ProductService {
         expected: Revision,
         intent: CanvasEdit,
     ) -> Result<Operation, Error> {
+        Ok(self.edit_report(scope, expected, intent).await?.operation)
+    }
+
+    pub async fn edit_report(
+        &self,
+        scope: Scope,
+        expected: Revision,
+        intent: CanvasEdit,
+    ) -> Result<EditReport, Error> {
         let (send, recv) = oneshot::channel();
         self.send(Request::Apply(scope, expected, Box::new(intent), send))?;
         recv.await.map_err(|_| Error::Unavailable)?

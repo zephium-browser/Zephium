@@ -162,7 +162,8 @@ class World:
         # Never inspect the shared system cookie jar.
         home = Path.home() / "Library"
         places = [("check", self.folder)]
-        places += [(kind, home / kind) for kind in ("WebKit", "Caches", "HTTPStorages")]
+        if sys.platform != "win32":
+            places += [(kind, home / kind) for kind in ("WebKit", "Caches", "HTTPStorages")]
         if sys.platform == "darwin":
             for name in ("DARWIN_USER_CACHE_DIR", "DARWIN_USER_TEMP_DIR"):
                 place = subprocess.check_output(["getconf", name], text=True).strip()
@@ -175,8 +176,13 @@ class World:
         retry = {} if live else self.locked.copy()
 
         def inspect(kind, file, required=False):
-            if self.mark in file.name:
+            def match():
                 found.add(kind)
+                if sys.platform == "win32":
+                    relative = str(file.relative_to(self.folder)).replace(self.mark, "[marker]")
+                    print(f"SEEN private match {relative!r}", flush=True)
+            if self.mark in file.name:
+                match()
             try:
                 if required:
                     if file.is_symlink() or any(p.is_symlink() for p in file.parents):
@@ -189,7 +195,7 @@ class World:
                     while block := stream.read(256 * 1024):
                         data = tail + block
                         if any(mark in data for mark in marks):
-                            found.add(kind)
+                            match()
                             break
                         tail = data[-overlap:]
             except FileNotFoundError:

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+measure = []
 default = ["runtime", "runtime-exact", "webkit"]
 runtime = []
 runtime-exact = ["runtime", "adblock/embedded-domain-resolver"]

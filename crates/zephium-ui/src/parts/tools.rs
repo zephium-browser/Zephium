@@ -260,7 +260,10 @@ pub fn ground(sheet: Sheet) -> impl IntoElement {
         |_, _, _| (),
         move |_, _, window, cx| {
             let look = cx.look();
-            sheet.fill(look.fill.card, window);
+            // The Windows backdrop already supplies its own tint.
+            if !cfg!(windows) || look.sidebar_cover == 1. {
+                sheet.fill(look.fill.card, window);
+            }
             Outline::Sheet(sheet).paint(&look.edge(Relief::Sheet, Reach::Window), window);
         },
     )

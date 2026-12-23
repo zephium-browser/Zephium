@@ -38,41 +38,37 @@ pub fn preparation_cancelled() -> bool {
     if STOP.with_borrow(|stop| stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst))) {
         return true;
     }
-    #[cfg(windows)]
-    {
-        PIPE.load(Ordering::Acquire) && pipe_cancelled(&std::io::stdin())
-    }
-    #[cfg(not(windows))]
     PARENT_GONE.load(Ordering::Acquire)
 }
 
-#[cfg(not(windows))]
 static PARENT_GONE: AtomicBool = AtomicBool::new(false);
 
 /// A dedicated helper reads no more data after its framed input. EOF (or
 /// unexpected input) cancels the worker without polling on each rule.
-#[cfg(not(windows))]
 pub fn watch_compile_parent() {
-    use std::io::Read;
+    // Reject a missing, closed or non-pipe handle before starting any work.
+    // After this point a single reader observes the pipe for both decoders.
+    #[cfg(windows)]
+    if pipe_cancelled(&std::io::stdin()) {
+        PARENT_GONE.store(true, Ordering::Release);
+        return;
+    }
+    watch_pipe(std::io::stdin, &PARENT_GONE);
+}
+
+fn watch_pipe<R: std::io::Read>(
+    input: impl FnOnce() -> R + Send + 'static,
+    gone: &'static AtomicBool,
+) {
     if std::thread::Builder::new()
-        .spawn(|| {
-            let _ = std::io::stdin().read(&mut [0]);
-            PARENT_GONE.store(true, Ordering::Release);
+        .spawn(move || {
+            let _ = input().read(&mut [0]);
+            gone.store(true, Ordering::Release);
         })
         .is_err()
     {
-        PARENT_GONE.store(true, Ordering::Release);
+        gone.store(true, Ordering::Release);
     }
-}
-
-#[cfg(windows)]
-static PIPE: AtomicBool = AtomicBool::new(false);
-
-/// In a dedicated catalog helper, the parent's input pipe stays open until
-/// the compile finishes or the parent abandons this candidate.
-#[cfg(windows)]
-pub fn watch_compile_parent() {
-    PIPE.store(true, Ordering::Release);
 }
 
 #[cfg(windows)]
@@ -221,6 +217,29 @@ fn closing_the_compile_pipe_cancels_without_another_write() {
     assert!(!pipe_cancelled(&reader));
     drop(writer);
     assert!(pipe_cancelled(&reader));
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn parent_watcher_stops_on_eof_or_unexpected_input() {
+    use std::io::Write;
+    static EOF: AtomicBool = AtomicBool::new(false);
+    static EXTRA: AtomicBool = AtomicBool::new(false);
+    for (gone, extra) in [(&EOF, false), (&EXTRA, true)] {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        watch_pipe(move || reader, gone);
+        assert!(!gone.load(Ordering::Acquire));
+        if extra {
+            writer.write_all(b"!").unwrap();
+        } else {
+            drop(writer);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !gone.load(Ordering::Acquire) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

@@ -184,6 +184,14 @@ pub fn body(hang: Hang, under: Under) -> impl IntoElement {
                 window.paint_drop_shadows(hung, gpui::Corners::all(cut.field_radius), &shadow);
             });
             let frame = Frame::of(&look);
+            #[cfg(windows)]
+            let frame = if solid {
+                Frame {
+                    cover: look.tone.material,
+                }
+            } else {
+                frame
+            };
             cut.open_corners(&frame, window);
             #[cfg(feature = "measure")]
             let hangs = !cx.try_global::<MeasureField>().is_some_and(|m| m.0);

@@ -88,7 +88,7 @@ pub(crate) struct WindowsWindowState {
     pub(crate) current_cursor: Cell<Option<HCURSOR>>,
     /// Shared with [`WindowsPlatformState::cursor_visible`].
     pub(crate) cursor_visible: Arc<AtomicBool>,
-    pub(crate) nc_button_pressed: Cell<Option<u32>>,
+    pub(crate) caption: crate::fast::caption_buttons::Caption,
 
     pub(crate) display: Cell<WindowsDisplay>,
     /// Shared with [`WindowsPlatformState::draw_coordinator`] and every other window.
@@ -170,7 +170,6 @@ impl WindowsWindowState {
         let last_reported_capslock = None;
         let hovered = false;
         let click_state = ClickState::new();
-        let nc_button_pressed = None;
 
         let fast_frame_request = crate::fast::frame_schedule::new_request(&draw_coordinator);
         let direct_manipulation =
@@ -206,7 +205,7 @@ impl WindowsWindowState {
             click_state,
             current_cursor: Cell::new(current_cursor),
             cursor_visible,
-            nc_button_pressed: Cell::new(nc_button_pressed),
+            caption: crate::fast::caption_buttons::Caption::new(),
             display: Cell::new(display),
             fullscreen: Cell::new(fullscreen),
             pending_show: Cell::new(None),
@@ -339,6 +338,7 @@ impl WindowsWindowInner {
             let this = self.clone();
             async move {
                 let style = WINDOW_STYLE(get_window_long(this.hwnd, GWL_STYLE) as _);
+                this.cancel_caption_press(this.hwnd, None);
                 let (style, x, y, cx, cy) = match this.state.fullscreen.take() {
                     Some(windowed) => (
                         (style & !WINDOWED_STYLE) | windowed.style,
@@ -424,25 +424,8 @@ pub(crate) struct Callbacks {
     pub(crate) display_changed: Cell<Option<Box<dyn FnMut()>>>,
     pub(crate) should_close: Cell<Option<Box<dyn FnMut() -> bool>>>,
     pub(crate) close: Cell<Option<Box<dyn FnOnce()>>>,
-    hit_test_window_control:
-        Cell<Option<Box<dyn FnMut(Option<Point<Pixels>>) -> Option<WindowControlArea>>>>,
+    pub(crate) caption_changed: Cell<Option<Box<dyn FnMut()>>>,
     pub(crate) appearance_changed: Cell<Option<Box<dyn FnMut()>>>,
-}
-
-impl Callbacks {
-    fn on_hit_test_window_control_at(
-        &self,
-        callback: Box<dyn FnMut(Option<Point<Pixels>>) -> Option<WindowControlArea>>,
-    ) {
-        self.hit_test_window_control.set(Some(callback));
-    }
-
-    pub(crate) fn window_control_at(&self, position: Point<Pixels>) -> Option<WindowControlArea> {
-        let mut callback = self.hit_test_window_control.take()?;
-        let area = callback(Some(position));
-        self.hit_test_window_control.set(Some(callback));
-        area
-    }
 }
 
 struct WindowCreateContext {
@@ -1015,13 +998,21 @@ impl PlatformWindow for WindowsWindow {
             WindowBackgroundAppearance::Blurred => {
                 crate::fast::backdrop::blur(hwnd, build_number);
             }
-            WindowBackgroundAppearance::MicaBackdrop => {
-                // DWMSBT_MAINWINDOW => MicaBase
-                dwm_set_window_composition_attribute(hwnd, build_number, 2);
-            }
-            WindowBackgroundAppearance::MicaAltBackdrop => {
-                // DWMSBT_TABBEDWINDOW => MicaAlt
-                dwm_set_window_composition_attribute(hwnd, build_number, 4);
+            WindowBackgroundAppearance::MicaBackdrop
+            | WindowBackgroundAppearance::MicaAltBackdrop => {
+                let kind = if matches!(
+                    background_appearance,
+                    WindowBackgroundAppearance::MicaBackdrop
+                ) {
+                    2
+                } else {
+                    4
+                };
+                if !dwm_set_window_composition_attribute(hwnd, build_number, kind) {
+                    self.state
+                        .background_appearance
+                        .set(WindowBackgroundAppearance::Opaque);
+                }
             }
         }
     }
@@ -1124,22 +1115,37 @@ impl PlatformWindow for WindowsWindow {
         self.state.callbacks.close.set(Some(callback));
     }
 
-    fn on_hit_test_window_control(
+    fn set_caption_regions(
         &self,
-        mut callback: Box<dyn FnMut() -> Option<WindowControlArea>>,
+        geometry: (Size<Pixels>, f32),
+        regions: &mut dyn Iterator<Item = (Bounds<Pixels>, Option<WindowControlArea>)>,
     ) {
-        self.on_hit_test_window_control_at(Box::new(move |_| callback()));
+        self.state.caption.replace(geometry, regions);
     }
 
-    fn on_hit_test_window_control_at(
-        &self,
-        callback: Box<dyn FnMut(Option<Point<Pixels>>) -> Option<WindowControlArea>>,
-    ) {
-        self.inner
-            .state
-            .callbacks
-            .on_hit_test_window_control_at(callback);
+    fn caption_contrast(&self) -> Option<[(Hsla, Hsla); 2]> {
+        self.state.caption.contrast.get()
     }
+
+    fn on_caption_changed(&self, callback: Box<dyn FnMut()>) {
+        self.state.callbacks.caption_changed.set(Some(callback));
+    }
+
+    fn invoke_caption(&self, area: WindowControlArea) {
+        if !self.state.is_fullscreen() {
+            let hit = crate::fast::caption_buttons::hit_test(
+                area,
+                self.is_movable,
+                self.is_resizable,
+                self.is_minimizable,
+            );
+            self.inner.caption_command(hit.map(|hit| hit as u32));
+        }
+    }
+
+    // WM_NCHITTEST is synchronous even during a GPUI update. Windows uses
+    // the published frame above, never the last hover callback.
+    fn on_hit_test_window_control(&self, _: Box<dyn FnMut() -> Option<WindowControlArea>>) {}
 
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
         self.inner
@@ -1705,7 +1711,7 @@ fn register_window_class(icon_handle: HICON) {
             lpfnWndProc: Some(window_procedure),
             hIcon: icon_handle,
             lpszClassName: PCWSTR(WINDOW_CLASS_NAME.as_ptr()),
-            style: CS_HREDRAW | CS_VREDRAW,
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
             hInstance: get_module_handle().into(),
             hbrBackground: unsafe { CreateSolidBrush(COLORREF(0x00000000)) },
             ..Default::default()
@@ -1854,24 +1860,24 @@ fn restore_bounds(display: WindowsDisplay, requested: Bounds<Pixels>) -> Bounds<
     bounds.to_device_pixels(display.scale_factor())
 }
 
-fn dwm_set_window_composition_attribute(hwnd: HWND, windows_build_number: u32, backdrop_type: u32) {
+fn dwm_set_window_composition_attribute(
+    hwnd: HWND,
+    windows_build_number: u32,
+    backdrop_type: u32,
+) -> bool {
     // DWMWA_SYSTEMBACKDROP_TYPE is available only on version 22621 or later
-    // using SetWindowCompositionAttributeType as a fallback
     if windows_build_number < 22621 {
-        return;
+        return false;
     }
 
     unsafe {
-        let result = DwmSetWindowAttribute(
+        DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
             &backdrop_type as *const _ as *const _,
             std::mem::size_of_val(&backdrop_type) as u32,
-        );
-
-        if !result.is_ok() {
-            return;
-        }
+        )
+        .is_ok()
     }
 }
 
@@ -1987,23 +1993,28 @@ mod tests {
     #[test]
     fn registered_caption_hit_test_receives_each_scaled_client_point() {
         use gpui::WindowControlArea;
-        let callbacks = super::Callbacks::default();
-        let mut points = [
-            (point(px(-30.), px(2.)), None),
-            (point(px(20.), px(-4.)), Some(WindowControlArea::Max)),
-        ]
-        .into_iter();
-        callbacks.on_hit_test_window_control_at(Box::new(move |position| {
-            let (expected, area) = points.next().unwrap();
-            assert_eq!(position, Some(expected));
-            area
-        }));
-        let first = crate::logical_point(-45., 3., 1.5);
-        let second = crate::logical_point(25., -5., 1.25);
-        assert_eq!(callbacks.window_control_at(first), None);
+        use windows::Win32::Foundation::POINT;
+        let caption = crate::fast::caption_buttons::Caption::new();
+        let viewport = size(px(300.), px(180.));
+        let button = Bounds::new(point(px(20.), px(-4.)), size(px(40.), px(30.)));
+        let install = |scale| {
+            caption.replace(
+                (viewport, scale),
+                &mut std::iter::once((button, Some(WindowControlArea::Max))),
+            )
+        };
+        install(1.5);
+        assert_eq!(caption.at(POINT { x: -45, y: 3 }, (viewport, 1.5)), None);
+        let at = POINT { x: 25, y: -5 };
+        assert_eq!(caption.at(at, (viewport, 1.25)), None);
+        install(1.25);
         assert_eq!(
-            callbacks.window_control_at(second),
+            caption.at(at, (viewport, 1.25)),
             Some(WindowControlArea::Max)
+        );
+        assert_eq!(
+            caption.at(at, (size(px(301.), viewport.height), 1.25)),
+            None
         );
     }
 

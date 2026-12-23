@@ -110,12 +110,27 @@ impl<H: Capture> Check<'_, H> {
                 .await?;
             return Ok(());
         }
-        ensure!(matches!(
-            kind,
-            "nothing" | "page" | "download" | "agent" | "recording" | "all"
-        ));
+        #[cfg(windows)]
+        if kind == "early" {
+            ensure!(record(
+                "open early",
+                self.update(|s, _, _| s.store.link.temporary && !s.store.link.private)?
+            ));
+            ensure!(record("note queued", self.update(|s, _, _| queue_note(s))?));
+            return Ok(());
+        }
+        ensure!(
+            matches!(
+                kind,
+                "nothing" | "page" | "download" | "agent" | "recording" | "all"
+            ) || (cfg!(windows) && matches!(kind, "one" | "twelve" | "loading"))
+        );
         let wants = |what| kind == what || kind == "all";
         self.fresh().await?;
+        #[cfg(windows)]
+        if matches!(kind, "one" | "twelve" | "loading") {
+            return self.quit_pages(kind).await;
+        }
         let agent = if wants("agent") {
             ensure!(self.wait("run host ready", |s| s.runs().is_some()).await?);
             Some(self.pending_agent(port, false).await?)
@@ -178,6 +193,60 @@ impl<H: Capture> Check<'_, H> {
             if kind == "all" {
                 record("open all", true);
             }
+            ensure!(record("note queued", queue_note(s)));
+            Ok(())
+        })?
+    }
+
+    #[cfg(windows)]
+    async fn quit_pages(&mut self, kind: &str) -> Result<()> {
+        let count = if kind == "twelve" {
+            self.keep_fixture_awake().await?;
+            12
+        } else {
+            1
+        };
+        // The title is deliberately attributed only after load completion.
+        // A presented navigation proves the held response actually committed.
+        let loading = |s: &Shell, id, url: &str| {
+            s.front_card() == Some(id)
+                && s.pages.borrow().presented(id)
+                && s.page_state(id).is_some_and(|p| {
+                    p.url == url && p.navigation.is_some() && p.loading && !p.failed && !p.gone
+                })
+        };
+        let mut pages = Vec::new();
+        for n in 0..count {
+            let url = format!("{}quit/{kind}/{n}", self.url);
+            let id = if kind == "loading" {
+                // enter() waits for completion. The server holds this response until shutdown.
+                self.update(|s, _, cx| {
+                    s.open_page(url.clone(), zephium_core::product::Origin::Field);
+                    cx.notify();
+                })?;
+                ensure!(
+                    self.wait("response started", |s| {
+                        s.front_card().is_some_and(|id| loading(s, id, &url))
+                    })
+                    .await?
+                );
+                self.update(|s, _, _| s.front_card())?
+                    .context("missing loading page")?
+            } else {
+                self.local_page(&url, "Walking map").await?
+            };
+            pages.push((id, url));
+        }
+        self.update(|s, _, _| -> Result<()> {
+            let live = s.cards().len() == count
+                && pages.iter().all(|(id, url)| {
+                    if kind == "loading" {
+                        loading(s, *id, url)
+                    } else {
+                        loaded(s, *id, url, "Walking map")
+                    }
+                });
+            ensure!(record(&format!("open {kind}"), live));
             ensure!(record("note queued", queue_note(s)));
             Ok(())
         })?

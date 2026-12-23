@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+measure = ["zephium-store/measure"]
 watch-check = []
 
 [dependencies]
