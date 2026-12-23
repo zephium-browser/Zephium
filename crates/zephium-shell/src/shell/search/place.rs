@@ -215,8 +215,8 @@ fn around() -> f32 {
 
 /// The parts of a search that fill `room` across, with the hours beside them.
 pub(super) fn breadth(room: Point) -> Breadth {
-    let air = f32::from(zephium_ui::tokens::space::s12());
-    Breadth::of(room.x - around() - 2. * air)
+    // The room is already clear of the edges.
+    Breadth::of(room.x - around())
 }
 
 fn within(corner: Point, r: Rect) -> Rect {
@@ -507,10 +507,9 @@ impl SearchLayer {
             return plan;
         };
         let told = if beside { model::SLIM } else { list };
-        let known = if beside || self.breadth.is_one() {
-            told
-        } else {
-            side
+        let known = match self.breadth.known() {
+            _ if beside => told,
+            known => known.unwrap_or(whole),
         };
         if let Some(weather) = &sheet.weather {
             plan.course = self.course(one).map_or(0., |_| Course::HEIGHT);
@@ -520,7 +519,7 @@ impl SearchLayer {
             if let Some(head) = self.head(still, one).filter(|_| !beside) {
                 let marks = self.marks(one).into_iter();
                 plan.marks = marks.map(|mark| mark.width(cx)).collect();
-                plan.level = head.level() - Mark::HEIGHT / 2. - 4.;
+                plan.level = head.level(cx) - Mark::HEIGHT / 2. - 4.;
                 plan.named = head.answered(cx).max(width(&sheet.name, text::title(), cx));
             }
         }
@@ -1149,14 +1148,10 @@ impl SearchLayer {
             .filter(|r| r.end().y <= top)
             .map(|r| r.origin.y)
             .reduce(f32::max);
-        let air = f32::from(zephium_ui::tokens::space::s12());
-        let over = Point::new(
-            around() + air,
-            line.map_or(0., |line| (top - line).min(80.)),
-        );
+        let over = Point::new(around(), line.map_or(0., |line| (top - line).min(80.)));
         Some(Rect {
             origin: open.origin - over,
-            size: open.size + over + Point::new(air, 0.),
+            size: open.size + over,
         })
     }
 
@@ -1169,10 +1164,8 @@ impl SearchLayer {
         let rects = self.laid.folded.iter().map(|f| f.rect);
         let all = rects.reduce(|a, b| a.union(b))?;
         let top = all.origin.y.max(all.end().y - high);
-        let air = f32::from(zephium_ui::tokens::space::s12());
-        let left = around() + air;
-        let size = Point::new(left + self.breadth.whole + air, all.end().y - top);
-        Some(self.world(Rect::new(-left, top, size.x, size.y)))
+        let size = Point::new(around() + self.breadth.whole, all.end().y - top);
+        Some(self.world(Rect::new(-around(), top, size.x, size.y)))
     }
 
     pub fn slot_of(&self, wanted: u64) -> Option<Rect> {

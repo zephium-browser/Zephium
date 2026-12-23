@@ -556,10 +556,11 @@ impl SearchLayer {
     }
 
     fn half_head(&self, i: usize, shelf: Shelf, scale: Scale) -> Option<Head> {
-        let row = self.both()?[i];
+        let both = self.both()?;
         let mut head = Head {
-            name: row.thing(),
+            name: both[i].thing(),
             grand: true,
+            next: both[1 - i].thing(),
             time: SharedString::default(),
             wide: self.breadth.halves().wide,
             leads: true,

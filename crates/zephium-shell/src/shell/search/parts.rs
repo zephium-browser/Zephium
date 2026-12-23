@@ -62,6 +62,7 @@ impl SearchLayer {
         Some(Head {
             name: row.name(),
             grand: false,
+            next: SharedString::default(),
             icon: None,
             about: SharedString::default(),
             words: SharedString::default(),

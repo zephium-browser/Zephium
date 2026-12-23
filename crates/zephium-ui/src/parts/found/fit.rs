@@ -92,7 +92,9 @@ fn fitted(
 }
 
 const GOES_ON: char = '…';
-const LOOSE: [char; 12] = [' ', ',', ';', ':', '-', '–', '—', '(', '·', '•', '&', '.'];
+const LOOSE: [char; 13] = [
+    ' ', ',', ';', ':', '-', '–', '—', '(', '·', '•', '&', '.', '|',
+];
 
 /// One word less. False when only one is left.
 fn shorten(text: &mut String) -> bool {

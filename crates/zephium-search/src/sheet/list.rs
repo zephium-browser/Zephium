@@ -28,10 +28,7 @@ fn budget(query: &str) -> Option<(f32, Option<&'static str>)> {
 /// The words in the other language, and what else those are said for.
 pub(super) fn translated(t: &Translation) -> Said {
     let bare = |raw: &str| joined(raw.trim_end_matches(['!', '.', '?']));
-    let mut letters = t.asked.as_deref().unwrap_or_default().chars();
-    let asked: String = letters.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(letters).collect()
-    });
+    let asked = crate::words::capital(t.asked.as_deref().unwrap_or_default());
     let means = t
         .others
         .iter()

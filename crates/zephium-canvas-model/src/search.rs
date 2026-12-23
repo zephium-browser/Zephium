@@ -15,8 +15,11 @@ const WIDE: f32 = 1028.;
 /// The pages, in one column with one edge for the eye to follow.
 const LIST: f32 = 664.;
 /// A narrower search has no room for anything beside its pages.
-const BOTH: f32 = 820.;
+const BOTH: f32 = 780.;
 const LEAST: f32 = 420.;
+/// What is known of a thing stands beside its words with this much room, and
+/// else under them.
+const KNOWN: f32 = 280.;
 /// The most a card is wide, and the least before a row holds fewer.
 const CARD: f32 = 508.;
 const THIN: f32 = 220.;
@@ -104,6 +107,12 @@ impl Breadth {
     /// Nothing stands beside the pages.
     pub fn is_one(self) -> bool {
         self.columns == 2
+    }
+
+    /// How wide what is known of a thing is beside its words. Without it that
+    /// stands under them, in all the width.
+    pub fn known(self) -> Option<f32> {
+        (!self.is_one() && self.side >= KNOWN).then_some(self.side)
     }
 
     /// How many cards stand in a row, and how wide each is, when there are
@@ -450,10 +459,9 @@ fn thing(plan: &SheetPlan, mut y: f32, place: &mut SheetPlace) -> f32 {
             None => place.words = at,
         }
         let end = y + words;
-        let (x, top, wide) = if breadth.is_one() {
-            (0., end + 14., width)
-        } else {
-            (width - breadth.side, y, breadth.side)
+        let (x, top, wide) = match breadth.known() {
+            Some(known) => (width - known, y, known),
+            None => (0., end + 14., width),
         };
         y = end;
         if plan.facts > 0. {

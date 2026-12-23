@@ -52,7 +52,14 @@ impl<H: Capture> Check<'_, H> {
         self.pause(700).await;
         self.picture(&format!("live-{n:02}-a-field"), None).await?;
         let start = Instant::now();
-        self.submit(words, |p| matches!(p, Pick::Search { .. }))?;
+        // A site that is known stands first and would open; this goes on down
+        // to the search.
+        self.update(|s, w, cx| {
+            let mut rows = s.field.rows.iter();
+            let search = rows.position(|r| matches!(r.pick, Pick::Search { .. }));
+            s.field.highlight = search.unwrap_or_default();
+            s.accept_field(w, cx);
+        })?;
         self.came_of(n, start).await
     }
 
@@ -236,7 +243,12 @@ impl<H: Capture> Check<'_, H> {
             .await;
         record("live page beside", opened);
         self.pause(3000).await;
-        self.picture(&format!("live-{n:02}-f-beside"), None).await
+        self.picture(&format!("live-{n:02}-f-beside"), None).await?;
+        // Without room beside the list it stands whole.
+        if self.update(|s, _, _| s.place != Place::Canvas)? {
+            self.back().await?;
+        }
+        Ok(())
     }
 }
 

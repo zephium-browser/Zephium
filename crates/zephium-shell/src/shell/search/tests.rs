@@ -165,6 +165,15 @@ fn searches_about_one_thing_gather_under_the_first() -> anyhow::Result<()> {
     })
 }
 
+/// 1280 across with the sidebar kept, as it first opens.
+#[test]
+fn a_first_window_has_room_for_a_page_beside_the_list() {
+    let breadth = place::breadth(Point::new(882., 700.));
+    assert!(!breadth.is_one());
+    // What is known has no room beside the words, and stands under them.
+    assert_eq!(breadth.known(), None);
+}
+
 #[test]
 fn a_page_beside_the_list_leaves_every_row_where_it_was() -> anyhow::Result<()> {
     with_map(|layer, cx| {

@@ -475,6 +475,8 @@ pub struct Head {
     pub name: SharedString,
     /// The name is of something worth its size: a film, a place, a person.
     pub grand: bool,
+    /// The name next to it, which is as large.
+    pub next: SharedString,
     /// Its own mark, before its name.
     pub icon: Option<Arc<RenderImage>>,
     /// One line on what it is.
@@ -517,8 +519,8 @@ pub const MARGIN: f32 = 44.;
 
 impl Head {
     /// How far under its name the middle of a big answer is.
-    pub fn level(&self) -> f32 {
-        let step = self.name_step();
+    pub fn level(&self, cx: &App) -> f32 {
+        let step = self.name_step(cx);
         f32::from(step.line) + 6. + high(text::display(), 1) / 2.
     }
 
@@ -529,11 +531,17 @@ impl Head {
         said.map_or(0., |(_, said)| sign + width(said, text::display(), cx))
     }
 
-    fn name_step(&self) -> Step {
-        if self.grand {
+    /// A name that would be cut is told smaller instead.
+    fn name_step(&self, cx: &App) -> Step {
+        if !self.grand {
+            return text::title();
+        }
+        let room = self.wide - self.icon.as_ref().map_or(0., |_| ITS_MARK + 14.);
+        let fits = |name| lines(name, text::display(), room, 3, cx) < 3;
+        if fits(&self.name) && fits(&self.next) {
             text::display()
         } else {
-            text::title()
+            text::heading()
         }
     }
 
@@ -544,7 +552,7 @@ impl Head {
     }
 
     pub fn height(&self, wide: f32, cx: &App) -> f32 {
-        let step = self.name_step();
+        let step = self.name_step(cx);
         let mut high_ = high(step, lines(&self.name, step, wide, 2, cx));
         if self.said.is_some() {
             high_ += 6. + high(text::display(), 1);
@@ -586,7 +594,7 @@ impl RenderOnce for Head {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
-        let step = self.name_step();
+        let step = self.name_step(cx);
         let words = self.told(self.wide, cx);
         let line = |words: SharedString, most| {
             say(words, text::reading(), most, look.ink.secondary, s).max_w(s.at(LINE))

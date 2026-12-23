@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::words::{clipped, joined, tidy};
+use crate::words::{capital, clipped, joined, tidy};
 
 /// The longest name of a site that is shown as it is.
 const SITE: usize = 28;
@@ -229,6 +229,13 @@ pub fn site(raw: &str) -> (String, Option<String>) {
 /// A title without its site, which stands beside it, and without decoration.
 pub fn title(raw: &str, site: &str) -> String {
     let mut title = tidy(&letters(raw));
+    // A mark of the ones who wrote it: "[US] Good beginner machine".
+    if let Some((mark, rest)) = title.strip_prefix('[').and_then(|t| t.split_once("] "))
+        && mark.chars().count() <= 12
+        && rest.contains(' ')
+    {
+        title = rest.to_owned();
+    }
     while let Some(at) = title.rfind(" #") {
         if title[at + 2..].contains(' ') {
             break;
@@ -258,6 +265,18 @@ pub fn title(raw: &str, site: &str) -> String {
             break;
         }
         title.truncate(at);
+    }
+    // Its own address before it: "Harbour.example — history".
+    if let Some((at, between)) = BETWEEN
+        .iter()
+        .filter_map(|b| title.find(b).map(|at| (at, *b)))
+        .min()
+        && !title[..at].contains(' ')
+        && let Some((name, _)) = title[..at].split_once('.')
+        && name.len() > 3
+        && own.contains(&joined(name))
+    {
+        title = capital(&title[at + between.len()..]);
     }
     // Questions on some sites begin with their subject: "rust - Why does…".
     if joined(site).contains("stack")
@@ -322,9 +341,7 @@ pub fn more(title: &str, name: &str) -> Option<String> {
     if is_name(rest) || !whole && rest.split_whitespace().count() <= 2 {
         return None;
     }
-    let mut letters = rest.chars();
-    let first = letters.next()?;
-    Some(first.to_uppercase().chain(letters).collect())
+    (!rest.is_empty()).then(|| capital(rest))
 }
 
 /// What an engine writes under a page it may not read.
@@ -374,7 +391,10 @@ pub fn passage(raw: &str) -> Option<String> {
     (all >= 5 && read * 2 >= all && !cells && !TABLE.is_match(text)).then(|| {
         // It may break off without saying so.
         if clipped(text) || text.ends_with([',', ';', ':']) {
-            format!("{}…", text.trim_end_matches(['…', '.', ' ', ',', ';', ':']))
+            format!(
+                "{}…",
+                text.trim_end_matches(['…', '.', ' ', ',', ';', ':', '|'])
+            )
         } else {
             text.to_owned()
         }
@@ -605,6 +625,12 @@ fn a_text_is_known_again_and_ends_where_it_ends() {
     assert_eq!(
         title("Harbour Lights Wiki - Fandom", "Harbour Lights Wiki"),
         "Harbour Lights Wiki"
+    );
+    assert_eq!(title("Harbour.example — history", "The Harbour"), "History");
+    assert_eq!(title("[UK] A first boat", "Forum"), "A first boat");
+    assert_eq!(
+        title("Harbour.example — history", "Papers"),
+        "Harbour.example — history"
     );
     assert_eq!(playing(["Height", "Réalisateur"].into_iter()), "Avec");
     assert_eq!(playing(std::iter::empty()), "With");
