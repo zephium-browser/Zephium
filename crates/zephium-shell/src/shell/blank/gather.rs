@@ -70,6 +70,12 @@ impl Thing {
 /// What a page is called, without its site, and once where it says it twice.
 fn plain(title: &str, site: &str) -> SharedString {
     let title = zephium_core::item::title_without_site(title, site);
+    // "Tokyo – Travel guide at Wikivoyage" is Tokyo there.
+    let named = site.rsplit('.').nth(1).filter(|name| name.len() > 3);
+    let title = match (title.rsplit_once(" – "), named) {
+        (Some((name, tail)), Some(site)) if tail.to_lowercase().ends_with(site) => name,
+        _ => title,
+    };
     match title.split_once(" - ") {
         Some((name, again)) if name == again => name.to_owned().into(),
         _ => title.to_owned().into(),

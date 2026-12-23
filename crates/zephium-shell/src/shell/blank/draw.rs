@@ -146,18 +146,9 @@ impl Paper {
                 } else {
                     lead(first)
                 };
-                let mut line = CardHead::new(lead, self.thing.name.clone());
-                if pages.len() > 1 {
-                    line = line.end(
-                        div()
-                            .figures()
-                            .step(text::small())
-                            .text_color(look.ink.tertiary)
-                            .child(pages.len().to_string()),
-                    );
-                }
+                // The sheets behind it say that there are more: its name has the room.
                 PageCard {
-                    head: line,
+                    head: CardHead::new(lead, self.thing.name.clone()),
                     page: cover(first, inside(head()), pane_corner(), look),
                     width,
                     hold,
@@ -716,8 +707,8 @@ impl Shell {
     /// Its name in the middle, and what is at hand looking over the lower
     /// edge.
     fn edge(&self, things: Vec<Thing>, well: Bounds<Pixels>, cx: &mut Context<Self>) -> Div {
-        let gap = space::s16();
-        let room = well.size.width - space::s32() * 2.;
+        let gap = space::s12();
+        let room = well.size.width - space::s24() * 2.;
         let many = things.len();
         let wide = ((room + gap) / (many.max(PAPERS) as f32) - gap).min(size::menu_choices() * 1.2);
         let paper = gpui::size(wide, head() + wide * SHAPE + frame());

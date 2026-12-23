@@ -123,7 +123,7 @@ fn fill(picture: Arc<RenderImage>, round: Pixels) -> impl IntoElement {
 fn colour(icon: &RenderImage) -> Option<Hsla> {
     let (mut sum, mut all) = ([0u32; 3], 0);
     // Its pixels are blue, green, red and how much is seen.
-    for pixel in icon.as_bytes(0)?.chunks_exact(4).step_by(3) {
+    for pixel in icon.as_bytes(0)?.as_chunks::<4>().0.iter().step_by(3) {
         let [b, g, r, seen] = [pixel[0], pixel[1], pixel[2], pixel[3]].map(u32::from);
         let strong = r.max(g).max(b) - r.min(g).min(b);
         if seen > 200 && strong > 60 {
@@ -131,10 +131,7 @@ fn colour(icon: &RenderImage) -> Option<Hsla> {
             all += 1;
         }
     }
-    (all > 12).then(|| {
-        let [r, g, b] = sum.map(|part| part / all);
-        gpui::rgb((r << 16) | (g << 8) | b).into()
-    })
+    (all > 12).then(|| crate::tokens::met(sum.map(|part| (part / all) as u8)))
 }
 
 /// What stands for a page as long as there is no picture of it: its site's

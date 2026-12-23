@@ -835,9 +835,14 @@ pub fn shade(hue: f32, saturation: f32, lightness: f32) -> Hsla {
     gpui::hsla(hue.min(0.999), saturation, lightness, 1.)
 }
 
+/// A colour met in a picture.
+pub fn met([r, g, b]: [u8; 3]) -> Hsla {
+    gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()
+}
+
 /// Where a colour is on the wheel.
 pub fn hue_of([r, g, b]: [u8; 3]) -> f32 {
-    Hsla::from(gpui::rgb(u32::from_be_bytes([0, r, g, b]))).h
+    met([r, g, b]).h
 }
 
 pub(crate) fn accent_colour(
