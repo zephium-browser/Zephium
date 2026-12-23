@@ -38,6 +38,8 @@ const STILL_READABLE: f32 = 0.39;
 pub const FOLLOWED: f32 = 0.22;
 /// How wide a page is laid out that is read in a small place.
 pub const READ_WIDE: f32 = 840.;
+/// Below this a page read in a small place is drawn smaller as a whole.
+const WHOLE: f32 = 0.6;
 /// The height of a page nobody sees, as a share of its width.
 const NEEDED_HIGH: f32 = 0.7;
 
@@ -583,6 +585,15 @@ impl Cards for Painter {
                 _ => p.bounds.size.y / p.bounds.size.x,
             };
             let mut laid = p.moving.then(|| size(wide, wide * high));
+            let mut scale = scale;
+            // A page never sets its words smaller than it can read them, so
+            // made very small it would fall apart. It is laid out as wide as
+            // it needs and drawn smaller as a whole.
+            if entered.is_none() && scale < WHOLE && board.seated.iter().any(|(on, _)| *on == id) {
+                let wide = px(board.width_of(id));
+                laid = Some(size(wide, wide * high));
+                scale = 1.;
+            }
             if let Some(first) = board.first_laid.filter(|_| entered.is_some() && !p.moving) {
                 // Neither is laid out anew on the way. The first gets its whole
                 // width back at once, for it is seen more and more.

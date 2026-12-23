@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use zephium_canvas::model::Rect;
+use zephium_canvas::model::Point;
 use zephium_host::cards::runs::{Block, Fate, Layout, Output, Part, Section, Source};
 
 use zephium_ui::maker::Maker;
@@ -268,7 +268,7 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
         threads: kept.threads.clone(),
         pages: vec![],
         shows: None,
-        at: zephium_canvas::model::Point::new(0., 0.),
+        at: Point::new(0., 0.),
         words: kept.view.asked.clone(),
         plan: vec![],
         kept: "Kept what it read.".into(),
@@ -325,7 +325,7 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
     s.show_answer(said.then_some(view), cx);
     if !said {
         // As the product does with a question's first pages.
-        s.face(Rect::new(0., 0., answer::WIDE, 420.), cx);
+        s.face_question(Point::new(0., 0.), cx);
     }
     let looks = kept.looks.clone();
     s.answer_layer.update(cx, |l, _| l.show_looks(looks));
@@ -383,7 +383,7 @@ fn comes(shots: &mut Shots, kept: &mut Kept) -> anyhow::Result<()> {
                 threads,
                 pages: vec![],
                 shows: None,
-                at: zephium_canvas::model::Point::new(0., 0.),
+                at: Point::new(0., 0.),
                 words,
                 plan: vec![],
                 kept: SharedString::default(),

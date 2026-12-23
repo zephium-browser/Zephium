@@ -278,6 +278,13 @@ impl Shell {
         }
     }
 
+    /// The view at a question. What comes of it is no wider, so the view can
+    /// stay as it is until the end.
+    pub(in crate::shell) fn face_question(&mut self, at: Point, cx: &mut Context<Self>) {
+        let wide = sheet::across(self.area().view.size.x);
+        self.face(Rect::new(at.x, at.y, wide, 420.), cx);
+    }
+
     /// The view at an answer, or at the question it will stand in place of.
     pub(in crate::shell) fn face(&mut self, answer: Rect, cx: &mut Context<Self>) {
         const ABOVE: f32 = 0.4;
@@ -293,7 +300,7 @@ impl Shell {
             (room.x - answer.size.x).max(0.) / 2.,
             match (room.y - answer.size.y).max(0.) * ABOVE {
                 above if answer.size.x <= sheet::FACT => above,
-                above if answer.size.x >= WIDE => above.min(OPEN),
+                _ if answer.size.x >= sheet::across(area.view.size.x) => OPEN,
                 above => above.min(MOST),
             },
         );

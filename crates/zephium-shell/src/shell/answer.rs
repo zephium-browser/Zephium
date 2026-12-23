@@ -40,7 +40,7 @@ pub(in crate::shell) use layer::TURN;
 pub use read::{short, shown};
 pub use run::{Now, Remedy, RunIntent, RunView, Running};
 pub(in crate::shell) use stands::comes::{belongs, subjects, Seats};
-pub(in crate::shell) use stands::{stands_as, BROAD as WIDE};
+pub(in crate::shell) use stands::stands_as;
 pub use world::{Listing, Twofold};
 
 /// A citation: the place of a source in [`AnswerView::sources`], from 1.

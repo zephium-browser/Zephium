@@ -141,7 +141,7 @@ impl Shell {
                     .update(cx, |l, cx| l.extend_answer(words.clone().into(), at, cx));
                 // They asked for it, so the view goes along.
                 self.canvas.update(cx, |c, _| c.untouch());
-                self.face(Rect::new(at.x, at.y, answer::WIDE, 420.), cx);
+                self.face_question(at, cx);
             } else {
                 self.answer_layer
                     .update(cx, |l, cx| l.set_question(None, cx));
@@ -987,7 +987,7 @@ impl Shell {
             && self.place == Place::Canvas
         {
             let at = question.at;
-            self.face(Rect::new(at.x, at.y, answer::WIDE, 420.), cx);
+            self.face_question(at, cx);
         }
         let reader = self.pages.borrow().search_pictures();
         self.answer_layer.update(cx, |l, cx| {
