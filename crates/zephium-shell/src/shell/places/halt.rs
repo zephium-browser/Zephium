@@ -116,6 +116,13 @@ fn told(why: Option<Why>, host: &str) -> Told {
             first: Do::Back,
             then: None,
         },
+        Some(Why::SignIn) => plain(
+            Sign::Lock,
+            format!("{host} wants a name and a password"),
+            "The page opens once you sign in. Try again to see the question once more.",
+            Do::Again,
+            Do::Back,
+        ),
         Some(Why::Other) | None => plain(
             Sign::Wrong,
             "This page couldn’t be opened".into(),

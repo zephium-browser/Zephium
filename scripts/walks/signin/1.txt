@@ -1,0 +1,11 @@
+# A sign-in the person turns down.
+key secondary-t
+type {site}/locked
+key enter
+expect asks 1
+photo asks
+key escape
+expect asks 0
+expect failed
+photo turned-down
+expect shortcuts
