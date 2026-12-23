@@ -846,7 +846,10 @@ impl Sheet {
                                 .filter(|it| p.kind != PanelKind::Company || it.contains(' '))
                                 .unwrap_or_default(),
                         ),
-                        words: p.text.clone().map(names::unsigned),
+                        words: p
+                            .text
+                            .clone()
+                            .map(|text| names::unnoted(&names::unsigned(text))),
                         figures: rating.collect(),
                         facts,
                         jumps: jumps.collect(),
@@ -1038,6 +1041,10 @@ impl Sheet {
         let title = names::title(&item.title, &site);
         let text = item.text.as_deref().and_then(names::passage);
         let text = text.map(|text| names::untailed(text, &title));
+        let text = match names::is_book(&site) {
+            true => text.map(|text| names::unnoted(&text)),
+            false => text,
+        };
         let page = Page {
             id: item.id.clone(),
             url: item.url.clone(),

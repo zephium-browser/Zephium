@@ -112,6 +112,15 @@ pub fn untailed(text: String, title: &str) -> String {
     }
 }
 
+/// An encyclopedia's words without the marks that led to its notes, as in
+/// "Ikea [a]".
+pub fn unnoted(text: &str) -> String {
+    static NOTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r" ?\[(?:[a-z]|[0-9]{1,2})\]").expect("a pattern")
+    });
+    NOTE.replace_all(text, "").into_owned()
+}
+
 /// The words without the name of the encyclopedia they were taken from.
 pub fn unsigned(text: String) -> String {
     match text.rsplit_once(". ") {
@@ -601,6 +610,9 @@ fn a_text_is_known_again_and_ends_where_it_ends() {
     assert_eq!(ends("It sells furniture. IKEA."), "It sells furniture.");
     assert_eq!(ends("It sells furniture."), "It sells furniture.");
     assert_eq!(ends("IKEA."), "IKEA.");
+    let noted = "IKEA (or Ikea [a]) was founded in 1943[12] in Sweden.";
+    let plain = "IKEA (or Ikea) was founded in 1943 in Sweden.";
+    assert_eq!(unnoted(noted), plain);
     assert_eq!(service("Google Play Movies & TV"), "Google Play");
     assert_eq!(service("Google Play Films et TV"), "Google Play");
     assert_eq!(
