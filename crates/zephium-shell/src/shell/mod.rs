@@ -1417,6 +1417,12 @@ impl Shell {
         self.drop_sides();
         self.show_panel(None, cx);
         self.field.close(window, cx);
+        // Behind this one the canvas is not drawn, and a keyboard left with it
+        // would take every shortcut along.
+        let canvas = self.canvas.read(cx).focus_handle(cx);
+        if self.has_no_place(id) && canvas.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
         self.focus_note = None;
         self.touch(id);
         self.save_camera(cx);
