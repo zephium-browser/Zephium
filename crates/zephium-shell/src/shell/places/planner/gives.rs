@@ -167,7 +167,7 @@ impl Shell {
                 1 => "One open step".into(),
                 n => format!("{n} open steps"),
             };
-            let named = steps.join(", ");
+            let named = steps.join(" · ");
             rows.push(row(
                 Some(p::Along::Steps),
                 Sign::Tick,
