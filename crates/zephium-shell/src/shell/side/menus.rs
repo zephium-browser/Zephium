@@ -100,11 +100,6 @@ impl Shell {
                         .sign(Sign::Open)
                         .keys(if cfg!(windows) { "Enter" } else { "↩" })];
                 if Some(id) == self.workspace() && !self.store.state.canvas.outline.is_empty() {
-                    if let Some(label) = self.more_label(id) {
-                        first.push(self.item("more", label, cx, move |s, _, cx| {
-                            s.fold_row(super::outline::MORE, cx)
-                        }));
-                    }
                     let closed = self.folded(id);
                     first.push(
                         self.item(

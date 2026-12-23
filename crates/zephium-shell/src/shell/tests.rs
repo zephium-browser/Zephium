@@ -2330,3 +2330,75 @@ fn a_save_settles_without_drawing() -> anyhow::Result<()> {
         }
     })
 }
+
+#[test]
+fn escape_closes_what_opened_last() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        let open = |b: &mut Bench| {
+            b.update(|s, _, _| {
+                let place = s.places.open.is_some();
+                (s.downloads_place.open, place, s.front.find.is_some())
+            })
+        };
+        let escape = |b: &mut Bench| {
+            b.update(|s, w, cx| s.command(Command::Escape, w, cx))?;
+            draw(b)
+        };
+        // Over a page, the list of downloads goes before the page does.
+        b.update(|s, w, cx| s.open(first, w, cx))?;
+        draw(b)?;
+        b.update(|s, w, cx| s.find_words(w, cx))?;
+        draw(b)?;
+        b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
+        draw(b)?;
+        assert_eq!(open(b)?, (true, false, true));
+        escape(b)?;
+        assert_eq!(open(b)?, (false, false, true));
+        escape(b)?;
+        assert_eq!(open(b)?, (false, false, false));
+        assert!(b.update(|s, _, _| s.place == Place::Open(first))?);
+        // The other way round the line for finding words goes first.
+        b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
+        draw(b)?;
+        b.update(|s, w, cx| s.find_words(w, cx))?;
+        draw(b)?;
+        escape(b)?;
+        assert_eq!(open(b)?, (true, false, false));
+        // Somewhere else the list is gone, and what came last closes.
+        b.update(|s, _, cx| s.show_panel(Some(places::Panel::History), cx))?;
+        draw(b)?;
+        assert_eq!(open(b)?, (false, true, false));
+        escape(b)?;
+        assert_eq!(open(b)?, (false, false, false));
+        assert!(b.update(|s, _, _| s.place == Place::Open(first))?);
+        Ok(())
+    })
+}
+
+#[test]
+fn every_page_has_its_row_in_an_order_that_stays() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, _, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            for n in 0..12 {
+                s.open_page(format!("https://{n}.example/"), Origin::Field);
+            }
+        })?;
+        b.settle(|_| true, |s| s.cards().len() == 12)?;
+        let ids: Vec<_> = b.read(|s| s.cards().iter().map(|c| c.id).collect());
+        let rows = |b: &mut Bench| {
+            b.update(|s, w, cx| {
+                let model = s.sidebar_model(w, cx);
+                let inside = model.rows.into_iter().flat_map(|r| r.inside);
+                inside.map(|r| r.key).collect::<Vec<_>>()
+            })
+        };
+        let order: Vec<_> = ids.iter().map(|id| side::card_key(*id)).collect();
+        assert_eq!(rows(b)?, order);
+        b.update(|s, w, cx| s.open(ids[9], w, cx))?;
+        draw(b)?;
+        assert_eq!(rows(b)?, order);
+        Ok(())
+    })
+}

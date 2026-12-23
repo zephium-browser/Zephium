@@ -3,8 +3,6 @@ use indexmap::IndexMap;
 use zephium_core::preferences::{Preference as P, PreferenceValue as V};
 use zephium_host::contract::SettingChange;
 
-pub(super) const SHORT: usize = 6;
-pub(super) const MORE: RowKey = RowKey::Item(OutlineKey::Slot(1));
 pub(super) const SYMBOLS: [(&str, Sign); 5] = [
     ("Folder", Sign::Folder),
     ("Book", Sign::Book),
@@ -16,7 +14,6 @@ pub(super) const SYMBOLS: [(&str, Sign); 5] = [
 #[derive(Default, Clone, Copy)]
 struct Choice {
     closed: bool,
-    all: bool,
     symbol: usize,
 }
 
@@ -38,7 +35,8 @@ impl Outline {
                         key.parse().ok()?,
                         Choice {
                             closed: n & 1 != 0,
-                            all: n & 2 != 0,
+                            // The second bit once told a list cut short from
+                            // a whole one.
                             symbol: n >> 2,
                         },
                     ))
@@ -76,12 +74,7 @@ impl Shell {
         if !self.store.link.private {
             let value = rows
                 .iter()
-                .map(|(key, c)| {
-                    format!(
-                        "{key} {}",
-                        c.symbol * 4 + usize::from(c.all) * 2 + usize::from(c.closed)
-                    )
-                })
+                .map(|(key, c)| format!("{key} {}", c.symbol * 4 + usize::from(c.closed)))
                 .collect::<Vec<_>>()
                 .join("\n");
             self.enqueue(m::Ask::Set(SettingChange::Set(
@@ -102,99 +95,14 @@ impl Shell {
         if key == workspace_key(id) {
             self.side.cursor = Some(key);
             self.choose(id, |c| c.closed = !c.closed, cx);
-        } else if key == MORE {
-            self.side.cursor = if self.side.outline.choice(id).all {
-                Some(MORE)
-            } else {
-                self.store
-                    .state
-                    .canvas
-                    .outline
-                    .get(SHORT)
-                    .copied()
-                    .map(card_key)
-            };
-            self.choose(
-                id,
-                |c| {
-                    c.closed = false;
-                    c.all = !c.all
-                },
-                cx,
-            );
         }
     }
 
-    /// What lies in the workspace in front, in its order. A program from
-    /// outside is here while it works; what it left stands for itself.
-    fn outline(&self) -> std::borrow::Cow<'_, [CardId]> {
-        let all = &self.store.state.canvas.outline;
-        let gone = |id: &CardId| self.guest(*id).is_some_and(|guest| guest.is_none());
-        if all.iter().any(gone) {
-            all.iter().copied().filter(|id| !gone(id)).collect()
-        } else {
-            all.as_ref().into()
+    pub(super) fn fill_outline(&self, row: &mut SidebarRow, id: WorkspaceId) {
+        row.inside = self.outline_rows(&self.store.state.canvas.outline);
+        if !row.inside.is_empty() {
+            row.arrow = Some(!self.side.outline.choice(id).closed);
         }
-    }
-
-    pub(super) fn more_label(&self, id: WorkspaceId) -> Option<String> {
-        let len = self.outline().len();
-        (len > SHORT).then(|| {
-            if self.side.outline.choice(id).all {
-                "Show fewer".to_owned()
-            } else {
-                format!("{} more", len - SHORT)
-            }
-        })
-    }
-
-    pub(super) fn fill_outline(
-        &self,
-        row: &mut SidebarRow,
-        id: WorkspaceId,
-        active: Option<CardId>,
-    ) {
-        let choice = self.side.outline.choice(id);
-        let outline = &self.outline();
-        if outline.is_empty() {
-            return;
-        }
-        let open = !choice.closed;
-        row.arrow = Some(open);
-        if outline.len() <= SHORT {
-            row.inside = self.outline_rows(outline, &row.name);
-            return;
-        }
-        if choice.all {
-            row.inside = self.outline_rows(outline, &row.name);
-        } else {
-            // Choose by recency, then keep the person's manual order.
-            let mut ids = Vec::with_capacity(SHORT);
-            for &key in active
-                .iter()
-                .chain(self.recent.iter())
-                .chain(outline.iter())
-            {
-                if !ids.contains(&key) && outline.contains(&key) {
-                    ids.push(key);
-                }
-                if ids.len() == SHORT {
-                    break;
-                }
-            }
-            ids.sort_by_key(|key| outline.iter().position(|v| v == key));
-            row.inside = self.outline_rows(&ids, &row.name);
-        }
-        let Some(label) = self.more_label(id) else {
-            return;
-        };
-        let mut more = SidebarRow::new(
-            MORE,
-            label,
-            Lead::Sign(if choice.all { Sign::Up } else { Sign::Down }),
-        );
-        more.described = true;
-        row.inside.push(more);
     }
 
     pub(super) fn workspace_lead(&self, w: &WorkspaceRow, name: &SharedString) -> Lead {
@@ -223,6 +131,7 @@ impl Shell {
         icon.or(current)
             .map_or_else(|| Lead::Letter(name.clone()), Lead::Picture)
     }
+}
 
     pub(super) fn distinguish(&self, rows: &mut [SidebarRow], workspaces: &[WorkspaceRow]) {
         let mut groups: HashMap<SharedString, Vec<usize>> = HashMap::new();

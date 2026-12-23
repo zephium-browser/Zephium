@@ -263,10 +263,9 @@ impl Shell {
 
     /// Whether a card holds the work of a program from outside, and that work
     /// while it goes on.
-    fn guest(&self, id: CardId) -> Option<Option<&zephium_host::cards::runs::RunView>> {
+    fn guest(&self, card: &m::Card) -> Option<Option<&zephium_host::cards::runs::RunView>> {
         let state = &self.store.state;
-        let card = state.canvas.run_cards.get(&id);
-        let CardKind::AgentSession(run) = card.or_else(|| state.canvas.card(id))?.kind else {
+        let CardKind::AgentSession(run) = card.kind else {
             return None;
         };
         let row = state.runs.entries.get(&run);
@@ -280,32 +279,23 @@ impl Shell {
         outside.then(|| row.filter(|row| row.live).map(AsRef::as_ref))
     }
 
-    /// The rows of what lies in a workspace of this name.
-    fn outline_rows(&self, ids: &[CardId], within: &SharedString) -> Vec<SidebarRow> {
+    /// Everything the workspace in front holds, in its order. A program from
+    /// outside is here while it works; what it left stands for itself.
+    fn outline_rows(&self, ids: &[CardId]) -> Vec<SidebarRow> {
         let canvas = &self.store.state.canvas;
-        let cards = (ids.len() > outline::SHORT).then(|| {
-            canvas
-                .cards
-                .iter()
-                .map(|c| (c.id, c.as_ref()))
-                .collect::<HashMap<_, _>>()
-        });
+        let cards = canvas.cards.iter().map(|c| (c.id, c.as_ref()));
+        let cards: HashMap<_, _> = cards.collect();
         ids.iter()
             .filter_map(|&id| {
-                let card = canvas.run_cards.get(&id).or_else(|| match &cards {
-                    Some(index) => index.get(&id).copied(),
-                    None => canvas.card(id),
-                })?;
+                let card = canvas.run_cards.get(&id);
+                let card = card.or_else(|| cards.get(&id).copied())?;
+                let guest = match self.guest(card) {
+                    Some(None) => return None,
+                    guest => guest.flatten(),
+                };
                 let mut row = self.card_row(card);
                 row.moves = true;
-                // The name stands right above it.
-                if row.name == *within
-                    && matches!(card.kind, CardKind::Page(_))
-                    && let Some(site) = self.store.address(id).and_then(crate::media::site_name)
-                {
-                    row.name = site.into();
-                }
-                if let Some(Some(guest)) = self.guest(id)
+                if let Some(guest) = guest
                     && let Some(by) = &guest.by
                 {
                     row.kind = "agent";
@@ -406,17 +396,11 @@ impl Shell {
         let places = &self.store.state.places;
         let runs = self.workspace_runs();
         let selection = &self.side.selection;
-        let active = self.front_card().or_else(|| {
-            selection
-                .focus
-                .filter(|id| selection.ids.contains(id))
-                .map(CardId::from)
-        });
         let rows = self.workspace_names().map(|(workspace, name)| {
             let run = runs.get(&workspace.id).copied();
             let mut row = self.workspace_row(workspace, name, run);
             if Some(workspace.id) == self.workspace() {
-                self.fill_outline(&mut row, workspace.id, active);
+                self.fill_outline(&mut row, workspace.id);
                 for child in &mut row.inside {
                     if let RowKey::Item(OutlineKey::Record(id)) = child.key {
                         child.selected = self.place == Place::Canvas && selection.ids.contains(&id);
@@ -744,7 +728,7 @@ impl Shell {
                 self.switch_workspace(id.into(), window, cx);
                 self.side.focus.focus(window, cx);
             }
-            RowKey::Item(OutlineKey::Slot(_)) => self.fold_row(key, cx),
+            RowKey::Item(OutlineKey::Slot(_)) => {}
             RowKey::Item(OutlineKey::Record(id)) => {
                 let id = CardId::from(id);
                 let keys = window.modifiers();
