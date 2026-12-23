@@ -408,6 +408,7 @@ impl SessionLayer {
         let look = cx.look();
         let page = self.page(s, cx);
         let head = Head {
+            whole: false,
             maker: work.maker,
             state: work.mark(self.turning),
             title: work.title.clone(),
@@ -631,6 +632,7 @@ impl SessionLayer {
                     id: item.seq as u16,
                     language: SharedString::default(),
                     words: wrote.into(),
+                    wraps: true,
                     scale: s,
                 }))
         });
@@ -851,4 +853,14 @@ fn noted(
     .top_0()
     .left_0()
     .size_full()
+}
+
+/// The files it changed in a few words, the newest first.
+fn several(files: &[File]) -> SharedString {
+    let mut names = files.iter().rev().map(|f| f.name().to_string());
+    let first: Vec<_> = names.by_ref().take(2).collect();
+    match names.count() {
+        0 => first.join(", ").into(),
+        more => format!("{} and {more} more", first.join(", ")).into(),
+    }
 }

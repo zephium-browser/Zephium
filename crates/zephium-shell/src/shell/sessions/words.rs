@@ -94,6 +94,7 @@ impl Page {
                 id,
                 language: language.clone().into(),
                 words: text.clone().into(),
+                wraps: true,
                 scale: s,
             }
             .into_any_element(),

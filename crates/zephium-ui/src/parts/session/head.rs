@@ -93,6 +93,8 @@ impl RenderOnce for Mark {
 /// Its name, over everything it did.
 #[derive(IntoElement)]
 pub struct Head {
+    /// With all of the title, a step smaller.
+    pub whole: bool,
     pub maker: Maker,
     pub state: RunState,
     pub title: SharedString,
@@ -125,7 +127,10 @@ impl RenderOnce for Head {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(words(self.title, text::heading(), 1, look.ink.primary, s))
+                    .child(match self.whole {
+                        true => words(self.title, text::title(), 2, look.ink.primary, s),
+                        false => words(self.title, text::heading(), 1, look.ink.primary, s),
+                    })
                     .child(words(self.about, text::small(), 1, look.ink.tertiary, s)),
             )
             .children(self.end)
@@ -144,6 +149,8 @@ pub struct Plate {
     /// Exactly what it would do, in one line, and what is known of that.
     pub exact: SharedString,
     pub facts: SharedString,
+    /// The files it changed, and by how much.
+    pub files: SharedString,
     pub changes: Option<super::Counts>,
     pub width: Pixels,
     /// What it asks can be answered from here.
@@ -208,9 +215,20 @@ impl RenderOnce for Plate {
                                     .text_color(ink)
                                     .lines(if waits { 2 } else { 1 })
                                     .child(self.now),
-                            )
-                            .children(self.changes.map(|c| c.quiet())),
+                            ),
                     )
+                    .when(!self.files.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(space::s6())
+                                .step(text::small())
+                                .text_color(look.ink.tertiary)
+                                .child(div().min_w_0().lines(1).child(self.files))
+                                .children(self.changes.map(|c| c.quiet())),
+                        )
+                    })
                     .when(!self.exact.is_empty(), |el| {
                         el.child(
                             div()

@@ -172,6 +172,7 @@ impl SessionLayer {
         let card = work.card;
         let page = self.page(s, cx);
         let head = Head {
+            whole: true,
             maker: work.maker,
             state: work.mark(self.turning),
             title: work.title.clone(),
