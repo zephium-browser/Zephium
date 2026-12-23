@@ -381,6 +381,9 @@ pub enum SessionEvent {
         native: NativeId,
         parent: Option<NativeId>,
         model: Option<String>,
+        /// How it works now, if the program said so.
+        #[serde(default)]
+        mode: Option<ModeId>,
         capabilities: Capabilities,
     },
     State(State),

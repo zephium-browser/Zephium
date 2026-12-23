@@ -460,6 +460,7 @@ impl Driver {
             native: self.native.clone(),
             parent: self.parent.clone(),
             model: self.model.clone(),
+            mode: Some(self.mode.clone()).filter(|m| !m.0.is_empty()),
             capabilities: self.caps.clone(),
         }
     }

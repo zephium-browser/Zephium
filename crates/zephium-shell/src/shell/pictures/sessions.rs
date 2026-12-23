@@ -32,6 +32,7 @@ impl Teller {
             native: agent::NativeId("told".into()),
             parent: None,
             model: Some(model.into()),
+            mode: None,
             capabilities: agent::Capabilities {
                 steer: true,
                 models: named(&[model, "Another one"]),

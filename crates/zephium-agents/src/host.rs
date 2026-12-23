@@ -359,6 +359,7 @@ impl AgentHost {
                 native: NativeId(spec.id.0.to_string()),
                 parent: None,
                 model: spec.model,
+                mode: None,
                 capabilities: Capabilities::default(),
             },
             SessionEvent::State(State::Ready { awake: true }),
