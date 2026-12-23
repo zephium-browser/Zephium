@@ -344,7 +344,18 @@ pub(crate) async fn receive(
                     d.user_inputs.remove(s(i, "clientId"));
                 }
             }
-            d.item(id, normalized, status)
+            let item = d.item(id.clone(), normalized, status);
+            if method == "item/completed"
+                && d.turn.as_ref().is_some_and(|t| p["turnId"] == t.0)
+                && !d.requests.contains_key(&RequestId(format!("s:{}", id.0)))
+                && let Some(questions) = asked_on_the_way(i)
+            {
+                let mut events = vec![item];
+                let kind = RequestKind::Question { questions };
+                events.extend(d.request(&i["id"], p, kind, vec![], Some(id))?);
+                return Ok(events);
+            }
+            item
         }
         "item/fileChange/patchUpdated" => {
             let id = ItemId(ident(&p["itemId"])?);
@@ -423,6 +434,56 @@ pub(crate) async fn receive(
         }
     };
     Ok(vec![event])
+}
+/// A question it asks with its words and goes on, waiting or not. Nothing on
+/// the wire is open for it: the answer is said into the turn.
+fn asked_on_the_way(item: &V) -> Option<Vec<Question>> {
+    if item["type"] != "agentMessage" || item["delivery"] != "async" {
+        return None;
+    }
+    let rows = item["questions"].as_array()?;
+    if rows.is_empty() || rows.len() > 3 {
+        return None;
+    }
+    rows.iter()
+        .enumerate()
+        .map(|(n, q)| {
+            let text = q["title"].as_str().filter(|t| !t.trim().is_empty())?;
+            let options: Vec<_> = arr(&q["options"]).collect();
+            let options = options.iter().map(|o| {
+                let label = o.as_str().filter(|o| !o.trim().is_empty())?;
+                Some(QuestionChoice {
+                    label: cap(label, 512),
+                    description: None,
+                })
+            });
+            let options: Vec<_> = options.collect::<Option<_>>()?;
+            (options.len() <= 4).then(|| Question {
+                id: n.to_string(),
+                text: cap(text, 2048),
+                multiple: false,
+                options,
+            })
+        })
+        .collect()
+}
+/// What is said into the turn as the answer to such a question. None where a
+/// request of the wire is answered.
+pub(crate) fn said_as_answer(p: &Pending, a: &Answer) -> Option<String> {
+    asked_on_the_way(&p.params["item"])?;
+    let (RequestKind::Question { questions }, Answer::Answers(rows)) = (&p.request.kind, a) else {
+        return Some("I leave that open. Decide it yourself.".into());
+    };
+    let one = questions.len() == 1;
+    let lines = questions.iter().zip(rows).map(|(q, row)| {
+        let row = row.join(", ");
+        if one {
+            row
+        } else {
+            format!("{} {row}", q.text)
+        }
+    });
+    Some(lines.collect::<Vec<_>>().join("\n"))
 }
 fn failure(e: &V) -> Failure {
     match e["codexErrorInfo"].as_str() {
@@ -614,7 +675,8 @@ async fn request(
     d.request(&v["id"], p, kind, opts, item)
 }
 pub(crate) fn answer(p: &Pending, a: &Answer) -> Result<V, Failure> {
-    if !valid_answer(&p.request, a) {
+    // No request of the wire stands behind a question asked on the way.
+    if !valid_answer(&p.request, a) || asked_on_the_way(&p.params["item"]).is_some() {
         return Err(Failure::Protocol);
     }
     let choice = if let Answer::Option(s) = a {

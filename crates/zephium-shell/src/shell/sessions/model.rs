@@ -630,7 +630,10 @@ impl Work {
         let ItemBody::Agent { markdown } = &self.said()?.body else {
             return None;
         };
-        let line = unlinked(markdown.trim().lines().last()?);
+        // The answers it names may stand below its question.
+        let mut lines = markdown.trim().lines().rev().map(str::trim);
+        let last = lines.find(|l| !l.is_empty() && !l.starts_with("- "))?;
+        let line = unlinked(last);
         let line = line.strip_suffix('?')?;
         let begins = [". ", "! ", "? ", ": "]
             .iter()
@@ -807,7 +810,15 @@ impl Work {
     pub fn said(&self) -> Option<&Item> {
         let turn = self.turn()?;
         let mut here = self.items.iter().rev().take_while(|i| i.turn == *turn);
-        here.find(|i| matches!(i.body, ItemBody::Agent { .. }))
+        here.find(|i| matches!(i.body, ItemBody::Agent { .. }) && !self.asked_as(i))
+    }
+
+    /// These words are the question that stands open below, with its answers.
+    pub fn asked_as(&self, item: &Item) -> bool {
+        matches!(item.body, ItemBody::Agent { .. })
+            && self
+                .request()
+                .is_some_and(|r| r.item.as_ref() == Some(&item.id))
     }
 
     /// Words come in lumps and are shown as if they were written: a few more

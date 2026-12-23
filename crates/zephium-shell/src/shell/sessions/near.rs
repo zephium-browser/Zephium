@@ -537,7 +537,7 @@ impl SessionLayer {
         let ids: Vec<_> = work
             .items
             .iter()
-            .filter(|i| matches!(i.body, agent::ItemBody::Agent { .. }))
+            .filter(|i| matches!(i.body, agent::ItemBody::Agent { .. }) && !work.asked_as(i))
             .map(|i| i.id.clone())
             .collect();
         let read: HashMap<_, _> = ids

@@ -1272,6 +1272,41 @@ async fn stale_steer_settles_the_refused_input_and_accepts_another_turn() {
     f.host.stop(&f.id).await;
 }
 
+#[tokio::test]
+async fn a_question_asked_on_the_way_is_answered_into_the_turn() {
+    let script = format!(
+        "{}\n{}",
+        CODEX.lines().take(7).collect::<Vec<_>>().join("\n"),
+        r#"{"emit":{"method":"item/completed","params":{"threadId":"native","turnId":"turn","item":{"type":"agentMessage","id":"ask","text":"Which first?\n- Newest\n- Oldest","delivery":"async","questions":[{"title":"Which first?","options":["Newest","Oldest"]}]}}}}
+{"read":{"/method":"turn/steer","/params/expectedTurnId":"turn","/params/input/0/text":"Oldest"},"reply":{"turnId":"turn"}}
+{"emit":{"method":"turn/completed","params":{"threadId":"native","turn":{"id":"turn","status":"completed"}}}}"#
+    );
+    let mut f = Fixture::new(Provider::Codex, &script);
+    f.start().await;
+    f.send();
+    let mut answered = false;
+    loop {
+        match f.next().await {
+            SessionEvent::RequestOpened(asked) => {
+                assert_eq!(asked.item, Some(ItemId("ask".into())));
+                let answer = Answer::Answers(vec![vec!["Oldest".into()]]);
+                f.host.answer(&f.id, &asked.id, answer).unwrap();
+            }
+            SessionEvent::RequestSettled { outcome, .. } => {
+                assert_eq!(outcome, RequestOutcome::Answered);
+                answered = true;
+            }
+            SessionEvent::TurnEnded { outcome, .. } => {
+                assert_eq!(outcome, TurnOutcome::Completed);
+                break;
+            }
+            SessionEvent::State(State::Failed(f)) => panic!("failed: {f:?}"),
+            _ => {}
+        }
+    }
+    assert!(answered);
+    f.host.stop(&f.id).await;
+}
 async fn reliable_pressure(ending: &str, repeat: usize, expected: State) {
     use serde_json::json;
     let script = format!(
