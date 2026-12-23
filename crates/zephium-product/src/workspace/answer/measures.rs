@@ -25,15 +25,20 @@ pub enum By {
 
 /// Parts a name from the sign behind it: "Nights on one charge ↑" and
 /// "Height ≤ 9 cm".
-fn parted(name: &str) -> Option<(String, By)> {
+fn parted(name: &str) -> Option<(String, Option<By>)> {
     let name = name.trim().trim_end_matches(')').trim_end();
     let bare = |name: &str| name.trim_end_matches([' ', '(', '\u{a0}']).to_owned();
     let (what, by) = match name.strip_suffix('↑') {
-        Some(what) => (bare(what), By::More),
+        Some(what) => (bare(what), Some(By::More)),
         None => {
             let (what, most) = name.rsplit_once('≤').or_else(|| name.rsplit_once("<="))?;
-            Amount::of(most)?;
-            (bare(what), By::Within(most.trim().to_owned()))
+            let most = most.trim();
+            // With nothing behind it, the sign alone goes.
+            let within = Amount::of(most).map(|_| By::Within(most.to_owned()));
+            if within.is_none() && !most.is_empty() {
+                return None;
+            }
+            (bare(what), within)
         }
     };
     (!what.is_empty()).then_some((what, by))
@@ -50,7 +55,7 @@ pub(super) fn taken(columns: &mut [String], rows: &mut [Row], across: bool) -> V
             };
             if let Some((what, by)) = parted(&spoken(name)) {
                 *name = vec![Span::Plain(what.clone())];
-                out.push(Drawn { what, by });
+                out.extend(by.map(|by| Drawn { what, by }));
             }
         }
         return out;
@@ -58,7 +63,7 @@ pub(super) fn taken(columns: &mut [String], rows: &mut [Row], across: bool) -> V
     for name in columns.iter_mut().skip(1) {
         if let Some((what, by)) = parted(name) {
             name.clone_from(&what);
-            out.push(Drawn { what, by });
+            out.extend(by.map(|by| Drawn { what, by }));
         }
     }
     out
@@ -72,17 +77,20 @@ pub(super) fn given(by: &By, pages: &Pages) -> bool {
     }
 }
 
-/// Whether a cell says that nobody measured this one.
+/// Whether a cell says that nobody measured this one, or says it of it.
 pub(super) fn is_open(said: &str) -> bool {
     let said = said.trim_matches(|c: char| !c.is_alphanumeric());
-    said.eq_ignore_ascii_case("not measured")
+    ["not measured", "not stated"]
+        .iter()
+        .any(|open| said.eq_ignore_ascii_case(open))
 }
 
 fn is_figure(place: &Place) -> bool {
     matches!(place, Place::Known(known) if !sought(&spoken(known.words())).is_empty())
 }
 
-/// That one was not measured says something only beside one that was.
+/// That one was not measured says something only beside one that was, and
+/// beside words it says that nobody states it.
 pub(super) fn beside(things: &mut [Vec<Place>], waits: bool) {
     let most = things.iter().map(Vec::len).max().unwrap_or(0);
     for at in 0..most {
@@ -90,14 +98,46 @@ pub(super) fn beside(things: &mut [Vec<Place>], waits: bool) {
         if things.iter().any(of) {
             continue;
         }
+        let said = |t: &Vec<Place>| matches!(t.get(at), Some(Place::Known(_) | Place::Said(_)));
+        let silent = match things.iter().any(said) {
+            true => Place::Unsaid,
+            false if waits => Place::Due(known::Lacking::Written),
+            false => Place::Empty,
+        };
         let places = things.iter_mut().filter_map(|t| t.get_mut(at));
         for place in places.filter(|p| **p == Place::Open) {
-            *place = match waits {
-                true => Place::Due(known::Lacking::Written),
-                false => Place::Empty,
-            };
+            *place = silent.clone();
         }
     }
+}
+
+/// The places of what is asked of all of them, one line for each question.
+fn asked(places: &[Vec<Place>], across: bool) -> Vec<Vec<(usize, usize)>> {
+    let wide = places.iter().map(Vec::len).max().unwrap_or(0);
+    match across {
+        true => (0..places.len())
+            .map(|r| (0..wide).map(|c| (r, c)).collect())
+            .collect(),
+        false => (0..wide)
+            .map(|c| (0..places.len()).map(|r| (r, c)).collect())
+            .collect(),
+    }
+}
+
+/// The cells that tell more than another one that was asked the same, such as
+/// how deep and how long beside a bare rating.
+pub(super) fn fuller(places: &[Vec<Place>], across: bool) -> Vec<(usize, usize)> {
+    const MORE: usize = 2;
+    let told = |(r, c): &(usize, usize)| match places[*r].get(*c) {
+        Some(Place::Known(known)) => Some(sought(&spoken(known.words())).len()),
+        _ => None,
+    };
+    let more = |line: Vec<(usize, usize)>| {
+        let least = line.iter().filter_map(told).min().unwrap_or(0);
+        let more = move |at: &(usize, usize)| told(at).is_some_and(|n| n >= least + MORE);
+        line.into_iter().filter(more).collect::<Vec<_>>()
+    };
+    asked(places, across).into_iter().flat_map(more).collect()
 }
 
 /// The cells that give words where another gives a measured figure, by the
@@ -108,15 +148,7 @@ pub(super) fn unlike(places: &[Vec<Place>], across: bool) -> Vec<(usize, usize)>
         Place::Said(_) => true,
         _ => false,
     };
-    let wide = places.iter().map(Vec::len).max().unwrap_or(0);
-    let lines: Vec<Vec<(usize, usize)>> = match across {
-        true => (0..places.len())
-            .map(|r| (0..wide).map(|c| (r, c)).collect())
-            .collect(),
-        false => (0..wide)
-            .map(|c| (0..places.len()).map(|r| (r, c)).collect())
-            .collect(),
-    };
+    let lines = asked(places, across);
     let at = |(r, c): &(usize, usize)| places[*r].get(*c);
     let measured = |line: &&Vec<(usize, usize)>| line.iter().any(|p| at(p).is_some_and(is_figure));
     let measured = lines.iter().filter(measured).flatten();
@@ -180,6 +212,16 @@ mod tests {
         let none = TABLE.replace("92% [1]", "not measured");
         let (things, _) = stands(&none, "");
         assert!(things.iter().all(|t| t.places.len() == 2));
+        // Beside words, nobody states it.
+        let words = TABLE.replace("92% [1]", "picks up fur [1 \"picks up 92%\"]");
+        let (things, _) = stands(&words, "");
+        assert_eq!(things[1].places[2].1, Place::Unsaid);
+        assert!(
+            matches!(&things[0].places[2].1, Place::Known(k) if spoken(k.words()) == "Picks up fur")
+        );
+        // A sign with nothing behind it is none.
+        let (things, drawn) = stands(&TABLE.replace("≤ 9 cm", "≤"), "");
+        assert!(things[0].places[1].0 == "Height" && drawn.len() == 1);
     }
 
     #[test]
@@ -194,5 +236,15 @@ mod tests {
         read(&words, &pages);
         let unlike = pages.left().unlike;
         assert!(unlike.iter().any(|l| l == "Fold Two | collects hair"));
+        // What one tells beyond the others is, too.
+        let words = TABLE.replace("7.2 cm [2]", "7.2 cm, 3 kg, 5 m [1]");
+        let sources = [page(
+            "https://a.example/one",
+            "7.98 cm, 92%, 7.2 cm, 3 kg, 5 m",
+            true,
+        )];
+        let pages = Pages::new(&sources, "");
+        read(&words, &pages);
+        assert_eq!(pages.left().fuller, ["Fold Two | 7.2 cm, 3 kg, 5 m"]);
     }
 }

@@ -25,7 +25,7 @@ pub(in crate::workspace) fn ask(
     unmarked: bool,
     took: Option<&str>,
 ) -> String {
-    let mut text = "Read your page once more, as someone who will act on it, against what you read. Wrong is a figure, name, date or condition nobody states and you do not know for certain, a feature given to the wrong thing, a value that does not answer its column or label, your own opinion where a value belongs, a claim turned around, a choice that what you read speaks against. A sum from their figures is right if the arithmetic is.".to_owned();
+    let mut text = "Read your page once more, as someone who will act on it, against what you read. Wrong is a figure, name, date or condition nobody states and you do not know for certain, a feature given to the wrong thing, a value that does not answer its column or label, a row that tells more of one than of the others (what holds for one alone goes into a sentence, or the other's cell says exactly: not stated), your own opinion where a value belongs, a claim turned around, a choice that what you read speaks against. A sum from their figures is right if the arithmetic is.".to_owned();
     if !doubtful.is_empty() {
         text.push_str(" These lines hold figures found nowhere you looked; what you know for certain may stand:\n");
         for line in doubtful {
@@ -38,6 +38,7 @@ pub(in crate::workspace) fn ask(
         missing,
         unproven,
         unlike,
+        fuller,
     } = left;
     if !missing.is_empty() {
         text.push_str(" These places in your tables, facts and charts stay empty, because neither the page you named nor they themselves give the figure. Put the page that gives it, as [n], or the words without the figure. Several cells can be put right at once, each by its own words:\n");
@@ -58,6 +59,14 @@ pub(in crate::workspace) fn ask(
     if !unlike.is_empty() {
         text.push_str(" These cells give words where another one has a measured figure, and that compares nothing. Put there the figure a page gives for this one, or exactly these two words: not measured. Leave them only where the words are the whole answer to that row, such as none, or no public price:\n");
         for line in unlike.iter().take(12) {
+            text.push_str("- ");
+            text.push_str(&truncate(line, 160).0);
+            text.push('\n');
+        }
+    }
+    if !fuller.is_empty() {
+        text.push_str(" These cells tell more than the others in their row do. Leave there only what the others tell too. The rest goes into a sentence, if it changes anything for them:\n");
+        for line in fuller.iter().take(12) {
             text.push_str("- ");
             text.push_str(&truncate(line, 160).0);
             text.push('\n');

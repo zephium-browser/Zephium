@@ -150,11 +150,19 @@ fn shares(said: &[String]) -> Vec<Option<f32>> {
         .collect()
 }
 
-/// What a thing is called, and what stands in brackets behind that.
+/// What a thing is called, and which one of these it is: what stands behind
+/// that in brackets, or after a comma where it is a size or a year.
 pub(super) fn named(name: &str) -> (SharedString, SharedString) {
-    let (name, more) = name.split_once(" (").unwrap_or((name, ""));
-    let more = more.trim_end_matches(')');
-    (name.trim().to_owned().into(), more.to_owned().into())
+    let sized = |at: &usize| name[*at..].contains(|c: char| c.is_ascii_digit());
+    let comma = name.find(", ").filter(sized);
+    let at = [name.find(" ("), comma].into_iter().flatten().min();
+    let (name, more) = name.split_at(at.unwrap_or(name.len()));
+    let more = more.trim_start_matches([',', ' ']);
+    let more = match more.strip_prefix('(') {
+        Some(more) => more.replacen(')', "", 1),
+        None => more.to_owned(),
+    };
+    (name.trim().to_owned().into(), more.trim().to_owned().into())
 }
 
 /// What is said of a thing in one of the rows.
@@ -224,6 +232,7 @@ impl AnswerLayer {
                 Place::Known(known) => spoken(known.words()),
                 Place::Said(words) => spoken(words),
                 Place::Open => "not measured".to_owned(),
+                Place::Unsaid => "not stated".to_owned(),
                 Place::Empty | Place::Due(_) => return None,
             };
             Some(format!("{label}: {words}"))
@@ -508,9 +517,13 @@ impl AnswerLayer {
             Place::Known(known) => (known.words(), whence(known)),
             Place::Said(words) => (words.as_slice(), None),
             Place::Empty => (&[][..], None),
-            Place::Open => {
+            Place::Open | Place::Unsaid => {
                 let ink = on.sight.look.ink.tertiary;
-                let says = look::words("Not measured", text::body(), 1, ink, s);
+                let open = match place {
+                    Place::Open => "Not measured",
+                    _ => "Not stated",
+                };
+                let says = look::words(open, text::body(), 1, ink, s);
                 let line = div().h(s.of(step.line)).flex().items_center();
                 return line.child(says).into_any_element();
             }
@@ -725,6 +738,20 @@ pub(super) fn key_of(i: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_stands_behind_a_name_is_whole() {
+        let of = |name: &str| {
+            let (name, more) = named(name);
+            (name.to_string(), more.to_string())
+        };
+        let want = |name: &str, more: &str| (name.to_owned(), more.to_owned());
+        assert_eq!(of("Reader (2024), 16GB"), want("Reader", "2024, 16GB"));
+        assert_eq!(of("Reader (2024)"), want("Reader", "2024"));
+        assert_eq!(of("Reader, 16GB"), want("Reader", "16GB"));
+        assert_eq!(of("Reader, 16GB (2024)"), want("Reader", "16GB (2024)"));
+        assert_eq!(of("Valencia, Spain"), want("Valencia, Spain", ""));
+    }
 
     #[test]
     fn amounts_of_the_same_are_held_against_each_other() {

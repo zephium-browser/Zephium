@@ -988,7 +988,7 @@ fn standing(run: &Run<Web>) -> Vec<String> {
     let says = |place: &Place| match place {
         Place::Known(known) => crate::workspace::spoken(known.words()),
         Place::Said(words) => crate::workspace::spoken(words),
-        Place::Open | Place::Empty => String::new(),
+        Place::Open | Place::Unsaid | Place::Empty => String::new(),
         Place::Due(Lacking::Written) => "comes".into(),
         Place::Due(Lacking::Sought) => "sought".into(),
         Place::Due(Lacking::Checked(_)) => "checked".into(),
@@ -1050,8 +1050,8 @@ async fn a_table_stands_there_while_it_is_filled_and_nothing_moves() {
     };
     let want = [
         price("comes", "comes"),
-        price("boils slowly", "sought"),
-        price("boils slowly", "$29.50"),
+        price("Boils slowly", "sought"),
+        price("Boils slowly", "$29.50"),
     ];
     assert_eq!(seen, want);
     // Nobody could say how fast the first one is, and that stays open.

@@ -280,7 +280,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .filter_map(|(_, place)| match place {
                 answer::Place::Known(known) => Some(answer::spoken(known.words())),
                 answer::Place::Said(words) => Some(answer::spoken(words)),
-                answer::Place::Open | answer::Place::Empty | answer::Place::Due(_) => None,
+                answer::Place::Open
+                | answer::Place::Unsaid
+                | answer::Place::Empty
+                | answer::Place::Due(_) => None,
             })
             .map(|words| words.split_whitespace().count())
             .collect();

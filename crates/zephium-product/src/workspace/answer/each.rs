@@ -64,7 +64,7 @@ pub(super) fn begun(mut words: Words) -> Words {
         let word = text.split(char::is_whitespace).next().unwrap_or_default();
         if let Some(first) = letters
             .next()
-            .filter(|_| !word.contains(char::is_uppercase))
+            .filter(|_| !word.contains(|c: char| c.is_uppercase() || c == '.'))
         {
             *text = first.to_uppercase().chain(letters).collect();
         }

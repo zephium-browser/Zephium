@@ -407,7 +407,7 @@ mod tests {
         let said = |p: &Place| match p {
             Place::Known(k) => spoken(k.words()),
             Place::Said(w) => spoken(w),
-            Place::Open | Place::Empty | Place::Due(_) => String::new(),
+            Place::Open | Place::Unsaid | Place::Empty | Place::Due(_) => String::new(),
         };
         let row = |t: &super::super::layout::Thing| {
             let places = t.places.iter().map(|(_, p)| said(p));

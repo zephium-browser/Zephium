@@ -824,7 +824,7 @@ fn telling(mut things: Vec<Thing>) -> Vec<Thing> {
     let said = |place: &Place| match place {
         Place::Known(known) => Some(spoken(known.words()).to_lowercase()),
         Place::Said(words) => Some(spoken(words).to_lowercase()),
-        Place::Open | Place::Empty | Place::Due(_) => None,
+        Place::Open | Place::Unsaid | Place::Empty | Place::Due(_) => None,
     };
     let labels: Vec<String> = match things.as_slice() {
         [first, _, ..] => first.places.iter().map(|p| p.0.clone()).collect(),
@@ -915,7 +915,7 @@ fn things(section: &Section, pages: &Pages) -> (Vec<Thing>, Option<usize>) {
     measures::beside(&mut of_each, pages.stage.waits());
     for (thing, places) in things.iter_mut().zip(of_each) {
         for (to, place) in thing.places.iter_mut().zip(places) {
-            to.1 = place;
+            to.1 = place.begun();
         }
     }
     let picked = pick
