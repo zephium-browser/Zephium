@@ -353,6 +353,7 @@ impl Shell {
                 };
                 let named = match doer {
                     p::Doer::Offered(client) => program(client),
+                    p::Doer::Session(run) => self.working.who.get(run).cloned(),
                     _ => None,
                 };
                 let name = named.or_else(known);

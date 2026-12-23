@@ -58,6 +58,7 @@ impl Work {
                     .entries
                     .iter()
                     .filter_map(|seq| self.items.iter().rfind(|i| i.seq == *seq))
+                    .filter(|i| !self.is_asked(i))
                     .collect();
                 let last = *all.last()?;
                 if matches!(last.body, agent::ItemBody::Agent { .. }) {

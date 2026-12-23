@@ -480,7 +480,7 @@ def report(out, log, status, samples, windows, *, camera=True):
             steps.setdefault(run, []).append(f"{what} {int(ms) / 1000:.1f} s")
         elif re.match(r"extension [a-p]{32} ", line):
             continue  # What an extension writes about itself.
-        elif only == "sessions" and re.fullmatch(r"agent session=\w+ provider=\w+ (phase|exit|handshake_ms).*", line):
+        elif only == "sessions" and re.fullmatch(r"agent session=\w+ provider=\w+ (phase=|exit |handshake_ms=|failed step=|stderr=).*", line):
             continue  # Two of them fail on purpose, and the steps tell which.
         elif any(s in line.lower() for s in ("error", "failed", "refused", "panic", "unavailable", "incomplete", "cannot", "could not", "no longer waits", "timed out")):
             # Keep diagnostics categorical. Never persist URLs, paths or arbitrary site text.

@@ -392,7 +392,7 @@ impl RenderOnce for Button {
                     self.image
                         .map(|image| gpui::img(image).size(near.of(self.size.icon()))),
                 ),
-                (None, Some(sign)) => el.child(
+                (None, Some(sign)) if self.makers.is_empty() => el.child(
                     Glyph::new(sign)
                         .size(near.of(self.size.icon()))
                         .color(paint.sign),
@@ -429,7 +429,7 @@ impl RenderOnce for Button {
                         }),
                     ))
                 }
-                (None, None) => el,
+                (None, _) => el,
             })
             .when(self.words, |el| el.child(self.name.clone()))
             .when_some(self.keys, |el, keys| {

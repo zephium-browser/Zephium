@@ -22,6 +22,8 @@ impl Working {
     /// Keeps the last ones that were put away. One that another went on from
     /// is still there as that one.
     pub(super) fn remember(&mut self, rows: &[(Key, protocol::Provider, Conversation)]) {
+        let who = |(key, provider, _): &(Key, _, _)| (key.run, known(provider).1);
+        self.who = rows.iter().map(who).collect();
         let mut seen: Vec<_> = rows
             .iter()
             .filter(|(.., c)| !c.archived)

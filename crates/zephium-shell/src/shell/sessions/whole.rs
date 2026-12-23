@@ -656,7 +656,9 @@ fn nothing(words: &'static str, look: &Look) -> AnyElement {
         .px(space::s32())
         .child(
             div()
+                .min_w_0()
                 .step(text::body())
+                .text_center()
                 .text_color(look.ink.tertiary)
                 .child(words),
         )

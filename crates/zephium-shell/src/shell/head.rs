@@ -140,7 +140,9 @@ impl Shell {
             if name.is_some() {
                 head = head.bg(cx.look().tone.well.opacity(beside));
             }
-            head = head.children(name.map(|name| {
+            // What stands beside the name takes of its room, not of the field's.
+            let mut names = div().flex().items_center().min_w_0().max_w(room);
+            names = names.children(name.map(|name| {
                 div()
                     .opacity(beside)
                     .min_w_0()
@@ -153,7 +155,7 @@ impl Shell {
                     .child(Name::new(name))
             }));
             if over && self.dock.target() > 0.5 {
-                head = head.child(
+                names = names.child(
                     tool(
                         "from-session",
                         Sign::Canvas,
@@ -165,8 +167,10 @@ impl Shell {
             } else if fits && room > size::control_l() * 6. && self.dock.target() > 0.5 {
                 // Where it stands, once there is room for that as well.
                 let stands = self.standing_short(cx);
-                head = head.children(stands.map(|el| div().opacity(beside).child(el)));
+                let stands = stands.map(|el| div().flex_none().opacity(beside).child(el));
+                names = names.children(stands);
             }
+            head = head.child(names);
         }
         let shown = self.top.value().clamp(0., 1.);
         let card = self.front_card().and_then(|id| Some((id, self.card(id)?)));

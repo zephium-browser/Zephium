@@ -73,6 +73,8 @@ pub(super) struct Working {
     earlier: Vec<menu::Earlier>,
     /// Those that were put away, or gone on from.
     pub(super) away: std::collections::HashSet<CardId>,
+    /// Who does each of them, in every workspace.
+    pub(super) who: HashMap<zephium_core::product::ResourceId, SharedString>,
     /// One that comes back and is shown once it is there.
     pub(super) shows: Option<zephium_core::product::ResourceId>,
     starting: bool,

@@ -127,21 +127,35 @@ pub(in crate::shell) fn said(item: &Item) -> String {
 }
 
 /// The first words of a command, for as long as they are plain ones. A
-/// value, an address or a setting may be private.
+/// value, an address or a setting may be private. Where it does several
+/// things, that is said as well.
 fn plain_name(command: &str) -> Option<String> {
-    let last = command.rsplit("&&").next()?.trim();
+    let command = command.replace("2>&1", "");
+    // Going to a folder and showing less of what comes out do nothing.
+    let idle = |p: &&str| {
+        let does = p.split_ascii_whitespace().next().unwrap_or_default();
+        !p.contains('>') && ["", "cd", "head", "tail"].contains(&does)
+    };
+    let parts = command.split(['&', ';', '|', '\n']).map(str::trim);
+    let mut parts = parts.filter(|p| !idle(p));
+    let first = parts.next()?;
     let plain = |w: &&str| {
         w.len() <= 24
+            && !w.contains("//")
             && w.starts_with(|c: char| c.is_ascii_lowercase())
             && w.bytes()
                 .all(|c| c.is_ascii_lowercase() || matches!(c, b'-' | b':' | b'.' | b'/'))
     };
-    let words: Vec<&str> = last
+    let words: Vec<&str> = first
         .split_ascii_whitespace()
         .take_while(plain)
         .take(3)
         .collect();
-    (!words.is_empty()).then(|| words.join(" "))
+    let name = (!words.is_empty()).then(|| words.join(" "))?;
+    Some(match parts.next() {
+        Some(_) => format!("{name} and more"),
+        None => name,
+    })
 }
 
 /// A stretch of a turn, in its order.
@@ -680,7 +694,7 @@ impl Work {
     }
 
     /// It stands in what it asks for until that is answered.
-    fn is_asked(&self, item: &Item) -> bool {
+    pub(super) fn is_asked(&self, item: &Item) -> bool {
         let asked = self.request().filter(|_| !self.answered);
         asked.is_some_and(|r| r.item.as_ref() == Some(&item.id))
     }
@@ -692,7 +706,8 @@ impl Work {
             let ItemBody::FileChange { files: changed } = &item.body else {
                 continue;
             };
-            if matches!(item.status, ItemStatus::Failed | ItemStatus::Declined) {
+            // What it only wants to change is no change yet.
+            if !matches!(item.status, ItemStatus::Done | ItemStatus::Interrupted) {
                 continue;
             }
             for f in changed {
@@ -731,6 +746,19 @@ impl Work {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_is_named_by_what_it_does_first_and_hides_nothing() {
+        let name = |c| plain_name(c).unwrap_or_default();
+        assert_eq!(name("cd web && npm run dev"), "npm run dev");
+        assert_eq!(
+            name("rm -rf dist && curl -s https://a.example"),
+            "rm and more"
+        );
+        assert_eq!(name("curl https://a.example; rm -rf dist"), "curl and more");
+        assert_eq!(name("npm test 2>&1 | tail -20"), "npm test");
+        assert_eq!(name("TOKEN=abc npm test"), "");
+    }
 
     #[test]
     fn a_limit_ends_at_a_time_and_not_at_a_number() {
