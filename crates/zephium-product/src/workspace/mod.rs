@@ -566,6 +566,12 @@ pub enum Event {
     /// A search and the step of the plan it serves, counted from 0.
     Serves(CardId, usize),
     Result(CardId, String, Fetch),
+    /// What a result says outright of a small question, before its page was
+    /// read: the words, its address and its name.
+    Early(String, String, String),
+    /// What it would like to know from the person while it goes on working.
+    /// Empty once they said it.
+    Asks(String),
     /// A short passage from evidence admitted for this run.
     Finding(CardId, String, String, String),
     Card(CardId, CardKind),
@@ -601,6 +607,7 @@ impl LeadModel {
             acts: false,
             last: true,
             stronger: false,
+            unasked: false,
         };
         let (lead, request) = model::turn(self, messages, &offered, &request);
         let mut turn = model::start(&lead, request, || {});

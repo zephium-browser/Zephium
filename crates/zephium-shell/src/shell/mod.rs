@@ -1102,6 +1102,7 @@ impl Shell {
             l.keep_only(there, cx);
             l.set_cards(opened, taken, pairs, notes, cx)
         });
+        self.link_note(cx);
     }
 
     /// The search a page was opened from, straight or over other pages, and
@@ -1130,8 +1131,12 @@ impl Shell {
             self.canvas.update(cx, |_, cx| cx.notify());
         }
         self.board.borrow_mut().seated = (self.search.read(cx).seated().into_iter())
-            .chain(read.iter().map(|(card, _)| (*card, board::READ_WIDE)))
+            .chain((self.answer_layer.read(cx).seated_pages()).map(|card| (card, board::READ_WIDE)))
             .collect();
+        if self.board.borrow().unread != *self.answer_layer.read(cx).unread() {
+            (self.board.borrow_mut().unread).clone_from(self.answer_layer.read(cx).unread());
+            self.canvas.update(cx, |_, cx| cx.notify());
+        }
         let seats: HashMap<CardId, Bounds> = self
             .search
             .read(cx)

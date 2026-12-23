@@ -13,6 +13,8 @@ use zephium_public_fetch::{
     self as fetch, PageRefusal, PublicReader, ReadRefusal, RouteSource, StatusRefusal,
 };
 
+/// Fewer words than this on a page are nothing to look at.
+const SEEN: usize = 40;
 /// Words enough that nobody else has to be asked for the page.
 const ENOUGH: usize = 1200;
 /// Smaller pictures are marks and buttons, not pictures of a thing.
@@ -70,7 +72,14 @@ impl Held {
                     asked: true,
                 }));
             }
-            Event::Step(Approved | Declined | Corrected | Paused | Stopped) => {
+            // What they said yes to is still to be done on the page they saw.
+            Event::Step(Approved) => {
+                self.0.send_if_modified(|h| match h {
+                    Some(h) => std::mem::take(&mut h.asked),
+                    None => false,
+                });
+            }
+            Event::Step(Declined | Corrected | Paused | Stopped) => {
                 self.0.send_replace(None);
             }
             // Part of reading and of making up its mind.
@@ -341,7 +350,7 @@ impl Runs {
             match self.visible.page(key.scope(), card, None) {
                 Some(page) if page.anonymous && page_reader::readable(page.item) => {
                     // Blank until it could be looked at once.
-                    let mut now = Shown::Blank;
+                    let mut now = if stays { Shown::Clear } else { Shown::Blank };
                     // The banner often comes a while after the page.
                     for _ in 0..7 {
                         tokio::time::sleep(Duration::from_millis(700)).await;
@@ -370,6 +379,8 @@ impl Runs {
                             {
                                 now = Shown::Blank
                             }
+                            // Its words are known, and it shows none of them.
+                            Ok(Banner::Empty) => now = Shown::Blank,
                             Ok(Banner::None) if !stays => return Some(Shown::Clear),
                             Ok(Banner::None) => now = Shown::Clear,
                             Ok(Banner::Shut) => now = Shown::Blank,
@@ -435,8 +446,11 @@ impl Runs {
         /// How long the page may take to come into view by itself.
         const COMES: Duration = Duration::from_millis(1500);
         let mut started = Instant::now();
-        let _ = events.try_send(Update::Show(card));
+        let mut told = false;
         while started.elapsed() < COMES {
+            if !told && !held.bars(card) {
+                told = events.try_send(Update::Show(card)).is_ok();
+            }
             let page = self.visible.page(key.scope(), card, None);
             if page.is_some_and(|p| p.anonymous) {
                 if let Some(shown) = self.show(key, card, &events, (None, false), &held).await {
@@ -523,6 +537,8 @@ impl Runs {
                     // Its picture may still show the banner.
                     self.visible.outdate(card);
                     Ok(Banner::Refused)
+                } else if read.passages.iter().map(|p| p.text.len()).sum::<usize>() < SEEN {
+                    Ok(Banner::Empty)
                 } else {
                     Ok(Banner::None)
                 }
@@ -594,6 +610,8 @@ pub(super) enum Banner {
     Stays,
     /// No banner: the site shows a check or a refusal in place of the page.
     Shut,
+    /// No banner, and nothing else to see either, or not yet.
+    Empty,
 }
 
 #[cfg(test)]
@@ -616,6 +634,15 @@ mod tests {
                 .await
                 .is_ok()
         };
+        let asks = |card| {
+            Event::Permission(w::Permission {
+                id: ResourceId::generate(),
+                card,
+                effect,
+                target: "https://example.org".into(),
+                preview: "Send".into(),
+            })
+        };
         // Read, but nothing is asked yet. Another read goes on.
         held.read(card);
         held.hear(&Event::Step(Activity::Read(card, 1)));
@@ -624,18 +651,21 @@ mod tests {
         assert!(read(held.clone(), other).await);
         // Asked: a read waits as well, and no read takes the question's place.
         held.hear(&Event::Step(Activity::Asked(card, effect)));
-        held.hear(&Event::Permission(w::Permission {
-            id: ResourceId::generate(),
-            card,
-            effect,
-            target: "https://example.org".into(),
-            preview: "Send".into(),
-        }));
+        held.hear(&asks(card));
         held.read(other);
         held.let_go();
         held.hear(&Event::Step(Activity::Search(other)));
         assert!(held.bars(other) && !read(held.clone(), other).await);
-        // Answered either way, the look that waited goes on.
+        // They said yes: the page stays until it was pressed or could not be.
+        for done in [Activity::Used(card, effect), Activity::Refused] {
+            held.hear(&asks(card));
+            held.hear(&Event::Step(Activity::Approved));
+            assert!(held.bars(other) && !looked(held.clone(), other).await);
+            held.hear(&Event::Step(done));
+            assert!(!held.bars(other) && looked(held.clone(), other).await);
+        }
+        // They said no: the look that waited goes on.
+        held.hear(&asks(card));
         let waiting = tokio::spawn(looked(held.clone(), other));
         tokio::task::yield_now().await;
         held.hear(&Event::Step(Activity::Declined));

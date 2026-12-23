@@ -16,6 +16,10 @@ use zephium_core::work::model::{
 const MAX_WATCHED: usize = 3;
 /// What is kept of the conversation once a model said it was too long.
 const BRIEF: usize = 48 * 1024;
+/// A question in no more letters than this may have an answer in a line.
+const SMALL: usize = 160;
+/// Later than this the answer itself is near.
+const EARLY: Duration = Duration::from_secs(6);
 /// Addresses one run tries before it writes from what it has.
 const MAX_TRIED: usize = 60;
 
@@ -30,6 +34,9 @@ pub(super) enum Landed {
     Checked(Option<(WorkUsage, Vec<model::review::Fix>)>),
 }
 
+/// The first results, and what was made of them.
+type Early = (Vec<evidence::Hit>, Option<(WorkUsage, String)>);
+
 /// What is in the air. Dropping it stops it; the journal names what to
 /// start again.
 #[derive(Default)]
@@ -40,12 +47,18 @@ pub(super) struct Work {
     since: Option<Instant>,
     /// Pages that were read and are still looked at. Nobody waits for them.
     looks: JoinSet<(CardId, Citation, Shown)>,
+    /// The search whose results may already say it, and the look at them.
+    /// Nobody waits for that either.
+    glance: Option<CardId>,
+    early: JoinSet<Early>,
 }
 
 impl Work {
     pub(super) fn clear(&mut self) {
         let looks = std::mem::take(&mut self.looks);
+        let early = std::mem::take(&mut self.early);
         *self = Self {
+            early,
             looks,
             ..Self::default()
         };
@@ -59,6 +72,7 @@ enum Next {
     End(Result<model::Ended>),
     Landed(Box<Landed>),
     Looked(CardId, Citation, Shown),
+    Early(Early),
     Late,
 }
 
@@ -88,9 +102,18 @@ async fn reread(
     writer: LeadModel,
     request: WorkModelRequest,
 ) -> Option<(WorkUsage, Vec<model::review::Fix>)> {
+    let (usage, text) = told(writer, request, Duration::from_secs(40)).await?;
+    Some((usage, model::review::fixes(&text)))
+}
+
+/// One reply in words, if it comes in time.
+async fn told(
+    writer: LeadModel,
+    request: WorkModelRequest,
+    within: Duration,
+) -> Option<(WorkUsage, String)> {
     let call = writer.client.call(request, &|_| {});
-    let reply = tokio::time::timeout(Duration::from_secs(40), call);
-    let reply = reply.await.ok()?.ok()?;
+    let reply = tokio::time::timeout(within, call).await.ok()?.ok()?;
     let text: String = reply
         .assistant
         .iter()
@@ -99,8 +122,7 @@ async fn reread(
             _ => None,
         })
         .collect();
-    let usage = call::usage(&writer.entry, reply.usage);
-    Some((usage, model::review::fixes(&text)))
+    Some((call::usage(&writer.entry, reply.usage), text))
 }
 
 /// How long the slowest pages are worth waiting for.
@@ -186,6 +208,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         self.state.revision = snapshot.revision;
         self.start_reads().await?;
+        if let Some(search) = self.work.glance.take() {
+            self.first_look(search, model);
+        }
         if self.turn.is_none() && self.work.jobs.is_empty() {
             self.work.clear();
             if std::mem::take(&mut self.closing) && self.execute(Tool::Finish {}).await.is_ok() {
@@ -244,6 +269,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 Some(Ok((card, n, shown))) = self.work.looks.join_next() => {
                     Next::Looked(card, n, shown)
                 }
+                Some(Ok(early)) = self.work.early.join_next() => Next::Early(early),
                 () = async {
                     match late {
                         Some(at) => tokio::time::sleep_until(at.into()).await,
@@ -267,6 +293,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             Next::End(end) => self.end_turn(end).await,
             Next::Landed(landed) => self.land(*landed).await,
             Next::Looked(card, n, shown) => self.looked(card, n, shown).await,
+            Next::Early((hits, said)) => {
+                self.said_early(&hits, said);
+                Ok(())
+            }
             Next::Late => self.give_up_waiting().await,
         }
     }
@@ -545,6 +575,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
                 if search && mode == ReadMode::Public {
                     self.work.since = None;
+                    self.work.glance = Some(s.card);
                     let count = self
                         .state
                         .depth
@@ -645,12 +676,60 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
     }
 
+    /// Whether one of the first results already says what was asked. Nothing
+    /// waits for it.
+    fn first_look(&mut self, search: CardId, model: &LeadModel) {
+        let words = &self.state.request.words;
+        if self.state.searches() > 1
+            || self.has_answer()
+            || words.chars().count() > SMALL
+            || !self.state.corrections.is_empty()
+        {
+            return;
+        }
+        let list = self.state.sources.iter();
+        let mut list = list.filter(|s| s.card == search && s.page.is_none());
+        let hits = list.next().map(|s| evidence::hits(&s.text));
+        let Some(hits) = hits.filter(|hits| !hits.is_empty()) else {
+            return;
+        };
+        let given = hits
+            .iter()
+            .map(|h| (evidence::site(&h.url), &*h.title, &*h.said));
+        let boundary = zephium_agentic::PageDataBoundary::for_run(self.key().run.bytes());
+        let results = boundary.evidence(model::early::results(given));
+        let today = jiff::Zoned::now().strftime("%A, %-d %B %Y").to_string();
+        let request = model::early::request(model, (words, &today), results);
+        let lead = model.clone();
+        (self.work.early).spawn(async move { (hits, told(lead, request, EARLY).await) });
+    }
+
+    /// Shows what one of the first results says outright, where its figures
+    /// and names stand in it.
+    fn said_early(&mut self, hits: &[evidence::Hit], said: Option<(WorkUsage, String)>) {
+        let Some((usage, said)) = said else {
+            return;
+        };
+        self.log(Activity::Model(usage));
+        let asked = &self.state.request.words;
+        if !self.has_answer()
+            && let Some((words, n)) = model::early::read(&said)
+            && let Some(hit) = hits.get(n - 1)
+            && answer::stated(&words, &format!("{} {}", hit.title, hit.said), asked)
+        {
+            self.trace(|| "a result says it outright".into());
+            let (url, title) = (hit.url.to_string(), hit.title.clone());
+            self.events.push(Event::Early(words, url, title));
+        }
+    }
+
     /// What a look at a page it read has shown.
     async fn looked(&mut self, card: CardId, n: Citation, shown: Shown) -> Result<()> {
         match shown {
             Shown::Refused => self.log(Activity::Refusing),
-            Shown::Covered => self.covered(card, n).await?,
-            Shown::Clear | Shown::Blank => {}
+            // What a person can't see is no page to show them.
+            Shown::Covered | Shown::Blank => self.unseen(card, n, shown == Shown::Covered).await?,
+            Shown::Clear => {}
         }
         Ok(())
     }
@@ -800,6 +879,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 acts: !self.actions.is_empty(),
                 last,
                 stronger: self.state.chat.stronger,
+                unasked: self.state.asked.is_none(),
             },
             &self.state.request,
         )
@@ -937,7 +1017,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return Ok(());
         }
         // What stood there so far was a word on the way to it.
-        let beside = shows || offers || call.name == "name_workspace";
+        let named = matches!(call.name.as_str(), "name_workspace" | "ask_person");
+        let beside = shows || offers || named;
         if !beside && !std::mem::replace(&mut turn.gathers, true) {
             self.unwrite()?;
         }
@@ -1011,6 +1092,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             Tool::VisitSite { .. } => r.visit = true,
             Tool::ProposePlan { .. } => {
                 r.body = json!("The steps stand beside your answer now. Repeat none of them there, and write no list of things to do.");
+            }
+            Tool::AskPerson { .. } => {
+                r.body = json!("They see it. Go on with all that does not hang on it, and never repeat it in the answer: it stands there until they say it.");
             }
             Tool::ReadResults { urls } => r.more = urls.clone(),
             Tool::Publish { block } => {
@@ -1131,7 +1215,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             Ok(e) => e,
             Err(e) => {
                 let interrupted = turn.received == 0 && safe(&partial, 32768);
-                if interrupted && !partial.is_empty() {
+                let whole = !self.state.chat.renews;
+                if interrupted && whole && !partial.is_empty() {
                     self.write(&partial).await?;
                     self.state.chat.page = partial.clone();
                     self.state
@@ -1163,7 +1248,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.state.chat.conclude = true;
                     return Ok(());
                 }
-                if self.has_answer() {
+                // The one from before their reply is no answer to it.
+                let stale = self.state.chat.renews && !self.written;
+                if self.has_answer() && !stale {
                     return self.complete().await;
                 }
                 return Err(e);
@@ -1204,7 +1291,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         // once nothing more is asked for.
         let answers = !turn.gathers && !text.trim().is_empty();
         let bare = answers && !turn.last && self.unread() && speech::composes(text);
-        if answers && !bare {
+        // What was only to be completed stays, unless all of it came again.
+        let chat = &self.state.chat;
+        let kept = chat.filling && !chat.renews && !speech::composes(text);
+        if answers && !bare && !kept {
             self.write(text).await?;
             self.state.chat.page = answer::written::whole(text, 32 * 1024).to_owned();
         }
@@ -1281,7 +1371,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             && let Some(ask) = self.too_little()
         {
             self.unwrite()?;
+            self.append_results()?;
             self.state.chat.thin = true;
+            let ask = vec![WorkModelPart::Text(ask)];
+            (self.state.chat.messages).push(WorkModelMessage::User(ask));
+            return Ok(());
+        }
+        if answers
+            && !turn.last
+            && !asked
+            && let Some(ask) = self.gaps()
+        {
+            self.trace(|| "the table lacks values, looking them up".into());
+            self.append_results()?;
+            self.state.chat.filling = true;
             let ask = vec![WorkModelPart::Text(ask)];
             (self.state.chat.messages).push(WorkModelMessage::User(ask));
             return Ok(());

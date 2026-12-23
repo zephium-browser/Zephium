@@ -24,6 +24,9 @@ pub(super) struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub road: Option<Road>,
     corrections: Vec<String>,
+    /// What it asked them, while it went on. Empty once they said it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asked: Option<String>,
     agent: CardId,
     card: Option<(CardId, ResourceId)>,
     pub answer: Answer,
@@ -91,6 +94,8 @@ pub(super) const MAX_FETCHES: usize = 12;
 /// millionths of a dollar. The answer is written after it.
 const RESEARCH_TIME: Duration = Duration::from_secs(100);
 const RESEARCH_COST: u32 = 200_000;
+/// A run with more steps than this has no room for another round.
+const ROUND: usize = 140;
 pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
 /// How much a person may ask at once, a long letter they paste included.
 pub const MOST_WORDS: usize = 32 * 1024;
@@ -122,8 +127,11 @@ impl State {
     }
     /// The question and the answer as plain lines.
     fn written(&self) -> Result<String> {
+        self.lines(format!("Asked: {}\n", truncate(&self.request.words, 600).0))
+    }
+    /// The answer as plain lines after these.
+    fn lines(&self, mut out: String) -> Result<String> {
         let outputs = self.answer.render(&self.sources, &self.request.words)?;
-        let mut out = format!("Asked: {}\n", truncate(&self.request.words, 600).0);
         for line in self
             .answer
             .blocks()
@@ -225,8 +233,9 @@ impl State {
                 && self.generation > 0
                 && self.revision > 0
                 && self.named.as_ref().is_none_or(|name| {
-                    let words = self.request.words.to_lowercase();
-                    safe(name, 160) && words.contains(&name.to_lowercase())
+                    let words = &self.request.words;
+                    let copied = words.to_lowercase().contains(&name.to_lowercase());
+                    safe(name, 160) && (copied || answer::layout::worded(name, words))
                 })
                 && self.plan.len() <= 64
                 && self.guides.len() <= 8
@@ -235,6 +244,7 @@ impl State {
                 && self.plan.iter().all(|s| safe(s, 80))
                 && self.record.len() <= 256
                 && self.corrections.len() <= 16
+                && (self.asked.iter()).all(|a| a.is_empty() || safe(a, 240))
                 && self.sources.len() <= MAX_SOURCES
                 && self.queue.len() <= MAX_CONTEXT_ITEMS
                 && self.fetches.len() <= MAX_FETCHES
@@ -603,6 +613,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             events: vec![],
             failed: false,
             dropped: None,
+            called: None,
             found: vec![],
             noted: std::collections::HashSet::new(),
             told: false,
@@ -755,6 +766,17 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
     /// Take over a saved generation explicitly. A pending question has no
     /// surviving capability. A dispatched write needs host reconciliation.
     pub async fn resume(&self, key: Key) -> Result<Run<H>> {
+        self.wake(key, None).await
+    }
+
+    /// Goes on with a finished answer that asked something back, now that
+    /// they replied. It changes where it stands.
+    pub async fn reply(&self, key: Key, words: String) -> Result<Run<H>> {
+        require(safe(&words, 2048) && !words.trim().is_empty())?;
+        self.wake(key, Some(words)).await
+    }
+
+    async fn wake(&self, key: Key, reply: Option<String>) -> Result<Run<H>> {
         let scope = key.scope();
         // Recovery can have paused the task after the last checkpoint. Take
         // the base before validation so concurrent changes still conflict.
@@ -798,7 +820,21 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         if !run.state.plan.is_empty() {
             run.events.push(Event::Plan(run.state.plan.clone()));
         }
-        if task.state.closed() {
+        if let Some(words) = reply {
+            require(task.state == TaskState::Done && run.state.status == TaskState::Done)?;
+            require(run.state.card.is_some() && !run.state.chat.messages.is_empty())?;
+            if run.state.corrections.len() >= 16 || run.state.record.len() > ROUND {
+                return Err(Error::Capacity);
+            }
+            run.take_reply(words)?;
+            if run.state.asked.as_ref().is_some_and(|a| !a.is_empty()) {
+                run.state.asked = Some(String::new());
+                run.events.push(Event::Asks(String::new()));
+            }
+            run.log(Activity::Corrected);
+            run.save().await?;
+            run.status(TaskState::Running).await?;
+        } else if task.state.closed() {
             if task.state != run.state.status {
                 run.state.status = task.state;
                 run.log(if task.state == TaskState::Done {
@@ -884,6 +920,8 @@ pub struct Run<H> {
     broken: u8,
     /// What the last publish left out, told to the lead next turn.
     dropped: Option<String>,
+    /// What the lead would call this work, should it become any.
+    called: Option<String>,
     /// What was taken from each page for the person to see, so that no two
     /// of them say the same.
     found: Vec<(Citation, String)>,
@@ -1312,9 +1350,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(outline)
     }
 
+    /// What was done since they last asked. A reply to a finished answer has
+    /// as much room as a question.
+    fn round(&self) -> &[Activity] {
+        let record = &self.state.record;
+        let done = record.iter().rposition(|a| *a == Activity::Finished);
+        done.map_or(record, |at| &record[at + 1..])
+    }
+
     /// Whether looking further is over: what is known now has to do.
     fn spent(&self) -> bool {
-        let cost = self.state.record.iter().fold(0u32, |sum, a| match a {
+        let cost = self.round().iter().fold(0u32, |sum, a| match a {
             Activity::Model(usage) => sum.saturating_add(usage.cost_micro_usd),
             _ => sum,
         });
@@ -1326,7 +1372,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let mut calls = 0;
         let mut tokens = 0u32;
         let mut cost = 0u32;
-        for activity in &self.state.record {
+        for activity in self.round() {
             if let Activity::Model(usage) = activity {
                 calls += 1;
                 cost = cost.saturating_add(usage.cost_micro_usd);
@@ -1392,6 +1438,7 @@ impl State {
             plan: vec![],
             road: None,
             corrections: vec![],
+            asked: None,
             learned: vec![],
             status: TaskState::Running,
             dispatching: false,

@@ -199,7 +199,9 @@ impl RenderOnce for Road {
             .child(head)
             .children(legs.map(|(i, leg)| leg.draw(i == last, &look, s)))
             .children(self.foot.map(|foot| {
+                // Where the card is higher than its steps, this stands lowest.
                 div()
+                    .mt_auto()
                     .flex()
                     .items_center()
                     .gap(s.of(space::s12()))

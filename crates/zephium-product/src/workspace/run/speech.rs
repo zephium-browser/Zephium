@@ -17,6 +17,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return Ok(());
         }
         let parts = written::read(words, &self.paper());
+        self.put(parts).await
+    }
+
+    /// The last look at what is held against each other: a value that shows no
+    /// page is a guess, and none is drawn.
+    pub(super) async fn prove(&mut self) -> Result<()> {
+        let words = written::whole(&self.state.chat.page, 32 * 1024);
+        let pages = self.paper().settled();
+        self.put(written::read(words, &pages)).await
+    }
+
+    async fn put(&mut self, parts: Vec<Part>) -> Result<()> {
         let mut answer = self.answer().clone();
         let Some(changed) = answer.write(parts)? else {
             return Ok(());
@@ -31,6 +43,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     /// Takes back what turned out to be a word on the way.
     pub(super) fn unwrite(&mut self) -> Result<()> {
+        // An answer that is only to be completed stays where it is.
+        if self.state.chat.filling {
+            return Ok(());
+        }
         self.state.answer.write(vec![])?;
         if std::mem::take(&mut self.written) {
             self.events.push(Event::Unwritten);
@@ -60,6 +76,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// The finished pieces go on the page, the line being written is said
     /// as it comes.
     pub(super) async fn stream(&mut self, text: &str) -> Result<()> {
+        if self.state.chat.filling {
+            return Ok(());
+        }
         if self.unread() {
             if composes(text) {
                 // Calls that came before it still want their replies.
@@ -101,7 +120,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) fn too_little(&self) -> Option<String> {
         let looked = (self.state.record.iter())
             .any(|a| matches!(a, Activity::Search(_) | Activity::Opened(_)));
-        if !looked || self.state.chat.thin || self.state.request.beside || self.state.acted() {
+        let told = self.state.chat.thin || self.state.chat.filling;
+        if !looked || told || self.state.request.beside || self.state.acted() {
             return None;
         }
         let blocks = self.answer().blocks();
@@ -113,7 +133,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 ..
             } => things.get(pick).map(|thing| {
                 let read = |p: &answer::Place| matches!(p, answer::Place::Known(k) if k.basis() != answer::Basis::Worked);
-                thing.places.iter().any(|(_, p)| read(p))
+                // One a page speaks of only lacks its proof, which is asked for
+                // while the answer stands.
+                let named = |s: &Source| s.page.is_some() && s.text.contains(&thing.name);
+                thing.places.iter().any(|(_, p)| read(p)) || self.state.sources.iter().any(named)
             }),
             _ => None,
         };
@@ -126,6 +149,65 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Some(format!("{why} Go on looking before you answer: in other words, on the pages of those who make it, by their address, at others who write about it. Only if it cannot be found, write the answer again: say plainly what you could not find out, and settle on nothing that rests on it. They see only what you write then, so not a word about this one."))
     }
 
+    /// What the things to choose from do not say yet, though the table has a
+    /// place for it. Sends the writer for it, once.
+    pub(super) fn gaps(&self) -> Option<String> {
+        if self.state.chat.filling || self.state.request.beside || self.state.acted() {
+            return None;
+        }
+        let blocks = self.answer().blocks();
+        let words = &self.state.request.words;
+        let layout::Stands::Choice { things, each, .. } =
+            layout::Layout::of(blocks, &self.state.sources, words).stands
+        else {
+            return None;
+        };
+        let empty = things.iter().flat_map(|thing| {
+            let places = thing.places.iter();
+            let places = places.filter(|(_, place)| *place == answer::Place::Empty);
+            places.map(|(label, _)| format!("{}: {label}", thing.name))
+        });
+        let empty: Vec<String> = empty.take(MOST_GAPS).collect();
+        if each.is_some() {
+            return (!empty.is_empty()).then(|| {
+                format!(
+                    "One side of these is missing, or a figure in it stands on no page you named for it:\n- {}\nThere is something for and something against everything, and they have to see both. Look up what you need for it, all at once, then write the whole answer again. They see only what you write then, so not a word about this.",
+                    empty.join("\n- ")
+                )
+            });
+        }
+        // A table of sentences is none.
+        let said = things.iter().flat_map(|t| &t.places);
+        let said: Vec<usize> = said
+            .filter_map(|(_, place)| match place {
+                answer::Place::Known(known) => Some(answer::spoken(known.words())),
+                answer::Place::Said(words) => Some(answer::spoken(words)),
+                answer::Place::Empty => None,
+            })
+            .map(|words| words.split_whitespace().count())
+            .collect();
+        let long = said.iter().filter(|n| **n > VALUE).count();
+        if long * 2 > said.len() {
+            return Some("Most of your table are sentences, so it is no table. Write the whole answer again and tell each of them instead, with ```each: its name and page, the one reason for it, the one against it, and in one line what is true of all of them. If a few figures decide after all, keep the table, with those alone. They see only what you write then, so not a word about this.".into());
+        }
+        // A value or two is put right in the second look.
+        let pages = self.paper();
+        written::read(&self.state.chat.page, &pages);
+        let guessed = pages.left().unproven;
+        if empty.is_empty() && guessed.len() > FEW_GUESSES {
+            return Some(format!(
+                "These values of your table show no page, and leave it if they stay so:\n- {}\nPut behind each the few words of a page you read that say it, copied exactly and in its own language, [3 \"slides beneath a train seat\"]. Look up all that no page you read says now, at once. What you think of one of them is no value: it belongs in the paragraph, or goes. Then write the whole answer again. They see only what you write then, so not a word about this.",
+                guessed[..guessed.len().min(MOST_GUESSES)].join("\n- ")
+            ));
+        }
+        (!empty.is_empty()).then(|| {
+            format!(
+                "Nothing you read gives these places of your table their value:\n- {}\nLook up all of them now, at once: on the page where whoever makes it states it, its prices, its limits, its manual, or with visit_site where a number shows only once something is set there. Then write the whole answer again, with them. Where a maker keeps one to itself, the cell says so and shows its words for it, No public price [3 \"Talk to sales\"]. What they did not ask for and still has no answer for each of them leaves the table whole. They see only what you write then, so not a word about this.",
+                empty.join("\n- ")
+            )
+        })
+    }
+
     /// Figures on the page that nothing read supports, or a choice someone
     /// will act on: both are worth a second look. Asks for it.
     pub(super) fn second_reading(&self) -> Option<String> {
@@ -135,18 +217,23 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let pages = self.paper();
         let mut doubtful = written::doubtful(&self.state.chat.page, &pages);
         written::read(&self.state.chat.page, &pages);
-        let missing = pages.missing();
+        let left = pages.left();
+        let missing = &left.missing;
         doubtful.retain(|line| !missing.iter().any(|m| m.contains(line.as_str())));
-        let choice = self.answer().blocks().iter().any(|b| {
-            matches!(&b.part, Part::Written { section: Section::Grid { rows, .. } } if rows.len() > 1)
+        // Whether one of them is marked as the one to take.
+        let choice = self.answer().blocks().iter().find_map(|b| match &b.part {
+            Part::Written {
+                section: Section::Grid { rows, pick, .. },
+            } if rows.len() > 1 => Some(pick.is_some() || rows.iter().any(|r| r.picked)),
+            _ => None,
         });
         let unsold = layout::unsold(
             self.answer().blocks(),
             &self.state.sources,
             &self.state.request.words,
         );
-        (choice || !doubtful.is_empty() || !missing.is_empty())
-            .then(|| model::review::ask(&doubtful, &missing, &unsold))
+        (choice.is_some() || !doubtful.is_empty() || !missing.is_empty())
+            .then(|| model::review::ask(&doubtful, &left, &unsold, choice == Some(false)))
     }
 
     pub(super) async fn amend(&mut self, fixes: &[model::review::Fix]) -> Result<()> {
@@ -163,12 +250,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 /// How much is written before it shows, while it may still turn out to need
 /// pages nobody has read.
 const HELD: usize = 600;
+const MOST_GAPS: usize = 8;
+/// A value has no more words than these.
+const VALUE: usize = 6;
+const FEW_GUESSES: usize = 3;
+const MOST_GUESSES: usize = 24;
 const LOOK_FIRST: &str = "Not yet. What you began rests on nothing you read, and nobody has seen it. Look first, as far as this needs: at those who make it, those who use it, those who measured it. Then write it whole. Only if they gave you all it takes, or it cannot be found, write it as it is, and say what you could not find out.";
 
 /// Whether this lays out what is on sale, on the way, due or to be shown:
 /// forms whose every value is a page's.
 pub(super) fn composes(text: &str) -> bool {
-    const FORMS: [&str; 5] = ["parts", "days", "costs", "facts", "waits"];
+    const FORMS: [&str; 6] = ["parts", "days", "costs", "facts", "waits", "each"];
     let form = |line: &str| {
         let fence = line.strip_prefix("```");
         let name = fence.and_then(|f| f.split_whitespace().next());

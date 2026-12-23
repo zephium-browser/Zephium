@@ -2,7 +2,7 @@ use super::*;
 use crate::tests::setup;
 use catalog::Name;
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use workspace::{Command, Effect, Event, Found, Passage, ReadMode, Reading};
 use zephium_control::{
     auth::Token,
@@ -26,6 +26,9 @@ struct Screen {
     asked: Mutex<Vec<(Effect, String)>>,
     last: Mutex<Option<ResourceId>>,
     pressed: AtomicUsize,
+    /// A press that is never done.
+    stuck: AtomicBool,
+    steps: Mutex<Vec<workspace::Activity>>,
     sites: Mutex<Vec<String>>,
     /// Pages it said it reads as the person.
     as_them: AtomicUsize,
@@ -58,6 +61,9 @@ impl Web for Screen {
         Ok(asks)
     }
     fn tell(&self, _: ResourceId, event: Event) {
+        if let Event::Step(step) = event {
+            self.steps.lock().unwrap().push(step);
+        }
         if matches!(event, Event::Step(workspace::Activity::Visited(_))) {
             self.as_them.fetch_add(1, Ordering::Relaxed);
         }
@@ -144,6 +150,9 @@ impl Web for Screen {
         approved: bool,
     ) -> workspace::Result<()> {
         assert!(approved);
+        if self.stuck.load(Ordering::Relaxed) {
+            std::future::pending::<()>().await;
+        }
         self.pressed.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -698,6 +707,41 @@ async fn stop_or_replacement_while_asking_never_spends_a_yes() {
         .unwrap();
         assert!(result.is_err());
         assert_eq!(f.screen.pressed.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_program_that_goes_after_the_yes_presses_nothing_and_lets_the_page_go() {
+    use workspace::Activity::{Approved, Declined, Refused, Uncertain};
+    for leaves in [false, true] {
+        let f = Fixture::new().await;
+        let c = f.program("Helper", f.grant(true), None).await;
+        call(&c, Name::Open, json!({"what":"shop1.example/lamp"})).await;
+        let page = named(&call(&c, Name::Look, json!({})).await, "page");
+        call(&c, Name::Use, json!({"id":page})).await;
+        f.screen.stuck.store(true, Ordering::Relaxed);
+        *f.screen.answers.lock().unwrap() = vec![true];
+        let mine = (!leaves).then(|| c.clone());
+        let press =
+            tokio::spawn(async move { c.call(Name::Use, json!({"id":page,"press":1})).await });
+        let last = || f.screen.steps.lock().unwrap().last().copied();
+        let until = |now: fn(Option<workspace::Activity>) -> bool| async move {
+            while !now(last()) {
+                tokio::task::yield_now().await;
+            }
+        };
+        let gone = async {
+            until(|step| step == Some(Approved)).await;
+            press.abort();
+            until(|step| matches!(step, Some(Refused | Uncertain))).await;
+        };
+        let soon = std::time::Duration::from_secs(5);
+        tokio::time::timeout(soon, gone).await.unwrap();
+        assert_eq!(f.screen.pressed.load(Ordering::Relaxed), 0);
+        assert!(!f.screen.steps.lock().unwrap().contains(&Declined));
+        if let Some(c) = mine {
+            call(&c, Name::Open, json!({"what":"shop2.example/lamp"})).await;
+        }
     }
 }
 

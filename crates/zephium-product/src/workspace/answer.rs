@@ -1,6 +1,7 @@
 //! An ordered, revisable document. A formula is a short postfix program over
 //! exact decimals, without jumps, recursion or calls.
 mod days;
+mod each;
 mod hands;
 mod known;
 pub(crate) mod layout;
@@ -8,6 +9,7 @@ mod world;
 pub use days::{Cost, Costs, Day, Stop};
 use hands::Hands;
 pub use hands::{Hand, Spot};
+pub(in crate::workspace) use known::stated;
 pub use known::{Basis, Known, Place};
 pub use layout::{Layout, Shows, Stands, Thing};
 pub use world::{Appointment, Clock};
@@ -15,11 +17,13 @@ mod parts;
 pub use parts::Chapter;
 mod sold;
 mod sums;
+mod taken;
 mod verdict;
 mod waits;
 pub(crate) mod written;
 use super::comparison::{around, as_written, contains_value, ends_a_range, tells};
 use super::formula::{self, ONE};
+pub use taken::taken;
 pub use waits::{Passed, Wait};
 pub use written::{plainly, spoken, Bar, Item, Named, Row, Section, Span, Style, Words};
 

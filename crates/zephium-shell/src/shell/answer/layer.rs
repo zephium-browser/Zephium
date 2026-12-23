@@ -42,8 +42,8 @@ pub struct AnswerLayer {
     pub(super) about: Option<(usize, SharedString)>,
     /// Where its things stand, so that one put elsewhere goes there.
     pub(super) spots: std::rc::Rc<std::cell::RefCell<super::stands::glide::Spots>>,
-    /// The page whose picture stands large in it.
-    pub(super) large: Option<Cite>,
+    /// What they said about it, which had all of it written again.
+    pub(super) renewed: super::stands::Renewed,
     /// The pages that stand in it as things of their own.
     pub(super) stood: Vec<Cite>,
     /// What was asked on from this answer, once it is an earlier one, and
@@ -98,9 +98,14 @@ pub struct AnswerLayer {
     pub(super) landed: HashMap<String, Instant>,
     /// The search as it branches out while it is read.
     pub(super) reads: super::stands::comes::Reads,
+    /// The note that holds what the answer wrote, while nobody put it
+    /// elsewhere, and its words once they are there.
+    pub(super) noted: Option<(CardId, Option<SharedString>)>,
     /// The person has had the finished answer before them.
     seen: bool,
     pub(super) further: Option<(Entity<InputState>, gpui::Subscription)>,
+    /// Where they answer what it asks while it works.
+    pub(super) reply: Option<(Entity<InputState>, gpui::Subscription)>,
     /// The place in it that is written in.
     pub(super) writing: Option<super::hands::Writing>,
     /// Where the light of a ring stands, for a still picture.
@@ -273,7 +278,7 @@ impl AnswerLayer {
             at: None,
             about: None,
             spots: Default::default(),
-            large: None,
+            renewed: Default::default(),
             stood: vec![],
             followed: None,
             led: None,
@@ -305,8 +310,10 @@ impl AnswerLayer {
             fold_high: Default::default(),
             landed: HashMap::new(),
             reads: Default::default(),
+            noted: None,
             seen: false,
             further: None,
+            reply: None,
             writing: None,
             turning: zephium_ui::parts::Turning::Going,
         }
@@ -344,6 +351,8 @@ impl AnswerLayer {
             self.writing = None;
             let next = QuestionCard {
                 hits: vec![],
+                early: None,
+                asks: None,
                 threads: vec![],
                 pages: vec![],
                 shows: None,
@@ -443,6 +452,17 @@ impl AnswerLayer {
         previous.update(cx, |layer, _| layer.prior_events = Some(events));
     }
 
+    pub(in crate::shell) fn set_note(
+        &mut self,
+        noted: Option<(CardId, Option<SharedString>)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.noted != noted {
+            self.noted = noted;
+            cx.notify();
+        }
+    }
+
     pub fn set_question(&mut self, question: Option<QuestionCard>, cx: &mut Context<Self>) {
         match &question {
             Some(q) => self.note_landed(q, q.done || cx.look().reduce_motion),
@@ -512,6 +532,7 @@ impl AnswerLayer {
             self.over = None;
             self.arrived.clear();
             self.came.clear();
+            self.renewed = Default::default();
             self.evened.clear();
             self.at = None;
             self.about = None;
@@ -553,6 +574,7 @@ impl AnswerLayer {
                 self.picks.clear();
             }
         }
+        let waited = self.doc.as_ref().map(|(old, _)| old.asks_back());
         if let (Some((old, _)), Some((new, _))) = (self.doc.take(), &doc)
             && old.card == new.card
             && !cx.look().reduce_motion
@@ -563,6 +585,17 @@ impl AnswerLayer {
             && !self.moved(view)
         {
             self.first = Some(First::of(view));
+        }
+        if let Some((view, _)) = &doc {
+            self.renewed.turn(view);
+            // The field under it says what it is for.
+            if view.next.is_none()
+                && waited.is_some_and(|was| was != view.asks_back())
+                && let Some((state, _)) = &self.further
+                && state.read(cx).value().is_empty()
+            {
+                self.further = None;
+            }
         }
         self.doc = doc.map(|(view, at)| (std::rc::Rc::new(view), at));
         self.plan = None;
@@ -581,6 +614,13 @@ impl AnswerLayer {
     /// picked when they were written.
     pub(super) fn outdated(&self, view: &AnswerView) -> bool {
         self.first.as_ref().is_some_and(|f| f.name != view.name())
+    }
+
+    /// Whether one line says all of it.
+    pub(in crate::shell) fn is_a_line(&self) -> bool {
+        use zephium_host::cards::runs::Stands;
+        let stands = self.doc.as_ref().and_then(|(doc, _)| doc.stands.as_ref());
+        stands.is_some_and(|s| matches!(s.stands, Stands::Fact(_) | Stands::Said))
     }
 
     /// The answer's extent on the canvas, for the camera.
@@ -711,6 +751,7 @@ impl AnswerLayer {
             || self.left.values().any(|m| m.1.elapsed() < open)
             || self.arrived.values().any(|at| at.elapsed() < open)
             || self.came.values().any(|at| at.elapsed() < open)
+            || self.renewed.moves()
             || self.spots.borrow().moving()
             || self.fresh.values().any(|at| at.elapsed() < motion::fresh())
             || self.landed.values().any(|at| at.elapsed() < motion::pen())
@@ -924,6 +965,7 @@ pub(super) fn test_answer(card: u128) -> AnswerView {
         asked: "What is the next stop?".into(),
         blocks: vec![],
         sources: vec![],
+        said: None,
         next: None,
         stands: None,
         road: None,

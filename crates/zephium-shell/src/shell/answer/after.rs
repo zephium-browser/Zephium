@@ -201,8 +201,7 @@ impl AnswerLayer {
 
     /// What it asked is answered here.
     fn further_says(&self) -> &'static str {
-        let layout = self.doc.as_ref().and_then(|(doc, _)| doc.stands.as_ref());
-        match layout.is_some_and(|layout| layout.asks.is_some()) {
+        match self.doc.as_ref().is_some_and(|(doc, _)| doc.asks_back()) {
             true => "Your answer",
             false => "Ask further",
         }

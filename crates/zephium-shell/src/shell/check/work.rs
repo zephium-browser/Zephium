@@ -3,7 +3,7 @@ use crate::pages::runs::{
     replay::{self, Scripted},
     Activity, Output,
 };
-use answer::{Now, RunIntent};
+use answer::{AnswerIntent, Now, RunIntent};
 use field::Pick;
 use flow::FlowIntent;
 use places::{Panel, PlaceIntent};
@@ -13,6 +13,9 @@ use zephium_host::product as p;
 
 /// A place on the canvas that no card of the check is near.
 const AWAY: f32 = 40_000.;
+
+/// A window beside another one.
+const NARROW: f32 = 820.;
 
 impl<H: Capture> Check<'_, H> {
     pub(super) async fn fresh(&mut self) -> Result<()> {
@@ -335,7 +338,7 @@ impl<H: Capture> Check<'_, H> {
         );
         ensure!(
             self.wait("workspace named from the question", |s| {
-                s.store.state.canvas.workspace.name == "Compare the A7C II and A7 III"
+                s.store.state.canvas.workspace.name == "A7C II, A7 III"
             })
             .await?
         );
@@ -511,11 +514,70 @@ impl<H: Capture> Check<'_, H> {
     }
 
     /// One real question from beginning to end, looked at all the way: while
-    /// it reads, its answer, and the way there once that is started.
+    /// it reads, its answer, and the way there once that is started. What
+    /// stands behind ">>" is said to it while it works, and what stands behind
+    /// "<<" is the reply to what the answer asks at its end.
     pub(super) async fn asked(&mut self, words: &str, n: usize) -> Result<()> {
-        const EACH: Duration = Duration::from_secs(2);
+        let (words, reply) = match words.split_once(" << ") {
+            Some((words, reply)) => (words, Some(reply)),
+            None => (words, None),
+        };
+        let (words, said) = match words.split_once(" >> ") {
+            Some((words, said)) => (words, Some(said)),
+            None => (words, None),
+        };
         let name = |what: &str| format!("asked-{n}-{what}");
         self.put_to_agent(words, &name("question")).await?;
+        self.answered(n, "at", said).await?;
+        self.pause(900).await;
+        self.picture(&name("answer"), None).await?;
+        self.lower(n, "answer").await?;
+        self.spent(n).await?;
+        self.recorded(n)?;
+        if let Some(words) = reply {
+            self.update(|s, _, cx| {
+                let card = s.connected.agent.answer.context("no answer")?;
+                s.answer_layer.update(cx, |layer, cx| {
+                    let layer = layer.doc.as_ref().is_some_and(|(doc, _)| doc.asks_back());
+                    let (words, typed) = (words.to_owned(), true);
+                    cx.emit(AnswerIntent::Further { card, words, typed });
+                    layer.then_some(()).context("it asks nothing back")
+                })
+            })??;
+            self.answered(n, "again", None).await?;
+            self.pause(900).await;
+            self.picture(&name("changed"), None).await?;
+            self.lower(n, "changed").await?;
+            self.spent(n).await?;
+            self.recorded(n + 50)?;
+        }
+        let whole = self.cx.update(|w, _| w.viewport_size())?;
+        let small = gpui::size(gpui::px(NARROW), whole.height);
+        self.update(|_, w, _| w.resize(small))?;
+        self.pause(1200).await;
+        self.update(|s, _, cx| {
+            let Some(answer) = s.answer_bounds(cx) else {
+                return;
+            };
+            s.canvas.update(cx, |c, cx| {
+                let high = c.viewport().size.y / c.camera().zoom();
+                let middle = answer.origin.x + answer.size.x / 2.;
+                let to = model::Point::new(middle, answer.origin.y - 72. + high / 2.);
+                c.glide(Camera::new(to, c.camera().zoom()), cx);
+            });
+        })?;
+        self.pause(900).await;
+        self.picture(&name("narrow"), None).await?;
+        self.lower(n, "narrow").await?;
+        self.update(|_, w, _| w.resize(whole))?;
+        self.pause(900).await;
+        self.begins(n).await
+    }
+
+    /// Looks on until the answer is there.
+    async fn answered(&mut self, n: usize, what: &str, mut said: Option<&str>) -> Result<()> {
+        const EACH: Duration = Duration::from_secs(2);
+        const SAID: Duration = Duration::from_secs(9);
         let started = Instant::now();
         let mut looks = 0;
         loop {
@@ -529,7 +591,18 @@ impl<H: Capture> Check<'_, H> {
                 break;
             }
             println!("STEP {n} look {}", started.elapsed().as_millis());
-            self.picture(&name(&format!("at-{looks:02}")), None).await?;
+            if let Some(text) = said.take_if(|_| started.elapsed() > SAID) {
+                self.update(|s, w, cx| {
+                    let run = s.running.as_ref().map(|r| r.view.id);
+                    let run = run.context("nothing works that could be told")?;
+                    let text = text.to_owned();
+                    s.run_intent(RunIntent::Say { run, text }, w, cx);
+                    Ok::<_, anyhow::Error>(())
+                })??;
+                println!("STEP {n} said {}", started.elapsed().as_millis());
+            }
+            let name = format!("asked-{n}-{what}-{looks:02}");
+            self.picture(&name, None).await?;
             looks += 1;
             if over || started.elapsed() > Duration::from_secs(400) {
                 self.spent(n).await?;
@@ -538,12 +611,7 @@ impl<H: Capture> Check<'_, H> {
             self.pause(EACH.as_millis() as u64).await;
         }
         println!("STEP {n} answer {}", started.elapsed().as_millis());
-        self.pause(900).await;
-        self.picture(&name("answer"), None).await?;
-        self.lower(n, "answer").await?;
-        self.spent(n).await?;
-        self.recorded(n)?;
-        self.begins(n).await
+        Ok(())
     }
 
     /// All it takes to draw the run again without asking anything.

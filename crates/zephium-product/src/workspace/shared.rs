@@ -34,6 +34,10 @@ const SAME: &[(&str, Name)] = &[
 ];
 const ONLY_OURS: &[(&str, &str)] = &[
     (
+        "ask_person",
+        "another program asks where the person talks to it",
+    ),
+    (
         "propose_watch",
         "a check needs a schedule the person sees; another program asks our agent for it",
     ),
@@ -102,6 +106,7 @@ fn both_sides_have_each_ability_or_a_reason() {
         acts: true,
         last: false,
         stronger: false,
+        unasked: true,
     };
     let request = Request {
         words: "Buy it".into(),

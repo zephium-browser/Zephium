@@ -2,7 +2,7 @@
 //! come: the scenes of a script, the sections of a talk, the steps of a
 //! lesson. All of it can be written over where it stands.
 use zephium_host::cards::runs::{Chapter, Section};
-use zephium_ui::parts::answer::{Leaf, Offered, Shown};
+use zephium_ui::parts::answer::{Leaf, Shown};
 use zephium_ui::tokens::radius;
 
 use super::super::hands::Where;
@@ -34,7 +34,7 @@ fn rows(count: usize, width: f32) -> usize {
 }
 
 /// When one begins. How long it runs is told by the next.
-fn starts(at: &str) -> &str {
+pub(super) fn starts(at: &str) -> &str {
     let clock = |c: char| c.is_ascii_digit() || c == ':';
     match at.split_once(['-', '–', '—']) {
         Some((from, to)) if [from, to].iter().all(|t| t.trim().chars().all(clock)) => from.trim(),
@@ -265,11 +265,7 @@ impl AnswerLayer {
             scale: s,
         };
         let one = One {
-            is: Offered {
-                name: part.name.clone().into(),
-                ..Default::default()
-            },
-            told: vec![],
+            name: part.name.clone().into(),
             page: Some(part.picture).filter(|n| *n > 0),
             url: String::new(),
             kept: format!("{} {}\n{said}", part.at, part.name)

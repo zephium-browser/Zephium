@@ -559,6 +559,7 @@ pub fn canvas_cost() -> Result<()> {
                     blocks,
                     sources,
                     next: None,
+                    said: None,
                     stands: None,
                     road: None,
                 };

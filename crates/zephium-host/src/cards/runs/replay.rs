@@ -36,7 +36,12 @@ impl WorkModelClient for Script {
         events: &'a (dyn Fn(WorkModelEvent) + Send + Sync),
     ) -> WorkModelFuture<'a> {
         Box::pin(async move {
-            let i = self.0.fetch_add(1, Ordering::SeqCst);
+            // The first look at what was found is beside the conversation.
+            let looks = request.tools.is_empty() && request.max_output_tokens <= 256;
+            let i = match looks {
+                true => 0,
+                false => self.0.fetch_add(1, Ordering::SeqCst),
+            };
             let end = |assistant| {
                 Ok(WorkModelOutcome {
                     stop: WorkModelStop::EndTurn,
@@ -44,6 +49,9 @@ impl WorkModelClient for Script {
                     assistant,
                 })
             };
+            if looks {
+                return end(vec![WorkModelPart::Text("{}".into())]);
+            }
             let say = |words: &str| {
                 events(WorkModelEvent::Text(words.into()));
                 end(vec![WorkModelPart::Text(words.into())])
@@ -356,7 +364,7 @@ impl Scripted {
         let input = resume.map_or(Ok(request), Err);
         Ok(runs
             .launch(
-                input.map(|request| (request, 0)),
+                input.map(|request| (request, 0)).map_err(|key| (key, None)),
                 model(self.0.clone()),
                 selected,
             )
