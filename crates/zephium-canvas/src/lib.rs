@@ -183,6 +183,14 @@ pub enum Intent {
     Open(Id),
     /// A native page took the first press on its card.
     UsePage(Id),
+    /// A click on a page that could not take it yet, such as one that is still
+    /// a picture. `at` is where, in shares of the page's width and height, and
+    /// `high` the page's height over its width.
+    PressPage {
+        id: Id,
+        at: Point,
+        high: f32,
+    },
     /// Escape: back out of whatever is open.
     Back,
     /// A travel finished, inside `entered` or back on the canvas.
@@ -273,6 +281,10 @@ pub struct Canvas {
     images: images::Images,
     gesture: Option<input::Gesture>,
     first_press: Option<Id>,
+    /// Where on a page that could not take it the button is held.
+    page_press: Option<(Id, Point, f32)>,
+    /// Fingers are still on the pad for a gesture the canvas took.
+    fingers: bool,
     space: bool,
     /// The person chose to move the view by hand.
     hand: bool,
@@ -343,6 +355,8 @@ impl Canvas {
             culling: Culling::default(),
             gesture: None,
             first_press: None,
+            page_press: None,
+            fingers: false,
             space: false,
             hand: false,
             over: None,

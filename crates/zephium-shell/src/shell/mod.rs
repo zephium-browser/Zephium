@@ -408,6 +408,8 @@ pub struct Shell {
     waiting_edits: RefCell<Vec<binding::Waiting>>,
     models: binding::Models,
     reads: HashMap<CardId, Task<()>>,
+    /// A click on a page's picture, waiting for the page.
+    pressed: Option<sight::Pressed>,
     captures: HashMap<CardId, Task<()>>,
     decoding: HashMap<CardId, Task<()>>,
     visible: Vec<CardId>,
@@ -819,6 +821,7 @@ impl Shell {
             reads: Default::default(),
             captures: Default::default(),
             decoding: Default::default(),
+            pressed: None,
             visible: Vec::new(),
             unlaid: Default::default(),
             window_visible: window.is_visible(),
@@ -1867,6 +1870,9 @@ impl Shell {
                 self.board.borrow_mut().in_use = Some(id);
                 self.pages.borrow_mut().focus(id, window, cx);
             }
+            CanvasIntent::PressPage { id, at, high } => {
+                self.press_page(CardId::from(*id), *at, *high, window, cx);
+            }
             CanvasIntent::Open(id) => {
                 self.board.borrow_mut().in_use = None;
                 self.open_card((*id).into(), window, cx);
@@ -2005,6 +2011,7 @@ impl Shell {
                             return;
                         }
                         if let Some(picture) = picture {
+                            this.page_pictured(id, &picture.sharpest(), cx);
                             this.board.borrow_mut().media.set_snapshot(
                                 id,
                                 picture,

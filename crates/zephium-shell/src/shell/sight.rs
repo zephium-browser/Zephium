@@ -1,7 +1,10 @@
 //! Where the view of the canvas goes: to a card, to everything, along with a
 //! run, and never under the field or the island.
 
-use gpui::{Context, Window};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{Context, RenderImage, Task, Window};
 use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_ui::parts::ground::Layout;
 use zephium_ui::tokens::{motion, size, space};
@@ -9,12 +12,31 @@ use zephium_ui::tokens::{motion, size, space};
 use super::board::{FOLLOWED, READABLE};
 use super::rest::Asked;
 use super::{camera, canvas_id, join, Place, Shell};
+use crate::media;
 use crate::model::{self as m, CanvasBounds as _, CardId};
 
 /// The nearest the view goes along with a run.
 const CALM: f32 = 0.8;
 /// The room it leaves around what a run made.
 const AIR: f32 = 24.;
+/// How long a press on a page's picture waits for the page.
+const WAITS: Duration = Duration::from_secs(4);
+/// How often the page is looked at meanwhile.
+const LOOKS: Duration = Duration::from_millis(250);
+
+/// A click on the picture of a page. It goes on to the page once that is up
+/// and shows there what was pressed, and is dropped otherwise: a page read
+/// anew may have something else under the same point.
+pub(super) struct Pressed {
+    card: CardId,
+    /// Where, in shares of the page's width and height.
+    at: Point,
+    /// The page's height over its width.
+    high: f32,
+    seen: Arc<RenderImage>,
+    since: Instant,
+    _wait: Task<()>,
+}
 
 impl Shell {
     /// The canvas and the part of it nothing covers, as the layout is heading.
@@ -199,6 +221,97 @@ impl Shell {
             None => self.focus_canvas(window, cx),
         }
         self.canvas.update(cx, |_, cx| cx.notify());
+    }
+
+    /// A click on a page that could not take it: the page is used from here
+    /// on, and gets the click if it still shows what was clicked.
+    pub(super) fn press_page(
+        &mut self,
+        card: CardId,
+        at: Point,
+        high: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let seen = self.board.borrow().media.picture(card);
+        self.use_here(Some(card), window, cx);
+        // Where there was no picture, nothing on the page was pressed.
+        self.pressed = seen.map(|seen| {
+            let wait = cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(LOOKS).await;
+                if !this
+                    .update(cx, |this, cx| this.look_at_pressed(cx))
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            });
+            Pressed {
+                card,
+                at,
+                high,
+                seen,
+                since: cx.background_executor().now(),
+                _wait: wait,
+            }
+        });
+    }
+
+    /// The press that still waits: nothing else was pressed since, the page is
+    /// still the one in use, and it has not been too long.
+    fn awaits_press(&self, cx: &mut Context<Self>) -> Option<&Pressed> {
+        let press = self.pressed.as_ref()?;
+        let waited = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(press.since);
+        // Also one inside a page, which the canvas never hears of.
+        let again = !cfg!(test)
+            && zephium_page_surface::last_press()
+                .is_some_and(|ago| ago + Duration::from_millis(50) < waited);
+        let stands = !again
+            && waited < WAITS
+            && self.place == Place::Canvas
+            && self.board.borrow().in_use == Some(press.card);
+        stands.then_some(press)
+    }
+
+    /// Takes a picture of the waiting page, once there is something to see.
+    /// Returns whether to look again.
+    fn look_at_pressed(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(card) = self.awaits_press(cx).map(|press| press.card) else {
+            self.pressed = None;
+            return false;
+        };
+        let up = self.pages.borrow().presented(card)
+            && self.board.borrow().reveals.contains_key(&card)
+            && !self.canvas.read(cx).manipulating();
+        if up && !self.decoding.contains_key(&card) {
+            self.pages.borrow().capture(card);
+        }
+        true
+    }
+
+    /// A picture was just taken of the page on `card`.
+    pub(super) fn page_pictured(
+        &mut self,
+        card: CardId,
+        now: &RenderImage,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(press) = self.awaits_press(cx).filter(|press| press.card == card) else {
+            return;
+        };
+        let at = (press.at.x, press.at.y);
+        if !media::same_spot(&press.seen, now, at, press.high) {
+            return;
+        }
+        let tap = self.pages.borrow_mut().tap(card, at.0, at.1);
+        if let Some(tap) = tap {
+            self.pressed = None;
+            // A page may draw the window from within the press.
+            cx.defer(move |_| tap());
+        }
     }
 
     /// Goes along with a run until the person takes the view themselves. Shows

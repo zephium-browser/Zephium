@@ -240,12 +240,12 @@ impl Canvas {
         if self.opened.is_none() {
             for page in &pages {
                 let at = bounds(page.clip);
-                let mut guard =
-                    if !page.moving && !self.moves_by_hand() && self.cards.interactive(page.id) {
-                        self.page_input(page.id, cx)
-                    } else {
-                        self.guard(cx)
-                    };
+                let rests = !page.moving && !self.moves_by_hand();
+                let mut guard = if rests && self.cards.interactive(page.id) {
+                    self.page_input(page.id, cx)
+                } else {
+                    self.guard(rests.then_some((page.id, page.bounds)), cx)
+                };
                 guard.prepaint_as_root(at.origin, at.size.into(), window, cx);
                 prepared[page.order].guard = Some(guard);
             }
@@ -358,10 +358,12 @@ impl Canvas {
                     this.first_press = None;
                 }
             }))
+            // A pinch over a page on the canvas is the canvas's.
+            .on_pinch(cx.listener(Self::pinch))
             .into_any_element()
     }
 
-    fn guard(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn guard(&self, page: Option<(Id, Rect)>, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("guard")
             .size_full()
@@ -369,7 +371,15 @@ impl Canvas {
             .on_scroll(cx.listener(Self::scroll))
             .on_pinch(cx.listener(Self::pinch))
             .on_mouse_move(cx.listener(Self::point))
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::down))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, e, window, cx| {
+                    this.down(e, window, cx);
+                    if let Some((id, page)) = page {
+                        this.press_page(id, page, e);
+                    }
+                }),
+            )
             .on_mouse_down(gpui::MouseButton::Middle, cx.listener(Self::down))
             .when_some(self.hand_shape(), |el, shape| el.cursor(shape))
             .into_any_element()

@@ -413,8 +413,10 @@ impl Shell {
                     .size_full()
                     .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                         let plain = !e.keystroke.modifiers.modified();
+                        // A page used where it lies keeps the keys it leaves.
                         if plain
                             && !this.account_open()
+                            && this.board.borrow().in_use.is_none()
                             && this.place == Place::Canvas
                             && this.dock.target() < 0.5
                             && if this.is_today() {
@@ -428,6 +430,7 @@ impl Shell {
                     }))
                     .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                         if matches!(e.keystroke.key.as_str(), "backspace" | "delete")
+                            && this.board.borrow().in_use.is_none()
                             && !this.account_open()
                             && this.place == Place::Canvas
                         {

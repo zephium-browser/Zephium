@@ -90,6 +90,9 @@ pub struct Surfaces {
     focus_on_show: Option<FocusOnShow>,
     #[cfg(test)]
     stand_ins: HashMap<CardId, (FocusHandle, Rect, f64)>,
+    /// The presses passed on to stand-ins.
+    #[cfg(test)]
+    pub(crate) tapped: Vec<(CardId, f32, f32)>,
     pub(crate) drawn: Arc<zephium_host::contract::PagesView>,
     shell: Option<gpui::WeakEntity<crate::Shell>>,
     #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -871,6 +874,8 @@ impl Surfaces {
         };
         #[cfg(target_os = "macos")]
         surface.drawn_by(window.current_view());
+        // Open, a pinch zooms the page. On the canvas it zooms the canvas.
+        surface.pinch_zooms(live.foot);
         let placed = surface.place(placement, window).and_then(|_| {
             if main.covered {
                 surface.hide()
@@ -963,6 +968,19 @@ impl Surfaces {
             });
         }
     }
+    /// Passes a press on to the page, at shares of its width and height. What
+    /// is returned sends it, and is called outside any borrow of this.
+    pub(crate) fn tap(&mut self, id: CardId, x: f32, y: f32) -> Option<Box<dyn FnOnce()>> {
+        #[cfg(test)]
+        if self.stand_ins.contains_key(&id) {
+            self.tapped.push((id, x, y));
+            return Some(Box::new(|| ()));
+        }
+        let (_, surface) = self.surfaces.get(&id)?;
+        let tap = surface.tap(x.into(), y.into())?;
+        Some(Box::new(move || tap.send()))
+    }
+
     pub fn focus(&mut self, id: CardId, window: &mut Window, cx: &mut App) {
         // Opening a page asks for this before the page is made.
         if !self.frame.contains(&id) || self.main.as_ref().is_some_and(|m| m.borrow().covered) {

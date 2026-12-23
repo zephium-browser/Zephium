@@ -710,6 +710,68 @@ fn a_page_used_on_the_canvas_and_then_opened_leaves_on_the_first_escape() -> any
     })
 }
 
+#[test]
+fn a_press_on_a_picture_reaches_the_page_only_while_it_looks_the_same() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        b.update(|s, w, cx| s.leave_card(false, w, cx))?;
+        b.settle(|_| true, |s| s.place == Place::Canvas)?;
+        let flat = |shade: u8| {
+            let flat = image::RgbaImage::from_pixel(336, 252, image::Rgba([shade; 4]));
+            Arc::new(media::render(flat))
+        };
+        // The page is placed on the canvas before anyone can press it.
+        b.settle(|_| true, |s| s.pages.borrow().stand_in(first).is_some())?;
+        b.update(|s, w, cx| {
+            let at = Point::new(0.5, 0.4);
+            let press = |s: &mut Shell, w: &mut Window, cx: &mut Context<Shell>| {
+                let seen = media::Snapshot::small(image::RgbaImage::from_pixel(
+                    336,
+                    252,
+                    image::Rgba([200; 4]),
+                ));
+                s.board
+                    .borrow_mut()
+                    .media
+                    .set_snapshot(first, seen, &[first], cx);
+                s.press_page(first, at, 0.75, w, cx);
+                assert_eq!(s.board.borrow().in_use, Some(first));
+            };
+            press(s, w, cx);
+            // It was read anew and shows something else there now.
+            s.page_pictured(first, &flat(90), cx);
+            assert!(s.pages.borrow().tapped.is_empty());
+            s.page_pictured(first, &flat(200), cx);
+            assert_eq!(s.pages.borrow().tapped, [(first, 0.5, 0.4)]);
+            // Once only.
+            s.page_pictured(first, &flat(200), cx);
+            assert_eq!(s.pages.borrow().tapped.len(), 1);
+            // Nor once the person has left the page.
+            press(s, w, cx);
+            s.command(Command::Escape, w, cx);
+            s.page_pictured(first, &flat(200), cx);
+            assert_eq!(s.pages.borrow().tapped.len(), 1);
+            press(s, w, cx);
+            s.canvas
+                .update(cx, |c, _| c.selection.select(canvas_id(first), false));
+        })?;
+        // A key the page in use leaves does not reach its card.
+        draw(b)?;
+        b.update(|s, w, cx| assert!(s.pages.borrow().has_keyboard(first, w, cx)))?;
+        b.cx.update_window(b.window, |_, w, cx| {
+            w.dispatch_keystroke(gpui::Keystroke::parse("backspace").unwrap(), cx)
+        })?;
+        // The store takes asks in turn: a third page comes after any removal.
+        b.update(|s, _, _| s.open_page("https://c.example/".into(), Origin::Field))?;
+        b.settle(
+            |_| true,
+            |s| s.cards().iter().any(|c| c.title.contains("c.example")),
+        )?;
+        assert_eq!(b.read(|s| s.cards().len()), 3);
+        Ok(())
+    })
+}
+
 fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
     b.update(|s, _, cx| {
         s.set_travel(Duration::ZERO, cx);

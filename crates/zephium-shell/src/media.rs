@@ -151,6 +151,11 @@ pub struct Snapshot {
 
 impl Snapshot {
     /// One that was kept, and has no larger version.
+    /// The larger of the two, or the only one.
+    pub fn sharpest(&self) -> Arc<RenderImage> {
+        self.detail.as_ref().unwrap_or(&self.small).clone()
+    }
+
     pub fn small(image: RgbaImage) -> Self {
         Self {
             detail: None,
@@ -497,6 +502,99 @@ pub fn aspect(image: &RenderImage) -> f32 {
     } else {
         1.
     }
+}
+
+/// Whether two pictures of a page show the same under a point, so that a press
+/// on the one may be given to the page the other was just taken of. `at` is in
+/// shares of the page's width and height, `high` its height over its width.
+pub fn same_spot(seen: &RenderImage, now: &RenderImage, at: (f32, f32), high: f32) -> bool {
+    let (Some(seen), Some(now)) = (spot(seen, at, high), spot(now, at, high)) else {
+        return false;
+    };
+    let apart = seen
+        .iter()
+        .zip(&now)
+        .map(|(a, b)| u32::from(a.abs_diff(*b)));
+    let (mut all, mut far) = (0, 0);
+    for d in apart {
+        all += d;
+        far += usize::from(d > 40);
+    }
+    // Room for how two pictures of the same thing differ, none for a sheet
+    // over it or for words that have moved.
+    all <= 6 * seen.len() as u32 && far <= seen.len() / 32
+}
+
+/// How light the page is around a point, in small squares.
+fn spot(image: &RenderImage, at: (f32, f32), high: f32) -> Option<Vec<u8>> {
+    const CELLS: usize = 12;
+    /// The side of what is compared, in widths of the page.
+    const SIDE: f32 = 0.12;
+    let size = image.size(0);
+    let (width, height) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
+    let bytes = image.as_bytes(0)?;
+    if width == 0 || height == 0 || bytes.len() < width * height * 4 {
+        return None;
+    }
+    // A picture lies over its page from the top left and covers it.
+    let per = (1. / width as f32).max(high / height as f32);
+    let (x, y) = (at.0 - SIDE / 2., at.1 * high - SIDE / 2.);
+    let step = SIDE / CELLS as f32;
+    // The pixels a square lies on and how much of each, so that pictures of
+    // two sizes are weighed alike.
+    let under = |from: f32, most: usize| {
+        let (low, up) = (
+            (from / per).clamp(0., most as f32),
+            ((from + step) / per).clamp(0., most as f32),
+        );
+        let (first, last) = (
+            (low as usize).min(most - 1),
+            (up.ceil() as usize).clamp(1, most),
+        );
+        (first..last.max(first + 1)).map(move |i| {
+            let part = up.min(i as f32 + 1.) - low.max(i as f32);
+            (i, part.max(0.001))
+        })
+    };
+    let mut cells = Vec::with_capacity(CELLS * CELLS);
+    for row in 0..CELLS {
+        for column in 0..CELLS {
+            let (mut sum, mut all) = (0., 0.);
+            for (line, high) in under(y + row as f32 * step, height) {
+                for (at, wide) in under(x + column as f32 * step, width) {
+                    let pixel = &bytes[(line * width + at) * 4..][..3];
+                    let [b, g, r] = [pixel[0], pixel[1], pixel[2]].map(f32::from);
+                    sum += (b * 0.11 + g * 0.59 + r * 0.3) * high * wide;
+                    all += high * wide;
+                }
+            }
+            cells.push((sum / all) as u8);
+        }
+    }
+    Some(cells)
+}
+
+#[test]
+fn a_press_goes_on_only_to_a_page_that_looks_as_it_did() {
+    // Stripes as of lines of words, at either of the sizes pictures are kept.
+    // Short lines, each a little further in than the last.
+    let page = |shift: u32, shade: u8| {
+        RgbaImage::from_fn(960, 720, |x, y| {
+            let line = y / 20 + shift;
+            let ink = line.is_multiple_of(2) && (x + line * 37) % 240 < 150;
+            image::Rgba([if ink { 40 } else { 230 }.min(shade); 4])
+        })
+    };
+    let small = |page: RgbaImage| render(image::imageops::thumbnail(&page, 336, 252));
+    let at = (0.5, 0.4);
+    let seen = render(page(0, 255));
+    assert!(same_spot(&seen, &render(page(0, 255)), at, 0.75));
+    assert!(same_spot(&seen, &small(page(0, 255)), at, 0.75));
+    assert!(same_spot(&small(page(0, 255)), &seen, at, 0.75));
+    // Scrolled on by a line, or dimmed behind a sheet.
+    assert!(!same_spot(&seen, &render(page(1, 255)), at, 0.75));
+    assert!(!same_spot(&seen, &small(page(1, 255)), at, 0.75));
+    assert!(!same_spot(&seen, &render(page(0, 120)), at, 0.75));
 }
 
 #[test]
