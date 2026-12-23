@@ -170,6 +170,38 @@ enum Input {
 }
 type Grid = Arc<Mutex<vt100::Parser<Signals>>>;
 
+// ConPTY inherits the cursor. A resize can block until it gets the position,
+// so the input thread must finish this exchange before draining its queue.
+// Recognize only the opening query and an immediately following DA1, even
+// across reads. Never respond to queries later in the shell's output.
+#[cfg(windows)]
+fn conpty_start(replies: std::sync::mpsc::SyncSender<&'static [u8]>) -> impl FnMut(&[u8]) {
+    const CURSOR: &[u8] = b"\x1b[6n";
+    const ATTRIBUTES: &[u8] = b"\x1b[c";
+    let mut replies = Some(replies);
+    let mut pending = CURSOR;
+    move |bytes| {
+        for byte in bytes {
+            let Some(tx) = &replies else { return };
+            if pending.first() != Some(byte) {
+                replies = None;
+                break;
+            }
+            pending = &pending[1..];
+            if pending.is_empty() {
+                if *byte == b'n' {
+                    let _ = tx.try_send(b"\x1b[1;1R");
+                    pending = ATTRIBUTES;
+                } else {
+                    let _ = tx.try_send(b"\x1b[?1;0c");
+                    replies = None;
+                    break;
+                }
+            }
+        }
+    }
+}
+
 pub struct Terminal {
     grid: Grid,
     columns: Mutex<tokio::sync::SemaphorePermit<'static>>,
@@ -288,14 +320,20 @@ impl Terminal {
             let process = super::platform::Tree::terminal(child)?;
             let reader_grid = output.clone();
             let changed = tx.clone();
+            #[cfg(windows)]
+            let (replies, startup) = std::sync::mpsc::sync_channel(2);
             thread::Builder::new()
                 .name("terminal-output".into())
                 .spawn(move || {
+                    #[cfg(windows)]
+                    let mut handshake = conpty_start(replies);
                     let mut bytes = [0; 8192];
                     while let Ok(n) = reader.read(&mut bytes) {
                         if n == 0 {
                             break;
                         }
+                        #[cfg(windows)]
+                        handshake(&bytes[..n]);
                         let Ok(mut parser) = reader_grid.lock() else {
                             break;
                         };
@@ -308,14 +346,19 @@ impl Terminal {
             thread::Builder::new()
                 .name("terminal-input".into())
                 .spawn(move || {
+                    let mut write =
+                        |bytes: &[u8]| writer.write_all(bytes).and_then(|_| writer.flush());
+                    // Bound the wait for hosts that send no greeting.
+                    #[cfg(windows)]
+                    while let Ok(reply) = startup.recv_timeout(std::time::Duration::from_secs(1)) {
+                        if write(reply).is_err() {
+                            return;
+                        }
+                    }
                     while let Some(input) = rx.blocking_recv() {
                         match input {
                             Input::Bytes(data) => {
-                                if writer
-                                    .write_all(&data)
-                                    .and_then(|_| writer.flush())
-                                    .is_err()
-                                {
+                                if write(&data).is_err() {
                                     break;
                                 }
                             }
@@ -371,6 +414,41 @@ impl Drop for Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn only_the_initial_conpty_queries_get_replies() {
+        let greeting = b"\x1b[6n\x1b[c";
+        for split in 0..=greeting.len() {
+            let (tx, rx) = std::sync::mpsc::sync_channel(2);
+            let mut observe = conpty_start(tx);
+            observe(&greeting[..split]);
+            observe(&greeting[split..]);
+            assert_eq!(rx.try_recv().unwrap(), b"\x1b[1;1R");
+            assert_eq!(rx.try_recv().unwrap(), b"\x1b[?1;0c");
+            observe(greeting);
+            assert_eq!(
+                rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Disconnected)
+            );
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(2);
+        let mut observe = conpty_start(tx);
+        observe(b"\x1b]52;c;?\x07\x1b[6n");
+        assert_eq!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
+        let (tx, rx) = std::sync::mpsc::sync_channel(2);
+        let mut observe = conpty_start(tx);
+        observe(b"\x1b[6n");
+        assert_eq!(rx.try_recv().unwrap(), b"\x1b[1;1R");
+        observe(b"prompt\x1b[c");
+        assert_eq!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
+    }
+
     #[test]
     fn bounded_screen_keeps_modes_and_ignores_clipboard_queries() {
         let size = Size::new(300, 500).unwrap();
@@ -412,7 +490,14 @@ mod tests {
                 .first()
                 .is_some_and(|s| !PathBuf::from(s).ends_with("cmd.exe"))
             {
-                cmd.arg("-NoProfile");
+                cmd.args([
+                    "-NoProfile",
+                    "-NoExit",
+                    "-Command",
+                    "function global:prompt { 'terminal-ready> ' }",
+                ]);
+            } else {
+                cmd.env("PROMPT", "terminal-ready$G ");
             }
             Ok(cmd)
         }
@@ -424,25 +509,51 @@ mod tests {
             .unwrap();
         let mut events = one.changes();
         let mut other = two.changes();
-        one.resize(Size::new(16, 90).unwrap()).unwrap();
         #[cfg(target_os = "macos")]
-        one.send(b"printf '%s-%s\\n' $CHECK_LOGIN terminal\r")
-            .unwrap();
-        #[cfg(windows)]
-        one.send(b"echo hello-terminal\r").unwrap();
+        {
+            one.resize(Size::new(16, 90).unwrap()).unwrap();
+            one.send(b"printf '%s-%s\\n' $CHECK_LOGIN terminal\r")
+                .unwrap();
+        }
         tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            #[cfg(windows)]
+            {
+                for (term, changes) in [(&one, &mut events), (&two, &mut other)] {
+                    while term.read(0, |s| s.contents().contains("terminal-ready>")) != Some(true) {
+                        changes.changed().await.unwrap();
+                        assert_eq!(*changes.borrow(), State::Running);
+                    }
+                }
+                let resized = Size::new(16, 90).unwrap();
+                one.resize(resized).unwrap();
+                while one.read(0, Screen::size) != Some((resized.rows, resized.cols)) {
+                    events.changed().await.unwrap();
+                    assert_eq!(*events.borrow(), State::Running);
+                }
+                one.send(b"echo hello-terminal\r").unwrap();
+            }
             loop {
                 events.changed().await.unwrap();
                 if one.read(0, |s| {
-                    s.size().0.get() == 16 && s.contents().contains("hello-terminal")
+                    #[cfg(windows)]
+                    let output = s
+                        .contents()
+                        .lines()
+                        .any(|line| line.trim() == "hello-terminal");
+                    #[cfg(target_os = "macos")]
+                    let output = s.contents().contains("hello-terminal");
+                    s.size().0.get() == 16 && output
                 }) == Some(true)
                 {
                     break;
                 }
             }
-            assert!(two
-                .read(0, |s| !s.contents().contains("hello-terminal"))
-                .unwrap());
+            {
+                let grid = two.grid.lock().unwrap();
+                assert!(!grid.screen().contents().contains("hello-terminal"));
+                #[cfg(windows)]
+                assert_eq!(grid.screen().size(), (size.rows, size.cols));
+            }
             drop(lifetime);
             events.wait_for(|s| *s == State::Stopped).await.unwrap();
             other.wait_for(|s| *s == State::Stopped).await.unwrap();
