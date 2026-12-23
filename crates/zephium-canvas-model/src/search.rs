@@ -148,6 +148,9 @@ pub struct Group {
     pub across: bool,
     /// It stands over the pages, in all the width.
     pub leads: bool,
+    /// Its rows are cards: one alone says enough, where a line of words wants
+    /// a second.
+    pub cards: bool,
 }
 
 /// How many cards of something to watch stand across this width, and how wide
@@ -356,10 +359,19 @@ fn spread(plan: &SheetPlan, of: Cards, mut y: f32, place: &mut SheetPlace) {
         y = place.foot.last().map_or(y, |r| r.end().y);
     }
     let Breadth { side, columns, .. } = plan.breadth;
-    let mut ends = vec![y + APART - PAD; columns];
-    let left: Vec<usize> = (0..plan.side.len())
+    let mut top = y + APART - PAD;
+    // Cards that stand across have all the width, over the columns: in one of
+    // those they would be too high to stay in the window.
+    let (across, left): (Vec<usize>, Vec<usize>) = (0..plan.side.len())
         .filter(|g| !plan.side[*g].leads)
-        .collect();
+        .partition(|g| plan.side[*g].across);
+    for g in across {
+        let (stands, end) = stand(&plan.side[g], 0., top, width);
+        place.side[g] = stands;
+        y = end;
+        top = end + APART - PAD;
+    }
+    let mut ends = vec![top; columns];
     if let [only] = left[..] {
         let group = &plan.side[only];
         // One alone uses the width.
@@ -819,6 +831,7 @@ mod tests {
             rows: vec![250.; 3],
             across: true,
             leads: true,
+            cards: true,
         };
         plan.side = vec![group(vec![60.; 3]), films];
         let place = sheet(&plan);
@@ -832,6 +845,27 @@ mod tests {
         assert!(place.pages[0].origin.y >= cards[0].end().y);
         // What stands beside the pages stays beside them.
         assert!(place.side[0].1[0].origin.x > place.pages[0].end().x);
+    }
+
+    #[test]
+    fn under_a_thing_films_that_follow_stand_in_one_line_over_the_columns() {
+        let mut plan = plan();
+        plan.cards = Some(Cards {
+            own: 0.,
+            tells: false,
+            first: 3,
+        });
+        let films = Group {
+            rows: vec![250.; 3],
+            across: true,
+            leads: false,
+            cards: true,
+        };
+        plan.side = vec![group(vec![60.; 3]), films];
+        let place = sheet(&plan);
+        let cards = &place.side[1].1;
+        assert!(cards.iter().all(|c| c.origin.y == cards[0].origin.y));
+        assert!(place.side[0].0.origin.y >= cards[0].end().y);
     }
 
     #[test]

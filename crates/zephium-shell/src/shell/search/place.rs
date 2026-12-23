@@ -660,19 +660,22 @@ impl SearchLayer {
         }
         // Films the engine put first stand over the pages, in all the width.
         let films_lead = sheet.films_lead && !beside && !self.is_wall();
-        let others = self.laid.sides.iter();
-        let others = others.filter(|(kind, _)| !(films_lead && *kind == Beside::Clips));
+        // Where there is no column beside the pages, and under a thing, films
+        // stand beside each other.
+        let under_thing = plan.cards.is_some();
+        let films_across = films_lead || under_thing || beside || self.breadth.is_one();
+        let columns = self.laid.sides.iter();
+        let columns = columns.filter(|(kind, _)| !(films_across && *kind == Beside::Clips));
         let side = match plan.cards {
-            Some(_) => self.breadth.column(others.count()),
+            Some(_) => self.breadth.column(columns.count()),
             None => side,
         };
-        // Where there is no column beside the pages, films stand beside each
-        // other under them.
-        let films_across = films_lead || beside || self.breadth.is_one();
-        let film = match (films_lead, films_across) {
-            (true, _) => model::watched(whole).1,
-            (false, true) => model::watched(if beside { model::SLIM } else { list }).1,
-            _ => side.min(model::WATCH),
+        let film = if !films_across {
+            side.min(model::WATCH)
+        } else if films_lead || under_thing {
+            model::watched(whole).1
+        } else {
+            model::watched(if beside { model::SLIM } else { list }).1
         };
         plan.side = self
             .laid
@@ -681,6 +684,7 @@ impl SearchLayer {
             .map(|(kind, count)| Group {
                 across: *kind == Beside::Clips && films_across,
                 leads: *kind == Beside::Clips && films_lead,
+                cards: *kind == Beside::Clips,
                 rows: (0..*count)
                     .filter_map(|i| match kind {
                         Beside::Clips => {

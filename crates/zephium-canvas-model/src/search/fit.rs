@@ -68,7 +68,8 @@ impl Fit {
         if let Some((i, _)) = last.max_by(|a, b| a.1.total_cmp(&b.1)) {
             let rows = &mut self.side[i];
             // Fewer cards in a line are no lower, so they go together.
-            let fewer = *rows > ROWS && !plan.side[i].across;
+            let least = if plan.side[i].cards { 1 } else { ROWS };
+            let fewer = *rows > least && !plan.side[i].across;
             *rows = if fewer { *rows - 1 } else { 0 };
             return true;
         }
@@ -147,6 +148,7 @@ mod tests {
             rows: vec![250.; 3],
             across: true,
             leads,
+            cards: true,
         };
         let mut plan = list();
         plan.side = vec![films(true)];
@@ -160,6 +162,18 @@ mod tests {
         plan.side = vec![films(false)];
         plan.breadth = Breadth::of(600.);
         assert_eq!(fit(&plan, 700.).side, [0]);
+    }
+
+    #[test]
+    fn one_card_stays_in_a_column_that_has_no_room_for_two() {
+        let films = Group {
+            rows: vec![250.; 3],
+            cards: true,
+            ..Group::default()
+        };
+        let mut plan = list();
+        plan.side = vec![films];
+        assert_eq!(fit(&plan, 450.).side, [1]);
     }
 
     fn list() -> SheetPlan {
