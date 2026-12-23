@@ -40,6 +40,13 @@ impl Edit<'_> {
                     Ok((r.get::<_,Option<String>>(0)?,if run{Proof::Run(*id)}else{Proof::Task(*id)},
                         detail(r.get_ref(1)?.as_str()?,&r.get::<_,Option<String>>(4)?.unwrap_or_default(),state),state))
                 }).optional()? else{continue};
+            // An outside question is live data. Withdrawing it must also
+            // remove it from the workspace recap.
+            if state == NeedsYou && self.db.prepare_cached(
+                "SELECT 1 FROM outside_questions WHERE run=?1 OR run=(SELECT run FROM assignments WHERE task=?1)"
+            )?.exists([id.to_string()])? {
+                continue;
+            }
             if let Some(w) = w {
                 event(self.db, &w, source, state, &line, self.now)?;
             }

@@ -117,6 +117,9 @@ impl SearchLayer {
             let name = strip.name.clone();
             return Some((strip.into_any_element(), name));
         }
+        if self.laid.halves.is_some() && !matches!(spot, Spot::Foot(_)) {
+            return self.half_face(spot, shelf, scale, &sight.look);
+        }
         if spot == Spot::Name {
             let mut head = self.head(shelf, scale)?;
             head.icon = head.icon.map(tuned);
@@ -230,7 +233,9 @@ impl SearchLayer {
                 let name = way.name.clone();
                 (way.into_any_element(), name)
             }
-            Spot::Name | Spot::Foot(_) | Spot::Past(_) => return None,
+            Spot::Name | Spot::Foot(_) | Spot::Past(_) | Spot::Half(_) | Spot::Held(..) => {
+                return None;
+            }
         })
     }
 
@@ -239,7 +244,15 @@ impl SearchLayer {
         let look = sight.look;
         let mut out = Vec::new();
         let come = self.arrived(&look);
-        if let Some((corner, place)) = &self.laid.open {
+        if let Some((corner, _)) = self.laid.open.as_ref().filter(|_| self.both().is_some()) {
+            for (at, el) in self.both_things(sight.scale) {
+                let at = self.world(at.translated(*corner));
+                if sight.seen.overlaps(at) {
+                    let el = placed(div(), sight.at(at)).opacity(come).child(el);
+                    out.push(el.into_any_element());
+                }
+            }
+        } else if let Some((corner, place)) = &self.laid.open {
             let facts = self
                 .facts(sight.scale)
                 .map(|facts| facts.fitted(place.facts.size.x, cx))
@@ -301,7 +314,8 @@ impl SearchLayer {
                 continue;
             };
             let seen = match spot {
-                Spot::Past(_) | Spot::Name => 1.,
+                // What was read before stays where it is.
+                Spot::Past(_) | Spot::Name | Spot::Half(_) => 1.,
                 _ => come,
             };
             let acts = self.over == Some(spot) && sight.scale.0 > 0.7 && self.has_hold(spot, to);
@@ -309,7 +323,8 @@ impl SearchLayer {
                 self.wire(placed(div(), sight.at(rect)), spot, id, name, cx)
                     .opacity(seen)
                     .child(face)
-                    .when(acts, |el| el.child(self.actions(spot, id, cx)))
+                    .when(acts, |el| el.child(self.actions(spot, id, to.size.x, cx)))
+                    .children(self.order(spot, sight.scale))
                     .into_any_element(),
             );
         }
@@ -318,28 +333,15 @@ impl SearchLayer {
 
     /// Holds on to what is drawn, so its pictures stay.
     fn hold(&mut self) {
+        if self.laid.halves.is_some() {
+            return self.hold_both();
+        }
         let Some(sheet) = self.sheet().cloned() else {
             return;
         };
-        for page in sheet
-            .pages
-            .iter()
-            .chain(&sheet.voices)
-            .chain(&sheet.about_it)
-        {
-            self.reads.show(&page.url);
-            for url in page.icon.iter().chain(page.picture.iter().map(|p| &p.url)) {
-                self.reads.show(url);
-            }
-        }
-        for shot in &sheet.shots {
-            self.reads.show(&shot.picture.url);
-        }
-        for picture in sheet.clips.iter().filter_map(|c| c.picture.as_ref()) {
-            self.reads.show(&picture.url);
-        }
-        for badge in sheet.badges() {
-            self.reads.show(badge);
+        let shots = sheet.shots.iter().map(|shot| &shot.picture.url);
+        for url in super::pair::small(&sheet).chain(shots) {
+            self.reads.show(url);
         }
     }
 

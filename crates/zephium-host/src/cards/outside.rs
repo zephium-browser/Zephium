@@ -19,6 +19,7 @@ pub use zephium_product::outside::{
     Attachment, Conversation, Entry, Feed, Message, Registration, ResultItem, Review, Selected,
     Session, Settlement, TurnChanges,
 };
+pub use zephium_product::{AnswerError, PersonalAnswer, TaskQuestion};
 
 pub struct Access {
     pub change: bool,
@@ -186,6 +187,26 @@ pub struct Outside {
 
 mod listener;
 impl Outside {
+    /// Task or run in the current space, including work shown in Today.
+    pub async fn question(
+        &self,
+        scope: Scope,
+        task: ResourceId,
+    ) -> Result<Option<TaskQuestion>, Error> {
+        self.product.question(scope, task).await
+    }
+
+    /// Only for a person's explicit reply to the generation they saw.
+    pub async fn answer(
+        &self,
+        scope: Scope,
+        task: ResourceId,
+        question: ResourceId,
+        answer: PersonalAnswer,
+    ) -> Result<(), AnswerError> {
+        self.product.answer(scope, task, question, answer).await
+    }
+
     pub async fn terminal(
         &self,
         key: Session,
