@@ -19,6 +19,8 @@ struct Probe {
     created: Rc<RefCell<Vec<Id>>>,
     /// Pages take the pointer themselves, as live ones do.
     takes: bool,
+    /// Pages are pictures only.
+    small: bool,
 }
 impl Cards for Probe {
     fn label(&self, _: Id) -> SharedString {
@@ -30,6 +32,9 @@ impl Cards for Probe {
     }
     fn paint(&self, _: &CardFrame, _: &mut Window, _: &mut App) {}
     fn page(&self, card: &CardFrame) -> Option<Rect> {
+        (!self.small).then_some(card.bounds)
+    }
+    fn still(&self, card: &CardFrame) -> Option<Rect> {
         Some(card.bounds)
     }
     fn interactive(&self, _: Id) -> bool {
@@ -264,8 +269,20 @@ fn button(x: f32, y: f32, down: bool) -> PlatformInput {
 
 #[test]
 fn a_click_on_a_page_that_cannot_take_it_is_passed_on_and_a_drag_is_not() -> anyhow::Result<()> {
+    // One that is not live yet, and one too small to be.
+    for small in [false, true] {
+        pressed_and_dragged(small)?;
+    }
+    Ok(())
+}
+
+fn pressed_and_dragged(small: bool) -> anyhow::Result<()> {
     let mut cx = HeadlessAppContext::new(gpui_platform::current_text_system());
-    let (canvas, heard) = one_page(&mut cx, Probe::default())?;
+    let probe = Probe {
+        small,
+        ..Default::default()
+    };
+    let (canvas, heard) = one_page(&mut cx, probe)?;
     let presses = |heard: &RefCell<Vec<Intent>>| -> Vec<Point> {
         let heard = heard.borrow();
         heard

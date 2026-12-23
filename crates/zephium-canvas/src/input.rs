@@ -202,6 +202,11 @@ impl Canvas {
             kind,
             button: e.button,
         });
+        let hit = self.scene.cards.hit(point);
+        let still = self.stills.iter().find(|(id, _)| hit == Some(*id));
+        if let Some(&(id, page)) = still {
+            self.press_page(id, page, e);
+        }
         cx.notify();
     }
 

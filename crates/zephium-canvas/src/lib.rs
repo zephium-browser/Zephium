@@ -133,6 +133,11 @@ pub trait Cards: 'static {
     fn page(&self, _card: &CardFrame) -> Option<Rect> {
         None
     }
+    /// The same for a page that is only a picture, being too small to be live.
+    /// A press there is meant for the page all the same.
+    fn still(&self, _card: &CardFrame) -> Option<Rect> {
+        None
+    }
     /// Whether the page on this card has the pointer for itself. Otherwise the
     /// canvas has it there as everywhere.
     fn in_use(&self, _card: Id) -> bool {
@@ -270,6 +275,8 @@ pub struct Canvas {
     scene: Scene,
     visible: Vec<Id>,
     placements: Vec<PagePlacement>,
+    /// Pages seen as pictures only, and where.
+    stills: Vec<(Id, Rect)>,
     prepared: Vec<paint::Prepared>,
     cards: Box<dyn Cards>,
     pub projection: Projection,
@@ -339,6 +346,7 @@ impl Canvas {
             scene,
             visible: Vec::new(),
             placements: Vec::new(),
+            stills: Vec::new(),
             prepared: Vec::new(),
             cards: Box::new(cards),
             images,

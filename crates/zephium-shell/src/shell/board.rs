@@ -378,6 +378,16 @@ impl Cards for Painter {
         (slot.size.x / board.width_of(id) >= least).then_some(slot)
     }
 
+    /// Down to what is followed: then the page can be brought nearer from
+    /// where it lies, and is live on the way.
+    fn still(&self, frame: &CardFrame) -> Option<Rect> {
+        let id = CardId::from(frame.id);
+        let board = self.board.borrow();
+        let page = board.faces.get(&id)?.kind == Kind::Page;
+        let slot = page.then(|| rect(Plan::of(frame).pane))?;
+        (slot.size.x / board.width_of(id) >= FOLLOWED).then_some(slot)
+    }
+
     fn ground(
         &self,
         area: Bounds<Pixels>,

@@ -127,6 +127,7 @@ impl Canvas {
         let mut pages = std::mem::take(&mut self.placements);
         let mut prepared = std::mem::take(&mut self.prepared);
         prepared.reserve(visible.len());
+        self.stills.clear();
         for &id in visible {
             let Some(card) = self.shown(id) else {
                 continue;
@@ -185,6 +186,10 @@ impl Canvas {
                         order: prepared.len(),
                     });
                 }
+            } else if self.travel.is_none()
+                && let Some(slot) = self.cards.still(&frame)
+            {
+                self.stills.push((id, slot));
             }
             let view = if detail != Detail::Full {
                 None
