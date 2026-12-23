@@ -80,6 +80,10 @@ gpui-fast-d3d11 = { path = "vendor/gpui-fast-d3d11" }
 gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
 wry = { path = "vendor/wry" }
 
+# Full seed builds resolve scriptlet resources for every listed host.
+[profile.dev.package.adblock]
+opt-level = 2
+
 [profile.release]
 # Browser chrome should fail terminally on an invariant violation instead of
 # attempting to unwind through native WebView/Objective-C/COM callbacks.

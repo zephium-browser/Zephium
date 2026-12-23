@@ -1,5 +1,5 @@
 //! Host-only PTY. The parser consumes escape sequences locally. It never
-//! answers clipboard queries or sends bytes back on behalf of the person.
+//! answers clipboard queries. Only ConPTY's initial cursor handshake gets a reply.
 use crate::Failure;
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::{
@@ -36,6 +36,22 @@ impl vt100::Callbacks for Signals {
         if self.title.contains("://") || crate::contains_recognized_secret(&self.title) {
             self.title.clear();
         }
+    }
+}
+
+// portable-pty requests INHERIT_CURSOR. Only the initial query can be from
+// ConPTY itself. Never answer a later query from a running program.
+#[cfg(any(windows, test))]
+fn initial_cursor_query(matched: &mut usize, bytes: &[u8]) -> Option<bool> {
+    const QUERY: &[u8] = b"\x1b[6n";
+    let rest = &QUERY[*matched..];
+    if bytes.starts_with(rest) {
+        Some(true)
+    } else if rest.starts_with(bytes) {
+        *matched += bytes.len();
+        None
+    } else {
+        Some(false)
     }
 }
 
@@ -286,15 +302,26 @@ impl Terminal {
             let child = pair.slave.spawn_command(cmd).map_err(|_| Failure::Spawn)?;
             drop(pair.slave);
             let process = super::platform::Tree::terminal(child)?;
+            #[cfg(windows)]
+            let (startup, cursor) = std::sync::mpsc::sync_channel(1);
             let reader_grid = output.clone();
             let changed = tx.clone();
             thread::Builder::new()
                 .name("terminal-output".into())
                 .spawn(move || {
+                    #[cfg(windows)]
+                    let mut handshake = Some((startup, 0));
                     let mut bytes = [0; 8192];
                     while let Ok(n) = reader.read(&mut bytes) {
                         if n == 0 {
                             break;
+                        }
+                        #[cfg(windows)]
+                        if let Some((sender, matched)) = &mut handshake
+                            && let Some(query) = initial_cursor_query(matched, &bytes[..n])
+                        {
+                            let _ = sender.send(query);
+                            handshake = None;
                         }
                         let Ok(mut parser) = reader_grid.lock() else {
                             break;
@@ -308,6 +335,17 @@ impl Terminal {
             thread::Builder::new()
                 .name("terminal-input".into())
                 .spawn(move || {
+                    // A resize can block behind cursor inheritance. Keep both
+                    // resize and keystrokes queued until the console is ready.
+                    #[cfg(windows)]
+                    if cursor.recv_timeout(std::time::Duration::from_secs(2)) == Ok(true)
+                        && writer
+                            .write_all(b"\x1b[1;1R")
+                            .and_then(|_| writer.flush())
+                            .is_err()
+                    {
+                        return;
+                    }
                     while let Some(input) = rx.blocking_recv() {
                         match input {
                             Input::Bytes(data) => {
@@ -372,6 +410,14 @@ impl Drop for Terminal {
 mod tests {
     use super::*;
     #[test]
+    fn cursor_inheritance_accepts_only_the_initial_query_across_pipe_reads() {
+        let mut matched = 0;
+        assert_eq!(initial_cursor_query(&mut matched, b"\x1b["), None);
+        assert_eq!(initial_cursor_query(&mut matched, b"6nmore"), Some(true));
+        assert_eq!(initial_cursor_query(&mut 0, b"prompt\x1b[6n"), Some(false));
+        assert_eq!(initial_cursor_query(&mut 0, b"\x1b]52;?"), Some(false));
+    }
+    #[test]
     fn bounded_screen_keeps_modes_and_ignores_clipboard_queries() {
         let size = Size::new(300, 500).unwrap();
         let mut parser =
@@ -424,17 +470,27 @@ mod tests {
             .unwrap();
         let mut events = one.changes();
         let mut other = two.changes();
-        one.resize(Size::new(16, 90).unwrap()).unwrap();
+        let resized = Size::new(16, 90).unwrap();
+        one.resize(resized).unwrap();
         #[cfg(target_os = "macos")]
         one.send(b"printf '%s-%s\\n' $CHECK_LOGIN terminal\r")
             .unwrap();
         #[cfg(windows)]
-        one.send(b"echo hello-terminal\r").unwrap();
+        {
+            // Require a reply from the shell. Local echo alone cannot pass.
+            let shell = login_shell().unwrap();
+            if PathBuf::from(&shell.get_argv()[0]).ends_with("cmd.exe") {
+                one.send(b"echo hello-^terminal\r").unwrap();
+            } else {
+                one.send(b"echo ('hello-' + 'terminal')\r").unwrap();
+            }
+        }
         tokio::time::timeout(std::time::Duration::from_secs(8), async {
             loop {
                 events.changed().await.unwrap();
                 if one.read(0, |s| {
-                    s.size().0.get() == 16 && s.contents().contains("hello-terminal")
+                    s.size() == (resized.rows, resized.cols)
+                        && s.contents().contains("hello-terminal")
                 }) == Some(true)
                 {
                     break;

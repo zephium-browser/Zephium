@@ -21,6 +21,9 @@ paint order decides what covers a page on both platforms.
 
 `gpui-fast`:
 
+- Use the SVG renderer’s existing Skrifa version for character coverage, fixed
+  pitch and color glyph metadata. Keep the platform limits on COLR versions
+  and bitmap support. This removes the unmaintained ttf-parser from desktop builds.
 - `TextStyle::quantize_glyphs` keeps half-point raster sizes for zooming text
   while retaining fractional line heights, advances and wrapping.
 
