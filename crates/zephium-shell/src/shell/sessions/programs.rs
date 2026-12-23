@@ -98,6 +98,7 @@ impl Shell {
         let Some((_, input, _)) = own.filter(|(id, ..)| *id == question) else {
             let write = self.on_shell(cx, move |s, w, cx| s.write_answer(run, question, w, cx));
             return div()
+                .flex()
                 .child(
                     Button::new("own-answer", "Answer in your own words")
                         .kind(ButtonKind::Bare)

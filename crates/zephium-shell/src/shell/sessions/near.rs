@@ -94,7 +94,7 @@ impl Work {
                     words: words.into(),
                     end,
                     now: live.then_some(turning),
-                    failed: last.status == ItemStatus::Failed && !self.refused.contains(&last.id),
+                    failed: self.broke(last),
                     press: None,
                 })
             })
@@ -406,7 +406,7 @@ impl SessionLayer {
                     s,
                 ))
                 .child(look::words(
-                    format!(":{port}"),
+                    format!("localhost:{port}"),
                     text::small(),
                     1,
                     look.ink.tertiary,
@@ -641,6 +641,8 @@ impl SessionLayer {
                 } => {
                     let lines: Vec<&str> = output_tail.trim_end().lines().collect();
                     let from = lines.len().saturating_sub(WROTE);
+                    let inner = zephium_host::cards::outside::asks::inner(command);
+                    let command = inner.as_ref().unwrap_or(command);
                     let mut shown = vec![format!("$ {command}")];
                     shown.extend(lines[from..].iter().map(|l| (*l).to_owned()));
                     Some(shown.join("\n"))
@@ -772,15 +774,19 @@ fn plan(entries: &[agent::PlanEntry], page: &super::words::Page) -> gpui::Div {
 }
 
 impl Work {
+    /// It did not work, and not because the person said no or nothing was found.
+    fn broke(&self, item: &agent::Item) -> bool {
+        item.status == ItemStatus::Failed && !self.refused.contains(&item.id) && !peeks(item)
+    }
+
     /// What was done between two things it said, in one line.
     pub(super) fn together(&self, items: &[&agent::Item], turning: Turning) -> Step {
         let live = self.works()
             && items
                 .last()
                 .is_some_and(|i| i.status == ItemStatus::Running);
-        let failed =
-            |i: &&agent::Item| i.status == ItemStatus::Failed && !self.refused.contains(&i.id);
-        let failed = items.iter().copied().any(|i| failed(&i));
+        // One that failed on the way, and it went on, is no news here.
+        let failed = items.last().is_some_and(|i| self.broke(i));
         let words = match (live, items) {
             (true, [.., last]) => self.did(last),
             (_, [one]) => self.did(one),
@@ -798,6 +804,11 @@ impl Work {
             press: None,
         }
     }
+}
+
+/// A command that only looks.
+fn peeks(item: &agent::Item) -> bool {
+    matches!(&item.body, agent::ItemBody::Command { command, .. } if super::model::looks(command))
 }
 
 /// "Read 6 files, changed 2 and ran 3 commands".
@@ -829,9 +840,17 @@ fn tally(items: &[&agent::Item]) -> String {
             "searched once",
             "searched {} times",
         ),
+        count_of(
+            items.iter().any(|i| peeks(i)).into(),
+            "looked through the files",
+            "",
+        ),
         count_of(changed.len(), "changed a file", "changed {} files"),
         count_of(
-            count(|a| matches!(a, A::Running)),
+            items
+                .iter()
+                .filter(|i| matches!(i.activity(), A::Running) && !peeks(i))
+                .count(),
             "ran a command",
             "ran {} commands",
         ),

@@ -142,7 +142,7 @@ pub fn read(request: &Request, project: &Path) -> Asks {
             reason,
         } => {
             asks.about = About::Command;
-            asks.exact = command.clone();
+            asks.exact = inner(command).unwrap_or_else(|| command.clone());
             asks.place = Some(cwd.clone()).filter(|c| !c.is_empty());
             let here = asks.place.as_ref().map_or(project, |c| Path::new(c));
             asks.facts = facts(command, here, project);
@@ -500,6 +500,9 @@ fn look(command: &str, here: &Path, project: &Path, deep: u8, note: &mut impl Fn
 /// shell fills in, writes or reads, no program that runs another, and no word
 /// for deleting, sending or fetching anywhere in it.
 fn plain(command: &str) -> bool {
+    if let Some(inner) = inner(command) {
+        return plain(&inner);
+    }
     const RUNS: &[&str] = &[
         "sudo",
         "doas",
@@ -661,12 +664,6 @@ fn plain(command: &str) -> bool {
         return false;
     };
     let name = program(first);
-    // The shell a program puts around every command it runs.
-    if let ("sh" | "bash" | "zsh", [how, inner]) = (name.as_str(), given)
-        && matches!(how.as_str(), "-c" | "-lc")
-    {
-        return plain(inner);
-    }
     let any = |list: &[&str], word: &str| list.contains(&word);
     let code = |w: &String| {
         w.starts_with("--eval") || w.starts_with("--print") || {
@@ -699,6 +696,47 @@ pub fn moves(command: &str) -> bool {
     let (all, _) = split(command);
     let unknown = |part: &Vec<String>| part.first().is_some_and(|w| w.contains('$'));
     all.iter().flatten().any(goes) || all.iter().any(unknown)
+}
+
+/// The command itself, where a program puts the system's own shell around each
+/// one it runs. Only where every sign of it is certain: a shell from anywhere
+/// else, a second word, or anything the outer shell would fill in, and it is
+/// none.
+pub fn inner(command: &str) -> Option<String> {
+    let (shell, rest) = command.trim().split_once(' ')?;
+    let name = [
+        "/bin/",
+        "/usr/bin/",
+        "/usr/local/bin/",
+        "/opt/homebrew/bin/",
+    ]
+    .iter()
+    .find_map(|at| shell.strip_prefix(at))
+    .unwrap_or(shell);
+    let (how, word) = rest.trim_start().split_once(' ')?;
+    if !matches!(name, "sh" | "bash" | "zsh") || !matches!(how, "-c" | "-lc") {
+        return None;
+    }
+    let mut out = String::new();
+    let mut signs = word.trim_start().chars();
+    let mut quote = None;
+    while let Some(c) = signs.next() {
+        match (quote, c) {
+            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('\''), _) => out.push(c),
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(_), '\\') => match signs.next()? {
+                n @ ('$' | '`' | '"' | '\\') => out.push(n),
+                '\n' => return None,
+                n => out.extend(['\\', n]),
+            },
+            (Some(_), '$' | '`' | '!') => return None,
+            (Some(_), _) => out.push(c),
+            (None, c) if c.is_ascii_alphanumeric() || "_./:=@%+,-".contains(c) => out.push(c),
+            (None, _) => return None,
+        }
+    }
+    (quote.is_none() && !out.trim().is_empty()).then_some(out)
 }
 
 fn program(word: &str) -> String {
@@ -867,6 +905,38 @@ fn next(words: &mut Vec<String>, all: &mut Vec<Vec<String>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shell_around_a_command_is_left_out_only_where_nothing_is_lost() {
+        for (command, is) in [
+            ("/bin/zsh -lc 'npm test'", Some("npm test")),
+            ("/bin/zsh -lc ls", Some("ls")),
+            (
+                r#"/bin/zsh -lc "git commit -m 'One \"two\"' -- a.ts""#,
+                Some(r#"git commit -m 'One "two"' -- a.ts"#),
+            ),
+            (
+                r#"/bin/zsh -lc "rg -g '"'!.git'"' x""#,
+                Some("rg -g '!.git' x"),
+            ),
+            (r#"bash -c "a\*b \n""#, Some(r"a\*b \n")),
+            ("bash -c 'echo $HOME'", Some("echo $HOME")),
+            // The outer shell fills it in.
+            (r#"bash -c "echo $HOME""#, None),
+            (r#"bash -c "`id`""#, None),
+            // There is more than what is shown.
+            ("bash -c ls; rm a", None),
+            ("bash -c 'ls' && rm a", None),
+            ("bash -c 'ls' x", None),
+            ("bash -c 'ls", None),
+            ("./bash -c 'ls'", None),
+            ("/tmp/bash -c 'ls'", None),
+            ("bash -x 'ls'", None),
+            ("npm test", None),
+        ] {
+            assert_eq!(inner(command).as_deref(), is, "{command}");
+        }
+    }
     use zephium_agents::{RequestId, RequestOption};
 
     fn known(command: &str) -> Vec<Fact> {
@@ -956,6 +1026,9 @@ mod tests {
             "bash -c 'rm a'",
             "bash -c ls x",
             "bash run.sh",
+            // A shell of the project's own.
+            "./sh -c 'npm test'",
+            "bin/bash -lc 'npm test'",
             "xargs ls",
             "node -e 1",
             "python3 -c pass",

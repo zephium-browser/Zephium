@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use gpui::SharedString;
+use zephium_host::cards::outside::asks as commands;
 use zephium_host::cards::outside::protocol::{
     self as agent, FileChangeKind, Item, ItemBody, ItemStatus, SessionEvent, State, TurnId,
 };
@@ -120,8 +121,18 @@ pub(in crate::shell) fn said(item: &Item) -> String {
         ItemBody::Tool { name, .. } if name == "AskUserQuestion" => return "Asked you".into(),
         _ => return words,
     };
+    if looks(command) {
+        return match item.status {
+            ItemStatus::Running => "Looking through the files",
+            _ => "Looked through the files",
+        }
+        .into();
+    }
     let Some(name) = plain_name(command) else {
-        return words;
+        return match item.status {
+            ItemStatus::Failed => "A command did not work".into(),
+            _ => words,
+        };
     };
     if let Some(errand) = errand(&name) {
         return match item.status {
@@ -139,6 +150,35 @@ pub(in crate::shell) fn said(item: &Item) -> String {
         },
         _ => words,
     }
+}
+
+/// It only looks: every command in it is one that reads and tells.
+pub(super) fn looks(command: &str) -> bool {
+    const LOOKS: &[&str] = &[
+        "cat", "ls", "rg", "grep", "head", "tail", "wc", "nl", "tree", "pwd", "which", "stat",
+        "file", "cd", "command",
+    ];
+    let command = commands::inner(command).unwrap_or_else(|| command.to_owned());
+    let command = command.replace("2>&1", "").replace("2>/dev/null", "");
+    if command.contains(['>', '`', '(']) {
+        return false;
+    }
+    let mut parts = command
+        .split(['&', ';', '|', '\n'])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .peekable();
+    parts.peek().is_some()
+        && parts.all(|part| {
+            let words: Vec<_> = part.split_ascii_whitespace().collect();
+            match words.as_slice() {
+                [_, "--version"] | ["sed", "-n", ..] => !part.contains("-i"),
+                ["git", "status" | "diff" | "log" | "show" | "ls-files" | "rev-parse", ..] => true,
+                ["command", how, ..] => *how == "-v",
+                [name, ..] => LOOKS.contains(name),
+                [] => true,
+            }
+        })
 }
 
 /// What one command that everybody knows is for: while it goes on, once it is
@@ -171,6 +211,7 @@ fn errand(name: &str) -> Option<[&'static str; 3]> {
 /// value, an address or a setting may be private. Where it does several
 /// things, that is said as well.
 fn plain_name(command: &str) -> Option<String> {
+    let command = commands::inner(command).unwrap_or_else(|| command.to_owned());
     let command = command.replace("2>&1", "");
     // Going to a folder and showing less of what comes out do nothing.
     let idle = |p: &&str| {
@@ -205,15 +246,28 @@ fn saying(markdown: &str) -> Option<String> {
     let paragraphs = markdown.rsplit("\n\n").map(str::trim);
     let plain = |p: &&str| p.starts_with(char::is_alphabetic);
     let said = paragraphs.filter(plain).find_map(|p| {
-        let line = p.lines().next()?;
+        let line = &unlinked(p.lines().next()?);
         let ends = line
             .match_indices(['.', '!', '?', ':'])
             .map(|(at, _)| at + 1);
         let mut ends = ends.filter(|at| line[*at..].starts_with(' ') || *at == line.len());
-        ends.next().map(|at| &line[..at])
+        ends.next().map(|at| line[..at].to_owned())
     })?;
     let said = said.trim_end_matches(['.', ':']).replace(['*', '`'], "");
     Some(said.chars().take(96).collect())
+}
+
+/// A link says its words and not where it leads.
+fn unlinked(line: &str) -> String {
+    let (mut out, mut rest) = (String::new(), line);
+    while let Some((before, words, after)) = rest.split_once('[').and_then(|(before, on)| {
+        let (words, on) = on.split_once("](")?;
+        Some((before, words, on.split_once(')')?.1))
+    }) {
+        out.extend([before, words]);
+        rest = after;
+    }
+    out + rest
 }
 
 /// A stretch of a turn, in its order.
@@ -515,6 +569,7 @@ impl Work {
             State::Ready { .. } | State::Stopped(_) => match &self.ended {
                 Some(agent::TurnOutcome::Interrupted) => RunState::Stopped,
                 Some(agent::TurnOutcome::Failed(_)) => RunState::Failed,
+                _ if !self.seen && self.wonders().is_some() => RunState::Waiting,
                 _ => RunState::Done,
             },
         }
@@ -537,10 +592,36 @@ impl Work {
             State::Ready { .. } | State::Stopped(_) => match &self.ended {
                 Some(agent::TurnOutcome::Interrupted) => "Stopped by you".into(),
                 Some(agent::TurnOutcome::Failed(failure)) => self.failed(failure),
+                Some(_) if let Some(question) = self.wonders() => question.into(),
                 Some(_) if !self.seen => "Ready to look at".into(),
                 _ => "Done".into(),
             },
         }
+    }
+
+    /// It ended with a question in its own words and changed nothing: no agent
+    /// says in another way that it waits.
+    fn wonders(&self) -> Option<String> {
+        if !matches!(self.ended, Some(agent::TurnOutcome::Completed)) {
+            return None;
+        }
+        let last = self.items.last()?;
+        let mut turn = self.items.iter().rev().take_while(|i| i.turn == last.turn);
+        if turn.any(|i| matches!(i.body, ItemBody::FileChange { .. })) {
+            return None;
+        }
+        let ItemBody::Agent { markdown } = &self.said()?.body else {
+            return None;
+        };
+        let line = unlinked(markdown.trim().lines().last()?);
+        let line = line.strip_suffix('?')?;
+        let begins = [". ", "! ", "? ", ": "]
+            .iter()
+            .filter_map(|e| line.rfind(e));
+        let begins = begins.max().map_or(0, |at| at + 2);
+        let asks = line[begins..].trim_start_matches(['-', ' ']);
+        let asks = asks.replace(['*', '`'], "");
+        (!asks.is_empty()).then(|| format!("{}?", asks.chars().take(160).collect::<String>()))
     }
 
     /// The thing it is at right now. Where it writes, what it says; where it
@@ -592,6 +673,7 @@ impl Work {
     pub fn failed(&self, failure: &agent::Failure) -> SharedString {
         use agent::Failure as F;
         let who = &self.who;
+        let did = |i: &agent::Item| !matches!(i.body, ItemBody::User { .. });
         match failure {
             F::SignedOut => format!("{who} is signed out. Sign in to it, then try again").into(),
             F::UsageLimit {
@@ -607,6 +689,9 @@ impl Work {
                 format!("{who} on this computer is too old. Update it, then try again").into()
             }
             F::FolderMissing => "Its folder is no longer where it was".into(),
+            F::Exited { .. } if !self.items.iter().any(did) => {
+                format!("{who} quit right after it started").into()
+            }
             F::Exited { .. } => "It ended in the middle. What it did so far is kept".into(),
             F::Storage => "This could not be saved. Is there room on the disk?".into(),
             F::Overloaded => format!("{who} is too busy right now").into(),
@@ -863,6 +948,24 @@ mod tests {
         assert_eq!(name("curl https://a.example; rm -rf dist"), "curl and more");
         assert_eq!(name("npm test 2>&1 | tail -20"), "npm test");
         assert_eq!(name("TOKEN=abc npm test"), "");
+        assert_eq!(name("/bin/zsh -lc 'npm run dev'"), "npm run dev");
+        for command in [
+            "/bin/zsh -lc \"git status --short && rg --files -g '\"'!.git'\"' && cat src/list.ts\"",
+            "cat README.md && command -v tsc && node --version",
+            "sed -n '1,40p' a.ts | head -5",
+        ] {
+            assert!(looks(command), "{command}");
+        }
+        for command in [
+            "cat a > b",
+            "ls; rm a",
+            "command rm a",
+            "sed -i s/a/b/ c",
+            "ls $(rm a)",
+            "",
+        ] {
+            assert!(!looks(command), "{command}");
+        }
     }
 
     #[test]
@@ -872,6 +975,10 @@ mod tests {
         assert_eq!(
             says("I read `a.ts` first. Then the rest.").as_deref(),
             Some("I read a.ts first")
+        );
+        assert_eq!(
+            says("Added `b` in [src/a.ts](/Users/x/src/a.ts:3). It sorts.").as_deref(),
+            Some("Added b in src/a.ts")
         );
         let more = "Three have no date.\n\n```ts\nconst a = 1;\n```\n\nNow I sor";
         assert_eq!(says(more).as_deref(), Some("Three have no date"));

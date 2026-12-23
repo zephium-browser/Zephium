@@ -3,7 +3,10 @@ use serde_json::{json, Value as V};
 
 pub(crate) fn policy(mode: &ModeId) -> Result<(&'static str, &'static str), Failure> {
     match mode.0.as_str() {
-        "ask" => Ok(("on-request", "workspace-write")),
+        // It asks before it changes anything, or runs what does more than look.
+        "ask" => Ok(("untrusted", "workspace-write")),
+        // Free in its folder, and asks for all beyond it.
+        "edits" => Ok(("on-request", "workspace-write")),
         "plan" | "read_only" | "read-only" => Ok(("on-request", "read-only")),
         "full_access" | "full-access" => Ok(("never", "danger-full-access")),
         _ => Err(Failure::Protocol),
@@ -119,6 +122,7 @@ pub(crate) async fn start(
         resume_after_restart: true,
         modes: vec![
             mode("ask", "Ask"),
+            mode("edits", "Edits"),
             mode("plan", "Plan"),
             mode("read_only", "Read only"),
             mode("full_access", "Full access"),
