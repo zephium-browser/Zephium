@@ -29,6 +29,19 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
 
+    async fn see_it_read(&mut self) -> Result<()> {
+        let start = Instant::now();
+        let read = |s: &Shell| s.front.tools.about.is_some();
+        self.within_seconds("page read", 9, read).await?;
+        let about = self.shell.read_with(self.cx, |s, _| {
+            let about = s.front.tools.about.as_ref();
+            about.map(|a| (a.failure, a.questions.len()))
+        })?;
+        let ms = start.elapsed().as_millis();
+        println!("SEEN page read after {ms} ms, {about:?}");
+        Ok(())
+    }
+
     fn wear(&mut self, appearance: Appearance) -> Result<()> {
         // The window hears of it as of any other change, its material too.
         self.update(|_, _, cx| zephium_ui::theme::install(appearance, cx))
@@ -85,14 +98,11 @@ impl<H: Capture> Check<'_, H> {
                 // A page nobody looks at isn't read, so this one still waits.
                 self.stand_for(&name("agent-reads")).await?;
                 self.host()?.borrow_mut().hold_active();
+                self.see_it_read().await?;
+                self.update(|s, w, cx| s.command(Command::Reload, w, cx))?;
+                self.pause(3000).await;
             }
-            let start = Instant::now();
-            let read = |s: &Shell| s.front.tools.about.is_some();
-            let read = self.within_seconds("page read", 9, read).await?;
-            println!(
-                "SEEN page read {read} after {} ms",
-                start.elapsed().as_millis()
-            );
+            self.see_it_read().await?;
             self.stand_for(&name("agent")).await?;
             self.update(|s, w, cx| {
                 s.toggle_talk(w, cx);

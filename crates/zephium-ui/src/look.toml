@@ -470,6 +470,8 @@ menu_rise = 8
 menu_light = 1.1
 # For this long after one menu, the next one takes its place without coming in.
 menu_next = 160
+# What is done sooner than this needs no words for it.
+takes_long = 400
 # How long something that has just changed stays marked.
 fresh = 1100
 # How long the pointer rests on a workspace before a quick look at it opens.

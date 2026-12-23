@@ -24,8 +24,6 @@ pub const PEEK_DELAY: Duration = Duration::from_millis(500);
 /// How long the place of a row of pictures stays empty until they tell their
 /// shapes.
 pub const SHAPES: Duration = Duration::from_millis(1500);
-/// How long reading a page may take before the agent says that it reads.
-pub const READ_LONG: Duration = Duration::from_millis(400);
 
 /// Stiffness and damping of a spring with unit mass.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -12,13 +12,12 @@ use gpui::{
 };
 use std::{rc::Rc, time::Instant};
 use zephium_ui::{
-    motion,
     parts::{
         answer::{citation, Trace},
         inline::{self, InputEvent, TextareaState},
         ButtonKind, Lead, ListRow,
     },
-    tokens::radius,
+    tokens::{motion, radius},
 };
 
 pub(in crate::shell) struct Talk {
@@ -232,7 +231,7 @@ impl Shell {
 
     fn say_if_long(&self, cx: &mut Context<Self>) -> gpui::Task<()> {
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(motion::READ_LONG).await;
+            cx.background_executor().timer(motion::takes_long()).await;
             let _ = this.update(cx, |_, cx| cx.notify());
         })
     }
@@ -859,7 +858,7 @@ impl Shell {
         } else if tools.epoch == 0 && self.page_state(page).is_some_and(|p| !p.loading) {
             Some("This page isn’t ready to read. You can still copy its link.")
         } else if tools.about.is_none() {
-            (t.reads.0.elapsed() >= motion::READ_LONG).then_some("Reading the page…")
+            (t.reads.0.elapsed() >= motion::takes_long()).then_some("Reading the page…")
         } else {
             None
         };
@@ -958,7 +957,7 @@ impl Shell {
                     .px(space::s8())
                     .step(text::body())
                     .text_color(look.ink.secondary)
-                    .child(message),
+                    .child(div().flex_1().min_w_0().child(message)),
             );
         }
         if can_ask && let Some(about) = &tools.about {
