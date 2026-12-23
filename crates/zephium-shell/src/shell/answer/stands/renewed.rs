@@ -40,6 +40,20 @@ impl Renewed {
         at.map_or(1., eased)
     }
 
+    /// The same for a place that got its value while the answer was open.
+    pub(super) fn filled(&mut self, place: impl Hash, says: impl Hash) -> f32 {
+        let on = std::mem::replace(&mut self.on, true);
+        let place = key(place);
+        let new = !self.said.contains_key(&place);
+        let part = self.part(place, says);
+        self.on = on;
+        if new && !on {
+            self.said.entry(key(place)).and_modify(|(_, at)| *at = None);
+            return 1.;
+        }
+        part
+    }
+
     pub(super) fn body(&mut self, place: &str) -> f32 {
         let body = self.body;
         self.part(place, body)

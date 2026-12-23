@@ -319,21 +319,9 @@ impl AnswerLayer {
         let ended = state.is_some();
         let now = state.or_else(|| {
             let mark = creature::small(creature::State::Reads, s.of(size::control_s()));
-            Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(s.at(IN - TRUNK * 2.))
-                    .child(mark)
-                    .child(look::words(
-                        self.step_now()?,
-                        text::lead(),
-                        1,
-                        look.ink.secondary,
-                        s,
-                    ))
-                    .into_any_element(),
-            )
+            let step = self.step_now()?;
+            let step = look::words(step, text::lead(), 1, look.ink.secondary, s);
+            Some(doing(mark, step, s).into_any_element())
         });
         let rooted = now.is_some() && !ended;
         let reads = self.reads_of(q, width, rooted, sight, cx);
@@ -461,16 +449,22 @@ impl AnswerLayer {
     }
 
     /// The same while the answer is being said over it.
-    pub(super) fn still_reads(
-        &mut self,
-        width: f32,
-        sight: &Sight,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let q = self.question.take()?;
-        let reads = self.reads_of(&q, width, false, sight, cx);
-        self.question = Some(q);
-        reads
+    pub(super) fn still_reads(&mut self, on: On, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (s, look) = (on.sight.scale, on.sight.look);
+        let now = on.doc.next.clone().map(|step| {
+            let mark = creature::small(creature::State::Reads, s.of(size::control_s()));
+            let step = look::words(step, text::lead(), 1, look.ink.secondary, s);
+            doing(mark, step, s)
+        });
+        let q = self.question.take();
+        let reads = (q.as_ref()).and_then(|q| self.reads_of(q, on.width, true, on.sight, cx));
+        self.question = q;
+        let both = div()
+            .flex()
+            .flex_col()
+            .children(now)
+            .children(reads.map(|reads| div().pt(s.of(space::s4())).child(reads)));
+        Some(both.into_any_element())
     }
 
     /// The search as it branches out, in a place of its own that moves as one.
@@ -640,7 +634,7 @@ impl AnswerLayer {
                             lines: most,
                             wide: wide - UNDER,
                             drawn: match hit.fate {
-                                Fate::Read => self.pen_at(&hit.url).max(0.001),
+                                Fate::Read => self.pen_at(&hit.found).max(0.001),
                                 _ => 0.,
                             },
                             scale: s,
@@ -701,13 +695,23 @@ impl AnswerLayer {
             return Still::None;
         }
         let own = || hit.picture.clone().map(super::super::parts::still);
-        if hit.card.is_some() {
+        if hit.card.is_some() && !self.shows_nothing(hit) {
             return own().unwrap_or(Still::Coming);
         }
         match self.look_of(&hit.url, cx) {
             Still::None => own().unwrap_or(Still::None),
             look => look,
         }
+    }
+
+    /// Whether a page was read some time ago and there is still nothing to be
+    /// seen of it. No empty plate waits for that.
+    fn shows_nothing(&self, hit: &Hit) -> bool {
+        let lies = |card: &CardId| self.reads.seated.contains(card);
+        let read = self.landed.get(&hit.url).map(Instant::elapsed);
+        hit.fate == Fate::Read
+            && !hit.card.as_ref().is_some_and(lies)
+            && read.is_some_and(|since| since > motion::open() * 12)
     }
 
     /// Whether the canvas draws the page there itself. One that is open and
@@ -726,8 +730,8 @@ impl AnswerLayer {
     }
 
     /// How far the pen has come along what was taken from a page.
-    fn pen_at(&self, url: &str) -> f32 {
-        self.landed.get(url).map_or(1., |at| {
+    fn pen_at(&self, taken: &str) -> f32 {
+        self.landed.get(taken).map_or(1., |at| {
             let part = at.elapsed().as_secs_f32() / motion::pen().as_secs_f32().max(0.001);
             let part = part.clamp(0., 1.);
             // It sets out at once and comes to rest.
@@ -827,6 +831,16 @@ impl AnswerLayer {
             _ => return None,
         })
     }
+}
+
+/// Who is at work and what it does, over the lines that go down from it.
+fn doing(who: impl IntoElement, step: impl IntoElement, s: Scale) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(s.at(IN - TRUNK * 2.))
+        .child(who)
+        .child(step)
 }
 
 fn place(at: Rect, s: Scale) -> Div {

@@ -21,6 +21,8 @@ pub struct Each {
     pub things: Vec<Told>,
     /// Which of them is taken, or how far it is on its way to another.
     pub pick: Option<f32>,
+    /// How far that one has been lifted out of the others.
+    pub taken: f32,
     /// What is true of all of them.
     pub all: Option<AnyElement>,
     /// How many of them stand beside each other.
@@ -94,7 +96,7 @@ impl RenderOnce for Each {
                 rows.push(row.gap_x(s.at(room.between)).gap_y(s.of(space::s12())));
             }
             let at = |row: i16, el: Div| el.min_w_0().col_start(col).row_start(row);
-            let taken = self.pick.map_or(0., |at| 1. - (at - i as f32).abs());
+            let taken = self.pick.map_or(0., |at| 1. - (at - i as f32).abs()) * self.taken;
             let ground = (taken > 0.).then(|| {
                 let ground = lifted(corner, &look).absolute().size_auto();
                 let ground = ground.top(-past).bottom(-past).left(-past).right(-past);

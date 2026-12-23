@@ -23,6 +23,7 @@ mod fact;
 mod foot;
 pub(super) mod glide;
 mod idea;
+mod lines;
 mod note;
 mod parts;
 mod renewed;
@@ -31,6 +32,7 @@ mod sheets;
 mod waits;
 
 use glide::Glide;
+pub(super) use lines::Tables;
 pub(super) use renewed::Renewed;
 
 /// As wide as it stands where there is room, and from where on its things
@@ -64,6 +66,10 @@ struct On<'a> {
 impl On<'_> {
     fn both(&self) -> bool {
         self.width >= BOTH
+    }
+    /// It is still at work on what stands there.
+    fn open(&self) -> bool {
+        self.doc.stands.as_ref().is_some_and(|layout| layout.open)
     }
     fn wide(self, width: f32) -> Self {
         Self { width, ..self }
@@ -227,7 +233,7 @@ impl AnswerLayer {
         };
         self.reads.went.clear();
         let (reads, small) = match layout.stands {
-            Stands::Coming => (self.still_reads(width, sight, cx), Some(vec![])),
+            Stands::Coming => (self.still_reads(on, cx), None),
             _ => (None, self.later(layout, on)),
         };
         // What they moved stands last, and what it changes right under it.
@@ -238,6 +244,8 @@ impl AnswerLayer {
             div().pt(sight.scale.at(NEAR)).child(again)
         });
         let foot = match layout.stands {
+            // Who is at work stands over the pages it reads.
+            Stands::Coming => div().into_any_element(),
             Stands::Fact(_) | Stands::Said => {
                 let foot = self.small_foot(on, window, cx);
                 let foot = div().pt(sight.scale.at(APART)).child(foot);

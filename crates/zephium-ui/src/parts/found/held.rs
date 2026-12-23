@@ -16,6 +16,8 @@ const ROOM: f32 = 11.;
 /// Between an amount and how long it is.
 const NEAR: f32 = 7.;
 const BAR: f32 = 4.;
+/// What an amount takes under its words once it is drawn.
+pub const DRAWN: f32 = NEAR + BAR;
 
 /// What a row says of one of them, over how long that is where it is an amount.
 pub fn cell(said: impl IntoElement, share: Option<f32>, look: &Look, s: Scale) -> Div {

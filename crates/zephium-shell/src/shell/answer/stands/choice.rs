@@ -3,9 +3,9 @@
 //! is room for it, and else one below the other.
 
 use zephium_canvas::model::search::Columns;
-use zephium_host::cards::runs::{spoken, Basis, Hand, Known, Place, Spot, Thing};
+use zephium_host::cards::runs::{spoken, Basis, Hand, Known, Lacking, Place, Spot, Thing};
 use zephium_ui::material::focus_ring;
-use zephium_ui::parts::answer::{Act, Below, Held, Measure, Room, Run};
+use zephium_ui::parts::answer::{Act, Below, Held, HeldRow, Measure, Room, Run, Under};
 use zephium_ui::parts::Tooltip;
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{line, radius, Depth};
@@ -117,6 +117,15 @@ pub(super) fn told(thing: &Thing, at: usize) -> String {
     }
 }
 
+/// The same, or what it will say if a page bears it out. How a line is set
+/// is decided by that, so that it need not change with every value.
+fn will_say(thing: &Thing, at: usize) -> String {
+    match thing.places.get(at).map(|(_, p)| p) {
+        Some(Place::Due(Lacking::Checked(words))) => spoken(words),
+        _ => told(thing, at),
+    }
+}
+
 /// Where a value is from that no page says.
 fn whence(known: &Known) -> Option<&'static str> {
     match known.basis() {
@@ -133,12 +142,20 @@ fn is_figure(said: &str) -> bool {
 }
 
 /// The one row that is drawn: the amounts that lie furthest apart. What costs
-/// nothing has no length, and says enough.
-fn measured_row(rows: &[Vec<String>]) -> Option<usize> {
+/// nothing has no length, and says enough. While values are missing it is the
+/// one that will be drawn, by what is there of it.
+fn measured_row(rows: &[Vec<String>], open: bool) -> Option<usize> {
     let apart = |said: &Vec<String>| {
-        let parts: Vec<f32> = shares(said).into_iter().flatten().collect();
+        let there: Vec<_> = said.iter().filter(|s| !s.is_empty()).cloned().collect();
+        if there.len() < said.len() && !open {
+            return None;
+        }
+        if let [one] = &there[..] {
+            return measured(one).map(|_| ALIKE);
+        }
+        let parts: Vec<f32> = shares(&there).into_iter().flatten().collect();
         let least = parts.iter().copied().fold(1., f32::min);
-        (parts.len() == said.len() && least > 0. && least <= ALIKE).then_some(least)
+        (parts.len() == there.len() && least > 0. && least <= ALIKE).then_some(least)
     };
     let known = rows.iter().enumerate();
     let known = known.filter_map(|(at, said)| Some((at, apart(said)?)));
@@ -152,7 +169,7 @@ impl AnswerLayer {
             let words = match place {
                 Place::Known(known) => spoken(known.words()),
                 Place::Said(words) => spoken(words),
-                Place::Empty => return None,
+                Place::Empty | Place::Due(_) => return None,
             };
             Some(format!("{label}: {words}"))
         });
@@ -263,26 +280,44 @@ impl AnswerLayer {
             false => Below::room(on.width, labels.len()),
         };
         let said: Vec<Vec<String>> = (0..labels.len())
-            .map(|at| things.iter().map(|t| told(t, at)).collect())
+            .map(|at| things.iter().map(|t| will_say(t, at)).collect())
             .collect();
-        let drawn = measured_row(&said);
+        // Which of them lies furthest apart is known once all of them are.
+        let open = on.open();
+        let drawn = measured_row(&said, open);
+        let still = self.settled;
+        let names: Vec<&str> = labels.iter().map(|(label, _)| label.as_str()).collect();
         let mut rows = Vec::with_capacity(labels.len());
-        for ((at, (label, _)), said) in labels.iter().enumerate().zip(&said) {
+        for line in self.tables.now(table, &names, still) {
+            let Some((at, said)) = line.at.and_then(|at| Some((at, said.get(at)?))) else {
+                rows.push(HeldRow {
+                    name: line.name.into(),
+                    cells: vec![],
+                    waits: false,
+                    share: line.share,
+                });
+                continue;
+            };
             let short = |s: &String| s.chars().count() <= FIGURE && !s.trim().contains(' ');
             let figures = said.iter().any(|s| is_figure(s))
                 && said
                     .iter()
                     .all(|s| s.is_empty() || is_figure(s) || short(s));
-            let parts = match drawn == Some(at) {
+            let parts = match drawn == Some(at) && !open {
                 true => shares(said),
                 false => vec![],
             };
             let step = Held::step(figures, &room);
             let cells = things.iter().enumerate().map(|(i, thing)| Measure {
-                said: self.value(thing, (table, at, i), (step, look.ink.primary), on, cx),
+                said: self.value(thing, (table, at, i), (step, look.ink.primary, 1), on, cx),
                 part: parts.get(i).copied().flatten(),
             });
-            rows.push((SharedString::from(label.clone()), cells.collect()));
+            rows.push(HeldRow {
+                name: line.name.into(),
+                cells: cells.collect(),
+                waits: drawn == Some(at) && open,
+                share: line.share,
+            });
         }
         let mut heads = Vec::with_capacity(things.len());
         let mut marks = self.marks_of(things, on).into_iter();
@@ -292,14 +327,10 @@ impl AnswerLayer {
         }
         .into_iter();
         for (i, thing) in things.iter().enumerate() {
-            let choice = (pick == Some(i)).then(|| match chosen {
-                true => "Your pick".into(),
-                false => "My choice".into(),
-            });
             let head = Held::head(
                 named(&thing.name),
                 marks.next().map(Some),
-                choice,
+                chosen_by(pick == Some(i), chosen, open),
                 &room,
                 &look,
                 s,
@@ -313,13 +344,17 @@ impl AnswerLayer {
             heads.push(self.thing(i, &Self::one(thing), head.into_any_element(), on, cx));
         }
         let pick = self.pick_now(pick, table);
-        let grown = self.came(("held", table));
+        let taken = self.taken(table, on);
+        let grown = if open { 0. } else { self.came(("bars", table)) };
+        let settles = Some(self.tables.settling(table, on.width, still));
         if !abreast {
             return Below {
                 heads,
                 rows,
                 pick,
+                taken,
                 grown,
+                settles,
                 room,
                 wide: on.width,
                 scale: s,
@@ -330,7 +365,9 @@ impl AnswerLayer {
             heads,
             rows,
             pick,
+            taken,
             grown,
+            settles,
             room,
             scale: s,
         }
@@ -343,6 +380,15 @@ impl AnswerLayer {
             Some((from, part)) => from as f32 + (i as f32 - from as f32) * part,
             None => i as f32,
         })
+    }
+
+    /// How far the one it takes is lifted out of the others. That is the last
+    /// thing to come: before the values are settled it may be another.
+    pub(super) fn taken(&mut self, table: u16, on: On) -> f32 {
+        match on.open() {
+            true => 0.,
+            false => self.came(("taken", table)),
+        }
     }
 
     /// The site most of what is said of a thing is from.
@@ -366,7 +412,7 @@ impl AnswerLayer {
         &mut self,
         thing: &Thing,
         (table, at, i): (u16, usize, usize),
-        (step, ink): (Step, gpui::Hsla),
+        (step, ink, rows): (Step, gpui::Hsla, usize),
         on: On,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -378,6 +424,11 @@ impl AnswerLayer {
             Place::Known(known) => (known.words(), whence(known)),
             Place::Said(words) => (words.as_slice(), None),
             Place::Empty => (&[][..], None),
+            Place::Due(due) => {
+                self.renewed
+                    .filled(("value", table, label, &thing.name), "");
+                return Self::due(due, (step, rows), on);
+            }
         };
         // What its own page says of it needs no mark in its column.
         let own = Self::speaks_for(thing, on);
@@ -412,7 +463,8 @@ impl AnswerLayer {
                 .into_any_element(),
             None => drawn,
         };
-        let part = self.renewed.part(("value", at, i), spoken(words));
+        let place = ("value", table, label, &thing.name);
+        let part = self.renewed.filled(place, spoken(words));
         let drawn = match part < 1. {
             true => div().opacity(part).child(drawn).into_any_element(),
             false => drawn,
@@ -561,6 +613,18 @@ impl AnswerLayer {
                 acts.enumerate()
                     .map(|(n, act)| act.draw(("reach", i << 4 | n), &look, s)),
             )
+    }
+}
+
+/// Whose choice one of them is. As long as values are missing it is only the
+/// best so far, and the names stand where they will then.
+pub(super) fn chosen_by(picked: bool, theirs: bool, open: bool) -> Under {
+    match (picked, theirs, open) {
+        (true, true, _) => Under::Choice("Your pick".into(), true),
+        (true, false, false) => Under::Choice("My choice".into(), true),
+        (true, false, true) => Under::Choice("Best so far".into(), false),
+        (false, _, true) => Under::Room,
+        (false, _, false) => Under::Nothing,
     }
 }
 
