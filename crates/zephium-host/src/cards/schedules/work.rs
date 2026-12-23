@@ -119,7 +119,7 @@ impl Schedules {
             }
             Doer::Coding { .. } => {
                 if !self.jobs.guests() {
-                    return Err(Refusal::Off);
+                    return Err(Refusal::Said("Outside agents are turned off in Settings"));
                 }
                 let outside = outside.ok_or(Refusal::NotSetUp)?;
                 outside
