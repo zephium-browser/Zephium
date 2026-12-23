@@ -264,6 +264,7 @@ mod tests {
 
     #[test]
     fn successful_first_controller_drains_with_missing_early_or_late_exit_event() {
+        #[derive(Debug)]
         enum Delivery {
             Missing,
             Before,
@@ -283,26 +284,32 @@ mod tests {
             }
             let obligation =
                 BrowserProcessShutdownObligation::new(process, observer.proof()).unwrap();
+            // The console host can outlive cmd. Only Before supplies group
+            // proof before the first poll, so allow time for a recheck.
             let result =
-                wait_for_browser_process_shutdown(vec![obligation], Duration::ZERO, || {
+                wait_for_browser_process_shutdown(vec![obligation], Duration::from_secs(3), || {
                     if matches!(delivery, Delivery::During) {
                         event(&proof, false);
                     }
                 });
-            assert_eq!(result, (true, true));
+            assert_eq!(result, (true, true), "{delivery:?}");
+            if matches!(delivery, Delivery::Missing | Delivery::After) {
+                assert!(observer.is_pending(), "{delivery:?}");
+            }
             if matches!(delivery, Delivery::After) {
                 event(&proof, false);
             }
             assert_eq!(
                 observer.observed_expected_exit(),
-                !matches!(delivery, Delivery::Missing)
+                !matches!(delivery, Delivery::Missing),
+                "{delivery:?}"
             );
         }
     }
 
     #[test]
     fn a_live_handle_or_invalid_event_blocks_shutdown_and_failure_is_unclean() {
-        for invalid in [false, true] {
+        for (delivery, invalid) in [("Failed", false), ("Invalid", true)] {
             let (child, process, observer, proof) = constructed();
             let drain = || {
                 let obligation =
@@ -310,7 +317,7 @@ mod tests {
                         .unwrap();
                 wait_for_browser_process_shutdown(vec![obligation], Duration::ZERO, || {})
             };
-            assert_eq!(drain(), (false, false));
+            assert_eq!(drain(), (false, false), "{delivery} before delivery");
             if invalid {
                 proof.record(BrowserProcessExitEvent::Invalid {
                     expected_process_id: process.id(),
@@ -319,16 +326,16 @@ mod tests {
             } else {
                 event(&proof, true);
             }
-            assert_eq!(drain(), (false, false));
+            assert_eq!(drain(), (false, false), "{delivery} while running");
             end(child);
-            assert_eq!(drain(), (!invalid, false));
+            assert_eq!(drain(), (!invalid, false), "{delivery} after exit");
         }
     }
 
     #[test]
     fn private_erasure_rechecks_the_handle_without_a_second_callback() {
         use zephium_core::{ids::ProfileId, ports::engine::ProfileDataErasureOutcome};
-        for early_event in [false, true] {
+        for (delivery, early_event) in [("Missing", false), ("Before", true)] {
             let temp = tempfile::tempdir().unwrap();
             let root = crate::erasure::canonical_owned_root(&temp.path().join("profiles")).unwrap();
             let profile = ProfileId::generate();
@@ -349,17 +356,19 @@ mod tests {
                 profile,
                 completion,
             );
-            assert!(matches!(
+            assert_eq!(
                 receive.recv_timeout(Duration::from_millis(40)),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-            ));
-            assert!(path.exists());
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+                "{delivery}"
+            );
+            assert!(path.exists(), "{delivery}");
             end(child);
             assert_eq!(
-                receive.recv_timeout(Duration::from_secs(3)).unwrap(),
-                ProfileDataErasureOutcome::Verified
+                receive.recv_timeout(Duration::from_secs(3)),
+                Ok(ProfileDataErasureOutcome::Verified),
+                "{delivery}"
             );
-            assert!(!path.exists());
+            assert!(!path.exists(), "{delivery}");
         }
     }
 }

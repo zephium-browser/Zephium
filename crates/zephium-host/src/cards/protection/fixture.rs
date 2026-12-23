@@ -28,6 +28,15 @@ pub(super) fn stage(root: PathBuf, current: &str, candidate: &str) -> Result<()>
         "../../../../../assets/blocker-seed/v1/catalog.json"
     ))?;
     let lists = catalog["sources"].as_array().unwrap();
+    // The store counts rules before the compiler evaluates conditions.
+    // Keep one active padding rule per list for the navigation and page
+    // matchers. The remaining padding need never compile on desktop.
+    let mut padding = String::from("!#if env_mobile\n");
+    for n in 1..1000 {
+        padding.push_str(&format!("||padding{n}.test^\n"));
+    }
+    padding.push_str("!#endif\n");
+    let comment = format!("! {}\n", "x".repeat(4096));
     let package = |revision: u64, rules: &str| -> Result<_> {
         let mut sources = Vec::new();
         let mut objects = Vec::new();
@@ -56,12 +65,16 @@ pub(super) fn stage(root: PathBuf, current: &str, candidate: &str) -> Result<()>
             } else if id == "easyprivacy" {
                 text.push_str("||googletagmanager.com^\n");
             }
-            for n in 0..1000 {
-                text.push_str(&format!("||padding{n}.{id}.test^\n"));
-            }
+            text.push_str(&format!("||{id}.test^\n"));
+            text.push_str(&padding);
             let count = text.lines().filter(|l| !l.starts_with(['!', '['])).count();
-            while text.len() < 256 * 1024 {
-                text.push_str("! local list padding\n");
+            let min_bytes = match id {
+                "easylist" | "easyprivacy" => 256 * 1024,
+                "ublock-filters" => 128 * 1024,
+                _ => 32 * 1024,
+            };
+            while text.len() < min_bytes {
+                text.push_str(&comment);
             }
             let hash = Sha256::digest(&text);
             let name = hash.iter().map(|b| format!("{b:02x}")).collect::<String>();

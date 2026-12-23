@@ -436,8 +436,8 @@ mod tests {
 
     #[tokio::test]
     async fn refusing_either_native_install_never_commits_the_pair() {
-        for refused in [ProfileId::from(1), ProfileId::from(2)] {
-            let mut run = Run::start(CANDIDATE).await;
+        let mut run = Run::start(CANDIDATE).await;
+        for refused in run.driver.profiles {
             run.driver.installed = None;
             let result = run
                 .driver
@@ -449,10 +449,10 @@ mod tests {
                     }
                 })
                 .await;
-            assert!(result.is_err());
-            assert!(run.driver.installed.is_none());
+            assert!(result.is_err(), "refused {refused:?}");
+            assert!(run.driver.installed.is_none(), "refused {refused:?}");
             run.update().await;
-            assert!(run.driver.installed.is_some());
+            assert!(run.driver.installed.is_some(), "retry after {refused:?}");
         }
     }
 
@@ -532,24 +532,32 @@ mod tests {
 
     #[tokio::test]
     async fn native_rejection_leaves_both_profiles_protected() {
+        use tokio::time::{timeout_at, Instant};
+
         let mut run = Run::start(CANDIDATE).await;
-        timeout(LIMIT, async {
-            run.next().await;
-            let done = run.validation.recv().await.unwrap();
-            done.finish(ContentRuleValidationOutcome::Rejected(
-                zephium_core::blocker::ContentRuleApplyFailure::NativeCompilation,
-            ));
-            let catalog = run.finish().await;
-            assert_eq!(
-                catalog.phase,
-                BlockerCatalogPhase::Failed(BlockerCatalogFailure::Catalog)
-            );
-            for rules in run.installed.read().unwrap().values() {
-                assert!(blocked(rules, OLD) && blocked(rules, BOTH) && !blocked(rules, NEW));
-            }
-        })
-        .await
-        .unwrap();
+        let old = Arc::downgrade(&run.installed.read().unwrap()[&run.driver.profiles[0]]);
+        let deadline = Instant::now() + LIMIT;
+        timeout_at(deadline, run.next())
+            .await
+            .expect("first policy did not wake the driver");
+        let done = timeout_at(deadline, run.validation.recv())
+            .await
+            .expect("candidate did not reach native validation")
+            .unwrap();
+        done.finish(ContentRuleValidationOutcome::Rejected(
+            zephium_core::blocker::ContentRuleApplyFailure::NativeCompilation,
+        ));
+        let catalog = timeout_at(deadline, run.finish())
+            .await
+            .expect("native rejection did not settle");
+        assert_eq!(
+            catalog.phase,
+            BlockerCatalogPhase::Failed(BlockerCatalogFailure::Catalog)
+        );
+        for rules in run.installed.read().unwrap().values() {
+            assert!(Arc::ptr_eq(rules, &old.upgrade().unwrap()));
+            assert!(blocked(rules, OLD) && blocked(rules, BOTH) && !blocked(rules, NEW));
+        }
     }
 
     #[tokio::test]
