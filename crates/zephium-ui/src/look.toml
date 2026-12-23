@@ -500,6 +500,8 @@ card_stays = 480
 # How fast a thing warms under the pointer, and how slowly it cools again.
 warm = 60
 cool = 180
+# A paper that comes up from the edge and becomes a note.
+rise = 480
 # Rows that fold away.
 fold = 220
 # A card, lifted and put down.

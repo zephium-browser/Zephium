@@ -62,7 +62,7 @@ mod hours;
 pub(super) mod keyboard;
 pub(super) mod keys;
 mod lexicon;
-mod library;
+pub(super) mod library;
 mod needs;
 mod passwords;
 pub(super) mod people;

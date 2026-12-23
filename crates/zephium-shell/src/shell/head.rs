@@ -136,7 +136,24 @@ impl Shell {
             // Less than this says nothing.
             let fits = room > size::control_l() * 2.;
             let over = self.session_layer.read(cx).whole.is_some();
-            let name = (fits && !over && self.dock.target() > 0.5).then(|| self.workspace_name());
+            let mut name =
+                (fits && !over && self.dock.target() > 0.5).then(|| self.workspace_name());
+            let pad = space::s8();
+            let step = text::title();
+            // Alone it goes on until just before the field.
+            let mut across = room + space::s16();
+            let mut stands = None;
+            // The words leave as soon as the field begins to open.
+            let quiet = (1. - self.field_part() * 4.).clamp(0., 1.);
+            if let Some(name) = name.as_mut().filter(|_| quiet > 0.) {
+                let whole = Name::seen(name, step, Pixels::MAX, cx).1 + pad * 2.;
+                if let Some((words, el)) = self.standing_short(room, whole, cx) {
+                    // They follow the last word that is seen of it.
+                    let (seen, wide) = Name::seen(name, step, room - words - pad * 2., cx);
+                    (*name, across) = (seen, wide + pad * 2.);
+                    stands = Some(div().flex_none().opacity(beside * quiet).child(el));
+                }
+            }
             if name.is_some() {
                 head = head.bg(cx.look().tone.well.opacity(beside));
             }
@@ -146,11 +163,11 @@ impl Shell {
                 div()
                     .opacity(beside)
                     .min_w_0()
-                    .max_w(room)
-                    .px(space::s8())
+                    .max_w(across)
+                    .px(pad)
                     .py(space::s4())
                     .ml(-space::s2())
-                    .step(text::title())
+                    .step(step)
                     .text_color(cx.look().ink.primary)
                     .child(Name::new(name))
             }));
@@ -164,13 +181,8 @@ impl Shell {
                     )
                     .help_keys("Esc"),
                 );
-            } else if fits && room > size::control_l() * 6. && self.dock.target() > 0.5 {
-                // Where it stands, once there is room for that as well.
-                let stands = self.standing_short(cx);
-                let stands = stands.map(|el| div().flex_none().opacity(beside).child(el));
-                names = names.children(stands);
             }
-            head = head.child(names);
+            head = head.child(names).children(stands);
         }
         let shown = self.top.value().clamp(0., 1.);
         let card = self.front_card().and_then(|id| Some((id, self.card(id)?)));

@@ -248,6 +248,41 @@ pub(super) fn evening(shots: &mut Shots) -> anyhow::Result<()> {
     shots.take("03-today")
 }
 
+/// The words beside a workspace's name, by names of every length.
+pub(super) fn names(shots: &mut Shots) -> anyhow::Result<()> {
+    let names = [
+        "Zephium 2.0",
+        "I want to know how many people read my website without cookies",
+        "Donaudampfschifffahrtsgesellschaftskapitän",
+        "Haushaltsversicherungsunterlagen für die Steuererklärung",
+    ];
+    for (i, name) in names.into_iter().enumerate() {
+        project(shots, name)?;
+        field::pages(shots)?;
+        shots.bench.update(|s, _, cx| {
+            six(s);
+            s.quiet(cx);
+            cx.notify();
+        })?;
+        shots.take(&format!("{i}-asks"))?;
+        if i == 1 {
+            shots.bench.update(|s, w, cx| s.new_field(w, cx))?;
+            shots.film(&format!("{i}-field"), 8)?;
+            shots.bench.update(|s, w, cx| s.field.close(w, cx))?;
+            shots.rest()?;
+        }
+        shots.bench.update(|s, _, cx| {
+            if let Some(pretend) = &mut s.work.pretend {
+                pretend.asks.clear();
+                pretend.jobs.retain(|job| job.title == "Ad blocker");
+            }
+            cx.notify();
+        })?;
+        shots.take(&format!("{i}-ready"))?;
+    }
+    Ok(())
+}
+
 pub(super) fn morning(shots: &mut Shots) -> anyhow::Result<()> {
     for name in ["A flat in Lisbon", "New headphones", "Winter exhibition"] {
         project(shots, name)?;

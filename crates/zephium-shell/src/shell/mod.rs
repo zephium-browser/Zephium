@@ -7,6 +7,7 @@ pub mod ask;
 mod bench;
 #[path = "../host/binding.rs"]
 mod binding;
+mod blank;
 mod board;
 mod camera;
 mod captions;
@@ -427,6 +428,7 @@ pub struct Shell {
     chrome: Chrome,
     focus: FocusHandle,
     field: FieldState,
+    blank: blank::Blank,
     island: island::IslandState,
     companion: companion::Companion,
     voice: voice::VoiceState,
@@ -802,6 +804,7 @@ impl Shell {
             chrome,
             focus: cx.focus_handle(),
             field,
+            blank: blank::Blank::default(),
             side,
             tools: tools::Tools::new(hidden, &pins),
             dock: Spring::new(if empty { 0. } else { 1. }),
@@ -867,6 +870,9 @@ impl Shell {
         shell.focus_canvas(window, cx);
         shell.listen(window, cx);
         shell.connect(window, cx);
+        if shell.store.link.private {
+            shell.wait_in_field(window, cx);
+        }
         if !shell.store.link.private && shell.pages.borrow().main.is_some() {
             shell.browse(
                 zephium_host::contract::Ask::Extension(
@@ -1353,11 +1359,19 @@ impl Shell {
         let ws = &self.store.state.canvas.workspace;
         if ws.day.is_none() && ws.name.is_empty() && ws.hint.is_none() {
             self.switch_workspace(ws.id, window, cx);
-            return;
+            return self.wait_in_field(window, cx);
         }
         let name = String::new();
+        let old = self.workspace();
         self.leave_workspace(window, cx);
-        self.then(m::Ask::Edit(Intent::CreateWorkspace(name)), Self::switched);
+        self.field_for_new(window, cx);
+        self.then(
+            m::Ask::Edit(Intent::CreateWorkspace(name)),
+            move |this, done, window, cx| {
+                this.switched(done, window, cx);
+                this.field_in_new(old, window, cx);
+            },
+        );
     }
     fn select_space(&mut self, space: m::SpaceId, window: &mut Window, cx: &mut Context<Self>) {
         if space == self.store.state.places.space {
@@ -1925,6 +1939,7 @@ impl Shell {
                 }
                 // Supersede the last capture instead of queuing another encoded image.
                 self.decoding.remove(&id);
+                self.board.borrow_mut().media.set_clear(id, false);
                 self.picture_kept(id, bytes.clone(), cx);
                 let limit = self.read_limit.clone();
                 let decode = cx.background_executor().spawn(async move {

@@ -451,6 +451,10 @@ impl Shell {
         });
         let mut rows: Vec<_> = rows.collect();
         self.distinguish(&mut rows, &places.active);
+        // A private window begins with nothing, so it lists nothing.
+        if self.store.link.private && rows.len() == 1 && self.cards().is_empty() {
+            rows.clear();
+        }
         let space = places
             .spaces
             .iter()

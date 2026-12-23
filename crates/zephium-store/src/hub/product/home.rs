@@ -182,6 +182,10 @@ pub(super) fn own_title<'a>(title: &'a str, url: Option<&str>) -> &'a str {
 }
 
 pub(super) fn hint(kind: CardKind, title: &str) -> String {
+    // A note that isn't written yet gives no name.
+    if matches!(kind, CardKind::Note(_)) && title == "Note" {
+        return "New workspace".into();
+    }
     if speaks(title) {
         return zephium_core::work::context::truncate(title.trim(), 1024).0;
     }

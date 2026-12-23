@@ -445,10 +445,14 @@ impl Shell {
 
     fn clear_site(&mut self, origin: PageOrigin, cx: &mut Context<Self>) {
         self.front.site.sure = false;
+        let site = crate::media::site(origin.as_str());
         self.browse_then(
             Ask::Site(SiteAsk::ClearData(origin)),
-            |this, done, cx| match done {
+            move |this, done, cx| match done {
                 Ok(()) => {
+                    if let Some(site) = site {
+                        this.forget_site_pictures(site, cx);
+                    }
                     let view = this.everyday.view.as_ref();
                     let partly = view.is_some_and(|v| v.sites.value.partially_cleared);
                     this.say(

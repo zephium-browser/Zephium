@@ -8,7 +8,6 @@ mod local;
 pub(super) mod models;
 mod quick;
 mod sites;
-mod today;
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -28,7 +27,7 @@ use super::search::Mode;
 use super::{Place, SearchAsked, Shell};
 use crate::model::{CardId, CardKind, Origin, ResourceId, WorkspaceId};
 
-pub use today::civil;
+pub use zephium_host::contract::civil;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
@@ -102,13 +101,18 @@ pub struct FieldState {
     pub(super) rate: Option<(String, zephium_search::InstantAnswer)>,
     pub highlight: usize,
     /// The keyboard chose the row, not the pointer.
-    by_keys: bool,
+    pub by_keys: bool,
     /// What the words would do with the switch the other way.
     other: Option<Pick>,
     /// The offer of an empty workspace that the keyboard or pointer is on.
     pub tile: Option<usize>,
     /// The person is in the field. A menu of it may have the keyboard.
     pub open: bool,
+    /// It is closed and has the keyboard: the first letter opens it.
+    waits: bool,
+    /// A new workspace is on its way. What is typed until it is there is
+    /// meant for it, and not for the one that is still shown.
+    begins: Option<WorkspaceId>,
     /// The search mode chosen with Tab, over the one the words suggest.
     pub mode: Option<Mode>,
     /// Searching or the agent, when chosen over what the words suggest.
@@ -168,6 +172,8 @@ impl FieldState {
             other: None,
             tile: None,
             open: false,
+            waits: false,
+            begins: None,
             mode: None,
             agent: None,
             folded: false,
@@ -216,8 +222,15 @@ impl FieldState {
     pub fn focus(&mut self, window: &mut Window, cx: &mut gpui::App) {
         // Only the open field has an editor to take the keys.
         self.open = true;
+        self.waits = false;
         self.models.open = false;
         self.folded = false;
+        self.input.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    /// Has the keyboard without opening over what lies there.
+    fn wait(&mut self, window: &mut Window, cx: &mut gpui::App) {
+        self.waits = true;
         self.input.update(cx, |s, cx| s.focus(window, cx));
     }
 
@@ -285,10 +298,12 @@ impl FieldState {
         if Some(at) == self.at {
             return;
         }
-        let kept = self
+        let mut kept = self
             .draft(cx)
             .filter(|d| Some(&d.text) != self.address.as_ref());
         self.address = None;
+        let begins = self.begins.take_if(|old| *old != at.workspace);
+        let carried = begins.filter(|_| self.open).and_then(|_| kept.take());
         if let Some(previous) = self.at.replace(at) {
             self.take(previous);
             if let Some(d) = kept {
@@ -296,7 +311,7 @@ impl FieldState {
                 self.drafts.truncate(MAX_FIELD_DRAFTS);
             }
         }
-        let next = self.take(at);
+        let next = carried.or_else(|| self.take(at));
         self.suggestions = None;
         self.rows.clear();
         self.highlight = 0;
@@ -372,6 +387,7 @@ impl Shell {
     ) {
         match event {
             InputEvent::Change => {
+                self.field.waits = false;
                 self.site_typed(window, cx);
                 self.save_field(cx);
                 self.field.folded = false;
@@ -395,9 +411,12 @@ impl Shell {
             }
             InputEvent::PressEnter { .. } => self.accept_field(window, cx),
             InputEvent::Blur => {
+                // It still has the keyboard when only the window lost it.
+                self.field.waits &= self.field.focused(window, cx);
                 self.field.suggestions = None;
                 self.left_field(window, cx);
             }
+            InputEvent::Focus if self.field.waits => {}
             InputEvent::Focus => {
                 self.field.folded = false;
                 self.field.open = true;
@@ -543,6 +562,58 @@ impl Shell {
         self.suggest(cx);
     }
 
+    /// From here on what is typed belongs to the workspace that is coming.
+    pub(super) fn field_for_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.field.open {
+            self.field.close(window, cx);
+        }
+        self.focus_canvas(window, cx);
+        self.field.begins = self.workspace();
+    }
+
+    /// It is there. The one before keeps nothing of what was typed for it.
+    pub(super) fn field_in_new(
+        &mut self,
+        old: Option<WorkspaceId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.field.open && !self.field.text(cx).is_empty() {
+            self.sync_field(window, cx);
+            if let Some(workspace) = old.filter(|old| Some(*old) != self.workspace()) {
+                let place = FieldPlace {
+                    workspace,
+                    page: None,
+                };
+                self.enqueue(crate::model::Ask::Draft(place, String::new()));
+            }
+            self.save_field(cx);
+            self.suggest(cx);
+        }
+        self.field.begins = None;
+        self.wait_in_field(window, cx);
+    }
+
+    /// In a workspace with nothing in it the keyboard is in the field, as in
+    /// a new tab. A private window begins like that.
+    pub(super) fn wait_in_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.place != Place::Canvas
+            || !self.cards().is_empty()
+            || (self.is_today() && !self.store.link.private)
+            || self.field.open
+        {
+            return;
+        }
+        self.field.target = Target::New;
+        self.sync_field(window, cx);
+        if self.field.text(cx).is_empty() {
+            self.field.wait(window, cx);
+        } else {
+            self.focus_canvas(window, cx);
+        }
+        cx.notify();
+    }
+
     /// Writing on the canvas writes in the chosen note, else in the field.
     pub(super) fn type_on_canvas(
         &mut self,
@@ -566,7 +637,9 @@ impl Shell {
             return true;
         }
         let chosen = self.canvas.read(cx).selection.focus.map(CardId::from);
+        // Nor in a note of the workspace they are leaving.
         if let Some(note) = chosen
+            .filter(|_| self.field.begins.is_none())
             .and_then(|id| self.notes.get(&id))
             .map(|v| v.0.clone())
         {
@@ -1067,6 +1140,18 @@ impl Shell {
         }
         // A menu of the field has its own keys.
         if !self.field.focused(window, cx) {
+            return;
+        }
+        if self.field.waits {
+            // Nothing is under the line: these keys are for what lies here.
+            if matches!(key, "up" | "down" | "tab" | "escape") {
+                self.focus_canvas(window, cx);
+                if key != "escape" {
+                    self.walk_offers("down", window, cx);
+                }
+                cx.stop_propagation();
+                window.prevent_default();
+            }
             return;
         }
         let words = self.field.text(cx);

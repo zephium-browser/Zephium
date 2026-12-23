@@ -383,6 +383,11 @@ impl Shell {
     }
 
     /// Goes to one card: framed at a size you can read, centred in the free area.
+    /// The view with this card in the middle.
+    pub(super) fn over_card(&self, card: Rect) -> Camera {
+        camera::fit(card.expand(Point::new(24., 24.)), self.area(), 0.3, 1.)
+    }
+
     pub(super) fn go_to(&mut self, id: CardId, cx: &mut Context<Self>) {
         self.canvas.update(cx, |canvas, _| canvas.touch());
         // A search is shown by its map, never by a card of its own.
@@ -397,7 +402,7 @@ impl Shell {
         let Some(card) = self.card(id).map(|c| c.bounds.rect()) else {
             return;
         };
-        let to = camera::fit(card.expand(Point::new(24., 24.)), self.area(), 0.3, 1.);
+        let to = self.over_card(card);
         self.canvas.update(cx, |c, cx| {
             c.selection.select(canvas_id(id), false);
             c.glide(to, cx);

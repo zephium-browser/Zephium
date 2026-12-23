@@ -1,9 +1,11 @@
 //! A name on one line. Where it is too long it ends between two words.
 
 use gpui::{
-    canvas, App, IntoElement, ParentElement, RenderOnce, ShapedLine, SharedString, Styled,
-    TextAlign, TextRun, TruncateFrom, Window,
+    canvas, App, IntoElement, ParentElement, Pixels, RenderOnce, ShapedLine, SharedString, Styled,
+    TextAlign, TextRun, TextStyle, TruncateFrom, Window, WindowTextSystem,
 };
+
+use super::Step;
 
 /// How much of `words` to keep when only `room` bytes of it fit: whole words,
 /// and no little one at the end that only leads to the next. A first word that
@@ -44,13 +46,33 @@ impl Name {
         Self(name.into())
     }
 
-    fn shaped(name: &SharedString, room: gpui::Pixels, window: &Window, cx: &App) -> ShapedLine {
-        let style = window.text_style();
-        let size = style.font_size.to_pixels(window.rem_size());
+    /// What is seen of a name in this much room, and how wide that is.
+    pub fn seen(name: &SharedString, step: Step, room: Pixels, cx: &App) -> (SharedString, Pixels) {
+        let font = step.font();
+        let style = TextStyle {
+            font_family: font.family,
+            font_features: font.features,
+            font_fallbacks: font.fallbacks,
+            font_weight: font.weight,
+            font_style: font.style,
+            ..Default::default()
+        };
+        let system = WindowTextSystem::new(cx.text_system().clone());
+        let line = Self::shaped(name, room, (&style, step.size), &system, cx);
+        (line.text.clone(), line.width().ceil())
+    }
+
+    fn shaped(
+        name: &SharedString,
+        room: Pixels,
+        (style, size): (&TextStyle, Pixels),
+        system: &WindowTextSystem,
+        cx: &App,
+    ) -> ShapedLine {
         let runs = |words: &SharedString| -> [TextRun; 1] { [style.to_run(words.len())] };
         let shape = |words: SharedString| {
             let runs = runs(&words);
-            window.text_system().shape_line(words, size, &runs, None)
+            system.shape_line(words, size, &runs, None)
         };
         let whole = shape(name.clone());
         // Less than a point over is rounding, not a name too long.
@@ -81,7 +103,12 @@ impl RenderOnce for Name {
             .child(gpui::div().invisible().child(self.0))
             .child(
                 canvas(
-                    move |at, window, cx| Self::shaped(&name, at.size.width, window, cx),
+                    move |at, window, cx| {
+                        let style = window.text_style();
+                        let size = style.font_size.to_pixels(window.rem_size());
+                        let system = window.text_system();
+                        Self::shaped(&name, at.size.width, (&style, size), system, cx)
+                    },
                     |at, line, window, cx| {
                         let high = window.line_height();
                         let _ = line.paint(at.origin, high, TextAlign::Left, None, window, cx);
