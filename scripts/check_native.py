@@ -54,7 +54,7 @@ def fixtures(site, world):
                       document.title = 'MARK ' + permission;
                     }</script>""".replace(b"MARK", world.mark.encode()))
             if self.path == "/workflow":
-                return self.page(b"""<title>Coastal path</title>
+                return self.page(b"""<title>Coastal path</title><style>body{background:#174c42}</style>
                     <button style="width:300px;height:120px" onclick="ask()">Send</button>
                     <script>
                     let count = 0;
