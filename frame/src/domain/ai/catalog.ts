@@ -68,6 +68,11 @@ export const compatiblePresets: readonly CompatiblePreset[] = [
     base: "https://api.orcarouter.ai/v1",
     models: ["openai/gpt-5"],
   },
+  {
+    label: "AIGROW",
+    base: "https://aigrow.gg/v1",
+    models: ["claude-haiku-5.5", "claude-sonnet-5.6"],
+  },
 ];
 
 /** The model's name as the trigger shows it: the mark beside it says the family. */
