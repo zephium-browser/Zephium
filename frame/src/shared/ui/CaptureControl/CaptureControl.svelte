@@ -22,9 +22,8 @@
   } = $props();
   let camera = $derived(capture.camera !== "none");
   let microphone = $derived(capture.microphone !== "none");
-  // Recording is red, as Chrome and Safari draw it; a muted device is not
-  // recording and steps back.
   let live = $derived(capture.camera === "active" || capture.microphone === "active");
+  let showCamera = $derived(live ? capture.camera === "active" : camera);
   let title = $derived(
     [
       camera
@@ -61,7 +60,7 @@
   onpointerdown={(event) => event.stopPropagation()}
   data-zephium-capture-control
 >
-  <Icon icon={camera ? Camera01Icon : Mic01Icon} size={badge ? 10 : 13} />
+  <Icon icon={showCamera ? Camera01Icon : Mic01Icon} size={badge ? 10 : 13} />
   <span class="sr-only">{title}</span>
 </button>
 
