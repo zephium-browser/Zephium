@@ -1,7 +1,7 @@
 import "$styles/global.css";
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { preferences } from "$domain/preferences";
 import AppearanceStage from "./AppearanceStage.svelte";
 
@@ -170,6 +170,29 @@ test("the mode pictures choose the mode by click and by arrow keys", async () =>
   await expect.poll(() => native.settings.appearance).toBe("light");
   await settle();
   await page.screenshot({ path: `${shots}/mode-nord-light-glass.png` });
+});
+
+test("the mode picker mirrors only horizontal arrows in a right-to-left group", async () => {
+  native.settings = { appearance: "dark" };
+  await preferences.init();
+  const screen = await render(AppearanceStage);
+  const modes = screen.getByRole("radiogroup", { name: "Appearance" });
+  modes.element().setAttribute("dir", "rtl");
+  const dark = modes.getByRole("radio", { name: "Dark" });
+  const system = modes.getByRole("radio", { name: "System" });
+  await expect.element(dark).toBeChecked();
+  (dark.element() as HTMLElement).focus();
+
+  for (const [key, next] of [
+    ["{ArrowLeft}", system],
+    ["{ArrowRight}", dark],
+    ["{ArrowDown}", system],
+    ["{ArrowUp}", dark],
+  ] as const) {
+    await userEvent.keyboard(key);
+    await expect.element(next).toBeChecked();
+    await expect.element(next).toHaveFocus();
+  }
 });
 
 test("the mode pictures fit a narrow window", async () => {
