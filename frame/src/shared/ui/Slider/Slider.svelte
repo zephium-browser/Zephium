@@ -70,10 +70,14 @@
   function key(event: KeyboardEvent) {
     if (disabled) return;
     const jump = event.shiftKey ? step * 10 : step;
+    const rtl =
+      (event.key === "ArrowRight" || event.key === "ArrowLeft") &&
+      getComputedStyle(event.currentTarget as HTMLElement).direction === "rtl";
+    const across = rtl ? -1 : 1;
     const moves: Record<string, number> = {
-      ArrowRight: value + jump,
+      ArrowRight: value + jump * across,
       ArrowUp: value + jump,
-      ArrowLeft: value - jump,
+      ArrowLeft: value - jump * across,
       ArrowDown: value - jump,
       PageUp: value + step * 10,
       PageDown: value - step * 10,

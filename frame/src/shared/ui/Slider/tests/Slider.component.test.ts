@@ -29,6 +29,25 @@ test("slider exposes its value and steps from the keyboard", async () => {
   await expect.element(track).toHaveAttribute("aria-valuenow", "1");
 });
 
+test("in RTL only the sideways arrows follow the drawn scale", async () => {
+  const screen = await render(Slider, { label: "Zoom", value: 20, min: 0, max: 40 });
+  screen.container.setAttribute("dir", "rtl");
+  const track = screen.getByRole("slider", { name: "Zoom" });
+  (track.element() as HTMLElement).focus();
+
+  for (const [key, value] of [
+    ["{ArrowRight}", "19"],
+    ["{ArrowLeft}", "20"],
+    ["{ArrowUp}", "21"],
+    ["{ArrowDown}", "20"],
+    ["{Shift>}{ArrowRight}{/Shift}", "10"],
+    ["{PageUp}", "20"],
+  ] as const) {
+    await userEvent.keyboard(key);
+    await expect.element(track).toHaveAttribute("aria-valuenow", value);
+  }
+});
+
 test("typing a value clamps and quantizes it", async () => {
   const oncommit = vi.fn();
   const screen = await render(Slider, {
