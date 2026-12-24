@@ -38,6 +38,9 @@
   </sub>
 </details>
 
+> [!NOTE]
+> **Zephium 2.0 is coming in the next few days.** A complete rebuild featuring a new GPUI-based architecture, a redesigned experience, and much more - evolving into a browser-native agentic workspace. Stay tuned.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/browse-dark.webp" />
