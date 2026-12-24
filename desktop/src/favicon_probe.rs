@@ -90,7 +90,8 @@ fn client(policy: ProbePolicy) -> Option<Client> {
         .retry(reqwest::retry::never())
         .timeout(PROBE_TIMEOUT)
         .connect_timeout(PROBE_TIMEOUT)
-        .pool_max_idle_per_host(0)
+        .pool_max_idle_per_host(1)
+        .pool_idle_timeout(Duration::from_secs(5))
         .user_agent(WORK_USER_AGENT)
         .build()
         .ok()
@@ -198,6 +199,13 @@ async fn answer_page(reply: &CallbackHandle, ticket: u64, fetched: PageFetch) {
     }
 }
 
+async fn rasterize_blocking(bytes: Vec<u8>) -> Option<Vec<u8>> {
+    tokio::task::spawn_blocking(move || rasterize(&bytes))
+        .await
+        .ok()
+        .flatten()
+}
+
 /// The best-first addresses a page declared, one request each until one
 /// decodes, or the engine's own PNG. An address is only ever asked for here,
 /// never sent anything of the page's.
@@ -208,14 +216,17 @@ async fn fetch_page_icon(
 ) -> PageFetch {
     let addresses = match source {
         FaviconPageSource::Encoded(png) => {
-            let rgba = (png.len() <= MAX_ENGINE_ICON_BYTES)
-                .then(|| rasterize(&png))
-                .flatten();
+            let bytes = png.len();
+            let rgba = if bytes <= MAX_ENGINE_ICON_BYTES {
+                rasterize_blocking(png).await
+            } else {
+                None
+            };
             return PageFetch {
                 source: rgba.is_some().then(|| ENGINE_SOURCE.to_owned()),
                 rgba,
                 failed: Vec::new(),
-                bytes: png.len(),
+                bytes,
             };
         }
         FaviconPageSource::Addresses(addresses) => addresses,
@@ -229,7 +240,7 @@ async fn fetch_page_icon(
         match fetch(client, url, MAX_ICON_BYTES, false).await {
             Ok((bytes, _)) => {
                 fetched.bytes += bytes.len();
-                if let Some(rgba) = rasterize(&bytes) {
+                if let Some(rgba) = rasterize_blocking(bytes).await {
                     fetched.rgba = Some(rgba);
                     fetched.source = Some(address);
                     return fetched;
@@ -255,7 +266,7 @@ async fn probe(
         match fetch(client, ico, MAX_ICON_BYTES, false).await {
             Ok((bytes, _)) => {
                 total += bytes.len();
-                if let Some(rgba) = rasterize(&bytes) {
+                if let Some(rgba) = rasterize_blocking(bytes).await {
                     return (Some(rgba), total, ProbeOutcome::Found);
                 }
             }
@@ -281,7 +292,7 @@ async fn probe(
         match fetch(client, candidate, MAX_ICON_BYTES, false).await {
             Ok((bytes, _)) => {
                 total += bytes.len();
-                if let Some(rgba) = rasterize(&bytes) {
+                if let Some(rgba) = rasterize_blocking(bytes).await {
                     return (Some(rgba), total, ProbeOutcome::Found);
                 }
                 outcome = ProbeOutcome::NotAnImage;

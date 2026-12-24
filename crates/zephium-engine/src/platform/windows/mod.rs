@@ -254,6 +254,19 @@ fn take_pwstr_bounded_into(
             // SAFETY: the scan established this initialized prefix and the
             // CoTaskMem owner remains live through conversion.
             let units = unsafe { std::slice::from_raw_parts(pointer, length) };
+            value.clear();
+            if units.iter().all(|&unit| unit < 0x80) {
+                if length > max_utf8_bytes {
+                    return None;
+                }
+                value.try_reserve(length).ok()?;
+                // SAFETY: every unit is < 0x80, so casting each to u8 yields valid UTF-8.
+                unsafe {
+                    let buf = value.as_mut_vec();
+                    buf.extend(units.iter().map(|&unit| unit as u8));
+                }
+                return Some(());
+            }
             let mut utf8_bytes = 0usize;
             for character in char::decode_utf16(units.iter().copied()) {
                 let character = character.unwrap_or(char::REPLACEMENT_CHARACTER);
@@ -262,7 +275,6 @@ fn take_pwstr_bounded_into(
                     return None;
                 }
             }
-            value.clear();
             value.try_reserve(utf8_bytes).ok()?;
             for character in char::decode_utf16(units.iter().copied()) {
                 value.push(character.unwrap_or(char::REPLACEMENT_CHARACTER));

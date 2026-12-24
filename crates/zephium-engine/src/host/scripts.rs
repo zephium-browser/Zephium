@@ -224,6 +224,7 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
   // canvas editors autosave, but nothing here can prove that one did.
   apply(originalAdd, document, ['pointerdown', function(event) {
     if (!event.isTrusted) return;
+    if (!(event.target instanceof HTMLCanvasElement) && shadowRoots.length === 0 && !(event.target instanceof Element && callGetter(shadowRootGetter, event.target))) return;
     try {
       var target = origin(event);
       if (target instanceof HTMLCanvasElement) {
@@ -249,28 +250,32 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
   }
   try {
     wrappedAdd = disguise(originalAdd, function(self, args) {
-      var type = args[0], listener = args[1], options = args[2];
-      if ((self === undefined || self === globalThis) && String(type).toLowerCase() === 'beforeunload' && listener != null) {
-        var capture = captureOption(options);
-        var found = false;
-        for (var i = 0; i < beforeUnload.length; i++) {
-          if (beforeUnload[i][0] === listener && beforeUnload[i][1] === capture) { found = true; break; }
-        }
-        if (!found) {
-          if (beforeUnload.length < MAX_TRACKED) beforeUnload.push([listener, capture]);
-          else incomplete = true;
+      if (self === undefined || self === globalThis) {
+        var type = args[0], listener = args[1], options = args[2];
+        if (listener != null && String(type).toLowerCase() === 'beforeunload') {
+          var capture = captureOption(options);
+          var found = false;
+          for (var i = 0; i < beforeUnload.length; i++) {
+            if (beforeUnload[i][0] === listener && beforeUnload[i][1] === capture) { found = true; break; }
+          }
+          if (!found) {
+            if (beforeUnload.length < MAX_TRACKED) beforeUnload.push([listener, capture]);
+            else incomplete = true;
+          }
         }
       }
       return apply(originalAdd, self, args);
     });
     wrappedRemove = disguise(originalRemove, function(self, args) {
-      var type = args[0], listener = args[1], options = args[2];
       var result = apply(originalRemove, self, args);
-      if ((self === undefined || self === globalThis) && String(type).toLowerCase() === 'beforeunload' && listener != null) {
-        var capture = captureOption(options);
-        for (var i = 0; i < beforeUnload.length; i++) {
-          if (beforeUnload[i][0] === listener && beforeUnload[i][1] === capture) {
-            beforeUnload.splice(i, 1); break;
+      if (self === undefined || self === globalThis) {
+        var type = args[0], listener = args[1], options = args[2];
+        if (listener != null && String(type).toLowerCase() === 'beforeunload') {
+          var capture = captureOption(options);
+          for (var i = 0; i < beforeUnload.length; i++) {
+            if (beforeUnload[i][0] === listener && beforeUnload[i][1] === capture) {
+              beforeUnload.splice(i, 1); break;
+            }
           }
         }
       }

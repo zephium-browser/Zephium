@@ -27,10 +27,44 @@ const MAX_COOKIES: usize = 20_000;
 
 type Key = (String, String, String);
 
+#[derive(Clone, Debug, PartialEq)]
+struct CookieRecord {
+    name: Box<str>,
+    value: Box<str>,
+    domain: Box<str>,
+    path: Box<str>,
+    same_site: &'static str,
+    secure: bool,
+    http_only: bool,
+    session: bool,
+    expiration_date: Option<f64>,
+}
+
+impl CookieRecord {
+    fn to_json(&self) -> Value {
+        let mut value = json!({
+            "name": self.name.as_ref(),
+            "value": self.value.as_ref(),
+            "domain": self.domain.as_ref(),
+            "hostOnly": !self.domain.starts_with('.'),
+            "path": self.path.as_ref(),
+            "secure": self.secure,
+            "httpOnly": self.http_only,
+            "sameSite": self.same_site,
+            "session": self.session,
+            "storeId": "0",
+        });
+        if let Some(expires) = self.expiration_date {
+            value["expirationDate"] = json!(expires);
+        }
+        value
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Watch {
     observer: RefCell<Option<Retained<Observer>>>,
-    snapshot: RefCell<Option<HashMap<Key, Value>>>,
+    snapshot: RefCell<Option<HashMap<Key, CookieRecord>>>,
     timer: RefCell<Option<Retained<NSTimer>>>,
 }
 
@@ -116,7 +150,7 @@ fn compare(shared: &Rc<Shared>) {
         if shared.cookies.observer.borrow().is_none() {
             return;
         }
-        let current: HashMap<Key, Value> = unsafe { cookies.as_ref() }
+        let current: HashMap<Key, CookieRecord> = unsafe { cookies.as_ref() }
             .iter()
             .take(MAX_COOKIES)
             .map(|cookie| describe(&cookie))
@@ -133,7 +167,7 @@ fn compare(shared: &Rc<Shared>) {
     unsafe { store(shared).getAllCookies(&done) };
 }
 
-fn describe(cookie: &NSHTTPCookie) -> (Key, Value) {
+fn describe(cookie: &NSHTTPCookie) -> (Key, CookieRecord) {
     let name = cookie.name().to_string();
     let domain = cookie.domain().to_string();
     let path = cookie.path().to_string();
@@ -147,25 +181,27 @@ fn describe(cookie: &NSHTTPCookie) -> (Key, Value) {
         Some(_) => "no_restriction",
         None => "unspecified",
     };
-    let mut value = json!({
-        "name": name,
-        "value": cookie.value().to_string(),
-        "domain": domain,
-        "hostOnly": !domain.starts_with('.'),
-        "path": path,
-        "secure": cookie.isSecure(),
-        "httpOnly": cookie.isHTTPOnly(),
-        "sameSite": same_site,
-        "session": cookie.isSessionOnly(),
-        "storeId": "0",
-    });
-    if let Some(expires) = cookie.expiresDate() {
-        value["expirationDate"] = json!(expires.timeIntervalSince1970());
-    }
-    ((name, domain, path), value)
+    let record = CookieRecord {
+        name: name.clone().into_boxed_str(),
+        value: cookie.value().to_string().into_boxed_str(),
+        domain: domain.clone().into_boxed_str(),
+        path: path.clone().into_boxed_str(),
+        same_site,
+        secure: cookie.isSecure(),
+        http_only: cookie.isHTTPOnly(),
+        session: cookie.isSessionOnly(),
+        expiration_date: cookie
+            .expiresDate()
+            .map(|expires| expires.timeIntervalSince1970()),
+    };
+    ((name, domain, path), record)
 }
 
-fn deliver(shared: &Rc<Shared>, previous: &HashMap<Key, Value>, current: &HashMap<Key, Value>) {
+fn deliver(
+    shared: &Rc<Shared>,
+    previous: &HashMap<Key, CookieRecord>,
+    current: &HashMap<Key, CookieRecord>,
+) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |elapsed| elapsed.as_secs_f64());
@@ -194,15 +230,15 @@ fn deliver(shared: &Rc<Shared>, previous: &HashMap<Key, Value>, current: &HashMa
 }
 
 fn changes<'a>(
-    previous: &'a HashMap<Key, Value>,
-    current: &'a HashMap<Key, Value>,
+    previous: &'a HashMap<Key, CookieRecord>,
+    current: &'a HashMap<Key, CookieRecord>,
     now: f64,
-) -> Vec<(&'a Value, bool, &'static str)> {
+) -> Vec<(&'a CookieRecord, bool, &'static str)> {
     let mut changes = Vec::new();
     for (key, old) in previous {
         match current.get(key) {
             None => {
-                let expired = old["expirationDate"].as_f64().is_some_and(|at| at <= now);
+                let expired = old.expiration_date.is_some_and(|at| at <= now);
                 changes.push((old, true, if expired { "expired" } else { "explicit" }));
             }
             Some(new) if new != old => {
@@ -221,7 +257,7 @@ fn changes<'a>(
 }
 
 fn deliver_changes(
-    changes: &[(&Value, bool, &str)],
+    changes: &[(&CookieRecord, bool, &str)],
     permission: Option<&WKWebExtensionPermission>,
     has_permission: impl FnOnce(&WKWebExtensionPermission) -> bool,
     mut has_access: impl FnMut(&NSURL) -> bool,
@@ -231,17 +267,14 @@ fn deliver_changes(
         return;
     }
     for (cookie, removed, cause) in changes {
-        let host = cookie["domain"]
-            .as_str()
-            .unwrap_or("")
-            .trim_start_matches('.');
-        let path = cookie["path"].as_str().unwrap_or("/");
+        let host = cookie.domain.trim_start_matches('.');
+        let path = cookie.path.as_ref();
         let Some(url) = NSURL::URLWithString(&NSString::from_str(&format!("https://{host}{path}")))
         else {
             continue;
         };
         if has_access(&url) {
-            emit(json!([{ "removed": removed, "cookie": cookie, "cause": cause }]));
+            emit(json!([{ "removed": removed, "cookie": cookie.to_json(), "cause": cause }]));
         }
     }
 }
@@ -253,10 +286,19 @@ mod tests {
     #[test]
     fn cookie_snapshot_changes_require_resolved_and_granted_permission() {
         let key = ("session".into(), ".example.test".into(), "/".into());
-        let old =
-            json!({"name": "session", "domain": ".example.test", "path": "/", "value": "old"});
+        let old = CookieRecord {
+            name: "session".into(),
+            value: "old".into(),
+            domain: ".example.test".into(),
+            path: "/".into(),
+            same_site: "unspecified",
+            secure: false,
+            http_only: false,
+            session: true,
+            expiration_date: None,
+        };
         let mut new = old.clone();
-        new["value"] = json!("new");
+        new.value = "new".into();
         let previous = HashMap::from([(key.clone(), old.clone())]);
         let current = HashMap::from([(key, new.clone())]);
         let changes = changes(&previous, &current, 1.0);
@@ -296,8 +338,8 @@ mod tests {
             assert_eq!(
                 emitted,
                 vec![
-                    json!([{"removed": true, "cookie": old, "cause": "overwrite"}]),
-                    json!([{"removed": false, "cookie": new, "cause": "explicit"}]),
+                    json!([{"removed": true, "cookie": old.to_json(), "cause": "overwrite"}]),
+                    json!([{"removed": false, "cookie": new.to_json(), "cause": "explicit"}]),
                 ]
             );
             deliver_changes(

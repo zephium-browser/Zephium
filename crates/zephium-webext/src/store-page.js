@@ -163,10 +163,14 @@
       }
     }
     if (state !== null) {
-      const anchor = place();
-      if (anchor) {
-        if (host === null) build();
-        if (call(parent, host, []) !== anchor) call(append, anchor, [host]);
+      const currentParent = host ? call(parent, host, []) : null;
+      const keepExisting = currentParent && call(rects, currentParent, []).length > 0;
+      if (!keepExisting) {
+        const anchor = place();
+        if (anchor) {
+          if (host === null) build();
+          if (call(parent, host, []) !== anchor) call(append, anchor, [host]);
+        }
       }
     }
     render();
@@ -197,8 +201,20 @@
     return state === null ? '?' : '';
   };
 
+  let scheduled = false;
+  const scheduleUpdate = () => {
+    if (scheduled) return;
+    scheduled = true;
+    const raf = globalThis.requestAnimationFrame;
+    if (typeof raf === 'function') {
+      raf(() => { scheduled = false; update(); });
+    } else {
+      later(() => { scheduled = false; update(); }, 16);
+    }
+  };
+
   Object.defineProperty(window, key, {value: freeze({show, poll})});
-  call(observe, new Observer(update), [document, {childList: true, subtree: true}]);
+  call(observe, new Observer(scheduleUpdate), [document, {childList: true, subtree: true}]);
   update();
   if (post) call(post, handler, ['ready']);
 })();

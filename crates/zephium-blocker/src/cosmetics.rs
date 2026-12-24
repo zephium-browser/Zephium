@@ -410,7 +410,9 @@ impl CosmeticPolicy {
             for list in [&rule.include, &rule.exclude] {
                 if list.len() > MAX_SCOPE_DOMAINS
                     || list.windows(2).any(|p| p[0] >= p[1])
-                    || list.iter().any(|d| normalize_domain(d).as_ref() != Some(d))
+                    || list.iter().any(|d| {
+                        !is_normalized_ascii_domain(d) && normalize_domain(d).as_ref() != Some(d)
+                    })
                 {
                     return Err(CosmeticError::InvalidPolicy);
                 }
@@ -735,7 +737,25 @@ fn within(host: &str, domain: &str) -> bool {
             .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
+fn is_normalized_ascii_domain(domain: &str) -> bool {
+    !domain.is_empty()
+        && domain.len() <= 253
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && !label.starts_with("xn--")
+        })
+}
+
 fn normalize_domain(domain: &str) -> Option<String> {
+    if is_normalized_ascii_domain(domain) {
+        return Some(domain.to_owned());
+    }
     let host = idna::domain_to_ascii(domain).ok()?.to_ascii_lowercase();
     if host.is_empty()
         || host.len() > 253
