@@ -1939,6 +1939,22 @@ fn validate_engine_windows_agent_context_boundary(
     }
 
     let adapter = compact(adapter);
+    let page_print_guard =
+        ".with_initialization_script_for_main_only(crate::PAGE_PRINT_DENY_SCRIPT,false)";
+    let guarded_builder = format!(
+        ".with_browser_accelerator_keys(false){page_print_guard}.with_default_context_menus(false)"
+    );
+    let installs_guard = adapter
+        .split_once("letmutbuilder=WebViewBuilder::new()")
+        .and_then(|(_, builder)| builder.split_once("letview=builder.build_as_child(parent)"))
+        .is_some_and(|(builder, _)| builder.contains(&guarded_builder));
+    if !installs_guard || adapter.matches(page_print_guard).count() != 1 {
+        return Err(
+            "production Windows agent-context adapter must install the page print guard exactly once"
+                .to_owned(),
+        );
+    }
+    let adapter_without_page_print_guard = adapter.replace(page_print_guard, "");
     for required in [
         "with_url(\"about:blank\")",
         "with_visible(false)",
@@ -2092,7 +2108,7 @@ fn validate_engine_windows_agent_context_boundary(
     }
 
     for (label, source) in [
-        ("adapter", adapter.as_str()),
+        ("adapter", adapter_without_page_print_guard.as_str()),
         ("navigation gate", navigation.as_str()),
         ("host", host.as_str()),
     ] {
@@ -15076,6 +15092,17 @@ mod tests {
             adapter.replace(
                 "|_, core| crate::reputation::configure(core)",
                 "|_, _| Ok(())",
+            ),
+            adapter.replace(
+                ".with_initialization_script_for_main_only(crate::PAGE_PRINT_DENY_SCRIPT, false)",
+                ".with_initialization_script_for_main_only(\"window.print = () => {};\", false)",
+            ),
+            format!(
+                "{adapter}\n.with_initialization_script_for_main_only(\"window.print = () => {{}};\", false);"
+            ),
+            adapter.replace(
+                ".with_initialization_script_for_main_only(crate::PAGE_PRINT_DENY_SCRIPT, false)",
+                "// .with_initialization_script_for_main_only(crate::PAGE_PRINT_DENY_SCRIPT, false)",
             ),
             format!("{adapter}\nsuper::extensions::add();"),
             format!("{adapter}\nwith_browser_extension_startup_gate();"),

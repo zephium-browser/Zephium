@@ -1554,13 +1554,6 @@ fn attest_profile(
 }
 
 /// Builds one initially hidden selected-profile or automation WebView2.
-///
-/// The only initial document is `about:blank`. No page-world script, IPC
-/// handler, popup callback, generic native bridge, selector, or model-facing
-/// program is installed. The semantic program is installed lazily only in a
-/// native-proven non-universal isolated world. Network navigation remains
-/// denied until the host arms one exact operation and attaches its native
-/// content policy.
 #[expect(
     clippy::too_many_arguments,
     reason = "Native construction independently attests parent, viewport, environment, profile, storage, deadline and callbacks."
@@ -1889,6 +1882,7 @@ where
         .with_page_close_policy(PageClosePolicy::Ignore)
         .with_additional_browser_args(crate::network::browser_arguments())
         .with_browser_accelerator_keys(false)
+        .with_initialization_script_for_main_only(crate::PAGE_PRINT_DENY_SCRIPT, false)
         .with_default_context_menus(false)
         .with_environment(environment.clone());
     if work_navigation.is_none() {
