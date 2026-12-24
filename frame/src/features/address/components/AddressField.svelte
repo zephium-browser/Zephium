@@ -119,7 +119,7 @@
   });
   let placeholder = $derived(
     activeContent === "extension_owned"
-      ? "Extension page — enter an address to open a new tab"
+      ? m.address_extension_page_placeholder()
       : m.ui_enter_an_address(),
   );
   let zoom = $derived(tabs.activeTab()?.zoom ?? null);
@@ -513,14 +513,14 @@
       class="mt-2 w-full"
       pending={webext.isInstalling()}
       data-extension-store-install
-      title="Install this extension in Zephium"
+      title={m.webext_store_install_title()}
       onclick={() => {
         const id = tabs.activeId();
         if (id !== null) void webext.prepare(id);
       }}
     >
       {webext.isPreparing()
-        ? "Preparing…"
+        ? m.webext_store_preparing()
         : webext.isInstalling()
           ? m.webext_store_installing()
           : m.webext_store_install()}

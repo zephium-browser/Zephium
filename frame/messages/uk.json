@@ -4028,5 +4028,12 @@
   "mini_open_in_main_hint": "Перенести цю сторінку в Zephium як вкладку",
   "mini_choose_space": "Вибрати простір",
   "command_mini_open_in_main": "Відкрити міні-вікно в Zephium",
-  "command_mini_keep_on_top": "Міні-вікно поверх інших вікон"
+  "command_mini_keep_on_top": "Міні-вікно поверх інших вікон",
+  "window_maximize_or_restore": "Maximize or restore",
+  "sidebar_resize": "Resize sidebar",
+  "split_position": "Split position",
+  "split_group": "Split group",
+  "address_extension_page_placeholder": "Extension page — enter an address to open a new tab",
+  "webext_store_install_title": "Install this extension in Zephium",
+  "webext_store_preparing": "Preparing…"
 }

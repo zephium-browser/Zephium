@@ -4028,5 +4028,12 @@
   "mini_open_in_main_hint": "將此頁面以分頁移入 Zephium",
   "mini_choose_space": "選擇空間",
   "command_mini_open_in_main": "在 Zephium 中開啟迷你視窗",
-  "command_mini_keep_on_top": "讓迷你視窗保持在最上層"
+  "command_mini_keep_on_top": "讓迷你視窗保持在最上層",
+  "window_maximize_or_restore": "Maximize or restore",
+  "sidebar_resize": "Resize sidebar",
+  "split_position": "Split position",
+  "split_group": "Split group",
+  "address_extension_page_placeholder": "Extension page — enter an address to open a new tab",
+  "webext_store_install_title": "Install this extension in Zephium",
+  "webext_store_preparing": "Preparing…"
 }
