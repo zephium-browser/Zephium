@@ -401,8 +401,9 @@ impl Shell {
                 can_go_back,
                 can_go_forward,
             } => {
-                self.items.set_nav_flags(id, can_go_back, can_go_forward);
-                self.project_tab(id);
+                if self.items.set_nav_flags(id, can_go_back, can_go_forward) {
+                    self.project_tab(id);
+                }
             }
             EngineEvent::NativeTabOpened {
                 id,

@@ -910,11 +910,16 @@ impl Items {
         }
     }
 
-    pub fn set_nav_flags(&mut self, id: ItemId, can_go_back: bool, can_go_forward: bool) {
-        if let Some(tab) = self.tab_mut(id) {
-            tab.can_go_back = can_go_back;
-            tab.can_go_forward = can_go_forward;
+    pub fn set_nav_flags(&mut self, id: ItemId, can_go_back: bool, can_go_forward: bool) -> bool {
+        let Some(tab) = self.tab_mut(id) else {
+            return false;
+        };
+        if tab.can_go_back == can_go_back && tab.can_go_forward == can_go_forward {
+            return false;
         }
+        tab.can_go_back = can_go_back;
+        tab.can_go_forward = can_go_forward;
+        true
     }
 }
 
