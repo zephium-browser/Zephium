@@ -75,14 +75,24 @@ struct State {
     material_restored: bool,
 }
 impl State {
+    fn window_height(&self, placement: geometry::Placement) -> f64 {
+        if self.model.switcher.is_some() {
+            placement.height(f64::INFINITY)
+        } else {
+            placement.height(self.content_height)
+        }
+    }
+
+    fn current_size(&self) -> Option<(f64, f64)> {
+        let placement = self.placement?;
+        Some((placement.width, self.window_height(placement)))
+    }
+
     /// A new presentation never inherits an action still awaiting settlement.
     /// A disposition that never reaches the launcher, such as one the ledger
     /// drops as a duplicate, would otherwise refuse every later action.
     fn begin(&mut self) {
         self.pending = None;
-        if self.model.switcher.is_some() {
-            self.content_height = geometry::INITIAL_HEIGHT;
-        }
         self.model.search();
     }
     /// Holds the launcher for one action until it settles, so a second one
@@ -281,9 +291,6 @@ impl Overlay {
             {
                 let mut state = this.state();
                 state.pending = None;
-                if state.model.switcher.is_some() {
-                    state.content_height = geometry::INITIAL_HEIGHT;
-                }
                 if mini {
                     state.model.edit_mini(tab, url);
                 } else {
@@ -306,7 +313,6 @@ impl Overlay {
                 let mut state = this.state();
                 state.pending = None;
                 state.model.show_switcher(snapshot);
-                state.content_height = f64::INFINITY;
             }
             if opening {
                 this.cancel_search(old);
@@ -792,7 +798,7 @@ impl Overlay {
             return;
         };
         let placement = self.placement(work.width, work.height);
-        let height = placement.height(self.state().content_height);
+        let height = self.state().window_height(placement);
         crate::panel::place(
             &self.window,
             work.left + placement.x,
@@ -838,7 +844,7 @@ impl Overlay {
             f64::from(work.size.width) / scale,
             f64::from(work.size.height) / scale,
         );
-        let height = placement.height(self.state().content_height);
+        let height = self.state().window_height(placement);
         // Windows rescales a window that lands on a display of another scale,
         // so it moves first and is then sized in that display's own units.
         // Sized in the previous display's units, its viewport and clip were
@@ -877,14 +883,9 @@ impl Overlay {
     }
     #[cfg(target_os = "windows")]
     fn resize_windows(&self) {
-        let (placement, content) = {
-            let state = self.state();
-            (state.placement, state.content_height)
-        };
-        let Some(placement) = placement else {
+        let Some((width, height)) = self.state().current_size() else {
             return;
         };
-        let height = placement.height(content);
         let scale = self.window.scale_factor().unwrap_or(1.0);
         if self
             .window
@@ -896,26 +897,17 @@ impl Overlay {
         // Chromium has painted the target content in a stable viewport. Commit
         // one clip change: independently animating DWM's material here exposes
         // a trailing band after the DOM has already moved its footer.
-        let _ = self
-            .window
-            .set_size(LogicalSize::new(placement.width, height));
+        let _ = self.window.set_size(LogicalSize::new(width, height));
     }
     #[cfg(not(target_os = "windows"))]
     fn resize(&self) {
-        let (placement, content) = {
-            let state = self.state();
-            (state.placement, state.content_height)
-        };
-        let Some(placement) = placement else {
+        let Some(size) = self.state().current_size() else {
             return;
         };
-        let height = placement.height(content);
         #[cfg(target_os = "macos")]
-        crate::panel::set_height(&self.window, height);
+        crate::panel::set_height(&self.window, size.1);
         #[cfg(not(target_os = "macos"))]
-        let _ = self
-            .window
-            .set_size(LogicalSize::new(placement.width, height));
+        let _ = self.window.set_size(LogicalSize::new(size.0, size.1));
     }
 }
 /// Slightly longer than the shapes' own settle, so the window never shrinks
@@ -1250,6 +1242,31 @@ mod action_barrier_tests {
             #[cfg(target_os = "windows")]
             material_restored: false,
         }
+    }
+
+    #[test]
+    fn switching_tabs_preserves_the_last_launcher_height() {
+        let mut state = presented();
+        let measured = 317.0;
+        assert_ne!(measured, geometry::INITIAL_HEIGHT);
+        state.content_height = measured;
+        let switcher = geometry::Placement::switcher(1440.0, 875.0, 0.0, 6);
+        state.placement = Some(switcher);
+        state.model.show_switcher(zephium_ipc::TabSwitcherState {
+            session_id: "1".into(),
+            window_id: "window".into(),
+            entries: Vec::new(),
+            selected: 0,
+            keyboard: true,
+        });
+        assert_eq!(
+            state.current_size(),
+            Some((switcher.width, switcher.height(f64::INFINITY)))
+        );
+        state.begin();
+        let launcher = geometry::Placement::new(1440.0, 875.0, 0.0);
+        state.placement = Some(launcher);
+        assert_eq!(state.current_size(), Some((launcher.width, measured)));
     }
 
     #[test]
