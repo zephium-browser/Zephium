@@ -246,7 +246,7 @@ export class ListMotion {
 
     const present = new Set<string>();
     let shared = 0;
-    const moves: [HTMLElement, number, number][] = [];
+    const moves: [HTMLElement, DOMRect, number, number][] = [];
     const fresh: [string, HTMLElement][] = [];
     for (const element of now) {
       const key = element.getAttribute(KEY);
@@ -261,7 +261,7 @@ export class ListMotion {
       shared += 1;
       const dx = previous.rect.left - rect.left;
       const dy = previous.rect.top - rect.top;
-      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) moves.push([element, dx, dy]);
+      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) moves.push([element, rect, dx, dy]);
     }
 
     // A list that shares nothing with what it was is a different list — a
@@ -274,11 +274,10 @@ export class ListMotion {
     const view = (container.closest("[data-glide-scroller]") ?? container).getBoundingClientRect();
     const seen = (top: number, bottom: number) =>
       bottom >= view.top - VIEW_MARGIN && top <= view.bottom + VIEW_MARGIN;
-    const visibleMoves = moves.filter(([element, , dy]) => {
-      const rect = element.getBoundingClientRect();
-      return seen(rect.top, rect.bottom) || seen(rect.top + dy, rect.bottom + dy);
-    });
-    for (const [element, dx, dy] of visibleMoves.length > MAX_MOVES ? [] : visibleMoves) {
+    const visibleMoves = moves.filter(
+      ([, rect, , dy]) => seen(rect.top, rect.bottom) || seen(rect.top + dy, rect.bottom + dy),
+    );
+    for (const [element, , dx, dy] of visibleMoves.length > MAX_MOVES ? [] : visibleMoves) {
       track(
         element,
         element.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], {
