@@ -74,6 +74,13 @@ export const fields = {
     description: m.settings_material_desc,
     initial: "none",
   },
+  "appearance.title-bar": {
+    section: "appearance",
+    windowsOnly: true,
+    label: m.settings_windows_title_bar,
+    description: m.settings_windows_title_bar_desc,
+    initial: false,
+  },
   "appearance.motion": {
     section: "appearance",
     label: m.settings_reduce_motion,

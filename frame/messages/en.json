@@ -167,6 +167,8 @@
   "settings_material_mica_alt": "Mica Alt",
   "settings_material_none": "None",
   "settings_motion": "Motion",
+  "settings_windows_title_bar": "Always show the Windows title bar",
+  "settings_windows_title_bar_desc": "Keep window controls visible even when the sidebar is hidden. Restart Zephium to apply changes.",
   "settings_reduce_motion": "Reduce motion",
   "settings_reduce_motion_desc": "Keep transitions subtle. Your system preference always takes priority.",
   "settings_newtab_content": "Content",
