@@ -212,8 +212,15 @@ pub trait Host {
 
     /// The extension gave up access it had (`permissions.remove`); the host
     /// keeps it from being granted again on the next start.
-    fn access_removed(&self, extension: &str, permissions: &[String], patterns: &[String]) {
+    fn access_removed(
+        &self,
+        extension: &str,
+        permissions: &[String],
+        patterns: &[String],
+        done: Box<dyn FnOnce(bool)>,
+    ) {
         let _ = (extension, permissions, patterns);
+        done(false);
     }
 
     /// Whether the browser should offer its own password filling in this

@@ -78,9 +78,16 @@ pub(crate) fn handle(
         );
         return;
     }
-    if message.get("api").and_then(Value::as_str) == Some("permissions.request") {
+    if let Some(method @ ("permissions.request" | "permissions.remove")) =
+        message.get("api").and_then(Value::as_str)
+    {
+        let call = if method == "permissions.request" {
+            api::request
+        } else {
+            api::remove
+        };
         let reply = reply.copy();
-        api::request(
+        call(
             shared,
             context,
             &message,
@@ -116,7 +123,6 @@ pub(crate) fn handle(
     let interval = message.get("interval").and_then(Value::as_u64);
     let result = match message.get("api").and_then(Value::as_str) {
         Some("permissions.state") => Ok(api::state(shared, context)),
-        Some("permissions.remove") => Ok(api::remove(shared, context, &message)),
         Some("idle.query") => gate("idle").map(|()| Value::from(idle::query(interval))),
         Some("idle.watch") => gate("idle").map(|()| {
             idle::watch(shared, &id, interval);

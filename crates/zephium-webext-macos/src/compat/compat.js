@@ -615,6 +615,7 @@
     // returned promise; names learned either way are filtered up front.
     const unknownNames = new Set(["proxy", "debugger"]);
     const browserState = () => native("permissions.state", {}).catch(() => ({ granted: [] }));
+    const MAX_REMOVED_ORIGINS = 256;
     const browserPart = {
       contains: (names, ok) =>
         ok && names.length ? browserState().then((state) => names.every((name) => state.granted.includes(name))) : ok,
@@ -628,7 +629,14 @@
         }
         return native("permissions.request", { permissions: names });
       },
-      remove: (names, ok) => (names.length ? native("permissions.remove", { permissions: names }).then((done) => ok && done) : ok),
+      remove: async (names, ok, origins) => {
+        if (!ok) return false;
+        for (let i = 0; i < origins.length; i += MAX_REMOVED_ORIGINS) {
+          const batch = origins.slice(i, i + MAX_REMOVED_ORIGINS);
+          if (!(await native("permissions.remove", { permissions: [], origins: batch }))) return false;
+        }
+        return names.length ? native("permissions.remove", { permissions: names }) : true;
+      },
     };
     const guard = (method, withUnknown) => {
       const original = permissions[method];
@@ -642,12 +650,12 @@
         if (Array.isArray(current.origins)) {
           current.origins = current.origins.map((origin) => String(origin).replace(/^([^:]+:\/\/[^/:]+):\d+(\/|$)/, "$1$2"));
         }
+        const origins = Array.isArray(current.origins) ? current.origins : [];
         let unknown = requested.some((name) => unknownNames.has(name));
         current.permissions = requested.filter((name) => !unknownNames.has(name) && !browserManaged(name));
         let result;
         for (;;) {
           const listed = Array.isArray(current.permissions) ? current.permissions : [];
-          const origins = Array.isArray(current.origins) ? current.origins : [];
           if ((unknown || browserNames.length) && listed.length === 0 && origins.length === 0) {
             result = Promise.resolve(true);
             break;
@@ -670,10 +678,12 @@
           const name = (invalid.exec(String(error && error.message)) || [])[1];
           if (!name) throw error;
           unknownNames.add(name);
+          if (method === "remove" && origins.length) return false;
           return withUnknown();
         });
         if (unknown) result = result.then(withUnknown);
-        return withCallback(result.then((ok) => browserPart[method](browserNames, ok)), callback);
+        const answer = result.then((ok) => browserPart[method](browserNames, ok, origins));
+        return withCallback(answer, callback);
       });
     };
     guard("contains", () => false);

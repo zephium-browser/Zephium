@@ -571,20 +571,41 @@ pub(crate) fn access_removed(
 ) {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
+        let Some(profile) = ProfileId::parse(&removal.profile_id) else {
+            return;
+        };
+        let request = removal.request;
+        let shell = app.try_state::<Handle>().map(|shell| shell.inner().clone());
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let result = publication(move || {
                 let extensions = app.state::<WebExtensions>();
-                imp::access_removed(&extensions, removal)
+                imp::access_removed(&extensions, profile, removal)
             })
             .await;
-            if let Err(error) = result {
-                eprintln!("webext: could not record removed access: {error}");
+            if let Some(shell) = shell {
+                shell.dispatch(removal_answer(profile, request, result));
             }
         });
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = (app, removal);
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn removal_answer(
+    profile: ProfileId,
+    request: u64,
+    result: Result<(), String>,
+) -> zephium_app::Command {
+    if let Err(error) = &result {
+        eprintln!("webext: could not record removed access: {error}");
+    }
+    zephium_app::Command::AnswerWebExtensionAccess {
+        profile,
+        request,
+        allowed: result.is_ok(),
+    }
 }
 
 /// Answers an extension's run-time request for access; granted access is
@@ -824,6 +845,24 @@ mod publication_tests {
         assert_eq!(jobs.load(Ordering::Relaxed), 0);
         drop(super::PublicationSlot::acquire(&jobs).unwrap());
         assert_eq!(jobs.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn only_a_saved_removal_is_acknowledged() {
+        let profile = super::ProfileId::from(1);
+        let busy = std::sync::atomic::AtomicUsize::new(8);
+        let saturated = super::PublicationSlot::acquire(&busy).map(drop);
+        for (result, expected) in [
+            (saturated, false),
+            (Err("write failed".into()), false),
+            (Ok(()), true),
+        ] {
+            assert!(matches!(
+                super::removal_answer(profile, 42, result),
+                zephium_app::Command::AnswerWebExtensionAccess { profile: owner, request: 42, allowed }
+                    if owner == profile && allowed == expected
+            ));
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
