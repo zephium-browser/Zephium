@@ -26,12 +26,13 @@
 
   onMount(() => {
     let live = true;
-    void commands.launcherTrigger().then(
-      (value) => {
-        if (live) trigger = value;
-      },
-      () => {},
-    );
+    let revision = 0;
+    async function refresh() {
+      const request = ++revision;
+      const value = await commands.launcherTrigger().catch(() => null);
+      if (live && request === revision && value) trigger = value;
+    }
+    void refresh();
     void commands.keymapEntries().then(
       (entries) => {
         if (!live) return;
@@ -44,6 +45,7 @@
     // first thing seen here.
     const opening = setTimeout(() => (typing = true), 900);
     const listening = events.uiCommand.listen(({ payload }) => {
+      if (payload === "launcher.shortcut-reclaimed") void refresh();
       if (payload === "launcher.presented") real = true;
       if (payload === "launcher.dismissed") real = false;
     });
