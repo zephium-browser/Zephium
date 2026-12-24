@@ -460,6 +460,7 @@
       {#each session.items as item (item.id)}
         {@const folder = item.url === null}
         {@const lit = session.highlighted === item.id}
+        {@const icon = folder ? null : favicons.mark(item.icon, item.url)}
         <li
           class="row"
           class:lit
@@ -478,8 +479,8 @@
           {#if renaming === item.id}
             <span class="glyph"
               >{#if folder}<Icon icon={Folder01Icon} size={16} />{:else}<FavIcon
-                  image={favicons.mark(item.icon, item.url)?.image ?? null}
-                  tone={favicons.mark(item.icon, item.url)?.tone}
+                  image={icon?.image ?? null}
+                  tone={icon?.tone}
                   size={16}
                   lit
                   fallback={Globe02Icon}
@@ -518,8 +519,8 @@
             >
               <span class="glyph"
                 >{#if folder}<Icon icon={Folder01Icon} size={16} />{:else}<FavIcon
-                    image={favicons.mark(item.icon, item.url)?.image ?? null}
-                    tone={favicons.mark(item.icon, item.url)?.tone}
+                    image={icon?.image ?? null}
+                    tone={icon?.tone}
                     size={16}
                     lit
                     fallback={Globe02Icon}
