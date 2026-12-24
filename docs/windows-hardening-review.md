@@ -554,7 +554,9 @@ The window wash is 28%, down from 68%; raised surfaces use 56%, while launcher
 contrast is retained. Windows 10's additional acrylic tint is also reduced.
 This remains Windows native acrylic, not an implementation of refractive glass.
 
-Caption travel is 32 DIP over 220 ms, with 44-by-26 DIP button targets. Page
+Caption travel is 32 DIP over 180 ms, with 44-by-26 DIP button targets. The top
+of a page asks for the caption after 180 ms of rest, the reveal edge after 110,
+and leaving either starts it away after 180. Page
 containers still move without resizing the WebView2 viewport. A press or native
 move loop holds the current position until release; dragging no longer retires
 the caption. Hover works on an inactive window without deliberately raising or

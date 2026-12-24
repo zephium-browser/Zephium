@@ -28,15 +28,22 @@ const REVEAL: usize = ID + 4;
 // page: the gutter and a little of the page, not a page's own top bar.
 const TOP_REACH: f64 = 12.0;
 // How long the pointer must stay there: going for a page's own top bar
-// passes through without the caption coming out over it.
-const TOP_DWELL_MS: u32 = 500;
+// passes through without the caption coming out over it. Short enough that a
+// pointer pushed to the top and stopped is answered at once rather than felt
+// as lag; the reveal that follows is what the eye reads as the response.
+const TOP_DWELL_MS: u32 = 180;
 // The pointer must rest on the reveal edge this long before the caption
 // slides in, so passing over it on the way elsewhere reveals nothing. The
 // corner the controls stand in waits as long: a page's own menu there is
 // reached for as often as the controls are.
-const REVEAL_DWELL_MS: u32 = 220;
+const REVEAL_DWELL_MS: u32 = 110;
+// How long the pointer must be gone from the caption and the top before it
+// starts to leave. A move off the band that comes straight back should not
+// see it go and come again; anything longer is felt as the caption lagging
+// behind the pointer.
+const HIDE_MS: u32 = 180;
 // How long the caption takes to come out or go away.
-const FADE_MS: u32 = 220;
+const FADE_MS: u32 = 180;
 // Without a frame pacer, a step of that motion on every system timer tick.
 // Asking for 15 ms, just under a tick, often waited two.
 const FRAME_MS: u32 = USER_TIMER_MINIMUM;
@@ -929,7 +936,7 @@ fn pointer_moved(owner: HWND) {
             // Leaving the caption for a page makes no leave message here
             // until the system gets round to it, which can take seconds.
             cancel_reveal(p);
-            SetTimer(Some(strip), HIDE, 450, None);
+            SetTimer(Some(strip), HIDE, HIDE_MS, None);
         }
         (*p).near_top = near;
         (*p).on_caption = on_caption;
@@ -1042,7 +1049,7 @@ unsafe fn show_system_menu(p: *mut State, at: POINT) {
         return;
     }
     (*p).menu_open = false;
-    SetTimer(Some((*p).strip), HIDE, 450, None);
+    SetTimer(Some((*p).strip), HIDE, HIDE_MS, None);
     if command != 0 {
         let _ = PostMessageW(
             Some(owner),
@@ -1174,7 +1181,7 @@ unsafe fn pointer_input(
             resume_motion(p);
             let _ = ReleaseCapture();
             let _ = render(p);
-            SetTimer(Some((*p).strip), HIDE, 450, None);
+            SetTimer(Some((*p).strip), HIDE, HIDE_MS, None);
             if activate {
                 let index = (*p)
                     .buttons
@@ -1198,7 +1205,7 @@ unsafe fn pointer_input(
             if !pressed.0.is_null() {
                 let _ = render(p);
             }
-            SetTimer(Some((*p).strip), HIDE, 450, None);
+            SetTimer(Some((*p).strip), HIDE, HIDE_MS, None);
         }
         WM_MOUSEMOVE | WM_NCMOUSEMOVE => {
             if let Some(start) = (*p).drag_start {
@@ -1242,7 +1249,7 @@ unsafe fn pointer_input(
             update_hot(p, button_at_cursor(p));
             if caption_part_at_cursor(p).0.is_null() {
                 cancel_reveal(p);
-                SetTimer(Some((*p).strip), HIDE, 450, None);
+                SetTimer(Some((*p).strip), HIDE, HIDE_MS, None);
             }
         }
         _ => {}
@@ -1452,7 +1459,7 @@ unsafe extern "system" fn owner_proc(
     } else if msg == WM_EXITSIZEMOVE {
         (*p).sizing = false;
         resume_motion(p);
-        SetTimer(Some((*p).strip), HIDE, 450, None);
+        SetTimer(Some((*p).strip), HIDE, HIDE_MS, None);
         layout(p);
     }
     if msg == WM_NCHITTEST {
@@ -1612,7 +1619,7 @@ unsafe extern "system" fn strip_proc(
         }
         WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
             cancel_reveal(p);
-            SetTimer(Some(hwnd), HIDE, 450, None);
+            SetTimer(Some(hwnd), HIDE, HIDE_MS, None);
         }
         WM_TIMER if w.0 == REVEAL => {
             let _ = KillTimer(Some(hwnd), REVEAL);
@@ -1660,7 +1667,7 @@ unsafe extern "system" fn strip_proc(
                 && within_snap_reach(cursor, &button_rects(p)[1], reach)
                 && over_foreign_window(cursor)
             {
-                SetTimer(Some(hwnd), HIDE, 450, None);
+                SetTimer(Some(hwnd), HIDE, HIDE_MS, None);
                 return LRESULT(0);
             }
             let mut rect = RECT::default();
@@ -1806,7 +1813,7 @@ unsafe extern "system" fn button_proc(
             if (*p).hot_button == hwnd {
                 (*p).hot_button = HWND::default();
             }
-            SetTimer(Some((*p).strip), HIDE, 450, None);
+            SetTimer(Some((*p).strip), HIDE, HIDE_MS, None);
             let _ = render(p);
         }
         WM_KEYDOWN if w.0 == VK_SPACE.0 as usize || w.0 == VK_RETURN.0 as usize => {
