@@ -76,6 +76,8 @@ describe("history rows", () => {
 
 describe("match emphasis", () => {
   it("maps lowercase expansions back to the original title", () => {
+    expect(matchRange("İstanbul", "istanbul")).toEqual([0, 8]);
+    expect(matchRange("ISTANBUL", "istanbul")).toEqual([0, 8]);
     expect(matchRange("İstanbul", "stan")).toEqual([1, 5]);
     expect(matchRange("İstanbul News", "news")).toEqual([9, 13]);
     expect(matchRange("İstanbul", "i")).toEqual([0, 1]);

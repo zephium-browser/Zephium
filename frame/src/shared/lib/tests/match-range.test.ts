@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { matchRange } from "../match-range";
 
 /** Where a string's drawn characters begin and end. */
@@ -18,6 +18,21 @@ describe("matchRange", () => {
     expect(matchRange("Night Drive", "night")).toEqual([0, 5]);
     expect(matchRange("Night Drive", "x")).toBeNull();
     expect(matchRange("Night Drive", "   ")).toBeNull();
+  });
+
+  it("keeps Unicode lowercase matching on a Turkish system", () => {
+    const lower = String.prototype.toLocaleLowerCase;
+    const locale = vi.spyOn(String.prototype, "toLocaleLowerCase").mockImplementation(function (
+      this: string,
+    ) {
+      return lower.call(this, "tr");
+    });
+    try {
+      expect(matchRange("ISTANBUL", "istanbul")).toEqual([0, 8]);
+      expect(matchRange("İstanbul", "istanbul")).toBeNull();
+    } finally {
+      locale.mockRestore();
+    }
   });
 
   it("maps a folded match back through a character that lowercases longer", () => {
