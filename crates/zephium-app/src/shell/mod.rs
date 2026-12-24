@@ -1,5 +1,6 @@
 //! Authoritative browser-shell state machine and effect coordination.
 
+mod address_completion;
 mod archive;
 mod audio;
 mod blocked;
@@ -138,7 +139,7 @@ use zephium_core::ports::store::{
 use zephium_core::profiles::{Profile, ProfileKind, Profiles};
 use zephium_core::session;
 use zephium_core::spaces::{Space, Spaces};
-use zephium_core::split::{self, Axis, Edge, Pane};
+use zephium_core::split::{self, Axis, Pane};
 use zephium_core::windows::{WindowKind, Windows};
 use zephium_core::{commands, navigation};
 use zephium_ipc::{
@@ -265,6 +266,7 @@ pub struct Shell {
     bookmarks: bookmarks::BookmarkState,
     extension_data: extension_data::ExtensionDataState,
     history_lists: history_list::HistoryListState,
+    address_completions: address_completion::AddressCompletionState,
     sources: page_source::SourceState,
     search: SearchState,
     tab_preferences: tabs::TabPreferences,
@@ -319,6 +321,10 @@ pub struct Shell {
     content_fullscreen: std::cell::Cell<Option<fullscreen::ContentFullscreen>>,
     host_fullscreen: std::cell::Cell<bool>,
     browser_page: Option<(WindowId, crate::BrowserPage)>,
+    /// Where the Extensions tab returns when it was opened from Settings.
+    browser_extensions_return: Option<crate::BrowserPage>,
+    /// The browser page to show once a pending chrome restore lands.
+    browser_page_after_return: Option<crate::BrowserPage>,
     browser_page_projected: Option<(WindowId, Option<crate::BrowserPage>)>,
     browser_return_revision: u64,
     browser_after_return: Option<Box<Command>>,
@@ -541,6 +547,7 @@ impl Shell {
             bookmarks: bookmarks::BookmarkState::default(),
             extension_data: Default::default(),
             history_lists: history_list::HistoryListState::default(),
+            address_completions: address_completion::AddressCompletionState::default(),
             sources: page_source::SourceState::default(),
             time: time::TimeState::default(),
             search: SearchState::default(),
@@ -570,6 +577,8 @@ impl Shell {
             content_fullscreen: std::cell::Cell::new(None),
             host_fullscreen: std::cell::Cell::new(false),
             browser_page: None,
+            browser_extensions_return: None,
+            browser_page_after_return: None,
             browser_page_projected: None,
             browser_return_revision: 0,
             browser_after_return: None,
@@ -897,6 +906,9 @@ impl Shell {
             Command::RemoveWebExtension { profile, extension } => {
                 self.remove_web_extension(profile, *extension)
             }
+            Command::ResolveSpaceStorage { space, reply } => {
+                let _ = reply.try_send(self.space_storage_info(space));
+            }
             Command::ResolveWebExtensionTarget { tab, reply } => {
                 let _ = reply.try_send(self.web_extension_target(tab));
             }
@@ -994,9 +1006,17 @@ impl Shell {
                 let _ = self.operation_go_to_history_entry(id, offset, url);
             }
             Command::HistoryList { id, done } => self.history_list(id, done),
+            Command::AddressComplete {
+                request_id,
+                query,
+                done,
+            } => self.address_complete(request_id, query, done),
             Command::PageSource { id, done } => self.page_source(id, done),
             Command::SplitWith { other, axis } => {
                 let _ = self.operation_split(other, axis);
+            }
+            Command::SplitLeft { other } => {
+                let _ = self.operation_split_left(other);
             }
             Command::Unsplit => {
                 let _ = self.operation_unsplit();
@@ -1136,37 +1156,17 @@ impl Shell {
                 done,
             } => {
                 use zephium_core::downloads::{DownloadError, DownloadResponse};
-                let authorized = self
-                    .windows
-                    .focused()
-                    .is_some_and(|window| window.profile == expected_profile)
-                    && !self.profile_deletion_quarantines(expected_profile)
-                    && call.validate();
-                if !authorized {
+                let storage = self
+                    .focused_storage_for_profile(expected_profile)
+                    .filter(|_| call.validate());
+                let Some(storage) = storage else {
                     done.finish(DownloadResponse::Error {
                         error: DownloadError::Invalid,
                     });
-                } else {
-                    let partition = match self
-                        .profiles
-                        .get(expected_profile)
-                        .map(|profile| profile.kind)
-                    {
-                        Some(zephium_core::profiles::ProfileKind::Incognito) => {
-                            zephium_core::ports::engine::Partition::Ephemeral(expected_profile)
-                        }
-                        Some(_) => {
-                            zephium_core::ports::engine::Partition::Persistent(expected_profile)
-                        }
-                        None => {
-                            done.finish(DownloadResponse::Error {
-                                error: DownloadError::Invalid,
-                            });
-                            return;
-                        }
-                    };
-                    self.engine.download_call(partition, *call, done);
-                }
+                    return;
+                };
+                let partition = self.partition_of_storage(storage);
+                self.engine.download_call(partition, *call, done);
             }
             Command::HistoryCall {
                 expected_profile,
@@ -1316,14 +1316,25 @@ impl Shell {
                     });
                 }
             }
-            Command::DragOver { point } => {
+            Command::DragOver { dragged, point } => {
                 if let Some(win) = self.windows.focused().map(|w| w.id) {
                     let preview = point
-                        .and_then(|(x, y)| self.resolve_drop(x, y))
+                        .and_then(|(x, y)| self.resolve_drop(dragged, x, y))
                         .map(|drop| zephium_core::ports::engine::DropPreview {
                             tab: drop.tab,
                             zone: drop.zone,
                             shift: drop.shift,
+                            kind: match drop.kind {
+                                split::DropKind::Reject => {
+                                    zephium_core::ports::engine::DropPreviewKind::Reject
+                                }
+                                split::DropKind::Swap { .. } => {
+                                    zephium_core::ports::engine::DropPreviewKind::Swap
+                                }
+                                split::DropKind::Insert { .. } => {
+                                    zephium_core::ports::engine::DropPreviewKind::Insert
+                                }
+                            },
                         });
                     let _ = self.engine.set_drop_indicator(win, preview);
                 }
@@ -1338,6 +1349,9 @@ impl Shell {
             Command::DividerDrag { x, y } => self.divider_drag(x, y),
             Command::DividerRelease { x, y } => {
                 let _ = self.operation_divider_release(x.zip(y));
+            }
+            Command::DividerEqualize => {
+                let _ = self.operation_divider_equalize();
             }
             Command::Run(id) => {
                 let _ = self.operation_run_command(&id);
@@ -2057,6 +2071,7 @@ impl Shell {
                 self.finish_pending_blocker_operations_for_shutdown();
                 self.fail_pending_history_calls();
                 self.fail_pending_history_lists();
+                self.fail_pending_address_completions();
                 self.fail_pending_bookmark_calls();
                 self.fail_pending_extension_data();
             }))
@@ -2291,6 +2306,12 @@ impl Shell {
                 hits,
                 bookmarks,
             } => self.on_history_read(generation, profile, query, hits, bookmarks),
+            StoreReadResult::Completion {
+                request_id,
+                profile,
+                query,
+                lookup,
+            } => self.on_completion_read(request_id, profile, query, lookup),
             StoreReadResult::Favicon {
                 generation,
                 id,

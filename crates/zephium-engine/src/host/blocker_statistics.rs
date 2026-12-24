@@ -8,7 +8,9 @@ impl EngineHost {
         counter: BlockedLoadCounter,
     ) {
         if self.erasure_tombstones.contains(&profile)
-            || self.blocker_statistics.len() >= zephium_core::session::MAX_SESSION_PROFILES
+            || self.blocker_statistics.len()
+                >= (zephium_core::session::MAX_SESSION_PROFILES
+                    + zephium_core::session::MAX_SESSION_SPACES)
         {
             return;
         }

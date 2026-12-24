@@ -114,7 +114,10 @@ impl Shell {
             && !self.page_permissions.is_visible()
             && !self.chrome_modal
             && !self.focus_covers()
-            && self.blocker.native_policy_available(window.profile)
+            && self.blocker.native_policy_available(
+                self.storage_profile_of_space(window.space)
+                    .unwrap_or(window.profile),
+            )
             && (self.active_browser_page().is_none() || !self.fills_host_window())
             && self.items.tab(id).is_some_and(|tab| {
                 tab.has_view() && tab.content == zephium_core::item::TabContent::Web

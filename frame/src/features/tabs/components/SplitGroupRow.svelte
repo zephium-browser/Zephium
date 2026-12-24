@@ -43,14 +43,19 @@
 -->
 <li
   data-motion-key={motionKey}
+  data-split-count={tabs.length}
   class={[
-    "overflow-hidden rounded-row transition-[box-shadow] duration-[var(--motion-fast)]",
+    "split-group overflow-hidden rounded-row border border-border transition-[box-shadow] duration-[var(--motion-fast)]",
     className,
   ]}
   class:bg-fill={!holdsActive}
   class:shadow-raised={holdsActive}
 >
-  <ul class="grid grid-cols-2" role="list" aria-label="Split group">
+  <ul
+    class={tabs.length >= 3 ? "grid grid-cols-3" : "grid grid-cols-2"}
+    role="list"
+    aria-label="Split group"
+  >
     {#each tabs as tab, index (tab.id)}
       <TabRow
         {tab}

@@ -89,6 +89,7 @@
   </SettingsRow>
 
   <PreferenceSwitch id="search.history" preference="search.history" />
+  <PreferenceSwitch id="search.autocomplete" preference="search.autocomplete" />
   <SettingsRow
     settingId="search.engines"
     title={m.search_custom()}

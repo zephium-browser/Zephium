@@ -94,6 +94,10 @@ export default defineConfig({
               new URL("../crates/zephium-engine/src/host/work_form_oracle.js", import.meta.url),
               "utf8",
             ),
+            mediaGrabberRuntime: readFileSync(
+              new URL("../crates/zephium-engine/src/host/media_grabber_script.js", import.meta.url),
+              "utf8",
+            ),
             pixelPrivacyRuntime: readFileSync(
               new URL(
                 "../crates/zephium-agentic/assets/semantic-pixel-privacy-v1.js",
@@ -119,6 +123,10 @@ export default defineConfig({
             ),
             contentStyleSource: readFileSync(
               new URL("../crates/zephium-engine/src/host/content_style.js", import.meta.url),
+              "utf8",
+            ),
+            storePageRuntime: readFileSync(
+              new URL("../crates/zephium-webext/src/store-page.js", import.meta.url),
               "utf8",
             ),
             packagedStylePolicy: {

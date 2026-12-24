@@ -26,6 +26,12 @@
   import SidebarHeader from "./SidebarHeader.svelte";
   import * as shapeMorph from "../lib/shape-morph";
   import { duration, reducedMotion } from "$shared/lib/motion";
+  import {
+    sidebarCardClose,
+    sidebarCardOpen,
+    sidebarCardProgress,
+    sidebarCardSnap,
+  } from "$session/sidebar-motion.svelte";
   import SidebarResizeHandle from "./SidebarResizeHandle.svelte";
 
   let {
@@ -122,8 +128,11 @@
   let handing = $state<"solid" | "fading" | null>(null);
   let covering = $state(false);
   /** How long past the slide's own length native's page may still be on its
-   *  way: it sets off once the layout has crossed to native and back. */
-  const ARRIVAL_MARGIN_MS = 120;
+   *  way: it sets off once the layout has crossed to native and back. Derived
+   *  from the shared sidebar tokens so tuning one token moves every dependent
+   *  wait with it. */
+  const reducedSpan = () => Math.min(100, duration("sidebar-reduced"));
+  const ARRIVAL_MARGIN_MS = Math.round(duration("sidebar-close") * 0.4);
   // What the chrome draws beside the column has no native slide, so the
   // column and it move as one instead: the column pushed out as the new tab
   // takes its room, or drawn back in as it gives it up.
@@ -131,9 +140,9 @@
   const beside = () =>
     document.querySelector<HTMLElement>("[data-zephium-new-tab], .internal-stage");
   const pushTiming = () => ({
-    duration: duration("page"),
+    duration: duration("sidebar-open"),
     easing:
-      getComputedStyle(document.documentElement).getPropertyValue("--ease-emphasized").trim() ||
+      getComputedStyle(document.documentElement).getPropertyValue("--ease-sidebar").trim() ||
       "ease-out",
   });
   let workBefore = untrack(() => inWork);
@@ -151,7 +160,10 @@
         frame = 0;
         handing = "fading";
       });
-      const faded = setTimeout(() => (handing = null), duration("page"));
+      const faded = setTimeout(
+        () => (handing = null),
+        reducedMotion() ? reducedSpan() : duration("sidebar-open"),
+      );
       return () => {
         cancelAnimationFrame(frame);
         clearTimeout(faded);
@@ -226,26 +238,23 @@
         covering = false;
         away = true;
       },
-      duration("page") + ARRIVAL_MARGIN_MS,
+      reducedMotion() ? reducedSpan() : duration("sidebar-close") + ARRIVAL_MARGIN_MS,
     );
     return () => {
       clearTimeout(covered);
       covering = false;
     };
   });
-  // The column becomes the card already out of sight: only from the next
-  // frame on does the card slide, so it never crosses the window's gutter.
-  let armed = $state(false);
+  // One explicit, interruptible state machine drives the card's glide; the
+  // DOM stays mounted throughout and a reversal starts from the openness on
+  // screen right now. Native CardMotion follows the same tokens.
   $effect(() => {
     if (!away) {
-      armed = false;
+      sidebarCardSnap(false);
       return;
     }
-    let live = true;
-    requestAnimationFrame(() => requestAnimationFrame(() => live && (armed = true)));
-    return () => {
-      live = false;
-    };
+    if (peeking) sidebarCardOpen();
+    else sidebarCardClose();
   });
   let aside = $state<HTMLElement>();
   let peeking = $state(false);
@@ -261,18 +270,25 @@
    *  on the way in and a little ahead on the way out, so nothing past the
    *  card is ever uncovered. */
   const CUT_TO_CARD = IS_WINDOWS;
-  /** About two display frames: how far the cut keeps behind or ahead. */
-  const CUT_LEAD_MS = 34;
+  /** About two display frames, derived from the close duration: how far the
+   *  cut keeps behind the card on the way in and ahead of it on the way out. */
+  const CUT_LEAD_MS = Math.max(16, Math.round(duration("sidebar-close") * 0.12));
   const slides = () => !reducedMotion();
   /** Once out, the card stays a moment whatever the pointer does: it is
    *  still arriving, and a hand settling onto it should not send it back. */
-  const SETTLE_MS = 520;
+  const SETTLE_MS = duration("sidebar-open") + ARRIVAL_MARGIN_MS;
   /** Leaving the card gives it a moment: a pointer overshooting its edge
    *  and coming straight back should not see it go and return. */
-  const LINGER_MS = 280;
+  const LINGER_MS = Math.round(duration("sidebar-close") * 0.75);
+  /** Hover intent: a brief graze at the window edge must not jerk the card
+   *  out, and a short exit grace keeps it while the pointer hovers around. */
+  const ENTER_DELAY_MS = 90;
+  const EXIT_GRACE_MS = 220;
   let opened = 0;
   let linger: ReturnType<typeof setTimeout> | undefined;
   let lowered: ReturnType<typeof setTimeout> | undefined;
+  let enterIntent: ReturnType<typeof setTimeout> | undefined;
+  let exitIntent: ReturnType<typeof setTimeout> | undefined;
   function lowerChrome(slide = false) {
     if (!chromeRaised) return;
     chromeRaised = false;
@@ -282,9 +298,14 @@
     peekGeneration++;
     clearTimeout(linger);
     clearTimeout(lowered);
+    clearTimeout(enterIntent);
+    clearTimeout(exitIntent);
     lowered = undefined;
+    enterIntent = undefined;
+    exitIntent = undefined;
     lowerChrome();
     peeking = false;
+    sidebarCardSnap(false);
   }
   function peek() {
     const generation = ++peekGeneration;
@@ -298,16 +319,17 @@
       return;
     }
     if (CUT_TO_CARD) {
-      // The card sets off first, so the cut never runs ahead of it.
+      // The panel sets off on this frame; the cut follows one frame later so
+      // it never runs ahead of the card, and the panel commits frame 0
+      // deterministically without waiting on a second layout pass.
       peeking = true;
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => {
-          if (generation === peekGeneration && away && peeking) {
-            chromeRaised = true;
-            void commands.sidebarPeek(true, true, slides());
-          }
-        }),
-      );
+      sidebarCardOpen();
+      requestAnimationFrame(() => {
+        if (generation === peekGeneration && away && peeking) {
+          chromeRaised = true;
+          void commands.sidebarPeek(true, true, slides());
+        }
+      });
       return;
     }
     // Native stacks the chrome over the page before the card slides in, so
@@ -353,7 +375,10 @@
           lowerChrome(slides());
           lowered = setTimeout(() => {
             peeking = false;
-            lowered = setTimeout(() => (lowered = undefined), duration("page"));
+            lowered = setTimeout(
+              () => (lowered = undefined),
+              reducedMotion() ? reducedSpan() : duration("sidebar-close"),
+            );
           }, CUT_LEAD_MS);
           return;
         }
@@ -361,10 +386,13 @@
         // The controls go as the card starts to; the chrome goes back beneath
         // the page once the card has slid away.
         void commands.sidebarPeek(true, false, false);
-        lowered = setTimeout(() => {
-          lowered = undefined;
-          lowerChrome();
-        }, duration("page"));
+        lowered = setTimeout(
+          () => {
+            lowered = undefined;
+            lowerChrome();
+          },
+          reducedMotion() ? reducedSpan() : duration("sidebar-close"),
+        );
       },
       Math.max(LINGER_MS, settling),
     );
@@ -375,11 +403,42 @@
       atEdge = event.detail.near;
       overCard = event.detail.over === true;
       if (!away) return;
-      if (atEdge) peek();
-      else if ((peeking || chromeRaised) && !pointerIn && !overCard) release();
+      if (!IS_WINDOWS) {
+        // Other platforms dispatch the edge already intent-filtered.
+        if (atEdge) peek();
+        else if ((peeking || chromeRaised) && !pointerIn && !overCard) release();
+        return;
+      }
+      clearTimeout(enterIntent);
+      clearTimeout(exitIntent);
+      enterIntent = undefined;
+      exitIntent = undefined;
+      if (atEdge) {
+        if (peeking || chromeRaised) {
+          peek();
+          return;
+        }
+        // A graze shorter than the intent window never opens the card.
+        enterIntent = setTimeout(() => {
+          enterIntent = undefined;
+          if (atEdge && away) peek();
+        }, ENTER_DELAY_MS);
+        return;
+      }
+      if ((peeking || chromeRaised) && !pointerIn && !overCard) {
+        // A pointer that leaves and comes straight back keeps the card.
+        exitIntent = setTimeout(() => {
+          exitIntent = undefined;
+          if (!atEdge && !pointerIn && !overCard && (peeking || chromeRaised)) release();
+        }, EXIT_GRACE_MS);
+      }
     };
     window.addEventListener("zephium:sidebar-edge", edge);
-    return () => window.removeEventListener("zephium:sidebar-edge", edge);
+    return () => {
+      window.removeEventListener("zephium:sidebar-edge", edge);
+      clearTimeout(enterIntent);
+      clearTimeout(exitIntent);
+    };
   });
   // A tool opened while the column is put away comes out on the card, and
   // from then on the card keeps its own rules: it stays while the pointer is
@@ -431,6 +490,7 @@
   // instead of jumping, and its contents hold their final width so only the
   // space beside them moves. A drag moves the column as it goes and settles on release.
   let reshaping = $state(false);
+  let reshapingClosing = $state(false);
   let resizeSettling = $state(false);
   let observedResizeSettlement = sidebarResizeSettlement();
   // The header only fades in when it is the other header, not merely beside
@@ -478,6 +538,7 @@
       if (widthOnly || hiddenSwitch) {
         morph = null;
         reshaping = false;
+        reshapingClosing = false;
         headerFresh = false;
         clearTimeout(reshaped);
         shown = next;
@@ -490,14 +551,18 @@
       morph = shapeMorph.capture(columns);
       if (reducedMotion()) return;
       reshaping = true;
+      // Narrowing toward the rail tucks away on the close duration; widening
+      // back into the column opens on the open duration.
+      reshapingClosing = next;
       headerFresh = headChanged;
       clearTimeout(reshaped);
       reshaped = setTimeout(
         () => {
           reshaping = false;
+          reshapingClosing = false;
           headerFresh = false;
         },
-        duration("page") + 40,
+        (reshapingClosing ? duration("sidebar-close") : duration("sidebar-open")) + 40,
       );
     });
   });
@@ -510,6 +575,10 @@
     });
   });
   let width = $derived(railed ? COMPACT_WIDTH : effectiveWidth());
+  // The card's border box adds its 16px inner padding; away it waits 24px
+  // past that, exactly as the base CSS transform puts it.
+  let cardProgress = $derived(sidebarCardProgress());
+  let cardShift = $derived((width + 16 + 24) * (1 - cardProgress));
 
   // Dispatch runs untracked and behind a sequence guard. Handlers read the
   // state they mutate (the sidebar shape, the tab projection), so a tracked
@@ -573,7 +642,6 @@
   bind:this={aside}
   data-hidden={away || undefined}
   data-peek={(away && peeking) || undefined}
-  data-armed={(away && armed) || undefined}
   data-cut={CUT_TO_CARD || undefined}
   data-leaving={leaving ? true : undefined}
   style:left={leaving ? `${leaving.left}px` : undefined}
@@ -585,8 +653,11 @@
   aria-label={m.ui_browser_sidebar()}
   style:width={`${width}px`}
   style:--sidebar-width={`${width}px`}
+  style:transform={away ? `translate3d(${-cardShift}px, 0, 0)` : undefined}
+  style:opacity={away ? 0.55 + 0.45 * cardProgress : undefined}
   data-menu-material={IS_WINDOWS && !settings ? "opaque" : undefined}
   data-reshaping={reshaping}
+  data-collapsing={(reshaping && reshapingClosing) || undefined}
   data-sidebar-resize-settling={resizeSettling}
   data-header-fresh={headerFresh}
   data-pointer-in={pointerIn || attention.wanted()}
@@ -693,7 +764,8 @@
     border-radius: var(--content-radius);
     background: var(--sidebar-card);
     box-shadow: var(--shadow-overlay);
-    translate: calc(-100% - 24px) 0;
+    transform: translate3d(calc(-100% - 24px), 0, 0);
+    will-change: transform, opacity;
   }
 
   /* On its way out beside the new tab: where it stood, out of the row. */
@@ -702,25 +774,17 @@
     z-index: 30;
   }
 
-  .browser-sidebar[data-hidden][data-armed] {
-    transition: translate var(--motion-page) var(--ease-emphasized);
-  }
-
   /* Cut to, the card wears the corners Windows gives its pages, so its own
      lie over theirs exactly. */
   .browser-sidebar[data-hidden][data-cut] {
     border-radius: var(--content-radius-windows);
   }
 
-  .browser-sidebar[data-hidden][data-peek] {
-    translate: 0 0;
-  }
-
   /* Hidden over a page, the column's contents fade while the page covers
      them, gone by the time it is all but covered. */
   .browser-sidebar[data-covering] > :global(*) {
     opacity: 0;
-    transition: opacity calc(var(--motion-page) * 0.6) var(--ease-out);
+    transition: opacity calc(var(--motion-sidebar-close) * 0.6) var(--ease-sidebar);
   }
 
   /* Handed over from the card, the column lets the card's sheet go as the
@@ -737,7 +801,7 @@
     border-radius: var(--content-radius);
     background: var(--sidebar-card);
     pointer-events: none;
-    transition: opacity var(--motion-page) var(--ease-out);
+    transition: opacity var(--motion-sidebar-open) var(--ease-sidebar);
   }
 
   .browser-sidebar[data-handing="fading"]::before {
@@ -756,8 +820,14 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .browser-sidebar[data-hidden][data-armed] {
-      transition: none;
+    .browser-sidebar[data-covering] > :global(*),
+    .browser-sidebar[data-handing]::before {
+      transition-duration: var(--motion-sidebar-reduced);
     }
+  }
+
+  :global(:root[data-reduce-motion="true"]) .browser-sidebar[data-covering] > :global(*),
+  :global(:root[data-reduce-motion="true"]) .browser-sidebar[data-handing]::before {
+    transition-duration: var(--motion-sidebar-reduced);
   }
 </style>

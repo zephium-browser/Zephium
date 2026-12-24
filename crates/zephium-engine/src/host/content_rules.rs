@@ -21,7 +21,8 @@ use super::{
 };
 
 #[cfg(not(target_os = "windows"))]
-const MAX_SHARED_NATIVE_CONTENT_POLICIES: usize = zephium_core::session::MAX_SESSION_PROFILES * 2;
+const MAX_SHARED_NATIVE_CONTENT_POLICIES: usize =
+    (zephium_core::session::MAX_SESSION_PROFILES + zephium_core::session::MAX_SESSION_SPACES) * 2;
 #[cfg(not(target_os = "windows"))]
 const MAX_DECLARATIVE_CONTENT_POLICY_JOBS: usize = 2;
 #[cfg(not(target_os = "windows"))]
@@ -196,7 +197,11 @@ impl EngineHost {
             return;
         }
         let is_new = !self.content_policies.contains_key(&profile);
-        if is_new && self.content_policies.len() >= zephium_core::session::MAX_SESSION_PROFILES {
+        if is_new
+            && self.content_policies.len()
+                >= (zephium_core::session::MAX_SESSION_PROFILES
+                    + zephium_core::session::MAX_SESSION_SPACES)
+        {
             self.emit_content_policy_settlement(
                 profile,
                 generation,
@@ -345,7 +350,11 @@ impl EngineHost {
                         .as_ref()
                         .and_then(active_compilation)
                         .is_some_and(|active| active.digest == digest && active.timed_out);
-                    if timed_out || waiters.len() >= zephium_core::session::MAX_SESSION_PROFILES {
+                    if timed_out
+                        || waiters.len()
+                            >= (zephium_core::session::MAX_SESSION_PROFILES
+                                + zephium_core::session::MAX_SESSION_SPACES)
+                    {
                         self.finish_content_policy_compilation(
                             profile,
                             generation,

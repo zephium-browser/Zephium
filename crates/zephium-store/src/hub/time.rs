@@ -63,7 +63,7 @@ fn place_key(place: &Place) -> &str {
 
 impl Hub {
     fn time_profile(&mut self, profile: ProfileId) -> rusqlite::Result<&mut Connection> {
-        if !self.registry.contains(&profile)
+        if !self.knows(profile)
             || self.degraded_profiles.contains(&profile)
             || self.recovery_required.is_some()
         {
@@ -476,6 +476,7 @@ mod tests {
                 profile,
                 name: "Fixture".into(),
                 look: Default::default(),
+                storage_profile: Some(profile),
             }],
             active_space: Some(SpaceId::from(2)),
             ..SessionState::default()

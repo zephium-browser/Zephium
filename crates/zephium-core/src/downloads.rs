@@ -205,6 +205,11 @@ pub struct DownloadPreferences {
     /// Read-only native directory identity; only the OS picker can mint it.
     #[serde(default)]
     pub directory_identity: Option<String>,
+    /// "Auto-allow downloads": a site this Space has not decided about may
+    /// save a file someone clicked without the Allow card. Blocked sites
+    /// stay refused and a download nobody clicked is still asked about.
+    #[serde(default)]
+    pub auto_allow_sites: bool,
 }
 impl DownloadPreferences {
     pub fn validate(&self) -> bool {
@@ -227,6 +232,8 @@ impl DownloadPreferences {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DownloadCall {
     Updates,
+    /// Bounded live snapshot for the floating download indicator.
+    Indicator,
     RetryCleanup,
     List {
         before: Option<String>,
@@ -270,6 +277,9 @@ pub enum DownloadCall {
     Preferences,
     ChooseDirectory,
     SetAskDestination {
+        enabled: bool,
+    },
+    SetAutoAllowSites {
         enabled: bool,
     },
 }
@@ -548,6 +558,9 @@ pub enum DownloadResponse {
         removed: Vec<String>,
         cleanup: DownloadCleanup,
     },
+    Indicator {
+        snapshot: crate::download_indicator::DownloadIndicatorSnapshot,
+    },
     Page {
         entries: Vec<DownloadView>,
         next: Option<String>,
@@ -648,6 +661,7 @@ pub enum DownloadStoreCall {
 #[derive(Clone, Debug)]
 pub enum DownloadPreferenceChange {
     AskDestination(bool),
+    AutoAllowSites(bool),
     Directory { path: String, identity: String },
 }
 
@@ -804,6 +818,21 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn collision_suffixes_follow_the_windows_numbering() {
+        assert_eq!(collision_filename("file.exe", 0), "file.exe");
+        assert_eq!(collision_filename("file.exe", 1), "file (1).exe");
+        assert_eq!(collision_filename("file.exe", 2), "file (2).exe");
+        assert_eq!(
+            collision_filename("Zephium-Windows-x64-setup.exe", 1),
+            "Zephium-Windows-x64-setup (1).exe"
+        );
+        assert_eq!(
+            collision_filename("archive.tar.gz", 1),
+            "archive.tar (1).gz"
+        );
+        assert_eq!(collision_filename("no-extension", 1), "no-extension (1)");
     }
     #[test]
     fn console_device_names_are_reserved_like_the_other_windows_names() {

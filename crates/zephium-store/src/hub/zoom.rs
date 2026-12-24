@@ -11,7 +11,7 @@ pub(crate) fn valid_zoom_site(site: &str) -> bool {
 
 impl Hub {
     fn zoom_available(&self, profile: ProfileId) -> bool {
-        self.registry.contains(&profile)
+        self.knows(profile)
             && !self.degraded_profiles.contains(&profile)
             && self.recovery_required.is_none()
     }

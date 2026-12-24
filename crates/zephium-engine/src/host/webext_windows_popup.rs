@@ -35,7 +35,7 @@ impl PopupWindow {
                 ..Default::default()
             };
             RegisterClassW(&class);
-            let scale = f64::from(GetDpiForWindow(parent).max(96)) / 96.0;
+            let scale = popup_scale(GetDpiForWindow(parent), crate::chrome_text_scale());
             let mut top = POINT {
                 x: (anchor.x * scale).round() as i32,
                 y: (anchor.y * scale).round() as i32,
@@ -106,7 +106,7 @@ impl PopupWindow {
         }
         // SAFETY: both handles remain owned on the creating thread.
         unsafe {
-            let scale = f64::from(GetDpiForWindow(self.0).max(96)) / 96.0;
+            let scale = popup_scale(GetDpiForWindow(self.0), crate::chrome_text_scale());
             let width = (width.clamp(25.0, 800.0) * scale).ceil() as i32;
             let height = (height.clamp(25.0, 600.0) * scale).ceil() as i32;
             let mut monitor = MONITORINFO {
@@ -240,6 +240,12 @@ impl Drop for EscapeRegistration {
             let _ = self.controller.remove_AcceleratorKeyPressed(self.token);
         }
     }
+}
+
+/// Popup coordinates come from the chrome's CSS pixels and content reports
+/// CSS pixels too; both scale by the monitor DPI and the system text scale.
+fn popup_scale(dpi: u32, text_scale: f64) -> f64 {
+    crate::platform::imp::effective_scale(dpi, text_scale)
 }
 
 fn placement(anchor: RECT, work: RECT, width: i32, height: i32, gap: i32) -> RECT {
@@ -377,6 +383,14 @@ mod tests {
             bottom: y + h,
         }
     }
+    #[test]
+    fn popup_scale_combines_monitor_dpi_and_text_scale() {
+        assert_eq!(popup_scale(96, 1.0), 1.0);
+        assert_eq!(popup_scale(96, 1.25), 1.25);
+        assert_eq!(popup_scale(120, 1.0), 1.25);
+        assert_eq!(popup_scale(120, 1.25), 1.5625);
+    }
+
     #[test]
     fn anchors_to_nearest_edge_and_flips_above_at_both_scales() {
         for scale in [1.0, 1.5] {

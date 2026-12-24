@@ -266,7 +266,10 @@ impl Hub {
             &request
         {
             #[cfg(not(feature = "work-execution"))]
-            return Err(WorkError::Unavailable);
+            {
+                let _ = media;
+                return Err(WorkError::Unavailable);
+            }
             #[cfg(feature = "work-execution")]
             {
                 let conn = self

@@ -7,13 +7,22 @@ pub(super) fn install_profile(shell: &mut Shell, profile: ProfileId, spaces: &[S
         kind: ProfileKind::Default,
     }));
     assert!(shell.initialize_new_blocker_profile(profile));
-    for &space in spaces {
+    for (index, &space) in spaces.iter().enumerate() {
+        let storage_profile = if index == 0 {
+            profile
+        } else {
+            ProfileId::from(900_000 + index as u128)
+        };
         assert!(shell.spaces.insert(Space {
             id: space,
             profile,
             name: format!("Space {space}"),
             look: Default::default(),
+            storage_profile,
         }));
+        if index > 0 {
+            assert!(shell.initialize_new_blocker_profile(storage_profile));
+        }
     }
 }
 
@@ -67,8 +76,16 @@ fn active_profile_publishes_all_logical_tabs_before_native_creation() {
     assert!(shell.items.insert_tab(
         other_space,
         Placement::Space {
-            space: second_space,
+            space: first_space,
             section: SpaceSection::Pinned,
+        },
+    ));
+    let hidden = ItemId::from(4);
+    assert!(shell.items.insert_tab(
+        hidden,
+        Placement::Space {
+            space: second_space,
+            section: SpaceSection::Today,
         },
     ));
     assert_eq!(shell.focus_tab(active), Vec::new());
@@ -104,11 +121,11 @@ fn active_profile_publishes_all_logical_tabs_before_native_creation() {
     let tabs = first.windows()[0].tabs();
     assert_eq!(
         tabs.iter().map(|tab| tab.id()).collect::<Vec<_>>(),
-        vec![favorite, active, other_space]
+        vec![favorite, other_space, active]
     );
     assert!(!tabs[0].resident());
-    assert!(tabs[1].resident());
-    assert!(!tabs[2].resident());
+    assert!(!tabs[1].resident());
+    assert!(tabs[2].resident());
     assert_eq!(tabs[0].title(), "New Tab");
     assert_eq!(tabs[1].title(), "New Tab");
     assert_eq!(tabs[2].title(), "New Tab");
@@ -119,8 +136,8 @@ fn active_profile_publishes_all_logical_tabs_before_native_creation() {
     assert!(!tabs[1].loading());
     assert!(!tabs[2].loading());
     assert!(tabs[0].pinned());
-    assert!(!tabs[1].pinned());
-    assert!(tabs[2].pinned());
+    assert!(tabs[1].pinned());
+    assert!(!tabs[2].pinned());
 
     let unchanged = shell.apply(Vec::new());
     assert_eq!(unchanged, NativeWork::default());
@@ -346,4 +363,84 @@ fn ambiguous_multiwindow_ownership_still_opens_the_page() {
         .calls()
         .iter()
         .any(|call| call.starts_with("create ")));
+}
+
+#[test]
+fn action_snapshots_never_cross_bind_between_spaces_of_one_profile() {
+    use zephium_core::extensions::{
+        ExtensionActionIcon, ExtensionActionRevision, ExtensionActionScope,
+        ExtensionActionSnapshot, ExtensionActionSnapshotSettlement, ExtensionActionState,
+        ExtensionRuntimeGeneration, ExtensionRuntimeInstance, EXTENSION_ACTION_ICON_RGBA_BYTES,
+    };
+    use zephium_core::ids::ExtensionInstallId;
+
+    let (mut shell, _engine, _) = setup();
+    shell.bootstrapped = true;
+    let profile = ProfileId::from(61_000);
+    let first_space = SpaceId::from(61_001);
+    let second_space = SpaceId::from(61_002);
+    install_profile(&mut shell, profile, &[first_space, second_space]);
+    let second_storage = shell.spaces.get(second_space).unwrap().storage_profile;
+    assert_ne!(second_storage, profile);
+    shell.windows.create(
+        WindowKind::Main,
+        profile,
+        first_space,
+        Size::new(1200.0, 800.0),
+    );
+    activate_profile(&mut shell, profile);
+    let tab = ItemId::from(61_003);
+    assert!(shell.items.insert_tab(
+        tab,
+        Placement::Space {
+            space: first_space,
+            section: SpaceSection::Today,
+        },
+    ));
+    assert_eq!(shell.focus_tab(tab), Vec::new());
+    assert!(shell.sync_extension_browser_surfaces().native.scheduled);
+    let generation = shell
+        .extension_browser_surfaces
+        .published_surface(profile)
+        .unwrap()
+        .generation();
+    let runtime = ExtensionRuntimeInstance::new(
+        profile,
+        ExtensionInstallId::from(1),
+        ExtensionRuntimeGeneration::INITIAL,
+    );
+    let action = ExtensionActionState::new(
+        runtime,
+        ExtensionActionScope::Tab(tab),
+        ExtensionActionRevision::INITIAL,
+        "Bitwarden",
+        "",
+        Some(ExtensionActionIcon::from_rgba(vec![7; EXTENSION_ACTION_ICON_RGBA_BYTES]).unwrap()),
+        true,
+        true,
+        false,
+    )
+    .unwrap();
+    let snapshot = ExtensionActionSnapshot::new(profile, tab, generation, vec![action]).unwrap();
+    shell.handle(Command::Engine(
+        EngineEvent::ExtensionActionsSnapshotSettled {
+            profile,
+            tab,
+            surface_generation: generation,
+            settlement: ExtensionActionSnapshotSettlement::Applied(snapshot.clone()),
+        },
+    ));
+    assert_eq!(shell.extension_actions.snapshot(profile), Some(&snapshot));
+    assert!(shell.extension_actions.snapshot(second_storage).is_none());
+    assert!(shell
+        .extension_actions
+        .projected_actions(second_storage, tab, generation)
+        .is_empty());
+    assert_eq!(
+        shell
+            .extension_actions
+            .projected_actions(profile, tab, generation)
+            .len(),
+        1
+    );
 }

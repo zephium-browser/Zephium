@@ -40,6 +40,7 @@ pub(super) fn run_loopback_site() -> Result<(), ProbeFailure> {
             profile,
             name: "Loopback replicas".into(),
             look: Default::default(),
+            storage_profile: None,
         }],
         active_space: Some(space),
         ..SessionState::default()

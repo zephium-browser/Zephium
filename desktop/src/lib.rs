@@ -67,6 +67,7 @@ pub use work::{
 
 mod about;
 mod account;
+mod autofill;
 #[cfg(feature = "adblock-qa")]
 mod blocker_bench;
 mod blocker_service;
@@ -103,6 +104,7 @@ mod media;
 mod memory_pressure;
 mod menu_text;
 mod mini;
+mod network;
 mod notes;
 #[cfg(target_os = "windows")]
 mod onboarding_host;
@@ -113,6 +115,7 @@ mod page_source;
 mod panel;
 mod platform;
 mod presence;
+mod prism_downloads;
 mod private_window;
 #[cfg(target_os = "windows")]
 mod privileged_runtime_windows;
@@ -1105,6 +1108,8 @@ impl ShutdownCoordinator {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.terminal_started.store(true, Ordering::Release);
         drop(admission);
+        // Running Prism downloads stop at a checkpoint and resume next time.
+        prism_downloads::shutdown();
     }
 
     fn try_startup_admission(&self, admit: impl FnOnce() -> bool) -> bool {
@@ -2090,6 +2095,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             onboarding_play_intro,
             onboarding_finish,
             tabs_navigate,
+            address_complete,
             tabs_reload,
             tabs_answer_page_request,
             tabs_answer_sign_in,
@@ -2205,6 +2211,8 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             browsing_data_call,
             favicon_probe,
             download_call,
+            download_indicator_rects,
+            airspace_cuts,
             download_open_access_settings,
             about::about_info,
             system_time::system_clock_24h,
@@ -2242,10 +2250,46 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             divider_grab,
             divider_drag,
             divider_release,
+            divider_equalize,
             swipe::swipe_region,
             mini::mini_ready,
             mini::mini_action,
-            mini::mini_space_menu
+            mini::mini_space_menu,
+            network::network_state_get,
+            network::network_config_save,
+            network::network_config_reset,
+            network::network_test_dns,
+            network::network_test_proxy,
+            autofill::autofill_prompt_accept,
+            autofill::autofill_prompt_dismiss,
+            autofill::autofill_prompt_reopen,
+            autofill::autofill_prompt_never,
+            autofill::autofill_suggestions_dismiss,
+            autofill::autofill_suggestion_pick,
+            autofill::autofill_vault_list,
+            autofill::autofill_login_reveal,
+            autofill::autofill_login_save,
+            autofill::autofill_login_delete,
+            autofill::autofill_card_save,
+            autofill::autofill_card_delete,
+            autofill::autofill_form_entry_delete,
+            autofill::autofill_form_entries_clear,
+            autofill::autofill_never_save_remove,
+            prism_downloads::prism_downloads_list,
+            prism_downloads::prism_download_start,
+            prism_downloads::prism_download_action,
+            prism_downloads::prism_downloads_bulk,
+            prism_downloads::prism_settings_save,
+            prism_downloads::prism_tools_status,
+            prism_downloads::prism_tools_install_or_update,
+            prism_downloads::prism_media_probe,
+            prism_downloads::prism_thumbnail,
+            prism_downloads::prism_media_download,
+            prism_downloads::prism_media_quick_download,
+            prism_downloads::fallback::prism_fallback_download,
+            prism_downloads::prism_tools_check_updates,
+            prism_downloads::prism_tool_update,
+            prism_downloads::prism_upstream_status
         ])
         .events(collect_events![
             keymap::KeymapChanged,
@@ -2274,6 +2318,13 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             WebExtensionAccessRequested,
             WebExtensionStoreClicked,
             browser_credentials::BrowserCredentialCapabilityChanged,
+            autofill::AutofillPromptChanged,
+            autofill::AutofillSuggestionsChanged,
+            prism_downloads::PrismJobChanged,
+            prism_downloads::PrismToolsChanged,
+            prism_downloads::PrismMediaDetected,
+            prism_downloads::PrismPickerRequested,
+            prism_downloads::PrismNotice,
             PagePermissionPromptChanged,
             UiCommand,
             FindChanged,
@@ -3314,6 +3365,43 @@ fn tabs_navigate(
         id,
         input,
     })
+}
+
+/// Offline inline completion for the address field. Bounded in both time and
+/// input size; the field keeps only the newest answer, so a late reply for an
+/// older prefix is harmless.
+#[tauri::command]
+#[specta::specta]
+async fn address_complete(
+    caller: WebviewWindow,
+    shell: State<'_, Handle>,
+    request_id: u32,
+    query: String,
+) -> Result<Option<zephium_core::address_completion::AddressCompletion>, ()> {
+    if !authorize(&caller, CallerPolicy::Main, "address_complete")
+        || query.is_empty()
+        || query.len() > 256
+        || query.chars().any(char::is_control)
+    {
+        return Ok(None);
+    }
+    let shell = shell.inner().clone();
+    let (send, receive) = tokio::sync::oneshot::channel();
+    if !shell.dispatch(Command::AddressComplete {
+        request_id,
+        query,
+        done: zephium_app::AddressCompletionCompletion::new(move |completion| {
+            let _ = send.send(completion);
+        }),
+    }) {
+        return Ok(None);
+    }
+    Ok(
+        match tokio::time::timeout(std::time::Duration::from_millis(250), receive).await {
+            Ok(Ok(completion)) => completion,
+            _ => None,
+        },
+    )
 }
 
 /// Shows the folder with Zephium's local log and crash report.
@@ -4545,7 +4633,7 @@ fn execute_tab_menu_action(
             },
         ),
         "unkeep" => dispatch_operation(app, &shell, keep(false)),
-        "split" => dispatch_operation(
+        "split" | "splitRight" | "addToSplit" => dispatch_operation(
             app,
             &shell,
             Command::SplitWith {
@@ -4553,6 +4641,9 @@ fn execute_tab_menu_action(
                 axis: Axis::Row,
             },
         ),
+        "splitLeft" => dispatch_operation(app, &shell, Command::SplitLeft { other: id }),
+        "removeFromSplit" => dispatch_operation(app, &shell, Command::LeaveSplit(id)),
+        "unsplit" => dispatch_operation(app, &shell, Command::Unsplit),
         action if action.starts_with(spaces::TAB_MENU_MOVE) => {
             spaces::move_tab(app, id, &action[spaces::TAB_MENU_MOVE.len()..])
         }
@@ -5181,6 +5272,111 @@ async fn download_call(
         Ok(Ok(response)) => response,
         _ => failed(DownloadError::Unavailable),
     }
+}
+
+/// One logical-pixel rectangle the chrome WebView needs drawn above native
+/// page views: the floating download indicator pill or its open list.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, specta::Type)]
+pub struct DownloadIndicatorRectInput {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub radius: f64,
+}
+
+/// Replaces the logical-pixel rectangles the main window keeps above its
+/// pages. The chrome reports these whenever the indicator's layout changes;
+/// an empty list clears the cut.
+#[tauri::command]
+#[specta::specta]
+fn download_indicator_rects(
+    caller: WebviewWindow,
+    app: tauri::AppHandle,
+    rects: Vec<DownloadIndicatorRectInput>,
+) -> bool {
+    if !authorize(&caller, CallerPolicy::Main, "download_indicator_rects") || shutdown_started(&app)
+    {
+        return false;
+    }
+    if rects.len() > 8
+        || rects.iter().any(|rect| {
+            !rect.x.is_finite()
+                || !rect.y.is_finite()
+                || !rect.width.is_finite()
+                || !rect.height.is_finite()
+                || !rect.radius.is_finite()
+                || rect.width <= 0.0
+                || rect.height <= 0.0
+                || rect.width > 4096.0
+                || rect.height > 4096.0
+        })
+    {
+        return false;
+    }
+    let cuts = rects
+        .into_iter()
+        .map(|rect| zephium_engine::DownloadIndicatorRect {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+            radius: rect.radius.clamp(0.0, 128.0),
+        })
+        .collect();
+    app.run_on_main_thread(move || zephium_engine::set_download_indicator_rects(cuts))
+        .is_ok()
+}
+
+/// Replaces one source's logical-pixel rectangles that must render above the
+/// main window's native pages (the download indicator, an open popover, the
+/// omnibox). Each source is keyed so closing one never clears another.
+#[tauri::command]
+#[specta::specta]
+fn airspace_cuts(
+    caller: WebviewWindow,
+    app: tauri::AppHandle,
+    key: String,
+    rects: Vec<DownloadIndicatorRectInput>,
+) -> bool {
+    if !authorize(&caller, CallerPolicy::Main, "airspace_cuts") || shutdown_started(&app) {
+        return false;
+    }
+    if key.is_empty()
+        || key.len() > 32
+        || !key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return false;
+    }
+    if rects.len() > 8
+        || rects.iter().any(|rect| {
+            !rect.x.is_finite()
+                || !rect.y.is_finite()
+                || !rect.width.is_finite()
+                || !rect.height.is_finite()
+                || !rect.radius.is_finite()
+                || rect.width <= 0.0
+                || rect.height <= 0.0
+                || rect.width > 4096.0
+                || rect.height > 4096.0
+        })
+    {
+        return false;
+    }
+    let cuts = rects
+        .into_iter()
+        .map(|rect| zephium_engine::DownloadIndicatorRect {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+            radius: rect.radius.clamp(0.0, 128.0),
+        })
+        .collect();
+    app.run_on_main_thread(move || zephium_engine::set_airspace_cuts(&key, cuts))
+        .is_ok()
 }
 
 /// Opens the system pane that grants folder access after a download was
@@ -6338,10 +6534,21 @@ fn sidebar_resize_guide(
 
 #[tauri::command]
 #[specta::specta]
-fn tab_drag_over(caller: WebviewWindow, shell: State<'_, Handle>, x: Option<f64>, y: Option<f64>) {
+fn tab_drag_over(
+    caller: WebviewWindow,
+    shell: State<'_, Handle>,
+    dragged: Option<String>,
+    x: Option<f64>,
+    y: Option<f64>,
+) {
     if !authorize(&caller, CallerPolicy::Main, "tab_drag_over") {
         return;
     }
+    let dragged = dragged.and_then(|id| {
+        bounded(&id, MAX_ITEM_ID_BYTES)
+            .then(|| ItemId::parse(&id))
+            .flatten()
+    });
     let point = match (x, y) {
         (None, None) => None,
         (Some(x), Some(y)) => match window_point(x, y) {
@@ -6350,7 +6557,7 @@ fn tab_drag_over(caller: WebviewWindow, shell: State<'_, Handle>, x: Option<f64>
         },
         _ => return,
     };
-    shell.dispatch(Command::DragOver { point });
+    shell.dispatch(Command::DragOver { dragged, point });
 }
 
 #[tauri::command]
@@ -6401,6 +6608,15 @@ fn divider_drag(caller: WebviewWindow, shell: State<'_, Handle>, x: f64, y: f64)
 
 #[tauri::command]
 #[specta::specta]
+fn divider_equalize(caller: WebviewWindow, shell: State<'_, Handle>) {
+    if !authorize(&caller, CallerPolicy::Main, "divider_equalize") {
+        return;
+    }
+    shell.dispatch(Command::DividerEqualize);
+}
+
+#[tauri::command]
+#[specta::specta]
 fn divider_release(
     caller: WebviewWindow,
     shell: State<'_, Handle>,
@@ -6431,7 +6647,10 @@ fn divider_release(
 }
 
 fn inner_logical(window: &tauri::WebviewWindow) -> Size {
-    let scale = window.scale_factor().unwrap_or(1.0);
+    // Chrome CSS pixels are scaled by the monitor DPI and the Windows text
+    // scale together (WebView2's rasterization scale), while the window's
+    // scale factor carries only the DPI part.
+    let scale = window.scale_factor().unwrap_or(1.0) * zephium_engine::chrome_text_scale();
     window
         .inner_size()
         .map(|s| Size::new(s.width as f64 / scale, s.height as f64 / scale))
@@ -6587,6 +6806,7 @@ fn build_menu(
         .build()?;
     let bookmarks = SubmenuBuilder::new(handle, menu_text::label("Bookmarks"))
         .item(&item("bookmark.add")?)
+        .item(&item("bookmarks.toggleBar")?)
         .item(&item("tool.bookmarks")?)
         .build()?;
     let spaces = spaces::build_menu_section(handle, overrides)?;
@@ -6731,7 +6951,7 @@ const BOOKMARK_MENU_ACTION_IDS: [&str; 6] = [
     "bookmarkmenu.removeFolder",
 ];
 
-const TAB_MENU_ACTION_IDS: [&str; 14] = [
+const TAB_MENU_ACTION_IDS: [&str; 19] = [
     "tabmenu.reload",
     "tabmenu.duplicate",
     "tabmenu.copyLink",
@@ -6746,6 +6966,11 @@ const TAB_MENU_ACTION_IDS: [&str; 14] = [
     "tabmenu.unmute",
     "tabmenu.stopCapture",
     "tabmenu.clearSiteData",
+    "tabmenu.splitLeft",
+    "tabmenu.splitRight",
+    "tabmenu.addToSplit",
+    "tabmenu.removeFromSplit",
+    "tabmenu.unsplit",
 ];
 const TAB_MENU_CLEAR_SITE_DATA: usize = 13;
 
@@ -6768,6 +6993,15 @@ struct TabMenuContext {
     /// Only what acts on the page's camera, microphone and sound, for the
     /// in-use indicator.
     media_only: bool,
+    /// This tab is a pane of the focused split group.
+    #[serde(default)]
+    in_split: bool,
+    /// How many panes the focused split group holds; three is the ceiling.
+    #[serde(default)]
+    split_count: u32,
+    /// A split group exists that "Unsplit All" can dissolve.
+    #[serde(default)]
+    can_unsplit: bool,
 }
 
 /// The collapsed rail puts navigation first, with Home when it has a page.
@@ -6956,7 +7190,16 @@ fn build_tab_menu(
     } else {
         item(4, "Add to Essentials", context.page)?
     };
-    let split = item(6, "Open in Split View", context.can_split)?;
+    let split = item(6, "Split Right", context.can_split)?;
+    let split_left = item(14, "Split Left", context.can_split)?;
+    let add_title = if context.split_count >= 3 {
+        "Add to Split — Maximum 3 split tabs at a time."
+    } else {
+        "Add to Split"
+    };
+    let add_to_split = item(16, add_title, context.can_split && context.split_count < 3)?;
+    let remove_from_split = item(17, "Remove from Split", context.in_split)?;
+    let unsplit = item(18, "Unsplit All", context.can_unsplit)?;
     let mute = if !zephium_engine::page_mute_supported() {
         None
     } else if context.muted {
@@ -6990,6 +7233,10 @@ fn build_tab_menu(
         &first,
         &keep,
         &split,
+        &split_left,
+        &add_to_split,
+        &remove_from_split,
+        &unsplit,
     ];
     if let Some(move_to) = &move_to {
         items.push(move_to);
@@ -7595,6 +7842,8 @@ fn finish_browser_setup(
     runtime_engine_slot
         .set(engine.clone())
         .map_err(|_| std::io::Error::other("runtime engine callback slot already set"))?;
+    autofill::attach_engine(&engine);
+    prism_downloads::attach_engine(&engine);
     let operation_ledger = OperationLedger::default();
     app.manage(operation_ledger.clone());
     app.manage(TabMenuTarget::default());
@@ -7764,9 +8013,11 @@ fn finish_browser_setup(
             if id.starts_with("preference.search.") {
                 search_providers::cancel_all();
             }
-            #[cfg(target_os = "macos")]
             if let Some(value) = id.strip_prefix("preference.ui.reduce-motion=") {
+                #[cfg(target_os = "macos")]
                 panel::set_reduce_motion(value == "true");
+                #[cfg(target_os = "windows")]
+                zephium_engine::set_reduce_motion(value == "true");
             }
             if let Some(alert) = id.strip_prefix("focus.alert=") {
                 focus_alerts::phase_ended(&emit_handle, alert);
@@ -8159,6 +8410,17 @@ fn finish_browser_setup(
 
     let resize_shell = shell.clone();
     let resize_window = window.clone();
+    #[cfg(target_os = "windows")]
+    platform::imp::watch_chrome_scale(&window, {
+        let shell = shell.clone();
+        let window = window.clone();
+        move || {
+            mini::scale_changed(window.app_handle());
+            let size =
+                platform::imp::content_size(&window).unwrap_or_else(|| inner_logical(&window));
+            shell.dispatch(Command::SetWindowSize(size));
+        }
+    });
     #[cfg(target_os = "windows")]
     let focus_engine = engine.clone();
     let exit_handle = handle.clone();
@@ -8632,8 +8894,7 @@ pub fn run() {
         // stale instance holding the global hotkey and the profile dbs)
         // focuses the running window and exits.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            external_links::bring_forward(app);
-            external_links::hand_off(app, argv.into_iter().skip(1), true);
+            external_links::second_launch(app, argv.into_iter().skip(1));
         }));
     // global-hotkey is X11-only on Linux. Initializing its Tauri plugin on a
     // native Wayland session can report success while receiving no keys (or
@@ -8829,6 +9090,9 @@ pub fn run() {
                 APP_STORE.set(store.clone()).map_err(|_| {
                     std::io::Error::other("process-global application store is already installed")
                 })?;
+                network::init(&store);
+                autofill::init(app.handle().clone());
+                prism_downloads::init(app.handle().clone(), &data_dir);
                 let startup = startup_recovery::begin(&data_dir);
                 let recovery_needed = match &startup {
                     Ok(attempt) => attempt.requires_recovery(),
@@ -9716,7 +9980,12 @@ mod tests {
                 "tabmenu.mute",
                 "tabmenu.unmute",
                 "tabmenu.stopCapture",
-                "tabmenu.clearSiteData"
+                "tabmenu.clearSiteData",
+                "tabmenu.splitLeft",
+                "tabmenu.splitRight",
+                "tabmenu.addToSplit",
+                "tabmenu.removeFromSplit",
+                "tabmenu.unsplit"
             ]
         );
         assert_eq!(

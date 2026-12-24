@@ -1,0 +1,24 @@
+[package]
+name = "zephium-prism"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Zephium adapter for the vendored Prism download engine and video backend."
+
+[dependencies]
+prism-engine = { path = "../../vendor/prism/prism-engine" }
+prism-video = { path = "../../vendor/prism/prism-video" }
+serde.workspace = true
+serde_json.workspace = true
+specta.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time", "sync", "rt"] }
+url.workspace = true
+ulid.workspace = true
+zephium-core.workspace = true
+zephium-store.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["time", "sync", "rt", "net", "io-util", "macros", "rt-multi-thread"] }

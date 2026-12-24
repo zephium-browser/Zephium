@@ -60,7 +60,9 @@ button:focus-visible {
   outline-offset: 2px;
 }
 
-/* One toolbar row above the page: native fits this WebView to its height. */
+/* The toolbar row sits at the top. macOS fits this WebView to the row; on
+   Windows it fills the window and the page covers all but the row and the
+   resize edges. */
 .mini-root {
   height: 100%;
   width: 100%;

@@ -28,8 +28,8 @@ use zephium_core::navigation;
 use zephium_core::permissions::{PagePermissionCatalogRevision, PagePermissionPatch};
 use zephium_core::ports::store::{
     BlockerConfigLoadOutcome, BlockerConfigUpdateOutcome, BlockerSiteLoadOutcome,
-    BlockerSiteUpdateOutcome, ChatSummary, HistoryHit, HistoryPageError, HistoryVisit,
-    PagePermissionCatalogLoadOutcome, PagePermissionCatalogMutationOutcome,
+    BlockerSiteUpdateOutcome, ChatSummary, CompletionLookup, HistoryHit, HistoryPageError,
+    HistoryVisit, PagePermissionCatalogLoadOutcome, PagePermissionCatalogMutationOutcome,
     ProfileDeletionAuthorizeOutcome, ProfileDeletionFinalizeOutcome, ProfileDeletionLoad,
     SessionLoad, Store, StoreShutdownOutcome, UserscriptCatalogLoadOutcome,
     UserscriptCatalogMutationOutcome, MAX_CHATS, MAX_FAVICON_BATCH_ORIGINS,
@@ -387,6 +387,7 @@ enum Cmd {
         Sender<zephium_core::ports::store::AppSettingReadback>,
     ),
     SearchHistory(ProfileId, String, u32, Sender<Vec<HistoryHit>>),
+    CompletionLookup(ProfileId, String, u32, Sender<CompletionLookup>),
     RecordSearch(ProfileId, String, String),
     // Two adjacent Option<i64> bounds mean different things; name them.
     HistoryPage {
@@ -485,6 +486,22 @@ enum Cmd {
         Sender<ProfileDeletionAuthorizeOutcome>,
     ),
     FinalizeProfileDeletion(ProfileId, Sender<ProfileDeletionFinalizeOutcome>),
+    PurgeStorageProfile(ProfileId, Sender<bool>),
+    LoadNetworkConfigs(
+        Sender<
+            Option<(
+                zephium_core::network::NetworkConfig,
+                HashMap<ProfileId, zephium_core::network::NetworkConfig>,
+            )>,
+        >,
+    ),
+    SaveNetworkConfig(
+        Option<ProfileId>,
+        Option<zephium_core::network::NetworkConfig>,
+        Sender<bool>,
+    ),
+    Autofill(ProfileId, AutofillStoreCall, Sender<AutofillStoreReply>),
+    Prism(ProfileId, PrismStoreCall, Sender<PrismStoreReply>),
     AppendAgentAudit(
         AgentAuditDelivery,
         AgentAuditDeliveryPermit,
@@ -498,6 +515,92 @@ struct ActorLifecycle {
     join: Option<JoinHandle<()>>,
     exited: Mutex<Receiver<()>>,
     terminal_admitted: bool,
+}
+
+/// Typed requests sent to the SQLite actor for per-Space Prism downloads.
+#[derive(Debug)]
+pub enum PrismStoreCall {
+    ListJobs,
+    UpsertJob(Box<crate::hub::prism_downloads::PrismJobRecord>),
+    DeleteJob { id: String },
+    ClearFinished,
+    GetSettings,
+    SaveSettings(String),
+}
+
+/// Typed replies from the SQLite actor for per-Space Prism downloads.
+#[derive(Debug)]
+pub enum PrismStoreReply {
+    Jobs(Vec<crate::hub::prism_downloads::PrismJobRecord>),
+    Settings(Option<String>),
+    Bool(bool),
+    Count(usize),
+    Failed,
+}
+
+/// Typed requests sent to the SQLite actor for per-Space autofill persistence.
+#[derive(Debug)]
+pub enum AutofillStoreCall {
+    ListLogins {
+        origin: Option<String>,
+    },
+    GetLogin {
+        id: String,
+    },
+    UpsertLogin(crate::hub::autofill::UpsertLoginInput),
+    TouchLogin {
+        id: String,
+    },
+    DeleteLogin {
+        id: String,
+    },
+    ListCards,
+    GetCard {
+        id: String,
+    },
+    UpsertCard(crate::hub::autofill::UpsertCardInput),
+    TouchCard {
+        id: String,
+    },
+    DeleteCard {
+        id: String,
+    },
+    ListFormEntries {
+        field_key: Option<String>,
+    },
+    UpsertFormEntry(crate::hub::autofill::UpsertFormEntryInput),
+    DeleteFormEntry {
+        id: String,
+    },
+    ClearFormEntries,
+    IsNeverSave {
+        origin: String,
+        category: zephium_core::autofill::AutofillNeverCategory,
+    },
+    ListNeverSave,
+    AddNeverSave {
+        origin: String,
+        category: zephium_core::autofill::AutofillNeverCategory,
+    },
+    RemoveNeverSave {
+        origin: String,
+        category: zephium_core::autofill::AutofillNeverCategory,
+    },
+}
+
+/// Typed replies returned from the SQLite actor for per-Space autofill queries.
+#[derive(Debug)]
+pub enum AutofillStoreReply {
+    Logins(Vec<crate::hub::autofill::StoredLoginRecord>),
+    Login(Option<crate::hub::autofill::StoredLoginRecord>),
+    Cards(Vec<crate::hub::autofill::StoredCardRecord>),
+    Card(Option<crate::hub::autofill::StoredCardRecord>),
+    FormEntries(Vec<crate::hub::autofill::StoredFormEntryRecord>),
+    NeverSaveList(Vec<crate::hub::autofill::StoredNeverSaveRecord>),
+    Id(Option<String>),
+    Bool(bool),
+    Count(u32),
+    Failed,
 }
 
 pub struct SqliteStore {
@@ -533,6 +636,92 @@ impl SqliteStore {
         self.tx.try_send(Cmd::SetAsideStartupSession(send)).ok()?;
         drop(lifecycle);
         receive.recv_timeout(STORE_RPC_TIMEOUT).ok().flatten()
+    }
+
+    /// Loads global default and per-Space (`storage_profile`) network configs.
+    pub fn load_network_configs(
+        &self,
+    ) -> Option<(
+        zephium_core::network::NetworkConfig,
+        HashMap<ProfileId, zephium_core::network::NetworkConfig>,
+    )> {
+        let (tx, rx) = mpsc::channel();
+        self.tx.try_send(Cmd::LoadNetworkConfigs(tx)).ok()?;
+        rx.recv_timeout(STORE_RPC_TIMEOUT).ok().flatten()
+    }
+
+    /// Saves or clears the global (`scope = None`) or per-Space (`scope = Some`)
+    /// network configuration durably in `meta.sqlite`.
+    pub fn save_network_config(
+        &self,
+        scope: Option<ProfileId>,
+        config: Option<zephium_core::network::NetworkConfig>,
+    ) -> bool {
+        if !self.admits_writes() {
+            return false;
+        }
+        let (tx, rx) = mpsc::channel();
+        if self
+            .tx
+            .try_send(Cmd::SaveNetworkConfig(scope, config, tx))
+            .is_err()
+        {
+            return false;
+        }
+        rx.recv_timeout(STORE_RPC_TIMEOUT).unwrap_or(false)
+    }
+
+    /// Executes one Space-isolated autofill vault operation on the store actor.
+    pub fn autofill_call(
+        &self,
+        storage_profile: ProfileId,
+        call: AutofillStoreCall,
+    ) -> AutofillStoreReply {
+        let is_write = matches!(
+            call,
+            AutofillStoreCall::UpsertLogin(_)
+                | AutofillStoreCall::TouchLogin { .. }
+                | AutofillStoreCall::DeleteLogin { .. }
+                | AutofillStoreCall::UpsertCard(_)
+                | AutofillStoreCall::TouchCard { .. }
+                | AutofillStoreCall::DeleteCard { .. }
+                | AutofillStoreCall::UpsertFormEntry(_)
+                | AutofillStoreCall::DeleteFormEntry { .. }
+                | AutofillStoreCall::ClearFormEntries
+                | AutofillStoreCall::AddNeverSave { .. }
+                | AutofillStoreCall::RemoveNeverSave { .. }
+        );
+        if is_write && !self.admits_writes() {
+            return AutofillStoreReply::Failed;
+        }
+        let (tx, rx) = mpsc::channel();
+        if self
+            .tx
+            .try_send(Cmd::Autofill(storage_profile, call, tx))
+            .is_err()
+        {
+            return AutofillStoreReply::Failed;
+        }
+        rx.recv_timeout(STORE_RPC_TIMEOUT)
+            .unwrap_or(AutofillStoreReply::Failed)
+    }
+
+    /// Runs one Prism download store call for `storage_profile`.
+    pub fn prism_call(&self, storage_profile: ProfileId, call: PrismStoreCall) -> PrismStoreReply {
+        let is_write = !matches!(call, PrismStoreCall::ListJobs | PrismStoreCall::GetSettings);
+        if is_write && !self.admits_writes() {
+            return PrismStoreReply::Failed;
+        }
+        let (tx, rx) = mpsc::channel();
+        if self
+            .tx
+            .try_send(Cmd::Prism(storage_profile, call, tx))
+            .is_err()
+        {
+            return PrismStoreReply::Failed;
+        }
+        rx.recv_timeout(STORE_RPC_TIMEOUT)
+            .unwrap_or(PrismStoreReply::Failed)
     }
 
     fn admits_writes(&self) -> bool {
@@ -1392,6 +1581,26 @@ impl Store for SqliteStore {
         rx.recv_timeout(STORE_RPC_TIMEOUT).unwrap_or_default()
     }
 
+    fn completion_lookup(&self, profile: ProfileId, query: &str, limit: u32) -> CompletionLookup {
+        if query.is_empty() || query.len() > 256 || limit == 0 {
+            return CompletionLookup::default();
+        }
+        let (tx, rx) = mpsc::channel();
+        if self
+            .tx
+            .try_send(Cmd::CompletionLookup(
+                profile,
+                query.into(),
+                limit.min(MAX_HISTORY_RESULTS),
+                tx,
+            ))
+            .is_err()
+        {
+            return CompletionLookup::default();
+        }
+        rx.recv_timeout(STORE_RPC_TIMEOUT).unwrap_or_default()
+    }
+
     fn download_recovery_profiles(&self, done: Box<dyn FnOnce(DownloadStoreReply) + Send>) -> bool {
         self.tx
             .try_send(Cmd::DownloadRecoveryProfiles(done))
@@ -1822,6 +2031,18 @@ impl Store for SqliteStore {
         rx.recv_timeout(remaining)
             .unwrap_or(ProfileDeletionFinalizeOutcome::OutcomeUnknown)
     }
+
+    fn purge_storage_profile_data(&self, profile: ProfileId) -> bool {
+        let (tx, rx) = mpsc::channel();
+        if self
+            .tx
+            .try_send(Cmd::PurgeStorageProfile(profile, tx))
+            .is_err()
+        {
+            return false;
+        }
+        rx.recv_timeout(STORE_RPC_TIMEOUT).unwrap_or(false)
+    }
 }
 
 fn admissible_session(session: &SessionState) -> bool {
@@ -2192,6 +2413,9 @@ fn actor(
                 hits.truncate(limit as usize);
                 let _ = reply.send(hits);
             }
+            Some(Cmd::CompletionLookup(profile, query, limit, reply)) => {
+                let _ = reply.send(hub.completion_lookup(profile, &query, limit));
+            }
             Some(Cmd::HistoryPage {
                 profile,
                 query,
@@ -2457,6 +2681,132 @@ fn actor(
                     ProfileDeletionFinalizeOutcome::Failed
                 };
                 let _ = reply.send(result);
+            }
+            Some(Cmd::PurgeStorageProfile(profile, reply)) => {
+                let result = if flush(&mut hub, &mut pending) {
+                    match hub.purge_storage_profile_data(profile) {
+                        Ok(done) => done,
+                        Err(error) => {
+                            eprintln!(
+                                "store: cannot purge deleted Space profile {profile}: {error}"
+                            );
+                            false
+                        }
+                    }
+                } else {
+                    false
+                };
+                let _ = reply.send(result);
+            }
+            Some(Cmd::LoadNetworkConfigs(reply)) => {
+                let _ = reply.send(hub.load_network_configs().ok());
+            }
+            Some(Cmd::SaveNetworkConfig(scope, config, reply)) => {
+                let ok = hub
+                    .save_network_config(scope, config.as_ref())
+                    .unwrap_or(false);
+                let _ = reply.send(ok);
+            }
+            Some(Cmd::Prism(storage_profile, call, reply)) => {
+                let out = match call {
+                    PrismStoreCall::ListJobs => hub
+                        .prism_list_jobs(storage_profile)
+                        .map(PrismStoreReply::Jobs),
+                    PrismStoreCall::UpsertJob(job) => hub
+                        .prism_upsert_job(storage_profile, &job)
+                        .map(PrismStoreReply::Bool),
+                    PrismStoreCall::DeleteJob { id } => hub
+                        .prism_delete_job(storage_profile, &id)
+                        .map(PrismStoreReply::Bool),
+                    PrismStoreCall::ClearFinished => hub
+                        .prism_clear_finished(storage_profile)
+                        .map(PrismStoreReply::Count),
+                    PrismStoreCall::GetSettings => hub
+                        .prism_settings(storage_profile)
+                        .map(PrismStoreReply::Settings),
+                    PrismStoreCall::SaveSettings(settings) => hub
+                        .prism_save_settings(storage_profile, &settings)
+                        .map(PrismStoreReply::Bool),
+                }
+                .unwrap_or(PrismStoreReply::Failed);
+                let _ = reply.send(out);
+            }
+            Some(Cmd::Autofill(storage_profile, call, reply)) => {
+                let out = match call {
+                    AutofillStoreCall::ListLogins { origin } => hub
+                        .autofill_list_logins(storage_profile, origin.as_deref())
+                        .map(AutofillStoreReply::Logins)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                    AutofillStoreCall::GetLogin { id } => hub
+                        .autofill_get_login(storage_profile, &id)
+                        .map(AutofillStoreReply::Login)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                    AutofillStoreCall::UpsertLogin(input) => hub
+                        .autofill_upsert_login(storage_profile, &input)
+                        .map(AutofillStoreReply::Id)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                    AutofillStoreCall::TouchLogin { id } => hub
+                        .autofill_touch_login(storage_profile, &id)
+                        .map(AutofillStoreReply::Bool)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                    AutofillStoreCall::DeleteLogin { id } => hub
+                        .autofill_delete_login(storage_profile, &id)
+                        .map(AutofillStoreReply::Bool)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                    AutofillStoreCall::ListCards => hub
+                        .autofill_list_cards(storage_profile)
+                        .map(AutofillStoreReply::Cards)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                    AutofillStoreCall::GetCard { id } => hub
+                        .autofill_get_card(storage_profile, &id)
+                        .map(AutofillStoreReply::Card)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                    AutofillStoreCall::UpsertCard(input) => hub
+                        .autofill_upsert_card(storage_profile, &input)
+                        .map(AutofillStoreReply::Id)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                    AutofillStoreCall::TouchCard { id } => hub
+                        .autofill_touch_card(storage_profile, &id)
+                        .map(AutofillStoreReply::Bool)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                    AutofillStoreCall::DeleteCard { id } => hub
+                        .autofill_delete_card(storage_profile, &id)
+                        .map(AutofillStoreReply::Bool)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                    AutofillStoreCall::ListFormEntries { field_key } => hub
+                        .autofill_list_form_entries(storage_profile, field_key.as_deref())
+                        .map(AutofillStoreReply::FormEntries)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                    AutofillStoreCall::UpsertFormEntry(input) => hub
+                        .autofill_upsert_form_entry(storage_profile, &input)
+                        .map(AutofillStoreReply::Bool)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                    AutofillStoreCall::DeleteFormEntry { id } => hub
+                        .autofill_delete_form_entry(storage_profile, &id)
+                        .map(AutofillStoreReply::Bool)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                    AutofillStoreCall::ClearFormEntries => hub
+                        .autofill_clear_form_entries(storage_profile)
+                        .map(AutofillStoreReply::Count)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                    AutofillStoreCall::IsNeverSave { origin, category } => hub
+                        .autofill_is_never_save(storage_profile, &origin, category)
+                        .map(AutofillStoreReply::Bool)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                    AutofillStoreCall::ListNeverSave => hub
+                        .autofill_list_never_save(storage_profile)
+                        .map(AutofillStoreReply::NeverSaveList)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                    AutofillStoreCall::AddNeverSave { origin, category } => hub
+                        .autofill_add_never_save(storage_profile, &origin, category)
+                        .map(AutofillStoreReply::Bool)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                    AutofillStoreCall::RemoveNeverSave { origin, category } => hub
+                        .autofill_remove_never_save(storage_profile, &origin, category)
+                        .map(AutofillStoreReply::Bool)
+                        .unwrap_or(AutofillStoreReply::Failed),
+                };
+                let _ = reply.send(out);
             }
             Some(Cmd::WorkDocument(profile, request, _permit, completion)) => {
                 let composer = matches!(

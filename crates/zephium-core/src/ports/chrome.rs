@@ -9,6 +9,9 @@ pub struct ChromeFrame {
     /// width until the content has arrived, so what the chrome draws during
     /// the journey is never cut away beneath it.
     pub travel: bool,
+    /// The window is in the optional top tab bar layout: the chrome keeps a
+    /// persistent caption row and never shifts the page for overlay controls.
+    pub top_bar: bool,
 }
 
 pub trait Chrome {

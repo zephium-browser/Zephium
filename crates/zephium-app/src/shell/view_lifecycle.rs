@@ -142,7 +142,10 @@ impl NotificationSleepState {
             {
                 return None;
             }
-        } else if self.profiles.len() >= zephium_core::session::MAX_SESSION_PROFILES {
+        } else if self.profiles.len()
+            >= zephium_core::session::MAX_SESSION_PROFILES
+                + zephium_core::session::MAX_SESSION_SPACES
+        {
             return None;
         }
         let Some(request) = self.next.checked_add(1) else {
@@ -368,7 +371,7 @@ impl Shell {
     /// The engine gave up suspending a hidden page: it stays awake until it
     /// is shown again, and its discard grace still applies.
     pub(super) fn on_dormancy_refused(&mut self, id: ItemId, profile: ProfileId, request: u64) {
-        if self.profile_of_item(id) != Some(profile)
+        if self.storage_profile_of_item(id) != Some(profile)
             || !self.items.tab(id).is_some_and(TabState::has_view)
             || self
                 .residency
@@ -383,7 +386,7 @@ impl Shell {
     }
 
     pub(super) fn on_page_memory(&mut self, id: ItemId, profile: ProfileId, bytes: u64) {
-        if self.profile_of_item(id) == Some(profile)
+        if self.storage_profile_of_item(id) == Some(profile)
             && self.items.tab(id).is_some_and(TabState::has_view)
         {
             self.residency.page_bytes.insert(id, bytes);
@@ -452,16 +455,19 @@ impl Shell {
             .items
             .view_ids()
             .into_iter()
-            .filter_map(|id| self.profile_of_item(id))
+            .filter_map(|id| self.storage_profile_of_item(id))
             .filter(|profile| {
-                self.profiles.get(*profile).is_some()
-                    && !self.profile_deletion_quarantines(*profile)
+                self.owner_profile_of_storage(*profile)
+                    .is_some_and(|owner| {
+                        self.profiles.get(owner).is_some()
+                            && !self.profile_deletion_quarantines(owner)
+                    })
             })
             .collect();
         let now = std::time::Instant::now();
         self.residency.notifications.reconcile(&live, now);
         for profile in &live {
-            let private = self.incognito_profile(*profile);
+            let private = self.storage_profile_incognito(*profile);
             let Some(request) = self.residency.notifications.begin(*profile, private, now) else {
                 continue;
             };
@@ -495,7 +501,9 @@ impl Shell {
                         .get(&profile)
                         .is_none_or(|(prior, _)| request >= *prior)
                         && (held.contains_key(&profile)
-                            || held.len() < zephium_core::session::MAX_SESSION_PROFILES)
+                            || held.len()
+                                < zephium_core::session::MAX_SESSION_PROFILES
+                                    + zephium_core::session::MAX_SESSION_SPACES)
                     {
                         held.insert(profile, (request, allowed));
                     }
@@ -511,7 +519,7 @@ impl Shell {
     }
 
     fn notification_kept_awake(&self, id: ItemId, established: bool) -> bool {
-        let Some(profile) = self.profile_of_item(id) else {
+        let Some(profile) = self.storage_profile_of_item(id) else {
             return self.residency.notifications.native;
         };
         let origin = self
@@ -567,7 +575,7 @@ impl Shell {
         let Some(window) = self.windows.focused() else {
             return false;
         };
-        let Some(profile) = self.profile_of_item(id) else {
+        let Some(profile) = self.storage_profile_of_item(id) else {
             return false;
         };
         let (window, space) = (window.id, window.space);
@@ -657,7 +665,7 @@ impl Shell {
             if let Some(queue) = &self.self_queue {
                 queue.cancel_view_capacity(request.id);
             }
-            if self.profile_of_item(request.id) != Some(request.profile)
+            if self.storage_profile_of_item(request.id) != Some(request.profile)
                 || self.items.tab(request.id).is_none_or(TabState::has_view)
             {
                 continue;
@@ -665,7 +673,7 @@ impl Shell {
             let same_scope = self.windows.focused().is_some_and(|window| {
                 window.id == request.window
                     && window.space == request.space
-                    && window.profile == request.profile
+                    && self.storage_profile_of_space(window.space) == Some(request.profile)
             });
             if !same_scope || !protected.contains(&request.id) || now >= request.deadline {
                 self.residency
@@ -1215,7 +1223,7 @@ impl Shell {
         // Native repeats safety/restoration checks before its physical
         // retirement point. A refused admission leaves this view alive.
         if !self.engine.discard_view(id, probe) {
-            if let Some(profile) = self.profile_of_item(id) {
+            if let Some(profile) = self.storage_profile_of_item(id) {
                 self.on_view_discard_refused(id, profile, probe);
             } else {
                 self.residency.discard_probes.remove(&id);
@@ -1239,7 +1247,7 @@ impl Shell {
         else {
             return;
         };
-        if pending != probe || self.profile_of_item(id) != Some(profile) {
+        if pending != probe || self.storage_profile_of_item(id) != Some(profile) {
             return;
         }
         self.residency.discard_probes.remove(&id);
@@ -1275,7 +1283,7 @@ impl Shell {
         else {
             return;
         };
-        if pending != probe || self.profile_of_item(id) != Some(profile) {
+        if pending != probe || self.storage_profile_of_item(id) != Some(profile) {
             return;
         }
         self.zoom.pending.remove(&id);
@@ -1401,7 +1409,7 @@ impl Shell {
         {
             if self.items.tab(*id).is_some_and(TabState::has_view) {
                 self.residency.inactive_since.insert(*id, now);
-                if let Some(profile) = self.profile_of_item(*id) {
+                if let Some(profile) = self.storage_profile_of_item(*id) {
                     self.residency.notifications.invalidate(profile);
                 }
             }
@@ -1486,7 +1494,7 @@ impl Shell {
         let mut suppressed_visible = std::collections::HashSet::new();
         let mut effects = Vec::new();
         for id in ids {
-            if self.profile_of_item(id) != Some(profile) {
+            if self.storage_profile_of_item(id) != Some(profile) {
                 continue;
             }
             self.cancel_pending_presentation(id);
@@ -1667,7 +1675,9 @@ mod notification_sleep_tests {
             native: true,
             ..Default::default()
         };
-        for id in 1..=zephium_core::session::MAX_SESSION_PROFILES {
+        let capacity =
+            zephium_core::session::MAX_SESSION_PROFILES + zephium_core::session::MAX_SESSION_SPACES;
+        for id in 1..=capacity {
             assert!(state
                 .begin(ProfileId::from(id as u128), false, now)
                 .is_some());
@@ -1677,10 +1687,7 @@ mod notification_sleep_tests {
             state.reconcile(&Default::default(), now);
             assert!(state.begin(ProfileId::from(999), false, now).is_none());
         }
-        assert_eq!(
-            state.profiles.len(),
-            zephium_core::session::MAX_SESSION_PROFILES
-        );
+        assert_eq!(state.profiles.len(), capacity);
         state.next = u64::MAX;
         assert!(state.begin(ProfileId::from(999), false, now).is_none());
     }

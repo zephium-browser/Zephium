@@ -1,7 +1,7 @@
 [package]
 name = "zephium-desktop"
 default-run = "zephium-desktop"
-version = "1.0.5"
+version = "1.0.6"
 edition.workspace = true
 license.workspace = true
 
@@ -133,6 +133,7 @@ zephium-agent-runtime = { workspace = true, optional = true }
 zephium-agent-provider-transport = { workspace = true, optional = true }
 zephium-engine.workspace = true
 zephium-store.workspace = true
+zephium-prism.workspace = true
 zephium-notes.workspace = true
 zephium-import.workspace = true
 zephium-blocker-service = { workspace = true, features = ["official-https"] }

@@ -339,7 +339,7 @@ impl Shell {
                 url,
                 site: Some(site),
                 ..
-            } => self.profile_of_item(id).is_some_and(|profile| {
+            } => self.storage_profile_of_item(id).is_some_and(|profile| {
                 self.set_app_link_site(profile, site.clone(), url.scheme().to_owned(), true)
             }),
             PageRequest::Popup { .. } => self.allow_popups_for_tab(id),
@@ -359,7 +359,7 @@ impl Shell {
             decision,
             PageRequestDecision::Allow | PageRequestDecision::AlwaysAllow
         );
-        let profile = self.profile_of_item(id);
+        let profile = self.storage_profile_of_item(id);
         let remembered = profile.and_then(|profile| {
             self.ensure_download_sites(profile);
             self.download_sites
@@ -401,7 +401,7 @@ impl Shell {
     }
 
     fn app_link_allowed(&mut self, id: ItemId, site: &PageOrigin, scheme: &str) -> bool {
-        let Some(profile) = self.profile_of_item(id) else {
+        let Some(profile) = self.storage_profile_of_item(id) else {
             return false;
         };
         self.ensure_app_link_sites(profile);

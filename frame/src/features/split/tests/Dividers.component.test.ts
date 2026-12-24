@@ -11,6 +11,7 @@ const native = vi.hoisted(() => ({
     accepted: true,
     operation_id: null,
   })),
+  equalize: vi.fn(async () => {}),
 }));
 
 vi.mock("$shared/ipc/bindings", async () => {
@@ -19,6 +20,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     dividerGrab: native.grab,
     dividerDrag: native.drag,
     dividerRelease: native.release,
+    dividerEqualize: native.equalize,
   });
 });
 
@@ -97,4 +99,12 @@ test("pointerup sends the final coordinates once when releasing capture emits an
   pointer("pointerup", 1, 720);
   expect(native.release).toHaveBeenCalledExactlyOnceWith(720, 100);
   expect(document.body.style.cursor).toBe("crosshair");
+});
+
+test("double-clicking a divider asks native to equalize the panes", async () => {
+  const { screen } = await divider();
+  const handle = screen.getByRole("slider", { name: "Split position" }).element();
+  handle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+  expect(native.equalize).toHaveBeenCalledTimes(1);
+  screen.unmount();
 });

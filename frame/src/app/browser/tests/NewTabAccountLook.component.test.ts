@@ -16,6 +16,9 @@ vi.mock("$shared/platform", () => ({ IS_MAC: true, IS_WINDOWS: false }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
+    captionReplay: async () => {},
+    downloadIndicatorRects: async () => false,
+    airspaceCuts: async () => false,
     accountGet: async () => ({ account: native.account, fault: null, retry_after: null }),
     settingGet: async () => null,
     newtabSearchContext: async () => ({

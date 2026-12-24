@@ -240,6 +240,20 @@ impl Shell {
     /// Native `Close` effects are deliberately suppressed: the engine's
     /// profile erasure owns closure and exact retirement of every view.
     pub(super) fn apply_profile_tombstone(&mut self, profile: ProfileId) {
+        // Secondary Spaces of this Named profile own distinct isolation
+        // identities and native/store directories. Capture them before the
+        // Spaces leave memory so their state is retired and erased alongside
+        // the user-facing profile.
+        let removed_storage_profiles: Vec<ProfileId> = self
+            .spaces
+            .iter()
+            .filter(|space| space.profile == profile)
+            .map(|space| space.storage_profile)
+            .filter(|storage| *storage != profile)
+            .collect();
+        for storage in &removed_storage_profiles {
+            self.retire_space_storage_state(*storage);
+        }
         self.retire_web_extensions(profile);
         self.engine.forget_discarded_state(profile, None);
         self.continued_certificates
@@ -301,6 +315,24 @@ impl Shell {
             .retain(|id, _| self.items.tab(*id).is_some());
         self.profiles.remove(profile);
         self.forget_profile_roster(profile);
+        for storage in removed_storage_profiles {
+            let store = self.store.clone();
+            self.engine.erase_profile_data(
+                storage,
+                Box::new(move |outcome| {
+                    if outcome != zephium_core::ports::engine::ProfileDataErasureOutcome::Verified {
+                        crate::diagnostic!(
+                            "profile deletion: Space data erasure did not verify: {outcome:?}"
+                        );
+                    }
+                    if !store.purge_storage_profile_data(storage) {
+                        crate::diagnostic!(
+                            "profile deletion: Space store artifacts could not be purged"
+                        );
+                    }
+                }),
+            );
+        }
 
         self.residency
             .recent

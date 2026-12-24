@@ -10,6 +10,9 @@ import { events } from "$shared/ipc/native-events";
 let available = $state<boolean | null>(null);
 let installed = $state<WebExtensionView[]>([]);
 let pendingReview = $state<WebExtensionReview | null>(null);
+// The tab whose listing is already being reviewed; a second request from it
+// must not download and stage the same package again.
+let pendingTabId: string | null = null;
 let preparing = $state(false);
 let confirming = $state(false);
 // The extension just added, until it has started.
@@ -36,7 +39,8 @@ export const list = () => installed;
 export const review = () => pendingReview;
 export const isPreparing = () => preparing;
 export const isConfirming = () => confirming;
-export const isInstalling = () => preparing || confirming || settling !== null;
+export const isInstalling = () =>
+  preparing || confirming || settling !== null || pendingReview !== null;
 export const error = () => failure;
 export const accessRequest = () => accessQueue[0] ?? null;
 export const isAnswering = () => answering;
@@ -67,6 +71,9 @@ export function showStoreButton(
 export function listenForStoreClicks(): Promise<() => void> {
   return events.webExtensionStoreClicked.listen(({ payload }) => {
     if (named(payload.extension_id) === null) {
+      // One review runs at a time; while it waits for the person, another
+      // click must not download and stage the same package again.
+      if (preparing || pendingReview !== null) return;
       void prepare(payload.tab_id);
       return;
     }
@@ -125,19 +132,31 @@ type Reviewed =
   { status: "ok"; data: WebExtensionReview | null } | { status: "error"; error: string };
 
 // Every way of installing ends in the same review; one runs at a time.
-async function reviewing(request: () => Promise<Reviewed>): Promise<void> {
-  if (preparing) return;
+async function reviewing(request: () => Promise<Reviewed>, tabId?: string): Promise<void> {
+  // A review waiting for the person already owns that listing; preparing it
+  // again from the same tab would download and stage a second package behind
+  // its back. A newer review from elsewhere may still replace it.
+  if (preparing || (pendingReview !== null && !confirming && tabId === pendingTabId)) return;
   preparing = true;
   failure = null;
-  const result = await request();
-  preparing = false;
-  if (result.status === "ok") {
-    pendingReview = result.data;
-    failure = null;
-  } else failure = result.error;
+  try {
+    const result = await request();
+    if (result.status === "ok") {
+      pendingReview = result.data;
+      pendingTabId = result.data === null ? null : (tabId ?? null);
+      failure = null;
+    } else failure = result.error;
+  } catch (error) {
+    // A transport or unexpected rejection must not strand the install on
+    // "Adding…" forever.
+    failure = error instanceof Error && error.message.length > 0 ? error.message : String(error);
+  } finally {
+    preparing = false;
+  }
 }
 
-export const prepare = (tabId: string) => reviewing(() => commands.webExtensionPrepare(tabId));
+export const prepare = (tabId: string) =>
+  reviewing(() => commands.webExtensionPrepare(tabId), tabId);
 export const chooseFile = (folder: boolean) =>
   reviewing(() => commands.webExtensionChooseFile(folder));
 const prepareFile = (path: string) => reviewing(() => commands.webExtensionPrepareFile(path));
@@ -158,6 +177,7 @@ export async function confirm(reviewId: string): Promise<void> {
   if (result.status === "ok") {
     if (pendingReview?.review_id === current.review_id) {
       pendingReview = null;
+      pendingTabId = null;
       failure = null;
     }
     settling = current.id;
@@ -170,6 +190,7 @@ export async function confirm(reviewId: string): Promise<void> {
 export function cancel(reviewId: string): void {
   if (pendingReview?.review_id !== reviewId || confirming) return;
   pendingReview = null;
+  pendingTabId = null;
   failure = null;
   void commands.webExtensionCancel(reviewId);
 }

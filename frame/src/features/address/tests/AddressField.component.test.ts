@@ -8,14 +8,28 @@ import { tabs } from "$domain/tabs";
 import { preferences } from "$domain/preferences";
 import { uiCommands } from "$domain/ui-commands";
 import * as attention from "$session/attention.svelte";
+import type { AddressCompletion } from "$shared/ipc/bindings";
 import AddressFieldHost from "./AddressFieldHost.svelte";
+import DownloadRequestOverlay from "../components/DownloadRequestOverlay.svelte";
+
+type CompletionReply = { status: "ok"; data: AddressCompletion | null };
 
 const native = vi.hoisted(() => ({
   defaultZoom: "100",
+  tabLayout: null as string | null,
   page: null as string | null,
   edit: vi.fn(async () => true),
   run: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
   answer: vi.fn(async () => ({ accepted: true, operation_id: null })),
+  navigate: vi.fn(async (_id: string, _input: string) => ({
+    accepted: true,
+    operation_id: null,
+  })),
+  complete: vi.fn(async (_requestId: number, _query: string): Promise<CompletionReply> => ({
+    status: "ok",
+    data: null,
+  })),
+  prepare: vi.fn(async (_id: string) => ({ status: "ok" as const, data: null })),
 }));
 
 vi.mock("$domain/surface", () => ({ surface: { currentPage: () => native.page } }));
@@ -48,8 +62,17 @@ vi.mock("$shared/ipc/bindings", async () => {
     tabsBootstrap: async () => {},
     runCommand: native.run,
     launcherEdit: native.edit,
+    tabsNavigate: native.navigate,
+    addressComplete: native.complete,
     tabsAnswerPageRequest: native.answer as never,
-    settingGet: async (key: string) => (key === "zoom.default" ? native.defaultZoom : null),
+    webExtensionList: async () => ({ status: "ok" as const, data: [] }),
+    webExtensionPrepare: native.prepare as never,
+    settingGet: async (key: string) =>
+      key === "zoom.default"
+        ? native.defaultZoom
+        : key === "ui.tab-layout"
+          ? native.tabLayout
+          : null,
   });
 });
 
@@ -67,10 +90,14 @@ afterEach(() => {
   native.page = null;
   native.edit.mockClear();
   native.run.mockClear();
+  native.navigate.mockClear();
+  native.complete.mockReset();
+  native.complete.mockImplementation(async () => ({ status: "ok", data: null }));
+  native.prepare.mockClear();
 });
 
 async function field(
-  props: { compact?: boolean; sidebarVisible?: boolean } = {},
+  props: { compact?: boolean; sidebarVisible?: boolean; storeAction?: boolean } = {},
   overrides: Partial<Parameters<typeof tabFixture>[0]> = {},
 ) {
   await tabs.init();
@@ -259,6 +286,50 @@ test("a page that stopped responding offers to wait or reload", async () => {
   await expect.element(screen.getByRole("alertdialog")).not.toBeInTheDocument();
 });
 
+test.each([
+  ["vertical", true],
+  ["horizontal", false],
+] as const)(
+  "the download question sits under the field in the %s layout: %s",
+  async (layout, inline) => {
+    native.tabLayout = layout;
+    await preferences.init();
+    const { screen } = await field();
+    emitNativeEvent("tabChanged", {
+      ...tabs.activeTab()!,
+      projection_revision: stamp(),
+      page_request: {
+        kind: "download",
+        request: 1,
+        site: "https://example.com",
+        filename: "a.zip",
+        allowed: false,
+        unclicked: false,
+      },
+      page_request_serial: 2,
+    });
+    if (inline) {
+      await expect
+        .element(screen.getByRole("alertdialog"))
+        .toHaveTextContent("Allow downloads from");
+    } else {
+      // The top bar asks from the centred overlay instead of spilling the
+      // card over the tab row.
+      await tick();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(screen.container.querySelector("[role=alertdialog]")).toBeNull();
+      const overlay = await render(DownloadRequestOverlay);
+      await expect
+        .element(overlay.getByRole("alertdialog"))
+        .toHaveTextContent("Allow downloads from");
+      const card = overlay.container.querySelector<HTMLElement>(".download-request")!;
+      expect(getComputedStyle(card).position).toBe("fixed");
+      expect(getComputedStyle(card).top).toBe(`${Math.round(innerHeight / 2)}px`);
+    }
+    native.tabLayout = null;
+  },
+);
+
 const told = (screen: { container: Element }) =>
   JSON.parse(screen.container.querySelector("[data-trailing]")?.textContent ?? "undefined");
 
@@ -367,4 +438,229 @@ test("address shortcut activates on Space and deactivates on empty Backspace", a
   await userEvent.keyboard("{Backspace}");
   await expect.poll(() => input.value).toBe("");
   expect(screen.container.querySelector("[data-shortcut]")).toBeNull();
+});
+
+const instagram: AddressCompletion = {
+  kind: "url",
+  completion_text: "instagram.com",
+  suffix: "tagram.com",
+  target: "https://instagram.com",
+};
+
+function ghostOf(screen: { container: Element }) {
+  return screen.container.querySelector<HTMLElement>("[data-address-ghost]");
+}
+
+function ghostSuffixOf(screen: { container: Element }) {
+  return screen.container.querySelector<HTMLElement>(".address-ghost-suffix");
+}
+
+async function editing(input: HTMLInputElement) {
+  input.focus();
+  await expect.poll(() => input.value).toContain("https://");
+  input.select();
+}
+
+function answerInstagram() {
+  native.complete.mockImplementation(async (_requestId, query): Promise<CompletionReply> => {
+    if (query === "ins") return { status: "ok", data: instagram };
+    if (query === "in") {
+      return {
+        status: "ok",
+        data: {
+          kind: "url",
+          completion_text: "instagram.com",
+          suffix: "stagram.com",
+          target: "https://instagram.com",
+        },
+      };
+    }
+    return { status: "ok", data: null };
+  });
+}
+
+test("typing a prefix shows an aligned ghost suffix and Enter opens the completed URL", async () => {
+  answerInstagram();
+  const { screen, input } = await field();
+  await editing(input);
+  await userEvent.keyboard("ins");
+  await expect.poll(() => ghostSuffixOf(screen)?.textContent).toBe("tagram.com");
+  expect(input.value).toBe("ins");
+  expect(ghostOf(screen)?.querySelector(".address-ghost-prefix")?.textContent).toBe("ins");
+
+  const ghost = ghostOf(screen)!;
+  const ghostStyle = getComputedStyle(ghost);
+  const inputStyle = getComputedStyle(input);
+  expect(ghostStyle.fontFamily).toBe(inputStyle.fontFamily);
+  expect(ghostStyle.fontSize).toBe(inputStyle.fontSize);
+  expect(ghostStyle.fontWeight).toBe(inputStyle.fontWeight);
+  expect(ghostStyle.letterSpacing).toBe(inputStyle.letterSpacing);
+  expect(ghostStyle.lineHeight).toBe(inputStyle.lineHeight);
+  expect(ghostStyle.pointerEvents).toBe("none");
+  const edit = screen.container.querySelector<HTMLElement>(".address-edit")!;
+  expect(getComputedStyle(edit).overflow).toBe("clip");
+  expect(ghost.getBoundingClientRect().right).toBeLessThanOrEqual(
+    edit.getBoundingClientRect().right + 0.5,
+  );
+
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => native.navigate.mock.calls.length).toBe(1);
+  expect(native.navigate).toHaveBeenCalledWith(tabs.activeId(), "https://instagram.com");
+});
+
+test("Tab and ArrowRight accept the completion into the field without submitting", async () => {
+  answerInstagram();
+  const { screen, input } = await field();
+  await editing(input);
+  await userEvent.keyboard("ins");
+  await expect.poll(() => ghostOf(screen)).not.toBeNull();
+  await userEvent.keyboard("{Tab}");
+  await expect.poll(() => input.value).toBe("instagram.com");
+  expect(ghostOf(screen)).toBeNull();
+  expect(native.navigate).not.toHaveBeenCalled();
+  expect(input.selectionStart).toBe("instagram.com".length);
+
+  await userEvent.keyboard("/reels");
+  await expect.poll(() => input.value).toBe("instagram.com/reels");
+
+  // ArrowRight accepts only with the caret collapsed at the end.
+  input.select();
+  await userEvent.keyboard("ins");
+  await expect.poll(() => ghostOf(screen)).not.toBeNull();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.poll(() => input.value).toBe("instagram.com");
+  expect(native.navigate).not.toHaveBeenCalled();
+});
+
+test("Backspace clears the suggestion and does not re-request until a new character is typed", async () => {
+  answerInstagram();
+  const { screen, input } = await field();
+  await editing(input);
+  await userEvent.keyboard("ins");
+  await expect.poll(() => ghostOf(screen)).not.toBeNull();
+  const callsBefore = native.complete.mock.calls.length;
+
+  await userEvent.keyboard("{Backspace}");
+  await expect.poll(() => input.value).toBe("in");
+  expect(ghostOf(screen)).toBeNull();
+  await tick();
+  expect(native.complete.mock.calls.length).toBe(callsBefore);
+});
+
+test("Shift+Enter submits the literal text, and Escape dismisses the suggestion before blurring", async () => {
+  answerInstagram();
+  const { screen, input } = await field();
+  await editing(input);
+  await userEvent.keyboard("ins");
+  await expect.poll(() => ghostOf(screen)).not.toBeNull();
+  await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+  await expect.poll(() => native.navigate.mock.calls.length).toBe(1);
+  expect(native.navigate).toHaveBeenLastCalledWith(tabs.activeId(), "ins");
+
+  native.navigate.mockClear();
+  native.complete.mockReset();
+  answerInstagram();
+  input.focus();
+  await expect.poll(() => input.value).toContain("https://");
+  input.select();
+  await userEvent.keyboard("ins");
+  await expect.poll(() => ghostOf(screen)).not.toBeNull();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => ghostOf(screen)).toBeNull();
+  expect(document.activeElement).toBe(input);
+  expect(native.navigate).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => native.navigate.mock.calls.length).toBe(1);
+  expect(native.navigate).toHaveBeenLastCalledWith(tabs.activeId(), "ins");
+});
+
+test("moving the caret into the middle clears the suffix immediately", async () => {
+  answerInstagram();
+  const { screen, input } = await field();
+  await editing(input);
+  await userEvent.keyboard("ins");
+  await expect.poll(() => ghostOf(screen)).not.toBeNull();
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.poll(() => ghostOf(screen)).toBeNull();
+  expect(input.value).toBe("ins");
+  await userEvent.keyboard("{ArrowRight}");
+  expect(input.value).toBe("ins");
+  expect(ghostOf(screen)).toBeNull();
+});
+
+test("a late answer for an older prefix never overwrites the newer suggestion", async () => {
+  let resolveOlder!: (value: CompletionReply) => void;
+  let resolveNewer!: (value: CompletionReply) => void;
+  native.complete.mockImplementation((_requestId, query) => {
+    if (query === "in") return new Promise<CompletionReply>((resolve) => (resolveOlder = resolve));
+    if (query === "ins") return new Promise<CompletionReply>((resolve) => (resolveNewer = resolve));
+    return Promise.resolve({ status: "ok" as const, data: null });
+  });
+  const { screen, input } = await field();
+  await editing(input);
+  await userEvent.keyboard("ins");
+  await expect.poll(() => typeof resolveNewer).toBe("function");
+
+  resolveNewer({ status: "ok", data: instagram });
+  await expect.poll(() => ghostSuffixOf(screen)?.textContent).toBe("tagram.com");
+  resolveOlder({
+    status: "ok",
+    data: {
+      kind: "url",
+      completion_text: "instagram.com",
+      suffix: "stagram.com",
+      target: "https://instagram.com",
+    },
+  });
+  await tick();
+  expect(ghostSuffixOf(screen)?.textContent).toBe("tagram.com");
+  expect(input.value).toBe("ins");
+});
+
+test("IME composition suspends suggestions until the text is committed", async () => {
+  answerInstagram();
+  const { screen, input } = await field();
+  await editing(input);
+  input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+  input.value = "in";
+  input.dispatchEvent(
+    new InputEvent("input", {
+      bubbles: true,
+      inputType: "insertText",
+      data: "n",
+      isComposing: true,
+    }),
+  );
+  await tick();
+  expect(native.complete).not.toHaveBeenCalled();
+  expect(ghostOf(screen)).toBeNull();
+
+  input.value = "ins";
+  input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "ins" }));
+  await expect.poll(() => ghostSuffixOf(screen)?.textContent).toBe("tagram.com");
+});
+
+test("the top bar hides the store install row while the sidebar keeps it", async () => {
+  const { webext } = await import("$domain/webext");
+  await webext.refresh();
+  const listing =
+    "https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh";
+  const topbar = await field({ compact: false, storeAction: false }, { url: listing });
+  expect(topbar.screen.container.querySelector("[data-extension-store-install]")).toBeNull();
+  expect(topbar.screen.container.textContent).not.toContain("Add to Zephium");
+  topbar.screen.unmount();
+
+  const sidebar = await field({ compact: false, storeAction: true }, { url: listing });
+  await expect
+    .poll(() => sidebar.screen.container.querySelector("[data-extension-store-install]"))
+    .not.toBeNull();
+  const install = sidebar.screen.container.querySelector<HTMLElement>(
+    "[data-extension-store-install]",
+  )!;
+  expect(install).not.toBeNull();
+  expect(install.textContent?.trim()).toBe("Add to Zephium");
+  install.click();
+  await expect.poll(() => native.prepare.mock.calls.length).toBe(1);
+  expect(native.prepare).toHaveBeenCalledWith(tabs.activeId());
+  sidebar.screen.unmount();
 });

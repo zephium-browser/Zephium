@@ -21,13 +21,17 @@ pub(crate) type Result<T> = std::result::Result<T, String>;
 
 const TIMED_OUT: &str = "Native extension operation timed out.";
 
-// A DevTools call that timed out means the browser process is not answering
-// (an extension's prompt, for one). Every further call would hold this UI
-// thread for the whole deadline again, so they are refused for a while.
+// A DevTools call that repeatedly timed out means the browser process is not
+// answering (an extension's prompt, for one). Every further call would hold
+// this UI thread for the whole deadline again, so they are refused for a while.
+// One timeout during startup can be a transient busy renderer; only a
+// consecutive timeout proves the process is hung.
 const CDP_PAUSE: Duration = Duration::from_secs(30);
+const CDP_TIMEOUTS_BEFORE_PAUSE: u32 = 2;
 
 thread_local! {
     static CDP_PAUSED_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
+    static CDP_TIMEOUT_STREAK: Cell<u32> = const { Cell::new(0) };
 }
 
 // WebView2 completion callbacks run on this STA. The engine's dispatch owner
@@ -216,12 +220,23 @@ pub(crate) fn cdp(core: &ICoreWebView2, method: &str, parameters: Value) -> Resu
         )
     }
     .map_err(|e| e.to_string())?;
-    let reply = wait_within(rx, Duration::from_secs(2)).inspect_err(|error| {
-        if error == TIMED_OUT {
-            CDP_PAUSED_UNTIL.set(Some(Instant::now() + CDP_PAUSE));
+    let reply = match wait_within(rx, Duration::from_secs(2)) {
+        Ok(reply) => {
+            CDP_PAUSED_UNTIL.set(None);
+            CDP_TIMEOUT_STREAK.set(0);
+            reply
         }
-    })?;
-    CDP_PAUSED_UNTIL.set(None);
+        Err(error) => {
+            if error == TIMED_OUT {
+                let streak = CDP_TIMEOUT_STREAK.get().saturating_add(1);
+                CDP_TIMEOUT_STREAK.set(streak);
+                if streak >= CDP_TIMEOUTS_BEFORE_PAUSE {
+                    CDP_PAUSED_UNTIL.set(Some(Instant::now() + CDP_PAUSE));
+                }
+            }
+            return Err(error);
+        }
+    };
     serde_json::from_str(&reply).map_err(|e| e.to_string())
 }
 

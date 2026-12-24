@@ -765,6 +765,24 @@ impl Handle {
         }
     }
 
+    pub fn resolve_space_storage(
+        &self,
+        space: Option<zephium_core::ids::SpaceId>,
+    ) -> std::sync::mpsc::Receiver<Option<crate::SpaceStorageInfo>> {
+        let (reply, receiver) = sync_channel(1);
+        if let Err(
+            TryPushError::Full(command)
+            | TryPushError::Sealed(command)
+            | TryPushError::Closed(command),
+        ) = self
+            .queue
+            .try_push(Command::ResolveSpaceStorage { space, reply })
+        {
+            finish_unprocessed_command(command, ShutdownOutcome::Unclean);
+        }
+        receiver
+    }
+
     pub fn web_extension_target(
         &self,
         tab: Option<zephium_core::ids::ItemId>,
@@ -1254,6 +1272,9 @@ fn finish_unprocessed_command(command: Command, outcome: ShutdownOutcome) {
         #[cfg(feature = "work-execution")]
         Command::WorkProfileBinding { reply } => {
             let _ = reply.send(crate::AgentWorkProfileReadiness::Unavailable);
+        }
+        Command::ResolveSpaceStorage { reply, .. } => {
+            let _ = reply.try_send(None);
         }
         Command::ResolveWebExtensionTarget { reply, .. } => {
             let _ = reply.try_send(None);

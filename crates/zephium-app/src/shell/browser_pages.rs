@@ -87,7 +87,44 @@ impl Shell {
         }
     }
 
-    fn open_extensions_tab(&mut self) -> OperationDisposition {
+    fn extensions_return_tab(&self) -> Option<ItemId> {
+        self.residency
+            .recent
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| {
+                self.item_in_focused_scope(*id)
+                    && self.items.tab(*id).is_some_and(|tab| {
+                        !matches!(tab.content, zephium_core::item::TabContent::BrowserOwned(_))
+                    })
+            })
+            .or_else(|| {
+                self.windows.focused().and_then(|window| {
+                    [SpaceSection::Today, SpaceSection::Pinned]
+                        .into_iter()
+                        .flat_map(|section| {
+                            self.items
+                                .roots(Placement::Space {
+                                    space: window.space,
+                                    section,
+                                })
+                                .iter()
+                                .copied()
+                        })
+                        .find(|id| {
+                            self.items.tab(*id).is_some_and(|tab| {
+                                tab.content == zephium_core::item::TabContent::Web
+                            })
+                        })
+                })
+            })
+    }
+
+    fn open_extensions_tab(
+        &mut self,
+        return_to: Option<crate::BrowserPage>,
+    ) -> OperationDisposition {
         let page = zephium_core::item::BrowserOwnedTab::Extensions;
         let Some((profile, space)) = self
             .windows
@@ -114,6 +151,7 @@ impl Shell {
             });
         let previous_active = self.windows.focused().and_then(|window| window.active);
         let previous_page = self.browser_page;
+        let previous_extensions_return = self.browser_extensions_return;
         let previous_recent = self.residency.recent.clone();
         let created = existing.is_none();
         let id = if let Some(id) = existing {
@@ -136,6 +174,8 @@ impl Shell {
             id
         };
         self.browser_page = None;
+        self.browser_extensions_return = return_to;
+        self.browser_page_after_return = None;
         self.browser_return = None;
         self.browser_after_return = None;
         let effects = self.focus_tab(id);
@@ -154,6 +194,7 @@ impl Shell {
             }
             self.residency.recent = previous_recent;
             self.browser_page = previous_page;
+            self.browser_extensions_return = previous_extensions_return;
             self.schedule_persist();
             self.project_items();
             self.project_browser_page();
@@ -177,7 +218,12 @@ impl Shell {
             return operation_result(OperationOutcome::Rejected, OperationReason::FeatureDisabled);
         }
         if let Some(crate::BrowserPage::Extensions) = page {
-            return self.open_extensions_tab();
+            let return_to = match self.active_browser_page() {
+                Some(crate::BrowserPage::Extensions) => self.browser_extensions_return,
+                Some(crate::BrowserPage::Settings) => Some(crate::BrowserPage::Settings),
+                _ => None,
+            };
+            return self.open_extensions_tab(return_to);
         }
         // A source tab brings its own page; nothing opens it by name.
         if page == Some(crate::BrowserPage::Source) {
@@ -190,6 +236,18 @@ impl Shell {
             return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
         };
         if page.is_none() && self.active_browser_page().is_some() {
+            // Extensions opened from Settings returns there instead of
+            // falling through to the webpage behind its browser-owned tab.
+            if self.active_browser_page() == Some(crate::BrowserPage::Extensions)
+                && self.browser_extensions_return == Some(crate::BrowserPage::Settings)
+            {
+                self.browser_extensions_return = None;
+                let fallback = self.extensions_return_tab();
+                self.browser_after_return =
+                    Some(Box::new(fallback.map_or(Command::Open, Command::Activate)));
+                self.browser_page_after_return = Some(crate::BrowserPage::Settings);
+                return self.request_browser_return();
+            }
             if self.browser_page.is_none()
                 && self
                     .windows
@@ -244,7 +302,10 @@ impl Shell {
         }
         self.browser_return = None;
         self.browser_after_return = None;
+        self.browser_page_after_return = None;
         let previous = self.browser_page;
+        let previous_extensions_return = self.browser_extensions_return;
+        self.browser_extensions_return = None;
         self.browser_page = page.map(|page| (window, page));
         self.cancel_page_permission_if_not_foreground();
         self.drop_divider();
@@ -253,6 +314,7 @@ impl Shell {
         }
         if self.relayout() != NativeDispatch::Scheduled {
             self.browser_page = previous;
+            self.browser_extensions_return = previous_extensions_return;
             let _ = self.relayout();
             return operation_result(
                 OperationOutcome::NativeAdmissionFailed,
@@ -357,6 +419,7 @@ impl Shell {
                 "browser: return to Browse refused (chrome applied={applied}, snapshot exact={exact})"
             );
             self.browser_after_return = None;
+            self.browser_page_after_return = None;
             self.project_browser_page();
             (self.emit)(Projection::UiCommand("browser.return-failed".into()));
             return;
@@ -368,6 +431,7 @@ impl Shell {
             let _ = self.engine.hint_stage_motion(window, StageMotion::Arrive);
         }
         let next = self.browser_after_return.take();
+        let page_after = self.browser_page_after_return.take();
         // A command that follows decides what the window shows: laying out the
         // page left behind first would bring it into view for a frame, and
         // under a new tab it could stay there.
@@ -380,12 +444,25 @@ impl Shell {
             self.project_browser_page();
             (self.emit)(Projection::UiCommand("browser.return-failed".into()));
         } else if let Some(next) = next {
+            // A return to Settings shows the page over the restored web tab
+            // in the same step, so no frame lands on the webpage first.
+            if let Some(page) = page_after {
+                if let Some(window) = self.windows.focused().map(|window| window.id) {
+                    self.browser_page = Some((window, page));
+                }
+            }
             self.browser_return_ready = true;
             self.handle(*next);
             self.browser_return_ready = false;
             let _ = self.relayout();
             self.project_browser_page_if_changed();
         } else {
+            if let Some(page) = page_after {
+                if let Some(window) = self.windows.focused().map(|window| window.id) {
+                    self.browser_page = Some((window, page));
+                    let _ = self.relayout();
+                }
+            }
             self.project_browser_page();
         }
     }

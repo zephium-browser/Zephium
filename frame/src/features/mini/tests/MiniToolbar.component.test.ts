@@ -98,6 +98,28 @@ test("only a frameless window draws its own minimize and close", async () => {
   expect(onAction.mock.calls).toEqual([["minimize"], ["close"]]);
 });
 
+// Windows gives the toolbar's WebView the whole window; the page covers
+// everything below the row.
+test("every control stays in the top row of a window-tall surface", async () => {
+  const screen = await render(MiniToolbar, { ...props(), tab, spaces: 2, frame: "controls" });
+  screen.container.style.cssText =
+    "position: fixed; inset: 0 auto auto 0; width: 760px; height: 640px";
+  const bar = screen.container.querySelector("header")!.getBoundingClientRect();
+  expect([bar.top, bar.height, bar.width]).toEqual([0, 40, 760]);
+  const controls = [...screen.container.querySelectorAll("button")];
+  expect(controls.length).toBeGreaterThan(7);
+  for (const control of controls) {
+    const box = control.getBoundingClientRect();
+    expect(box.height).toBeGreaterThan(0);
+    expect(box.top).toBeGreaterThanOrEqual(0);
+    expect(box.bottom).toBeLessThanOrEqual(40);
+    expect(box.right).toBeLessThanOrEqual(760);
+  }
+  const open = screen.getByRole("button", { name: "Open in Zephium" }).element();
+  const box = open.getBoundingClientRect();
+  expect(Math.abs((box.top + box.bottom) / 2 - 20)).toBeLessThanOrEqual(1);
+});
+
 test("a loading page shows a progress line, and nothing once it loaded", async () => {
   const loading = await render(MiniToolbar, { ...props(), tab: { ...tab, loading: true } });
   await expect.element(loading.getByRole("progressbar")).toBeInTheDocument();

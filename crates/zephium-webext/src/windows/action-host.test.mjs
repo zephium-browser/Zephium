@@ -9,11 +9,14 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 function fixture({defaultIcon} = {}) {
   const queries = [], messages = [], window = {};
   const cost = {fetches: 0, decodes: 0, canvases: 0, closes: 0};
-  const state = {icon: null, perTabIcons: false, failFetch: false, snapshots: 0, listener: null, report: null, title: 'Fixture'};
+  const state = {icon: null, perTabIcons: false, failFetch: false, snapshots: 0, bindings: [], listener: null, report: null, title: 'Fixture'};
   const chrome = {
     runtime: {id: 'fixture', getURL: path => `chrome-extension://fixture${path}`,
       getManifest: () => ({name: 'Fixture', action: {default_icon: defaultIcon}}),
-      sendMessage: async () => { state.snapshots++; return state.report ? await state.report() : {icon: state.icon, perTabIcons: state.perTabIcons}; },
+      sendMessage: async message => {
+        if (message?.__zephiumActiveTab !== undefined) { state.bindings.push(message.__zephiumActiveTab); return undefined; }
+        state.snapshots++; return state.report ? await state.report() : {icon: state.icon, perTabIcons: state.perTabIcons};
+      },
       onMessage: {addListener: listener => { state.listener = listener; }}},
     tabs: {query: query => new Promise((resolve, reject) => queries.push({query, resolve, reject}))},
     action: {getTitle: async () => state.title, getBadgeText: async () => '',
@@ -183,4 +186,44 @@ test('missing and broken package icons stay quiet across tab switches after boun
     for (let i = 0; i < 50; i++) await refresh(10 + i % 2);
     assert.equal(state.snapshots, defaultIcon ? 2 : 1);
   }
+});
+
+const plain = value => value === null || value === undefined ? value : JSON.parse(JSON.stringify(value));
+test('successful refreshes broadcast the active tab binding and answer pulls', async () => {
+  const {refresh, window, state} = fixture();
+  await refresh(10);
+  assert.deepEqual(plain(state.bindings), [{windowId: 10, tabId: 100}]);
+  let reply;
+  state.listener({__zephiumGetActiveTab: true}, {id: 'fixture'}, value => { reply = value; });
+  assert.deepEqual(plain(reply), {windowId: 10, tabId: 100});
+  await refresh(10);
+  assert.equal(state.bindings.length, 1); // unchanged binding does not wake the worker again
+  await refresh(20);
+  assert.deepEqual(plain(state.bindings.at(-1)), {windowId: 20, tabId: 200});
+  reply = undefined;
+  state.listener({__zephiumGetActiveTab: true}, {id: 'fixture'}, value => { reply = value; });
+  assert.deepEqual(plain(reply), {windowId: 20, tabId: 200});
+  window.__zephiumClearActiveTab();
+  assert.equal(state.bindings.at(-1), null);
+  reply = undefined;
+  state.listener({__zephiumGetActiveTab: true}, {id: 'fixture'}, value => { reply = value; });
+  assert.deepEqual(plain(reply), {windowId: null, tabId: null});
+  window.__zephiumClearActiveTab();
+  assert.equal(state.bindings.at(-1), null); // clearing an already clear binding is quiet
+});
+
+test('failed controller resolution clears the binding and foreign pulls are ignored', async () => {
+  const {window, queries, state, refresh} = fixture();
+  await refresh(10);
+  assert.deepEqual(plain(state.bindings.at(-1)), {windowId: 10, tabId: 100});
+  window.__zephiumRefresh(20);
+  queries.at(-1).resolve([]);
+  await settle();
+  assert.equal(state.bindings.at(-1), null);
+  let reply;
+  state.listener({__zephiumGetActiveTab: true}, {id: 'other'}, value => { reply = value; });
+  assert.equal(reply, undefined);
+  const count = state.bindings.length;
+  state.listener({__zephiumActiveTab: {windowId: 1, tabId: 2}}, {id: 'fixture'});
+  assert.equal(state.bindings.length, count);
 });

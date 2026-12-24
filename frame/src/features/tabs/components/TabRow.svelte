@@ -65,6 +65,8 @@
   // supplies no icon, and the row should say which.
   let fallback = $derived(tabFallbackIcon(tab.content));
   let indent = $derived(grouped ? 8 : 8 + Math.min(depth, 8) * 13);
+  let split = $derived(tabs.splitMembership(tab));
+  let splitCells = $derived(split ? Array.from({ length: split.count }, (_, cell) => cell) : []);
 </script>
 
 <li
@@ -77,7 +79,9 @@
   class={["browse-tab", grouped && "browse-tab-grouped", className]}
   data-selected={active}
   data-multi-selected={selected || undefined}
+  data-split={split ? split.count : undefined}
   data-split-candidate={splitCandidate}
+  data-split-sibling={split ? !split.focused : undefined}
   data-cascade={cascade < CASCADE_ROWS || undefined}
   style:--cascade={cascade}
 >
@@ -105,6 +109,43 @@
       {fallback}
       notched={!!tab.audio}
     />
+    {#if split}
+      <span
+        class="tab-split"
+        data-split-focused={split.focused}
+        data-split-index={split.index}
+        data-split-count={split.count}
+        role="img"
+        aria-label={`Split view (${split.index + 1} of ${split.count})`}
+        title={`Split view (${split.index + 1} of ${split.count})`}
+      >
+        <svg viewBox="0 0 14 12" width="13" height="11" aria-hidden="true" focusable="false">
+          <rect
+            x="0.75"
+            y="1.25"
+            width="12.5"
+            height="9.5"
+            rx="2"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.2"
+          />
+          {#each splitCells as cell (cell)}
+            <rect
+              class="tab-split-cell"
+              data-active={cell === split.index}
+              x={1.6 + cell * (10.8 / split.count)}
+              y="2.1"
+              width={10.8 / split.count - 0.7}
+              height="7.8"
+              rx="1"
+              fill="currentColor"
+              fill-opacity={cell === split.index ? 1 : 0.35}
+            />
+          {/each}
+        </svg>
+      </span>
+    {/if}
     <span data-zephium-tab-label class="tab-label">{tab.title}</span>
   </button>
   {#if tab.audio}
@@ -185,6 +226,24 @@
     box-shadow: inset 0 0 0 1px var(--color-accent);
   }
 
+  /* A sibling of the focused pane hints at its pairing on hover only. */
+  .browse-tab[data-split-sibling="true"]:not([data-selected="true"]):hover {
+    background: color-mix(in srgb, var(--color-accent) 8%, transparent);
+  }
+
+  /* Icon-only split membership glyph: the focused pane's tab carries the
+     accent, siblings stay muted; the active cell marks its slot. */
+  .tab-split {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    color: var(--color-faint);
+  }
+
+  .tab-split[data-split-focused="true"] {
+    color: var(--color-accent);
+  }
+
   .browse-tab[data-multi-selected="true"],
   .browse-tab[data-multi-selected="true"]:hover {
     background: color-mix(in srgb, var(--color-accent) 16%, var(--row-active));
@@ -231,7 +290,6 @@
     overflow: hidden;
     white-space: nowrap;
     mask-image: var(--mask-fade-end);
-    transition: margin-inline-end var(--motion-fast) var(--ease-out);
   }
 
   .tab-label:dir(rtl) {
@@ -243,6 +301,15 @@
   .browse-tab:is(:hover, :focus-within) .tab-label,
   :global([data-close-buttons="always"]) .browse-tab:has(.tab-close) .tab-label {
     margin-inline-end: 22px;
+  }
+
+  .browse-tab[data-split] .tab-open .tab-label {
+    display: none;
+  }
+
+  .browse-tab[data-split]:is(:hover, :focus-within) .tab-label,
+  :global([data-close-buttons="always"]) .browse-tab[data-split] .tab-label {
+    margin-inline-end: 0;
   }
 
   .tab-status {
@@ -284,6 +351,45 @@
 
   .browse-tab:hover .tab-close {
     opacity: 1;
+  }
+
+  /* A split cell is a compact slot: only the favicon and one trailing
+     control live in it. The split glyph and the close button share that
+     exact trailing slot, so hovering swaps them without shifting anything. */
+  .browse-tab[data-split] .tab-open {
+    gap: 0;
+    padding-inline: 8px 22px;
+  }
+
+  .browse-tab[data-split] .tab-split {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-end: 4px;
+    justify-content: center;
+    width: 18px;
+    translate: 0 -50%;
+    pointer-events: none;
+    transition: opacity var(--motion-fast) var(--ease-out);
+  }
+
+  .browse-tab[data-split] .tab-close {
+    inset-block-start: 50%;
+    inset-inline-end: 4px;
+    width: 18px;
+    height: 18px;
+    translate: 0 -50%;
+    pointer-events: none;
+  }
+
+  .browse-tab[data-split]:is(:hover, :focus-within) .tab-split,
+  :global([data-close-buttons="always"]) .browse-tab[data-split] .tab-split {
+    opacity: 0;
+  }
+
+  .browse-tab[data-split]:is(:hover, :focus-within) .tab-close,
+  :global([data-close-buttons="always"]) .browse-tab[data-split] .tab-close {
+    opacity: 1;
+    pointer-events: auto;
   }
 
   @media (forced-colors: active) {

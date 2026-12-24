@@ -78,6 +78,7 @@
   /* Over the field, with its panel or its keyboard, and on the card that
      only comes out when wanted, there is nothing to wait for. */
   :global(.utilities-trigger[data-state="open"]),
+  :global(.top-chrome) :global(.utilities-trigger),
   :global(.browser-sidebar[data-pointer-in="true"] .address-field:hover)
     :global(.utilities-trigger),
   :global(.browser-sidebar[data-peek]) :global(.utilities-trigger),

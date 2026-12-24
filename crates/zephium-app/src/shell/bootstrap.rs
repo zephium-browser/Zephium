@@ -232,7 +232,7 @@ impl Shell {
         self.profile_deletion.batch_deadline = None;
         if splits
             .as_ref()
-            .is_some_and(|tree| tree.tabs().len() > MAX_VISIBLE_PANES)
+            .is_some_and(|tree| tree.tabs().len() > zephium_core::split::MAX_SPLIT_PANES)
         {
             crate::diagnostic!("session: discarded oversized split layout");
             splits = None;
@@ -251,11 +251,15 @@ impl Shell {
             );
             return;
         };
-        let Some(profile) = self.spaces.get(space).map(|space| space.profile) else {
+        let Some((profile, storage_profile)) = self
+            .spaces
+            .get(space)
+            .map(|space| (space.profile, space.storage_profile))
+        else {
             crate::diagnostic!("bootstrap: selected space has no authoritative profile ownership");
             return;
         };
-        if !self.start_blocker_profile(profile) {
+        if !self.start_blocker_profile(storage_profile) {
             crate::diagnostic!(
                 "bootstrap: active profile policy compilation was not admitted; content views remain unavailable"
             );
@@ -268,11 +272,14 @@ impl Shell {
         splits = splits.filter(|tree| self.pane_in_scope(tree, profile, space));
 
         self.load_profile_avatars();
+        let mode = self.layout_mode();
         let window = self
             .windows
             .create(WindowKind::Main, profile, space, self.pending_size);
         if let Some(win) = self.windows.get_mut(window) {
             win.metrics = self.pending_metrics;
+            win.metrics.bookmarks_bar = self.tab_preferences.bookmarks_bar;
+            win.mode = mode;
         }
         // A new tab or startup list leaves restored tabs in place. A link
         // that launched the browser is its own new tab, and a stand-in left
@@ -345,7 +352,11 @@ impl Shell {
         // have no URL/load callback to trigger favicon hydration. Load the
         // active space's already-decoded fixed rasters in one bounded store
         // request before the first sidebar projection.
-        self.hydrate_favicon_cache(profile, space);
+        self.hydrate_favicon_cache(storage_profile, space);
+        // Queue restored extension starts before CreateView effects: controllers
+        // created before Enable(true) never receive the extension's content
+        // scripts without a page reload.
+        self.apply_deferred_web_extensions_before_bootstrap();
         self.apply(fx);
         let _ = self.relayout();
         self.project_items();
@@ -353,7 +364,6 @@ impl Shell {
         self.bootstrapped = true;
         self.project_profiles();
         self.resume_focus();
-        self.apply_deferred_web_extensions();
         let waiting = std::mem::take(&mut self.pending_external);
         self.open_external(waiting);
         if pages {
@@ -410,6 +420,7 @@ impl Shell {
             if self.spaces.insert(Space {
                 id,
                 profile,
+                storage_profile: profile,
                 name: "Space".into(),
                 look: Default::default(),
             }) {

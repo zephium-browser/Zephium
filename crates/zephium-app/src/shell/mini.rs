@@ -370,7 +370,10 @@ impl Shell {
         }
         let page = Some(mini.page).filter(|id| {
             self.items.tab(*id).is_some_and(TabState::has_view)
-                && self.blocker.native_policy_available(win.profile)
+                && self.blocker.native_policy_available(
+                    self.storage_profile_of_space(win.space)
+                        .unwrap_or(win.profile),
+                )
         });
         let region = mini_page_region(win.size);
         let dispatch = match page {
@@ -394,7 +397,7 @@ impl Shell {
             return;
         };
         let tab = Some(mini.page).and_then(|id| {
-            let profile = self.profile_of_item(id);
+            let profile = self.storage_profile_of_item(id);
             let view = self.generic_tab_view(id, self.items.tab(id)?, profile);
             self.record_tab_projection_revision(id, &view.projection_revision);
             Some(view)
@@ -587,7 +590,7 @@ impl Shell {
         } else {
             self.cancel_discard_probe(id);
         }
-        if let Some(profile) = self.profile_of_item(id) {
+        if let Some(profile) = self.storage_profile_of_item(id) {
             self.engine.forget_discarded_state(profile, Some(id));
         }
     }

@@ -88,6 +88,35 @@ describe("closing a page", () => {
     harness.run.mockReset();
     harness.run.mockResolvedValue({ accepted: true, operation_id: null });
   });
+  it("returns Extensions to Settings when opened there, and to the page otherwise", async () => {
+    const page = await import("../surface.svelte");
+    await page.init();
+    harness.listener?.({ payload: "browser.settings" });
+    harness.listener?.({ payload: "browser.extensions" });
+    await page.close();
+    expect(harness.run).toHaveBeenLastCalledWith("browser.return");
+    harness.listener?.({ payload: "browser.settings" });
+    expect(page.currentPage()).toBe("settings");
+    await page.close();
+    expect(harness.run).toHaveBeenLastCalledWith("browser.return");
+
+    // Settings opened over Work keeps Work as its own return target.
+    harness.listener?.({ payload: "browser.work" });
+    harness.listener?.({ payload: "browser.settings" });
+    harness.listener?.({ payload: "browser.extensions" });
+    await page.close();
+    expect(harness.run).toHaveBeenLastCalledWith("browser.return");
+    harness.listener?.({ payload: "browser.settings" });
+    await page.close();
+    expect(harness.run).toHaveBeenLastCalledWith("browser.work");
+
+    // Direct Extensions still returns to the active webpage.
+    harness.listener?.({ payload: "browser.return" });
+    harness.listener?.({ payload: "browser.extensions" });
+    await page.close();
+    expect(harness.run).toHaveBeenLastCalledWith("browser.return");
+    page.dispose();
+  });
   it("returns to Work when the page was opened over it, and to Browse otherwise", async () => {
     const page = await import("../surface.svelte");
     await page.init();

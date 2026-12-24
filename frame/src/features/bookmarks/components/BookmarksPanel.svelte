@@ -240,7 +240,8 @@
     const at = session.items.findIndex((candidate) => candidate.id === item.id);
     const index = session.searching || at < 0 ? null : at;
     const owner = session;
-    const outcome = await owner.remove(item.id);
+    // A folder was confirmed in its row above; a link holds nothing.
+    const outcome = await owner.remove(item.id, item.url === null);
     if (session !== owner) return;
     if (outcome === false || item.url === null) return;
     deleted = { item: { title: item.title, url: item.url, parent: item.parent }, index };

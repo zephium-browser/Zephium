@@ -255,7 +255,9 @@ fn host_erasure_proof_maps_reject_new_profiles_at_profile_bound() {
 
     let mut tombstones = HashSet::new();
     let mut attempts = HashMap::new();
-    for value in 0..zephium_core::session::MAX_SESSION_PROFILES {
+    let capacity =
+        zephium_core::session::MAX_SESSION_PROFILES + zephium_core::session::MAX_SESSION_SPACES;
+    for value in 0..capacity {
         let profile = ProfileId::from(value as u128 + 1);
         tombstones.insert(profile);
         attempts.insert(profile, Arc::new(AtomicBool::new(false)));
@@ -277,11 +279,8 @@ fn host_erasure_proof_maps_reject_new_profiles_at_profile_bound() {
             .unwrap(),
         zephium_core::ports::engine::ProfileDataErasureOutcome::Failed
     );
-    assert_eq!(
-        tombstones.len(),
-        zephium_core::session::MAX_SESSION_PROFILES
-    );
-    assert_eq!(attempts.len(), zephium_core::session::MAX_SESSION_PROFILES);
+    assert_eq!(tombstones.len(), capacity);
+    assert_eq!(attempts.len(), capacity);
 }
 
 #[test]

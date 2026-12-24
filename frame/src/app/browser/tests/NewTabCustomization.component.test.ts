@@ -51,6 +51,9 @@ vi.mock("$domain/resources", async (original) => ({
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
+    captionReplay: async () => {},
+    downloadIndicatorRects: async () => false,
+    airspaceCuts: async () => false,
     settingGet: async (key) => native.settings[key] ?? null,
     settingSet: async (key, value) => {
       if (key === "tabs.new-page") await native.newTabSave;

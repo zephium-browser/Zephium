@@ -82,7 +82,8 @@ impl Shell {
         if !inserted {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
         }
-        self.seed_kept_site_mark(profile, &url, site.mark);
+        let storage = self.storage_profile_of_space(space).unwrap_or(profile);
+        self.seed_kept_site_mark(storage, &url, site.mark);
         mutation_result(self.commit(Vec::new()))
     }
 
@@ -171,7 +172,7 @@ impl Shell {
             return;
         }
         self.favicons.icons_checked.insert(key);
-        if !self.incognito_profile(profile) {
+        if !self.storage_profile_incognito(profile) {
             self.store.save_favicon(
                 profile,
                 origin,

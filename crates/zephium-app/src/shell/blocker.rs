@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// User profiles and per-Space storage identities share the blocker cohort.
+pub(super) const MAX_BLOCKER_PROFILES: usize =
+    zephium_core::session::MAX_SESSION_PROFILES + zephium_core::session::MAX_SESSION_SPACES;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -172,7 +176,7 @@ fn publish_store_result(
     let mut inbox = inbox
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if inbox.store_results.len() >= zephium_core::session::MAX_SESSION_PROFILES
+    if inbox.store_results.len() >= MAX_BLOCKER_PROFILES
         && !inbox.store_results.contains_key(&profile)
     {
         return;
@@ -457,21 +461,17 @@ impl BlockerCoordinator {
 
     pub(super) fn initialize_cohort(
         &mut self,
-        profiles: &Profiles,
+        expected: &std::collections::HashSet<ProfileId>,
         configs: Vec<ProfileBlockerConfig>,
     ) -> bool {
-        if configs.len() != profiles.iter().count()
-            || configs.len() > zephium_core::session::MAX_SESSION_PROFILES
-        {
+        if configs.len() != expected.len() || configs.len() > MAX_BLOCKER_PROFILES {
             return false;
         }
-        let expected: std::collections::HashSet<_> =
-            profiles.iter().map(|profile| profile.id).collect();
         let mut observed = std::collections::HashSet::with_capacity(configs.len());
         if configs
             .iter()
             .any(|config| !expected.contains(&config.profile) || !observed.insert(config.profile))
-            || observed != expected
+            || observed != *expected
         {
             return false;
         }
@@ -513,9 +513,7 @@ impl BlockerCoordinator {
     }
 
     pub(super) fn initialize_new_profile(&mut self, profile: ProfileId) -> bool {
-        if self.profiles.len() >= zephium_core::session::MAX_SESSION_PROFILES
-            || self.profiles.contains_key(&profile)
-        {
+        if self.profiles.len() >= MAX_BLOCKER_PROFILES || self.profiles.contains_key(&profile) {
             return false;
         }
         self.profiles.insert(
@@ -754,7 +752,7 @@ impl BlockerCoordinator {
                 let mut inbox = inbox
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if inbox.results.len() < zephium_core::session::MAX_SESSION_PROFILES
+                if inbox.results.len() < MAX_BLOCKER_PROFILES
                     || inbox.results.contains_key(&profile)
                 {
                     match inbox.results.entry(profile) {
@@ -1084,7 +1082,7 @@ impl Shell {
 
     fn focused_blocker_status(&self) -> FocusedBlockerStatus {
         let catalog = self.blocker.catalog;
-        let Some(profile) = self.windows.focused().map(|window| window.profile) else {
+        let Some(profile) = self.focused_storage_profile() else {
             return FocusedBlockerStatus::Unavailable { catalog };
         };
         let Some(status) = self.blocker.status(profile) else {
@@ -1106,7 +1104,7 @@ impl Shell {
     }
 
     fn focused_runtime_policy_diagnostics(&self) -> Option<NetworkPolicyDiagnostics> {
-        let profile = self.windows.focused()?.profile;
+        let profile = self.focused_storage_profile()?;
         self.blocker
             .profiles
             .get(&profile)?
@@ -1589,7 +1587,10 @@ impl Shell {
     }
 
     pub(super) fn initialize_blocker_cohort(&mut self, configs: Vec<ProfileBlockerConfig>) -> bool {
-        self.blocker.initialize_cohort(&self.profiles, configs)
+        let mut expected: std::collections::HashSet<ProfileId> =
+            self.profiles.iter().map(|profile| profile.id).collect();
+        expected.extend(self.spaces.iter().map(|space| space.storage_profile));
+        self.blocker.initialize_cohort(&expected, configs)
     }
 
     pub(super) fn initialize_new_blocker_profile(&mut self, profile: ProfileId) -> bool {
@@ -1677,7 +1678,7 @@ impl Shell {
         // reject enablement before the store CAS, while disablement remains
         // available through the independent allow-all path.
         self.maintain_blocker_catalog();
-        let Some(profile) = self.windows.focused().map(|window| window.profile) else {
+        let Some(profile) = self.focused_storage_profile() else {
             return Some(operation_result(
                 OperationOutcome::Rejected,
                 OperationReason::NoFocusedWindow,
@@ -2800,7 +2801,7 @@ impl Shell {
                 Effect::CreateView { id, .. } | Effect::Navigate { id, .. } => *id,
                 Effect::Close { .. } => unreachable!("close effects were handled above"),
             };
-            let Some(profile) = self.profile_of_item(id) else {
+            let Some(profile) = self.storage_profile_of_item(id) else {
                 native.rejected = true;
                 continue;
             };

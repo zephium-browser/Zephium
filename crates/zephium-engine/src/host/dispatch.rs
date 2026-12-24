@@ -288,7 +288,7 @@ const NORMAL_PENDING_HOST_TASK_CAPACITY: usize = 960;
 const PENDING_HOST_TASK_CAPACITY: usize = 4096;
 const NON_SHUTDOWN_PENDING_HOST_TASK_CAPACITY: usize = PENDING_HOST_TASK_CAPACITY - 1;
 const PROFILE_ERASURE_PENDING_HOST_TASK_CAPACITY: usize =
-    zephium_core::session::MAX_SESSION_PROFILES;
+    zephium_core::session::MAX_SESSION_PROFILES + zephium_core::session::MAX_SESSION_SPACES;
 const NON_PROFILE_ERASURE_PENDING_HOST_TASK_CAPACITY: usize =
     NON_SHUTDOWN_PENDING_HOST_TASK_CAPACITY - PROFILE_ERASURE_PENDING_HOST_TASK_CAPACITY;
 #[cfg(all(
@@ -1924,7 +1924,7 @@ mod tests {
 
     #[test]
     fn host_vacancy_is_claimed_before_install_resets_ingress() {
-        let source = include_str!("dispatch.rs");
+        let source = include_str!("dispatch.rs").replace("\r\n", "\n");
         let install = source
             .split_once("pub(crate) fn install(")
             .expect("install exists")

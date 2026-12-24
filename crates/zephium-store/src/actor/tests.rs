@@ -292,6 +292,7 @@ fn sample() -> SessionState {
             profile,
             name: "Space".into(),
             look: Default::default(),
+            storage_profile: Some(profile),
         }],
         items: vec![
             PersistedItem {
@@ -346,6 +347,7 @@ fn two_profile_sample() -> SessionState {
         profile: ProfileId::from(3),
         name: "Work".into(),
         look: Default::default(),
+        storage_profile: Some(ProfileId::from(3)),
     });
     state
 }
@@ -3279,6 +3281,7 @@ fn maximum_valid_session_fits_snapshot_budget() {
             profile,
             name: "Space".into(),
             look: Default::default(),
+            storage_profile: Some(profile),
         }],
         items,
         active_space: Some(space),
@@ -3737,6 +3740,7 @@ fn profile_deletion_rejects_a_hard_link_to_another_profile_database() {
             profile: survivor,
             name: "Work".into(),
             look: Default::default(),
+            storage_profile: Some(survivor),
         }],
         items: Vec::new(),
         active_space: Some(SpaceId::from(4)),
@@ -4517,6 +4521,7 @@ fn download_preferences_are_validated_and_persist_only_in_registered_profiles() 
                 .into_owned(),
         ),
         directory_identity: Some("0000000000000001:0000000000000002".into()),
+        auto_allow_sites: false,
     };
     assert!(matches!(
         hub.download_call(profile, DownloadStoreCall::SetPreferences(
@@ -4549,6 +4554,35 @@ fn download_preferences_are_validated_and_persist_only_in_registered_profiles() 
             })
         ),
         DownloadStoreReply::Error(DownloadError::Invalid)
+    ));
+}
+
+#[test]
+fn auto_allow_downloads_is_kept_per_space_and_old_preferences_read_as_off() {
+    use zephium_core::downloads::*;
+    let mut hub = Hub::in_memory().unwrap();
+    hub.save(&two_profile_sample()).unwrap();
+    let (one, other) = (ProfileId::from(1), ProfileId::from(3));
+    assert!(matches!(
+        hub.download_call(one, DownloadStoreCall::SetPreferences(
+            DownloadPreferenceChange::AutoAllowSites(true)
+        )), DownloadStoreReply::Preferences(saved) if saved.auto_allow_sites && !saved.ask_destination
+    ));
+    assert!(
+        matches!(hub.download_call(one, DownloadStoreCall::Preferences), DownloadStoreReply::Preferences(saved) if saved.auto_allow_sites)
+    );
+    // Another Space never sees this one's choice.
+    assert!(
+        matches!(hub.download_call(other, DownloadStoreCall::Preferences), DownloadStoreReply::Preferences(saved) if !saved.auto_allow_sites)
+    );
+    // Preferences saved before the field existed read it as off.
+    let old: DownloadPreferences =
+        serde_json::from_str(r#"{"ask_destination":true,"directory":null}"#).unwrap();
+    assert!(!old.auto_allow_sites && old.ask_destination);
+    assert!(matches!(
+        hub.download_call(one, DownloadStoreCall::SetPreferences(
+            DownloadPreferenceChange::AutoAllowSites(false)
+        )), DownloadStoreReply::Preferences(saved) if !saved.auto_allow_sites
     ));
 }
 
@@ -4624,6 +4658,53 @@ fn clearing_a_range_leaves_older_visits_and_drops_recorded_searches() {
     assert_eq!(hub.search_history(profile, "ancient", 10).len(), 1);
     assert!(hub.search_history(profile, "recent", 10).is_empty());
     assert!(hub.search_queries(profile, "recent").is_empty());
+}
+
+#[test]
+fn completion_lookup_returns_visit_counts_and_submitted_queries() {
+    let mut hub = Hub::in_memory().unwrap();
+    hub.save(&sample()).unwrap();
+    let profile = ProfileId::from(1);
+    hub.record_visit(profile, "https://instagram.com/", "Instagram");
+    hub.record_visit(profile, "https://instagram.com/", "Instagram");
+    hub.record_visit(profile, "https://www.instagram.com/", "Instagram");
+    hub.record_search(
+        profile,
+        "instagram login",
+        "https://duckduckgo.com/?q=instagram+login",
+    );
+    hub.record_search(
+        profile,
+        "instagram login",
+        "https://duckduckgo.com/?q=instagram+login",
+    );
+
+    let lookup = hub.completion_lookup(profile, "ins", 10);
+    let apex = lookup
+        .history
+        .iter()
+        .find(|hit| hit.value == "https://instagram.com/")
+        .expect("apex visit");
+    assert_eq!(apex.count, 2);
+    assert!(apex.last_used > 0);
+    let www = lookup
+        .history
+        .iter()
+        .find(|hit| hit.value == "https://www.instagram.com/")
+        .expect("www visit");
+    assert_eq!(www.count, 1);
+    let query = lookup
+        .searches
+        .iter()
+        .find(|hit| hit.value == "instagram login")
+        .expect("submitted query");
+    assert_eq!(query.count, 2);
+    assert!(lookup
+        .searches
+        .iter()
+        .all(|hit| hit.value.to_lowercase().starts_with("ins")));
+    assert!(hub.completion_lookup(profile, "", 10).history.is_empty());
+    assert!(hub.completion_lookup(profile, "ins", 0).history.is_empty());
 }
 
 #[test]

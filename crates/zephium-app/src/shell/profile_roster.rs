@@ -173,6 +173,7 @@ impl Shell {
                 profile,
                 name: "Space".into(),
                 look: Default::default(),
+                storage_profile: profile,
             })
         });
         if space.is_none() {
@@ -320,7 +321,8 @@ impl Shell {
             window.active = None;
             window.splits = None;
         }
-        if !self.start_blocker_profile(profile) {
+        let target_storage = self.storage_profile_of_space(space).unwrap_or(profile);
+        if !self.start_blocker_profile(target_storage) {
             crate::diagnostic!("profiles: content policy compilation was not admitted");
         }
         let returning = self

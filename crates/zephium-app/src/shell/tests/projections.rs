@@ -71,18 +71,21 @@ fn items_projection_is_one_ordered_authoritative_focused_sidebar_snapshot() {
                     profile,
                     name: "Main".into(),
                     look: Default::default(),
+                    storage_profile: Some(profile),
                 },
                 PersistedSpace {
                     id: sibling_space,
                     profile,
                     name: "Research".into(),
                     look: Default::default(),
+                    storage_profile: Some(profile),
                 },
                 PersistedSpace {
                     id: foreign_space,
                     profile: foreign_profile,
                     name: "Foreign".into(),
                     look: Default::default(),
+                    storage_profile: Some(foreign_profile),
                 },
             ],
             items: vec![

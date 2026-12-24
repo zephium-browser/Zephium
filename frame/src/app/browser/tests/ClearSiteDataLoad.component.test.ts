@@ -27,6 +27,9 @@ vi.mock("$features/settings", async (original) => {
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
+    captionReplay: async () => {},
+    downloadIndicatorRects: async () => false,
+    airspaceCuts: async () => false,
     pagePermissionCardHost: async () => {},
     tabsBootstrap: async () => {},
     tabMenuPopup: async () => true,

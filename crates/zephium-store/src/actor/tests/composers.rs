@@ -49,6 +49,7 @@ fn composer_barrier_persists_new_space_before_ack_and_rejects_delayed_save_after
         profile: ProfileId::from(1),
         name: "Just created".into(),
         look: Default::default(),
+        storage_profile: Some(ProfileId::from(900)),
     });
     store.save_session(state);
     let kept = composer(

@@ -7,7 +7,8 @@
   flex: 1;
   min-width: 0;
   height: 100%;
-  padding-inline-start: 8px;
+  /* Matches the core layout gap between the column and a page. */
+  padding-inline-start: 6px;
 
   /* Nothing here scrolls sideways: clipped, not hidden, so a focus reveal has
      no offset to leave behind and the page cannot slide off its column. */
@@ -277,11 +278,16 @@
   background: var(--color-fill);
   border-color: var(--color-accent);
 }
+/* The page's one scroller: it spans the shell, so its scrollbar sits at the
+   window edge, while the padding keeps the column 920px wide and centred. */
 .library-content {
+  flex: 1;
   width: 100%;
-  max-width: 920px;
-  margin-inline: auto;
-  padding: 40px clamp(24px, 6vw, 72px);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-block: 40px;
+  padding-inline: calc(max(0px, (100% - 920px) / 2) + clamp(24px, 6vw, 72px));
 }
 @container (max-width: 450px) {
   .settings-page .ui-settings-row {
@@ -629,7 +635,19 @@
    what it holds keeps its final width, so the morph's measured positions
    stay true and only the space beside the column moves. */
 .browser-sidebar[data-reshaping="true"] {
-  transition: width var(--motion-page) var(--ease-emphasized);
+  transition: width var(--motion-sidebar-open) var(--ease-sidebar);
+}
+/* Tucking toward the rail is slightly brisker, matching native's close. */
+.browser-sidebar[data-reshaping="true"][data-collapsing] {
+  transition-duration: var(--motion-sidebar-close);
+}
+@media (prefers-reduced-motion: reduce) {
+  .browser-sidebar[data-reshaping="true"] {
+    transition-duration: var(--motion-sidebar-reduced);
+  }
+}
+:root[data-reduce-motion="true"] .browser-sidebar[data-reshaping="true"] {
+  transition-duration: var(--motion-sidebar-reduced);
 }
 /* Width only: the column still fills the sidebar's height, or the dock at
    its foot rides up under the tabs for the length of the change. */

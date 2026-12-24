@@ -5,8 +5,17 @@
  * animation and a declared one can never drift apart.
  */
 
-export type Duration = "instant" | "fast" | "base" | "slow" | "page";
-export type Easing = "out" | "smooth" | "in-out" | "exit" | "emphasized" | "spring" | "snap";
+export type Duration =
+  | "instant"
+  | "fast"
+  | "base"
+  | "slow"
+  | "page"
+  | "sidebar-open"
+  | "sidebar-close"
+  | "sidebar-reduced";
+export type Easing =
+  "out" | "smooth" | "in-out" | "exit" | "emphasized" | "spring" | "snap" | "sidebar";
 
 const durations = new Map<Duration, number>();
 const easings = new Map<Easing, string>();

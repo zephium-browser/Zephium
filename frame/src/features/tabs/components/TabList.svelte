@@ -37,6 +37,7 @@
     rangeOrder,
     onVisibleOrder,
     selectionEscapeBlocked = false,
+    axis = "y",
   }: {
     /** Lay the tiles out in rows of this many even columns, filling upwards. */
     columns?: number;
@@ -44,6 +45,8 @@
     rangeOrder?: readonly string[];
     onVisibleOrder?: (order: string[]) => void;
     selectionEscapeBlocked?: boolean;
+    /** Lay rows out horizontally (top tab bar) or vertically (sidebar). */
+    axis?: "x" | "y";
     /** Where this list's first row falls in the launch cascade. */
     cascadeFrom?: number;
     entries: SidebarEntry[];
@@ -58,6 +61,9 @@
   let displayUnits = $derived(sidebarDisplayUnits(section, entries, tabs.splitGroup()));
   const folded = new SvelteSet<string>();
   let hiddenUnits = $derived(collapsedSidebarUnits(displayUnits, folded, tabs.activeId()));
+  // The row the person just chose lights up at once; the folder fold and
+  // selection anchor still follow the confirmed projection.
+  let shownActive = $derived(tabs.shownActiveId());
 
   const selectable = $derived(selection !== undefined && variant === "list" && !splitting);
   const selectedIds = $derived(selectable ? (selection?.value.ids ?? []) : []);
@@ -110,6 +116,7 @@
     // Only open tabs reorder in place; native places anything dropped in
     // this list among them.
     reorder: () => (variant === "list" && section === "today" ? { essential: false } : null),
+    axis: () => axis,
     drop: ({ id, x, y, over, before, page }) => {
       // A split's tabs share one row, so they never reorder in place; let go
       // anywhere in the sidebar and the tab leaves its split for there.
@@ -222,15 +229,19 @@
   hidden={entries.length === 0}
   data-close-buttons={preferences.value("tabs.close-button")}
   data-tab-list-background={variant === "list" || undefined}
+  data-axis={axis}
+  data-tauri-drag-region={axis === "x" ? "false" : undefined}
 >
   <ul
     bind:this={list}
-    class:flex={variant === "list"}
+    class:flex={variant === "list" && axis === "y"}
     class:dock-row={variant === "essentials" && columns === undefined}
     class:dock-stack={variant === "essentials" && columns !== undefined}
     style:--dock-columns={columns}
-    class:flex-col={variant === "list"}
-    class:tab-list-rows={variant === "list"}
+    class:flex-col={variant === "list" && axis === "y"}
+    class:tab-list-rows={variant === "list" && axis === "y"}
+    class:tab-list-horizontal={variant === "list" && axis === "x"}
+    data-horizontal={axis === "x" || undefined}
     data-tab-list-background={variant === "list" || undefined}
     role="list"
   >
@@ -251,7 +262,7 @@
         <SplitGroupRow
           motionKey={unit.key}
           tabs={unit.tabs.map((entry) => entry.tab)}
-          activeId={tabs.activeId()}
+          activeId={shownActive}
           {selectedIds}
           {splitting}
           closable={section === "today"}
@@ -270,8 +281,8 @@
       {:else if variant === "essentials" && unit.depth === 0 && essentialTile}
         {@render essentialTile({
           tab: unit.tab,
-          active: unit.tab.id === tabs.activeId(),
-          splitCandidate: splitting && unit.tab.id !== tabs.activeId(),
+          active: unit.tab.id === shownActive,
+          splitCandidate: splitting && unit.tab.id !== shownActive,
           onSelect: select,
           onContextMenu: handleContextMenu,
           onPointerDown: handlePointerDown,
@@ -283,7 +294,7 @@
         <TabRow
           cascade={cascadeFrom + index}
           tab={unit.tab}
-          active={unit.tab.id === tabs.activeId()}
+          active={unit.tab.id === shownActive}
           selected={selectedIds.includes(unit.tab.id)}
           multiSelecting={selectedIds.length >= 2}
           depth={unit.depth}
@@ -292,7 +303,7 @@
             variant === "essentials" ? "col-span-full" : "",
             hiddenUnits.has(unit.key) ? "hidden" : "",
           ].join(" ")}
-          splitCandidate={splitting && unit.tab.id !== tabs.activeId()}
+          splitCandidate={splitting && unit.tab.id !== shownActive}
           onSelect={select}
           onClose={tabs.close}
           onContextMenu={handleContextMenu}
@@ -352,5 +363,44 @@
   /* One pixel between rows read as a stack of stripes rather than a list. */
   .tab-list-rows {
     gap: var(--sidebar-row-gap);
+  }
+
+  /* Top tab bar: one horizontal row that scrolls in its host when it runs
+     past the room, with comfortable widths that shrink before scrolling. */
+  .tab-list[data-axis="horizontal"] {
+    padding: 0;
+    min-width: 0;
+  }
+
+  .tab-list-horizontal {
+    display: flex;
+    flex-flow: row nowrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .tab-list-horizontal > :global(li) {
+    flex: 0 1 172px;
+    min-width: 92px;
+    max-width: 188px;
+  }
+
+  /* A split group is a single compact object: two or three fixed-width
+     cells, each wide enough for its favicon and trailing split/close slot. */
+  .tab-list-horizontal > :global(li.split-group) {
+    flex: 0 0 auto;
+  }
+
+  .tab-list-horizontal > :global(li.split-group[data-split-count="2"]) {
+    width: 112px;
+    min-width: 112px;
+    max-width: 112px;
+  }
+
+  .tab-list-horizontal > :global(li.split-group[data-split-count="3"]) {
+    width: 168px;
+    min-width: 168px;
+    max-width: 168px;
   }
 </style>

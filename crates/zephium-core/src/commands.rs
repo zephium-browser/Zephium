@@ -381,7 +381,13 @@ pub const REGISTRY: &[CommandSpec] = &[
     command(
         "tool.bookmarks",
         "Show Bookmarks",
-        split("CmdOrCtrl+Shift+B", "Ctrl+Shift+O"),
+        Keys::same("CmdOrCtrl+Shift+O"),
+        Group::Bookmarks,
+    ),
+    command(
+        "bookmarks.toggleBar",
+        "Show Bookmarks Bar",
+        Keys::same("CmdOrCtrl+Shift+B"),
         Group::Bookmarks,
     ),
     command(

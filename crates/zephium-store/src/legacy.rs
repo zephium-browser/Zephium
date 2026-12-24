@@ -169,8 +169,15 @@ fn decode(json: &str) -> Option<SessionState> {
     };
     // Import is the last point at which the exact source still exists. Never
     // delete it after silently normalizing invalid URLs, dangling references,
-    // duplicate IDs, malformed focus, or hostile display data.
-    (session::canonicalize(state.clone()) == state).then_some(state)
+    // duplicate IDs, malformed focus, or hostile display data. The only
+    // accepted normalization is the deterministic per-Space isolation
+    // identity added for Spaces that never had one.
+    let canonical = session::canonicalize(state.clone());
+    let mut normalized_input = canonical.clone();
+    for space in &mut normalized_input.spaces {
+        space.storage_profile = None;
+    }
+    (normalized_input == state).then_some(canonical)
 }
 
 fn deserialize_stored_profiles<'de, D>(deserializer: D) -> Result<Vec<StoredProfile>, D::Error>
@@ -273,6 +280,7 @@ fn decode_v2(stored: StoredSession) -> Option<SessionState> {
                 profile,
                 name: s.name,
                 look: Default::default(),
+                storage_profile: None,
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -398,6 +406,7 @@ fn decode_v1(v1: V1Session) -> Option<SessionState> {
             profile,
             name: "Space".into(),
             look: Default::default(),
+            storage_profile: None,
         }],
         items,
         active_space: Some(space),

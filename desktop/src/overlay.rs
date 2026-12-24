@@ -777,10 +777,21 @@ impl Overlay {
             .as_ref()
             .map(|s| s.entries.len());
         self.state().switcher_columns = geometry::switcher_columns(work_width, inset);
-        match cards {
+        let mut placement = match cards {
             Some(cards) => geometry::Placement::switcher(work_width, work_height, inset, cards),
             None => geometry::Placement::new(work_width, work_height, inset),
+        };
+        if cards.is_none() && crate::platform::top_bar_active() {
+            let bar = if crate::platform::bookmarks_bar_active() {
+                zephium_core::layout::BOOKMARKS_BAR_HEIGHT
+            } else {
+                0.0
+            };
+            let top =
+                (zephium_core::layout::TOP_BAR_HEIGHT + bar) * zephium_engine::chrome_text_scale();
+            placement.below(top, work_height);
         }
+        placement
     }
     /// Places the launcher on the display under the pointer, where the user is
     /// looking, at the same height every time. Everything is in points: the

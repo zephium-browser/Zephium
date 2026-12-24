@@ -63,7 +63,11 @@ impl Shell {
             .into_iter()
             .map(|id| {
                 self.items.tab(id).and_then(|tab| {
-                    self.icon_ref(zephium_ipc::IconSurface::Chrome, tab, Some(space.profile))
+                    self.icon_ref(
+                        zephium_ipc::IconSurface::Chrome,
+                        tab,
+                        Some(space.storage_profile),
+                    )
                 })
             })
             .collect()
@@ -263,6 +267,19 @@ impl Shell {
         else {
             return rejected(OperationReason::ItemLimitReached);
         };
+        let Some(storage) = self
+            .spaces
+            .get(space)
+            .map(|candidate| candidate.storage_profile)
+        else {
+            return rejected(OperationReason::ItemLimitReached);
+        };
+        // A new Space has its own isolation identity and therefore its own
+        // content-policy/blocker and site-preference state.
+        if !self.initialize_new_blocker_profile(storage) {
+            self.spaces.remove(space);
+            return rejected(OperationReason::ItemLimitReached);
+        }
         self.switch_space(space)
     }
 
@@ -367,8 +384,99 @@ impl Shell {
         if blank.is_some() {
             self.space_memory.left_at.remove(&leaving);
         }
-        self.hydrate_favicon_cache(profile, space);
+        let storage = self
+            .spaces
+            .get(space)
+            .map(|candidate| candidate.storage_profile)
+            .unwrap_or(profile);
+        // Each Space has its own isolation identity. Start its content-policy
+        // profile before any native view is created under that partition; the
+        // call is idempotent once the profile is no longer uninitialized.
+        if !self.start_blocker_profile(storage) {
+            crate::diagnostic!(
+                "spaces: content policy compilation was not admitted for the selected Space"
+            );
+        }
+        // The newly focused Space gets first claim on the bounded extension
+        // runtime cohort. The following commit publishes its surface/actions.
+        let _ = self.refresh_extension_active_profiles();
+        self.hydrate_favicon_cache(storage, space);
         (effects, blank)
+    }
+
+    /// Retires every shell-owned projection keyed by a Space isolation
+    /// identity. Native controllers, environments and on-disk directories are
+    /// owned by engine/store erasure and are never touched here.
+    pub(super) fn retire_space_storage_state(&mut self, storage: ProfileId) {
+        self.retire_web_extensions(storage);
+        self.cancel_page_permission_for_profile(storage);
+        self.zoom.forget_profile(storage);
+        self.app_link_sites.remove(&storage);
+        self.popup_sites.remove(&storage);
+        self.download_sites.remove(&storage);
+        self.extension_browser_surfaces.retire_profile(storage);
+        self.extension_actions.retire_profile(storage);
+        self.cancel_pending_blocker_mutation(storage, OperationReason::InvalidScope);
+        self.retire_blocker_statistics(storage);
+        self.blocker.retire_profile(storage);
+        self.finish_terminalized_blocker_native_operations();
+        self.degraded_storage_profiles.remove(&storage);
+        self.user_content_status.retire_profile(storage);
+        self.engine.forget_discarded_state(storage, None);
+        self.continued_certificates
+            .retain(|(owner, _)| *owner != storage);
+        let mut favicon_items: std::collections::HashSet<ItemId> = self
+            .favicons
+            .icon_attempts
+            .iter()
+            .filter_map(|(id, attempt)| (attempt.target.profile == storage).then_some(*id))
+            .collect();
+        favicon_items.extend(
+            self.favicons
+                .store_reads
+                .iter()
+                .filter_map(|(id, pending)| (pending.target.profile == storage).then_some(*id)),
+        );
+        favicon_items.extend(
+            self.favicons
+                .settled
+                .iter()
+                .filter_map(|(id, target)| (target.profile == storage).then_some(*id)),
+        );
+        for id in favicon_items {
+            self.cancel_favicon_attempt(id);
+        }
+        self.favicons
+            .icons_checked
+            .retain(|(owner, _)| *owner != storage);
+        self.favicons
+            .icon_sources
+            .retain(|(owner, _), _| *owner != storage);
+        self.favicons.failed.forget_profile(storage);
+        self.favicons.unfetched.forget_profile(storage);
+        self.favicons
+            .icon_values
+            .retain(|(owner, _), _| *owner != storage);
+        self.favicons
+            .icon_cache_order
+            .retain(|(owner, _)| *owner != storage);
+        if self
+            .favicons
+            .pending_batch
+            .as_ref()
+            .is_some_and(|pending| pending.profile == storage)
+        {
+            self.favicons.pending_batch = None;
+        }
+        if self
+            .search
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.profile == storage)
+        {
+            self.search.pending = None;
+        }
+        self.invalidate_notification_sleep(Some(storage));
     }
 
     fn delete_space(
@@ -378,6 +486,25 @@ impl Shell {
         id: SpaceId,
     ) -> OperationDisposition {
         if !self.owned_space(profile, id) {
+            return rejected(OperationReason::InvalidScope);
+        }
+        let Some(storage) = self.spaces.get(id).map(|space| space.storage_profile) else {
+            return rejected(OperationReason::InvalidScope);
+        };
+        // The profile's primary Space owns the user-facing profile's own
+        // isolation directory (`profiles_root/<profile>`). Deleting it would
+        // either erase the profile itself or orphan its identity, so only
+        // secondary Spaces may be removed.
+        if storage == profile || self.profiles.get(storage).is_some() {
+            crate::diagnostic!("spaces: refusing to delete the primary Space");
+            return rejected(OperationReason::InvalidInput);
+        }
+        // Never erase an isolation identity another Space still references.
+        if self
+            .spaces
+            .iter()
+            .any(|space| space.id != id && space.storage_profile == storage)
+        {
             return rejected(OperationReason::InvalidScope);
         }
         let order = self.spaces.of(profile);
@@ -413,8 +540,26 @@ impl Shell {
         self.spaces.remove(id);
         self.space_memory.left_at.remove(&id);
         self.space_memory.last.retain(|_, space| *space != id);
-        self.schedule_persist();
+        self.retire_space_storage_state(storage);
+        // Publish the post-removal session before erasure. The store actor
+        // flushes this snapshot before its purge command, so the removed
+        // isolation identity is no longer part of the authoritative cohort.
+        self.persist();
         self.project_items();
+        let store = self.store.clone();
+        self.engine.erase_profile_data(
+            storage,
+            Box::new(move |outcome| {
+                if outcome != zephium_core::ports::engine::ProfileDataErasureOutcome::Verified {
+                    crate::diagnostic!(
+                        "spaces: deleted Space data erasure did not verify: {outcome:?}"
+                    );
+                }
+                if !store.purge_storage_profile_data(storage) {
+                    crate::diagnostic!("spaces: deleted Space store artifacts could not be purged");
+                }
+            }),
+        );
         mutation_result(native)
     }
 
@@ -450,9 +595,15 @@ impl Shell {
             .successor_pool(profile, space)
             .iter()
             .position(|id| *id == tab);
+        // A live controller belongs to the source Space's native partition
+        // (its own WebView2 environment and cookies). Drop it as part of the
+        // move so it can never be adopted by the target Space; the tab keeps
+        // its address and recreates its controller under the target partition
+        // when it is next activated.
         if !self.items.move_tab_to_root(tab, destination, None) {
             return rejected(OperationReason::InvalidInput);
         }
+        let mut effects = self.items.hibernate(tab);
         let was_active = self.windows.focused().and_then(|w| w.active) == Some(tab);
         if let Some(window) = self.windows.focused_mut() {
             if let Some(tree) = window.splits.take() {
@@ -465,7 +616,6 @@ impl Shell {
         if self.work_pane.as_ref().is_some_and(|pane| pane.tab == tab) {
             self.clear_work_pane();
         }
-        let mut effects = Vec::new();
         if was_active {
             self.items.set_lifecycle(tab, Lifecycle::Inactive);
             self.space_memory.left_at.insert(target, tab);

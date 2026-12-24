@@ -61,6 +61,16 @@ export const architecture = {
               },
             },
           },
+          // The bookmarks manager lives in Settings, and the bookmarks menu
+          // reuses Settings' section navigation.
+          {
+            from: { element: { type: "features", captured: { module: "settings" } } },
+            allow: { to: { element: { type: "features", captured: { module: "bookmarks" } } } },
+          },
+          {
+            from: { element: { type: "features", captured: { module: "bookmarks" } } },
+            allow: { to: { element: { type: "features", captured: { module: "settings" } } } },
+          },
           // Settings edits the sites focus shuts with the same control as Time.
           {
             from: { element: { type: "features", captured: { module: "settings" } } },
@@ -78,6 +88,16 @@ export const architecture = {
           },
           {
             from: { element: { type: "features", captured: { module: "library" } } },
+            allow: { to: { element: { type: "features", captured: { module: "downloads" } } } },
+          },
+          // The Downloads page opens Settings → Downloads.
+          {
+            from: { element: { type: "features", captured: { module: "library" } } },
+            allow: { to: { element: { type: "features", captured: { module: "settings" } } } },
+          },
+          // Settings → Downloads shows the download manager's own preferences.
+          {
+            from: { element: { type: "features", captured: { module: "settings" } } },
             allow: { to: { element: { type: "features", captured: { module: "downloads" } } } },
           },
           {

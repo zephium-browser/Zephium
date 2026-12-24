@@ -671,9 +671,12 @@ fn extension_requests_reach_tabs_in_spaces_no_window_shows() {
         ));
     }
     shell.windows.focused_mut().unwrap().active = Some(visible);
+    let other_storage = shell.spaces.get(other).unwrap().storage_profile;
+    assert_ne!(other_storage, profile);
+    activate_profile(&mut shell, other_storage);
 
     shell.handle(Command::Engine(request(
-        profile,
+        other_storage,
         1,
         ExtensionBrowserRequestAction::LoadTabUrl {
             tab: hidden,
@@ -681,7 +684,7 @@ fn extension_requests_reach_tabs_in_spaces_no_window_shows() {
         },
     )));
     shell.handle(Command::Engine(request(
-        profile,
+        other_storage,
         2,
         ExtensionBrowserRequestAction::CloseTab { tab: hidden },
     )));

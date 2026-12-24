@@ -64,6 +64,21 @@ pub struct TabView {
     #[serde(default)]
     #[specta(optional)]
     pub audio: Option<TabAudioView>,
+    /// Present while this tab is one pane of the focused window's split
+    /// group: a stable group key, its zero-based slot, the pane count and
+    /// whether this pane currently holds focus.
+    #[serde(default)]
+    #[specta(optional)]
+    pub split_group_id: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub split_index: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub split_count: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub is_split_focused: bool,
 }
 
 /// The sidebar's player: the media of the tab that most recently started
@@ -1116,11 +1131,19 @@ pub enum BookmarkCall {
     Search {
         query: String,
     },
+    /// Every folder and link, for the quick list, the bookmarks bar and the
+    /// management view.
+    All,
+    /// The bookmark holding `url` when one does; `results` holds zero or one.
+    Lookup {
+        url: String,
+    },
     AddFolder {
         parent: Option<String>,
         title: String,
     },
-    /// A page added by hand; an empty `title` takes the page's site.
+    /// A page added by hand; an empty `title` takes the page's site. An
+    /// address already kept is updated instead of added twice.
     AddLink {
         parent: Option<String>,
         title: String,
@@ -1130,15 +1153,24 @@ pub enum BookmarkCall {
         id: String,
         title: String,
     },
+    /// Changes a link's title and, when given, its address.
+    Update {
+        id: String,
+        title: String,
+        url: Option<String>,
+    },
     /// Moves `id` into `parent` at `index` among its new siblings.
     Move {
         id: String,
         parent: Option<String>,
         index: u32,
     },
-    /// Removes a bookmark, or a folder with everything in it.
+    /// Removes a bookmark, or a folder; a folder that still holds anything is
+    /// refused unless `recursive`, so deleting a folder never wipes it silently.
     Remove {
         id: String,
+        #[serde(default)]
+        recursive: bool,
     },
 }
 
@@ -1153,6 +1185,10 @@ impl BookmarkCall {
             Self::Reveal { id: target } => id(target),
             Self::Search { query } => {
                 !query.trim().is_empty() && query.len() <= zephium_core::bookmarks::MAX_QUERY_BYTES
+            }
+            Self::All => true,
+            Self::Lookup { url } => {
+                !url.trim().is_empty() && url.len() <= zephium_core::bookmarks::MAX_URL_BYTES
             }
             Self::AddFolder {
                 parent: at,
@@ -1172,12 +1208,24 @@ impl BookmarkCall {
                 id: target,
                 title: name,
             } => id(target) && title(name),
+            Self::Update {
+                id: target,
+                title: name,
+                url,
+            } => {
+                id(target)
+                    && title(name)
+                    && url.as_ref().is_none_or(|url| {
+                        !url.trim().is_empty()
+                            && url.len() <= zephium_core::bookmarks::MAX_URL_BYTES
+                    })
+            }
             Self::Move {
                 id: target,
                 parent: at,
                 ..
             } => id(target) && parent(at),
-            Self::Remove { id: target } => id(target),
+            Self::Remove { id: target, .. } => id(target),
         }
     }
 }
@@ -2033,6 +2081,24 @@ mod bookmark_tests {
             BookmarkCall::Search {
                 query: "docs".into(),
             },
+            BookmarkCall::All,
+            BookmarkCall::Lookup {
+                url: "https://example.com/".into(),
+            },
+            BookmarkCall::Update {
+                id: "4".into(),
+                title: "Docs".into(),
+                url: Some("https://example.com/".into()),
+            },
+            BookmarkCall::Update {
+                id: "4".into(),
+                title: "Docs".into(),
+                url: None,
+            },
+            BookmarkCall::Remove {
+                id: "4".into(),
+                recursive: true,
+            },
             BookmarkCall::AddFolder {
                 parent: Some("3".into()),
                 title: "Reading".into(),
@@ -2062,7 +2128,21 @@ mod bookmark_tests {
                 parent: None,
                 title: " ".into(),
             },
-            BookmarkCall::Remove { id: "0".into() },
+            BookmarkCall::Remove {
+                id: "0".into(),
+                recursive: false,
+            },
+            BookmarkCall::Lookup { url: " ".into() },
+            BookmarkCall::Update {
+                id: "4".into(),
+                title: " ".into(),
+                url: None,
+            },
+            BookmarkCall::Update {
+                id: "4".into(),
+                title: "Docs".into(),
+                url: Some(" ".into()),
+            },
             BookmarkCall::AddLink {
                 parent: None,
                 title: "Docs".into(),
@@ -2070,6 +2150,19 @@ mod bookmark_tests {
             },
         ];
         assert!(!invalid.iter().any(BookmarkCall::validate));
+    }
+
+    #[test]
+    fn bookmark_remove_defaults_to_the_safe_non_recursive_form() {
+        let call: BookmarkCall =
+            serde_json::from_str(r#"{"kind":"remove","id":"4"}"#).expect("deserializes");
+        assert_eq!(
+            call,
+            BookmarkCall::Remove {
+                id: "4".into(),
+                recursive: false
+            }
+        );
     }
 }
 

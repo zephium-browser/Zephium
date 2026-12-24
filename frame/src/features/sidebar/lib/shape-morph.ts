@@ -154,7 +154,7 @@ export function play(snapshot: Snapshot | null) {
   release(snapshot);
 
   const travelling = new Set<HTMLElement>();
-  const time = duration("page");
+  const time = duration("sidebar-open");
   // Widening, the page slides off the column's new width as the marks travel
   // into it, and a native page is drawn above the column: a mark bound for
   // somewhere the page still covers, flying on the page's own curve, would
@@ -176,7 +176,7 @@ export function play(snapshot: Snapshot | null) {
       [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }],
       {
         duration: trailing ? time * 1.15 : time,
-        easing: trailing ? TRAILING : easing("emphasized"),
+        easing: trailing ? TRAILING : easing("sidebar"),
         fill: "backwards",
       },
     );

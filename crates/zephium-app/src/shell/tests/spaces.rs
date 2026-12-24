@@ -595,3 +595,144 @@ fn imported_essentials_keep_the_admitted_space_after_switching() {
     assert_eq!(essentials_of(&shell, studio).len(), 2);
     assert!(essentials_of(&shell, home).is_empty());
 }
+
+#[test]
+fn each_space_owns_a_distinct_isolation_identity_partition_and_blocker_state() {
+    let (mut shell, engine, screen, _store) = browsed();
+    let home = current(&shell);
+    let profile = shell.windows.focused().unwrap().profile;
+    let home_tab = active_id(&screen);
+    navigate_and_commit(&mut shell, home_tab, "home.example");
+    let home_storage = shell.spaces.get(home).unwrap().storage_profile;
+    assert_eq!(home_storage, profile);
+
+    let studio = create(&mut shell, "Studio", SpaceLook::default());
+    let studio_tab = active_id(&screen);
+    navigate_and_commit(&mut shell, studio_tab, "studio.example");
+    let studio_storage = shell.spaces.get(studio).unwrap().storage_profile;
+    assert_ne!(studio_storage, profile);
+    assert_ne!(studio_storage, home_storage);
+    assert_eq!(shell.storage_profile_of_space(home), Some(home_storage));
+    assert_eq!(shell.storage_profile_of_space(studio), Some(studio_storage));
+
+    let home_partition = shell.partition_of(home_tab);
+    let studio_partition = shell.partition_of(studio_tab);
+    assert_eq!(home_partition, shell.partition_of_storage(home_storage));
+    assert_eq!(studio_partition, shell.partition_of_storage(studio_storage));
+    assert_ne!(home_partition, studio_partition);
+
+    // The isolation identity is never a user-facing profile or a ghost in
+    // the profile roster/account switcher.
+    assert!(shell.profiles.get(studio_storage).is_none());
+    assert_eq!(shell.profiles.iter().count(), 1);
+    assert_eq!(
+        last(&screen).profile.as_ref().map(|view| view.id.clone()),
+        Some(profile.to_string())
+    );
+
+    // The new Space received a real blocker/content-policy profile and
+    // prepared its own native partition.
+    assert!(shell
+        .blocker
+        .profiles
+        .get(&studio_storage)
+        .is_some_and(|entry| !matches!(
+            entry.state,
+            crate::shell::blocker::BlockerProfileState::Retired
+        )));
+    let calls = engine.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with(&format!("install-content-rules {studio_storage} "))),
+        "new Space must receive content rules: {calls:?}"
+    );
+    assert!(calls
+        .iter()
+        .any(|call| call == &format!("prepare-profile default {studio_storage}")));
+}
+
+#[test]
+fn deleting_the_primary_space_is_refused_and_secondary_erasure_stays_scoped() {
+    let (mut shell, engine, screen, store) = browsed();
+    let home = current(&shell);
+    let home_tab = active_id(&screen);
+    navigate_and_commit(&mut shell, home_tab, "home.example");
+    let home_storage = shell.spaces.get(home).unwrap().storage_profile;
+    let studio = create(&mut shell, "Studio", SpaceLook::default());
+    let studio_storage = shell.spaces.get(studio).unwrap().storage_profile;
+    let studio_tab = active_id(&screen);
+    navigate_and_commit(&mut shell, studio_tab, "studio.example");
+    space_op(&mut shell, SpaceCommand::Switch(home));
+
+    let refused = space_op(&mut shell, SpaceCommand::Delete(home));
+    assert_eq!(refused.outcome, OperationOutcome::Rejected);
+    assert!(shell.spaces.get(home).is_some());
+    assert!(shell.items.tab(home_tab).is_some());
+    assert!(engine.erasure_requests().is_empty());
+    assert!(store.purged_storage_profiles().is_empty());
+
+    let deleted = space_op(&mut shell, SpaceCommand::Delete(studio));
+    assert_eq!(deleted.outcome, OperationOutcome::Applied);
+    assert!(shell.spaces.get(studio).is_none());
+    assert!(shell.items.get(studio_tab).is_none());
+    assert_eq!(engine.erasure_requests(), vec![studio_storage]);
+    assert_eq!(store.purged_storage_profiles(), vec![studio_storage]);
+    assert_eq!(
+        shell.spaces.get(home).unwrap().storage_profile,
+        home_storage
+    );
+    assert!(shell.items.tab(home_tab).is_some());
+}
+
+#[test]
+fn moving_a_tab_between_spaces_drops_its_old_controller_and_recreates_under_the_target_partition() {
+    let (mut shell, engine, screen, _store) = browsed();
+    let home = current(&shell);
+    let tab = active_id(&screen);
+    navigate_and_commit(&mut shell, tab, "moving.example");
+    let home_storage = shell.spaces.get(home).unwrap().storage_profile;
+    let studio = create(&mut shell, "Studio", SpaceLook::default());
+    let studio_storage = shell.spaces.get(studio).unwrap().storage_profile;
+    space_op(&mut shell, SpaceCommand::Switch(home));
+    assert!(shell.items.tab(tab).unwrap().has_view());
+    let before = engine.calls().len();
+
+    let moved = space_op(&mut shell, SpaceCommand::MoveTab { tab, space: studio });
+    assert_ne!(moved.outcome, OperationOutcome::Rejected);
+    let calls = engine.calls();
+    assert!(
+        calls[before..].contains(&format!("close {tab}")),
+        "the source Space's native controller must be closed: {calls:?}"
+    );
+    assert!(!shell.items.tab(tab).unwrap().has_view());
+    assert_eq!(
+        shell.partition_of(tab),
+        shell.partition_of_storage(studio_storage)
+    );
+    assert_ne!(
+        shell.partition_of_storage(home_storage),
+        shell.partition_of_storage(studio_storage)
+    );
+
+    space_op(&mut shell, SpaceCommand::Switch(studio));
+    assert_eq!(active_id(&screen), tab);
+    assert!(shell.items.tab(tab).unwrap().has_view());
+    let calls = engine.calls();
+    let closed = calls
+        .iter()
+        .rposition(|call| call == &format!("close {tab}"))
+        .unwrap();
+    let created = calls
+        .iter()
+        .rposition(|call| call.starts_with(&format!("create {tab} ")))
+        .unwrap();
+    assert!(
+        closed < created,
+        "the controller must be recreated only after it was closed: {calls:?}"
+    );
+    assert_eq!(
+        shell.partition_of(tab),
+        shell.partition_of_storage(studio_storage)
+    );
+}

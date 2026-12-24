@@ -24,7 +24,7 @@ ignore = [
     { id = "RUSTSEC-2025-0081", reason = "owner=security; expires=2026-12-31; expires-unix=1798675200; transitive through Tauri urlpattern; awaiting upstream replacement" },
     { id = "RUSTSEC-2025-0098", reason = "owner=security; expires=2026-12-31; expires-unix=1798675200; transitive through Tauri urlpattern; awaiting upstream replacement" },
     { id = "RUSTSEC-2025-0100", reason = "owner=security; expires=2026-12-31; expires-unix=1798675200; transitive through Tauri urlpattern; awaiting upstream replacement" },
-    { id = "RUSTSEC-2026-0543", reason = "owner=security; expires=2026-12-31; expires-unix=1798675200; unmaintained chrono is required by rmcp and oauth2 with no maintained release; replace zephium-app's local-date and timestamp uses with time or jiff before expiry" },
+    { id = "RUSTSEC-2026-0543", reason = "owner=security; expires=2027-04-18; expires-unix=1808006400; unmaintained chrono has no maintained release and is still required transitively by rmcp and oauth2, and by vendor/prism prism-engine dependencies m3u8-rs (HLS), dash-mpd-core (DASH), suppaftp (FTP) and ntlmclient (NTLM); Prism's direct uses were replaced with std (vendor/prism/ZEPHIUM_PATCHES.md); replace zephium-app's local-date and timestamp uses with time or jiff before expiry" },
 ]
 
 [licenses]

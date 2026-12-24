@@ -540,6 +540,7 @@ fn restart_with_native_proof_skips_engine_and_finishes_local_purge() {
             profile: default_profile,
             name: "Space".into(),
             look: Default::default(),
+            storage_profile: Some(default_profile),
         }],
         active_space: Some(default_space),
         ..SessionState::default()
@@ -585,6 +586,7 @@ fn recovered_finalize_not_authorized_is_a_terminal_invariant() {
             profile: default_profile,
             name: "Space".into(),
             look: Default::default(),
+            storage_profile: Some(default_profile),
         }],
         active_space: Some(default_space),
         ..SessionState::default()
@@ -878,4 +880,43 @@ fn restart_with_verified_native_erasure_still_requires_current_notes_release() {
     shell.handle(Command::ProfileDeletionReady(removed));
     assert!(engine.erasure_requests().is_empty());
     assert!(store.pending_deletions.lock().unwrap().is_empty());
+}
+
+#[test]
+fn deleting_a_named_profile_retires_and_erases_its_secondary_space_identities() {
+    let store = Arc::new(FakeStore::default());
+    store
+        .authorize_outcomes
+        .lock()
+        .unwrap()
+        .push_back(ProfileDeletionAuthorizeOutcome::Authorized);
+    store
+        .finalize_outcomes
+        .lock()
+        .unwrap()
+        .push_back(ProfileDeletionFinalizeOutcome::Completed);
+    let (mut shell, engine, _screen, _operations) =
+        setup_with_operation_log_and_failure(store.clone(), Box::new(|_| {}));
+    shell.handle(Command::Bootstrap);
+    let profile = add_inactive_named_profile(&mut shell, 20_900);
+    let secondary_space = SpaceId::from(20_950);
+    assert!(shell
+        .spaces
+        .create(secondary_space, profile, "Second", Default::default()));
+    let secondary_storage = shell.spaces.get(secondary_space).unwrap().storage_profile;
+    assert_ne!(secondary_storage, profile);
+    assert!(shell.initialize_new_blocker_profile(secondary_storage));
+    engine.push_erasure_outcomes([
+        ProfileDataErasureOutcome::Verified,
+        ProfileDataErasureOutcome::Verified,
+    ]);
+
+    shell.handle(delete_operation("delete-spaces", profile));
+
+    assert!(shell.profiles.get(profile).is_none());
+    assert!(shell.spaces.get(secondary_space).is_none());
+    let erasures = engine.erasure_requests();
+    assert!(erasures.contains(&profile), "{erasures:?}");
+    assert!(erasures.contains(&secondary_storage), "{erasures:?}");
+    assert_eq!(store.purged_storage_profiles(), vec![secondary_storage]);
 }

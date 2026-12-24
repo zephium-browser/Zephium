@@ -3,15 +3,31 @@ import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import { flushSync } from "svelte";
-import type { SidebarNodeView } from "$shared/ipc/bindings";
+import type { BookmarkCall, SidebarNodeView } from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { tabFixture, revision, spaceFixture } from "$shared/testing/fixtures";
 import { tabs } from "$domain/tabs";
+import { preferences } from "$domain/preferences";
 import { surface } from "$domain/surface";
+import { uiCommands } from "$domain/ui-commands";
 import Shell from "../Shell.svelte";
 
 const native = vi.hoisted(() => ({
   activate: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
+  bookmark: vi.fn(async (_profile: string, call: BookmarkCall) => {
+    if (call.kind === "all" || call.kind === "lookup" || call.kind === "search")
+      return { kind: "results" as const, items: [] };
+    if (call.kind === "add_link" || call.kind === "add_folder")
+      return { kind: "saved" as const, id: "1" };
+    if (
+      call.kind === "update" ||
+      call.kind === "move" ||
+      call.kind === "remove" ||
+      call.kind === "rename"
+    )
+      return { kind: "saved" as const, id: null };
+    return { kind: "error" as const, error: "invalid" as const };
+  }),
 }));
 
 // The new tab is drawn here as on macOS; NewTabMaterial covers Windows' caption band.
@@ -21,7 +37,13 @@ vi.mock("../WorkWorkspace.svelte", async () => await import("./StageStub.svelte"
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
+    addressComplete: async () => ({ status: "ok" as const, data: null }),
+    captionReplay: async () => {},
+    downloadIndicatorRects: async () => false,
+    airspaceCuts: async () => false,
     pagePermissionCardHost: async () => {},
+    settingGet: async () => null,
+    searchShortcutDefaults: async () => [],
     runCommand: async (id) => {
       emitNativeEvent("uiCommand", id);
       return { accepted: true, operation_id: null };
@@ -29,9 +51,12 @@ vi.mock("$shared/ipc/bindings", async () => {
     tabsBootstrap: async () => {},
     tabsActivate: native.activate,
     sidebarSetHidden: async () => {},
+    bookmarkCall: native.bookmark,
   });
 });
 afterEach(() => {
+  uiCommands.dispose();
+  preferences.dispose();
   surface.dispose();
   tabs.dispose();
   vi.clearAllMocks();
@@ -233,4 +258,198 @@ test("the new tab settings button opens General after another section was select
   await screen.getByRole("button", { name: "Customize New Tab" }).click();
   await expect.poll(() => surface.currentPage()).toBe("settings");
   await expect.element(screen.getByRole("heading", { name: "General", exact: true })).toBeVisible();
+});
+
+test("the top tab bar swaps layouts live with exactly one address field and keeps tabs", async () => {
+  await page.viewport(1024, 640);
+  await preferences.init();
+  await surface.init();
+  await tabs.init();
+  const tab = tabFixture();
+  emitNativeEvent("itemsChanged", {
+    projection_revision: revision(51),
+    profile: null,
+    spaces: [],
+    active_space_id: null,
+    nodes: [],
+    tabs: [tab],
+    active: tab.id,
+    split_group: null,
+  });
+  const screen = await render(Shell);
+  expect(document.querySelectorAll("[data-zephium-address]")).toHaveLength(1);
+  expect(screen.container.querySelector(".top-chrome")).toBeNull();
+
+  emitNativeEvent("uiCommand", "preference.ui.tab-layout=horizontal");
+  await expect.poll(() => screen.container.querySelector(".top-chrome")).not.toBeNull();
+  expect(screen.container.querySelector(".shell")?.getAttribute("data-layout")).toBe("top");
+  expect(document.querySelectorAll("[data-zephium-address]")).toHaveLength(1);
+  expect(screen.container.querySelector(".toolbar-center [data-zephium-address]")).not.toBeNull();
+  expect(screen.container.querySelector(`[data-zephium-tab-id="${tab.id}"]`)).not.toBeNull();
+  expect(screen.container.querySelector(".top-tabs-scroll .tab-list-horizontal")).not.toBeNull();
+
+  emitNativeEvent("uiCommand", "preference.ui.tab-layout=vertical");
+  await expect.poll(() => screen.container.querySelector(".top-chrome")).toBeNull();
+  expect(screen.container.querySelector(".shell")?.getAttribute("data-layout")).toBe("sidebar");
+  expect(document.querySelectorAll("[data-zephium-address]")).toHaveLength(1);
+  expect(screen.container.querySelector(`[data-zephium-tab-id="${tab.id}"]`)).not.toBeNull();
+});
+
+test("Settings keeps its navigation rail in the top tab bar layout, independent of sidebar visibility", async () => {
+  await page.viewport(900, 640);
+  await preferences.init();
+  await surface.init();
+  await tabs.init();
+  const tab = tabFixture();
+  emitNativeEvent("itemsChanged", {
+    projection_revision: revision(61),
+    profile: null,
+    spaces: [],
+    active_space_id: null,
+    nodes: [],
+    tabs: [tab],
+    active: tab.id,
+    split_group: null,
+  });
+  const screen = await render(Shell);
+  emitNativeEvent("uiCommand", "preference.ui.tab-layout=horizontal");
+  await expect.poll(() => screen.container.querySelector(".top-chrome")).not.toBeNull();
+  // Hiding the browsing sidebar must not touch Settings' own rail.
+  emitNativeEvent("uiCommand", "sidebar.hidden=true");
+  emitNativeEvent("uiCommand", "browser.settings");
+  await expect
+    .poll(() => screen.container.querySelector(".settings-rail .settings-sidebar-navigation"))
+    .not.toBeNull();
+  expect(screen.container.querySelector('[data-zephium-surface="settings"]')).not.toBeNull();
+  expect(document.querySelectorAll("[data-zephium-address]")).toHaveLength(1);
+
+  emitNativeEvent("uiCommand", "preference.ui.tab-layout=vertical");
+  await expect.poll(() => screen.container.querySelector(".top-chrome")).toBeNull();
+  expect(screen.container.querySelector(".settings-sidebar-navigation")).not.toBeNull();
+  expect(screen.container.querySelector(".settings-rail")).toBeNull();
+
+  emitNativeEvent("uiCommand", "preference.ui.tab-layout=horizontal");
+  await expect
+    .poll(() => screen.container.querySelector(".settings-rail .settings-sidebar-navigation"))
+    .not.toBeNull();
+  expect(document.querySelectorAll("[data-zephium-address]")).toHaveLength(1);
+});
+
+test("the bookmarks bar preference adds its strip live under the top tab bar", async () => {
+  await page.viewport(1024, 640);
+  await preferences.init();
+  await surface.init();
+  await tabs.init();
+  const tab = tabFixture();
+  emitNativeEvent("itemsChanged", {
+    projection_revision: revision(62),
+    profile: null,
+    spaces: [],
+    active_space_id: null,
+    nodes: [],
+    tabs: [tab],
+    active: tab.id,
+    split_group: null,
+  });
+  const screen = await render(Shell);
+  emitNativeEvent("uiCommand", "preference.ui.tab-layout=horizontal");
+  await expect.poll(() => screen.container.querySelector(".top-chrome")).not.toBeNull();
+  expect(screen.container.querySelector(".bookmarks-bar")).toBeNull();
+  emitNativeEvent("uiCommand", "preference.ui.bookmarks-bar=true");
+  await expect
+    .poll(() => screen.container.querySelector(".top-chrome .bookmarks-bar"))
+    .not.toBeNull();
+  expect(
+    screen.container.querySelector(".top-chrome")?.classList.contains("has-bookmarks-bar"),
+  ).toBe(true);
+  emitNativeEvent("uiCommand", "preference.ui.bookmarks-bar=false");
+  await expect.poll(() => screen.container.querySelector(".bookmarks-bar")).toBeNull();
+});
+
+test("the star opens the save popover, Ctrl+D routes to it, and the favorites menu shows its empty state", async () => {
+  await page.viewport(1024, 640);
+  await uiCommands.init();
+  await preferences.init();
+  await surface.init();
+  await tabs.init();
+  const tab = tabFixture();
+  emitNativeEvent("itemsChanged", {
+    projection_revision: revision(63),
+    profile: { id: "profile", name: "Personal", kind: "default" },
+    spaces: [spaceFixture("space", "Home")],
+    active_space_id: "space",
+    nodes: [],
+    tabs: [tab],
+    active: tab.id,
+    split_group: null,
+  });
+  const screen = await render(Shell);
+  await expect.poll(() => screen.container.querySelector(".bookmark-star")).not.toBeNull();
+  expect(screen.container.querySelector(".bookmark-star")?.getAttribute("aria-pressed")).toBeNull();
+
+  screen.container.querySelector<HTMLButtonElement>(".bookmark-star")!.click();
+  await expect.poll(() => screen.container.querySelector(".bookmark-save-popover")).not.toBeNull();
+  const name = screen.container.querySelector<HTMLInputElement>(
+    ".bookmark-save-popover input[type=text]",
+  )!;
+  expect(name.value).toBe(tab.title);
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => screen.container.querySelector(".bookmark-save-popover")).toBeNull();
+
+  emitNativeEvent("uiCommand", "bookmarks.save");
+  await expect.poll(() => screen.container.querySelector(".bookmark-save-popover")).not.toBeNull();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => screen.container.querySelector(".bookmark-save-popover")).toBeNull();
+
+  screen.container.querySelector<HTMLButtonElement>(".bookmarks-menu-trigger")!.click();
+  await expect.poll(() => screen.container.querySelector(".bookmarks-menu-panel")).not.toBeNull();
+  await expect.element(screen.getByText(/No favorites yet/u)).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => screen.container.querySelector(".bookmarks-menu-panel")).toBeNull();
+});
+
+test("the top bar Space switcher opens at a readable width and keeps names and New Space whole", async () => {
+  await page.viewport(1024, 640);
+  await preferences.init();
+  await surface.init();
+  await tabs.init();
+  const tab = tabFixture();
+  const long = "A very long space name that should truncate gracefully";
+  emitNativeEvent("itemsChanged", {
+    projection_revision: revision(64),
+    profile: { id: "profile", name: "Personal", kind: "default" },
+    spaces: [
+      spaceFixture("space", "Space 2", { tabs: 11, previews: [null, null, null] }),
+      spaceFixture("home", "Space", { tabs: 2 }),
+      spaceFixture("long", long, { tabs: 1 }),
+    ],
+    active_space_id: "space",
+    nodes: [],
+    tabs: [tab],
+    active: tab.id,
+    split_group: null,
+  });
+  const screen = await render(Shell);
+  emitNativeEvent("uiCommand", "preference.ui.tab-layout=horizontal");
+  await expect.poll(() => screen.container.querySelector(".top-chrome")).not.toBeNull();
+  const trigger = screen.container.querySelector<HTMLButtonElement>(".top-space .space-chip")!;
+  expect(trigger.getAttribute("aria-label")).toBe("Spaces — Space 2");
+  trigger.click();
+  const panel = () => screen.container.querySelector<HTMLElement>(".space-panel")!;
+  await expect.poll(() => panel().querySelectorAll(".switch-row").length).toBe(3);
+  await expect.poll(() => panel().getBoundingClientRect().width).toBeGreaterThanOrEqual(220);
+  expect(panel().getBoundingClientRect().width).toBeLessThanOrEqual(312);
+
+  const rows = [...panel().querySelectorAll<HTMLElement>(".switch-row")];
+  const shortNames = rows.slice(0, 2).map((row) => row.querySelector<HTMLElement>(".switch-name")!);
+  for (const name of shortNames) {
+    expect(name.getBoundingClientRect().width).toBeGreaterThan(30);
+    expect(name.scrollWidth).toBeLessThanOrEqual(name.clientWidth + 1);
+  }
+  const longName = rows[2]!.querySelector<HTMLElement>(".switch-name")!;
+  expect(longName.getBoundingClientRect().width).toBeGreaterThan(30);
+  expect(longName.scrollWidth).toBeGreaterThan(longName.clientWidth);
+  const newSpace = panel().querySelector<HTMLElement>(".switch-new .switch-name")!;
+  expect(newSpace.textContent).toBe("New Space");
+  expect(newSpace.scrollWidth).toBeLessThanOrEqual(newSpace.clientWidth + 1);
 });

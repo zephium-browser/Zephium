@@ -365,7 +365,9 @@ impl EngineHost {
     ) -> bool {
         if self.erasure_tombstones.contains(&profile)
             || (!self.blocker_sites.contains_key(&profile)
-                && self.blocker_sites.len() >= zephium_core::session::MAX_SESSION_PROFILES)
+                && self.blocker_sites.len()
+                    >= (zephium_core::session::MAX_SESSION_PROFILES
+                        + zephium_core::session::MAX_SESSION_SPACES))
         {
             return false;
         }

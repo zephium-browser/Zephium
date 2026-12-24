@@ -126,6 +126,7 @@ mod tests {
             profile: ProfileId::from(profile),
             name: "Space".into(),
             look: Default::default(),
+            storage_profile: Some(ProfileId::from(profile)),
         }
     }
 

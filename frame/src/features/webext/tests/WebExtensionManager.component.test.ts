@@ -54,3 +54,12 @@ test("startup preparation failure becomes visible and retry retains the displaye
   expect(native.retry).toHaveBeenCalledExactlyOnceWith("profile-a", "install-a");
   await expect.element(page.getByText("Version 1.0")).toBeVisible();
 });
+
+test("the back control closes the extensions view through the shared surface", async () => {
+  native.close.mockClear();
+  native.list.mockResolvedValue({ status: "ok", data: [] });
+  const screen = await render(WebExtensionManager);
+  await page.getByRole("button", { name: "Back to browsing", exact: true }).click();
+  expect(native.close).toHaveBeenCalledOnce();
+  await screen.unmount();
+});

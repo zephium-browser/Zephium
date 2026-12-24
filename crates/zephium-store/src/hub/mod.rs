@@ -8,6 +8,7 @@ mod agent_audit;
 #[cfg(feature = "work-execution")]
 mod agent_work;
 mod app_link_sites;
+pub mod autofill;
 mod blocker;
 mod bookmarks;
 mod chats;
@@ -19,8 +20,10 @@ mod favicons;
 mod filesystem;
 mod history;
 pub mod media;
+mod network;
 mod page_permissions;
 mod popup_sites;
+pub mod prism_downloads;
 pub mod profile_avatars;
 mod resources;
 mod session;
@@ -87,9 +90,10 @@ use filesystem::{
     profile_artifacts_exist, regular_file_exists,
 };
 
-/// 2 gave every space its own Essentials. A session saved as 1 holds one set
-/// per profile; reading it copies that set into each of the profile's spaces.
-const SESSION_SCHEMA_VERSION: i64 = 2;
+/// 2 gave every space its own Essentials. 3 gave every Space an explicit
+/// isolated storage identity. A session saved as 1 holds one set per profile;
+/// reading it copies that set into each of the profile's spaces.
+const SESSION_SCHEMA_VERSION: i64 = 3;
 pub(crate) const MAX_SESSION_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_URL_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_TITLE_BYTES: usize = zephium_core::item::MAX_PAGE_TITLE_CHARS * 4;
@@ -108,7 +112,12 @@ pub struct Hub {
     media: Option<media::MediaStore>,
     meta: Connection,
     profiles: HashMap<ProfileId, Connection>,
+    /// User-facing profiles registered in the `profiles` table.
     registry: HashSet<ProfileId>,
+    /// Per-Space isolation identities derived from authoritative session
+    /// Spaces. They own private databases and blocker settings just like
+    /// profiles, but never appear in the user-facing profile roster.
+    storage_profiles: HashSet<ProfileId>,
     session_scopes: HashSet<(ProfileId, SpaceId)>,
     /// Registered profiles whose exact ancillary SQLite file was securely
     /// identified but failed read-only schema/configuration validation. These
@@ -213,6 +222,7 @@ impl Hub {
             meta,
             profiles: HashMap::new(),
             registry: HashSet::new(),
+            storage_profiles: HashSet::new(),
             session_scopes: HashSet::new(),
             degraded_profiles: HashSet::new(),
             visits_since_prune: HashMap::new(),
@@ -268,8 +278,12 @@ impl Hub {
             // SQLite sidecars remain absent. A resurrected artifact reopens
             // local cleanup without repeating native erasure.
             hub.reconcile_completed_profile_deletion_tombstones()?;
-            hub.degraded_profiles =
-                harden_registered_profile_files(&dir, &hub.registry, authoritative, authoritative)?;
+            hub.degraded_profiles = harden_registered_profile_files(
+                &dir,
+                &hub.all_profile_ids(),
+                authoritative,
+                authoritative,
+            )?;
         }
         hub.legacy_state_purged = authoritative;
         if hub.recovery_required.is_some() {
@@ -336,6 +350,7 @@ impl Hub {
             meta,
             profiles: HashMap::new(),
             registry: HashSet::new(),
+            storage_profiles: HashSet::new(),
             session_scopes: HashSet::new(),
             degraded_profiles: HashSet::new(),
             visits_since_prune: HashMap::new(),
@@ -429,7 +444,17 @@ impl Hub {
     }
 
     pub fn knows(&self, profile: ProfileId) -> bool {
-        self.registry.contains(&profile)
+        self.registry.contains(&profile) || self.storage_profiles.contains(&profile)
+    }
+
+    pub(crate) fn profile_cohort(&self) -> HashSet<ProfileId> {
+        let mut cohort = self.registry.clone();
+        cohort.extend(self.storage_profiles.iter().copied());
+        cohort
+    }
+
+    pub(crate) fn all_profile_ids(&self) -> HashSet<ProfileId> {
+        self.profile_cohort()
     }
 
     pub fn degraded_profile_ids(&self) -> Vec<ProfileId> {
@@ -437,7 +462,7 @@ impl Hub {
             .degraded_profiles
             .iter()
             .copied()
-            .filter(|profile| self.registry.contains(profile))
+            .filter(|profile| self.knows(*profile))
             .collect();
         profiles.sort_unstable_by_key(ToString::to_string);
         profiles

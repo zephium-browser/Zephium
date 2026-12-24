@@ -186,6 +186,7 @@ impl Shell {
                 profile,
                 name: "Private".into(),
                 look: Default::default(),
+                storage_profile: profile,
             })
         }) else {
             self.blocker.retire_profile(profile);

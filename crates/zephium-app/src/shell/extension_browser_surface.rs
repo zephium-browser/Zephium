@@ -25,6 +25,10 @@ impl ExtensionBrowserSurfaceSync {
         self.failed_profiles.contains(profile)
     }
 
+    pub(super) fn published(&self, profile: ProfileId) -> bool {
+        self.published_profiles.contains(profile)
+    }
+
     fn record_failure(&mut self, profile: ProfileId) {
         // The active profile set is already bounded by the same constant, so
         // insertion cannot fail unless internal state lost its invariant.
@@ -307,7 +311,7 @@ impl Shell {
         let mut windows = self
             .windows
             .iter()
-            .filter(|window| window.profile == profile);
+            .filter(|window| self.storage_profile_of_space(window.space) == Some(profile));
         let first = windows.next();
         if windows.next().is_some() {
             // Items are currently profile/space-owned rather than window-owned.
@@ -319,15 +323,14 @@ impl Shell {
             return ExtensionBrowserSurface::new(profile, generation, None, Vec::new())
                 .map_err(|_| "empty browser surface failed validation");
         };
-        if self
+        let Some(space) = self
             .spaces
             .get(window.space)
-            .is_none_or(|space| space.profile != profile)
-        {
+            .filter(|space| space.storage_profile == profile)
+        else {
             return Err("window space crossed profile ownership");
-        }
+        };
 
-        let mut tabs = Vec::new();
         // Current Zephium sessions expose at most one extension-visible window
         // per profile. Reuse immutable metadata from the prior ordered surface
         // on the common unchanged-order path, avoiding URL/title copies on
@@ -337,28 +340,23 @@ impl Shell {
             .published(profile)
             .and_then(|surface| surface.windows().first())
             .map_or(&[][..], ExtensionBrowserWindow::tabs);
-        let mut previous_index = 0_usize;
-        for space in self.spaces.iter().filter(|space| space.profile == profile) {
-            for placement in zephium_core::session::space_placements(space.id) {
-                self.append_extension_placement_tabs(
-                    placement,
-                    previous_tabs,
-                    &mut previous_index,
-                    &mut tabs,
-                )?;
-            }
+        let mut collector = ExtensionTabCollector {
+            previous_tabs,
+            previous_index: 0,
+            tabs: Vec::new(),
+        };
+        for placement in zephium_core::session::space_placements(space.id) {
+            self.append_extension_placement_tabs(profile, placement, &mut collector)?;
         }
 
-        let private = self
-            .profiles
-            .get(profile)
-            .ok_or("active extension profile is absent from the session")?
-            .kind
-            == ProfileKind::Incognito;
+        let private = match self.storage_profile_kind(profile) {
+            Some(kind) => kind == ProfileKind::Incognito,
+            None => return Err("active extension profile is absent from the session"),
+        };
         let active = window
             .active
             .filter(|id| self.extension_tab_in_scope(*id, profile));
-        let logical = ExtensionBrowserWindow::new(window.id, private, active, tabs)
+        let logical = ExtensionBrowserWindow::new(window.id, private, active, collector.tabs)
             .map_err(|_| "logical extension window failed validation")?;
         let focused = self
             .windows
@@ -371,20 +369,12 @@ impl Shell {
 
     fn append_extension_placement_tabs(
         &self,
+        profile: ProfileId,
         placement: Placement,
-        previous_tabs: &[ExtensionBrowserTab],
-        previous_index: &mut usize,
-        tabs: &mut Vec<ExtensionBrowserTab>,
+        collector: &mut ExtensionTabCollector<'_>,
     ) -> Result<(), &'static str> {
         for &id in self.items.roots(placement) {
-            self.append_extension_node_tabs(
-                id,
-                None,
-                placement,
-                previous_tabs,
-                previous_index,
-                tabs,
-            )?;
+            self.append_extension_node_tabs(id, None, profile, placement, collector)?;
         }
         Ok(())
     }
@@ -393,10 +383,9 @@ impl Shell {
         &self,
         id: ItemId,
         parent: Option<ItemId>,
+        profile: ProfileId,
         placement: Placement,
-        previous_tabs: &[ExtensionBrowserTab],
-        previous_index: &mut usize,
-        tabs: &mut Vec<ExtensionBrowserTab>,
+        collector: &mut ExtensionTabCollector<'_>,
     ) -> Result<(), &'static str> {
         let Some(item) = self
             .items
@@ -407,16 +396,15 @@ impl Shell {
         };
         match &item.kind {
             ItemKind::Tab(tab) => {
-                if self
-                    .profile_of_item(id)
-                    .is_none_or(|profile| !self.extension_tab_in_scope(id, profile))
-                {
+                if !self.extension_tab_in_scope(id, profile) {
                     return Ok(());
                 }
-                let previous = previous_tabs
-                    .get(*previous_index)
+                let previous = collector
+                    .previous_tabs
+                    .get(collector.previous_index)
                     .filter(|previous| previous.id() == id);
-                *previous_index = previous_index
+                collector.previous_index = collector
+                    .previous_index
                     .checked_add(1)
                     .ok_or("extension browser tab index overflowed")?;
                 let pinned = !matches!(
@@ -437,7 +425,7 @@ impl Shell {
                     .url
                     .as_ref()
                     .filter(|url| zephium_core::navigation::is_browser_target(url));
-                tabs.push(
+                collector.tabs.push(
                     ExtensionBrowserTab::from_snapshot(
                         previous,
                         id,
@@ -456,16 +444,21 @@ impl Shell {
                     self.append_extension_node_tabs(
                         child,
                         Some(id),
+                        profile,
                         placement,
-                        previous_tabs,
-                        previous_index,
-                        tabs,
+                        collector,
                     )?;
                 }
             }
         }
         Ok(())
     }
+}
+
+struct ExtensionTabCollector<'a> {
+    previous_tabs: &'a [ExtensionBrowserTab],
+    previous_index: usize,
+    tabs: Vec<ExtensionBrowserTab>,
 }
 
 fn same_logical_surface(

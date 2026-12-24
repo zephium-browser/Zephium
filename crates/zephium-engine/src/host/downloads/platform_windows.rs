@@ -6,7 +6,7 @@ mod timer;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use webview2_com::StateChangedEventHandler;
+use webview2_com::{BytesReceivedChangedEventHandler, StateChangedEventHandler};
 use windows::core::{HRESULT, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
@@ -30,11 +30,13 @@ pub(super) struct Native {
 pub(super) struct Delegate {
     operation: ICoreWebView2DownloadOperation,
     token: i64,
+    bytes_token: i64,
 }
 impl Drop for Delegate {
     fn drop(&mut self) {
         unsafe {
             let _ = self.operation.remove_StateChanged(self.token);
+            let _ = self.operation.remove_BytesReceivedChanged(self.bytes_token);
         }
     }
 }
@@ -114,7 +116,7 @@ impl Drop for TaskMemory {
         }
     }
 }
-fn take_string(value: PWSTR, limit: usize) -> Option<String> {
+pub(in crate::host) fn take_string(value: PWSTR, limit: usize) -> Option<String> {
     let _allocation = TaskMemory(value);
     if value.is_null() {
         return None;
@@ -223,6 +225,19 @@ fn shell_path(path: &Path) -> Result<Vec<u16>, DownloadError> {
         .map_err(|_| DownloadError::Destination)?;
     wide(&ordinary)
 }
+/// The system's Downloads folder, falling back to the profile's own when the
+/// known-folder lookup fails. It is created if missing so a first download
+/// never fails on a fresh account.
+fn default_download_directory() -> Option<PathBuf> {
+    let directory = dirs::download_dir().or_else(|| {
+        std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Downloads"))
+    })?;
+    if !directory.is_dir() {
+        let _ = std::fs::create_dir_all(&directory);
+    }
+    directory.is_dir().then_some(directory)
+}
+
 fn dialog(
     folder: bool,
     title: &str,
@@ -354,6 +369,38 @@ fn automatically_restarting(reason: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> b
     )
 }
 
+/// Reads the native download's current state without letting a COM failure
+/// escape; an unreadable state is settled by the watchdog.
+fn observe_operation(operation: &ICoreWebView2DownloadOperation) -> CancelObservation {
+    let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+    if unsafe { operation.State(&mut state) }.is_err() {
+        return CancelObservation::Unknown;
+    }
+    if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+        CancelObservation::Completed
+    } else if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+        let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+        if unsafe { operation.InterruptReason(&mut reason) }.is_err() {
+            CancelObservation::Interrupted
+        } else if automatically_restarting(reason) {
+            CancelObservation::Restarting
+        } else {
+            CancelObservation::Interrupted
+        }
+    } else if state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+        CancelObservation::Running
+    } else {
+        CancelObservation::Unknown
+    }
+}
+
+/// The watchdog gives an unresponsive operation one more Cancel on the UI
+/// thread, then reports what it observes.
+pub(super) fn probe_cancel(native: &Native) -> CancelObservation {
+    let _ = unsafe { native.operation.Cancel() };
+    observe_operation(&native.operation)
+}
+
 impl Downloads {
     pub(super) fn ensure_timer(self: &Rc<Self>) {
         let (mut period, slow) = self.tick_period();
@@ -467,6 +514,24 @@ impl Downloads {
             super::site::SiteAdmission::Hold(hold) => Some(hold),
         };
         let insecure = url::Url::parse(&uri).is_ok_and(|url| is_insecure_source(&url));
+        // An ordinary, secure download in a persistent Space may go to Prism.
+        // It keeps the native transfer until its site is allowed and the
+        // Space's preferences are read: "Ask where to save" keeps it here.
+        let prism = (!insecure
+            && !ask_destination
+            && !initial_open
+            && !matches!(partition, Partition::Ephemeral(_)))
+        .then(|| {
+            let (controller, event, operation, uri) = (
+                controller.clone(),
+                args.clone(),
+                operation.clone(),
+                uri.clone(),
+            );
+            let profile = partition.profile();
+            Box::new(move || hand_to_prism(profile, &controller, &event, &operation, &uri))
+                as super::site::PrismHand
+        });
         let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
             return;
         };
@@ -527,15 +592,17 @@ impl Downloads {
                     }
                 }
                 if automatically_restarting(reason) {
-                    if manager
+                    let cancelling = manager
                         .active
                         .borrow()
                         .get(&id)
-                        .is_some_and(|transfer| transfer.cancelling)
-                    {
+                        .is_some_and(|transfer| transfer.cancelling);
+                    if cancelling {
                         unsafe {
                             let _ = operation.Cancel();
                         }
+                        let observation = observe_operation(&operation);
+                        manager.reconcile_cancel(id, observation, false);
                     }
                     return Ok(());
                 }
@@ -557,7 +624,24 @@ impl Downloads {
             }
             Ok(())
         }));
+        // Progress is pushed on every chunk WebView2 writes, so the overlay
+        // leaves "Starting…" at the first byte instead of waiting for a poll.
+        let weak_bytes = Rc::downgrade(self);
+        let mut bytes_token = 0;
+        let bytes_handler = BytesReceivedChangedEventHandler::create(Box::new(move |_, _| {
+            if let Some(manager) = weak_bytes.upgrade() {
+                manager.native_progress(id);
+            }
+            Ok(())
+        }));
+        if unsafe { operation.add_BytesReceivedChanged(&bytes_handler, &mut bytes_token) }.is_err()
+        {
+            return;
+        }
         if unsafe { operation.add_StateChanged(&handler, &mut token) }.is_err() {
+            unsafe {
+                let _ = operation.remove_BytesReceivedChanged(bytes_token);
+            }
             return;
         }
         let mut suggested = PWSTR::null();
@@ -594,6 +678,13 @@ impl Downloads {
             writer_released: false,
             insecure,
         };
+        self.indicator.borrow_mut().started(
+            partition.profile(),
+            &id.to_string(),
+            &record.filename,
+            record.total,
+            Instant::now(),
+        );
         self.active.borrow_mut().insert(
             id,
             Transfer {
@@ -603,7 +694,11 @@ impl Downloads {
                     operation: operation.clone(),
                     permit,
                 },
-                _delegate: Delegate { operation, token },
+                _delegate: Delegate {
+                    operation,
+                    token,
+                    bytes_token,
+                },
                 source: Some(source),
                 destination_reply: Some(reply),
                 destination: None,
@@ -615,10 +710,12 @@ impl Downloads {
                     .and_then(|context| context.on_started.take()),
                 authorized: false,
                 cancelling: false,
+                cancelling_since: None,
                 persisting_terminal: false,
                 kept: false,
                 user_pausing: false,
                 site,
+                prism,
                 confirmed: false,
                 deadline: DecisionDeadline::new(DecisionPhase::Admission, Instant::now()),
             },
@@ -691,7 +788,7 @@ impl Downloads {
             .directory
             .clone()
             .map(PathBuf::from)
-            .or_else(dirs::download_dir);
+            .or_else(default_download_directory);
         // Admission pins the live document; a page's further automatic
         // downloads ask through WebView2's own prompt first.
         if !ask_destination
@@ -742,10 +839,19 @@ impl Downloads {
                 return;
             }
         }
-        if let Some(transfer) = self.active.borrow_mut().get_mut(&id) {
-            transfer.panel = Some(dialog.clone());
-            transfer.panel_lease = Some(lease);
-            transfer.deadline = transfer.deadline.waiting_for_picker(Instant::now());
+        let waiting = {
+            let mut active = self.active.borrow_mut();
+            active.get_mut(&id).map(|transfer| {
+                transfer.panel = Some(dialog.clone());
+                transfer.panel_lease = Some(lease);
+                transfer.deadline = transfer.deadline.waiting_for_picker(Instant::now());
+                transfer.partition.profile()
+            })
+        };
+        if let Some(profile) = waiting {
+            self.indicator
+                .borrow_mut()
+                .waiting(profile, &id.to_string());
         }
         self.ensure_timer();
         let result = unsafe { dialog.Show(Some(window)) };
@@ -760,16 +866,13 @@ impl Downloads {
         }
     }
 
-    pub(super) fn cancel(&self, id: DownloadId, error: Option<DownloadError>) {
-        let entry = {
+    pub(super) fn cancel(self: &Rc<Self>, id: DownloadId, error: Option<DownloadError>) {
+        let (profile, native, reply, panel, lease) = {
             let mut active = self.active.borrow_mut();
             let Some(transfer) = active.get_mut(&id) else {
                 return;
             };
-            if transfer.record.state.terminal()
-                || transfer.record.state == DownloadState::Finalizing
-                || transfer.cancelling
-            {
+            if !may_begin_cancel(transfer.record.state, transfer.cancelling) {
                 return;
             }
             // A held file is complete: no native operation is left to cancel.
@@ -779,48 +882,40 @@ impl Downloads {
                 return;
             }
             transfer.cancelling = true;
+            transfer.cancelling_since = Some(Instant::now());
             transfer.record.state = DownloadState::Cancelling;
             transfer.record.revision += 1;
             transfer.record.error = error;
-            self.changed(transfer.partition.profile());
             (
+                transfer.partition.profile(),
                 transfer.native.clone(),
                 transfer.destination_reply.take(),
                 transfer.panel.take(),
                 transfer.panel_lease.take(),
             )
         };
-        if let Some(panel) = entry.2 {
+        // No RefCell borrow crosses the notification, a COM call or a native
+        // callback pumped by one: the listener can re-enter this coordinator.
+        if let Some(panel) = panel {
             cancel_directory(&panel);
         }
-        drop(entry.3);
-        if let Some(reply) = entry.1 {
+        drop(lease);
+        self.changed(profile);
+        self.ensure_timer();
+        if let Some(reply) = reply {
             // The deferred event was never admitted to a destination; cancelling
             // it proves that no native writer was started, even without an event.
             reply.finish(None);
             self.terminal(id, DownloadState::Cancelled, None);
             return;
         }
-        unsafe {
-            let _ = entry.0.operation.Cancel();
+        if unsafe { native.operation.Cancel() }.is_err() {
+            log_warning(format_args!(
+                "downloads: native Cancel failed for {id}; watchdog armed"
+            ));
         }
-        let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
-        let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
-        if unsafe {
-            entry
-                .0
-                .operation
-                .State(&mut state)
-                .and_then(|_| entry.0.operation.InterruptReason(&mut reason))
-        }
-        .is_ok()
-            && state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED
-            && !automatically_restarting(reason)
-        {
-            self.native_failed(id);
-        } else if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
-            self.terminal(id, DownloadState::Cancelled, None);
-        }
+        let observation = observe_operation(&native.operation);
+        self.reconcile_cancel(id, observation, false);
     }
 
     /// The person paused a download. WebView2 stops the transfer and reports
@@ -879,6 +974,7 @@ impl Downloads {
             transfer.record.revision += 1;
             transfer.partition.profile()
         };
+        self.indicator.borrow_mut().paused(profile, &id.to_string());
         self.persist(id);
         self.changed(profile);
         true
@@ -1019,7 +1115,7 @@ impl Downloads {
 
 impl Downloads {
     pub(in crate::host) fn retain_closed_view(
-        &self,
+        self: &Rc<Self>,
         view: super::super::ObservedView,
     ) -> Option<super::super::ObservedView> {
         let paused: Vec<_> = self
@@ -1159,6 +1255,123 @@ impl Downloads {
             self.persist(id);
         }
     }
+}
+
+/// Cancels WebView2's transfer and hands the download to Prism, reading the
+/// Space's cookies for the URL from its own cookie manager. Returns whether
+/// Prism took it.
+fn hand_to_prism(
+    profile: ProfileId,
+    controller: &ICoreWebView2Controller,
+    args: &ICoreWebView2DownloadStartingEventArgs,
+    operation: &ICoreWebView2DownloadOperation,
+    uri: &str,
+) -> bool {
+    let Some(handoff) = super::prism_handoff() else {
+        return false;
+    };
+    if !uri.starts_with("https://") {
+        eprintln!("prism: handoff skipped: scheme_not_https");
+        return false;
+    }
+    let mut total = 0i64;
+    let total = (unsafe { operation.TotalBytesToReceive(&mut total) }.is_ok() && total > 0)
+        .then_some(total as u64);
+    if !(handoff.wants)(profile, total) {
+        return false;
+    }
+    if unsafe { args.SetCancel(true) }.is_err() {
+        eprintln!("prism: handoff skipped: cancel_failed");
+        return false;
+    }
+    let mut path = PWSTR::null();
+    let file_name = unsafe { args.ResultFilePath(&mut path) }
+        .ok()
+        .and_then(|_| take_string(path, 32 * 1024))
+        .and_then(|p| {
+            Path::new(&p)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        });
+    let request = PrismHandoffRequest {
+        storage_profile: profile,
+        url: uri.to_string(),
+        file_name,
+        total_bytes: total,
+        cookies: None,
+    };
+    use windows::core::Interface as _;
+    let take = handoff.take.clone();
+    let manager = unsafe { controller.CoreWebView2() }
+        .ok()
+        .and_then(|core| core.cast::<ICoreWebView2_2>().ok())
+        .and_then(|core| unsafe { core.CookieManager() }.ok());
+    let Some(manager) = manager else {
+        take(request);
+        return true;
+    };
+    let pending = Rc::new(RefCell::new(Some(request)));
+    let fallback = pending.clone();
+    let callback_take = take.clone();
+    let handler =
+        webview2_com::GetCookiesCompletedHandler::create(Box::new(move |status, cookies| {
+            let Some(mut request) = pending.borrow_mut().take() else {
+                return Ok(());
+            };
+            if status.is_ok() {
+                request.cookies = cookies.and_then(|list| cookie_header(&list));
+            }
+            callback_take(request);
+            Ok(())
+        }));
+    let value = HSTRING::from(uri);
+    if unsafe { manager.GetCookies(PCWSTR(value.as_ptr()), &handler) }.is_err() {
+        if let Some(request) = fallback.borrow_mut().take() {
+            take(request);
+        }
+    }
+    true
+}
+
+/// `name=value; …` for a cookie list, bounded; `None` when empty.
+pub(in crate::host) fn cookie_header(list: &ICoreWebView2CookieList) -> Option<String> {
+    const MAX_COOKIES: u32 = 256;
+    const MAX_HEADER: usize = 64 * 1024;
+    let mut count = 0u32;
+    unsafe { list.Count(&mut count) }.ok()?;
+    let mut header = String::new();
+    for index in 0..count.min(MAX_COOKIES) {
+        let Ok(cookie) = (unsafe { list.GetValueAtIndex(index) }) else {
+            continue;
+        };
+        let mut name = PWSTR::null();
+        let mut value = PWSTR::null();
+        let name = unsafe { cookie.Name(&mut name) }
+            .ok()
+            .and_then(|_| take_string(name, 4096));
+        let value = unsafe { cookie.Value(&mut value) }
+            .ok()
+            .and_then(|_| take_string(value, MAX_HEADER));
+        let (Some(name), Some(value)) = (name, value) else {
+            continue;
+        };
+        if name.is_empty()
+            || name.contains([';', '=', '\r', '\n'])
+            || value.contains([';', '\r', '\n'])
+        {
+            continue;
+        }
+        if header.len() + name.len() + value.len() + 2 > MAX_HEADER {
+            break;
+        }
+        if !header.is_empty() {
+            header.push_str("; ");
+        }
+        header.push_str(&name);
+        header.push('=');
+        header.push_str(&value);
+    }
+    (!header.is_empty()).then_some(header)
 }
 
 #[cfg(test)]

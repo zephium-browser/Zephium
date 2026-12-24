@@ -6,11 +6,18 @@ use zephium_core::downloads::*;
 impl Hub {
     pub(crate) fn download_recovery_profiles(&self) -> DownloadStoreReply {
         if self.recovery_required.is_some()
-            || self.registry.len() > zephium_core::session::MAX_SESSION_PROFILES
+            || self.registry.len() + self.storage_profiles.len()
+                > zephium_core::session::MAX_SESSION_PROFILES
+                    + zephium_core::session::MAX_SESSION_SPACES
         {
             return DownloadStoreReply::Error(DownloadError::Storage);
         }
-        let mut profiles: Vec<_> = self.registry.iter().copied().collect();
+        let mut profiles: Vec<_> = self
+            .registry
+            .iter()
+            .chain(self.storage_profiles.iter())
+            .copied()
+            .collect();
         let Ok(deleting) = self.download_cleanup_deletions() else {
             return DownloadStoreReply::Error(DownloadError::Storage);
         };
@@ -33,7 +40,7 @@ impl Hub {
             && self
                 .download_cleanup_deletions()
                 .is_ok_and(|profiles| profiles.contains(&profile));
-        if (!self.registry.contains(&profile) && !authorized_retirement)
+        if (!self.knows(profile) && !authorized_retirement)
             || self.degraded_profiles.contains(&profile)
             || self.recovery_required.is_some()
         {
@@ -283,6 +290,9 @@ impl Hub {
                 match change {
                     DownloadPreferenceChange::AskDestination(enabled) => {
                         preferences.ask_destination = enabled
+                    }
+                    DownloadPreferenceChange::AutoAllowSites(enabled) => {
+                        preferences.auto_allow_sites = enabled
                     }
                     DownloadPreferenceChange::Directory { path, identity } => {
                         preferences.directory = Some(path);

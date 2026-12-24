@@ -111,6 +111,7 @@ fn register(hub: &mut Hub) {
             profile: 1_u128.into(),
             name: "Fixture".into(),
             look: Default::default(),
+            storage_profile: Some(1_u128.into()),
         }],
         items: vec![],
         active_space: Some(2_u128.into()),

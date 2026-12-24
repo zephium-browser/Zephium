@@ -4,6 +4,7 @@ dist
 /target
 /crates/zephium-engine/target/
 /vendor/adblock/target/
+/vendor/prism/target/
 /crates/zephium-blocker/fuzz/artifacts/
 /crates/zephium-blocker/fuzz/target/
 gen/schemas

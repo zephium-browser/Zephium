@@ -1,5 +1,6 @@
 <script lang="ts">
   import PreferenceSelect from "../PreferenceSelect.svelte";
+  import PreferenceSwitch from "../PreferenceSwitch.svelte";
   import ZoomLevels from "../ZoomLevels.svelte";
   import ModePicker from "../appearance/ModePicker.svelte";
   import ThemeGallery from "../appearance/ThemeGallery.svelte";
@@ -172,6 +173,24 @@
       onchange={(v) => void preferences.set("sidebar.mode", v)}
     />
   </SettingsRow>
+  <SettingsRow
+    settingId="appearance.tab-layout"
+    title={m.settings_tab_layout()}
+    description={m.settings_tab_layout_desc()}
+  >
+    <Select
+      label={m.settings_tab_layout()}
+      labelHidden
+      value={preferences.value("ui.tab-layout")}
+      disabled={preferences.saving()}
+      options={[
+        { value: "vertical", label: m.settings_tab_layout_sidebar() },
+        { value: "horizontal", label: m.settings_tab_layout_top() },
+      ]}
+      onchange={(v) => void preferences.set("ui.tab-layout", v)}
+    />
+  </SettingsRow>
+  <PreferenceSwitch id="appearance.bookmarks-bar" preference="ui.bookmarks-bar" />
 </SettingsGroup>
 
 <SettingsGroup title={m.look_typography()}>

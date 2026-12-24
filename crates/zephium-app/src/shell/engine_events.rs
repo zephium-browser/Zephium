@@ -153,7 +153,7 @@ impl Shell {
                 requested,
                 settlement,
             } => {
-                if matches!(scope, ContentScope::Profile(profile) if self.profiles.get(profile).is_none())
+                if matches!(scope, ContentScope::Profile(profile) if self.owner_profile_of_storage(profile).is_none())
                 {
                     crate::diagnostic!(
                         "engine: ignored user-content settlement for unknown profile"
@@ -211,7 +211,7 @@ impl Shell {
                 can_go_back,
                 can_go_forward,
             } => {
-                if self.profile_of_item(id) == Some(profile)
+                if self.storage_profile_of_item(id) == Some(profile)
                     && self.items.tab(id).is_some_and(|tab| {
                         tab.content == zephium_core::item::TabContent::ExtensionOwned
                     })
@@ -369,6 +369,7 @@ impl Shell {
                     }
                 }
             },
+            EngineEvent::PaneFocused { id } => self.on_pane_focused(id),
             EngineEvent::SplitChanged { window, tree } => {
                 // Native divider drags may update ratios only. Never let a
                 // stale or malformed callback mutate topology, swap tabs, or
@@ -785,10 +786,9 @@ impl Shell {
                 self.maybe_discover_favicon(id);
                 // History is attributed to the profile that owns the item,
                 // not the focused window; incognito profiles never record.
-                let recording = self.profile_of_item(id).filter(|p| {
-                    self.profiles
-                        .get(*p)
-                        .is_some_and(|x| x.kind != ProfileKind::Incognito)
+                let recording = self.storage_profile_of_item(id).filter(|p| {
+                    self.storage_profile_kind(*p)
+                        .is_some_and(|kind| kind != ProfileKind::Incognito)
                 });
                 if let Some(profile) = recording.filter(|_| self.should_record_visit(id, &url)) {
                     let title = self
@@ -815,7 +815,7 @@ impl Shell {
     }
 
     pub(super) fn sync_extension_browser_surface_metadata(&mut self, id: ItemId) {
-        let Some(profile) = self.profile_of_item(id) else {
+        let Some(profile) = self.storage_profile_of_item(id) else {
             return;
         };
         let settlement = self.sync_extension_browser_surface(profile);
@@ -875,6 +875,7 @@ impl Shell {
             | EngineEvent::NavigationFailureReported { id, .. }
             | EngineEvent::ZoomSettled { id, .. }
             | EngineEvent::ZoomGesture { id, .. }
+            | EngineEvent::PaneFocused { id }
             | EngineEvent::NativeActionFailed { id, .. }
             | EngineEvent::LoadingChanged { id, .. }
             | EngineEvent::ContentProtectionChanged { id, .. }
@@ -916,7 +917,12 @@ impl Shell {
             | EngineEvent::WorkPageFavicon { profile, .. } => Some(*profile),
             EngineEvent::ShortcutPressed { item, .. } => self.profile_of_item(*item),
         };
-        profile.is_some_and(|profile| self.profile_deletion_quarantines(profile))
+        profile.is_some_and(|profile| {
+            self.profile_deletion_quarantines(profile)
+                || self
+                    .owner_profile_of_storage(profile)
+                    .is_some_and(|owner| self.profile_deletion_quarantines(owner))
+        })
     }
 
     /// A visit is recorded when its URL commits, which is before the document
@@ -961,10 +967,9 @@ impl Shell {
         {
             return true;
         }
-        let Some(profile) = self.profile_of_item(id).filter(|profile| {
-            self.profiles
-                .get(*profile)
-                .is_some_and(|profile| profile.kind != ProfileKind::Incognito)
+        let Some(profile) = self.storage_profile_of_item(id).filter(|profile| {
+            self.storage_profile_kind(*profile)
+                .is_some_and(|kind| kind != ProfileKind::Incognito)
         }) else {
             return true;
         };
@@ -989,6 +994,38 @@ impl Shell {
         self.last_visits.insert(id, (url.to_owned(), now));
         self.pending_visit_titles.remove(&id);
         true
+    }
+
+    /// A pane's WebView2 gained keyboard focus inside the split group: make
+    /// that pane's tab active so address field, star and shortcuts follow it.
+    fn on_pane_focused(&mut self, id: ItemId) {
+        let Some((active, profile, space)) = self
+            .windows
+            .focused()
+            .and_then(|win| win.active.map(|active| (active, win.profile, win.space)))
+        else {
+            return;
+        };
+        if active == id || !self.item_in_scope(id, profile, space) {
+            return;
+        }
+        let in_split = self
+            .windows
+            .focused()
+            .and_then(|win| win.splits.as_ref())
+            .is_some_and(|tree| tree.contains(id) && self.pane_in_scope(tree, profile, space));
+        if !in_split {
+            return;
+        }
+        if self
+            .items
+            .tab(id)
+            .is_some_and(|tab| tab.content == zephium_core::item::TabContent::Web && tab.has_view())
+        {
+            let effects = self.focus_tab(id);
+            let _ = self.apply(effects);
+            self.commit(Vec::new());
+        }
     }
 }
 

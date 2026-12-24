@@ -27,12 +27,13 @@ impl Shell {
         call: HistoryCall,
         done: HistoryCompletion,
     ) {
-        let authorized = self
-            .windows
-            .focused()
-            .map(|window| window.profile)
-            .is_some_and(|profile| profile == expected_profile);
-        if !authorized || !call.validate() {
+        let Some(storage_profile) = self.focused_storage_for_profile(expected_profile) else {
+            done.finish(HistoryResponse::Error {
+                error: HistoryError::Invalid,
+            });
+            return;
+        };
+        if !call.validate() {
             done.finish(HistoryResponse::Error {
                 error: HistoryError::Invalid,
             });
@@ -40,7 +41,7 @@ impl Shell {
         }
         match &call {
             HistoryCall::ClosedTabs => {
-                done.finish(self.closed_tabs_response(expected_profile));
+                done.finish(self.closed_tabs_response(expected_profile, storage_profile));
                 return;
             }
             HistoryCall::ReopenClosed { id } => {
@@ -85,14 +86,14 @@ impl Shell {
             _ => None,
         };
         if let Some(since) = clearing {
-            if !self.clear_time(expected_profile, since) {
+            if !self.clear_time(storage_profile, since) {
                 done.finish(HistoryResponse::Error {
                     error: HistoryError::Unavailable,
                 });
                 return;
             }
-            self.reset_blocker_statistics(expected_profile);
-            self.clear_zoom_levels(expected_profile, since);
+            self.reset_blocker_statistics(storage_profile);
+            self.clear_zoom_levels(storage_profile, since);
             self.forget_recently_closed(expected_profile, since);
         }
         let Some(reads) = &self.store_reads else {
@@ -107,7 +108,7 @@ impl Shell {
             &call,
             HistoryCall::Forget { .. } | HistoryCall::Clear { .. } | HistoryCall::ClearSince { .. }
         );
-        if !reads.request_history_call(token, expected_profile, call) {
+        if !reads.request_history_call(token, storage_profile, call) {
             done.finish(HistoryResponse::Error {
                 error: HistoryError::Unavailable,
             });
@@ -119,7 +120,7 @@ impl Shell {
         // A failed queue admission retains both history and restoration state.
         // The native hook also invalidates an in-flight state capture.
         if forget_native_state {
-            self.engine.forget_discarded_state(expected_profile, None);
+            self.engine.forget_discarded_state(storage_profile, None);
         }
     }
 
@@ -193,19 +194,19 @@ impl Shell {
         (self.emit)(Projection::RecentlyClosed(tabs));
     }
 
-    fn closed_tabs_response(&mut self, profile: ProfileId) -> HistoryResponse {
+    fn closed_tabs_response(&mut self, profile: ProfileId, icons: ProfileId) -> HistoryResponse {
         let tabs = self
             .reopenable(profile)
             .map(|(id, entry)| ClosedTabView {
                 id: id.to_string(),
-                icon: self.icon_ref_for_url(IconSurface::Chrome, profile, &entry.url),
+                icon: self.icon_ref_for_url(IconSurface::Chrome, icons, &entry.url),
                 url: entry.url.clone(),
                 title: entry.title.clone(),
             })
             .collect::<Vec<_>>();
         self.want_icons(
             IconSurface::Chrome,
-            profile,
+            icons,
             tabs.iter()
                 .filter(|tab| tab.icon.is_none())
                 .map(|tab| tab.url.as_str()),

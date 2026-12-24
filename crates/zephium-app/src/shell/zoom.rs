@@ -91,7 +91,7 @@ fn same_scale(a: f64, b: f64) -> bool {
 impl Shell {
     fn site_levels(&mut self, profile: ProfileId) -> &mut std::collections::HashMap<String, Level> {
         if !self.zoom.saved.contains_key(&profile) {
-            let loaded = if self.incognito_profile(profile) {
+            let loaded = if self.storage_profile_incognito(profile) {
                 Vec::new()
             } else {
                 self.store.zoom_levels(profile)
@@ -127,7 +127,10 @@ impl Shell {
 
     fn zoom_owner(&self, id: ItemId) -> Option<(ProfileId, String)> {
         let url = self.items.tab(id)?.url.as_ref()?;
-        Some((self.profile_of_item(id)?, super::time::site_of(url)?))
+        Some((
+            self.storage_profile_of_item(id)?,
+            super::time::site_of(url)?,
+        ))
     }
 
     /// What a tab about to load `url` should be zoomed to.
@@ -136,7 +139,7 @@ impl Shell {
             .ok()
             .as_ref()
             .and_then(super::time::site_of);
-        let percent = match self.profile_of_item(id) {
+        let percent = match self.storage_profile_of_item(id) {
             Some(profile) => self.zoom_percent_for(profile, site.as_deref()),
             None => self.zoom.default_percent,
         };
@@ -186,7 +189,7 @@ impl Shell {
         }
         let settled = tab.zoom;
         let site = tab.url.as_ref().and_then(super::time::site_of);
-        let Some(profile) = self.profile_of_item(id) else {
+        let Some(profile) = self.storage_profile_of_item(id) else {
             return;
         };
         let wanted = zoom::scale(self.zoom_percent_for(profile, site.as_deref()));
@@ -231,7 +234,7 @@ impl Shell {
         if levels.get(&site).map(|level| level.percent) == saved {
             return true;
         }
-        if !self.incognito_profile(profile)
+        if !self.storage_profile_incognito(profile)
             && !self
                 .store
                 .save_zoom_level(profile, site.clone(), saved, now)
@@ -418,11 +421,13 @@ impl Shell {
         call: ZoomCall,
         done: crate::api::ZoomCompletion,
     ) {
-        let authorized = self
-            .windows
-            .focused()
-            .is_some_and(|window| window.profile == expected_profile);
-        if !authorized || !call.validate() {
+        let Some(expected_profile) = self.focused_storage_for_profile(expected_profile) else {
+            done.finish(ZoomResponse::Error {
+                error: ZoomError::Invalid,
+            });
+            return;
+        };
+        if !call.validate() {
             done.finish(ZoomResponse::Error {
                 error: ZoomError::Invalid,
             });
@@ -466,7 +471,7 @@ impl Shell {
         if !self.site_levels(profile).contains_key(site) {
             return false;
         }
-        if !self.incognito_profile(profile)
+        if !self.storage_profile_incognito(profile)
             && !self
                 .store
                 .save_zoom_level(profile, site.to_owned(), None, 0)
@@ -491,6 +496,6 @@ impl Shell {
                 .site_levels(profile)
                 .retain(|_, level| level.set_at < since),
         }
-        self.reconcile_zoom_where(|shell, id| shell.profile_of_item(id) == Some(profile));
+        self.reconcile_zoom_where(|shell, id| shell.storage_profile_of_item(id) == Some(profile));
     }
 }

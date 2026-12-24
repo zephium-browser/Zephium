@@ -677,6 +677,11 @@ const CONTENT_STYLE_JS: &str = concat!(
     "\n})();\n"
 );
 
+/// Windows page views ease discrete mouse-wheel notches instead of jumping,
+/// using the calmer curve of Firefox/Zen smooth scrolling.
+#[cfg(target_os = "windows")]
+const SMOOTH_SCROLL_JS: &str = include_str!("smooth_scroll.js");
+
 #[derive(Clone, Copy)]
 struct ProtectedScriptSpec {
     id: u128,
@@ -685,7 +690,7 @@ struct ProtectedScriptSpec {
 }
 
 const PROTECTED_SCRIPT_SPECS: [ProtectedScriptSpec;
-    3 + cfg!(not(target_os = "macos")) as usize + 2 * cfg!(target_os = "windows") as usize] = [
+    3 + cfg!(not(target_os = "macos")) as usize + 3 * cfg!(target_os = "windows") as usize] = [
     ProtectedScriptSpec {
         id: 6,
         source: CONTENT_STYLE_JS,
@@ -721,6 +726,12 @@ const PROTECTED_SCRIPT_SPECS: [ProtectedScriptSpec;
     ProtectedScriptSpec {
         id: 7,
         source: WINDOWS_PASSKEY_UPGRADE_GUARD_JS,
+        all_frames: true,
+    },
+    #[cfg(target_os = "windows")]
+    ProtectedScriptSpec {
+        id: 8,
+        source: SMOOTH_SCROLL_JS,
         all_frames: true,
     },
 ];
@@ -796,7 +807,8 @@ impl UserContentRegistry {
                 .keys()
                 .filter(|scope| matches!(scope, ContentScope::Profile(_)))
                 .count()
-                >= zephium_core::session::MAX_SESSION_PROFILES
+                >= (zephium_core::session::MAX_SESSION_PROFILES
+                    + zephium_core::session::MAX_SESSION_SPACES)
         {
             return Err(UserContentApplyFailure::TooManyScopes);
         }
@@ -1404,7 +1416,9 @@ function fixture(capabilities = true) {
     #[test]
     fn profile_scope_capacity_is_bounded_and_removal_releases_it() {
         let mut registry = UserContentRegistry::default();
-        for value in 1..=zephium_core::session::MAX_SESSION_PROFILES as u128 {
+        let capacity =
+            zephium_core::session::MAX_SESSION_PROFILES + zephium_core::session::MAX_SESSION_SPACES;
+        for value in 1..=capacity as u128 {
             registry
                 .replace(
                     ContentScope::Profile(ProfileId::from(value)),

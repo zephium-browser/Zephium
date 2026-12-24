@@ -105,6 +105,16 @@ impl Placement {
         }
     }
 
+    /// Anchors the launcher directly beneath a top chrome band of `top`
+    /// logical pixels, still clamped inside the work area's margins.
+    pub fn below(&mut self, top: f64, work_height: f64) {
+        let preferred = top + 8.0;
+        let y = preferred
+            .min(work_height - self.max_height - MARGIN)
+            .max(MARGIN.min(work_height - self.max_height).max(0.0));
+        self.y = y.max(0.0);
+    }
+
     /// The switcher's window: its plate and the room around it for a shadow,
     /// centred on the work area.
     pub fn switcher(work_width: f64, work_height: f64, inset: f64, count: usize) -> Self {
@@ -140,6 +150,18 @@ mod tests {
         assert_eq!(placement.y, 875.0 * TOP);
         assert_eq!(placement.height(20.0), RESTING_HEIGHT);
         assert_eq!(placement.height(9000.0), MAX_HEIGHT);
+    }
+
+    #[test]
+    fn the_launcher_anchors_beneath_the_top_bar_and_stays_inside_the_work_area() {
+        let mut placement = Placement::new(1440.0, 875.0, 0.0);
+        placement.below(78.0, 875.0);
+        assert_eq!(placement.y, 86.0);
+        // A short work area clamps it so the launcher never leaves the display.
+        let mut short = Placement::new(1280.0, 300.0, 0.0);
+        short.below(78.0, 300.0);
+        assert!(short.y >= 0.0);
+        assert!(short.y + short.height(9000.0) <= 300.0);
     }
 
     #[test]

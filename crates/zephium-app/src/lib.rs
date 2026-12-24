@@ -90,8 +90,8 @@ pub use api::{
     BrowserPage, ChromePresentation, ChromePresentationCallback, ChromePresentationDispatch,
     Command, ContentPolicyStatusQueryOutcome, EmitFn, MiniAction, PagePermissionPromptDecision,
     PageRequestDecision, PresentationChrome, SharedBlocker, SharedChrome, SharedEngine,
-    SharedStore, ShellTerminalFailure, ShellTerminalFailureCallback, ShutdownOutcome, TabMetadata,
-    WorkPaneTarget,
+    SharedStore, ShellTerminalFailure, ShellTerminalFailureCallback, ShutdownOutcome,
+    SpaceStorageInfo, TabMetadata, WorkPaneTarget,
 };
 pub use lookup::{NoteMatch, TaskMatch};
 pub use onboarding::{finish_onboarding, onboarding_due};
@@ -149,9 +149,9 @@ mod work_synthesis;
 #[cfg(any(feature = "work-execution", feature = "work-runtime"))]
 pub mod work_trace;
 pub use api::{
-    BookmarkCompletion, BrowsingDataCompletion, ExportCompletion, FaviconPageSource, FaviconProbe,
-    FaviconProber, FaviconProberAttachment, HistoryCompletion, HistoryListCompletion,
-    ImportCompletion, ImportDestination, ImportDestinationCompletion, NoteCompletion,
-    NotesAttachment, PageSource, ResourceCompletion, SourceCompletion, SpaceCommand, TabAction,
-    TabCompletion, TimeCompletion, ZoomCompletion,
+    AddressCompletionCompletion, BookmarkCompletion, BrowsingDataCompletion, ExportCompletion,
+    FaviconPageSource, FaviconProbe, FaviconProber, FaviconProberAttachment, HistoryCompletion,
+    HistoryListCompletion, ImportCompletion, ImportDestination, ImportDestinationCompletion,
+    NoteCompletion, NotesAttachment, PageSource, ResourceCompletion, SourceCompletion,
+    SpaceCommand, TabAction, TabCompletion, TimeCompletion, ZoomCompletion,
 };

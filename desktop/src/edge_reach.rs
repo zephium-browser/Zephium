@@ -12,6 +12,14 @@ const APPROACH: f64 = 56.0;
 const LEAD: f64 = 2.0;
 /// How far past the reach the pointer is still at the edge once there.
 const LEAVE: f64 = 8.0;
+/// Hover intent applied by the chrome to the edge signal: a graze shorter
+/// than this never opens the hidden card, and leaving keeps it a little while.
+/// The chrome script mirrors these values; they live here so both sides of
+/// the edge contract stay documented next to `at_edge`.
+#[allow(dead_code)]
+pub const ENTER_DELAY_MS: u64 = 90;
+#[allow(dead_code)]
+pub const EXIT_GRACE_MS: u64 = 220;
 
 /// Whether a pointer at `x` that last moved by `step` is at the edge. Once
 /// there, it stays until it is a little way into the page, so a pointer

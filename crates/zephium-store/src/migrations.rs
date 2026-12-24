@@ -1853,6 +1853,174 @@ pub static META: &[Migration] = &[
             )
         },
     },
+    Migration {
+        version: 30,
+        up: |tx| {
+            // Per-Space storage identities own blocker site preferences too,
+            // but they are deliberately not rows in the user-facing `profiles`
+            // table. Keep the exact table shape and validation without the
+            // profile foreign key; profile deletion still removes rows through
+            // the session commit reconciliation.
+            tx.execute_batch(
+                "CREATE TABLE profile_blocker_sites_next (
+                    profile_id TEXT PRIMARY KEY
+                        CHECK (length(CAST(profile_id AS BLOB)) = 26),
+                    revision INTEGER NOT NULL
+                        CHECK (revision BETWEEN 1 AND 9223372036854775807),
+                    payload TEXT NOT NULL
+                        CHECK (length(CAST(payload AS BLOB)) BETWEEN 1 AND 2097152)
+                 ) STRICT;
+                 INSERT INTO profile_blocker_sites_next(profile_id, revision, payload)
+                 SELECT profile_id, revision, payload FROM profile_blocker_sites;
+                 DROP TABLE profile_blocker_sites;
+                 ALTER TABLE profile_blocker_sites_next RENAME TO profile_blocker_sites;",
+            )
+        },
+    },
+    Migration {
+        version: 31,
+        up: |tx| {
+            // Global ('global') and per-Space storage_profile (26-char ULID)
+            // network settings (DoH DNS + Proxy with DPAPI-encrypted auth).
+            // Deliberately has no FK to `profiles` so secondary Space storage
+            // identities work identically to v30's `profile_blocker_sites`.
+            tx.execute_batch(
+                "CREATE TABLE network_configs (
+                    scope_key TEXT PRIMARY KEY
+                        CHECK (scope_key = 'global' OR length(CAST(scope_key AS BLOB)) = 26),
+                    payload TEXT NOT NULL
+                        CHECK (length(CAST(payload AS BLOB)) BETWEEN 2 AND 16384),
+                    updated_at INTEGER NOT NULL
+                 ) STRICT, WITHOUT ROWID;",
+            )
+        },
+    },
+    Migration {
+        version: 32,
+        up: |tx| {
+            // Per-Space (`storage_profile`) Autofill & Save Manager tables.
+            // All passwords, PANs, and form values are stored as opaque encrypted
+            // BLOBs (Windows DPAPI). Payment cards NEVER have a CVV/CVC column.
+            // Deliberately has no FK to `profiles` so secondary Space storage
+            // identities remain isolated and cleanly purgeable on Space deletion.
+            tx.execute_batch(
+                "CREATE TABLE saved_logins (
+                    id TEXT PRIMARY KEY
+                        CHECK (length(CAST(id AS BLOB)) = 26),
+                    storage_profile TEXT NOT NULL
+                        CHECK (length(CAST(storage_profile AS BLOB)) = 26),
+                    origin TEXT NOT NULL
+                        CHECK (length(CAST(origin AS BLOB)) BETWEEN 1 AND 512),
+                    username TEXT NOT NULL
+                        CHECK (length(CAST(username AS BLOB)) <= 256),
+                    password_enc BLOB NOT NULL
+                        CHECK (length(password_enc) BETWEEN 1 AND 65536),
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    last_used_at INTEGER,
+                    use_count INTEGER NOT NULL DEFAULT 0 CHECK (use_count >= 0),
+                    UNIQUE (storage_profile, origin, username)
+                 ) STRICT;
+                 CREATE INDEX saved_logins_space_origin
+                    ON saved_logins(storage_profile, origin);
+                 CREATE TABLE saved_cards (
+                    id TEXT PRIMARY KEY
+                        CHECK (length(CAST(id AS BLOB)) = 26),
+                    storage_profile TEXT NOT NULL
+                        CHECK (length(CAST(storage_profile AS BLOB)) = 26),
+                    nickname TEXT NOT NULL
+                        CHECK (length(CAST(nickname AS BLOB)) <= 64),
+                    cardholder_name TEXT NOT NULL
+                        CHECK (length(CAST(cardholder_name AS BLOB)) <= 256),
+                    pan_enc BLOB NOT NULL
+                        CHECK (length(pan_enc) BETWEEN 1 AND 65536),
+                    last4 TEXT NOT NULL
+                        CHECK (length(CAST(last4 AS BLOB)) = 4),
+                    brand TEXT NOT NULL
+                        CHECK (length(CAST(brand AS BLOB)) BETWEEN 1 AND 32),
+                    exp_month INTEGER NOT NULL
+                        CHECK (exp_month BETWEEN 1 AND 12),
+                    exp_year INTEGER NOT NULL
+                        CHECK (exp_year BETWEEN 2000 AND 2100),
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    last_used_at INTEGER
+                 ) STRICT;
+                 CREATE INDEX saved_cards_space
+                    ON saved_cards(storage_profile);
+                 CREATE TABLE saved_form_entries (
+                    id TEXT PRIMARY KEY
+                        CHECK (length(CAST(id AS BLOB)) = 26),
+                    storage_profile TEXT NOT NULL
+                        CHECK (length(CAST(storage_profile AS BLOB)) = 26),
+                    field_key TEXT NOT NULL
+                        CHECK (length(CAST(field_key AS BLOB)) BETWEEN 1 AND 64),
+                    value_enc BLOB NOT NULL
+                        CHECK (length(value_enc) BETWEEN 1 AND 65536),
+                    value_hash BLOB NOT NULL
+                        CHECK (length(value_hash) = 32),
+                    origin_scope TEXT
+                        CHECK (origin_scope IS NULL OR length(CAST(origin_scope AS BLOB)) <= 512),
+                    last_used_at INTEGER NOT NULL,
+                    use_count INTEGER NOT NULL DEFAULT 1 CHECK (use_count >= 1),
+                    UNIQUE (storage_profile, field_key, value_hash)
+                 ) STRICT;
+                 CREATE INDEX saved_form_entries_space_key
+                    ON saved_form_entries(storage_profile, field_key);
+                 CREATE TABLE autofill_never_save (
+                    storage_profile TEXT NOT NULL
+                        CHECK (length(CAST(storage_profile AS BLOB)) = 26),
+                    origin TEXT NOT NULL
+                        CHECK (length(CAST(origin AS BLOB)) BETWEEN 1 AND 512),
+                    category TEXT NOT NULL
+                        CHECK (category IN ('password', 'payment', 'form')),
+                    created_at INTEGER NOT NULL,
+                    PRIMARY KEY (storage_profile, origin, category)
+                 ) STRICT, WITHOUT ROWID;",
+            )
+        },
+    },
+    Migration {
+        version: 33,
+        up: |tx| {
+            // Prism download manager, per Space isolation identity: the job
+            // queue and history, each job's resume checkpoint (validators and
+            // segment byte ranges as Prism serializes them), and the Space's
+            // download preferences. No cookie, header or credential column.
+            tx.execute_batch(
+                "CREATE TABLE prism_download_jobs (
+                     id TEXT PRIMARY KEY
+                         CHECK (length(CAST(id AS BLOB)) BETWEEN 1 AND 64),
+                     storage_profile TEXT NOT NULL,
+                     kind TEXT NOT NULL CHECK (kind IN ('file', 'media')),
+                     url TEXT NOT NULL CHECK (length(CAST(url AS BLOB)) BETWEEN 1 AND 4096),
+                     file_name TEXT NOT NULL
+                         CHECK (length(CAST(file_name AS BLOB)) BETWEEN 1 AND 4096),
+                     dir TEXT NOT NULL CHECK (length(CAST(dir AS BLOB)) BETWEEN 1 AND 4096),
+                     state TEXT NOT NULL CHECK (length(CAST(state AS BLOB)) BETWEEN 1 AND 32),
+                     bytes_done INTEGER NOT NULL CHECK (bytes_done >= 0),
+                     total_bytes INTEGER CHECK (total_bytes IS NULL OR total_bytes >= 0),
+                     media_site TEXT,
+                     thumbnail_url TEXT,
+                     page_title TEXT,
+                     format_preset TEXT,
+                     error_code TEXT,
+                     checkpoint TEXT
+                         CHECK (checkpoint IS NULL OR length(CAST(checkpoint AS BLOB)) <= 262144),
+                     created_at INTEGER NOT NULL,
+                     updated_at INTEGER NOT NULL
+                 ) STRICT;
+                 CREATE INDEX prism_download_jobs_space
+                     ON prism_download_jobs(storage_profile, created_at);
+                 CREATE TABLE prism_download_settings (
+                     storage_profile TEXT PRIMARY KEY,
+                     settings TEXT NOT NULL
+                         CHECK (length(CAST(settings AS BLOB)) BETWEEN 1 AND 16384),
+                     updated_at INTEGER NOT NULL
+                 ) STRICT;",
+            )
+        },
+    },
 ];
 
 fn record_media(tx: &Transaction) -> rusqlite::Result<()> {
@@ -2872,6 +3040,10 @@ mod tests {
         (27, 0x6c555aa33142ef81),
         (28, 0xdce79131820ba8c9),
         (29, 0xe7926065f4d26c22),
+        (30, 0xbfada22bf69494e2),
+        (31, 0xabaf2aedd828f72a),
+        (32, 0xcdbb16c30e0a5fb3),
+        (33, 0x8e3a32c6111e6321),
     ];
     const PROFILE_SCHEMA_FINGERPRINTS: &[(i64, u64)] = &[
         (1, 0x10b8_b7a3_094f_23d7),

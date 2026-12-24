@@ -214,7 +214,7 @@ test("window blur, Escape, and lost capture clear the drag card and native overl
   expect(document.body.style.cursor).toBe("");
   expect(row("a").hasAttribute("data-lifted")).toBe(false);
   expect(native.setEssential).not.toHaveBeenCalled();
-  expect(native.dragOver).toHaveBeenLastCalledWith(null, null);
+  expect(native.dragOver).toHaveBeenLastCalledWith(null, null, null);
 
   native.dragOver.mockClear();
   drag(handle, { x: target.left + 20, y: target.bottom - 4 });
@@ -223,7 +223,7 @@ test("window blur, Escape, and lost capture clear the drag card and native overl
 
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   await expect.poll(() => document.querySelector(".drag-card")).toBeNull();
-  expect(native.dragOver).toHaveBeenLastCalledWith(null, null);
+  expect(native.dragOver).toHaveBeenLastCalledWith(null, null, null);
 
   native.dragOver.mockClear();
   drag(handle, { x: target.left + 20, y: target.bottom - 4 });
@@ -232,7 +232,7 @@ test("window blur, Escape, and lost capture clear the drag card and native overl
 
   handle.dispatchEvent(new PointerEvent("lostpointercapture", { pointerId: 1 }));
   await expect.poll(() => document.querySelector(".drag-card")).toBeNull();
-  expect(native.dragOver).toHaveBeenLastCalledWith(null, null);
+  expect(native.dragOver).toHaveBeenLastCalledWith(null, null, null);
 });
 
 test("releasing outside the row before crossing the drag threshold cancels the press", async () => {
@@ -264,7 +264,7 @@ test("unmounting the tab list while dragging cleans up the floating card and cur
   await screen.unmount();
   expect(document.querySelector(".drag-card")).toBeNull();
   expect(document.body.style.cursor).toBe("");
-  expect(native.dragOver).toHaveBeenLastCalledWith(null, null);
+  expect(native.dragOver).toHaveBeenLastCalledWith(null, null, null);
 });
 
 test("Escape-cancelled drag suppresses the trailing click without consuming a later press", async () => {
@@ -366,4 +366,63 @@ test("unmounting an idle list does not clear another list's active drag", async 
   await active.screen.unmount();
   expect(document.querySelector(".drag-card")).toBeNull();
   expect(document.body.style.cursor).toBe("");
+});
+
+test("dragging a row along the horizontal tab strip reorders it by X", async () => {
+  await page.viewport(900, 300);
+  await tabs.init();
+  const nodes: SidebarNodeView[] = open.map((tab) => ({
+    id: tab.id,
+    parent_id: null,
+    section: "today",
+    kind: { type: "tab", tab_id: tab.id },
+  }));
+  emitNativeEvent("itemsChanged", {
+    projection_revision: revision(Date.now()),
+    profile: null,
+    spaces: [],
+    active_space_id: null,
+    nodes,
+    tabs: open,
+    active: "a",
+    split_group: null,
+  });
+  flushSync();
+  const tree = sidebarTree(nodes, open);
+  const screen = await render(TabList, {
+    entries: tree.today,
+    section: "today",
+    label: "Open tabs",
+    splitting: false,
+    onSelect: () => {},
+    axis: "x",
+  });
+  const row = (id: string) =>
+    screen.container.querySelector<HTMLElement>(`.browse-tab[data-zephium-tab-id="${id}"]`)!;
+  expect(screen.container.querySelector(".tab-list-horizontal")).not.toBeNull();
+  const handle = row("a").querySelector<HTMLElement>(".tab-open")!;
+  const from = handle.getBoundingClientRect();
+  const target = row("c").getBoundingClientRect();
+  const start = { x: from.left + 10, y: from.top + from.height / 2 };
+  const to = { x: target.right - 4, y: target.top + target.height / 2 };
+  const init = { bubbles: true, pointerId: 1, button: 0, isPrimary: true };
+  handle.dispatchEvent(
+    new PointerEvent("pointerdown", { ...init, clientX: start.x, clientY: start.y }),
+  );
+  handle.dispatchEvent(
+    new PointerEvent("pointermove", { ...init, clientX: start.x + 8, clientY: start.y }),
+  );
+  handle.dispatchEvent(new PointerEvent("pointermove", { ...init, clientX: to.x, clientY: to.y }));
+  await frame();
+
+  // Horizontal motion moves rows on X, never Y.
+  expect(row("a").hasAttribute("data-lifted")).toBe(true);
+  expect(row("a").style.transform).toContain("translateX(");
+  expect(row("b").style.transform).toContain("translateX(-");
+  expect(row("c").style.transform).toContain("translateX(-");
+  expect(row("d").style.transform).toBe("");
+
+  handle.dispatchEvent(new PointerEvent("pointerup", { ...init, clientX: to.x, clientY: to.y }));
+  await expect.poll(() => native.setEssential.mock.calls.length).toBe(1);
+  expect(native.setEssential).toHaveBeenCalledWith("a", false, "d");
 });

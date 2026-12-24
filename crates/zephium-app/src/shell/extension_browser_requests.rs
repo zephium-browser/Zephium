@@ -10,7 +10,9 @@ impl Shell {
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut settlement = if !self.bootstrapped
             || !self.extension_browser_surfaces.is_active(profile)
-            || self.profile_deletion_quarantines(profile)
+            || self
+                .owner_profile_of_storage(profile)
+                .is_none_or(|owner| self.profile_deletion_quarantines(owner))
         {
             ExtensionBrowserRequestSettlement::Rejected(
                 ExtensionBrowserRequestRejection::InvalidContext,
@@ -174,7 +176,7 @@ impl Shell {
         let Some(window) = self
             .windows
             .focused()
-            .filter(|window| window.profile == profile)
+            .filter(|window| self.storage_profile_of_space(window.space) == Some(profile))
         else {
             return rejected(ExtensionBrowserRequestRejection::InvalidScope);
         };
@@ -213,7 +215,7 @@ impl Shell {
         let Some(window) = self.windows.focused() else {
             return rejected(ExtensionBrowserRequestRejection::InvalidScope);
         };
-        if window.profile != profile
+        if self.storage_profile_of_space(window.space) != Some(profile)
             || requested_window.is_some_and(|requested| requested != window.id)
         {
             return rejected(ExtensionBrowserRequestRejection::InvalidScope);
@@ -249,7 +251,6 @@ impl Shell {
         intent: zephium_core::ports::engine::NavigationRequestId,
     ) {
         if !self.bootstrapped
-            || self.profile_deletion_quarantines(profile)
             || !self.extension_tab_in_scope(tab, profile)
             || self.items.pending_navigation_request(tab) != Some(intent)
             || !self.items.tab(tab).is_some_and(|state| {
@@ -416,7 +417,7 @@ impl Shell {
         let Some(space) = self
             .windows
             .focused()
-            .filter(|window| window.profile == profile)
+            .filter(|window| self.storage_profile_of_space(window.space) == Some(profile))
             .map(|window| window.space)
         else {
             return rejected(ExtensionBrowserRequestRejection::InvalidScope);

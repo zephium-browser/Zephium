@@ -7,7 +7,7 @@ import BrowserPane from "../components/pane/BrowserPane.svelte";
 
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
-  return mockBindings();
+  return mockBindings({ addressComplete: async () => ({ status: "ok" as const, data: null }) });
 });
 
 test("the pane renders the presentation sentinels, measures its hole, and dismisses on Escape", async () => {

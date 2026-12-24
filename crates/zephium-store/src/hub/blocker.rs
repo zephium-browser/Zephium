@@ -10,6 +10,7 @@ use zephium_core::ports::store::{BlockerSiteLoadOutcome, BlockerSiteUpdateOutcom
 
 const INITIAL_REVISION: i64 = BlockerConfigRevision::INITIAL.get() as i64;
 const DEFAULT_ENABLED: i64 = 1;
+const MAX_PROFILE_COHORT: usize = MAX_SESSION_PROFILES + MAX_SESSION_SPACES;
 
 impl Hub {
     pub(crate) fn profile_blocker_sites(
@@ -19,7 +20,7 @@ impl Hub {
         if self.recovery_required.is_some() {
             return Ok(BlockerSiteLoadOutcome::Failed);
         }
-        if !self.registry.contains(&profile) {
+        if !self.knows(profile) {
             return Ok(BlockerSiteLoadOutcome::NotRegistered);
         }
         Ok(BlockerSiteLoadOutcome::Loaded(Arc::new(
@@ -36,7 +37,7 @@ impl Hub {
         if self.recovery_required.is_some() {
             return Ok(BlockerSiteUpdateOutcome::Failed);
         }
-        if !self.registry.contains(&profile) {
+        if !self.knows(profile) {
             return Ok(BlockerSiteUpdateOutcome::NotRegistered);
         }
         let tx = self.meta.transaction()?;
@@ -73,7 +74,8 @@ impl Hub {
     pub(crate) fn load_authoritative(&mut self) -> rusqlite::Result<Option<AuthoritativeLoad>> {
         let Some(state) = self.load()? else {
             // An empty registry still has an exact empty settings cohort.
-            let configs = load_profile_blocker_configs(&self.meta, &self.registry)?;
+            let cohort = self.profile_cohort();
+            let configs = load_profile_blocker_configs(&self.meta, &cohort)?;
             if !configs.is_empty() {
                 return Err(invalid_data(
                     "blocker settings exist without an authoritative session",
@@ -81,8 +83,13 @@ impl Hub {
             }
             return Ok(None);
         };
-
-        match load_profile_blocker_configs(&self.meta, &self.registry) {
+        // Older snapshots migrate secondary Spaces to fresh isolation
+        // identities. Give those identities their own default blocker rows
+        // before validating the exact cohort; user-facing rows are never
+        // repaired here, so missing or corrupt profile rows still fail.
+        self.ensure_storage_blocker_rows()?;
+        let cohort = self.profile_cohort();
+        match load_profile_blocker_configs(&self.meta, &cohort) {
             Ok(blocker_configs) => Ok(Some(AuthoritativeLoad {
                 state,
                 blocker_configs,
@@ -111,32 +118,108 @@ impl Hub {
 
     pub(super) fn reconcile_blocker_cohort_for_session_commit(
         tx: &Transaction<'_>,
-        next_registry: &HashSet<ProfileId>,
+        next_cohort: &HashSet<ProfileId>,
     ) -> rusqlite::Result<()> {
         // Preserve survivor rows exactly. Rows for explicitly removed
-        // profiles disappear in this same transaction, while genuinely new
-        // profiles receive protection enabled by default.
-        tx.execute(
-            "DELETE FROM profile_blocker_settings
-             WHERE profile_id NOT IN (SELECT id FROM profiles)",
-            [],
-        )?;
-        // Only genuinely new profiles get defaults. A missing row for an
-        // existing profile is not silently repaired or treated as an empty
-        // personal rule set. Deletion follows the profiles FK transaction.
-        tx.execute(
-            "INSERT INTO profile_blocker_sites(profile_id, revision, payload)
-             SELECT p.id, 1, ?1 FROM profiles p
-             WHERE NOT EXISTS (SELECT 1 FROM profile_blocker_settings b WHERE b.profile_id = p.id)",
-            [serde_json::to_string(&BlockerSitePreferences::default())
-                .map_err(|_| invalid_data("cannot encode default blocker site preferences"))?],
-        )?;
-        tx.execute(
+        // profiles or Spaces disappear in this same transaction, while
+        // genuinely new identities receive protection enabled by default.
+        let mut keep = std::collections::HashSet::with_capacity(next_cohort.len());
+        for profile in next_cohort {
+            if !keep.insert(*profile) {
+                return Err(invalid_data("profile cohort contains duplicate ids"));
+            }
+        }
+        {
+            let mut statement = tx.prepare("SELECT profile_id FROM profile_blocker_settings")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            let mut removed = Vec::new();
+            for row in rows {
+                let raw = row?;
+                let profile = ProfileId::parse(&raw)
+                    .filter(|profile| profile.to_string() == raw)
+                    .ok_or_else(|| {
+                        invalid_data("profile blocker settings contain an invalid id")
+                    })?;
+                if !keep.contains(&profile) {
+                    removed.push(raw);
+                }
+            }
+            for raw in removed {
+                tx.execute(
+                    "DELETE FROM profile_blocker_settings WHERE profile_id = ?1",
+                    [raw.clone()],
+                )?;
+                tx.execute(
+                    "DELETE FROM profile_blocker_sites WHERE profile_id = ?1",
+                    [raw],
+                )?;
+            }
+        }
+        {
+            let mut statement = tx.prepare("SELECT profile_id FROM profile_blocker_sites")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            let mut removed = Vec::new();
+            for row in rows {
+                let raw = row?;
+                let profile = ProfileId::parse(&raw)
+                    .filter(|profile| profile.to_string() == raw)
+                    .ok_or_else(|| invalid_data("profile blocker sites contain an invalid id"))?;
+                if !keep.contains(&profile) {
+                    removed.push(raw);
+                }
+            }
+            for raw in removed {
+                tx.execute(
+                    "DELETE FROM profile_blocker_sites WHERE profile_id = ?1",
+                    [raw],
+                )?;
+            }
+        }
+        let default_sites = serde_json::to_string(&BlockerSitePreferences::default())
+            .map_err(|_| invalid_data("cannot encode default blocker site preferences"))?;
+        let mut inserted_settings = tx.prepare_cached(
             "INSERT OR IGNORE INTO profile_blocker_settings(profile_id, revision, enabled)
-             SELECT id, ?1, ?2 FROM profiles",
-            params![INITIAL_REVISION, DEFAULT_ENABLED],
+             VALUES (?1, ?2, ?3)",
         )?;
-        load_profile_blocker_configs(tx, next_registry).map(|_| ())
+        let mut inserted_sites = tx.prepare_cached(
+            "INSERT OR IGNORE INTO profile_blocker_sites(profile_id, revision, payload)
+             VALUES (?1, 1, ?2)",
+        )?;
+        for profile in next_cohort {
+            let raw = profile.to_string();
+            inserted_settings.execute(params![raw, INITIAL_REVISION, DEFAULT_ENABLED])?;
+            inserted_sites.execute(params![raw, default_sites])?;
+        }
+        load_profile_blocker_configs(tx, next_cohort).map(|_| ())
+    }
+
+    /// Adds missing blocker rows for migrated Space isolation identities.
+    /// Existing rows are left untouched; only identities derived from the
+    /// authoritative session receive defaults.
+    fn ensure_storage_blocker_rows(&mut self) -> rusqlite::Result<()> {
+        if self.storage_profiles.is_empty() {
+            return Ok(());
+        }
+        let default_sites = serde_json::to_string(&BlockerSitePreferences::default())
+            .map_err(|_| invalid_data("cannot encode default blocker site preferences"))?;
+        let tx = self.meta.transaction()?;
+        {
+            let mut settings = tx.prepare_cached(
+                "INSERT OR IGNORE INTO profile_blocker_settings(profile_id, revision, enabled)
+                 VALUES (?1, ?2, ?3)",
+            )?;
+            let mut sites = tx.prepare_cached(
+                "INSERT OR IGNORE INTO profile_blocker_sites(profile_id, revision, payload)
+                 VALUES (?1, 1, ?2)",
+            )?;
+            let storage: Vec<ProfileId> = self.storage_profiles.iter().copied().collect();
+            for profile in storage {
+                let raw = profile.to_string();
+                settings.execute(params![raw, INITIAL_REVISION, DEFAULT_ENABLED])?;
+                sites.execute(params![raw, default_sites])?;
+            }
+        }
+        tx.commit()
     }
 
     pub(crate) fn update_profile_blocker_config(
@@ -149,8 +232,9 @@ impl Hub {
             return Err(invalid_data("session recovery mode is read-only"));
         }
 
+        let cohort_expected = self.profile_cohort();
         let tx = self.meta.transaction()?;
-        let cohort = load_profile_blocker_configs(&tx, &self.registry)?;
+        let cohort = load_profile_blocker_configs(&tx, &cohort_expected)?;
         let Some(current) = cohort.into_iter().find(|config| config.profile == profile) else {
             return Ok(BlockerConfigUpdateOutcome::NotRegistered);
         };
@@ -209,16 +293,18 @@ impl Hub {
         if self.recovery_required.is_some() {
             return Err(invalid_data("session recovery mode is read-only"));
         }
-        Ok(load_profile_blocker_configs(&self.meta, &self.registry)?
-            .into_iter()
-            .find(|config| config.profile == profile)
-            .map(BlockerConfigLoadOutcome::Loaded)
-            .unwrap_or(BlockerConfigLoadOutcome::NotRegistered))
+        Ok(
+            load_profile_blocker_configs(&self.meta, &self.profile_cohort())?
+                .into_iter()
+                .find(|config| config.profile == profile)
+                .map(BlockerConfigLoadOutcome::Loaded)
+                .unwrap_or(BlockerConfigLoadOutcome::NotRegistered),
+        )
     }
 
     #[cfg(test)]
     pub(crate) fn profile_blocker_configs(&self) -> rusqlite::Result<Vec<ProfileBlockerConfig>> {
-        load_profile_blocker_configs(&self.meta, &self.registry)
+        load_profile_blocker_configs(&self.meta, &self.profile_cohort())
     }
 }
 
@@ -253,7 +339,7 @@ fn load_profile_blocker_configs(
     let count = conn.query_row("SELECT count(*) FROM profile_blocker_settings", [], |row| {
         row.get::<_, i64>(0)
     })?;
-    if !(0..=MAX_SESSION_PROFILES as i64).contains(&count) {
+    if !(0..=MAX_PROFILE_COHORT as i64).contains(&count) {
         return Err(invalid_data(
             "profile blocker settings exceed persistence limit",
         ));
@@ -325,7 +411,7 @@ impl Hub {
         &mut self,
         profile: ProfileId,
     ) -> rusqlite::Result<zephium_core::blocker::BlockerStatistics> {
-        if !self.registry.contains(&profile)
+        if !self.knows(profile)
             || self.degraded_profiles.contains(&profile)
             || self.recovery_required.is_some()
         {
@@ -351,7 +437,7 @@ impl Hub {
         profile: ProfileId,
         statistics: &zephium_core::blocker::BlockerStatistics,
     ) -> rusqlite::Result<()> {
-        if !self.registry.contains(&profile)
+        if !self.knows(profile)
             || self.degraded_profiles.contains(&profile)
             || self.recovery_required.is_some()
         {

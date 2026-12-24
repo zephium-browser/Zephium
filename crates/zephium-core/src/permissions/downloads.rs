@@ -24,11 +24,19 @@ pub enum DownloadGate {
 
 /// The gate for one download. `remembered` is the site's saved decision,
 /// true for Allow and false for Block. `clicked` is false only when the
-/// engine reports that nobody clicked.
-pub const fn download_gate(remembered: Option<bool>, clicked: bool) -> DownloadGate {
+/// engine reports that nobody clicked. `auto_allow` is the Space's
+/// "Auto-allow downloads" choice: it answers Allow for a site the person
+/// has not decided about, for a download someone clicked. A blocked site is
+/// still refused and a download nobody clicked is still asked about.
+pub const fn download_gate(
+    remembered: Option<bool>,
+    clicked: bool,
+    auto_allow: bool,
+) -> DownloadGate {
     match (remembered, clicked) {
         (Some(false), _) => DownloadGate::Refuse,
         (Some(true), true) => DownloadGate::Open,
+        (None, true) if auto_allow => DownloadGate::Open,
         _ => DownloadGate::Ask,
     }
 }
@@ -62,12 +70,34 @@ mod tests {
 
     #[test]
     fn a_blocked_site_never_asks_and_an_allowed_one_asks_only_without_a_click() {
-        assert_eq!(download_gate(Some(false), true), DownloadGate::Refuse);
-        assert_eq!(download_gate(Some(false), false), DownloadGate::Refuse);
-        assert_eq!(download_gate(Some(true), true), DownloadGate::Open);
-        assert_eq!(download_gate(Some(true), false), DownloadGate::Ask);
-        assert_eq!(download_gate(None, true), DownloadGate::Ask);
-        assert_eq!(download_gate(None, false), DownloadGate::Ask);
+        assert_eq!(
+            download_gate(Some(false), true, false),
+            DownloadGate::Refuse
+        );
+        assert_eq!(
+            download_gate(Some(false), false, false),
+            DownloadGate::Refuse
+        );
+        assert_eq!(download_gate(Some(true), true, false), DownloadGate::Open);
+        assert_eq!(download_gate(Some(true), false, false), DownloadGate::Ask);
+        assert_eq!(download_gate(None, true, false), DownloadGate::Ask);
+        assert_eq!(download_gate(None, false, false), DownloadGate::Ask);
+    }
+
+    #[test]
+    fn auto_allow_opens_only_an_undecided_site_for_a_clicked_download() {
+        // Blocked stays refused, clicked or not.
+        assert_eq!(download_gate(Some(false), true, true), DownloadGate::Refuse);
+        assert_eq!(
+            download_gate(Some(false), false, true),
+            DownloadGate::Refuse
+        );
+        // A download nobody clicked is still asked about.
+        assert_eq!(download_gate(None, false, true), DownloadGate::Ask);
+        assert_eq!(download_gate(Some(true), false, true), DownloadGate::Ask);
+        // Clicked: undecided and allowed sites go on without the card.
+        assert_eq!(download_gate(None, true, true), DownloadGate::Open);
+        assert_eq!(download_gate(Some(true), true, true), DownloadGate::Open);
     }
 
     #[test]

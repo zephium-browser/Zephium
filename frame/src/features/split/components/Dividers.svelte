@@ -42,6 +42,11 @@
     document.body.style.cursor = previousCursor;
   }
 
+  function handleDoubleClick(event: MouseEvent): void {
+    event.preventDefault();
+    void commands.dividerEqualize();
+  }
+
   function handleMove(event: PointerEvent): void {
     if (event.pointerId !== activePointer || animationFrame !== 0) return;
 
@@ -161,6 +166,7 @@
       style:cursor={divider.vertical ? "col-resize" : "row-resize"}
       onpointerdown={(event) => handleDown(event, divider.vertical)}
       onkeydown={(event) => void handleKeydown(event, divider)}
+      ondblclick={handleDoubleClick}
       oninput={(event) => (event.currentTarget.value = `${relativePosition(divider)}`)}
     />
     <span

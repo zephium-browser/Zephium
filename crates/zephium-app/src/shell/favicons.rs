@@ -234,7 +234,7 @@ pub(super) struct FaviconState {
 
 impl Shell {
     fn item_target(&self, id: ItemId) -> Option<IconTarget> {
-        let profile = self.profile_of_item(id)?;
+        let profile = self.storage_profile_of_item(id)?;
         let url = self.items.tab(id).and_then(|t| t.url.as_ref())?;
         Some(IconTarget {
             profile,
@@ -246,7 +246,7 @@ impl Shell {
     /// Every origin the sidebar is about to draw for this window, then the
     /// pages among them: Essentials, Pinned and Today, folder contents
     /// included.
-    fn sidebar_origins(&self, profile: ProfileId, space: SpaceId) -> Vec<String> {
+    fn sidebar_origins(&self, _profile: ProfileId, space: SpaceId) -> Vec<String> {
         let mut seen = std::collections::HashSet::new();
         let mut origins = Vec::new();
         let mut pages = Vec::new();
@@ -274,22 +274,6 @@ impl Shell {
                 note_sites(url, &mut seen, &mut origins, &mut pages);
             }
         }
-        // The switcher stacks the first tabs' icons of the other spaces too.
-        for other in self
-            .spaces
-            .of(profile)
-            .into_iter()
-            .filter(|other| *other != space)
-        {
-            for id in self.space_first_tabs(other) {
-                if origins.len() == MAX_FAVICON_BATCH_ORIGINS {
-                    break;
-                }
-                if let Some(url) = self.items.tab(id).and_then(|tab| tab.url.as_ref()) {
-                    note_sites(url, &mut seen, &mut origins, &mut pages);
-                }
-            }
-        }
         // Origins come first: they are every row's fallback.
         origins.truncate(MAX_FAVICON_BATCH_ORIGINS);
         pages.truncate(MAX_FAVICON_BATCH_ORIGINS - origins.len());
@@ -298,6 +282,11 @@ impl Shell {
     }
 
     pub(super) fn hydrate_favicon_cache(&mut self, profile: ProfileId, space: SpaceId) {
+        let profile = if self.profiles.get(profile).is_some() {
+            self.storage_profile_of_space(space).unwrap_or(profile)
+        } else {
+            profile
+        };
         let origins = self.sidebar_origins(profile, space);
         if origins.is_empty() {
             return;
@@ -423,7 +412,7 @@ impl Shell {
             || self
                 .spaces
                 .get(space)
-                .is_none_or(|candidate| candidate.profile != profile)
+                .is_none_or(|candidate| candidate.storage_profile != profile)
         {
             return;
         }
@@ -484,7 +473,7 @@ impl Shell {
         // Persistent profiles can hydrate the already-decoded fixed raster.
         // Private profiles deliberately bypass SQLite but still use the same
         // renderer-side decoder and a bounded in-memory cache.
-        if self.incognito_profile(target.profile) {
+        if self.storage_profile_incognito(target.profile) {
             self.start_favicon_discovery(id, target);
             return;
         }
@@ -797,7 +786,7 @@ impl Shell {
             .take(FETCHED_ADDRESSES)
             .collect();
         if !fetchable.is_empty()
-            && !self.incognito_profile(profile)
+            && !self.storage_profile_incognito(profile)
             && self.page_prober_attached()
             && self.proxy.server().is_none()
         {
@@ -1170,13 +1159,13 @@ impl Shell {
         }
         self.favicons.icon_cache_order.retain(|held| held != &key);
         self.uncache_icon(&key);
-        if !self.incognito_profile(profile) {
+        if !self.storage_profile_incognito(profile) {
             self.store.forget_page_favicon(profile, page.to_owned());
         }
     }
 
     fn persist_icon(&self, profile: ProfileId, key: &str, rgba: &[u8]) {
-        if !self.incognito_profile(profile) {
+        if !self.storage_profile_incognito(profile) {
             self.store.save_favicon(
                 profile,
                 key.to_owned(),
@@ -1283,7 +1272,7 @@ impl Shell {
             if self
                 .windows
                 .focused()
-                .is_none_or(|window| window.profile != key.1)
+                .is_none_or(|window| self.storage_profile_of_space(window.space) != Some(key.1))
             {
                 continue;
             }
@@ -1321,7 +1310,7 @@ impl Shell {
     /// The chrome surface follows the focused window's profile even when no
     /// raster is due, so a returning profile reads its own icons.
     pub(super) fn announce_icon_owner(&self) {
-        let Some(profile) = self.windows.focused().map(|window| window.profile) else {
+        let Some(profile) = self.focused_storage_profile() else {
             return;
         };
         let mut announced = self.favicons.announced.borrow_mut();
@@ -1345,11 +1334,7 @@ impl Shell {
         profile: ProfileId,
         origin: &str,
     ) -> Option<zephium_ipc::IconRef> {
-        if self
-            .windows
-            .focused()
-            .is_none_or(|window| window.profile != profile)
-        {
+        if self.focused_storage_profile() != Some(profile) {
             return None;
         }
         self.select_icon_profile(surface, profile);

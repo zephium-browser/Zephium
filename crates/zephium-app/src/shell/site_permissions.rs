@@ -129,15 +129,15 @@ fn catalog_change(
 
 impl Shell {
     fn private_profile(&self, profile: ProfileId) -> bool {
-        self.profiles
-            .get(profile)
-            .is_none_or(|profile| profile.kind == ProfileKind::Incognito)
+        self.storage_profile_kind(profile)
+            .is_none_or(|kind| kind == ProfileKind::Incognito)
     }
 
     /// A deleted profile's lists are never read back while its data is
     /// still being erased.
     fn known_profile(&self, profile: ProfileId) -> bool {
-        self.profiles.get(profile).is_some()
+        self.owner_profile_of_storage(profile)
+            .is_some_and(|owner| !self.profile_deletion_quarantines(owner))
     }
 
     /// Reads a saved profile's pop-up list once and hands it to the engine.
@@ -284,7 +284,7 @@ impl Shell {
     /// The site a tab's blocked pop-up would be allowed for, when its profile
     /// keeps such decisions.
     pub(super) fn popup_site(&self, id: ItemId) -> Option<(ProfileId, PageOrigin)> {
-        let profile = self.profile_of_item(id)?;
+        let profile = self.storage_profile_of_item(id)?;
         if self.private_profile(profile) {
             return None;
         }
@@ -330,7 +330,7 @@ impl Shell {
         origin: Option<PageOrigin>,
         reply: std::sync::mpsc::SyncSender<Option<SitePermissionsView>>,
     ) {
-        let Some(profile) = self.windows.focused().map(|window| window.profile) else {
+        let Some(profile) = self.focused_storage_profile() else {
             let _ = reply.try_send(None);
             return;
         };
@@ -448,7 +448,7 @@ impl Shell {
         decision: Option<RememberedPagePermission>,
         scheme: Option<String>,
     ) -> Option<OperationDisposition> {
-        let Some(profile) = self.windows.focused().map(|window| window.profile) else {
+        let Some(profile) = self.focused_storage_profile() else {
             return Some(operation_result(
                 OperationOutcome::Rejected,
                 OperationReason::NoFocusedWindow,

@@ -488,6 +488,7 @@ impl EngineHost {
         #[cfg(target_os = "windows")]
         {
             let mut woken = Vec::new();
+            let mut newly_hidden = Vec::new();
             for id in self.views.keys() {
                 // A layout belongs to one window; resource policy belongs to
                 // the whole host. Updating window A must not mark a visible
@@ -498,6 +499,7 @@ impl EngineHost {
                 }
                 if off {
                     self.hidden.insert(*id);
+                    newly_hidden.push(*id);
                 } else {
                     self.hidden.remove(id);
                     self.dormant.remove(id);
@@ -510,10 +512,22 @@ impl EngineHost {
                     woken.push(*id);
                 }
             }
+            for id in newly_hidden {
+                self.pause_autofill_poll(id);
+                self.pause_media_grabber_poll(id);
+            }
             for id in woken {
                 self.cancel_suspend_guard(id);
                 self.refresh_missed_styles(id);
                 self.resume_store_button_poll(id);
+            }
+            if let Some(region) = region {
+                for id in &tabs {
+                    if !self.hidden.contains(id) {
+                        self.sync_autofill_for_visible_tab(*id, region);
+                        self.sync_media_grabber_for_visible_tab(*id);
+                    }
+                }
             }
         }
         self.refresh_visible_generic_styles();
@@ -757,6 +771,24 @@ fn win32_parent(parent: &ParentHandle) -> Option<HWND> {
 
 #[cfg(target_os = "windows")]
 impl EngineHost {
+    /// Applies indicator rectangles to the main window's stage. Other windows
+    /// (mini windows) share the host but not this coordinate space.
+    pub(crate) fn set_airspace_cuts(
+        &mut self,
+        key: &str,
+        cuts: Vec<crate::platform::imp::IndicatorCut>,
+    ) {
+        let main = match self.parent.0 {
+            RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),
+            _ => None,
+        };
+        for stage in self.stages.values() {
+            if stage.parent_window().is_some() && stage.parent_window() == main {
+                stage.set_airspace_cuts(key, cuts.clone());
+            }
+        }
+    }
+
     /// Takes `id` off every other window's stage and puts its native window
     /// under `stage`'s window. False when the move was refused natively; the
     /// page then stays where it was and the layout is not applied.

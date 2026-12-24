@@ -127,6 +127,18 @@ extension admission budget is a QA limit, not a WebView2 limit.
 
 Eight enabled extensions process-wide remains
 provisional. Dark Reader's per-site popup controls are not qualified. On-click
-access, runtime permission UI, native messaging/desktop companions and MV2 are
-unavailable or unqualified. Work remains separate. Fixture passes do not
-establish compatibility with every store extension.
+access, runtime permission UI and MV2 are
+unavailable or unqualified. Native messaging has a Windows bridge (HKCU/HKLM
+registry lookup in both registry views, manifest/`allowed_origins` validation,
+length-prefixed stdio framing and child-process custody) covered by mock-host
+tests; live qualification with real desktop companions is still pending. Private/incognito windows remain unsupported: the ignored qualification probe
+`native_windows_inprivate_extension_probe` shows WebView2 159 accepts
+`AddBrowserExtension` on an InPrivate profile but does not inject its content
+scripts (the same extension runs normally on a durable profile). Work remains separate. Fixture passes do not
+establish compatibility with every store extension. `native_windows_extension_api_probe`
+(WebView2 159) shows extension pages exposing the declared namespaces, including
+`commands`, `identity` (with `launchWebAuthFlow`), `sidePanel`, `omnibox`,
+`notifications` and `contextMenus`; `chrome.commands.getAll()` returns the
+registered command and shortcut, but whether a shortcut reaches `onCommand` in
+the host is unqualified. `identity.getAuthToken` remains unavailable without
+Chrome sign-in.

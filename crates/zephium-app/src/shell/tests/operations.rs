@@ -334,6 +334,54 @@ fn settings_is_a_window_page_and_extensions_is_a_deduplicated_tab() {
 }
 
 #[test]
+fn extensions_opened_from_settings_returns_to_settings_with_the_web_tab_active() {
+    use zephium_core::item::{BrowserOwnedTab, TabContent};
+
+    let (mut shell, _engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let web = active_id(&screen);
+    navigate_and_commit(&mut shell, web, "extensions-settings-return.example");
+
+    shell.handle_operation(Command::ShowBrowserPage(Some(crate::BrowserPage::Settings)));
+    assert_eq!(
+        shell.active_browser_page(),
+        Some(crate::BrowserPage::Settings)
+    );
+    shell.handle_operation(Command::ShowBrowserPage(Some(
+        crate::BrowserPage::Extensions,
+    )));
+    let extensions = active_id(&screen);
+    assert_ne!(extensions, web);
+    assert_eq!(
+        shell.items.tab(extensions).unwrap().content,
+        TabContent::BrowserOwned(BrowserOwnedTab::Extensions)
+    );
+    assert_eq!(
+        shell.active_browser_page(),
+        Some(crate::BrowserPage::Extensions)
+    );
+    assert_eq!(
+        shell.browser_extensions_return,
+        Some(crate::BrowserPage::Settings)
+    );
+
+    // Back from Extensions lands on Settings, over the webpage tab that was
+    // underneath rather than over the browser-owned Extensions tab.
+    shell.handle_operation(Command::ShowBrowserPage(None));
+    assert_eq!(
+        shell.active_browser_page(),
+        Some(crate::BrowserPage::Settings)
+    );
+    assert_eq!(active_id(&screen), web);
+    assert_eq!(shell.browser_extensions_return, None);
+
+    // Closing Settings then returns to that webpage.
+    shell.handle_operation(Command::ShowBrowserPage(None));
+    assert_eq!(shell.active_browser_page(), None);
+    assert_eq!(active_id(&screen), web);
+}
+
+#[test]
 fn a_new_tab_asked_for_from_settings_over_a_page_is_the_new_tab() {
     let (mut shell, engine, screen) = setup();
     shell.handle(Command::Bootstrap);
@@ -506,6 +554,7 @@ fn trusted_extension_page_closure_removes_only_matching_typed_marker() {
         profile: other_profile,
         name: "Other".into(),
         look: Default::default(),
+        storage_profile: other_profile,
     }));
     let inactive_guest = ItemId::from(903);
     assert!(shell.items.insert_extension_tab(
@@ -1394,6 +1443,7 @@ fn keyboard_selection_walks_the_sidebar_from_favorites_through_pinned_folders() 
                 profile,
                 name: "Main".into(),
                 look: Default::default(),
+                storage_profile: Some(profile),
             }],
             items: vec![
                 item(

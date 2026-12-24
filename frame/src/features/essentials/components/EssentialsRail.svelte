@@ -66,7 +66,7 @@
   hidden={entries.length === 0 && tabDrag.draggedId() === null}
 >
   {#each entries as tab (tab.id)}
-    {@const active = tab.id === tabs.activeId()}
+    {@const active = tab.id === tabs.shownActiveId()}
     <li
       data-motion-key={`tab:${tab.id}`}
       data-zephium-tab-id={tab.id}
