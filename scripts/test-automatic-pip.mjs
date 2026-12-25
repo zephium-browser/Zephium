@@ -454,3 +454,17 @@ test('WebKit shadow video keeps automatic ownership and media controls', async (
   assert.equal(await act('pip', 0), true);
   assert.equal(video.webkitPresentationMode, 'inline');
 });
+
+test('fullscreen frames keep their videos out of automatic PiP until exit', async () => {
+  for (const property of ['fullscreenElement', 'webkitFullscreenElement']) {
+    const parent = fixture(), child = fixture();
+    parent.doc.nodes = [{ localName: 'iframe', contentDocument: child.doc }];
+    child.doc[property] = child.video;
+    assert.equal(await parent.run('leave', 1), false, property);
+    assert.equal(child.doc.pictureInPictureElement, null);
+    await parent.run('return', 2);
+    child.doc[property] = null;
+    assert.equal(await parent.run('leave', 3), true);
+    assert.equal(child.doc.pictureInPictureElement, child.video);
+  }
+});

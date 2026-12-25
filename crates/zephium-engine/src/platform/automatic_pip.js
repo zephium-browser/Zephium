@@ -58,7 +58,7 @@
       } catch {}
     }
     if (doc.pictureInPictureElement) return false;
-    if (doc.fullscreenElement) continue;
+    if (doc.fullscreenElement || doc.webkitFullscreenElement) continue;
     const videos = root.querySelectorAll('video');
     for (let i = 0; i < videos.length && i < 32; i++) {
       const video = videos[i];
