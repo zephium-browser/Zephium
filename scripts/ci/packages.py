@@ -12,9 +12,10 @@ def select(directories, packages, shell_graph):
         return ["--workspace"], ["--workspace"]
     changed = {packages[d] for d in directories}
     lint = changed | {"zephium-shell"}
-    tests = changed | (shell_graph & set(packages.values()))
+    tests = shell_graph & set(packages.values())
     if not {"zephium-shell", "zephium-host", "zephium-store"} <= tests:
         raise ValueError("Incomplete shell dependency graph")
+    tests.update(changed)
     return [f"--package={p}" for p in sorted(lint)], [f"--package={p}" for p in sorted(tests)]
 
 
