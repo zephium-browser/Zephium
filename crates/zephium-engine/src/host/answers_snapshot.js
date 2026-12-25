@@ -92,7 +92,7 @@ function answerSnapshot(find, listed, sized) {
       if (rain && rain[2] === said[3]) hour.rain = rain[1];
       const blow = apply(item, blown, [blows]);
       const wind = apply(test, /^(\d{1,3}\s*(?:mph|km\/h|m\/s))\s.*?(\S+\s+\d{1,2}(?::\d\d)?(?:\s*[ap]m)?)$/i,
-        [label(select(blow, ".wob_t"))]);
+        [label(oneVisible(blow, ".wob_t"))]);
       if (wind && wind[2] === said[3]) {
         blows++;
         hour.wind = wind[1];
