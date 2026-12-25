@@ -12,14 +12,18 @@
     };
     const handler = (name) => {
         const callbacks = new WeakMap();
+        function dispatch(event) {
+            return Reflect.apply(callbacks.get(this), this, [event]);
+        }
         return {
             get() { return callbacks.get(this) ?? null; },
             set(fn) {
-                this.removeEventListener(name, callbacks.get(this));
                 if (typeof fn === "function") {
+                    if (!callbacks.has(this)) this.addEventListener(name, dispatch);
                     callbacks.set(this, fn);
-                    this.addEventListener(name, fn);
-                } else callbacks.delete(this);
+                } else if (callbacks.delete(this)) {
+                    this.removeEventListener(name, dispatch);
+                }
             }
         };
     };
