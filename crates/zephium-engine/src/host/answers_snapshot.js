@@ -160,7 +160,7 @@ function answerSnapshot(find, listed, sized) {
   if (visible(clock)) {
     const box = within(clock, ".vk_c,.kp-wholepage,.xpdopen,[data-attrid=local_time]");
     const heading = read(box, ".vk_gy.vk_sh,[data-attrid=location],[role=heading]");
-    const place = heading && apply(test, /^(?:Time in|Czas (?:lokalny )?(?:w|we)|Ortszeit in|Heure (?:locale )?[àa])\s+(.+)$/i, [heading]);
+    const place = heading && apply(test, /^(?:Time in|Hora (?:local )?en|Czas (?:lokalny )?(?:w|we)|Ortszeit in|Heure (?:locale )?[àa])\s+(.+)$/i, [heading]);
     if (place) add({
       kind: "time", clock: read(box, ".vk_bk.dDoNo,[data-attrid=time],time[role=timer],[role=timer]", 24),
       date: read(box, ".vk_gy.vk_sh + div,.vk_gy.vk_sh ~ .vk_gy,time"),

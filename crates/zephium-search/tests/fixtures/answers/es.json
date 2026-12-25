@@ -1,0 +1,5 @@
+{
+  "time": "<main><p>09:17Hora en MadridLunes 21 de diciembre</p><p></p></main><!--answers:[{\"kind\":\"time\",\"clock\":\"09:17\",\"date\":\"Lunes 21 de diciembre\",\"place\":\"Madrid\"}]-->",
+  "local-time": "<main><p></p><p></p></main><!--answers:[{\"kind\":\"time\",\"clock\":\"08:17\",\"place\":\"Santa Cruz de Tenerife\"}]-->",
+  "consent": "<main><p>Before you continue</p></main>"
+}

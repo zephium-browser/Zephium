@@ -262,7 +262,7 @@ function results(engine, tileLimit) {
     if (!modal) break;
     if (within(modal, hiddenText)) continue;
     const message = words(modal, 2048);
-    if (engine === "google" && apply(test, /before you continue|avant de continuer|avant d['’]accéder à|tout accepter|accept all|zanim przejdziesz|zaakceptuj wszystko|alle akzeptieren/i, [message]))
+    if (engine === "google" && apply(test, /before you continue|antes de continuar a google|avant de continuer|avant d['’]accéder à|tout accepter|accept all|zanim przejdziesz|zaakceptuj wszystko|alle akzeptieren/i, [message]))
       return consent;
     if (apply(test, /sign in to continue|log in to continue/i, [message]))
       return "0<main><h1>Sign in</h1></main>";
