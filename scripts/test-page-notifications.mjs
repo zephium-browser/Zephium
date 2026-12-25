@@ -51,3 +51,28 @@ const another = new Notice("more");
 await Promise.resolve();
 another.close();
 assert.deepEqual(sent.at(-1), ["close",101]);
+
+// The event handler attribute and addEventListener are independent registrations.
+const notice = new Notice("Updates");
+await Promise.resolve();
+const clicks = [];
+function shared(event) {
+    clicks.push([this, event.type]);
+}
+notice.addEventListener("click", shared);
+notice.onclick = shared;
+assert.equal(notice.onclick, shared);
+notice.dispatchEvent(new Event("click"));
+assert.deepEqual(clicks, [[notice, "click"], [notice, "click"]]);
+notice.onclick = null;
+assert.equal(notice.onclick, null);
+notice.dispatchEvent(new Event("click"));
+assert.equal(clicks.length, 3);
+
+// Replacing the handler keeps its original position in the listener list.
+const order = [];
+notice.onshow = () => order.push("old");
+notice.addEventListener("show", () => order.push("listener"));
+notice.onshow = () => order.push("new");
+notice.dispatchEvent(new Event("show"));
+assert.deepEqual(order, ["new", "listener"]);
