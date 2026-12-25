@@ -57,6 +57,25 @@ as part of routine automated checks.
 into it. Documentation-only changes can skip native jobs. Markdown embedded
 in a crate is a build input. Semantic scripts have separate runtime checks.
 
+### Workflow checks
+
+To reproduce the Workflows job on Ubuntu 24.04, run these commands from the
+repository root with Ruby, Bash, Python 3 and actionlint on your PATH.
+Use the Linux x86-64 actionlint version and checksum in [ci.yml](.github/workflows/ci.yml).
+
+```sh
+ruby scripts/ci/check_action_pins.rb
+bash scripts/ci/test_macos_blocker_seed_probe.sh
+bash scripts/ci/test_scope.sh
+python3 -m unittest discover -s scripts/ci -p 'test_*.py'
+python3 -m unittest discover -s scripts -p 'test_check_*.py'
+python3 -m unittest discover -s scripts/release -p 'test_*.py' -v
+actionlint -color
+```
+
+The blocker seed policy check inspects source files and the workflow.
+Compiling the seed in WebKit still requires macOS.
+
 ### Native checks on macOS and Windows
 
 Run these from the repository root in an isolated desktop session. The last
@@ -124,9 +143,8 @@ reproduce hosted nextest selection, dependency audits or the shell journeys.
 Use the public xtask dispatcher for available gates. For example,
 `check-agentic-probe-boundary` includes agent policy, persistence and
 resource checks; those modules are not separate CLI subcommands.
-For changes to workflow tooling, follow the Workflows job in `ci.yml`, including
-its scope, action-pin, release-policy and actionlint checks. For generated assets
-and vendor changes, follow [AGENTS.md](AGENTS.md#generated-files-and-forks) and
+For generated assets and vendor changes, follow
+[AGENTS.md](AGENTS.md#generated-files-and-forks) and
 the owning runbook rather than copying a partial release procedure.
 
 ## Branches, commits and review
