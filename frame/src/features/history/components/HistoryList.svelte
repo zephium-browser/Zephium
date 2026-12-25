@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { Delete02Icon, Globe02Icon } from "@hugeicons/core-free-icons";
   import FavIcon from "$shared/ui/FavIcon";
   import IconButton from "$shared/ui/IconButton";
@@ -62,6 +63,16 @@
   function onscroll(event: Event & { currentTarget: HTMLElement }) {
     const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
     if (scrollTop + clientHeight >= scrollHeight - clientHeight) void session.reload(true);
+  }
+
+  async function showMore(button: HTMLButtonElement) {
+    const current = session;
+    const focused = document.activeElement === button;
+    await (current.moreFailed ? current.retry() : current.reload(true));
+    if (!focused || current !== session) return;
+    await tick();
+    if (!button.isConnected && document.activeElement === document.body)
+      scroller?.focus({ preventScroll: true });
   }
 
   /** Rows a page key covers, from the viewport rather than a fixed guess. */
@@ -212,8 +223,15 @@
   {#if session.capped}
     <p class="notice">{m.history_capped()}</p>
   {:else if !session.exhausted}
-    <button type="button" class="more" onclick={() => void session.reload(true)}
-      >{m.history_more()}</button
+    {#if session.moreFailed}
+      <p class="notice" role="alert">{m.history_unavailable()}</p>
+    {/if}
+    <button
+      type="button"
+      class="more"
+      aria-disabled={session.loading || session.busy}
+      onclick={(event) => void showMore(event.currentTarget)}
+      >{session.moreFailed ? m.surface_retry() : m.history_more()}</button
     >
   {/if}
 </div>

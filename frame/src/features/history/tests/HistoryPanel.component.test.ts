@@ -63,6 +63,27 @@ test("lists recent pages in the sidebar", async () => {
   await expect.element(page.getByText("Today")).toBeVisible();
 });
 
+test("Show more retries a refused continuation without replacing the filtered panel", async () => {
+  const first = visit("Project notes", 60);
+  const next = visit("Project schedule", 120);
+  native.history
+    .mockResolvedValueOnce({ kind: "page", visits: [first], next: "5" })
+    .mockResolvedValueOnce({ kind: "error", error: "unavailable" })
+    .mockResolvedValueOnce({ kind: "page", visits: [next], next: null });
+  const screen = await render(HistoryPanel, { profile: "p", query: "Project" });
+  await screen.getByRole("button", { name: "Show more" }).click();
+  const retry = screen.getByRole("button", { name: "Try again" });
+  await expect.element(retry).toBeVisible();
+  await expect.element(screen.getByRole("option", { name: /notes/u })).toBeVisible();
+  await retry.click();
+  await expect.element(screen.getByRole("option", { name: /schedule/u })).toBeVisible();
+  expect(native.history.mock.calls.map(([, call]) => [call.query, call.before])).toEqual([
+    ["Project", null],
+    ["Project", "5"],
+    ["Project", "5"],
+  ]);
+});
+
 test("retries a failed history search without dropping its query", async () => {
   serve([visit("Rust Book", 60), visit("Release Notes", 120)]);
   native.history.mockResolvedValueOnce({ kind: "error", error: "unavailable" });
