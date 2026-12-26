@@ -16,6 +16,8 @@
   import HistoryList from "./HistoryList.svelte";
 
   let profile = $derived(tabs.profile()?.id ?? "unbound");
+  let incognito = $derived(tabs.profile()?.kind === "incognito");
+  let wasIncognito = false;
   let session = $state.raw(untrack(() => historySession(profile, "page")));
   let query = $state("");
   let armed = $state(false);
@@ -25,6 +27,8 @@
   // it made — including the query the reader just typed.
   $effect(() => {
     const owner = profile;
+    if (incognito || wasIncognito) query = "";
+    wasIncognito = incognito;
     return untrack(() => {
       const current = historySession(owner, "page");
       armed = false;

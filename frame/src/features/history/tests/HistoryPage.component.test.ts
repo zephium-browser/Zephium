@@ -5,13 +5,18 @@ import "$styles/global.css";
 import primitives from "../../../styles/tokens/primitive.css?raw";
 import tokens from "../../../styles/tokens.css?raw";
 import browserCSS from "../../../styles/browser.css?raw";
-import type { HistoryCall, HistoryResponse, HistoryVisitView } from "$shared/ipc/bindings";
+import type {
+  HistoryCall,
+  HistoryResponse,
+  HistoryVisitView,
+  ProfileKindView,
+} from "$shared/ipc/bindings";
 import HistoryPage from "./PageHost.svelte";
 
 const native = vi.hoisted(() => ({
   history: vi.fn(),
   open: vi.fn(async () => ({ accepted: true, operation_id: null })),
-  setProfile: vi.fn<(id: string) => void>(),
+  setProfile: vi.fn<(id: string, kind?: ProfileKindView) => void>(),
 }));
 
 vi.mock("$shared/ipc/bindings", async () => {
@@ -24,10 +29,10 @@ vi.mock("$shared/ipc/bindings", async () => {
 
 vi.mock("$domain/tabs", async () => {
   const { fromStore, writable } = await import("svelte/store");
-  const profile = writable("profile");
+  const profile = writable({ id: "profile", kind: "default" as ProfileKindView });
   const current = fromStore(profile);
-  native.setProfile.mockImplementation(profile.set);
-  return { tabs: { profile: () => ({ id: current.current, name: "Personal", kind: "default" }) } };
+  native.setProfile.mockImplementation((id, kind = "default") => profile.set({ id, kind }));
+  return { tabs: { profile: () => ({ ...current.current, name: "Personal" }) } };
 });
 
 vi.mock("$domain/surface", () => ({
@@ -151,6 +156,29 @@ test("keeps the visible search applied when switching profiles", async () => {
   await expect.element(page.getByRole("searchbox")).toHaveValue("rust");
   await expect.element(page.getByText("Rust Book")).toBeVisible();
   expect(page.getByText("Release Notes").elements()).toHaveLength(0);
+});
+
+test.each([
+  ["default", "incognito"],
+  ["incognito", "named"],
+] as const)("starts with a blank search when switching from %s to %s", async (from, to) => {
+  native.setProfile("first", from);
+  serve([]);
+  render(HistoryPage);
+  const field = page.getByRole("searchbox");
+  await userEvent.fill(field, "rust");
+  await expect.element(page.getByText("No matching pages")).toBeVisible();
+
+  native.setProfile("next", to);
+
+  await vi.waitFor(() =>
+    expect(native.history.mock.calls.find(([id]) => id === "next")?.[1]).toMatchObject({
+      kind: "page",
+      query: "",
+    }),
+  );
+  await expect.element(field).toHaveValue("");
+  await expect.element(page.getByText("Your browsing history belongs here")).toBeVisible();
 });
 
 test("requires a new clear confirmation when switching profiles", async () => {
