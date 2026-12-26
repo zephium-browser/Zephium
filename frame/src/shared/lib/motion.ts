@@ -44,3 +44,13 @@ export function reducedMotion(): boolean {
     document.documentElement.dataset.reduceMotion === "true"
   );
 }
+
+export function cloneForMotion(element: HTMLElement): HTMLElement {
+  const copy = element.cloneNode(true) as HTMLElement;
+  const sources = element.querySelectorAll("canvas");
+  copy.querySelectorAll("canvas").forEach((canvas, index) => {
+    const source = sources[index];
+    if (source?.width && source.height) canvas.getContext("2d")?.drawImage(source, 0, 0);
+  });
+  return copy;
+}
