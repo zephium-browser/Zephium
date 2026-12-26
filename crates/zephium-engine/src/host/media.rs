@@ -114,22 +114,35 @@ pub(super) const MEDIA_WATCH_JS: &str = r#"(function(last){
   }
   return new Promise(function(resolve) {
     var settled = false, timer = 0, seeked = false, observer = null, docs = [];
-    function cleanup() {
-      settled = true;
-      for (var i = 0; i < docs.length; i++) {
+    function follow(roots) {
+      var previous = docs;
+      docs = roots;
+      for (var i = 0; i < previous.length; i++) {
+        if (docs.indexOf(previous[i]) !== -1) continue;
         for (var j = 0; j < EVENTS.length; j++) {
-          try { docs[i].removeEventListener(EVENTS[j], changed, true); } catch (_) {}
+          try { previous[i].removeEventListener(EVENTS[j], changed, true); } catch (_) {}
         }
       }
+      for (var i = 0; i < docs.length; i++) {
+        if (previous.indexOf(docs[i]) !== -1) continue;
+        for (var j = 0; j < EVENTS.length; j++) docs[i].addEventListener(EVENTS[j], changed, true);
+      }
+    }
+    function cleanup() {
+      settled = true;
+      follow([]);
       try { if (observer) observer.disconnect(); } catch (_) {}
       if (timer) { try { win.clearTimeout(timer); } catch (_) {} }
       try { if (win[STOP] === stop) delete win[STOP]; } catch (_) {}
     }
     function stop() { if (!settled) { cleanup(); resolve(null); } }
-    function answer(always, roots) {
+    function answer(always) {
       if (settled) return;
-      var now = report(roots || documents());
-      if (!always && now.k === last) return;
+      var roots = documents();
+      if (settled) return;
+      if (!always) follow(roots);
+      var now = report(roots);
+      if (settled || (!always && now.k === last)) return;
       cleanup();
       resolve(JSON.stringify(now));
     }
@@ -137,7 +150,7 @@ pub(super) const MEDIA_WATCH_JS: &str = r#"(function(last){
       timer = 0;
       var always = seeked;
       seeked = false;
-      answer(always);
+      try { answer(always); } catch (_) { stop(); }
     }
     function changed(event) {
       if (settled) return;
@@ -148,20 +161,13 @@ pub(super) const MEDIA_WATCH_JS: &str = r#"(function(last){
       var earlier = win[STOP];
       if (typeof earlier === 'function') earlier();
       win[STOP] = stop;
-      // Only the first report is guaranteed to return. On a follow-up,
-      // subscribe before reading media properties: a getter can fire an event.
       if (last === null) { answer(true); return; }
-      docs = documents();
-      if (settled) return;
-      for (var i = 0; i < docs.length; i++) {
-        for (var j = 0; j < EVENTS.length; j++) docs[i].addEventListener(EVENTS[j], changed, true);
-      }
       var title = document.querySelector('title');
       if (title) {
         observer = new MutationObserver(function() { changed(null); });
         observer.observe(title, {childList: true, characterData: true, subtree: true});
       }
-      answer(false, docs);
+      answer(false);
     } catch (_) {
       if (!settled) { cleanup(); resolve(null); }
     }
