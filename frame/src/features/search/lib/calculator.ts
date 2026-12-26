@@ -180,8 +180,9 @@ export function calculate(query: string, locale?: string): Calculation | null {
   const tokens = tokenize(expression);
   if (!tokens?.length) return null;
   const computes = tokens.some(
-    (token) =>
+    (token, at) =>
       "+-*/^%".includes(token.kind) ||
+      (token.kind === "(" && at > 0 && ["number", ")"].includes(tokens[at - 1]!.kind)) ||
       (token.kind === "word" &&
         (isFunction((token as { value: string }).value) ||
           isConstant((token as { value: string }).value))),
