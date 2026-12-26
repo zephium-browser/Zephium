@@ -1,12 +1,12 @@
 <script lang="ts">
   import Settings from "../components/Settings.svelte";
-  import SettingsNavigation from "../components/SettingsNavigation.svelte";
+  import SettingsSidebar from "../components/SettingsSidebar.svelte";
 </script>
 
 <!-- The settings window as the shell lays it out: the panel in the sidebar,
      the page beside it. -->
 <div class="stage">
-  <div class="browser-sidebar side"><SettingsNavigation /></div>
+  <div class="browser-sidebar side"><SettingsSidebar /></div>
   <div class="page"><Settings /></div>
 </div>
 

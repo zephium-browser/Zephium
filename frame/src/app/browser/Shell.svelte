@@ -14,7 +14,7 @@
   import { newTabImage } from "$session/newtab-background.svelte";
   import SkyLight from "./SkyLight.svelte";
   import RenderBoundary from "$shared/ui/RenderBoundary";
-  import { loadClearSiteData, loadSettings, loadSettingsNavigation } from "$features/settings";
+  import { loadClearSiteData, loadSettings, SettingsSidebar } from "$features/settings";
   import { EssentialTile } from "$features/essentials";
   import { AddressField, SiteDetails, SiteHead, findInPage } from "$features/address";
   import { SidebarPagePermission } from "$features/permissions";
@@ -638,12 +638,8 @@
                 {m.essential_move_failed()}
               </p>{/if}
           {/snippet}
-        </Dock>{/if}{/snippet}{#snippet settingsNavigation()}<LazyView
-        loader={loadSettingsNavigation}
-        loadingLabel={m.surface_loading()}
-        failureLabel={m.surface_render_failed()}
-        retryLabel={m.surface_retry()}>{#snippet children(View)}<View />{/snippet}</LazyView
-      >{/snippet}{#snippet toolPanel(kind)}<LazyView
+        </Dock>{/if}{/snippet}{#snippet settingsNavigation()}<SettingsSidebar
+      />{/snippet}{#snippet toolPanel(kind)}<LazyView
         loader={loadToolSlot}
         loadingLabel={m.surface_loading()}
         failureLabel={m.surface_render_failed()}

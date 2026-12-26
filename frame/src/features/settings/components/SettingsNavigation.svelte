@@ -4,12 +4,9 @@
   import * as settings from "../lib/settings-state.svelte";
   import { extensionLink, groups, shownSections } from "../lib/settings-sections";
   import Icon from "$shared/ui/Icon";
-  import IconButton from "$shared/ui/IconButton";
-  import { Cancel01Icon, Search01Icon } from "@hugeicons/core-free-icons";
+  import { Search01Icon } from "@hugeicons/core-free-icons";
   import { untrack } from "svelte";
   import { captureFrom, playTo, type Origin } from "$shared/lib/plate-glide";
-  import { IS_MAC } from "$shared/platform";
-  import { fullscreen } from "$shared/lib/fullscreen.svelte";
 
   // The account mirror stays out of the browser's startup graph.
   const identity = import("./SettingsIdentity.svelte");
@@ -42,16 +39,6 @@
   data-glide-host
   aria-label={m.settings_title()}
 >
-  <!-- Its name and the way out share the window's own row, beside the lights
-       where the system draws them. -->
-  <header class="settings-panel-header" data-lights={(IS_MAC && !fullscreen()) || undefined}>
-    <h2>{m.settings_title()}</h2>
-    <IconButton
-      icon={Cancel01Icon}
-      label={m.settings_back()}
-      onclick={() => void browser.close()}
-    />
-  </header>
   {#await identity then { default: SettingsIdentity }}<SettingsIdentity />{/await}
   <div class="settings-sidebar-search">
     <Icon icon={Search01Icon} size={14} /><input

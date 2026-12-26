@@ -369,6 +369,7 @@
   gap: 8px;
   min-height: var(--titlebar-height);
   margin-block: 4px 6px;
+  margin-inline: 8px;
   padding-inline: 4px 0;
 }
 .settings-panel-header[data-lights] {
