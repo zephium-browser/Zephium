@@ -1,3 +1,5 @@
+import { formatLocale } from "$shared/lib/format-locale";
+
 const DAY = 86_400_000;
 
 /** Local midnight of the day a time falls on: the day the person reading it is in. */
@@ -9,12 +11,14 @@ function localDay(at: number): number {
 
 /** "today", "yesterday", "3 days ago", then a date: how long ago, the way people say it. */
 export function sinceLabel(ms: string | null | undefined, now = Date.now()): string {
+  if (typeof ms !== "string" || !ms.trim()) return "";
   const at = Number(ms);
-  if (!ms || !Number.isFinite(at)) return "";
   const days = Math.round((localDay(now) - localDay(at)) / DAY);
+  if (!Number.isFinite(days)) return "";
+  const locale = formatLocale();
   if (days < 7)
-    return new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(-days, "day");
-  return new Intl.DateTimeFormat(undefined, {
+    return new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(-days, "day");
+  return new Intl.DateTimeFormat(locale, {
     month: "short",
     day: "numeric",
     ...(new Date(at).getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" }),

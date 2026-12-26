@@ -2255,7 +2255,7 @@
   "work_save_note": "Salva come nota",
   "work_saving_note": "Salvataggio…",
   "work_open_note": "Apri nota",
-  "work_note_failed": "La nota non è stata salvata. Salvala di nuovo quando vuoi.",
+  "work_note_failed": "Salvataggio non confermato. Controlla in Note prima di riprovare.",
   "work_line_write_note": "Scrivilo come nota",
   "work_compare_best": "Migliore in questa riga",
   "work_compare_lowest": "Prezzo più basso",

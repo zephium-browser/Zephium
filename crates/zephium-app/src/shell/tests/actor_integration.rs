@@ -119,7 +119,19 @@ fn actor_panic_terminalizes_pending_and_later_shutdown_requests() {
 
 #[test]
 fn initial_blocker_catalog_panic_keeps_full_shell_under_terminal_cleanup() {
+    assert_startup_panic_cleanup(false);
+}
+
+#[test]
+fn initial_setting_read_panic_keeps_full_shell_under_terminal_cleanup() {
+    assert_startup_panic_cleanup(true);
+}
+
+fn assert_startup_panic_cleanup(panic_on_setting_read: bool) {
     let store = Arc::new(FakeStore::default());
+    store
+        .panic_on_setting_read
+        .store(panic_on_setting_read, std::sync::atomic::Ordering::Release);
     let order = Arc::new(Mutex::new(Vec::new()));
     *store.barrier_order.lock().unwrap() = Some(Arc::clone(&order));
     *store.shutdown_outcome.lock().unwrap() = Some(StoreShutdownOutcome::Clean);
@@ -131,7 +143,7 @@ fn initial_blocker_catalog_panic_keeps_full_shell_under_terminal_cleanup() {
         order: Arc::clone(&order),
         maintain_calls: blocker_maintain_calls,
         shutdown_calls: Arc::clone(&blocker_shutdown_calls),
-        panic_on_maintain: true,
+        panic_on_maintain: !panic_on_setting_read,
     });
     let callback_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let callback_calls_for_actor = Arc::clone(&callback_calls);
@@ -223,6 +235,12 @@ fn suspended_actor_enters_no_external_port_before_composition_admission() {
         std::time::Instant::now() + std::time::Duration::from_secs(2)
     ));
     assert_eq!(maintain_calls.load(std::sync::atomic::Ordering::Acquire), 0);
+    assert_eq!(
+        store
+            .setting_reads
+            .load(std::sync::atomic::Ordering::Acquire),
+        0
+    );
     assert!(order.lock().unwrap().is_empty());
 
     // Models desktop publishing the Handle and clearing all temporary owners.
@@ -238,6 +256,12 @@ fn suspended_actor_enters_no_external_port_before_composition_admission() {
     assert_eq!(handle.shutdown().recv().unwrap(), ShutdownOutcome::Unclean);
 
     assert_eq!(maintain_calls.load(std::sync::atomic::Ordering::Acquire), 1);
+    assert!(
+        store
+            .setting_reads
+            .load(std::sync::atomic::Ordering::Acquire)
+            > 0
+    );
     assert_eq!(
         store
             .shutdown_calls
@@ -295,6 +319,12 @@ fn terminal_barrier_cancels_suspended_startup_without_external_admission() {
     ));
     assert_eq!(handle.shutdown().recv().unwrap(), ShutdownOutcome::Clean);
     assert_eq!(maintain_calls.load(std::sync::atomic::Ordering::Acquire), 0);
+    assert_eq!(
+        store
+            .setting_reads
+            .load(std::sync::atomic::Ordering::Acquire),
+        0
+    );
     assert_eq!(terminal_calls.load(std::sync::atomic::Ordering::Acquire), 0);
     assert_eq!(
         store
