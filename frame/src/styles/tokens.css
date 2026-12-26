@@ -362,6 +362,7 @@
      8px window padding, so within the chrome they span y 14..28 and end near
      x 53. The header centres on that band and clears that extent. */
   --titlebar-height: 32px;
+  --mini-toolbar-height: 40px; /* MINI_TOOLBAR_HEIGHT in the mini shell */
   --traffic-light-inset: 60px;
 
   /* How a control separates from the surface under it, which is a different
