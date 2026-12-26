@@ -12,8 +12,7 @@ export function linear(
   const span = d1 - d0;
   const scale = ((value: number) =>
     span === 0 ? (r0 + r1) / 2 : r0 + ((value - d0) / span) * (r1 - r0)) as Linear;
-  scale.invert = (pixel: number) =>
-    r1 === r0 ? d0 : d0 + ((pixel - r0) / (r1 - r0)) * (span || 1);
+  scale.invert = (pixel: number) => (r1 === r0 ? d0 : d0 + ((pixel - r0) / (r1 - r0)) * span);
   return scale;
 }
 
