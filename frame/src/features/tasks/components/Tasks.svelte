@@ -14,7 +14,7 @@
   import TaskNotice from "./TaskNotice.svelte";
   import TaskFailure from "./TaskFailure.svelte";
   import LazyView from "$shared/ui/LazyView";
-  const loadDetail = () => import("./TaskDetail.svelte");
+  import { loadDetail } from "./task-views";
 
   let {
     session,

@@ -1,1 +1,3 @@
-export const loadAccountButton = () => import("./components/AccountButton.svelte");
+import { withStyleRetry } from "$shared/ui/LazyView";
+
+export const loadAccountButton = withStyleRetry(() => import("./components/AccountButton.svelte"));
