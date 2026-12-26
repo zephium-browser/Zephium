@@ -26,14 +26,14 @@ pub use runtime::{
     RuntimeCleanupTicket, RuntimeGeneration, RuntimeGenerationKind, UnexpectedBrowser,
 };
 
-/// Windows Stable security release published by Microsoft on 2026-10-29.
-pub const SECURITY_FLOOR: WebView2Version = WebView2Version::stable(156, 0, 4314, 56);
-pub const SECURITY_FLOOR_TEXT: &str = "156.0.4314.56";
-pub const SECURITY_FLOOR_PUBLISHED_ON: &str = "2026-10-29";
-/// 2026-10-29T00:00:00Z. A wall clock before the reviewed release cannot
+/// Windows Stable security release published by Microsoft on 2026-12-21.
+pub const SECURITY_FLOOR: WebView2Version = WebView2Version::stable(159, 0, 4402, 78);
+pub const SECURITY_FLOOR_TEXT: &str = "159.0.4402.78";
+pub const SECURITY_FLOOR_PUBLISHED_ON: &str = "2026-12-21";
+/// 2026-12-21T00:00:00Z. A wall clock before the reviewed release cannot
 /// establish that the floor is current and must fail closed just like an
 /// expired review.
-pub const SECURITY_FLOOR_PUBLISHED_UNIX_SECONDS: u64 = 1_793_232_000;
+pub const SECURITY_FLOOR_PUBLISHED_UNIX_SECONDS: u64 = 1_797_811_200;
 pub const SECURITY_FLOOR_SOURCE_URL: &str =
     "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-relnotes-security";
 /// Microsoft's first-party update catalog proves the exact reviewed WebView2
@@ -41,21 +41,21 @@ pub const SECURITY_FLOOR_SOURCE_URL: &str =
 /// establish the security release; this independent source establishes that
 /// the corresponding supported WebView2 artifacts actually exist.
 pub const RUNTIME_AVAILABILITY_SOURCE_URL: &str =
-    "https://www.catalog.update.microsoft.com/Search.aspx?q=Microsoft+WebView2+Runtime+156.0.4314.56";
+    "https://www.catalog.update.microsoft.com/Search.aspx?q=Microsoft+WebView2+Runtime+159.0.4402.78";
 
 /// Newest Stable security release included in this review. It is intentionally
 /// separate from the hard floor: falling behind by one serviced patch produces
 /// an actionable advisory rather than a wall-clock or latest-version kill
 /// switch.
-pub const LATEST_REVIEWED: WebView2Version = WebView2Version::stable(157, 0, 4341, 42);
-pub const LATEST_REVIEWED_TEXT: &str = "157.0.4341.42";
-pub const LATEST_REVIEWED_PUBLISHED_ON: &str = "2026-11-05";
-/// 2026-11-05T00:00:00Z.
-pub const LATEST_REVIEWED_PUBLISHED_UNIX_SECONDS: u64 = 1_793_836_800;
+pub const LATEST_REVIEWED: WebView2Version = WebView2Version::stable(159, 0, 4402, 78);
+pub const LATEST_REVIEWED_TEXT: &str = "159.0.4402.78";
+pub const LATEST_REVIEWED_PUBLISHED_ON: &str = "2026-12-21";
+/// 2026-12-21T00:00:00Z.
+pub const LATEST_REVIEWED_PUBLISHED_UNIX_SECONDS: u64 = 1_797_811_200;
 /// First-party Stable-channel release evidence for [`LATEST_REVIEWED`].
 pub const LATEST_REVIEWED_SOURCE_URL: &str =
     "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-relnote-stable-channel";
-pub const REVIEWED_STABLE_MAJOR: u32 = 157;
+pub const REVIEWED_STABLE_MAJOR: u32 = 159;
 
 /// On October 6 Microsoft posted that it is working on a security fix for
 /// recent Chromium fixes, a day after Stable 154.0.4258.62. The October 24
@@ -69,20 +69,16 @@ pub const PRODUCTION_RELEASE_BLOCKED_ON_OUTSTANDING_VENDOR_FIX: bool = false;
 /// 2026-10-06T00:00:00Z, the date of Microsoft's pending-fix notice.
 pub const OUTSTANDING_VENDOR_FIX_NOTICE_UNIX_SECONDS: u64 = 1_791_244_800;
 pub const OUTSTANDING_VENDOR_FIX_NOTICE_ON: &str = "2026-10-06";
-pub const OUTSTANDING_VENDOR_FIX_REVIEWED_ON: &str = "2026-11-10";
+pub const OUTSTANDING_VENDOR_FIX_REVIEWED_ON: &str = "2026-12-26";
 pub const OUTSTANDING_VENDOR_FIX_SOURCE_URL: &str = SECURITY_FLOOR_SOURCE_URL;
 
 /// The last UTC date on which CI may accept this review without an update.
-// Reviewed 2026-11-10: the security and Stable notes list 157.0.4341.42
-// (November 5), with no pending-fix notice or published critical/exploited CVE.
-// The WebView2 release index lists that runtime on November 6:
-// https://learn.microsoft.com/en-us/microsoft-edge/webview2/release-notes/runtime/
-// Keep the catalog-backed floor from the November 2 review; recommend Stable
-// 157 without changing admission or claiming native qualification.
-// Floor evidence: docs/windows-webview2-security-review-2026-11-02.md.
-pub const SECURITY_FLOOR_REVIEW_BY: &str = "2026-11-17";
-/// 2026-11-18T00:00:00Z. The human-readable review date above is inclusive.
-pub const SECURITY_FLOOR_REVIEW_DEADLINE_EXCLUSIVE_UNIX_SECONDS: u64 = 1_794_960_000;
+// On December 26 the latest Stable security release also had WebView2
+// packages for x86, x64 and ARM64 in the Update Catalog. The security notes
+// listed no pending Stable fix after the December 21 update.
+pub const SECURITY_FLOOR_REVIEW_BY: &str = "2027-01-02";
+/// 2027-01-03T00:00:00Z. The human-readable review date above is inclusive.
+pub const SECURITY_FLOOR_REVIEW_DEADLINE_EXCLUSIVE_UNIX_SECONDS: u64 = 1_798_934_400;
 
 /// Loader/debugger environment variables that can replace the selected
 /// runtime or UDF, change channel selection, append browser flags (including
@@ -702,10 +698,38 @@ mod tests {
             admit_runtime("156.0.4314.42 beta"),
             Err(AdmissionError::PreviewChannel(Channel::Beta))
         );
+        assert_eq!(
+            assess_runtime("160.0.0.0 canary", OVERDUE),
+            Err(AdmissionError::PreviewChannel(Channel::Canary))
+        );
         assert!(matches!(
             admit_runtime("not-a-version"),
             Err(AdmissionError::InvalidVersion(_))
         ));
+    }
+
+    #[test]
+    fn review_grace_preserves_the_update_advisory_below_the_floor() {
+        let version = WebView2Version::stable(159, 0, 4402, 77);
+        let mut expected =
+            RuntimeSecurityAdvisories::from_advisory(RuntimeSecurityAdvisory::update_recommended(
+                RuntimeSecurityUpdateTarget::BrowserRuntime,
+            ));
+        for now in [
+            SECURITY_FLOOR_REVIEW_DEADLINE_EXCLUSIVE_UNIX_SECONDS,
+            OVERDUE - 1,
+        ] {
+            assert!(!production_release_security_is_current(now));
+            assert_eq!(
+                assess_runtime("159.0.4402.77", now),
+                Ok((version, expected))
+            );
+        }
+        expected.insert(RuntimeSecurityAdvisory::review_overdue());
+        assert_eq!(
+            assess_runtime("159.0.4402.77", OVERDUE),
+            Ok((version, expected))
+        );
     }
 
     #[test]
@@ -727,19 +751,19 @@ mod tests {
     }
 
     #[test]
-    fn november_security_review_covers_release_and_recommends_stable_157() {
-        let reviewed_at = 1_794_268_800; // 2026-11-10T00:00:00Z.
+    fn december_security_review_covers_stable_159() {
+        let reviewed_at = 1_798_243_200; // 2026-12-26T00:00:00Z.
         assert!(production_release_security_is_current(reviewed_at));
-        assert!(security_floor_review_is_current(1_794_959_999));
-        assert!(!security_floor_review_is_current(1_794_960_000));
+        assert!(security_floor_review_is_current(1_798_934_399));
+        assert!(!security_floor_review_is_current(1_798_934_400));
         assert_eq!(
-            assess_runtime("157.0.4341.42", reviewed_at),
+            assess_runtime("159.0.4402.78", reviewed_at),
             Ok((
-                WebView2Version::stable(157, 0, 4341, 42),
+                WebView2Version::stable(159, 0, 4402, 78),
                 RuntimeSecurityAdvisories::new(),
             ))
         );
-        let (_, previous) = assess_runtime("156.0.4314.58", reviewed_at).unwrap();
+        let (_, previous) = assess_runtime("159.0.4402.72", reviewed_at).unwrap();
         assert_eq!(
             previous,
             RuntimeSecurityAdvisories::from_advisory(RuntimeSecurityAdvisory::update_recommended(
@@ -766,9 +790,9 @@ mod tests {
             Ok((LATEST_REVIEWED, RuntimeSecurityAdvisories::new()))
         );
         assert_eq!(
-            assess_runtime("158.0.0.0", LATEST_REVIEWED_PUBLISHED_UNIX_SECONDS),
+            assess_runtime("160.0.0.0", LATEST_REVIEWED_PUBLISHED_UNIX_SECONDS),
             Ok((
-                WebView2Version::stable(158, 0, 0, 0),
+                WebView2Version::stable(160, 0, 0, 0),
                 RuntimeSecurityAdvisories::from_advisory(
                     RuntimeSecurityAdvisory::unreviewed_runtime(),
                 )
@@ -782,7 +806,7 @@ mod tests {
             ))
         );
 
-        let (_, combined) = assess_runtime("158.0.0.0", OVERDUE).unwrap();
+        let (_, combined) = assess_runtime("160.0.0.0", OVERDUE).unwrap();
         assert!(combined.contains(RuntimeSecurityAdvisory::review_overdue()));
         assert!(combined.contains(RuntimeSecurityAdvisory::unreviewed_runtime()));
     }
@@ -804,9 +828,9 @@ mod tests {
     #[test]
     fn the_previous_stable_release_recommends_an_update() {
         assert_eq!(
-            assess_runtime("155.0.4283.62", LATEST_REVIEWED_PUBLISHED_UNIX_SECONDS),
+            assess_runtime("158.0.4370.61", LATEST_REVIEWED_PUBLISHED_UNIX_SECONDS),
             Ok((
-                WebView2Version::stable(155, 0, 4283, 62),
+                WebView2Version::stable(158, 0, 4370, 61),
                 RuntimeSecurityAdvisories::from_advisory(
                     RuntimeSecurityAdvisory::update_recommended(
                         RuntimeSecurityUpdateTarget::BrowserRuntime,
