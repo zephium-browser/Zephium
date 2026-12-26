@@ -546,6 +546,8 @@ export class TaskSession {
   showTrash(trashed: boolean) {
     if (this.trash === trashed) return;
     this.trash = trashed;
+    this.items = [];
+    this.next = null;
     if (this.#active) void this.reload(false, true);
   }
 

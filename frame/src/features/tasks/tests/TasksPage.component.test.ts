@@ -409,3 +409,17 @@ test("lists, priorities and subtasks form a persistent task workflow", async () 
   expect(session.rows.find((row) => row.id === id)?.priority).toBe("high");
   expect(session.rows.find((row) => row.id === id)?.stepDone).toBe(1);
 });
+
+test("Trash keeps task properties read-only and allows restoring the task", async () => {
+  nextProfile();
+  const session = taskSession(native.profile, "page");
+  const id = await session.create({ title: "Archived task" });
+  await session.setTrashed(id!, true);
+  setPageView({ scope: "all", trashed: true, board: false, list: null }, native.profile);
+  const screen = await render(PageHost);
+  await screen.getByRole("button", { name: "Archived task", exact: true }).click();
+  for (const name of ["Status", "Duration", "List", "Priority"]) {
+    await expect.element(screen.getByRole("button", { name, exact: true })).toBeDisabled();
+  }
+  await expect.element(screen.getByRole("button", { name: "Restore", exact: true })).toBeEnabled();
+});
