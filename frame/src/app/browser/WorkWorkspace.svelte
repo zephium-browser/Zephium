@@ -9,6 +9,7 @@
   import { commands } from "$shared/ipc/bindings";
   import LazyView from "$shared/ui/LazyView";
   import * as m from "$shared/i18n/messages";
+  import WorkTools from "./WorkTools.svelte";
   let session = $state.raw<WorkEnvironmentSession | null>(null);
   let navigationError = $state(false);
   // Tab state changes with every page load in any tab; the session follows
@@ -80,6 +81,7 @@
             onnewtab={() => void browse()}
           />{/snippet}</LazyView
       >
+      <WorkTools profile={owner.profile} />
     {/key}{:else}<p>{m.work_regular_profile()}</p>{/if}
   {#if navigationError || surface.navigationFailed()}<p class="navigation-error" role="status">
       {m.work_env_navigation_failed()}
