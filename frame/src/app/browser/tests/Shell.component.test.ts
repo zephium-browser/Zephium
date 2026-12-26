@@ -6,12 +6,14 @@ import { flushSync } from "svelte";
 import type { SidebarNodeView } from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { tabFixture, revision, spaceFixture } from "$shared/testing/fixtures";
+import { hiding } from "$domain/blocker";
 import { tabs } from "$domain/tabs";
 import { surface } from "$domain/surface";
 import Shell from "../Shell.svelte";
 
 const native = vi.hoisted(() => ({
   activate: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
+  picker: vi.fn<typeof import("$shared/ipc/bindings").commands.blockerPicker>(),
 }));
 
 // The new tab is drawn here as on macOS; NewTabMaterial covers Windows' caption band.
@@ -28,10 +30,12 @@ vi.mock("$shared/ipc/bindings", async () => {
     },
     tabsBootstrap: async () => {},
     tabsActivate: native.activate,
+    blockerPicker: native.picker,
     sidebarSetHidden: async () => {},
   });
 });
 afterEach(() => {
+  hiding.finish();
   surface.dispose();
   tabs.dispose();
   vi.clearAllMocks();
@@ -123,6 +127,28 @@ test("Settings takes the whole column and returns to the same web tab", async ()
   expect(screen.container.querySelector<HTMLInputElement>("[data-zephium-address]")?.value).toBe(
     "example.com",
   );
+});
+
+test("Settings cancels a picker whose start reply is still pending", async () => {
+  await surface.init();
+  await tabs.init();
+  const screen = await render(Shell);
+  const site = {
+    profile: "profile",
+    tab: "tab",
+    site: "example.com",
+    revision: "0000000000000001",
+  };
+  let answer!: (result: Awaited<ReturnType<typeof native.picker>>) => void;
+  native.picker.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  native.picker.mockResolvedValueOnce({ status: "ok", data: null });
+  const pending = hiding.start(site);
+  emitNativeEvent("uiCommand", "browser.settings");
+  expect(screen.container.querySelector('[data-zephium-surface="settings"]')).not.toBeNull();
+  answer({ status: "ok", data: { active: true, session: "late", selection: null } });
+  expect(await pending).toBe(false);
+  expect(hiding.isActive()).toBe(false);
+  expect(native.picker).toHaveBeenLastCalledWith(site, { kind: "stop", session: "late" });
 });
 
 test("Work keeps the column as the rail of tabs, and a tab chosen there opens over the canvas", async () => {

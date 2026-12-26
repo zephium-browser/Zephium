@@ -10,7 +10,7 @@ const picker = vi.hoisted(() => {
 vi.mock("$domain/blocker", () => ({
   blocker: {},
   blockerSites: {},
-  hiding: { isActive: () => true, finish: picker.finish },
+  hiding: { isActive: () => true, episode: () => 1, finish: picker.finish },
 }));
 vi.mock("$domain/tabs", () => ({
   tabs: { activeId: () => "tab", activeTab: () => ({ url: "https://example.com/" }) },

@@ -240,6 +240,10 @@
     releaseSplit?.();
   });
   let inWork = $derived(browserPage.currentPage() === "work");
+  $effect(() => {
+    // A pending picker has no mounted HidingSession to clean it up yet.
+    if (browserPage.currentPage() === "settings") untrack(hiding.finish);
+  });
   // Settings stands beside the rail the way a tool panel does.
   let paneled = $derived(
     toolHost.activeTool() !== null || browserPage.currentPage() === "settings",
