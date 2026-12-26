@@ -6,9 +6,11 @@ import "$styles/global.css";
 import type { ItemsState, SidebarNodeView, TabView } from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, spaceFixture, tabFixture } from "$shared/testing/fixtures";
+import { dismiss, notice, show } from "$session/notice.svelte";
 import { tabs } from "$domain/tabs";
 import TabList from "../components/TabList.svelte";
 import SidebarBody from "../components/SidebarBody.svelte";
+import { loadSelectionBar } from "../components/selection-view";
 import { sidebarTree } from "../lib/sidebar-model";
 
 const native = vi.hoisted(() => ({
@@ -36,9 +38,16 @@ vi.mock("$shared/ipc/bindings", async () => {
     swipeRegion: async () => false,
   });
 });
+vi.mock("../components/selection-view", async (original) => {
+  const view = await original<typeof import("../components/selection-view")>();
+  return { loadSelectionBar: vi.fn(view.loadSelectionBar) };
+});
 
 afterEach(() => {
   tabs.dispose();
+  const current = notice();
+  if (current) dismiss(current.id);
+  vi.mocked(loadSelectionBar).mockReset();
   vi.clearAllMocks();
 });
 
@@ -314,9 +323,9 @@ test("Essentials and Mute use only eligible targets and Unmute follows the proje
 test("Move to space sends every selected ID to the chosen space", async () => {
   const { click, screen } = await list();
   click("b", { ctrlKey: true });
-  const picker = screen
-    .getByRole("combobox", { name: "Move to Space" })
-    .element() as HTMLSelectElement;
+  const move = screen.getByRole("combobox", { name: "Move to Space" });
+  await expect.element(move).toBeInTheDocument();
+  const picker = move.element() as HTMLSelectElement;
   expect([...picker.options].map((option) => option.value)).toEqual(["", "work"]);
   picker.value = "work";
   picker.dispatchEvent(new Event("change", { bubbles: true }));
@@ -461,8 +470,131 @@ test("Remove from Essentials follows the authoritative section for every selecte
     ]);
 });
 
+test("bulk actions wait for two rows and drop a load from the previous space", async () => {
+  let finish!: () => void;
+  const loading = new Promise<void>((resolve) => (finish = resolve)).then(
+    () => import("../components/TabSelectionBar.svelte"),
+  );
+  vi.mocked(loadSelectionBar).mockReturnValueOnce(loading);
+  const { click, screen, publish } = await list();
+  click("b");
+  expect(loadSelectionBar).not.toHaveBeenCalled();
+  click("c", { shiftKey: true });
+  await expect.element(screen.getByRole("status")).toHaveTextContent("2 tabs selected");
+  expect(loadSelectionBar).toHaveBeenCalledOnce();
+  publish({ active_space_id: "work" });
+  finish();
+  await loading;
+  flushSync();
+  expect(screen.container.querySelector(".selection-bar")).toBeNull();
+  expect(native.close).not.toHaveBeenCalled();
+
+  click("d", { ctrlKey: true });
+  await screen.getByRole("button", { name: "Close selected tabs" }).click();
+  expect(native.close.mock.calls).toEqual([["a"], ["d"]]);
+});
+
+test("bulk actions can retry a failed load without repeating the selection", async () => {
+  vi.mocked(loadSelectionBar).mockRejectedValueOnce(new Error("load failed"));
+  const { click, screen, selected } = await list();
+  click("b", { ctrlKey: true });
+  await expect.element(screen.getByRole("alert")).toBeVisible();
+  expect(selected()).toEqual(["a", "b"]);
+  await screen.getByRole("button", { name: "Try again" }).click();
+  await expect.element(screen.getByRole("button", { name: "Close selected tabs" })).toBeVisible();
+  expect(native.close).not.toHaveBeenCalled();
+  expect(loadSelectionBar).toHaveBeenCalledTimes(2);
+});
+
+test("bulk actions stay busy after clearing and reselecting rows in the same space", async () => {
+  const { click, screen } = await list();
+  const close = screen.getByRole("button", { name: "Close selected tabs" });
+  const finish = holdNextClose();
+  click("b", { ctrlKey: true });
+  await close.click();
+  await screen.getByRole("button", { name: "Clear tab selection" }).click();
+  click("c", { ctrlKey: true });
+  await expect.element(close).toBeDisabled();
+  finish(true);
+  await expect.element(close).toBeEnabled();
+  expect(native.close.mock.calls).toEqual([["a"], ["b"]]);
+});
+
+function holdNextClose() {
+  let finish!: (accepted: boolean) => void;
+  native.close.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = (accepted) => resolve({ accepted, operation_id: null });
+    }),
+  );
+  return finish;
+}
+
+test("returning to a space starts a new batch even if the old one is still waiting", async () => {
+  const { click, screen, publish } = await list();
+  const close = screen.getByRole("button", { name: "Close selected tabs" });
+  const first = holdNextClose();
+  click("b", { ctrlKey: true });
+  await close.click();
+  await expect.element(close).toBeDisabled();
+
+  publish({ active_space_id: "work" });
+  publish({ active_space_id: "home" });
+  click("b", { ctrlKey: true });
+  await expect.element(close).toBeVisible();
+  expect(close.element().matches(":disabled")).toBe(false);
+  const second = holdNextClose();
+  await close.click();
+  await expect.element(close).toBeDisabled();
+
+  first(false);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(notice()).toBeNull();
+  await expect.element(close).toBeDisabled();
+  second(true);
+  await expect.element(close).toBeEnabled();
+  expect(native.close.mock.calls).toEqual([["a"], ["b"], ["a"], ["b"]]);
+});
+
+test("a profile switch during dispatch stops the remaining closes, even with shared IDs", async () => {
+  const { click, screen, publish } = await list();
+  native.close.mockImplementationOnce(async () => {
+    publish({ profile: { id: "p2", name: "Work", kind: "default" } });
+    return { accepted: true, operation_id: null };
+  });
+  click("c", { shiftKey: true });
+  await screen.getByRole("button", { name: "Close selected tabs" }).click();
+  expect(native.close.mock.calls).toEqual([["a"]]);
+  expect(notice()).toBeNull();
+});
+
+test.each(["profile", "unmount"])(
+  "a late close after %s leaves the current notice alone",
+  async (change) => {
+    const { click, screen, publish } = await list();
+    const finish = holdNextClose();
+    click("b", { ctrlKey: true });
+    await screen.getByRole("button", { name: "Close selected tabs" }).click();
+    if (change === "profile") publish({ profile: { id: "p2", name: "Work", kind: "default" } });
+    else await screen.unmount();
+    show("Link copied");
+    finish(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(notice()?.text).toBe("Link copied");
+  },
+);
+
+test("a failed batch in the same space is still reported after the rows disappear", async () => {
+  const { click, screen, publish } = await list();
+  const finish = holdNextClose();
+  click("b", { ctrlKey: true });
+  await screen.getByRole("button", { name: "Close selected tabs" }).click();
+  publish({ tabs: [] });
+  finish(false);
+  await expect.poll(() => notice()?.text).toContain("Could not apply an action");
+});
+
 test("a rejected close does not prevent closing the other selected tabs", async () => {
-  const { notice } = await import("$session/notice.svelte");
   const { click, screen } = await list();
   native.close.mockRejectedValueOnce(new Error("transport"));
   click("b", { ctrlKey: true });

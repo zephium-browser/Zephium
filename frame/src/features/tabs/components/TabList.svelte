@@ -75,10 +75,10 @@
     if (!current) return;
     const scope = JSON.stringify([tabs.profile()?.id, tabs.activeSpaceId()]);
     const order = rangeOrder ?? visibleOrder;
-    const ids = tabs.tabs().flatMap((tab) => (order.includes(tab.id) ? [tab.id] : []));
+    const open = tabs.tabs();
     const split = splitting;
     untrack(() => {
-      current.reconcile(scope, ids);
+      current.reconcile(scope, order, open);
       if (split) current.clear();
     });
   });

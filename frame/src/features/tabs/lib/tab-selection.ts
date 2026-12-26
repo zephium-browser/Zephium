@@ -1,3 +1,5 @@
+import type { TabView } from "$shared/ipc/bindings";
+
 export type TabSelectionState = {
   readonly ids: readonly string[];
   readonly anchor: string | null;
@@ -49,8 +51,19 @@ export function rangeSelection(
 
 export function pruneSelection(
   state: TabSelectionState,
-  available: ReadonlySet<string>,
+  order: readonly string[],
+  open: readonly Pick<TabView, "id">[],
 ): TabSelectionState {
+  if (state.ids.length === 0) {
+    const { anchor } = state;
+    return anchor === null || (order.includes(anchor) && open.some((tab) => tab.id === anchor))
+      ? state
+      : emptySelection();
+  }
+
+  const visible = new Set(order);
+  const available = new Set<string>();
+  for (const tab of open) if (visible.has(tab.id)) available.add(tab.id);
   const ids = state.ids.filter((id) => available.has(id));
   const anchor = state.anchor !== null && available.has(state.anchor) ? state.anchor : null;
   return ids.length === state.ids.length && anchor === state.anchor ? state : { ids, anchor };
