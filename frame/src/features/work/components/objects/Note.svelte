@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import * as m from "$shared/i18n/messages";
+  import { isComposing } from "$shared/lib/keyboard";
   import type { NoteView, ObjectActions } from "../../lib/board/types";
   import Inline from "./Inline.svelte";
   import { noteBlocks } from "./markdown";
@@ -42,10 +43,13 @@
       oninput={grow}
       onblur={end}
       onkeydown={(event) => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          field?.blur();
+        if (event.key !== "Escape") return;
+        if (isComposing(event)) {
+          event.stopPropagation();
+          return;
         }
+        event.preventDefault();
+        field?.blur();
       }}></textarea>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
