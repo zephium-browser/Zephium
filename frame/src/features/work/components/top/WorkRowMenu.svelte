@@ -1,48 +1,35 @@
 <script lang="ts">
   import { DropdownMenu } from "bits-ui";
-  import type { Snippet } from "svelte";
   import Icon from "$shared/ui/Icon";
   import { Archive01Icon, ArrowReloadHorizontalIcon, PencilEdit02Icon } from "../../lib/icons";
   import * as m from "$shared/i18n/messages";
   import "$shared/ui/Menu/popover.css";
 
   let {
+    point,
     archived,
-    disabled = false,
-    children,
     onrename,
     onarchive,
     onrestore,
+    onclose,
   }: {
+    point: { x: number; y: number; trigger: HTMLButtonElement };
     archived: boolean;
-    disabled?: boolean;
-    /** The row; it gets the menu's opener for its own options button. */
-    children: Snippet<[(x: number, y: number) => void]>;
     onrename: () => void;
     onarchive: () => void;
     onrestore: () => void;
+    onclose: () => void;
   } = $props();
-  let open = $state(false);
-  let point = { x: 0, y: 0 };
+  let escaped = false;
   const anchor = { getBoundingClientRect: () => new DOMRect(point.x, point.y, 0, 0) };
-  function openAt(x: number, y: number) {
-    if (disabled) return;
-    point = { x, y };
-    open = true;
-  }
 </script>
 
-<div
-  class="row-trigger"
-  role="presentation"
-  oncontextmenu={(event) => {
-    event.preventDefault();
-    openAt(event.clientX, event.clientY);
+<DropdownMenu.Root
+  open
+  onOpenChange={(open) => {
+    if (!open) onclose();
   }}
 >
-  {@render children(openAt)}
-</div>
-<DropdownMenu.Root bind:open>
   <DropdownMenu.Portal>
     <DropdownMenu.Content
       class="ui-menu"
@@ -51,7 +38,11 @@
       align="start"
       sideOffset={2}
       collisionPadding={10}
-      onCloseAutoFocus={(event) => event.preventDefault()}
+      onEscapeKeydown={() => (escaped = true)}
+      onCloseAutoFocus={(event) => {
+        event.preventDefault();
+        if (escaped) point.trigger.focus({ preventScroll: true });
+      }}
     >
       <DropdownMenu.Item class="ui-menu-item" onSelect={onrename}>
         <span class="ui-menu-icon" aria-hidden="true"
@@ -74,9 +65,3 @@
     </DropdownMenu.Content>
   </DropdownMenu.Portal>
 </DropdownMenu.Root>
-
-<style>
-  .row-trigger {
-    display: contents;
-  }
-</style>
