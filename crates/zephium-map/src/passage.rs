@@ -289,28 +289,32 @@ fn blocks<'a>(page: usize, doc: &'a Doc, terms: &BTreeMap<String, usize>) -> Vec
             continue;
         }
 
+        const ANCILLARY: &[&str] = &[
+            "see also",
+            "comments",
+            "references",
+            "citations",
+            "contents",
+            "table of contents",
+            "further reading",
+            "external links",
+        ];
+        const EXCERPT_PREFIXES: &[&str] = &[
+            "main article:",
+            "see also:",
+            "for other uses",
+            "this article is about",
+        ];
         let ancillary = |s: &str| {
-            matches!(
-                s.trim().trim_end_matches(':').to_ascii_lowercase().as_str(),
-                "see also"
-                    | "comments"
-                    | "references"
-                    | "citations"
-                    | "contents"
-                    | "table of contents"
-                    | "further reading"
-                    | "external links"
-            )
+            let trimmed = s.trim().trim_end_matches(':');
+            ANCILLARY.iter().any(|&a| trimmed.eq_ignore_ascii_case(a))
         };
         if path.iter().any(|(_, h, _)| ancillary(&nodes[*h].text))
-            || [
-                "main article:",
-                "see also:",
-                "for other uses",
-                "this article is about",
-            ]
-            .iter()
-            .any(|s| excerpt.to_ascii_lowercase().starts_with(s))
+            || EXCERPT_PREFIXES.iter().any(|s| {
+                excerpt
+                    .get(..s.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(s))
+            })
         {
             continue;
         }

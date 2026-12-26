@@ -114,9 +114,10 @@ pub async fn fetch(routes: &RouteSource, raw: &str) -> Result<YoutubeDetails, Pu
         .and_then(|id| oembed_url(&id))
         .ok_or(PublicAssetError::InvalidUrl)?;
     with_direct_route(routes, async {
-        let client = lookup_client(PublicRoute::Direct, TIMEOUT)?;
+        let client = lookup_client(PublicRoute::Direct)?;
         let response = client
             .get(endpoint)
+            .timeout(TIMEOUT)
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .await
