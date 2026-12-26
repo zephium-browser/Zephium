@@ -4,7 +4,7 @@
   import { preferences } from "$domain/preferences";
   import Button from "$shared/ui/Button";
   import Field from "$shared/ui/Field";
-  import SettingsRow from "$shared/ui/SettingsRow";
+  import PreferenceRow from "./PreferenceRow.svelte";
 
   let draft = $state(untrack(() => preferences.value("tabs.home")));
   let editing = $state(false);
@@ -17,6 +17,7 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
+    if (preferences.saving()) return;
     const submitted = draft;
     await preferences.set("tabs.home", submitted.trim());
     if (draft !== submitted) return;
@@ -25,11 +26,7 @@
   }
 </script>
 
-<SettingsRow
-  settingId="general.home"
-  title={m.pref_general_home()}
-  description={m.pref_general_home_help()}
->
+<PreferenceRow id="general.home" preference="tabs.home">
   <form onsubmit={save}>
     <Field
       label={m.pref_general_home()}
@@ -51,7 +48,7 @@
       {m.search_save()}
     </Button>
   </form>
-</SettingsRow>
+</PreferenceRow>
 
 <style>
   form {

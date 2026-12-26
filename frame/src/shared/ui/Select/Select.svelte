@@ -141,6 +141,7 @@
               value={option.value}
               label={option.label}
               disabled={option.disabled}
+              aria-disabled={option.disabled || undefined}
               onpointerup={(event) => {
                 if (travelled(event)) pressed = null;
                 else event.preventDefault();
