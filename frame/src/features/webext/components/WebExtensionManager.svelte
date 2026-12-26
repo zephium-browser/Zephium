@@ -67,7 +67,7 @@
         {m.webext_installed()} <span class="count">{extensions.length}</span>
       </h2>
       <ul class="group">
-        {#each extensions as extension (extension.id)}
+        {#each extensions as extension (`${extension.profile_id}:${extension.install_id}`)}
           <ExtensionRow {extension} />
         {/each}
       </ul>
