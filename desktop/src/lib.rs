@@ -11124,6 +11124,25 @@ mod tests {
     }
 
     #[test]
+    fn privileged_webview2_disables_host_objects_but_keeps_message_ipc() {
+        let policy = include_str!("platform/windows.rs")
+            .split_once("pub fn harden_privileged(")
+            .unwrap()
+            .1
+            .split_once("fn require<")
+            .unwrap()
+            .0;
+        let (_, after_disable) = policy
+            .split_once("SetAreHostObjectsAllowed(false)?")
+            .unwrap();
+        let (_, after_read) = after_disable
+            .split_once("AreHostObjectsAllowed(&mut host_objects_allowed)?")
+            .unwrap();
+        assert!(after_read.contains("if host_objects_allowed.as_bool()"));
+        assert!(!policy.contains("SetIsWebMessageEnabled(false)"));
+    }
+
+    #[test]
     fn privileged_webview2_autofill_surfaces_are_read_back_disabled() {
         let source = include_str!("platform/windows.rs");
         let policy = source

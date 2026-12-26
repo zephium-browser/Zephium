@@ -324,6 +324,18 @@ pub fn harden_privileged(
                 ));
             }
             let settings = core.Settings()?;
+            // Wry uses web messages for IPC. Chrome needs no JavaScript access
+            // to native COM objects, even if one is registered later.
+            settings.SetAreHostObjectsAllowed(false)?;
+            let mut host_objects_allowed = BOOL::from(true);
+            settings.AreHostObjectsAllowed(&mut host_objects_allowed)?;
+            if host_objects_allowed.as_bool() {
+                return Err(windows::core::Error::new(
+                    windows::Win32::Foundation::E_ACCESSDENIED,
+                    "privileged WebView2 host objects remained enabled",
+                )
+                .into());
+            }
             settings.SetAreDefaultScriptDialogsEnabled(false)?;
             settings.SetAreDefaultContextMenusEnabled(false)?;
             // Privileged chrome has no reason to invoke WebView2's browser UI

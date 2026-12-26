@@ -1497,7 +1497,9 @@ These inherited properties must not be overstated:
 - Raw persistent and private-content controllers use profile-specific WebView2
   contexts; the privileged Tauri user-data folder is not reused by raw content.
 - The main and panel are InPrivate and use distinct UDFs inside a fresh per-run
-  generation. Native hardening requires Environment7 and Environment10, verifies that
+  generation. Privileged views require WebView2 to confirm that host objects are
+  disabled. Wry uses web messages for IPC and needs no JavaScript access to COM objects.
+  Native hardening requires Environment7 and Environment10, verifies that
   each environment's
   reported UDF canonically equals its assigned direct (non-reparse-point) directory,
   admits that environment's own browser-version string, disables default script dialogs
