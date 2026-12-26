@@ -13,7 +13,13 @@
     session,
     row,
     taken,
-  }: { session: ConnectionsSession; row: WorkServerRowV1; taken: readonly string[] } = $props();
+    setting,
+  }: {
+    session: ConnectionsSession;
+    row: WorkServerRowV1;
+    taken: readonly string[];
+    setting?: string | null;
+  } = $props();
 
   const server = $derived(row.server);
   const id = $derived(server.id);
@@ -71,7 +77,7 @@
   }
 </script>
 
-<div class="server-row" data-off={!server.enabled}>
+<div class="server-row" data-setting={setting} data-off={!server.enabled}>
   <div class="head">
     <span class="tile" aria-hidden="true"
       ><Icon icon={serviceMark(serverKey(server))} size={17} strokeWidth={1.5} /></span

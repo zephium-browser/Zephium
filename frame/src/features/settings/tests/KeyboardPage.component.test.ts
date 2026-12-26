@@ -152,3 +152,68 @@ test("composition keys leave shortcut recording active", async () => {
   await userEvent.keyboard("{Meta>}k{/Meta}");
   expect(native.bind).toHaveBeenLastCalledWith("tab.close", "Cmd+KeyK", false);
 });
+
+test.each(["refused", "rejected"])(
+  "a %s restore keeps custom keys visible and can be retried",
+  async (failure) => {
+    if (failure === "refused") native.reset.mockResolvedValueOnce(false);
+    else native.reset.mockRejectedValueOnce(new Error("unavailable"));
+    const screen = await render(KeyboardPage);
+    const restore = screen.getByRole("button", { name: "Restore default shortcuts" });
+    const print = screen.getByRole("button", { name: /Change the shortcut for Print/ });
+
+    await restore.click();
+    expect(native.reset).toHaveBeenLastCalledWith(null);
+    await expect
+      .element(screen.getByRole("alert"))
+      .toHaveTextContent("Couldn't restore default shortcuts. Try again.");
+    await expect.element(print).toHaveTextContent("⇧⌘P");
+    await expect.element(restore).toBeEnabled();
+
+    native.reset.mockResolvedValueOnce(true);
+    native.entries.mockResolvedValueOnce([entry("page.print", "Print…", "Cmd+P")]);
+    await restore.click();
+    await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+    await expect.element(print).toHaveTextContent("⌘P");
+    await expect.element(print).not.toHaveTextContent("⇧");
+    await expect.element(restore).toBeDisabled();
+  },
+);
+
+test("restoring defaults stops recording and waits before accepting another change", async () => {
+  let finish!: (ok: boolean) => void;
+  native.reset.mockReturnValueOnce(new Promise<boolean>((resolve) => (finish = resolve)));
+  const screen = await render(KeyboardPage);
+  const close = screen.getByRole("button", { name: "Change the shortcut for Close tab" });
+  const restore = screen.getByRole("button", { name: "Restore default shortcuts" });
+  const reset = screen.getByRole("button", { name: "Reset" });
+
+  await close.click();
+  await restore.click();
+  expect(native.record.mock.calls).toEqual([[true], [false]]);
+  await expect.element(close).toHaveAttribute("aria-pressed", "false");
+  await expect.element(close).toBeDisabled();
+  await expect.element(restore).toBeDisabled();
+  await expect.element(reset).toBeDisabled();
+  await userEvent.keyboard("{Meta>}k{/Meta}");
+  expect(native.bind).not.toHaveBeenCalled();
+  finish(false);
+  await expect.element(close).toBeEnabled();
+  await expect.element(restore).toBeEnabled();
+  await expect.element(reset).toBeEnabled();
+});
+
+test("a shortcut that could not be saved keeps its old keys", async () => {
+  let finish!: (outcome: { kind: "unavailable" }) => void;
+  native.bind.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  const screen = await render(KeyboardPage);
+  const close = screen.getByRole("button", { name: "Change the shortcut for Close tab" });
+  const restore = screen.getByRole("button", { name: "Restore default shortcuts" });
+  await close.click();
+  await userEvent.keyboard("{Meta>}k{/Meta}");
+  await expect.element(restore).toBeDisabled();
+  finish({ kind: "unavailable" });
+  await expect.element(screen.getByText("Couldn't save the shortcut. Try again.")).toBeVisible();
+  await expect.element(close).toHaveTextContent("⌘W");
+  await expect.element(restore).toBeEnabled();
+});

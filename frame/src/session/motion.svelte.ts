@@ -22,6 +22,11 @@ export function reveal() {
   launched = true;
   clearTimeout(fallback);
   if (launch !== "armed") return;
+  // The saved preference arrives after the sidebar is armed.
+  if (reducedMotion()) {
+    launch = "idle";
+    return;
+  }
   launch = "running";
   // Held until the cascade's last beat has landed: 14 beats of 20ms, then a
   // page-length settle. Clearing it earlier would cut rows off mid-rise.

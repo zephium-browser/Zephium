@@ -36,6 +36,28 @@ pub(super) struct SearchState {
     pub(super) generation: u64,
 }
 
+impl SearchState {
+    pub(super) fn load(store: &dyn zephium_core::ports::store::Store) -> Self {
+        Self {
+            shortcuts: store
+                .app_setting("search.shortcuts")
+                .as_deref()
+                .and_then(zephium_core::search::ShortcutRegistry::from_setting)
+                .unwrap_or_default(),
+            custom_url: store.app_setting("search.custom-url").unwrap_or_default(),
+            engine: store
+                .app_setting("search.engine")
+                .as_deref()
+                .and_then(zephium_core::search::SearchEngine::from_id)
+                .unwrap_or_default(),
+            include_history: store
+                .app_setting("search.history")
+                .is_none_or(|value| value != "false"),
+            ..Self::default()
+        }
+    }
+}
+
 impl Shell {
     fn publish_search(&mut self, mut results: SearchResults) {
         results.shortcut = (scoped_query(&results.query).0 == SearchScope::All)

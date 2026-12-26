@@ -9,6 +9,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 it("holds the cascade until the window is revealed, then runs it once", async () => {
@@ -26,8 +27,23 @@ it("never leaves rows held when the reveal does not come", async () => {
   const launch = await import("../motion.svelte");
   expect(launch.launchState()).toBe("armed");
   vi.advanceTimersByTime(2500);
+  launch.reveal();
   expect(launch.launchState()).toBe("idle");
+  expect(vi.getTimerCount()).toBe(0);
 });
+
+it.each(["settings", "system"])(
+  "skips the cascade if reduced motion is enabled in %s before reveal",
+  async (source) => {
+    const launch = await import("../motion.svelte");
+    expect(launch.launchState()).toBe("armed");
+    if (source === "settings") document.documentElement.dataset.reduceMotion = "true";
+    else vi.stubGlobal("window", { matchMedia: () => ({ matches: true }) });
+    launch.reveal();
+    expect(launch.launchState()).toBe("idle");
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
 
 it("does not arm at all when motion is reduced", async () => {
   vi.stubGlobal("window", { matchMedia: () => ({ matches: true }) });

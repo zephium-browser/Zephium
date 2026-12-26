@@ -740,6 +740,33 @@ mod ab2cb_tests {
     }
 
     #[test]
+    fn trailing_wildcard_exposes_separator_after_normalization() {
+        for (input, expected) in [
+            (
+                "||case-0.fuzz.invalid^*",
+                r"^[^:]+:(//)?([^/]+\.)?case-0\.fuzz\.invalid([^A-Za-z0-9_.%-].*)?$",
+            ),
+            ("tracker^*$script", "tracker([^A-Za-z0-9_.%-].*)?$"),
+            (
+                "@@||case-0.fuzz.invalid^*|$script",
+                r"^[^:]+:(//)?([^/]+\.)?case-0\.fuzz\.invalid([^A-Za-z0-9_.%-])?$",
+            ),
+            (
+                "||case-0.fuzz.invalid^**",
+                r"^[^:]+:(//)?([^/]+\.)?case-0\.fuzz\.invalid[^A-Za-z0-9_.%-].*",
+            ),
+        ] {
+            let parsed = crate::lists::parse_filter(input, true, Default::default()).unwrap();
+            let filters = CbRuleEquivalent::try_from(parsed)
+                .unwrap()
+                .into_iter()
+                .map(|rule| rule.trigger.url_filter)
+                .collect::<Vec<_>>();
+            assert_eq!(filters, [expected], "{input}");
+        }
+    }
+
+    #[test]
     fn separator_compaction_preserves_document_split() {
         let parsed = crate::lists::parse_filter(
             "||example.com^$script,subdocument",
