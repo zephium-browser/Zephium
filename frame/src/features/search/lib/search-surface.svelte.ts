@@ -263,6 +263,7 @@ export function createSearchSurface(options: {
 
   async function run(row: SurfaceRow, background = false) {
     if (running) return;
+    queued = null;
     if (row.id === CAPTURE_ID) {
       await capture();
       return;
@@ -329,6 +330,7 @@ export function createSearchSurface(options: {
   function resolveQueued() {
     if (queued === null || !settled || running) return;
     const target = queued === "" ? rows[0] : rows.find((row) => row.id === queued);
+    if (!target && pending) return;
     queued = null;
     if (target) void run(target);
   }
