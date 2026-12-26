@@ -175,6 +175,10 @@ pub fn narrow_hosts(manifest: &mut Value, sites: &[String]) -> Result<(), String
     Ok(())
 }
 
+pub(crate) fn supports_host_scheme(scheme: &str) -> bool {
+    matches!(scheme, "*" | "http" | "https")
+}
+
 fn intersections(pattern: &str, sites: &[String]) -> Vec<String> {
     let expanded = if pattern == "<all_urls>" {
         "*://*/*"
@@ -186,7 +190,7 @@ fn intersections(pattern: &str, sites: &[String]) -> Vec<String> {
     };
     // Chrome canonicalizes match patterns, so scheme and host compare without case.
     let scheme = scheme.to_ascii_lowercase();
-    if !matches!(scheme.as_str(), "*" | "http" | "https") {
+    if !supports_host_scheme(&scheme) {
         return Vec::new();
     }
     let Some((host, path)) = rest.split_once('/') else {
