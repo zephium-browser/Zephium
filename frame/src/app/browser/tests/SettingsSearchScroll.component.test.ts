@@ -19,6 +19,18 @@ vi.mock("$shared/ipc/bindings", async () => {
       fault: null,
       retry_after: null,
     }),
+    windowsReputationManaged: async () => false,
+    sitePermissions: async () => ({
+      status: "ok",
+      data: {
+        private: false,
+        complete: true,
+        kinds: ["microphone"],
+        entries: [
+          { kind: "microphone", origin: "https://meet.example", decision: "block", scheme: null },
+        ],
+      },
+    }),
     pagePermissionCardHost: async () => {},
     tabsBootstrap: async () => {},
   });
@@ -29,7 +41,7 @@ afterEach(() => {
   tabs.dispose();
 });
 
-test("jumping from settings search keeps the sidebar header visible", async () => {
+async function openSettings(sequence: number) {
   await page.viewport(1536, 864);
   await surface.init();
   await tabs.init();
@@ -40,13 +52,18 @@ test("jumping from settings search keeps the sidebar header visible", async () =
     active_space_id: "space",
     nodes: [],
     split_group: null,
-    projection_revision: revision(10),
+    projection_revision: revision(sequence),
     tabs: [tab],
     active: tab.id,
   });
 
   const screen = await render(Shell);
   emitNativeEvent("uiCommand", "browser.settings");
+  return screen;
+}
+
+test("jumping from settings search keeps the sidebar header visible", async () => {
+  const screen = await openSettings(10);
 
   const header = await expect
     .poll(() => screen.container.querySelector<HTMLElement>(".settings-panel-header"))
@@ -97,4 +114,16 @@ test("jumping from settings search keeps the sidebar header visible", async () =
     toolHostScrollTop: 0,
     navScrollTop: 0,
   });
+});
+
+test("searching for microphone jumps to the saved decisions for this profile", async () => {
+  const screen = await openSettings(11);
+  await screen.getByRole("searchbox", { name: /Search settings/u }).fill("microphone");
+  await screen.getByRole("button", { name: /Site settings/u }).click();
+  await expect
+    .element(screen.getByRole("button", { name: "Microphone · https://meet.example" }))
+    .toHaveTextContent("Block");
+  expect(
+    screen.container.querySelector('[data-setting="privacy.site-settings"][data-highlighted]'),
+  ).toBe(document.activeElement);
 });

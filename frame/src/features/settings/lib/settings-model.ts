@@ -17,7 +17,7 @@ export function searchSettings(query: string) {
         shown.has(field.section) &&
         (showPreviews || !("preview" in field)) &&
         (!("windowsOnly" in field) || IS_WINDOWS) &&
-        matches(field.label() + " " + field.description()),
+        matches(searchText(field)),
     )
     .map(([id, field]) => ({
       id,
@@ -65,11 +65,16 @@ export function searchSections(query: string) {
               (showPreviews || !("preview" in f)) &&
               (!("windowsOnly" in f) || IS_WINDOWS),
           )
-          .flatMap((f) => [f.label(), f.description()]),
+          .map(searchText),
       ]
         .join(" ")
         .toLocaleLowerCase()
         .includes(word),
     ),
   );
+}
+
+function searchText(field: (typeof fields)[keyof typeof fields]) {
+  const keywords = "keywords" in field ? field.keywords() : [];
+  return [field.label(), field.description(), ...keywords].join(" ");
 }
