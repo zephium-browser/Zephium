@@ -37,6 +37,7 @@ beforeEach(() => {
   host.call = server.call;
 });
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -49,6 +50,72 @@ async function started() {
   await session.start();
   return session;
 }
+
+test("an unreadable open note never copies its empty placeholder", async () => {
+  const missing = server.seed("# Missing\n");
+  const session = await started();
+  server.notes.delete(missing.id);
+  expect(await session.open(missing.id)).toBe(false);
+  const writeText = vi.fn();
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  await session.copyMarkdown();
+  expect(writeText).not.toHaveBeenCalled();
+  expect(session.copyFailed).toBe(true);
+});
+
+test("Copy as Markdown reads the open editor synchronously, including unsaved edits", async () => {
+  const note = server.seed("# On disk\n");
+  const session = await started();
+  await session.open(note.id);
+  session.edit("# In the editor\n");
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const copied = session.copyMarkdown(note.id);
+  expect(writeText).toHaveBeenCalledExactlyOnceWith("# In the editor\n");
+  await copied;
+  expect(session.copyFailed).toBe(false);
+  expect(server.writes()).toHaveLength(0);
+});
+
+test.each(["stop", "newer copy"])(
+  "an obsolete read cannot overwrite the clipboard on a text-only host (%s)",
+  async (change) => {
+    const first = server.seed("# First\n");
+    const second = server.seed("# Second\n");
+    const session = await started();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    let finish!: () => void;
+    const pending = new Promise<void>((done) => (finish = done));
+    host.call = async (profile, call) => {
+      if (call.kind === "get" && call.id === first.id) await pending;
+      return server.call(profile, call);
+    };
+    const previous = session.copyMarkdown(first.id);
+    if (change === "stop") {
+      session.stop();
+      await session.start();
+    } else await session.copyMarkdown(second.id);
+    finish();
+    await previous;
+    expect(writeText.mock.calls).toEqual(change === "stop" ? [] : [["# Second\n"]]);
+    expect(session.copyFailed).toBe(false);
+  },
+);
+
+test("a missing note does not clear the clipboard or replace the trash undo", async () => {
+  const removed = server.seed("# Removed\n");
+  const session = await started();
+  await session.moveToTrash(removed.id);
+  const writeText = vi.fn();
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  await session.copyMarkdown("missing");
+  expect(writeText).not.toHaveBeenCalled();
+  expect(session.copyFailed).toBe(true);
+  expect(session.notice?.id).toBe(removed.id);
+  await session.undo();
+  expect(session.items.map((row) => row.id)).toContain(removed.id);
+});
 
 test("a new note has no file until it has something in it, then exactly one", async () => {
   const session = await started();

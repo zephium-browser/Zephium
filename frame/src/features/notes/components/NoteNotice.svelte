@@ -8,50 +8,79 @@
   let notice = $derived(session.notice);
 </script>
 
-{#if notice}
-  {#key notice.at}
-    <div
-      class="notice"
-      role="status"
-      onpointerenter={() => session.holdNotice(true)}
-      onpointerleave={() => session.holdNotice(false)}
-    >
-      <span class="notice-copy">{m.note_moved({ title: notice.title || m.note_untitled() })}</span>
-      <button type="button" class="notice-undo" onclick={() => void session.undo()}
-        >{m.note_undo()}</button
-      >
-      <button
-        type="button"
-        class="notice-close"
-        aria-label={m.note_dismiss()}
-        onclick={() => session.dismissNotice()}><Icon icon={Cancel01Icon} size={13} /></button
-      >
-    </div>
-  {/key}
+{#if notice || session.copyFailed}
+  <div class="notices">
+    {#if session.copyFailed}
+      <div class="notice" role="alert">
+        <span class="copy-failed">{m.note_copy_failed()}</span>
+        <button
+          type="button"
+          class="notice-close"
+          aria-label={m.note_dismiss()}
+          onclick={() => (session.copyFailed = false)}
+          ><Icon icon={Cancel01Icon} size={13} /></button
+        >
+      </div>
+    {/if}
+    {#if notice}
+      {#key notice.at}
+        <div
+          class="notice"
+          role="status"
+          onpointerenter={() => session.holdNotice(true)}
+          onpointerleave={() => session.holdNotice(false)}
+        >
+          <span class="notice-copy"
+            >{m.note_moved({ title: notice.title || m.note_untitled() })}</span
+          >
+          <button type="button" class="notice-undo" onclick={() => void session.undo()}
+            >{m.note_undo()}</button
+          >
+          <button
+            type="button"
+            class="notice-close"
+            aria-label={m.note_dismiss()}
+            onclick={() => session.dismissNotice()}><Icon icon={Cancel01Icon} size={13} /></button
+          >
+        </div>
+      {/key}
+    {/if}
+  </div>
 {/if}
 
 <style>
-  .notice {
+  .notices {
     position: absolute;
     inset-block-end: 16px;
     inset-inline-start: 50%;
     z-index: 5;
+    display: grid;
+    gap: 6px;
+    max-width: min(420px, calc(100% - 24px));
+    translate: -50% 0;
+  }
+
+  .notices:dir(rtl) {
+    translate: 50% 0;
+  }
+
+  .notice {
     display: flex;
+    min-width: 0;
     align-items: center;
     gap: 4px;
-    max-width: min(420px, calc(100% - 24px));
     padding: 4px 4px 4px 14px;
     border-radius: var(--radius-control);
     background: var(--color-float);
     box-shadow: var(--shadow-float);
     color: var(--color-text);
     font-size: var(--text-body);
-    translate: -50% 0;
     animation: notice-in var(--motion-base) var(--ease-out);
   }
 
-  .notice:dir(rtl) {
-    translate: 50% 0;
+  .copy-failed {
+    flex: 1;
+    overflow-wrap: anywhere;
   }
 
   @keyframes notice-in {
