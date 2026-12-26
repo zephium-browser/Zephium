@@ -156,7 +156,12 @@
     if (event.key === "/" && !event.metaKey && !event.ctrlKey) {
       event.preventDefault();
       document.querySelector<HTMLInputElement>(".notes-page .ui-search input")?.focus();
-    } else if (event.key === "n" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    } else if (
+      event.key.toLowerCase() === "n" &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey
+    ) {
       event.preventDefault();
       void session?.create();
     }

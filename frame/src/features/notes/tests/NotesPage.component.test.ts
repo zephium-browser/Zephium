@@ -164,6 +164,15 @@ test("a new note starts at its title and becomes a file once it says something",
   await shot("page-checklist-dark");
 });
 
+test("Caps Lock keeps the new-note shortcut", async () => {
+  await page.viewport(1440, 900);
+  const { screen } = await setup();
+  screen.container
+    .querySelector(".notes-page")!
+    .dispatchEvent(new KeyboardEvent("keydown", { key: "N", bubbles: true, cancelable: true }));
+  await expect.element(screen.getByRole("textbox", { name: "Note" })).toHaveFocus();
+});
+
 test("linking to another note suggests it as you type", async () => {
   await page.viewport(1440, 900);
   document.documentElement.dataset.theme = "dark";
