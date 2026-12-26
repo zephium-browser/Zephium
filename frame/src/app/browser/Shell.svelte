@@ -306,12 +306,11 @@
   let keptAbove = $derived(tree.favorites.slice(beside));
   // The rail shows one flat list. Folders and split grouping are shapes that
   // need labels, so they stay in the expanded body.
-  let railTabs = $derived(
-    tabs.tabs().filter((tab) => !railEssentials.some((essential) => essential.id === tab.id)),
-  );
   let railEssentials = $derived(
     tree.favorites.flatMap((entry) => (entry.kind === "tab" ? [entry.tab] : [])),
   );
+  let railEssentialIds = $derived(new Set(railEssentials.map((essential) => essential.id)));
+  let railTabs = $derived(tabs.tabs().filter((tab) => !railEssentialIds.has(tab.id)));
   // Beside a tool the rail keeps only the current tab; the switcher holds the rest.
   let railCurrent = $derived(railTabs.filter((tab) => tab.id === tabs.activeId()));
   const openSwitcher = () => void commands.tabSwitcherOpen().catch(() => false);

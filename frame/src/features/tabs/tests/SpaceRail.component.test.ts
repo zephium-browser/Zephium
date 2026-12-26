@@ -73,6 +73,21 @@ async function rail(
   return render(TabRail, { entries: open, closable: options.closable, onSelect: () => {} });
 }
 
+test("the launch cascade includes the visible new-tab row after fourteen tabs", async () => {
+  const open = Array.from({ length: 14 }, (_, i) => tabFixture({ id: String(i) }));
+  const screen = await rail({ open });
+  const button = screen.container.querySelector(".rail-new");
+  expect(button?.closest("li")?.hasAttribute("data-cascade")).toBe(true);
+});
+
+test("the rail animates visible tabs without animating the entire list", async () => {
+  const open = Array.from({ length: 100 }, (_, i) => tabFixture({ id: String(i) }));
+  const screen = await rail({ open });
+  const rows = screen.container.querySelectorAll(".rail-list > li");
+  expect(rows[14]?.hasAttribute("data-cascade")).toBe(true);
+  expect(rows[99]?.hasAttribute("data-cascade")).toBe(false);
+});
+
 test("the spaces button leads the rail and the new tab button follows the last tab", async () => {
   const screen = await rail();
   const buttons = [...screen.container.querySelectorAll<HTMLElement>(".rail-item")];

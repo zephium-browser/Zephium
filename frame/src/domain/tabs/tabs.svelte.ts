@@ -171,7 +171,17 @@ export const canSplitWith = (id: string) => {
 };
 
 /** A new tab has nothing to pair, so split stays unavailable until it loads. */
-export const canSplitActive = () => state.tabs.some((tab) => canSplitWith(tab.id));
+export const canSplitActive = () => {
+  const active = state.active;
+  if (active === null) return false;
+  const panes = state.split_group?.members ?? [];
+  if (panes.length >= MAX_VISIBLE_PANES) return false;
+  const current = state.tabs.find((tab) => tab.id === active);
+  if (current === undefined || browserOwned(current)) return false;
+  return state.tabs.some(
+    (tab) => tab.id !== active && !browserOwned(tab) && !panes.includes(tab.id),
+  );
+};
 
 // Native holds the authoritative menu target; this mirror exists only so the
 // clipboard action can resolve a URL privileged chrome already projects.

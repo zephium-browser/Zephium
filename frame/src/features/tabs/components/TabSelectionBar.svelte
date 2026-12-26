@@ -17,31 +17,44 @@
 
   let { selection }: { selection: TabSelection } = $props();
   let busy = $state(false);
-  const selected = $derived(tabs.tabs().filter((tab) => selection.value.ids.includes(tab.id)));
+  const active = $derived(selection.value.ids.length >= 2);
+  const selected = $derived.by(() => {
+    if (!active) return [];
+    const ids = new Set(selection.value.ids);
+    return tabs.tabs().filter((tab) => ids.has(tab.id));
+  });
   const pinnedIds = $derived(
-    new Set(
-      tabs
-        .sidebarNodes()
-        .flatMap((node) =>
-          node.section === "pinned" && node.kind.type === "tab" ? [node.kind.tab_id] : [],
-        ),
-    ),
+    selected.length >= 2
+      ? new Set(
+          tabs
+            .sidebarNodes()
+            .flatMap((node) =>
+              node.section === "pinned" && node.kind.type === "tab" ? [node.kind.tab_id] : [],
+            ),
+        )
+      : new Set<string>(),
   );
   const closable = $derived(selected.filter((tab) => !pinnedIds.has(tab.id)));
   const essentialIds = $derived(
-    new Set(
-      tabs
-        .sidebarNodes()
-        .flatMap((node) =>
-          node.section === "favorites" && node.kind.type === "tab" ? [node.kind.tab_id] : [],
-        ),
-    ),
+    selected.length >= 2
+      ? new Set(
+          tabs
+            .sidebarNodes()
+            .flatMap((node) =>
+              node.section === "favorites" && node.kind.type === "tab" ? [node.kind.tab_id] : [],
+            ),
+        )
+      : new Set<string>(),
   );
-  const removeEssential = $derived(selected.every((tab) => essentialIds.has(tab.id)));
+  const removeEssential = $derived(
+    selected.length >= 2 && selected.every((tab) => essentialIds.has(tab.id)),
+  );
   const keepable = $derived(selected.filter((tab) => tab.url && (tab.content ?? "web") === "web"));
   const audio = $derived(selected.filter((tab) => tab.audio?.can_mute));
   const unmute = $derived(audio.length > 0 && audio.every((tab) => tab.audio?.muted));
-  const spaces = $derived(tabs.spaces().filter((space) => space.id !== tabs.activeSpaceId()));
+  const spaces = $derived(
+    selected.length >= 2 ? tabs.spaces().filter((space) => space.id !== tabs.activeSpaceId()) : [],
+  );
 
   async function run(ids: readonly string[], action: (id: string) => Promise<Settlement>) {
     if (busy) return;

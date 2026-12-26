@@ -61,6 +61,7 @@
 
   const selectable = $derived(selection !== undefined && variant === "list" && !splitting);
   const selectedIds = $derived(selectable ? (selection?.value.ids ?? []) : []);
+  const selectedSet = $derived(selectedIds.length > 0 ? new Set(selectedIds) : null);
   const visibleOrder = $derived(
     displayUnits.flatMap((unit) => {
       if (hiddenUnits.has(unit.key) || unit.kind === "folder") return [];
@@ -75,11 +76,20 @@
     if (!current) return;
     const scope = JSON.stringify([tabs.profile()?.id, tabs.activeSpaceId()]);
     const order = rangeOrder ?? visibleOrder;
-    const ids = tabs.tabs().flatMap((tab) => (order.includes(tab.id) ? [tab.id] : []));
+    const allTabs = tabs.tabs();
     const split = splitting;
     untrack(() => {
+      if (split) {
+        current.clear();
+        return;
+      }
+      if (current.value.ids.length === 0 && current.value.anchor === null) {
+        current.reconcile(scope, []);
+        return;
+      }
+      const orderSet = new Set(order);
+      const ids = allTabs.flatMap((tab) => (orderSet.has(tab.id) ? [tab.id] : []));
       current.reconcile(scope, ids);
-      if (split) current.clear();
     });
   });
 
@@ -284,7 +294,7 @@
           cascade={cascadeFrom + index}
           tab={unit.tab}
           active={unit.tab.id === tabs.activeId()}
-          selected={selectedIds.includes(unit.tab.id)}
+          selected={selectedSet?.has(unit.tab.id) ?? false}
           multiSelecting={selectedIds.length >= 2}
           depth={unit.depth}
           closable={section === "today" && !tabs.loneNewTab(unit.tab.id)}

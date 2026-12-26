@@ -31,6 +31,7 @@ export class TabSelection {
   reconcile(scope: string, ids: readonly string[]) {
     if (scope !== this.#scope) this.clear();
     this.#scope = scope;
+    if (this.value.ids.length === 0 && this.value.anchor === null) return;
     this.value = pruneSelection(this.value, new SvelteSet(ids));
   }
 }

@@ -23,6 +23,10 @@
   import { arrive, spaceSwipe, stepSpace } from "../lib/space-swipe";
   import { closeOnMiddleClick, openOnBackgroundMiddleClick } from "../lib/middle-click";
 
+  // At launch the rail fits at most one row per 30px (compact density).
+  // Bound the animation without measuring individual tabs.
+  const cascadeRows = Math.ceil(window.innerHeight / 30);
+
   let {
     entries,
     closable = new Set<string>(),
@@ -166,7 +170,7 @@
           {@const active = tab.id === tabs.activeId()}
           {@const canClose = closable.has(tab.id) && !tabs.loneNewTab(tab.id)}
           <li
-            data-cascade
+            data-cascade={index < cascadeRows || undefined}
             style:--cascade={index + 1}
             data-motion-key={`tab:${tab.id}`}
             data-zephium-tab-id={tab.id}
@@ -225,7 +229,10 @@
               >{/if}
           </li>
         {/each}
-        <li data-cascade style:--cascade={entries.length + 1}>
+        <li
+          data-cascade={entries.length < cascadeRows || undefined}
+          style:--cascade={entries.length + 1}
+        >
           {#if switcher}{@const label = m.tab_switcher_all({ count: tabs.tabs().length })}<button
               type="button"
               class="rail-item rail-new"
