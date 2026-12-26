@@ -79,9 +79,16 @@ async function field(
     url: "https://www.wikipedia.org/wiki/Premium",
     ...overrides,
   });
+  showTab(tab);
+  const screen = await render(AddressFieldHost, props);
+  const input = screen.container.querySelector<HTMLInputElement>("[data-zephium-address]")!;
+  return { screen, input };
+}
+
+function showTab(tab: ReturnType<typeof tabFixture>, profile = "first") {
   emitNativeEvent("itemsChanged", {
     projection_revision: stamp(),
-    profile: null,
+    profile: { id: profile, name: profile, kind: "named" },
     spaces: [],
     active_space_id: null,
     nodes: [],
@@ -89,9 +96,6 @@ async function field(
     active: tab.id,
     split_group: null,
   });
-  const screen = await render(AddressFieldHost, props);
-  const input = screen.container.querySelector<HTMLInputElement>("[data-zephium-address]")!;
-  return { screen, input };
 }
 
 test("a click on a page's address edits it here, and only the shortcut opens the launcher", async () => {
@@ -185,6 +189,40 @@ test("editing shows the whole address and rests on the host", async () => {
   await expect.poll(() => input.value).toBe("https://www.wikipedia.org/wiki/Premium");
   input.blur();
   await expect.poll(() => input.value).toBe("www.wikipedia.org");
+});
+
+test.each(["tab", "profile"])("an address search ends when the %s changes", async (change) => {
+  await preferences.init();
+  const { screen, input } = await field();
+  await userEvent.fill(input, "yt birds");
+  const tab = tabs.activeTab()!;
+  showTab({ ...tab, projection_revision: stamp(), title: "Updated" });
+  await tick();
+  expect(input.value).toBe("yt birds");
+  expect(screen.container.querySelector("[data-shortcut='youtube']")).not.toBeNull();
+
+  showTab(
+    tabFixture({ id: change === "tab" ? "other" : tab.id, projection_revision: stamp() }),
+    change === "profile" ? "second" : "first",
+  );
+  await tick();
+  expect(input.value).toBe("example.com");
+  expect(screen.container.querySelector("[data-shortcut]")).toBeNull();
+  expect(document.activeElement).not.toBe(input);
+  input.focus();
+  expect(input.value).toBe("https://example.com/");
+});
+
+test("a deferred location shortcut cannot take focus in another profile", async () => {
+  await uiCommands.init();
+  const { screen, input } = await field({ sidebarVisible: false }, { url: null });
+  emitNativeEvent("uiCommand", "url.focus");
+  await expect.poll(attention.wanted).toBe(true);
+  showTab(tabs.activeTab()!, "second");
+  await screen.rerender({ sidebarVisible: true });
+  await tick();
+  expect(document.activeElement).not.toBe(input);
+  expect(attention.wanted()).toBe(false);
 });
 
 test("a press anywhere else in the chrome ends editing", async () => {
