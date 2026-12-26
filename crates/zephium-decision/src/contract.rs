@@ -407,8 +407,7 @@ fn distribution<'a>(
 }
 
 fn validate_answer(question: &Question, value: Value) -> Result<Answer, ContractError> {
-    let answer: AnswerValue =
-        serde_json::from_value(value).map_err(|_| ContractError::Answer)?;
+    let answer: AnswerValue = serde_json::from_value(value).map_err(|_| ContractError::Answer)?;
     let valid = match (question, &answer) {
         (Question::Noul { .. }, AnswerValue::Noul { noul }) => probability(*noul),
         (

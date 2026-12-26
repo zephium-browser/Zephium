@@ -334,7 +334,7 @@ impl Arena {
                 next: n.data,
                 start: self.values.len() as u32,
                 len: len as u16,
-                key: key as u8,
+                key,
                 clipped,
             });
             n.data = self.attributes.len() as u32;
