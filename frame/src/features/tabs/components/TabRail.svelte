@@ -22,6 +22,7 @@
   import * as requests from "../lib/space-requests.svelte";
   import { arrive, spaceSwipe, stepSpace } from "../lib/space-swipe";
   import { closeOnMiddleClick, openOnBackgroundMiddleClick } from "../lib/middle-click";
+  import { tabFocus, undoTabClose } from "../lib/tab-keys";
 
   let {
     entries,
@@ -113,9 +114,11 @@
     });
   });
   let shape = $derived(entries.map((tab) => tab.id).join(" "));
+  const focus = tabFocus();
   $effect.pre(() => {
     void shape;
     untrack(() => {
+      focus.restore(list);
       motion.capture(list);
       drag.landed();
     });
@@ -156,6 +159,7 @@
     >
       <ul
         bind:this={list}
+        onfocusin={focus.remember}
         class="rail-list"
         data-tabs-drop
         data-tab-list-background
@@ -177,6 +181,7 @@
             <button
               type="button"
               class="rail-item"
+              onkeydown={undoTabClose}
               data-plate
               title={tab.title || m.untitled_tab()}
               aria-current={active ? "page" : undefined}
@@ -218,6 +223,7 @@
             {#if canClose}<button
                 type="button"
                 class="rail-close"
+                onkeydown={undoTabClose}
                 title={m.close_tab()}
                 aria-label={m.close_named_tab({ title: tab.title || m.untitled_tab() })}
                 onclick={() => tabs.close(tab.id)}

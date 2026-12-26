@@ -10,6 +10,7 @@ import { sidebarTree } from "../lib/sidebar-model";
 
 const native = vi.hoisted(() => ({
   activate: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
+  run: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
 }));
 
 vi.mock("$shared/platform", () => ({ IS_MAC: true, IS_WINDOWS: false }));
@@ -18,6 +19,7 @@ vi.mock("$shared/ipc/bindings", async () => {
   return mockBindings({
     tabsBootstrap: async () => {},
     tabsActivate: native.activate,
+    runCommand: native.run,
     swipeRegion: async () => false,
   });
 });
@@ -27,7 +29,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-test("Cmd-click selects on macOS while Ctrl-click retains ordinary activation", async () => {
+async function tabList() {
   await tabs.init();
   const all = ["a", "b", "c"].map((id) => tabFixture({ id, title: `Tab ${id}` }));
   const tree = sidebarTree([], all);
@@ -51,6 +53,25 @@ test("Cmd-click selects on macOS while Ctrl-click retains ordinary activation", 
   });
   const button = (id: string) =>
     screen.container.querySelector<HTMLButtonElement>(`[data-zephium-tab-id="${id}"] .tab-open`)!;
+  return { screen, button };
+}
+
+test("only Command+Z asks to reopen a tab from a macOS row", async () => {
+  const { button } = await tabList();
+  const target = button("b");
+  target.focus();
+  const send = (modifiers: KeyboardEventInit) =>
+    target.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "z", bubbles: true, cancelable: true, ...modifiers }),
+    );
+  expect(send({ ctrlKey: true })).toBe(true);
+  expect(send({ metaKey: true, shiftKey: true })).toBe(true);
+  expect(send({ metaKey: true })).toBe(false);
+  expect(native.run).toHaveBeenCalledExactlyOnceWith("tab.reopen");
+});
+
+test("Cmd-click selects on macOS while Ctrl-click retains ordinary activation", async () => {
+  const { screen, button } = await tabList();
   const click = (modifiers: MouseEventInit) => {
     button("b").dispatchEvent(new MouseEvent("click", { bubbles: true, ...modifiers }));
     flushSync();

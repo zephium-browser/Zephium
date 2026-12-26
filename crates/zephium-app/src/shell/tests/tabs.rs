@@ -106,6 +106,92 @@ fn recently_closed_tab_restores_with_a_fresh_identity_and_durable_metadata() {
         .is_some_and(|session| session.recently_closed.is_empty()));
 }
 
+fn reopen_warnings(shell: &mut Shell) -> Arc<Mutex<usize>> {
+    let notices = Arc::new(Mutex::new(0));
+    let sink = notices.clone();
+    let previous = std::mem::replace(&mut shell.emit, Box::new(|_| {}));
+    shell.emit = Box::new(move |projection| {
+        if matches!(&projection, Projection::UiCommand(id) if id == "tab.reopen-unconfirmed") {
+            *sink.lock().unwrap() += 1;
+        }
+        previous(projection);
+    });
+    notices
+}
+
+#[test]
+fn a_refused_reopen_warns_if_it_moved_away_from_the_requesting_list() {
+    for (switch, reject) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (mut shell, engine, screen) = setup();
+        shell.handle(Command::Bootstrap);
+        let home = focused_scope(&shell).1;
+        let closed = active_id(&screen);
+        navigate_and_commit(&mut shell, closed, "restore.example/path");
+        shell.handle(Command::Close(closed));
+        if switch {
+            shell.handle(Command::Space(Box::new(crate::SpaceCommand::Create {
+                name: "Studio".into(),
+                look: Default::default(),
+            })));
+            assert_ne!(focused_scope(&shell).1, home);
+        }
+        let notices = reopen_warnings(&mut shell);
+        engine
+            .reject_create_dispatch
+            .store(reject, std::sync::atomic::Ordering::Release);
+        let result = shell.handle_operation(Command::Run("tab.reopen".into()));
+        assert_eq!(
+            result.outcome == OperationOutcome::NativeAdmissionFailed,
+            reject
+        );
+        assert_eq!(focused_scope(&shell).1, home);
+        assert_eq!(*notices.lock().unwrap(), usize::from(switch && reject));
+    }
+}
+
+#[test]
+fn reopening_from_a_browser_owned_tab_finishes_after_one_chrome_return() {
+    for (has_history, reject) in [(true, false), (true, true), (false, false)] {
+        let (mut shell, engine, chrome, screen) = setup_with_async_chrome();
+        shell.handle(Command::Bootstrap);
+        if has_history {
+            let closed = active_id(&screen);
+            navigate_and_commit(&mut shell, closed, "restore.example/path");
+            shell.handle(Command::Close(closed));
+            assert_eq!(shell.recently_closed.len(), 1);
+        }
+        shell.handle_operation(Command::ShowBrowserPage(Some(
+            crate::BrowserPage::Extensions,
+        )));
+        assert_eq!(
+            shell.active_browser_page(),
+            Some(crate::BrowserPage::Extensions)
+        );
+        let notices = reopen_warnings(&mut shell);
+
+        let start = shell.handle_operation(Command::Run("tab.reopen".into()));
+        assert_eq!(start.outcome, OperationOutcome::Deferred);
+        assert_eq!(*notices.lock().unwrap(), 0);
+        engine
+            .reject_create_dispatch
+            .store(reject, std::sync::atomic::Ordering::Release);
+        let (revision, _) = chrome.complete_browser_return(true);
+        shell.browser_chrome_restored(revision, true);
+
+        assert!(shell.browser_return.is_none());
+        assert!(shell.browser_after_return.is_none());
+        assert_eq!(*notices.lock().unwrap(), usize::from(reject));
+        if has_history && !reject {
+            assert_eq!(shell.active_browser_page(), None);
+            let restored = shell.items.tab(active_id(&screen)).unwrap();
+            assert_eq!(
+                restored.url.as_ref().map(url::Url::as_str),
+                Some("https://restore.example/path")
+            );
+        }
+    }
+}
+
 #[test]
 fn legacy_closed_tab_without_identity_still_reopens() {
     let (mut shell, _, screen) = setup();

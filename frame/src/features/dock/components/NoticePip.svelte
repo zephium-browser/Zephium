@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
   import {
+    Alert02Icon,
     Delete02Icon,
     Download01Icon,
     HourglassIcon,
@@ -18,6 +19,7 @@
     download: Download01Icon,
     focus: HourglassIcon,
     data: Delete02Icon,
+    warning: Alert02Icon,
   };
   /** A glyph reads faster than a sentence, so it leaves sooner. */
   const LINGER = 1600;
