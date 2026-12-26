@@ -499,19 +499,31 @@ fetchStage=7;const bitmap=await createImageBitmap(new Blob([bytes],{type}));
 try{
 if(signal.aborted||bitmap.width!==size[0]||bitmap.height!==size[1])throw new Error();
 fetchStage=8;const canvas=document.createElement("canvas"),context=canvas.getContext("2d",{alpha:false});if(!context)throw new Error();
+let wait,busy=false;
 try{
+const delayed=new Promise(resolve=>{
+wait=setTimeout(()=>{busy=true;resolve(null);},250);
+});
 for(const[width,height]of[[320,240],[240,180],[160,120],[80,60]]){
 if(signal.aborted)throw new Error();
 const scale=Math.min(1,width/size[0],height/size[1]);canvas.width=Math.max(1,Math.floor(size[0]*scale));canvas.height=Math.max(1,Math.floor(size[1]*scale));
 context.drawImage(bitmap,0,0,canvas.width,canvas.height);
-const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));
+const blob=busy?null:await Promise.race([new Promise(resolve=>canvas.toBlob(resolve,"image/png")),delayed]);
 if(signal.aborted)throw new Error();
+if(busy){
+const prefix="data:image/png;base64,",png=canvas.toDataURL("image/png");
+if(!png.startsWith(prefix)||png.length>prefix.length+Math.ceil(MAX_OUTPUT/3)*4)continue;
+const decoded=atob(png.slice(prefix.length));
+if(decoded.length>0&&decoded.length<=MAX_OUTPUT)return decoded;
+continue;
+}
 if(blob&&blob.size>0&&blob.size<=MAX_OUTPUT){
-const output=new Uint8Array(await blob.arrayBuffer());if(signal.aborted||output.length>MAX_OUTPUT)throw new Error();return output;
+const output=new Uint8Array(await blob.arrayBuffer());if(signal.aborted||output.length>MAX_OUTPUT)throw new Error();
+let binary="";for(const value of output)binary+=String.fromCharCode(value);return binary;
 }
 }
 throw new Error();
-}finally{canvas.width=canvas.height=1;}
+}finally{clearTimeout(wait);canvas.width=canvas.height=1;}
 }finally{bitmap.close();}
 }
 async function invoke(encoded,privacy){
@@ -545,8 +557,7 @@ while(true){const item=await reader.read();if(item.done)break;total+=item.value.
 if(!target(request)||abort.signal.aborted)throw new Error();
 const output=await sanitize(parts,total,type,abort.signal);
 if(!target(request)||abort.signal.aborted)throw new Error();
-let binary="";for(const value of output)binary+=String.fromCharCode(value);
-return stringify({v:1,s:"fetch",i:request.i,g:request.g,k:request.k,n:request.n,bytes:encode(binary)});
+return stringify({v:1,s:"fetch",i:request.i,g:request.g,k:request.k,n:request.n,bytes:encode(output)});
 }catch(_){
 if(request.p===1&& !headers&& !abort.signal.aborted&&["https:","http:"].includes(parsed.protocol)&&parsed.origin!==location.origin&&target(request))return stringify({v:1,s:"retry",i:request.i,g:request.g,k:request.k,n:request.n});
 if(request.p===2&& !headers&& !abort.signal.aborted&&parsed.protocol==="https:"&&target(request))return stringify({v:1,s:"public_asset",i:request.i,g:request.g,k:request.k,n:request.n,u:url});
