@@ -260,6 +260,22 @@ test("reuses stable streaming blocks and matches a cold parse while the tail gro
 });
 
 test.each([
+  ["a\r\n\r\nb", "\r\nc", "b", "\nc"],
+  ["a\r\n\r\nb\r", "\nc", "b\n", "c"],
+  ["a\r\rb", "\rc", "b", "\nc"],
+])("only new text inks in after %j", (before, delta, oldText, newText) => {
+  parse(before);
+  const tree = parse(before + delta, [{ at: before.length, length: delta.length }]);
+  expect(tree.at(-1)).toEqual({
+    kind: "paragraph",
+    children: [
+      { kind: "text", text: oldText },
+      { kind: "fresh", text: newText, key: before.length },
+    ],
+  });
+});
+
+test.each([
   ["See [docs].\n\nTail", "\n\n> [docs]: https://example.com"],
   ["See [docs].\n\n> [docs]: https://example.com\n\nTail", " [docs]"],
   ['[a]: https://example.com "unfinished\n\nTail', '"'],

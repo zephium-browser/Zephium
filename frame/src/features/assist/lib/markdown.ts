@@ -174,7 +174,7 @@ function blocks(tokens: readonly Token[]): Block[] {
   return out;
 }
 
-/** A deltas' start, newest last, and how long it was. */
+/** A delta's offset and length in the original text, newest last. */
 export type Arrival = { at: number; length: number };
 
 type StreamCache = {
@@ -258,8 +258,16 @@ function applyFresh(tokens: readonly Token[], tree: Block[], arrivals: readonly 
  * ink in.
  */
 export function parse(source: string, arrivals: readonly Arrival[] = []): Block[] {
-  // Marked normalizes line endings before tokenization. Slice in that same space.
-  if (source.includes("\r")) source = source.replace(/\r\n?/gu, "\n");
+  if (source.includes("\r")) {
+    // Keep the original offset as the animation key. A CR already counted
+    // as a newline when its LF arrives in a later delta.
+    arrivals = arrivals.flatMap(({ at, length }) => {
+      const split = source[at - 1] === "\r" && source[at] === "\n";
+      const delta = source.slice(split ? at + 1 : at, at + length);
+      return delta ? [{ at, length: delta.replaceAll("\r\n", "\n").length }] : [];
+    });
+    source = source.replace(/\r\n?/gu, "\n");
+  }
   // Even a nested or unfinished reference definition can change earlier blocks
   // when its title or destination arrives. It need not be a top-level def token.
   const mayDefineLink = source.includes("]:");
