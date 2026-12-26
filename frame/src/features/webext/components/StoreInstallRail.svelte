@@ -15,9 +15,10 @@
   let listing = $derived(listedId !== null);
   let installed = $derived(listedId === null ? null : webext.named(listedId));
   // Removal deletes the extension's data, so the rail asks for a second click.
+  let installation = $derived(webext.installationKey(installed));
   let armed = $state(false);
   $effect(() => {
-    void listedId;
+    void installation;
     armed = false;
   });
   $effect(() => {
