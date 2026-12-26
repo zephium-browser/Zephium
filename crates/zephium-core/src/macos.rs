@@ -17,10 +17,10 @@ use crate::runtime_security::{
     RuntimeSecurityUpdateTarget,
 };
 
-pub const SONOMA_SECURITY_FLOOR: ProductVersion = ProductVersion::new(14, 8, 9);
-pub const SEQUOIA_SECURITY_FLOOR: ProductVersion = ProductVersion::new(15, 8, 2);
-pub const TAHOE_SECURITY_FLOOR: ProductVersion = ProductVersion::new(26, 7, 2);
-pub const GOLDEN_GATE_SECURITY_FLOOR: ProductVersion = ProductVersion::new(27, 2, 0);
+pub const SONOMA_SECURITY_FLOOR: ProductVersion = ProductVersion::new(14, 8, 10);
+pub const SEQUOIA_SECURITY_FLOOR: ProductVersion = ProductVersion::new(15, 8, 5);
+pub const TAHOE_SECURITY_FLOOR: ProductVersion = ProductVersion::new(26, 7, 5);
+pub const GOLDEN_GATE_SECURITY_FLOOR: ProductVersion = ProductVersion::new(27, 3, 1);
 /// The oldest Safari any supported line may run. Its major is the hard floor;
 /// the point release still decides the update advisory on Sonoma, which Safari
 /// 27 did not reach.
@@ -28,52 +28,46 @@ pub const SAFARI_SECURITY_FLOOR: ProductVersion = ProductVersion::new(26, 6, 1);
 /// The newest Safari line this review covers. A later major is unreviewed.
 pub const SAFARI_REVIEWED_MAJOR: u32 = 27;
 
-pub const SONOMA_RECOMMENDED: ProductVersion = ProductVersion::new(14, 8, 9);
-pub const SEQUOIA_RECOMMENDED: ProductVersion = ProductVersion::new(15, 8, 3);
-pub const TAHOE_RECOMMENDED: ProductVersion = ProductVersion::new(26, 7, 3);
-pub const GOLDEN_GATE_RECOMMENDED: ProductVersion = ProductVersion::new(27, 2, 1);
+pub const SONOMA_RECOMMENDED: ProductVersion = ProductVersion::new(14, 8, 10);
+pub const SEQUOIA_RECOMMENDED: ProductVersion = ProductVersion::new(15, 8, 5);
+pub const TAHOE_RECOMMENDED: ProductVersion = ProductVersion::new(26, 7, 5);
+pub const GOLDEN_GATE_RECOMMENDED: ProductVersion = ProductVersion::new(27, 3, 1);
 /// Sonoma's newest Safari. Safari 27 shipped for Sequoia and Tahoe only.
 pub const SONOMA_SAFARI_RECOMMENDED: ProductVersion = ProductVersion::new(26, 6, 1);
 /// Safari 27 for Sequoia and Tahoe, and the Safari macOS 27 ships with.
-pub const SAFARI_RECOMMENDED: ProductVersion = ProductVersion::new(27, 2, 0);
+pub const SAFARI_RECOMMENDED: ProductVersion = ProductVersion::new(27, 3, 1);
 
-pub const SONOMA_SECURITY_FLOOR_TEXT: &str = "14.8.9";
-pub const SEQUOIA_SECURITY_FLOOR_TEXT: &str = "15.8.2";
-pub const TAHOE_SECURITY_FLOOR_TEXT: &str = "26.7.2";
-pub const GOLDEN_GATE_SECURITY_FLOOR_TEXT: &str = "27.2.0";
+pub const SONOMA_SECURITY_FLOOR_TEXT: &str = "14.8.10";
+pub const SEQUOIA_SECURITY_FLOOR_TEXT: &str = "15.8.5";
+pub const TAHOE_SECURITY_FLOOR_TEXT: &str = "26.7.5";
+pub const GOLDEN_GATE_SECURITY_FLOOR_TEXT: &str = "27.3.1";
 pub const SAFARI_SECURITY_FLOOR_TEXT: &str = "26.6.1";
-pub const SONOMA_RECOMMENDED_TEXT: &str = "14.8.9";
-pub const SEQUOIA_RECOMMENDED_TEXT: &str = "15.8.3";
-pub const TAHOE_RECOMMENDED_TEXT: &str = "26.7.3";
-pub const GOLDEN_GATE_RECOMMENDED_TEXT: &str = "27.2.1";
+pub const SONOMA_RECOMMENDED_TEXT: &str = "14.8.10";
+pub const SEQUOIA_RECOMMENDED_TEXT: &str = "15.8.5";
+pub const TAHOE_RECOMMENDED_TEXT: &str = "26.7.5";
+pub const GOLDEN_GATE_RECOMMENDED_TEXT: &str = "27.3.1";
 pub const SONOMA_SAFARI_RECOMMENDED_TEXT: &str = "26.6.1";
-pub const SAFARI_RECOMMENDED_TEXT: &str = "27.2";
-pub const SECURITY_FLOOR_PUBLISHED_ON: &str = "2026-10-26";
-/// 2026-10-26T00:00:00Z. A wall clock before the reviewed Apple security
+pub const SAFARI_RECOMMENDED_TEXT: &str = "27.3.1";
+pub const SECURITY_FLOOR_PUBLISHED_ON: &str = "2026-12-21";
+/// 2026-12-21T00:00:00Z. A wall clock before the reviewed Apple security
 /// release cannot establish that this floor was published and must fail closed.
-pub const SECURITY_FLOOR_PUBLISHED_UNIX_SECONDS: u64 = 1_792_972_800;
-pub const RECOMMENDED_RELEASE_PUBLISHED_ON: &str = "2026-11-09";
-/// 2026-11-09T00:00:00Z.
-pub const RECOMMENDED_RELEASE_PUBLISHED_UNIX_SECONDS: u64 = 1_794_182_400;
+pub const SECURITY_FLOOR_PUBLISHED_UNIX_SECONDS: u64 = 1_797_811_200;
+pub const RECOMMENDED_RELEASE_PUBLISHED_ON: &str = "2026-12-21";
+/// 2026-12-21T00:00:00Z.
+pub const RECOMMENDED_RELEASE_PUBLISHED_UNIX_SECONDS: u64 = 1_797_811_200;
 pub const SECURITY_FLOOR_SOURCE_URL: &str = "https://support.apple.com/en-us/100100";
-pub const SAFARI_SECURITY_SOURCE_URL: &str = "https://support.apple.com/en-us/149527";
+pub const SAFARI_SECURITY_SOURCE_URL: &str = "https://support.apple.com/en-us/150293";
 pub const SONOMA_SAFARI_SECURITY_SOURCE_URL: &str = "https://support.apple.com/en-us/148286";
-pub const TAHOE_SECURITY_SOURCE_URL: &str = "https://support.apple.com/en-us/149522";
-pub const SEQUOIA_SECURITY_SOURCE_URL: &str = "https://support.apple.com/en-us/149523";
+pub const TAHOE_SECURITY_SOURCE_URL: &str = "https://support.apple.com/en-us/150286";
+pub const SEQUOIA_SECURITY_SOURCE_URL: &str = "https://support.apple.com/en-us/150287";
 
 /// The last UTC date on which CI may accept this review without an update.
-// Reviewed 2026-10-27: Apple's October 26 releases fix WebKit memory-safety
-// and sandbox issues. Sonoma has no newer offered Safari and stays at 26.6.1.
-// macOS 27.2 evidence: https://support.apple.com/en-us/149521
-// Reviewed again 2026-11-10: recommend November 9's macOS security updates.
-// Their advisories contain no WebKit entries or active-exploitation notice,
-// so the engine floors and Safari recommendations stay unchanged.
-// macOS 27.2.1: https://support.apple.com/en-us/149718
-// Tahoe 26.7.3: https://support.apple.com/en-us/149719
-// Sequoia 15.8.3: https://support.apple.com/en-us/149720
-pub const SECURITY_FLOOR_REVIEW_BY: &str = "2026-11-17";
-/// 2026-11-18T00:00:00Z. The human-readable review date above is inclusive.
-pub const SECURITY_FLOOR_REVIEW_DEADLINE_EXCLUSIVE_UNIX_SECONDS: u64 = 1_794_960_000;
+// Apple's December 21 updates include macOS 27.3.1 (support.apple.com/en-us/150285)
+// and Sonoma 14.8.10 (support.apple.com/en-us/150288). The Apple release index
+// lists Safari 27.3.1 for Sequoia and Tahoe. Sonoma still receives Safari 26.6.1.
+pub const SECURITY_FLOOR_REVIEW_BY: &str = "2027-01-02";
+/// 2027-01-03T00:00:00Z. The human-readable review date above is inclusive.
+pub const SECURITY_FLOOR_REVIEW_DEADLINE_EXCLUSIVE_UNIX_SECONDS: u64 = 1_798_934_400;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ProductVersion([u32; 3]);
@@ -451,13 +445,11 @@ mod tests {
     #[test]
     fn admits_reviewed_release_lines_without_advisories() {
         for (os, safari) in [
-            ("14.8.9", "26.6.1"),
+            ("14.8.10", "26.6.1"),
             ("14.9.0", "26.6.2"),
-            ("15.8.3", "27.2"),
-            ("15.8.4", "27.2.1"),
-            ("26.7.3", "27.2"),
-            ("26.7.4", "27.3"),
-            ("27.2.1", "27.2"),
+            ("15.8.5", "27.3.1"),
+            ("26.7.5", "27.3.1"),
+            ("27.3.1", "27.3.1"),
         ] {
             assert_eq!(
                 assess_at_review(os, safari, BUILD, BUILD),
@@ -480,6 +472,9 @@ mod tests {
             ("26.6.2", "26.6.1"),
             ("26.7.0", "26.6.1"),
             ("14.8.9", "26.0"),
+            ("14.8.10", "26.6"),
+            ("15.8.5", "27.3"),
+            ("26.7.5", "27.3"),
             ("15.8.1", "26.6"),
             // Safari 27 carries WebKit fixes Sequoia and Tahoe cannot get
             // from their own point releases.
@@ -507,14 +502,37 @@ mod tests {
             assess_at_review("15.8.1", "18.6", BUILD, BUILD),
             Err(AdmissionError::UnsupportedSafariMajor(18))
         );
+        assert_eq!(
+            assess_runtime("14.8.9", "25.9", BUILD, BUILD, OVERDUE),
+            Err(AdmissionError::UnsupportedSafariMajor(25))
+        );
+    }
+
+    #[test]
+    fn review_grace_preserves_independent_os_and_safari_advisories() {
+        let assess = |now| assess_runtime("15.8.1", "28.0", BUILD, BUILD, now);
+        let mut expected = RuntimeSecurityAdvisories::new();
+        expected.insert(RuntimeSecurityAdvisory::update_recommended(
+            RuntimeSecurityUpdateTarget::OperatingSystem,
+        ));
+        expected.insert(RuntimeSecurityAdvisory::unreviewed_runtime());
+        for now in [
+            SECURITY_FLOOR_REVIEW_DEADLINE_EXCLUSIVE_UNIX_SECONDS,
+            OVERDUE - 1,
+        ] {
+            assert!(!security_floor_review_is_current(now));
+            assert_eq!(assess(now), Ok(expected));
+        }
+        expected.insert(RuntimeSecurityAdvisory::review_overdue());
+        assert_eq!(assess(OVERDUE), Ok(expected));
     }
 
     #[test]
     fn current_floor_and_future_runtime_advisories_remain_distinct() {
         assert_eq!(
             assess_runtime(
-                "26.7.3",
-                "27.2",
+                TAHOE_RECOMMENDED_TEXT,
+                SAFARI_RECOMMENDED_TEXT,
                 BUILD,
                 BUILD,
                 RECOMMENDED_RELEASE_PUBLISHED_UNIX_SECONDS,
@@ -535,7 +553,7 @@ mod tests {
         );
         assert_eq!(
             assess_runtime(
-                "15.8.3",
+                SEQUOIA_RECOMMENDED_TEXT,
                 "28.0",
                 BUILD,
                 BUILD,
@@ -546,7 +564,13 @@ mod tests {
             ))
         );
         assert_eq!(
-            assess_runtime("26.7.3", "27.2", BUILD, BUILD, OVERDUE,),
+            assess_runtime(
+                TAHOE_RECOMMENDED_TEXT,
+                SAFARI_RECOMMENDED_TEXT,
+                BUILD,
+                BUILD,
+                OVERDUE
+            ),
             Ok(RuntimeSecurityAdvisories::from_advisory(
                 RuntimeSecurityAdvisory::review_overdue(),
             ))
@@ -560,7 +584,12 @@ mod tests {
     #[test]
     fn rejects_malformed_bundle_builds_and_flags_mismatched_ones() {
         assert_eq!(
-            assess_at_review("26.7.1", "27.0", "21624.1", "21624.2"),
+            assess_at_review(
+                TAHOE_RECOMMENDED_TEXT,
+                SAFARI_RECOMMENDED_TEXT,
+                "21624.1",
+                "21624.2",
+            ),
             Ok(RuntimeSecurityAdvisories::from_advisory(
                 RuntimeSecurityAdvisory::update_recommended(
                     RuntimeSecurityUpdateTarget::OperatingSystem,
@@ -583,27 +612,28 @@ mod tests {
     }
 
     #[test]
-    fn november_security_review_covers_release_and_recommends_macos_updates() {
-        let reviewed_at = 1_794_268_800; // 2026-11-10T00:00:00Z.
+    fn december_updates_keep_the_safari_version_available_on_each_os() {
+        let reviewed_at = 1_798_243_200; // 2026-12-26T00:00:00Z.
         assert!(security_floor_review_is_current(reviewed_at));
-        assert!(security_floor_review_is_current(1_794_959_999));
-        assert!(!security_floor_review_is_current(1_794_960_000));
-        for (previous, recommended) in [
-            ("15.8.2", "15.8.3"),
-            ("26.7.2", "26.7.3"),
-            ("27.2.0", "27.2.1"),
+        assert!(security_floor_review_is_current(1_798_934_399));
+        assert!(!security_floor_review_is_current(1_798_934_400));
+        for (previous, current, safari) in [
+            ("14.8.9", "14.8.10", "26.6.1"),
+            ("15.8.4", "15.8.5", "27.3.1"),
+            ("26.7.4", "26.7.5", "27.3.1"),
+            ("27.3.0", "27.3.1", "27.3.1"),
         ] {
             assert_eq!(
-                assess_runtime(previous, "27.2", BUILD, BUILD, reviewed_at),
+                assess_runtime(previous, safari, BUILD, BUILD, reviewed_at),
                 Ok(RuntimeSecurityAdvisories::from_advisory(
                     RuntimeSecurityAdvisory::update_recommended(
                         RuntimeSecurityUpdateTarget::OperatingSystem,
                     ),
                 )),
-                "{previous} must recommend the November security update"
+                "{previous} must recommend the December security update"
             );
             assert_eq!(
-                assess_runtime(recommended, "27.2", BUILD, BUILD, reviewed_at),
+                assess_runtime(current, safari, BUILD, BUILD, reviewed_at),
                 Ok(RuntimeSecurityAdvisories::new()),
             );
         }

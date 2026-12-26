@@ -1557,18 +1557,20 @@ These inherited properties must not be overstated:
   retry only the controller. Missing or contradictory environment/process proof remains
   terminal and prevents an empty in-memory map from being mistaken for native absence.
 - Before Tauri creates a view, the runtime version must parse as a stable four-component
-  WebView2 version. The reviewed security floor and latest recommendation are
-  `156.0.4314.56`, published October 29, 2026; the latest recommendation is
-  `156.0.4314.58`, published October 30. An older Stable runtime is admitted
+  WebView2 version. Both the security floor and the recommended build are
+  `159.0.4402.78`. Microsoft published this [Stable security update](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-relnotes-security)
+  on December 21, 2026. The [Update Catalog](https://www.catalog.update.microsoft.com/Search.aspx?q=Microsoft+WebView2+Runtime+159.0.4402.78)
+  lists the matching WebView2 packages for x86, x64 and ARM64.
+  An older Stable runtime is admitted
   with an update-recommended advisory. A newer stable major receives
   an unreviewed-runtime advisory. Preview-channel and malformed strings are
   refused (exit 78 with a native alert).
   The process also rejects documented WebView2
   environment overrides that
   can replace runtime/UDF selection, append browser flags such as `--no-sandbox`, select
-  another channel, or attach script debuggers. CI and release publication
-  expire this review after November 9, 2026; runtime reports an overdue-review
-  advisory instead. Per-view Environment7/UDF/runtime, Environment10, Settings7, and
+  another channel, or attach script debuggers. The December 26 review expires
+  after January 2, 2027. CI warns and the release gate blocks publication
+  until the next review. Per-view Environment7/UDF/runtime, Environment10, Settings7, and
   CoreWebView2_18 checks remain independent capability gates.
 - Microsoft acknowledged on July 14 that additional Chromium security fixes
   were not yet available in Edge/WebView2 Stable. Stable `150.0.4078.80`
@@ -1662,14 +1664,15 @@ These inherited properties must not be overstated:
   and both privileged WebViews use non-persistent stores. Bundle metadata requires
   macOS 14.0 or newer.
 - Before Tauri constructs any WebView, runtime admission requires macOS 14 or newer
-  with Safari 26 or newer. The reviewed recommendation is Sonoma 14.8.9 with
-  Safari 26.6.1, Sequoia 15.8.2 or Tahoe 26.7.2 with Safari 27.2, or macOS
-  27.2 (October 26 security releases, reviewed October 27). A supported system below that, or one whose canonical Safari bundle
+  with Safari 26 or newer. [Apple's December 21 releases](https://support.apple.com/en-us/100100)
+  set the recommendations at Sonoma 14.8.10 with Safari 26.6.1, Sequoia 15.8.5
+  or Tahoe 26.7.5 with [Safari 27.3.1](https://support.apple.com/en-us/150293),
+  and [Golden Gate 27.3.1](https://support.apple.com/en-us/150285).
+  A supported system below that, or one whose canonical Safari bundle
   build differs from the loaded `com.apple.WebKit` framework build, starts with
   an update-recommended advisory. Newer major lines (macOS 28, Safari 28)
-  receive an unreviewed-runtime advisory. The review expires for CI/release
-  after November 9, while runtime
-  keeps starting and reports review age to privileged chrome.
+  receive an unreviewed-runtime advisory. The December 26 review expires
+  after January 2, 2027. Review age alone never blocks startup.
 - Overlay configuration keeps Tao's allocated `TaoWindow` class and instance layout
   intact. Zephium does not use `object_setClass` to turn that live object into an
   unrelated `NSPanel`; true non-activating panel behavior remains deferred until an
@@ -1716,21 +1719,18 @@ These inherited properties must not be overstated:
 
 ### Linux / WebKitGTK
 
-- The loaded library must be WebKitGTK 2.54.0 or newer. Odd-minor
+- The loaded library must be WebKitGTK 2.54.4 or newer. Odd-minor
   development builds, older versions, and unrelated major lines are rejected.
   Newer stable even-minor WebKitGTK 2.x lines are admitted with an
   unreviewed-runtime advisory until the review catches up. The raw content WebContext sandbox
   flag and top-level cross-site process-swap policy are enabled and read back during
   context construction, before any WebView can launch a Web process. A rejected or
   disabled configuration therefore fails closed, but the public property is not an
-  attestation of the confinement actually applied to a spawned process. The newest
-  stable release reviewed in this pass is 2.54.2 (October 23, a bug-fix release); the
-  enforced 2.54.0 boundary is the first stable release fixed for WSA-2026-0006
-  (September 29), and no later 2.52 release carries those fixes, so the reviewed
-  line moved from 2.52 to 2.54. The official advisory index and release feed were
-  re-reviewed on November 2, 2026; 2.53.92 remains an odd-minor development
-  release. CI/release review expires after November 9, 2026; runtime reports that
-  expiry without disabling an otherwise admitted engine.
+  attestation of the confinement actually applied to a spawned process.
+  [WSA-2026-0008](https://webkitgtk.org/security/WSA-2026-0008.html) lists
+  fixes through 2.54.4. The recommended stable release is
+  [2.54.6](https://webkitgtk.org/2026/12/23/webkitgtk2.54.6-released.html)
+  from December 23. The December 26 review expires after January 2, 2027.
 - Both privileged WebViews request non-persistent contexts. Their native permission and
   file-chooser denial handlers must install successfully, and the native context is
   checked to be ephemeral, or startup aborts. The vendored Wry adapter separately
