@@ -116,6 +116,40 @@ export class WorkNotes {
   #saving = new SvelteSet<string>();
   #failed = new SvelteSet<string>();
 
+  #writing = false;
+  #unconfirmed: { source: string | object; version: number } | null = null;
+
+  /** The result key or the open picker owns a retry, even after an automatic save. */
+  async create(source: string | object, markdown: string, session: NoteSession | null) {
+    if (!session?.active || this.#writing) return null;
+    this.#writing = true;
+    try {
+      const draft = this.#unconfirmed;
+      if (
+        draft?.source === source &&
+        draft.version === session.note?.version &&
+        session.markdown === markdown
+      ) {
+        if (!(await session.flush()) || session.note?.version !== draft.version) return null;
+      } else {
+        // A refused close leaves the previous note open, possibly with exactly this text.
+        if (!(await session.create(markdown))) return null;
+      }
+      const note = session.note;
+      if (!session.active || !note || session.markdown !== markdown) return null;
+      if (!note.id || session.saveState !== "saved") {
+        this.#unconfirmed = { source, version: note.version };
+        return null;
+      }
+      this.#unconfirmed = null;
+      return note.id;
+    } catch {
+      return null;
+    } finally {
+      this.#writing = false;
+    }
+  }
+
   note(key: string): string | undefined {
     return this.#notes.get(key);
   }
@@ -139,14 +173,10 @@ export class WorkNotes {
     this.#saving.add(key);
     this.#failed.delete(key);
     try {
-      const open = session?.note;
-      // A save that did not land is still the open note: finish it, never a second copy.
-      if (open && !open.id && session!.markdown === markdown) await session!.flush();
-      else await session?.create(markdown);
-      const id = session?.markdown === markdown ? session.note?.id : null;
+      const id = await this.create(key, markdown, session);
       if (id) this.#notes.set(key, id);
       else this.#failed.add(key);
-      return id ?? null;
+      return id;
     } finally {
       this.#saving.delete(key);
     }

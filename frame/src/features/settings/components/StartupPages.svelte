@@ -3,6 +3,7 @@
   import { preferences } from "$domain/preferences";
   import { tabs } from "$domain/tabs";
   import Button from "$shared/ui/Button";
+  import PreferenceControl from "./PreferenceControl.svelte";
   import Field from "$shared/ui/Field";
 
   const LIMIT = 10;
@@ -42,50 +43,55 @@
     <h3>{m.pref_general_startup_pages()}</h3>
     <p>{m.pref_general_startup_pages_help()}</p>
   </div>
-  <form
-    onsubmit={(event) => {
-      event.preventDefault();
-      void add();
-    }}
-  >
-    <Field
-      label={m.field_url()}
-      labelHidden
-      placeholder={m.field_url()}
-      bind:value={draft}
-      autocomplete="off"
-      inputmode="url"
-      spellcheck={false}
-      maxlength={2048}
-      disabled={preferences.saving()}
-      error={invalid ? m.field_invalid_url() : undefined}
-      oninput={() => (invalid = false)}
-    />
-    <Button type="submit" disabled={!draft.trim() || preferences.saving() || pages.length >= LIMIT}>
-      {m.action_add()}
-    </Button>
-  </form>
-  {#if pages.length > 0}
-    <ul aria-label={m.pref_general_startup_pages()}>
-      {#each pages as page (page)}
-        <li>
-          <span>{page}</span><Button
-            variant="ghost"
-            disabled={preferences.saving()}
-            aria-label={`${m.action_remove()} ${page}`}
-            onclick={() => void save(pages.filter((kept) => kept !== page))}
-          >
-            {m.action_remove()}
-          </Button>
-        </li>
-      {/each}
-    </ul>
-  {/if}
-  <div class="actions">
-    <Button variant="ghost" disabled={preferences.saving()} onclick={() => void useCurrent()}>
-      {m.general_startup_pages_current()}
-    </Button>
-  </div>
+  <PreferenceControl preference="tabs.startup-pages" label={m.pref_general_startup_pages()}>
+    <form
+      onsubmit={(event) => {
+        event.preventDefault();
+        void add();
+      }}
+    >
+      <Field
+        label={m.field_url()}
+        labelHidden
+        placeholder={m.field_url()}
+        bind:value={draft}
+        autocomplete="off"
+        inputmode="url"
+        spellcheck={false}
+        maxlength={2048}
+        disabled={preferences.saving()}
+        error={invalid ? m.field_invalid_url() : undefined}
+        oninput={() => (invalid = false)}
+      />
+      <Button
+        type="submit"
+        disabled={!draft.trim() || preferences.saving() || pages.length >= LIMIT}
+      >
+        {m.action_add()}
+      </Button>
+    </form>
+    {#if pages.length > 0}
+      <ul aria-label={m.pref_general_startup_pages()}>
+        {#each pages as page (page)}
+          <li>
+            <span>{page}</span><Button
+              variant="ghost"
+              disabled={preferences.saving()}
+              aria-label={`${m.action_remove()} ${page}`}
+              onclick={() => void save(pages.filter((kept) => kept !== page))}
+            >
+              {m.action_remove()}
+            </Button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    <div class="actions">
+      <Button variant="ghost" disabled={preferences.saving()} onclick={() => void useCurrent()}>
+        {m.general_startup_pages_current()}
+      </Button>
+    </div>
+  </PreferenceControl>
 </div>
 
 <style>

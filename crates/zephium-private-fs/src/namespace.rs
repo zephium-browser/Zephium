@@ -2479,6 +2479,8 @@ impl LockedPrivateNamespace {
 
     fn open(root: PathBuf, create: bool) -> Result<Self, PrivateFsError> {
         platform::admit_namespace_support()?;
+        #[cfg(unix)]
+        validate_root_spelling(&root)?;
         if !root.is_absolute() || root.file_name().is_none() {
             return Err(PrivateFsError::Unsafe);
         }
@@ -3396,6 +3398,25 @@ fn verify_core_boundary(
     Ok(())
 }
 
+// A trailing slash or dot makes Unix resolve the leaf as a directory
+// before lstat or O_NOFOLLOW can reject a symlink. A parent component
+// can redirect resolution outside the checked chain.
+#[cfg(unix)]
+fn validate_root_spelling(root: &Path) -> Result<(), PrivateFsError> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = root.as_os_str().as_bytes();
+    if bytes.ends_with(b"/")
+        || bytes.ends_with(b"/.")
+        || root
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err(PrivateFsError::Unsafe);
+    }
+    Ok(())
+}
+
 fn validate_directory_chain(path: &Path, private_leaf: bool) -> Result<(), PrivateFsError> {
     if !path.is_absolute() {
         return Err(PrivateFsError::Unsafe);
@@ -3464,6 +3485,39 @@ mod tests {
                 .unwrap(),
             Some(b"inert".to_vec())
         );
+    }
+
+    #[test]
+    fn root_spelling_cannot_follow_a_final_symlink() {
+        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::PermissionsExt;
+
+        let parent = tempfile::tempdir().unwrap();
+        let parent_path = parent.path().canonicalize().unwrap();
+        let real = parent_path.join("real");
+        private_directory_builder().create(&real).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+        let alias = parent_path.join("alias");
+        symlink(&real, &alias).unwrap();
+
+        assert_eq!(
+            LockedPrivateNamespace::open_or_create(&alias).err(),
+            Some(PrivateFsError::Unsafe)
+        );
+        let mut trailing = alias.clone().into_os_string();
+        trailing.push("/");
+        for spelling in [
+            PathBuf::from(trailing),
+            alias.join("."),
+            real.join("../real"),
+        ] {
+            assert_eq!(
+                LockedPrivateNamespace::open_or_create(&spelling).err(),
+                Some(PrivateFsError::Unsafe),
+                "admitted {spelling:?}"
+            );
+        }
+        drop(LockedPrivateNamespace::open_or_create(&real).unwrap());
     }
 
     #[test]

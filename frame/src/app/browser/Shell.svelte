@@ -326,9 +326,30 @@
   // Loaded when a command first asks to clear a site's data, then kept: the
   // dialog closes itself, and a native modal must never be removed while open.
   let ClearSiteData = $state.raw<Component | null>(null);
+  let clearProfile = $derived(tabs.profile()?.id);
   $effect(() => {
-    if (clearRequest.pending() && !untrack(() => ClearSiteData))
-      void loadClearSiteData().then((module) => (ClearSiteData = module.default));
+    const target = clearRequest.pending();
+    if (!target) return;
+    if (target.profile !== clearProfile) {
+      clearRequest.dismiss();
+      return;
+    }
+    if (untrack(() => ClearSiteData)) return;
+
+    let live = true;
+    void loadClearSiteData().then(
+      (module) => {
+        if (live) ClearSiteData = module.default;
+      },
+      () => {
+        if (!live || clearRequest.pending() !== target || clearProfile !== target.profile) return;
+        clearRequest.dismiss();
+        notices.show(m.surface_render_failed(), "data");
+      },
+    );
+    return () => {
+      live = false;
+    };
   });
 
   let handledCommand = 0;

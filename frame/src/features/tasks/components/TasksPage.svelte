@@ -48,6 +48,15 @@
       session.setView(scope, day, list);
     });
   });
+  $effect(() => {
+    if (
+      view.list &&
+      !view.trashed &&
+      session.profile === profile &&
+      session.missingList === view.list
+    )
+      setPageView({ scope: "inbox", list: null, trashed: false });
+  });
   let page = $derived(tabs.activeTab());
   let capturable = $derived(
     page?.url && /^https?:\/\//iu.test(page.url) ? { url: page.url, title: page.title } : null,
@@ -181,7 +190,7 @@
   onkeydown={keydown}
 >
   <div class="page-nav">
-    <TasksNavigation {session} onclose={() => void browser.close()} />
+    {#key session}<TasksNavigation {session} onclose={() => void browser.close()} />{/key}
   </div>
   <div
     bind:this={stage}

@@ -56,6 +56,7 @@
     const revision = state.selectionRevision();
     if (focusedRevision === revision) return;
     await tick();
+    if (!content || revision !== state.selectionRevision() || focusedRevision === revision) return;
     const target = state.highlighted();
     const row = target
       ? [...content.querySelectorAll<HTMLElement>("[data-setting]")].find(
@@ -63,12 +64,11 @@
         )
       : null;
     if (target && !row) return;
-    if (revision !== state.selectionRevision()) return;
     focusedRevision = revision;
+    content
+      .querySelectorAll<HTMLElement>("[data-highlighted]")
+      .forEach((element) => delete element.dataset.highlighted);
     if (row) {
-      content
-        .querySelectorAll<HTMLElement>("[data-highlighted]")
-        .forEach((element) => delete element.dataset.highlighted);
       row.dataset.highlighted = "true";
       row.tabIndex = -1;
       // Scroll inside `content` only: `scrollIntoView` also scrolls
@@ -79,7 +79,7 @@
       content.scrollTop +=
         targetBounds.top - bounds.top - (bounds.height - targetBounds.height) / 2;
       row.focus({ preventScroll: true });
-    } else {
+    } else if (!state.query()) {
       content.scrollTop = 0;
       content.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
     }
@@ -94,7 +94,12 @@
     const observer = new MutationObserver(() => {
       if (state.highlighted()) void focusTarget();
     });
-    observer.observe(content, { childList: true, subtree: true });
+    // A row that already exists can become the target after a list loads.
+    observer.observe(content, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ["data-setting"],
+    });
     return () => observer.disconnect();
   });
 </script>
