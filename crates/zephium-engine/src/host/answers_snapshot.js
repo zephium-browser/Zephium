@@ -90,7 +90,8 @@ function answerSnapshot(find, listed, sized) {
       const hour = noPrototype({ at: said[4], temperature: said[1] }, null);
       const rain = apply(test, /^(\d{1,3})\s*%\s+(.*)$/, [label(apply(item, wet, [hours.length]))]);
       if (rain && rain[2] === said[3]) hour.rain = rain[1];
-      const blow = apply(item, blown, [blows]);
+      let blow = apply(item, blown, [blows]);
+      while (blow && !visible(blow) && blows < 192) blow = apply(item, blown, [++blows]);
       const wind = apply(test, /^(\d{1,3}\s*(?:mph|km\/h|m\/s))\s.*?(\S+\s+\d{1,2}(?::\d\d)?(?:\s*[ap]m)?)$/i,
         [label(oneVisible(blow, ".wob_t"))]);
       if (wind && wind[2] === said[3]) {
