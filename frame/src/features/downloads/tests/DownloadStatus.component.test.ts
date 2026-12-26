@@ -4,7 +4,7 @@ import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import type { DownloadCall, DownloadView } from "$shared/ipc/bindings";
 import "$styles/global.css";
-import DownloadStatus from "../components/DownloadStatus.svelte";
+import { DownloadStatus } from "../index";
 
 const native = vi.hoisted(() => ({
   call: vi.fn(),
@@ -147,11 +147,9 @@ test("a finished card stays while its action has focus", async () => {
   try {
     serving({ ...entry, revision: "00000002", state: "completed", received: "100" }, () => null);
     const screen = await render(DownloadStatus, { props: { profile, onopen: () => {} } });
-    await vi.advanceTimersByTimeAsync(0);
-    flushSync();
-    const reveal = screen.container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Show in folder"]',
-    )!;
+    const reveal = await vi.waitFor(() =>
+      screen.getByRole("button", { name: "Show in folder" }).element(),
+    );
     await vi.advanceTimersByTimeAsync(4050);
     flushSync();
     expect(screen.container.querySelector(".leaving")).not.toBeNull();

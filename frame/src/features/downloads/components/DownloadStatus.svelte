@@ -1,8 +1,6 @@
 <script lang="ts">
-  import { untrack } from "svelte";
   import { Cancel01Icon, FolderOpenIcon, PauseIcon } from "@hugeicons/core-free-icons";
-  import { DownloadSession, downloadProgress, formatDownloadBytes } from "$domain/downloads";
-  import * as attention from "$session/attention.svelte";
+  import { type DownloadSession, downloadProgress, formatDownloadBytes } from "$domain/downloads";
   import type { DownloadState, DownloadView } from "$shared/ipc/bindings";
   import IconButton from "$shared/ui/IconButton";
   import * as m from "$shared/i18n/messages";
@@ -10,8 +8,15 @@
   import { TransferRate, transferLine } from "../lib/transfer";
   import { downloadReason } from "../lib/errors";
 
-  let { profile, onopen }: { profile: string; onopen: () => void } = $props();
-  let session = $state.raw(untrack(() => new DownloadSession(profile)));
+  let {
+    session,
+    active,
+    onopen,
+  }: {
+    session: DownloadSession;
+    active: DownloadView[];
+    onopen: () => void;
+  } = $props();
   /** The finished download whose card has gone, by id, state and revision. */
   let dismissed = $state<string | null>(null);
   let leaving = $state(false);
@@ -23,13 +28,6 @@
     if (current) focused = card?.contains(document.activeElement) ?? false;
   });
   const rates = new TransferRate();
-  $effect(() => {
-    const next = new DownloadSession(profile);
-    session = next;
-    // Read one bounded native snapshot, then listen without idle polling.
-    void next.start(false);
-    return () => next.stop();
-  });
 
   /** How long a finished card stays: long enough to read why one failed. */
   const LINGER: Partial<Record<DownloadState, number>> = {
@@ -43,28 +41,11 @@
   /** Matches the exit animation below; reduced motion just removes the card. */
   const EXIT = 140;
 
-  const live = (entry: DownloadView) =>
-    ["pending", "receiving", "paused", "held", "cancelling", "finalizing"].includes(entry.state);
-  let active = $derived(session.entries.filter(live));
   // A held file is a question; keep it in the card even when a later transfer is running.
   let current = $derived(
     active.find((entry) => entry.state === "held") ?? active[0] ?? session.entries[0],
   );
   let progress = $derived(current ? downloadProgress(current) : undefined);
-  // A hidden column comes out as a download sets off, and stays while one
-  // waits on a decision.
-  // Bookkeeping only; nothing redraws from it.
-  const announced: Record<string, true> = {};
-  $effect(() => {
-    for (const entry of active) {
-      if (announced[entry.id]) continue;
-      announced[entry.id] = true;
-      if (entry.state === "pending" || entry.state === "receiving") attention.pulse(3500);
-    }
-  });
-  $effect(() => {
-    if (active.some((entry) => entry.state === "held")) return attention.hold();
-  });
   let problem = $derived(
     current?.state === "failed" ||
       current?.state === "interrupted" ||
