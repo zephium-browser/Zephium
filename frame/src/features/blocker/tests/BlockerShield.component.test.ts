@@ -137,11 +137,15 @@ test("absent blocking leaves the page's row without a name, and nothing else", a
   expect(screen.container.querySelectorAll("button")).toHaveLength(0);
 });
 
-test("a page with no site of its own, a new tab, has no section while blocking is in order", async () => {
+test("a new tab offers global blocking without site controls or a stats request", async () => {
   native.status = blocking({ site: null });
   const screen = await shield({ open: true, headed: false });
-  await expect.poll(() => native.refresh.mock.calls.length).toBe(1);
-  expect(screen.container.querySelector("section")).toBeNull();
+  await expect
+    .element(screen.getByRole("switch", { name: "Block ads and trackers" }))
+    .toBeVisible();
+  expect(native.refresh).toHaveBeenCalledTimes(1);
+  expect(switchOf(screen).query()).toBeNull();
+  expect(screen.getByRole("button", { name: "Hide elements…" }).query()).toBeNull();
   expect(native.stats).not.toHaveBeenCalled();
 });
 
