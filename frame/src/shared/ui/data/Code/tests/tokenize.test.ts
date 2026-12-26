@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { tokenize, type Token } from "../tokenize";
+import { scanCode, tokenize, type Token } from "../tokenize";
 
 const kinds = (row: Token[] | undefined, kind: Token["kind"]) =>
   (row ?? []).filter((token) => token.kind === kind).map((token) => token.text.trim());
@@ -99,6 +99,11 @@ test("an open quote is not yet a string and block comments carry until closed", 
   expect(kinds(rows[2], "keyword")).toEqual(["let"]);
   expect(kinds(rows[3], "keyword")).toEqual(["let"]);
   expect(kinds(tokenize("python", "x = 'a\\")[0], "string")).toEqual([]);
+});
+
+test("a block marker cut off at the end stays inside the text", () => {
+  expect(scanCode("{", "svelte")).toEqual([]);
+  expect(scanCode("{{", "html")).toEqual([]);
 });
 
 test("a limit tokenizes only the leading lines and odd input never throws", () => {
