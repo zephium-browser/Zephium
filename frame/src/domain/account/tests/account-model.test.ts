@@ -44,6 +44,13 @@ describe("account model", () => {
     expect(initials(null, "😀 🎉")).toBe("😀🎉");
   });
 
+  it("keeps a letter that grows when uppercased to one initial", () => {
+    expect(initials(null, "\u00df Ada")).toBe("SA");
+    expect(initials(null, "\u00df \u00df")).toBe("SS");
+    expect(initials(null, "\ufb03 Work")).toBe("FW");
+    expect(initials("\ufb03@example.com")).toBe("F");
+  });
+
   it("names plans the way people read them", () => {
     expect(planName("pro")).toBe("Pro");
     expect(planName("team_plus")).toBe("Team Plus");
