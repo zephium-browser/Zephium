@@ -5,6 +5,7 @@ const native = vi.hoisted(() => ({
   check: vi.fn(),
   relaunch: vi.fn(),
   autoCheck: "true",
+  changed: null as null | ((event: { payload: string }) => void),
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -18,7 +19,16 @@ vi.mock("$domain/preferences", () => ({
   preferences: { value: () => native.autoCheck },
 }));
 vi.mock("$shared/ipc/native-events", () => ({
-  events: { uiCommand: { listen: async () => () => {} } },
+  events: {
+    uiCommand: {
+      listen: async (listener: typeof native.changed) => {
+        native.changed = listener;
+        return () => {
+          native.changed = null;
+        };
+      },
+    },
+  },
 }));
 
 const HOUR = 60 * 60 * 1000;
@@ -115,6 +125,40 @@ describe("update schedule", () => {
 });
 
 describe("update check", () => {
+  it("keeps a recovered update when the startup status arrives last", async () => {
+    let finish!: (value: unknown) => void;
+    const ready = { state: "ready", version: "1.0.1" };
+    native.status
+      .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+      .mockResolvedValueOnce(ready);
+    const updates = await load();
+    const starting = updates.init();
+    native.changed?.({ payload: "updates.changed" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(updates.status()).toEqual(ready);
+    finish({ state: "checking" });
+    await starting;
+    expect(updates.status()).toEqual(ready);
+    updates.dispose();
+  });
+
+  it("reads a recovery notification after the overlapping check settles", async () => {
+    let finish!: (value: unknown) => void;
+    const ready = { state: "ready", version: "1.0.1" };
+    native.status.mockResolvedValueOnce({ state: "idle" }).mockResolvedValueOnce(ready);
+    native.check.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const updates = await load();
+    await updates.init();
+    const checking = updates.check();
+    native.changed?.({ payload: "updates.changed" });
+    await vi.advanceTimersByTimeAsync(0);
+    finish({ state: "checking" });
+    await checking;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(updates.status()).toEqual(ready);
+    updates.dispose();
+  });
+
   it("shows checking at once, then the progress and result native reports", async () => {
     native.status.mockResolvedValue({ state: "idle" });
     let finish!: (value: unknown) => void;

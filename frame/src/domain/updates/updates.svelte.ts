@@ -20,6 +20,7 @@ let known = false;
 let relaunching = $state(false);
 let inFlight: Promise<void> | null = null;
 let epoch = 0;
+let latestRefresh = 0;
 let lifetime = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let lastScheduled = 0;
@@ -37,11 +38,18 @@ function admit(next: UpdateStatus | null, read: number) {
 
 export async function refresh(): Promise<void> {
   const read = epoch;
+  const request = ++latestRefresh;
   try {
-    admit(await commands.updateStatus(), read);
+    const next = await commands.updateStatus();
+    if (request === latestRefresh) admit(next, read);
   } catch {
     // The last known status stands.
   }
+}
+
+async function refreshAfterCheck(generation: number) {
+  if (inFlight) await inFlight;
+  if (generation === lifetime) await refresh();
 }
 
 function idle(state: UpdateStatus["state"]) {
@@ -132,7 +140,8 @@ export function init(): Promise<void> {
   // Native checks on its own schedule too, and says when it has.
   void events.uiCommand
     .listen(({ payload }) => {
-      if (payload === "updates.changed" && generation === lifetime) void refresh();
+      if (payload === "updates.changed" && generation === lifetime)
+        void refreshAfterCheck(generation);
     })
     .then((stop) => {
       if (generation === lifetime) stopNative = stop;
