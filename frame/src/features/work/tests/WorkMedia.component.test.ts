@@ -1,5 +1,5 @@
 import "$styles/global.css";
-import { expect, test, vi } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import { flushSync } from "svelte";
@@ -14,6 +14,11 @@ const native = vi.hoisted(() => ({ resource: vi.fn(), mediaImport: vi.fn() }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({ resourceCall: native.resource, mediaImport: native.mediaImport });
+});
+
+beforeEach(() => {
+  native.resource.mockReset();
+  native.mediaImport.mockReset();
 });
 
 const profile = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -166,8 +171,8 @@ function deferred() {
 test("a closed picker ignores a late import without reading the library again", async () => {
   const result = deferred();
   const onattach = vi.fn();
-  native.resource.mockClear().mockResolvedValue({ profile, response: { kind: "page", items: [] } });
-  native.mediaImport.mockClear().mockReturnValue(result.promise);
+  native.resource.mockResolvedValue({ profile, response: { kind: "page", items: [] } });
+  native.mediaImport.mockReturnValue(result.promise);
   const screen = await render(WorkMediaPicker, { profile, onattach });
   await screen.getByRole("button", { name: "Import file…" }).click();
   expect(native.mediaImport).toHaveBeenCalledExactlyOnceWith(profile);
@@ -186,7 +191,6 @@ test("a profile change drops the previous selection and any import waiting on a 
     response: { kind: "page", items: [{ id: "file", title }] },
   });
   native.resource
-    .mockClear()
     .mockResolvedValueOnce(pageOf(profile, "First.pdf"))
     .mockReturnValueOnce(refresh.promise)
     .mockResolvedValue(pageOf("second", "Second.pdf"));
@@ -236,7 +240,7 @@ test("an outgoing picker cannot attach during the panel transition", async () =>
   const result = deferred();
   const onattach = vi.fn();
   let panel = {};
-  native.resource.mockClear().mockResolvedValue({ profile, response: { kind: "page", items: [] } });
+  native.resource.mockResolvedValue({ profile, response: { kind: "page", items: [] } });
   native.mediaImport.mockReturnValueOnce(result.promise);
   const screen = await render(WorkMediaPicker, { profile, onattach, scope: () => panel });
   await screen.getByRole("button", { name: "Import file…" }).click();
