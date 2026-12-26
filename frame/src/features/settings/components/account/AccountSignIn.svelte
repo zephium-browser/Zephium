@@ -40,6 +40,9 @@
   const resendIn = $derived(Math.max(0, Math.ceil((resendAt - now) / 1000)));
 
   $effect(() => {
+    // Both panes stay mounted while the pending address changes.
+    code = "";
+    resent = false;
     if (pendingEmail) focus(codeForm);
   });
 
@@ -369,7 +372,7 @@
 
   .note {
     display: flex;
-    align-items: baseline;
+    align-items: flex-start;
     justify-content: center;
     gap: 6px;
     margin: 0;
