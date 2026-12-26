@@ -129,8 +129,14 @@
     else form.problem = outcome;
   }
 
-  // Only the owning profile decides which session this is; the first view is
-  // a requested bookmark when there is one, otherwise the top level.
+  function followRequest(current: BookmarksSession, target: ReturnType<typeof reveal.take>) {
+    if (!target) return false;
+    if ("bookmark" in target) void current.reveal(target.bookmark);
+    else if (target.profile === current.profile) void current.open(target.folder);
+    else return false;
+    return true;
+  }
+
   $effect(() => {
     const owner = profile;
     return untrack(() => {
@@ -145,7 +151,7 @@
       menuTarget = null;
       draft = "";
       const wanted = reveal.take();
-      void (wanted ? current.reveal(wanted) : current.start(query));
+      if (!followRequest(current, wanted)) void current.start(query);
       return () => current.stop();
     });
   });
@@ -153,10 +159,7 @@
   // Bookmark This Page while the panel is already open.
   $effect(() => {
     if (reveal.requested() === null) return;
-    untrack(() => {
-      const wanted = reveal.take();
-      if (wanted) void session.reveal(wanted);
-    });
+    untrack(() => followRequest(session, reveal.take()));
   });
 
   // What the header's Add menu asked for.

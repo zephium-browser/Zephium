@@ -36,6 +36,22 @@ describe("trusted UI command state", () => {
     native.reset();
   });
 
+  it("keeps a bookmark invalidation separate from the last UI command", async () => {
+    const ui = await import("../ui-commands.svelte");
+    await ui.init();
+    native.emit("bookmark.added=one");
+    native.emit("bookmark.changed");
+    expect(ui.uiCommand()).toEqual({ id: "bookmark.added=one", seq: 1 });
+    expect(ui.bookmarkChanges()).toBe(1);
+    native.emit("bookmark.changed");
+    native.emit("find.show");
+    expect(ui.uiCommand()).toEqual({ id: "find.show", seq: 2 });
+    expect(ui.bookmarkChanges()).toBe(2);
+    ui.dispose();
+    native.emit("bookmark.changed");
+    expect(ui.bookmarkChanges()).toBe(2);
+  });
+
   it.each(["ready", "registering"])("retires the %s listener's last command", async (phase) => {
     const ui = await import("../ui-commands.svelte");
     const start = ui.init();

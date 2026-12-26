@@ -11,6 +11,7 @@ const defaults = {
   "search.engine": "duckduckgo",
   "search.custom-url": "",
   "search.suggestions": "true",
+  "sidebar.bookmarks": "false",
   "sidebar.mode": "default",
   "ui.accent": "graphite",
   "ui.material": "auto",

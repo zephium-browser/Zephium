@@ -22,6 +22,22 @@ vi.mock("$shared/ipc/bindings", async () => {
     },
   });
 });
+test("the bookmarks bar is off until enabled and survives a restart", async () => {
+  await preferences.init();
+  const screen = await render(AppearancePage);
+  const bar = page.getByRole("switch", { name: "Bookmarks bar" });
+  await expect.element(bar).not.toBeChecked();
+  await bar.click();
+  await expect.poll(() => native.settings["sidebar.bookmarks"]).toBe("true");
+  await screen.unmount();
+  preferences.dispose();
+  await preferences.init();
+  await render(AppearancePage);
+  await expect.element(bar).toBeChecked();
+  await bar.click();
+  await expect.poll(() => native.settings["sidebar.bookmarks"]).toBe("false");
+});
+
 afterEach(() => preferences.dispose());
 
 test("Windows offers all five materials and saves the selected backdrop", async () => {

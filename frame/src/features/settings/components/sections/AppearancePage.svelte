@@ -1,5 +1,6 @@
 <script lang="ts">
   import PreferenceSelect from "../PreferenceSelect.svelte";
+  import PreferenceSwitch from "../PreferenceSwitch.svelte";
   import ZoomLevels from "../ZoomLevels.svelte";
   import ModePicker from "../appearance/ModePicker.svelte";
   import ThemeGallery from "../appearance/ThemeGallery.svelte";
@@ -153,6 +154,7 @@
       </div>
     </SettingsRow>
   {/if}
+  <PreferenceSwitch id="appearance.bookmarks-bar" preference="sidebar.bookmarks" />
   <SettingsRow
     settingId="appearance.sidebar"
     title={m.settings_sidebar()}
