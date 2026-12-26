@@ -19,25 +19,49 @@ const MAX_IMPORTED_FAVICONS: usize = 512;
 const MAX_STORED_PAGE_FAVICONS: i64 = 512;
 
 /// Where a validated favicon key lives.
-struct Table {
-    name: &'static str,
-    key: &'static str,
+enum Table {
+    Origins,
+    Pages,
 }
 
-const ORIGINS: Table = Table {
-    name: "favicons",
-    key: "origin",
-};
-const PAGES: Table = Table {
-    name: "page_favicons",
-    key: "page",
-};
+impl Table {
+    const fn age_sql(self) -> &'static str {
+        match self {
+            Self::Origins => "SELECT fetched_at FROM favicons WHERE origin = ?1",
+            Self::Pages => "SELECT fetched_at FROM page_favicons WHERE page = ?1",
+        }
+    }
 
-fn table_of(key: &str) -> Option<&'static Table> {
+    const fn bytes_sql(self) -> &'static str {
+        match self {
+            Self::Origins => {
+                "SELECT CASE WHEN length(icon) <= ?2 THEN icon END FROM favicons WHERE origin = ?1"
+            }
+            Self::Pages => {
+                "SELECT CASE WHEN length(icon) <= ?2 THEN icon END FROM page_favicons WHERE page = ?1"
+            }
+        }
+    }
+
+    const fn raster_with_age_sql(self) -> &'static str {
+        match self {
+            Self::Origins => {
+                "SELECT CASE WHEN length(icon) <= ?2 THEN icon END, fetched_at
+                 FROM favicons WHERE origin = ?1"
+            }
+            Self::Pages => {
+                "SELECT CASE WHEN length(icon) <= ?2 THEN icon END, fetched_at
+                 FROM page_favicons WHERE page = ?1"
+            }
+        }
+    }
+}
+
+fn table_of(key: &str) -> Option<Table> {
     if valid_favicon_origin(key) {
-        Some(&ORIGINS)
+        Some(Table::Origins)
     } else if valid_favicon_page(key) {
-        Some(&PAGES)
+        Some(Table::Pages)
     } else {
         None
     }
@@ -52,14 +76,9 @@ impl Hub {
         let now = now_secs();
         self.profile_conn(profile)
             .ok()?
-            .query_row(
-                &format!(
-                    "SELECT fetched_at FROM {} WHERE {} = ?1",
-                    table.name, table.key
-                ),
-                [key],
-                |r| r.get::<_, i64>(0),
-            )
+            .prepare_cached(table.age_sql())
+            .ok()?
+            .query_row([key], |r| r.get::<_, i64>(0))
             .optional()
             .ok()
             .flatten()
@@ -204,14 +223,12 @@ impl Hub {
             return None;
         }
         let table = table_of(key)?;
-        let icon = format!(
-            "SELECT CASE WHEN length(icon) <= ?2 THEN icon END FROM {} WHERE {} = ?1",
-            table.name, table.key
-        );
         let bytes = self
             .profile_conn(profile)
             .ok()?
-            .query_row(&icon, params![key, RGBA32_BYTES as i64], |r| {
+            .prepare_cached(table.bytes_sql())
+            .ok()?
+            .query_row(params![key, RGBA32_BYTES as i64], |r| {
                 r.get::<_, Option<Vec<u8>>>(0)
             })
             .optional()
@@ -219,6 +236,49 @@ impl Hub {
             .flatten()??;
         validated_rgba32(&bytes)?;
         Some((Some(RGBA32_MIME.to_owned()), bytes))
+    }
+
+    pub(crate) fn favicon_rasters(
+        &mut self,
+        profile: ProfileId,
+        keys: Vec<String>,
+    ) -> Vec<(String, Vec<u8>)> {
+        if keys.is_empty()
+            || !self.registry.contains(&profile)
+            || self.degraded_profiles.contains(&profile)
+        {
+            return Vec::new();
+        }
+        let Ok(conn) = self.profile_conn(profile) else {
+            return Vec::new();
+        };
+        let Ok(mut origin_stmt) = conn.prepare_cached(Table::Origins.bytes_sql()) else {
+            return Vec::new();
+        };
+        let Ok(mut page_stmt) = conn.prepare_cached(Table::Pages.bytes_sql()) else {
+            return Vec::new();
+        };
+        let max_bytes = RGBA32_BYTES as i64;
+        let mut rasters = Vec::with_capacity(keys.len());
+        for key in keys {
+            let Some(table) = table_of(&key) else {
+                continue;
+            };
+            let stmt = match table {
+                Table::Origins => &mut origin_stmt,
+                Table::Pages => &mut page_stmt,
+            };
+            let Ok(Some(Some(bytes))) = stmt
+                .query_row(params![&key, max_bytes], |r| r.get::<_, Option<Vec<u8>>>(0))
+                .optional()
+            else {
+                continue;
+            };
+            if validated_rgba32(&bytes).is_some() {
+                rasters.push((key, bytes));
+            }
+        }
+        rasters
     }
 
     #[cfg(test)]
@@ -269,15 +329,11 @@ impl Hub {
         let (bytes, fetched_at) = self
             .profile_conn(profile)
             .ok()?
-            .query_row(
-                &format!(
-                    "SELECT CASE WHEN length(icon) <= ?2 THEN icon END, fetched_at
-                     FROM {} WHERE {} = ?1",
-                    table.name, table.key
-                ),
-                params![key, RGBA32_BYTES as i64],
-                |row| Ok((row.get::<_, Option<Vec<u8>>>(0)?, row.get::<_, i64>(1)?)),
-            )
+            .prepare_cached(table.raster_with_age_sql())
+            .ok()?
+            .query_row(params![key, RGBA32_BYTES as i64], |row| {
+                Ok((row.get::<_, Option<Vec<u8>>>(0)?, row.get::<_, i64>(1)?))
+            })
             .optional()
             .ok()
             .flatten()?;

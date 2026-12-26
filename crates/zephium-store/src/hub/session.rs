@@ -492,6 +492,7 @@ impl Hub {
         if replacement.is_some() {
             self.pending_session_backup = None;
             self.committed_session = None;
+            self.committed_session_state = None;
         }
         if self.session_backup_checkpoint_pending {
             checkpoint_session_backup(&self.meta)?;
@@ -1878,6 +1879,12 @@ impl Hub {
             checkpoint_session_backup(&self.meta)?;
             self.session_backup_checkpoint_pending = false;
         }
+        if self.recovery_required.is_none()
+            && self.legacy_state_purged
+            && self.committed_session_state.as_ref() == Some(s)
+        {
+            return Ok(());
+        }
         let prepared = self.prepare_session(s)?;
         if self
             .registry
@@ -2070,6 +2077,7 @@ impl Hub {
             ));
         }
         self.registry = registry;
+        self.committed_session_state = Some(state.clone());
         self.session_scopes = state
             .spaces
             .iter()
@@ -2090,6 +2098,8 @@ impl Hub {
         // exact journal authorization plus native-erasure proof permits purge.
         self.profiles
             .retain(|profile, _| self.registry.contains(profile));
+        self.media_orphans_reconciled
+            .retain(|profile| self.registry.contains(profile));
         self.session_backup_checkpoint_pending |= composer_erased;
         if self.session_backup_checkpoint_pending {
             checkpoint_session_backup(&self.meta)?;
@@ -2438,6 +2448,7 @@ impl Hub {
         self.recovery_required = recovery_reason(&self.meta)?.or_else(|| Some(reason.into()));
         self.session_scopes.clear();
         self.committed_session = None;
+        self.committed_session_state = None;
         Ok(())
     }
 

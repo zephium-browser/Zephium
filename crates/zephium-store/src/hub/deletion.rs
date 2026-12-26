@@ -304,8 +304,11 @@ impl Hub {
         &mut self,
     ) -> rusqlite::Result<Vec<PendingProfileDeletion>> {
         self.load_registry()?;
+        self.committed_session_state = None;
         self.profiles
             .retain(|profile, _| self.registry.contains(profile));
+        self.media_orphans_reconciled
+            .retain(|profile| self.registry.contains(profile));
         let journal = self.profile_deletion_journal_entries()?;
         let pending = self.pending_profile_deletion_entries(&journal);
         if !journal.is_empty() {

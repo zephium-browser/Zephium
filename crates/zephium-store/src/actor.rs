@@ -2356,14 +2356,7 @@ fn actor(
                 let _ = reply.send(hub.favicon_bytes(profile, &origin));
             }
             Some(Cmd::FaviconRasters(profile, origins, reply)) => {
-                let rasters = origins
-                    .into_iter()
-                    .filter_map(|origin| {
-                        hub.favicon_bytes(profile, &origin)
-                            .map(|(_, bytes)| (origin, bytes))
-                    })
-                    .collect();
-                let _ = reply.send(rasters);
+                let _ = reply.send(hub.favicon_rasters(profile, origins));
             }
             Some(Cmd::PendingProfileDeletions(reply)) => {
                 let result = match hub.reconcile_profile_deletion_journal() {

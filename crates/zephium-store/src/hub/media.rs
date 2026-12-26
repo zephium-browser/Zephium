@@ -243,7 +243,7 @@ impl MediaStore {
         &self,
         profile: ProfileId,
         conn: &Connection,
-    ) -> rusqlite::Result<()> {
+    ) -> rusqlite::Result<bool> {
         self.reconcile_orphans_with_remove(profile, conn, |path| std::fs::remove_file(path))
     }
 
@@ -252,12 +252,12 @@ impl MediaStore {
         profile: ProfileId,
         conn: &Connection,
         mut remove: impl FnMut(&std::path::Path) -> std::io::Result<()>,
-    ) -> rusqlite::Result<()> {
+    ) -> rusqlite::Result<bool> {
         const SCAN_PER_TURN: usize = 256;
         let mut scans = self.scans.lock().unwrap_or_else(|p| p.into_inner());
         let scan = scans.entry(profile).or_default();
         if scan.complete {
-            return Ok(());
+            return Ok(true);
         }
         let io_error =
             |error: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(error));
@@ -269,7 +269,7 @@ impl MediaStore {
                 Ok(_) => return Err(rusqlite::Error::InvalidPath(dir)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     scan.complete = true;
-                    return Ok(());
+                    return Ok(true);
                 }
                 Err(error) => return Err(io_error(error)),
             }
@@ -300,7 +300,7 @@ impl MediaStore {
                 }
             }
         }
-        Ok(())
+        Ok(scan.complete)
     }
 
     fn retry_orphan_scan(&self, profile: ProfileId) {
@@ -471,6 +471,7 @@ impl Hub {
             // actor is serialized: reclaim only after proving that no live or
             // trashed record references this digest, including an older import.
             let referenced = referenced_digests(conn);
+            self.media_orphans_reconciled.remove(&profile);
             if matches!(referenced, Ok(references) if !references.contains(&digest.to_ascii_lowercase()))
             {
                 if let Some(path) = media.blob_path(profile, &digest) {
