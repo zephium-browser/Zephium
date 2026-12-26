@@ -210,6 +210,33 @@ test("an unclicked download on an allowed site is confirmed once", async () => {
   await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
 });
 
+test("remembering an app link is opt-in and applies to clicks on the named site", async () => {
+  render(PageRequestCard, {
+    tab: "tab-1",
+    serial: 7,
+    request: { kind: "external_app", site: "meet.example", scheme: "zoommtg", app: "Meetings" },
+  });
+  const remember = page.getByRole("checkbox", {
+    name: "Always allow links like this when I click them on meet.example",
+  });
+  await expect.element(remember).not.toBeChecked();
+  await remember.click();
+  await page.getByRole("button", { name: "Open" }).click();
+  expect(pageAnswers).toHaveBeenCalledExactlyOnceWith("tab-1", 7, "always_allow");
+});
+
+test("a missing application can only be dismissed", async () => {
+  render(PageRequestCard, {
+    tab: "tab-1",
+    serial: 8,
+    request: { kind: "external_app", site: "meet.example", scheme: "zoommtg", app: null },
+  });
+  await expect.element(page.getByRole("checkbox")).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Open" })).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "OK" }).click();
+  expect(pageAnswers).toHaveBeenCalledExactlyOnceWith("tab-1", 8, "dismiss");
+});
+
 test("an answer that does not land says so and can be given again", async () => {
   pageAnswers.mockResolvedValueOnce({ accepted: false, operation_id: null });
   render(PageRequestCard, {

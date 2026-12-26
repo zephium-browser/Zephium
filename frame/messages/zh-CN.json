@@ -28,7 +28,7 @@
   "page_request_app_missing": "这台电脑上没有可以打开“{scheme}:”链接的 App。",
   "page_request_app_detail": "{site} 想在其他 App 中打开此链接。",
   "page_request_app_detail_page": "此页面想在其他 App 中打开一个链接。",
-  "page_request_app_always": "始终允许 {site} 打开这些链接",
+  "page_request_app_always": "始终允许打开我在 {site} 上点击的此类链接",
   "page_request_popup_title": "已拦截弹出式窗口",
   "page_request_navigation_refused_title": "已阻止跳转",
   "page_request_embedded_refused_title": "已阻止嵌入内容",

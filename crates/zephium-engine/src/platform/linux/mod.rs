@@ -9,7 +9,7 @@ pub(crate) fn external_app_name(_url: &str) -> Option<String> {
     None
 }
 
-pub(crate) fn open_external_app(_url: &str) -> bool {
+pub(crate) fn open_external_app(_view: &wry::WebView, _url: &str) -> bool {
     false
 }
 

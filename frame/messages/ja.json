@@ -28,7 +28,7 @@
   "page_request_app_missing": "このコンピュータには「{scheme}:」のリンクを開けるアプリがありません。",
   "page_request_app_detail": "{site}が、このリンクを別のアプリで開こうとしています。",
   "page_request_app_detail_page": "このページが、リンクを別のアプリで開こうとしています。",
-  "page_request_app_always": "{site}がこれらのリンクを開くことを常に許可",
+  "page_request_app_always": "{site} でこの種類のリンクをクリックしたときは常に許可する",
   "page_request_popup_title": "ポップアップをブロックしました",
   "page_request_navigation_refused_title": "ページの移動をブロックしました",
   "page_request_embedded_refused_title": "埋め込みコンテンツをブロックしました",

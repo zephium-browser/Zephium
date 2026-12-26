@@ -157,6 +157,7 @@ pub enum PageRequest {
     /// A link for an application on this computer, and that application's
     /// name when the system knows one.
     ExternalApp {
+        navigation: crate::ports::engine::NavigationPresentationId,
         url: Url,
         app: Option<String>,
         /// The site that asked, kept for an "always" answer and named on the

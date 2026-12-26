@@ -816,16 +816,12 @@ impl EngineHost {
         // request the person answers in chrome. One per second per view, so
         // a page cannot flood it.
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        let page_asked = Rc::new(std::cell::RefCell::new(
-            std::collections::HashSet::<String>::new(),
-        ));
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
         let app_link = {
             let permit = event_permit.clone();
             let sink = self.sink.clone();
             let item = id.clone();
             let last = Cell::new(None::<std::time::Instant>);
-            let page_asked = page_asked.clone();
+            let page_asked = std::cell::RefCell::new(std::collections::HashSet::new());
             let app_link_navigation = navigation.clone();
             Rc::new(
                 move |target: &str,
@@ -836,18 +832,20 @@ impl EngineHost {
                     let Some(link) = zephium_core::navigation::external_app_link(target) else {
                         return false;
                     };
-                    let committed = committed_origin(&app_link_navigation);
+                    let Some((epoch, page)) = app_link_navigation.committed_snapshot() else {
+                        return true;
+                    };
+                    let committed = page_origin(&page);
                     let Some(initiator) =
                         heard_app_link_source(initiator, committed.as_ref(), user_gesture)
                     else {
                         return true;
                     };
-                    // A page acting alone is heard once per kind of link until
-                    // the person follows one themselves; checked before the app
-                    // lookup so a looping script costs nothing.
-                    if user_gesture {
-                        page_asked.borrow_mut().clear();
-                    } else if !page_asked.borrow_mut().insert(link.scheme().to_owned()) {
+                    if !admit_app_link_lookup(
+                        &mut page_asked.borrow_mut(),
+                        link.scheme(),
+                        user_gesture,
+                    ) {
                         return true;
                     }
                     let app = crate::platform::imp::external_app_name(target);
@@ -863,6 +861,7 @@ impl EngineHost {
                             &sink,
                             EngineEvent::ExternalAppRequested {
                                 id: item.get(),
+                                navigation: epoch.presentation_id(),
                                 url: target.to_owned(),
                                 app,
                                 user_gesture,
@@ -3381,6 +3380,24 @@ fn download_ask(
     }
 }
 
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+const MAX_UNATTENDED_APP_SCHEMES: usize = 32;
+
+/// A page gets one application lookup per scheme between clicks. Keep the
+/// first entries at capacity so a repeated scheme stays suppressed.
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+fn admit_app_link_lookup(
+    asked: &mut std::collections::HashSet<String>,
+    scheme: &str,
+    user_gesture: bool,
+) -> bool {
+    if user_gesture {
+        asked.clear();
+        return true;
+    }
+    asked.len() < MAX_UNATTENDED_APP_SCHEMES && asked.insert(scheme.to_owned())
+}
+
 /// What the shell hears about an app link's source, or None when it is not
 /// heard at all: a frame from another site, such as an ad, only when the
 /// person clicked in it. A frame of the tab's own site speaks for the tab.
@@ -3439,7 +3456,13 @@ pub(super) fn committed_origin(
 ) -> Option<zephium_core::permissions::PageOrigin> {
     navigation
         .committed_snapshot()
-        .and_then(|(_, url)| url::Url::parse(&url).ok())
+        .and_then(|(_, url)| page_origin(&url))
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn page_origin(url: &str) -> Option<zephium_core::permissions::PageOrigin> {
+    url::Url::parse(url)
+        .ok()
         .and_then(|url| zephium_core::permissions::PageOrigin::from_url(&url).ok())
 }
 

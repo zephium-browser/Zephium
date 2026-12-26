@@ -320,9 +320,20 @@ navigation also uses that allowlist, privileged subframes remain on the app orig
 WebView2's external-URI event is cancelled for every view. No blocked scheme is
 automatically opened through the OS shell. A link for another application, a scheme
 outside a fixed list that excludes content, script, file, share and handler schemes,
-never loads in a tab. It goes to an app-link card on the tab that names the
-application, and the host opens the application only after the person's answer. A
-page that acts by itself with no registered application is ignored. A frame from
+never loads in a tab. Zephium accepts the request only from the active tab in a
+visible, focused window while its committed document is on screen. The card names
+the application. A saved answer skips the card only when the engine reports a user
+gesture and the application is registered. Redirects without a gesture still ask.
+With no registered application a click shows a dismissible notice and an automatic
+request is ignored. Each view looks up at most 32 distinct schemes without a click,
+once per scheme, until the next user gesture on an app link.
+
+The shell checks the requesting document again before saving an answer or opening
+the application. The native task checks the tab lifetime, presentation permit and
+document identity before handing off to the OS. Windows requires a visible
+controller and child window in the foreground window. macOS requires a visible
+view in the key window. Reloading the same URL does not transfer approval to the
+new document. A frame from
 another site (WebKit's source frame, WebView2's `InitiatingOrigin`) is heard only when
 the person clicked in it, and the card then names that frame's site rather than the
 tab's. A WebKit subframe whose site cannot be named is refused. A link whose source

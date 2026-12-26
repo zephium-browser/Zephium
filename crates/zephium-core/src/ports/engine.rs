@@ -183,7 +183,7 @@ pub enum NativeDispatch {
 
 /// Opaque identity for one native main-frame navigation presentation.
 ///
-/// The browser shell may return this token only to [`Engine::present_navigation`].
+/// The shell echoes this token for presentation and document-bound actions.
 /// URLs are deliberately not identities: redirects and overlapping loads can
 /// otherwise reveal content before chrome has attributed the exact commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1089,8 +1089,13 @@ pub trait Engine {
     fn open_devtools(&self, _id: ItemId) -> NativeDispatch {
         NativeDispatch::Rejected
     }
-    /// Hands an application link the person allowed to the system.
-    fn open_external_app(&self, _url: &str) -> NativeDispatch {
+    /// Hand off an allowed link only while the requesting document is current.
+    fn open_external_app(
+        &self,
+        _id: ItemId,
+        _navigation: NavigationPresentationId,
+        _url: &str,
+    ) -> NativeDispatch {
         NativeDispatch::Rejected
     }
     /// Atomically replaces one ownership scope's desired injected content.
@@ -1937,6 +1942,7 @@ pub enum EngineEvent {
     /// opened until the person allows it.
     ExternalAppRequested {
         id: ItemId,
+        navigation: NavigationPresentationId,
         url: String,
         app: Option<String>,
         /// The person clicked, rather than the page navigating by itself.

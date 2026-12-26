@@ -28,7 +28,7 @@
   "page_request_app_missing": "На цьому комп’ютері немає програми, яка відкриває посилання “{scheme}:”.",
   "page_request_app_detail": "{site} хоче відкрити це посилання в іншій програмі.",
   "page_request_app_detail_page": "Ця сторінка хоче відкрити посилання в іншій програмі.",
-  "page_request_app_always": "Завжди дозволяти {site} відкривати ці посилання",
+  "page_request_app_always": "Завжди дозволяти відкривати такі посилання, коли я натискаю їх на сайті {site}",
   "page_request_popup_title": "Спливаюче вікно заблоковано",
   "page_request_navigation_refused_title": "Перехід заблоковано",
   "page_request_embedded_refused_title": "Вбудований вміст заблоковано",

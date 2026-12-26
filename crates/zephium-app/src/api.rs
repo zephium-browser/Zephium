@@ -285,8 +285,8 @@ pub enum MiniAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageRequestDecision {
     Allow,
-    /// Allow, and let this site open the same kind of link without asking
-    /// again; kept with the profile's other site settings.
+    /// Remember the answer in site settings. For app links it covers future
+    /// clicks on the same kind of link.
     AlwaysAllow,
     Dismiss,
 }

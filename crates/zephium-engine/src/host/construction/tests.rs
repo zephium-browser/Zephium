@@ -227,6 +227,24 @@ fn only_tabs_a_person_reads_sign_in_or_get_certificate_exceptions() {
     }
 }
 
+#[test]
+fn unattended_app_lookups_stay_bounded_until_a_click() {
+    let mut asked = std::collections::HashSet::new();
+    for index in 0..MAX_UNATTENDED_APP_SCHEMES {
+        let scheme = format!("app{index}");
+        assert!(admit_app_link_lookup(&mut asked, &scheme, false));
+        assert!(!admit_app_link_lookup(&mut asked, &scheme, false));
+    }
+    assert!(!admit_app_link_lookup(&mut asked, "next", false));
+    assert_eq!(asked.len(), MAX_UNATTENDED_APP_SCHEMES);
+    assert!(asked.contains("app0"));
+
+    assert!(admit_app_link_lookup(&mut asked, "app0", true));
+    assert!(asked.is_empty());
+    assert!(admit_app_link_lookup(&mut asked, "app0", false));
+    assert!(admit_app_link_lookup(&mut asked, "next", false));
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[test]
 fn an_app_link_from_another_site_is_heard_only_after_a_click() {

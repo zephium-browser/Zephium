@@ -3790,16 +3790,18 @@ impl Engine for WebviewEngine {
         self.run_for_active_item(id, move |h| h.open_devtools(id))
     }
 
-    fn open_external_app(&self, url: &str) -> NativeDispatch {
-        if zephium_core::navigation::external_app_link(url).is_none() {
+    fn open_external_app(
+        &self,
+        id: ItemId,
+        navigation: NavigationPresentationId,
+        url: &str,
+    ) -> NativeDispatch {
+        let Some(link) = zephium_core::navigation::external_app_link(url) else {
             return NativeDispatch::Rejected;
-        }
-        let url = url.to_owned();
-        NativeDispatch::from_scheduled(self.run(move || {
-            if !platform::imp::open_external_app(&url) {
-                eprintln!("engine: no application opened an allowed link");
-            }
-        }))
+        };
+        self.run_for_active_item(id, move |host| {
+            host.open_external_app(id, navigation, &link)
+        })
     }
 
     fn set_user_content(

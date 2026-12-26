@@ -640,6 +640,21 @@ impl NavigationEpochTracker {
         self.current() == Some(epoch)
     }
 
+    /// An error page can reuse a presentation without retaining the document
+    /// that asked for an external action. Check both under the same lock.
+    pub(crate) fn matches_live_document(&self, presentation: NavigationPresentationId) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        !state.revoked
+            && state.current.as_ref().is_some_and(|current| {
+                current.phase == TrackedNavigationPhase::Committed
+                    && current.epoch.presentation_id() == presentation
+                    && !current.document_replaced
+            })
+    }
+
     pub(crate) fn committed_epoch_for_presentation(
         &self,
         presentation: NavigationPresentationId,
@@ -1068,6 +1083,23 @@ mod tests {
             Some(NavigationTransition::Committed(epoch))
         );
         epoch
+    }
+
+    #[test]
+    fn an_external_action_belongs_to_one_live_document() {
+        let tracker = NavigationEpochTracker::new();
+        let page = "https://meet.example/room";
+        let first = commit(&tracker, 1, page, page).presentation_id();
+        assert!(tracker.matches_live_document(first));
+        let next = commit(&tracker, 2, page, page);
+        assert!(!tracker.matches_live_document(first));
+        assert!(tracker.matches_live_document(next.presentation_id()));
+        assert!(tracker.mark_document_replaced(next));
+        assert!(!tracker.matches_live_document(next.presentation_id()));
+
+        let last = commit(&tracker, 3, page, page).presentation_id();
+        tracker.revoke();
+        assert!(!tracker.matches_live_document(last));
     }
 
     #[test]

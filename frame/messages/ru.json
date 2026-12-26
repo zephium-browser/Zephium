@@ -28,7 +28,7 @@
   "page_request_app_missing": "На этом компьютере нет приложения, которое открывает ссылки «{scheme}:».",
   "page_request_app_detail": "{site} хочет открыть эту ссылку в другом приложении.",
   "page_request_app_detail_page": "Эта страница хочет открыть ссылку в другом приложении.",
-  "page_request_app_always": "Всегда разрешать {site} открывать такие ссылки",
+  "page_request_app_always": "Всегда разрешать открытие таких ссылок при нажатии на них на сайте {site}",
   "page_request_popup_title": "Всплывающее окно заблокировано",
   "page_request_navigation_refused_title": "Переход заблокирован",
   "page_request_embedded_refused_title": "Встроенное содержимое заблокировано",

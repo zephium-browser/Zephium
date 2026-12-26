@@ -28,7 +28,7 @@
   "page_request_app_missing": "Aucune app sur cet ordinateur n'ouvre les liens « {scheme}: ».",
   "page_request_app_detail": "{site} veut ouvrir ce lien dans une autre app.",
   "page_request_app_detail_page": "Cette page veut ouvrir un lien dans une autre app.",
-  "page_request_app_always": "Toujours autoriser {site} à ouvrir ces liens",
+  "page_request_app_always": "Toujours autoriser ce type de lien quand je clique dessus sur {site}",
   "page_request_popup_title": "Fenêtre contextuelle bloquée",
   "page_request_navigation_refused_title": "Navigation bloquée",
   "page_request_embedded_refused_title": "Contenu intégré bloqué",

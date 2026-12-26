@@ -28,7 +28,7 @@
   "page_request_app_missing": "Ninguna app de este equipo abre enlaces “{scheme}:”.",
   "page_request_app_detail": "{site} quiere abrir este enlace en otra app.",
   "page_request_app_detail_page": "Esta página quiere abrir un enlace en otra app.",
-  "page_request_app_always": "Permitir siempre que {site} abra estos enlaces",
+  "page_request_app_always": "Permitir siempre estos enlaces cuando haga clic en ellos en {site}",
   "page_request_popup_title": "Ventana emergente bloqueada",
   "page_request_navigation_refused_title": "Navegación bloqueada",
   "page_request_embedded_refused_title": "Contenido integrado bloqueado",

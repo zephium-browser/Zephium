@@ -1070,8 +1070,13 @@ impl Engine for FakeEngine {
     fn print(&self, _id: ItemId) -> NativeDispatch {
         self.native_admission()
     }
-    fn open_external_app(&self, url: &str) -> NativeDispatch {
-        self.log(format!("open-app {url}"));
+    fn open_external_app(
+        &self,
+        id: ItemId,
+        navigation: NavigationPresentationId,
+        url: &str,
+    ) -> NativeDispatch {
+        self.log(format!("open-app {id} {} {url}", navigation.into_raw()));
         self.native_admission()
     }
     fn allow_blocked_navigation(&self, item: ItemId, url: String) -> NativeDispatch {

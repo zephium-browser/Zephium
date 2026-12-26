@@ -17,6 +17,13 @@ pub(crate) fn external_app_name(url: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-pub(crate) fn open_external_app(url: &str) -> bool {
+pub(crate) fn open_external_app(view: &wry::WebView, url: &str) -> bool {
+    let page = super::native_webview(view);
+    let Some(window) = page.window() else {
+        return false;
+    };
+    if page.isHiddenOrHasHiddenAncestor() || !window.isVisible() || !window.isKeyWindow() {
+        return false;
+    }
     native(url).is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
 }

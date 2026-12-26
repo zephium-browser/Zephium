@@ -1,6 +1,7 @@
 use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::{
-    EngineEvent, FindRequest, HistoryEntries, HistoryRequestId, ZoomRequestId,
+    EngineEvent, FindRequest, HistoryEntries, HistoryRequestId, NavigationPresentationId,
+    ZoomRequestId,
 };
 
 use super::scripts::{EXTRACT_HTML_JS, MAX_HTML_CHARS, MAX_HTML_RESULT_BYTES};
@@ -314,6 +315,29 @@ impl EngineHost {
             eprintln!("engine: find is unavailable in this web engine");
         }
         report_find_refusal(accepted, request, report());
+    }
+
+    pub(crate) fn open_external_app(
+        &self,
+        id: ItemId,
+        navigation: NavigationPresentationId,
+        link: &url::Url,
+    ) {
+        // The native queue can run after a navigation or a tab close.
+        let Some(view) = self.views.get(&id) else {
+            return;
+        };
+        if !view.presentable
+            || !view
+                .presentation_permit
+                .load(std::sync::atomic::Ordering::Acquire)
+            || !view.navigation.matches_live_document(navigation)
+        {
+            return;
+        }
+        if !crate::platform::imp::open_external_app(view, link.as_str()) {
+            eprintln!("engine: no application opened an allowed link");
+        }
     }
 
     pub(crate) fn print(&self, id: ItemId) {
