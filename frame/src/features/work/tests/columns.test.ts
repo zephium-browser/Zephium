@@ -149,3 +149,27 @@ test("a part stands in its own column from the moment it appears, and never move
   expect(placed("started")).toEqual(expected);
   expect(placed("done")).toEqual(expected);
 });
+
+test("lead and helper reads keep the first recorded page for their own execution", () => {
+  const run = trip("done");
+  const lead = ulid(T + 4_000, "R");
+  const stay = ulid(T + 20_000, "A");
+  const page = (step: string, url: string) => ({
+    execution: run.id,
+    attempt: "attempt",
+    step,
+    url,
+    live: false,
+    frame: null,
+  });
+  const recorded = [
+    { ...page(lead, "https://other.example/"), execution: "other" },
+    page(lead, "https://apply.example/"),
+    page(stay, "https://stay.example/"),
+    page(lead, "https://later.example/"),
+  ];
+  const parts = runParts("card", [run], recorded, () => false, TITLES);
+  const urls = (key: string) => parts.find((part) => part.key === key)?.pages.map((p) => p.url);
+  expect(urls("lead:run")).toEqual(["https://apply.example/"]);
+  expect(urls(ulid(T + 10_000, "STAY"))).toEqual(["https://stay.example/"]);
+});
