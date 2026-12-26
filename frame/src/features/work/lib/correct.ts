@@ -4,6 +4,25 @@ const DECIMAL = /^[+-]?\d+(\.\d+)?$/u;
 const YES = /^(yes|y|true|included|✓)$/iu;
 const NO = /^(no|n|false|not included|none|✗)$/iu;
 
+function localeNumber(text: string): string | null {
+  const match = /^(\D*)(\d(?:.*\d)?)[^\d.,+\u2212-]*$/su.exec(text);
+  if (!match) return null;
+  const sign = match[1]!.replace(/[^.,+\u2212-]/gu, "").replace("\u2212", "-");
+  const digits = match[2]!;
+  let body = digits;
+  if (/^\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?$/u.test(digits)) {
+    body = digits.replace(/[ \u00a0\u202f]/gu, "").replace(",", ".");
+  } else if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/u.test(digits)) {
+    body = digits.replaceAll(",", "");
+  } else if (/^\d{1,3}(?:\.\d{3})+,\d+$/u.test(digits)) {
+    body = digits.replaceAll(".", "").replace(",", ".");
+  } else if (/^\d+,\d+$/u.test(digits)) {
+    body = digits.replace(",", ".");
+  }
+  const number = `${sign}${body}`;
+  return number.length <= 64 && DECIMAL.test(number) ? number : null;
+}
+
 /** A person's correction keeps the cell's kind when the text still fits it, and
  * otherwise says what they wrote: plain text is admissible under any criterion. */
 function corrected(
@@ -19,18 +38,18 @@ function corrected(
     if (NO.test(text)) return { kind: "presence", present: false };
     return { kind: "text", text };
   }
-  const bare = text.replace(/[^\d.+-]/gu, "");
-  if (previous.kind === "money" && grounded && DECIMAL.test(bare))
+  const number = localeNumber(text);
+  if (previous.kind === "money" && grounded && number !== null)
     return {
       kind: "money",
-      amount: bare,
+      amount: number,
       currency: previous.currency,
       ...(previous.observed_at ? { observed_at: previous.observed_at } : {}),
     };
-  if (criterion.kind.kind === "measurement" && grounded && DECIMAL.test(bare))
-    return { kind: "measurement", value: bare };
-  if (criterion.kind.kind === "rating" && grounded) {
-    const value = Number(bare);
+  if (criterion.kind.kind === "measurement" && grounded && number !== null)
+    return { kind: "measurement", value: number };
+  if (criterion.kind.kind === "rating" && grounded && number !== null) {
+    const value = Number(number);
     if (Number.isInteger(value) && value >= 0 && value <= criterion.kind.scale_max)
       return { kind: "rating", value };
   }
