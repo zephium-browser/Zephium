@@ -1,4 +1,6 @@
 import { blocker, blockerSites, hiding } from "$domain/blocker";
+import { show } from "$session/notice.svelte";
+import * as m from "$shared/i18n/messages";
 import { expandBriefly } from "$session/sidebar-mode.svelte";
 
 export async function toggleSiteProtection(): Promise<void> {
@@ -16,6 +18,20 @@ export async function toggleSiteProtection(): Promise<void> {
 // episode, not to one start: starting again would release it and close the
 // bar the episode is shown in.
 let hold: (() => void) | null = null;
+
+export async function loadForHiding<T>(load: () => Promise<{ default: T }>): Promise<T | null> {
+  const episode = hold;
+  try {
+    return (await load()).default;
+  } catch {
+    // A previous load must not close a picker started after it.
+    if (episode === hold && hiding.isActive()) {
+      hiding.finish();
+      show(m.panel_load_failed());
+    }
+    return null;
+  }
+}
 
 // The rail has no room for the hiding bar, so the column opens for the
 // session and folds back when it ends.
