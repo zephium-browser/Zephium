@@ -64,6 +64,7 @@
         { value: "duckduckgo", label: "DuckDuckGo" },
         { value: "bing", label: "Bing" },
         { value: "brave", label: "Brave Search" },
+        { value: "kagi", label: "Kagi" },
         { value: "custom", label: m.search_custom(), disabled: !saved },
       ]}
       onchange={(value) => void preferences.set("search.engine", value)}

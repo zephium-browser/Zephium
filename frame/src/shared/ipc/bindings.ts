@@ -3097,7 +3097,7 @@ export type SearchContext = {
 	space_id: string,
 };
 
-export type SearchEngine = "google" | "duckduckgo" | "bing" | "brave" | "custom";
+export type SearchEngine = "google" | "duckduckgo" | "bing" | "brave" | "kagi" | "custom";
 
 export type SearchResult = {
 	kind: string,
