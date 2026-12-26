@@ -2197,6 +2197,7 @@
   "work_line_next": "Próximo",
   "work_composer_start": "O que você quer fazer?",
   "work_composer_continue": "Envie uma mensagem ao agente…",
+  "work_text_too_long": "Encurte a mensagem antes de enviar.",
   "work_composer_steer": "Acrescente a isto…",
   "work_line_send_answer": "Enviar resposta",
   "work_env_request": "Pedido",

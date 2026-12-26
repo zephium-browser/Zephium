@@ -2197,6 +2197,7 @@
   "work_line_next": "Next",
   "work_composer_start": "What do you want to do?",
   "work_composer_continue": "Message the agent…",
+  "work_text_too_long": "Shorten this message before sending.",
   "work_composer_steer": "Add to this…",
   "work_line_send_answer": "Send answer",
   "work_env_request": "Request",

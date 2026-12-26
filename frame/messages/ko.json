@@ -2197,6 +2197,7 @@
   "work_line_next": "다음",
   "work_composer_start": "무엇을 하고 싶으세요?",
   "work_composer_continue": "에이전트에게 메시지 보내기…",
+  "work_text_too_long": "메시지를 더 짧게 줄인 후 보내세요.",
   "work_composer_steer": "이 작업에 추가…",
   "work_line_send_answer": "답변 보내기",
   "work_env_request": "요청",

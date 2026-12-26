@@ -2197,6 +2197,7 @@
   "work_line_next": "下一步",
   "work_composer_start": "你想做什麼？",
   "work_composer_continue": "傳訊息給代理程式…",
+  "work_text_too_long": "請縮短訊息後再傳送。",
   "work_composer_steer": "加入此內容…",
   "work_line_send_answer": "送出回答",
   "work_env_request": "要求",

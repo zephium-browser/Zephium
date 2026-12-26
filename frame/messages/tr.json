@@ -2197,6 +2197,7 @@
   "work_line_next": "Sonraki",
   "work_composer_start": "Ne yapmak istiyorsunuz?",
   "work_composer_continue": "Ajana mesaj yazın…",
+  "work_text_too_long": "Göndermeden önce mesajı kısaltın.",
   "work_composer_steer": "Buna ekleyin…",
   "work_line_send_answer": "Yanıtı gönder",
   "work_env_request": "İstek",

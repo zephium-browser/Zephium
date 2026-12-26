@@ -1,5 +1,7 @@
 <script lang="ts">
   import Icon from "$shared/ui/Icon";
+  import { WORK_TEXT_BYTES, workTextTooLong } from "$domain/work";
+  import WorkTextLimit from "../WorkTextLimit.svelte";
   import * as m from "$shared/i18n/messages";
   import AskReceipt from "./AskReceipt.svelte";
   import AskShell from "./AskShell.svelte";
@@ -23,6 +25,7 @@
   } = $props();
   const id = $props.id();
   let text = $state("");
+  const tooLong = $derived(workTextTooLong(text));
 </script>
 
 {#if ask.state === "open"}
@@ -45,19 +48,22 @@
           >{/each}
       </div>
     {/if}
+    {#if tooLong}<WorkTextLimit id={`${id}-limit`} />{/if}
     {#snippet actions()}
       <form
         class="words"
         onsubmit={(event) => {
           event.preventDefault();
           const answer = text.trim();
-          if (answer) onanswer(answer);
+          if (answer && !tooLong && !busy) onanswer(answer);
         }}
       >
         <label class="sr-only" for={`${id}-answer`}>{m.work_ask_answer_label()}</label>
         <input
           id={`${id}-answer`}
-          maxlength="8192"
+          maxlength={WORK_TEXT_BYTES}
+          aria-invalid={tooLong || undefined}
+          aria-describedby={tooLong ? `${id}-limit` : undefined}
           placeholder={ask.options.length ? m.work_ask_or_say() : m.work_ask_say()}
           bind:value={text}
           disabled={busy}
@@ -66,7 +72,7 @@
           type="submit"
           class="send"
           aria-label={m.work_line_send_answer()}
-          disabled={busy || !text.trim()}
+          disabled={busy || !text.trim() || tooLong}
           ><Icon icon={ArrowUp02Icon} size={14} strokeWidth={2} /></button
         >
       </form>

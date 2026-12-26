@@ -2197,6 +2197,7 @@
   "work_line_next": "下一步",
   "work_composer_start": "你想做什么？",
   "work_composer_continue": "给智能体留言…",
+  "work_text_too_long": "请缩短消息后再发送。",
   "work_composer_steer": "补充到这里…",
   "work_line_send_answer": "发送回答",
   "work_env_request": "请求",
