@@ -258,14 +258,20 @@ function applyFresh(tokens: readonly Token[], tree: Block[], arrivals: readonly 
  * ink in.
  */
 export function parse(source: string, arrivals: readonly Arrival[] = []): Block[] {
+  // Marked normalizes line endings before tokenization. Slice in that same space.
+  if (source.includes("\r")) source = source.replace(/\r\n?/gu, "\n");
+  // Even a nested or unfinished reference definition can change earlier blocks
+  // when its title or destination arrives. It need not be a top-level def token.
+  const mayDefineLink = source.includes("]:");
   if (
+    !mayDefineLink &&
     streamCache !== null &&
     source.length > streamCache.prefix.length &&
     source.startsWith(streamCache.prefix)
   ) {
     const tail = source.slice(streamCache.prefix.length);
     const tailTokens = lexer.lexer(tail);
-    if (!tailTokens.some((token) => token.type === "def")) {
+    if (Object.keys(tailTokens.links).length === 0) {
       const split = stableSplit(tailTokens);
       if (split.index > 0) {
         const stable = [...streamCache.blocks, ...blocks(tailTokens.slice(0, split.index))];
@@ -290,8 +296,8 @@ export function parse(source: string, arrivals: readonly Arrival[] = []): Block[
   }
 
   const tokens = lexer.lexer(source);
-  const split = stableSplit(tokens);
-  if (split.index > 0) {
+  const split = mayDefineLink || Object.keys(tokens.links).length ? null : stableSplit(tokens);
+  if (split && split.index > 0) {
     const stable = blocks(tokens.slice(0, split.index));
     const restTokens = tokens.slice(split.index);
     const rest = blocks(restTokens);

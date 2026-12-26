@@ -247,3 +247,28 @@ test("incremental streaming matches a fresh parse, including late link definitio
   expect(incremental).toEqual(cold);
   expect(streamed.length).toBeGreaterThan(0);
 });
+
+test("reuses stable streaming blocks and matches a cold parse while the tail grows", () => {
+  const start = "Stable **intro**.\n\nTail";
+  const first = parse(start);
+  const extended = start + " grows";
+  const arrivals = [{ at: 5, length: 6 }];
+  const streamed = parse(extended, arrivals);
+  expect(streamed[0]).toBe(first[0]);
+  parse("reset");
+  expect(streamed).toEqual(parse(extended, arrivals));
+});
+
+test.each([
+  ["See [docs].\n\nTail", "\n\n> [docs]: https://example.com"],
+  ["See [docs].\n\n> [docs]: https://example.com\n\nTail", " [docs]"],
+  ['[a]: https://example.com "unfinished\n\nTail', '"'],
+  ["First\r\n\r\nTail", " grows"],
+  ["First\r\rTail", " grows"],
+])("streamed markdown matches a cold parse after %j", (initial, delta) => {
+  parse("reset");
+  parse(initial);
+  const streamed = parse(initial + delta);
+  parse("reset");
+  expect(streamed).toEqual(parse(initial + delta));
+});
