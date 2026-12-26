@@ -2,7 +2,9 @@
 //! `<name>/SKILL.md` folders in the profile's skills directory. A person's
 //! skill of a built-in's name replaces it; a turned-off skill is listed in
 //! `.disabled` there and never offered to the lead.
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, RwLock, RwLockReadGuard};
 
 use zephium_core::ids::ProfileId;
 use zephium_core::work::model::WorkModelRole;
@@ -37,6 +39,25 @@ pub enum SkillChangeFault {
     Taken,
     Full,
     Unavailable,
+}
+
+static RETIRED: LazyLock<RwLock<HashSet<ProfileId>>> = LazyLock::new(RwLock::default);
+
+pub fn retire_profile(profile: ProfileId) {
+    RETIRED
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(profile);
+}
+
+fn admit_write(
+    profile: ProfileId,
+) -> Result<RwLockReadGuard<'static, HashSet<ProfileId>>, SkillChangeFault> {
+    let retired = RETIRED.read().map_err(|_| SkillChangeFault::Unavailable)?;
+    if retired.contains(&profile) {
+        return Err(SkillChangeFault::Unavailable);
+    }
+    Ok(retired)
 }
 
 fn dir(profile: ProfileId) -> Result<PathBuf, SkillChangeFault> {
@@ -162,6 +183,7 @@ pub fn save(
     previous: Option<&str>,
     text: &str,
 ) -> Result<SkillRow, SkillChangeFault> {
+    let _guard = admit_write(profile)?;
     save_in(&dir(profile)?, previous, text)
 }
 
@@ -197,6 +219,7 @@ fn save_in(root: &Path, previous: Option<&str>, text: &str) -> Result<SkillRow, 
 
 /// Deletes the person's skill; a customised built-in goes back to the app's.
 pub fn delete(profile: ProfileId, name: &str) -> Result<(), SkillChangeFault> {
+    let _guard = admit_write(profile)?;
     delete_in(&dir(profile)?, name)
 }
 
@@ -224,6 +247,7 @@ fn delete_in(root: &Path, name: &str) -> Result<(), SkillChangeFault> {
 }
 
 pub fn set_enabled(profile: ProfileId, name: &str, enabled: bool) -> Result<(), SkillChangeFault> {
+    let _guard = admit_write(profile)?;
     set_enabled_in(&dir(profile)?, name, enabled)
 }
 
@@ -246,6 +270,21 @@ mod tests {
 
     const WEEKLY: &str =
         "---\nname: weekly-review\ndescription: Review my week from my calendar and notes.\n---\n\n# Weekly review\n";
+
+    #[test]
+    fn retiring_a_profile_drains_skill_writes_and_refuses_new_ones() {
+        let profile = ProfileId::generate();
+        let write = admit_write(profile).unwrap();
+        assert!(RETIRED.try_write().is_err());
+        drop(write);
+        retire_profile(profile);
+        retire_profile(profile);
+        assert!(matches!(
+            admit_write(profile),
+            Err(SkillChangeFault::Unavailable)
+        ));
+        assert!(admit_write(ProfileId::generate()).is_ok());
+    }
 
     #[test]
     fn a_persons_skills_are_written_renamed_turned_off_and_deleted() {
