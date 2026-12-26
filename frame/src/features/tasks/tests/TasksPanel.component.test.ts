@@ -82,6 +82,43 @@ test("completing a task offers to take it back", async () => {
     .toMatchObject({ status: "open", completed: false });
 });
 
+test("a later failed edit does not silence confirmation that the task was completed", async () => {
+  await page.viewport(900, 800);
+  const profile = "00000000000000000000000118";
+  const server = await seed(profile);
+  const screen = await render(TaskHost, { profile, scope: "today" });
+  const title = "Review the storage changes";
+  const session = taskSession(profile, "sidebar");
+  const checkbox = screen.getByRole("checkbox", { name: /Review the storage changes/u });
+  await expect.element(checkbox).toBeVisible();
+  const id = session.rows.find((row) => row.title === title)!.id;
+  let release!: () => void;
+  const held = new Promise<void>((done) => (release = done));
+  let writes = 0;
+  native.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "mutate") {
+      if (++writes === 1) await held;
+      else return { profile, response: { kind: "error", error: "unavailable" } };
+    }
+    return server.call(owner, call);
+  });
+  await checkbox.click();
+  const pin = session.setPinned(id, true);
+  release();
+  expect(await pin).toBe(false);
+  await expect
+    .element(screen.getByText("Your changes could not be saved.", { exact: false }))
+    .toBeVisible();
+  await expect
+    .poll(() => screen.container.querySelector(".task-live")?.textContent)
+    .toBe(`Completed ${title}`);
+  expect(server.records.get(id)?.draft).toMatchObject({
+    pinned: false,
+    content: { status: "done" },
+  });
+  await session.discard();
+});
+
 test("choosing from a composer picker keeps the composer open", async () => {
   await page.viewport(900, 800);
   document.documentElement.dataset.theme = "dark";
