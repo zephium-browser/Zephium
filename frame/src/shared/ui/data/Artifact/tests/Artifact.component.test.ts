@@ -1,7 +1,16 @@
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+import { tick } from "svelte";
 import { render } from "vitest-browser-svelte";
+import Table from "../Table.svelte";
+import AnswerView from "../AnswerView.svelte";
 import Artifact from "../Artifact.svelte";
 import type { ArtifactView } from "../artifact";
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
 const view = (content: ArtifactView["content"]): ArtifactView => ({
   key: "a",
   title: "Result",
@@ -32,6 +41,113 @@ test("does not create a clickable or decoded browser resource from untrusted URL
   expect(screen.container.querySelector("a, img, iframe, canvas")).toBeNull();
   expect(screen.container.textContent).toContain("Location unavailable");
 });
+test("a stalled CSV write can be retried without confirming a refused retry", async () => {
+  let finish!: () => void;
+  const write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockReturnValueOnce(new Promise<void>((done) => (finish = done)))
+    .mockRejectedValueOnce(new Error("denied"))
+    .mockResolvedValue();
+  const screen = await render(Table, { caption: "Route", columns: ["City"], rows: [["Rome"]] });
+  const button = screen.getByRole("button", { name: "Copy as CSV" }).element() as HTMLButtonElement;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  button.click();
+  button.click();
+  await tick();
+  expect(button).toHaveAttribute("aria-busy", "true");
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(write).toHaveBeenCalledExactlyOnceWith("City\r\nRome");
+  expect(button).toHaveAttribute("aria-busy", "false");
+  expect(screen.getByRole("alert").query()).not.toBeNull();
+
+  button.click();
+  await vi.advanceTimersByTimeAsync(0);
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(button).toHaveTextContent("Copy as CSV");
+  expect(screen.getByRole("alert").query()).not.toBeNull();
+  button.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(write).toHaveBeenCalledTimes(3);
+  expect(button).toHaveTextContent("Copied");
+  expect(screen.getByRole("alert").query()).toBeNull();
+});
+
+test("a late copy cannot confirm a different row order", async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>((done) => (finish = done));
+  const write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockResolvedValue()
+    .mockReturnValueOnce(pending);
+  const screen = await render(Table, {
+    caption: "Route",
+    columns: ["City", "Days"],
+    rows: [
+      ["Rome", "3"],
+      ["Lyon", "2"],
+    ],
+  });
+  const button = screen.getByRole("button", { name: "Copy as CSV" });
+  await button.click();
+  expect(write).toHaveBeenCalledExactlyOnceWith("City,Days\r\nRome,3\r\nLyon,2");
+  await screen.getByRole("button", { name: "City" }).click();
+  finish();
+  await pending;
+  await tick();
+  expect(button.element()).toBeEnabled();
+  await button.click();
+  expect(write).toHaveBeenLastCalledWith("City,Days\r\nLyon,2\r\nRome,3");
+  await expect.element(screen.getByRole("button", { name: "Copied" })).toBeVisible();
+});
+
+const block = (text: string) => ({ type: "codeBlock", content: [{ type: "text", text }] });
+
+test("a late failure from one code block cannot override a newer copy", async () => {
+  let deny!: (error: Error) => void;
+  const pending = new Promise<void>((_, reject) => (deny = reject));
+  const write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockResolvedValue()
+    .mockReturnValueOnce(pending);
+  const screen = await render(AnswerView, {
+    blocks: [block("one"), block("two")],
+    label: "Example",
+    page: true,
+  });
+  const actions = screen.getByRole("button");
+  await actions.first().click();
+  await actions.last().click();
+  expect(write.mock.calls).toEqual([["one"], ["two"]]);
+  await expect.element(actions.last()).toHaveTextContent("Copied");
+  deny(new Error("denied"));
+  await tick();
+  expect(screen.getByRole("alert").query()).toBeNull();
+  expect(actions.last().element()).toHaveTextContent("Copied");
+});
+
+test("a refused copy clears the previous code block confirmation", async () => {
+  const write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockResolvedValueOnce()
+    .mockRejectedValueOnce(new Error("denied"));
+  const screen = await render(AnswerView, {
+    blocks: [block("one"), block("two")],
+    label: "Example",
+    page: true,
+  });
+  const actions = screen.getByRole("button", { name: "Copy", exact: true });
+  await actions.first().click();
+  const copied = screen.getByRole("button", { name: "Copied", exact: true });
+  await expect.element(copied).toBeVisible();
+  await actions.first().click();
+  await expect.element(screen.getByRole("alert")).toBeVisible();
+  expect(copied.query()).toBeNull();
+  expect(write.mock.calls).toEqual([["one"], ["two"]]);
+  await screen.rerender({ blocks: [block("new answer")] });
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+});
+
 test("rejects malformed table dimensions", async () => {
   const screen = await render(Artifact, {
     artifact: view({ kind: "table", columns: ["Cost"], rows: [["12", "extra"]] }),

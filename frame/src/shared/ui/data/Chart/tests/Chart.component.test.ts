@@ -5,7 +5,11 @@ import "$styles/global.css";
 import { loadChart } from "../index";
 import type { ChartKind, ChartSpec } from "../chart";
 
+// Load the chart module once, then mount a fresh chart for each case.
+const { default: Chart } = await loadChart();
+
 afterEach(() => {
+  vi.restoreAllMocks();
   document.documentElement.dataset.reduceMotion = "false";
 });
 
@@ -57,7 +61,6 @@ test.each([
   ["heat", "rect.mark.cell", 6],
   ["spark", "path.mark.line", 1],
 ] as const)("%s draws its marks as plain SVG", async (kind, selector, count) => {
-  const { default: Chart } = await loadChart();
   const spec = two(kind);
   const screen = await render(Chart, {
     title: "Week",
@@ -81,7 +84,6 @@ test.each([
 });
 
 test("the lift names the extremes to assistive technology, keeps a legend and copies its values", async () => {
-  const { default: Chart } = await loadChart();
   const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
   const screen = await render(Chart, { title: "Week", spec: two("bars") });
   await expect
@@ -102,9 +104,27 @@ test("the lift names the extremes to assistive technology, keeps a legend and co
   expect(writeText).toHaveBeenCalledWith("Day,Reading,Writing\nMon,30,5\nTue,10,15\nWed,20,25");
 });
 
+test("a chart reports a refused clipboard write and accepts a retry", async () => {
+  const write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockRejectedValueOnce(new Error("denied"))
+    .mockResolvedValue();
+  const screen = await render(Chart, { title: "Week", spec: two("bars") });
+  await screen.getByText("Values", { exact: true }).click();
+  const button = screen.getByRole("button", { name: "Copy values (CSV)" });
+  await button.click();
+  await expect.element(screen.getByRole("alert")).toBeVisible();
+  await button.click();
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+  const copied = screen.getByRole("button", { name: "Copied", exact: true });
+  await expect.element(copied).toBeVisible();
+  expect(write).toHaveBeenCalledTimes(2);
+  await screen.rerender({ spec: two("line") });
+  expect(copied.query()).toBeNull();
+});
+
 test("the lift shows every series at the hovered x, and hands a source back", async () => {
   await page.viewport(800, 600);
-  const { default: Chart } = await loadChart();
   const onevidence = vi.fn();
   const reference = { key: "a", label: "Bench", origin: "bench.io" };
   const screen = await render(Chart, {
@@ -156,7 +176,6 @@ test("the lift shows every series at the hovered x, and hands a source back", as
 });
 
 test("a bars card writes its categories under the bars and each value on top", async () => {
-  const { default: Chart } = await loadChart();
   const screen = await render(Chart, {
     title: "Quotes",
     spec: {
@@ -184,7 +203,6 @@ test("a bars card writes its categories under the bars and each value on top", a
 });
 
 test("a line card reads its first and last x and its last value", async () => {
-  const { default: Chart } = await loadChart();
   const screen = await render(Chart, {
     title: "Trend",
     spec: {
@@ -205,7 +223,6 @@ test("a line card reads its first and last x and its last value", async () => {
 });
 
 test("a donut card states its largest slice and its share", async () => {
-  const { default: Chart } = await loadChart();
   const screen = await render(Chart, {
     title: "Split",
     spec: {
@@ -229,7 +246,6 @@ test("a donut card states its largest slice and its share", async () => {
 });
 
 test("a card with two series keeps a two-row legend; past four, the values table", async () => {
-  const { default: Chart } = await loadChart();
   const pair = await render(Chart, { title: "Week", spec: two("bars", { compact: true }) });
   await expect.poll(() => pair.container.querySelectorAll(".chart-legend.rows li").length).toBe(2);
   expect(pair.container.querySelector("details")).toBeNull();
@@ -254,7 +270,6 @@ test("a card with two series keeps a two-row legend; past four, the values table
 });
 
 test("a chart arrives once, and reduced motion draws it settled", async () => {
-  const { default: Chart } = await loadChart();
   const moving = await render(Chart, { title: "Week", spec: two("area") });
   await expect.poll(() => moving.container.querySelectorAll("path.area.enter").length).toBe(2);
   // The lines draw in once; the washes fade in beside them.
@@ -273,7 +288,6 @@ test("a chart arrives once, and reduced motion draws it settled", async () => {
 });
 
 test("nothing to plot says so and keeps the values", async () => {
-  const { default: Chart } = await loadChart();
   const screen = await render(Chart, {
     title: "Empty",
     spec: {
