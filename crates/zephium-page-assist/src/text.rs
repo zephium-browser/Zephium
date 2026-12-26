@@ -5,7 +5,8 @@
 fn invisible(character: char) -> bool {
     matches!(
         character,
-        '\u{200B}'..='\u{200F}'
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{2064}'
             | '\u{2066}'..='\u{2069}'
@@ -85,6 +86,7 @@ mod tests {
             ("  plain  text ", "plain text"),
             ("line\nbreak\ttab", "line break tab"),
             ("evil\u{202E}txt.exe", "eviltxt.exe"),
+            ("arabic\u{061C}mark", "arabicmark"),
             ("zero\u{200B}width", "zerowidth"),
             ("\u{7}bell", "bell"),
             ("", ""),
