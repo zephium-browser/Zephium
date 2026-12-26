@@ -904,6 +904,12 @@ impl Items {
         false
     }
 
+    pub fn set_page_preview(&mut self, id: ItemId, preview: Option<crate::layout::PagePreview>) {
+        if let Some(tab) = self.tab_mut(id) {
+            tab.page_preview = preview;
+        }
+    }
+
     pub fn set_zoom(&mut self, id: ItemId, zoom: f64) {
         if let Some(tab) = self.tab_mut(id) {
             tab.zoom = zoom;

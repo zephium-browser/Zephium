@@ -80,6 +80,7 @@ pub(super) struct TabPreferences {
     /// the default; a link no mini window can take still opens as a tab.
     pub(super) external_mini: bool,
     pub(super) archive_after: ArchiveAfter,
+    pub(super) preview_size: layout::PagePreview,
     pub(super) after_close: AfterClose,
     /// Opening an address already open in this space goes to that tab.
     pub(super) switch_to_open: bool,
@@ -102,6 +103,7 @@ impl Default for TabPreferences {
             external_position: None,
             external_mini: true,
             archive_after: ArchiveAfter::default(),
+            preview_size: layout::PagePreview::PHONE,
             after_close: AfterClose::default(),
             switch_to_open: true,
             automatic_pip: true,
@@ -131,6 +133,7 @@ impl TabPreferences {
             "tabs.startup-pages",
             "tabs.home",
             "tabs.new-page",
+            "tabs.preview-size",
             "tabs.external-position",
             "tabs.archive",
         ] {
@@ -164,6 +167,11 @@ impl TabPreferences {
             ("tabs.new-page", value) => {
                 self.new_page = zephium_core::preferences::new_tab_page(value)
                     .and_then(|page| url::Url::parse(&page).ok());
+            }
+            ("tabs.preview-size", size) => {
+                if let Some(preview) = layout::PagePreview::from_setting(size) {
+                    self.preview_size = preview;
+                }
             }
             ("tabs.external-position", "new-tab") => {
                 self.external_position = None;
