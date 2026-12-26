@@ -389,7 +389,7 @@ pub enum Command {
         report: Option<zephium_core::time::TimeReport>,
         done: TimeCompletion,
     },
-    /// Whether a Zephium window is the one the person is using.
+    SetMainAttention(bool),
     SetAppActive(bool),
     /// Whether the machine is awake and unlocked with its display on.
     SetSystemAwake(bool),
