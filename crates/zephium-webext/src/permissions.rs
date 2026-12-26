@@ -67,7 +67,7 @@ pub fn access_warnings(permissions: &[String], patterns: &[String]) -> Vec<Strin
     let mut all_sites = ALL_SITES_EQUIVALENT.iter().any(|p| has(p));
     let mut hosts = Vec::new();
     for pattern in patterns {
-        match host_access(pattern) {
+        match host_access(pattern, cfg!(windows)) {
             Some(HostAccess::All) => all_sites = true,
             Some(HostAccess::Named(host)) => hosts.push(host),
             None => {}
@@ -93,16 +93,15 @@ pub fn access_warnings(permissions: &[String], patterns: &[String]) -> Vec<Strin
     warnings
 }
 
-fn host_access(pattern: &str) -> Option<HostAccess> {
+fn host_access(pattern: &str, windows: bool) -> Option<HostAccess> {
     if pattern == "<all_urls>" {
         return Some(HostAccess::All);
     }
     let (scheme, rest) = pattern.split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
-    if !matches!(
-        scheme.as_str(),
-        "*" | "http" | "https" | "ws" | "wss" | "ftp"
-    ) {
+    if !crate::windows::supports_host_scheme(&scheme)
+        && (windows || !matches!(scheme.as_str(), "ws" | "wss" | "ftp"))
+    {
         return None;
     }
     let authority = rest.split('/').next()?;
@@ -255,6 +254,22 @@ mod tests {
         assert_eq!(named, ["Read and change your data on example.com"]);
         let all = super::access_warnings(&[], &["HTTPS://*/*".into()]);
         assert_eq!(all, [ALL_SITES]);
+    }
+
+    #[test]
+    fn windows_warnings_follow_the_schemes_granted_at_install() {
+        for scheme in ["ws", "WSS", "FtP"] {
+            let pattern = format!("{scheme}://example.com/*");
+            assert!(super::host_access(&pattern, true).is_none());
+            assert!(super::host_access(&pattern, false).is_some());
+            #[cfg(windows)]
+            assert!(super::access_warnings(&[], &[pattern]).is_empty());
+        }
+        for scheme in ["*", "HTTP", "hTTps"] {
+            let pattern = format!("{scheme}://Example.COM/*");
+            assert!(matches!(super::host_access(&pattern, true),
+                Some(super::HostAccess::Named(host)) if host == "example.com"));
+        }
     }
 
     #[test]
