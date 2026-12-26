@@ -2453,6 +2453,7 @@ impl EngineHost {
                 .and_then(|settings| unsafe {
                     settings.SetAreDefaultContextMenusEnabled(true)?;
                     settings.SetAreDefaultScriptDialogsEnabled(true)?;
+                    let _ = settings.SetIsStatusBarEnabled(true);
                     settings.SetIsBuiltInErrorPageEnabled(false)
                 })
                 .is_err()
