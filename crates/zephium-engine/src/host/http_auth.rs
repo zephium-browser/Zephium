@@ -129,10 +129,7 @@ impl HttpAuthBroker {
         // after a wrong answer goes to the person.
         #[cfg(target_os = "macos")]
         if !prompt.retry {
-            let url = main_frame_url.map(str::to_owned).unwrap_or_else(|| {
-                let origin = &challenge.origin;
-                format!("{}://{}:{}/", origin.scheme(), origin.host(), origin.port())
-            });
+            let url = challenge.extension_url(main_frame_url);
             let details = zephium_webext_macos::AuthDetails {
                 request_id: format!("{item}-{}", prompt.request),
                 url,
