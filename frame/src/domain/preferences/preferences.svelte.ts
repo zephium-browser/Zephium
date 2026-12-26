@@ -63,7 +63,7 @@ const defaults = {
   "ui.code-font": "system",
   "ui.theme-contrast": "50",
   "tabs.archive": "never",
-  "tabs.external-position": "new-tab",
+  "tabs.external-position": "mini",
   "tabs.close-button": "hover",
   "notes.enabled": "true",
   "tasks.enabled": "true",
