@@ -18,6 +18,7 @@ type Action = {
 
 const native = vi.hoisted(() => ({
   available: true,
+  failed: false,
   actions: [] as unknown[],
   shortcut: null as null | {
     runtime: { install_id: string; generation: string };
@@ -32,6 +33,7 @@ const native = vi.hoisted(() => ({
 }));
 vi.mock("$domain/webext", () => ({
   webext: {
+    canManage: () => native.available || native.failed,
     isAvailable: () => native.available,
     byInstall: (install: string) => ({
       id: `ext-${install}`,
@@ -71,11 +73,22 @@ const action = (id: string, over: Partial<Action> = {}): Action => ({
 
 beforeEach(() => {
   native.available = true;
+  native.failed = false;
   native.actions = [];
   native.shortcut = null;
   native.pinned = [];
 });
 afterEach(() => vi.clearAllMocks());
+
+test("a failed first read leaves a way to manage extensions without showing actions", async () => {
+  native.available = false;
+  native.failed = true;
+  native.actions = [action("a")];
+  const screen = await render(ExtensionsSection);
+  await screen.getByRole("button", { name: "Manage extensions" }).click();
+  expect(native.open).toHaveBeenCalledExactlyOnceWith("extensions");
+  expect(screen.getByRole("button", { name: "Extension a" }).query()).toBeNull();
+});
 
 test("without extensions there is nothing to draw, not even a hairline's worth", async () => {
   native.available = false;

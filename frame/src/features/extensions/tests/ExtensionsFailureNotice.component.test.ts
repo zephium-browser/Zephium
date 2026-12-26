@@ -21,6 +21,7 @@ vi.mock("$domain/extensions", () => ({
 vi.mock("$domain/webext", () => ({
   webext: {
     isAvailable: () => true,
+    canManage: () => true,
     byInstall: () => null,
     pinnedCount: () => 0,
     MAX_PINNED: 3,

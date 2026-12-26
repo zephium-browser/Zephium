@@ -78,14 +78,15 @@
       tabs.profile()?.kind !== "incognito" &&
       (active?.content ?? "web") === "web" &&
       pageSite(active?.url) !== null;
-    const listed = extensions
-      .activeActions(tabs.profile()?.id ?? null, tabs.activeId())
-      .map((action) => ({
-        id: action.runtime.install_id,
-        label: action.badge ? `${action.label} (${action.badge})` : action.label,
-        icon: action.icon_rgba_base64,
-        enabled: action.enabled,
-      }));
+    const actions = webext.isAvailable()
+      ? extensions.activeActions(tabs.profile()?.id ?? null, tabs.activeId())
+      : [];
+    const listed = actions.map((action) => ({
+      id: action.runtime.install_id,
+      label: action.badge ? `${action.label} (${action.badge})` : action.label,
+      icon: action.icon_rgba_base64,
+      enabled: action.enabled,
+    }));
     void commands.sidebarMenuPopup(
       anchor.left,
       anchor.bottom,
@@ -93,7 +94,7 @@
       canHide,
       canClearData,
       listed,
-      webext.isAvailable(),
+      webext.canManage(),
     );
   }
 
@@ -109,7 +110,7 @@
     const command = ui.uiCommand();
     if (command.seq === 0 || command.seq === handledCommand) return;
     handledCommand = command.seq;
-    if (!command.id.startsWith("extension.action=")) return;
+    if (!command.id.startsWith("extension.action=") || !webext.isAvailable()) return;
     const id = command.id.slice("extension.action=".length);
     untrack(() => {
       const profile = tabs.profile()?.id ?? null;

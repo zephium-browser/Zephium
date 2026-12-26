@@ -40,12 +40,12 @@
 <!-- Stays mounted while the panel is closed: an extension's key opens its
      action from the buttons here. The name and the way to manage them, then
      a row for each extension. -->
-{#if webext.isAvailable()}
+{#if webext.canManage()}
   <div class="extensions" data-tray-tools>
     <div class="row">
       <ManageExtensions />
     </div>
-    <ExtensionActions />
+    {#if webext.isAvailable()}<ExtensionActions />{/if}
     {#if failure !== null}
       <p role="status" aria-live="polite" class="failure">{failureMessage(failure)}</p>
     {/if}

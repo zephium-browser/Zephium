@@ -79,6 +79,170 @@ beforeEach(() => {
   native.setPinned.mockResolvedValue({ status: "ok", data: null });
 });
 
+test("a prepared review is retired when the profile changes", async () => {
+  const webext = await import("../webext.svelte");
+  await webext.refreshProfile("first");
+  native.prepare.mockResolvedValueOnce({ status: "ok", data: review("old") });
+  await webext.prepare("tab");
+  await webext.refreshProfile("other");
+  expect(webext.review()).toBeNull();
+  expect(native.cancel).toHaveBeenCalledExactlyOnceWith("old");
+  await webext.confirm("old");
+  expect(native.confirm).not.toHaveBeenCalled();
+});
+
+test("a late preparation cannot open its sheet after switching away and back", async () => {
+  const webext = await import("../webext.svelte");
+  await webext.refreshProfile("first");
+  let finish!: () => void;
+  native.prepare.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve({ status: "ok", data: review("late") });
+    }),
+  );
+  const pending = webext.prepare("tab");
+  await webext.refreshProfile("other");
+  await webext.refreshProfile("first");
+  native.cancel.mockRejectedValueOnce(new Error("offline"));
+  finish();
+  await pending;
+  expect(webext.review()).toBeNull();
+  expect(webext.isInstalling()).toBe(false);
+  expect(native.cancel).toHaveBeenCalledExactlyOnceWith("late");
+  expect(webext.error()).toBeNull();
+});
+
+test("a late confirmation cannot mark the next profile as installing", async () => {
+  const webext = await import("../webext.svelte");
+  await webext.refreshProfile("first");
+  native.prepare.mockResolvedValueOnce({ status: "ok", data: review("old") });
+  await webext.prepare("tab");
+  let finish!: () => void;
+  native.confirm.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve({ status: "ok", data: null });
+    }),
+  );
+  const pending = webext.confirm("old");
+  await webext.refreshProfile("other");
+  native.list.mockRejectedValueOnce(new Error("offline"));
+  finish();
+  await pending;
+  expect(native.cancel).not.toHaveBeenCalled();
+  expect(webext.review()).toBeNull();
+  expect(webext.isInstalling()).toBe(false);
+  expect(webext.error()).toBeNull();
+  expect(webext.listFailed()).toBe(false);
+});
+
+test("a rejected review releases preparation and allows a second attempt", async () => {
+  const webext = await import("../webext.svelte");
+  native.prepare
+    .mockRejectedValueOnce(new Error("lost file path"))
+    .mockResolvedValueOnce({ status: "ok", data: review("review-b") });
+  await webext.prepare("tab");
+  expect(webext.isInstalling()).toBe(false);
+  expect(webext.review()).toBeNull();
+  expect(webext.error()).toBeTruthy();
+  expect(webext.error()).not.toContain("lost file path");
+  await webext.prepare("tab");
+  expect(webext.review()?.review_id).toBe("review-b");
+  expect(webext.error()).toBeNull();
+});
+
+test("a lost confirmation leaves this review dismissible without replaying it", async () => {
+  const webext = await import("../webext.svelte");
+  native.prepare.mockResolvedValueOnce({ status: "ok", data: review("review-a") });
+  await webext.prepare("tab");
+  native.confirm.mockRejectedValueOnce(new Error("transport"));
+  await webext.confirm("review-a");
+  expect(webext.review()?.review_id).toBe("review-a");
+  expect(webext.isInstalling()).toBe(false);
+  expect(webext.error()).toBeTruthy();
+  expect(webext.error()).not.toContain("transport");
+  expect(native.confirm).toHaveBeenCalledTimes(1);
+  webext.cancel("review-a");
+  expect(native.cancel).toHaveBeenCalledExactlyOnceWith("review-a");
+});
+
+test("an older confirmation rejection does not put an error on the new review", async () => {
+  const webext = await import("../webext.svelte");
+  native.prepare
+    .mockResolvedValueOnce({ status: "ok", data: review("review-a") })
+    .mockResolvedValueOnce({ status: "ok", data: review("review-b") });
+  await webext.prepare("tab");
+  let reject!: (reason: Error) => void;
+  native.confirm.mockReturnValueOnce(new Promise((_, fail) => (reject = fail)));
+  const old = webext.confirm("review-a");
+  await webext.prepare("other");
+  reject(new Error("old"));
+  await old;
+  expect(webext.review()?.review_id).toBe("review-b");
+  expect(webext.error()).toBeNull();
+  expect(webext.isConfirming()).toBe(false);
+});
+
+test("switching profiles cancels the follow-up to an incomplete installation list", async () => {
+  const webext = await import("../webext.svelte");
+  vi.useFakeTimers();
+  try {
+    await webext.refreshProfile("first");
+    native.prepare.mockResolvedValueOnce({ status: "ok", data: review("review-a") });
+    native.list.mockResolvedValueOnce({ status: "ok", data: [null] });
+    await webext.prepare("tab");
+    await webext.confirm("review-a");
+    expect(webext.isInstalling()).toBe(true);
+    await webext.refreshProfile("other");
+    expect(webext.isInstalling()).toBe(false);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(native.list).toHaveBeenCalledTimes(3);
+    expect(native.confirm).toHaveBeenCalledOnce();
+    expect(webext.error()).toBeNull();
+    expect(webext.listFailed()).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a lost list reply after confirmation does not keep the store in Adding", async () => {
+  const webext = await import("../webext.svelte");
+  native.prepare.mockResolvedValueOnce({ status: "ok", data: review("review-a") });
+  await webext.prepare("tab");
+  native.list.mockRejectedValueOnce(new Error("transport"));
+  await webext.confirm("review-a");
+  expect(webext.isInstalling()).toBe(false);
+  expect(webext.review()).toBeNull();
+  expect(native.confirm).toHaveBeenCalledTimes(1);
+  expect(webext.error()).toBeTruthy();
+  await webext.refresh();
+  expect(webext.isAvailable()).toBe(true);
+  expect(webext.error()).toBeNull();
+});
+
+test("an older list rejection cannot fail a more recent successful read", async () => {
+  const webext = await import("../webext.svelte");
+  native.prepare.mockResolvedValueOnce({ status: "ok", data: review("review-a") });
+  await webext.prepare("tab");
+  let reject!: (reason: Error) => void;
+  let listed!: () => void;
+  const reading = new Promise<void>((resolve) => (listed = resolve));
+  native.list.mockImplementationOnce(
+    () =>
+      new Promise((_, fail) => {
+        reject = fail;
+        listed();
+      }),
+  );
+  const old = webext.confirm("review-a");
+  await reading;
+  await webext.refresh();
+  reject(new Error("lost earlier list"));
+  await old;
+  expect(webext.isInstalling()).toBe(false);
+  expect(webext.isAvailable()).toBe(true);
+  expect(webext.error()).toBeNull();
+});
+
 test("confirmation identifies the exact displayed review", async () => {
   const webext = await import("../webext.svelte");
   native.prepare.mockResolvedValue({ status: "ok", data: review("review-a") });
