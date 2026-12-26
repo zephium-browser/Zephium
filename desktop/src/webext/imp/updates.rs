@@ -34,15 +34,27 @@ pub(in crate::webext) fn start_updates(root: &Path, shell: &Handle) {
     });
 }
 
-async fn check_updates(extensions: &WebExtensions, shell: &Handle) -> Result<(), String> {
-    let mut installed: std::collections::BTreeMap<String, String> = Default::default();
+fn installed_versions(extensions: &WebExtensions) -> std::collections::BTreeMap<String, String> {
+    let mut installed = std::collections::BTreeMap::<String, String>::new();
     for profile in extensions.profiles() {
         for entry in extensions.registry(profile).extensions {
-            if !entry.sideloaded {
-                installed.entry(entry.id).or_insert(entry.version);
+            if entry.sideloaded {
+                continue;
+            }
+            let older = match installed.get(&entry.id) {
+                Some(version) => store::compare_versions(&entry.version, version).is_lt(),
+                None => true,
+            };
+            if older {
+                installed.insert(entry.id, entry.version);
             }
         }
     }
+    installed
+}
+
+async fn check_updates(extensions: &WebExtensions, shell: &Handle) -> Result<(), String> {
+    let installed = installed_versions(extensions);
     let entries: Vec<(ExtensionId, String)> = installed
         .iter()
         .filter_map(|(id, version)| Some((ExtensionId::parse(id)?, version.clone())))
@@ -121,9 +133,11 @@ async fn update(
         let staged = stage(&root, source, profile, &[existing])?;
         // Legacy baseline recovery reads and verifies the original package;
         // keep that filesystem and signature work off the async executor too.
-        let needs_review = baseline_holders
-            .iter()
-            .any(|(profile, old)| requires_review(&root, *profile, old, &staged.pending.entry));
+        let fresh = &staged.pending.entry;
+        let needs_review = baseline_holders.iter().any(|(profile, old)| {
+            store::compare_versions(&old.version, &fresh.version).is_lt()
+                && requires_review(&root, *profile, old, fresh)
+        });
         Ok::<_, String>((staged, needs_review))
     })
     .await
@@ -138,12 +152,7 @@ async fn update(
             .map_err(|_| "update publication failed")?;
         for (profile, old) in &holders {
             let mut registry = extensions.registry(*profile);
-            if let Some(entry) = registry.extensions.iter_mut().find(|entry| {
-                entry.id == fresh.id
-                    && entry.install == old.install
-                    && entry.source == old.source
-                    && !entry.sideloaded
-            }) {
+            if let Some(entry) = update_target(&mut registry, old, fresh) {
                 entry.held_update = Some(fresh.version.clone());
                 changed.push((*profile, registry));
             }
@@ -160,12 +169,7 @@ async fn update(
     let mut changed = Vec::new();
     for (profile, old) in &holders {
         let mut registry = extensions.registry(*profile);
-        if let Some(entry) = registry.extensions.iter_mut().find(|entry| {
-            entry.id == fresh.id
-                && entry.install == old.install
-                && entry.source == old.source
-                && !entry.sideloaded
-        }) {
+        if let Some(entry) = update_target(&mut registry, old, fresh) {
             *entry = Entry {
                 install: entry.install.clone(),
                 enabled: entry.enabled,
@@ -184,6 +188,21 @@ async fn update(
         extensions.apply(shell, profile, &mut registry);
     }
     Ok(())
+}
+
+fn update_target<'a>(
+    registry: &'a mut crate::webext::Registry,
+    old: &Entry,
+    fresh: &Entry,
+) -> Option<&'a mut Entry> {
+    registry.extensions.iter_mut().find(|entry| {
+        entry.id == fresh.id
+            && entry.install == old.install
+            && entry.source == old.source
+            && entry.version == old.version
+            && !entry.sideloaded
+            && store::compare_versions(&entry.version, &fresh.version).is_lt()
+    })
 }
 
 fn save_holders(
@@ -329,6 +348,46 @@ mod tests {
         assert_eq!(surviving.extensions[0].version, "2.0");
         assert_eq!(surviving.extensions[0].held_update.as_deref(), Some("3.0"));
         assert!(!extensions.registry_path(deleted).exists());
+    }
+
+    #[test]
+    fn the_oldest_version_starts_the_check_but_only_older_profiles_update() {
+        let root = tempfile::tempdir().unwrap();
+        let extensions = WebExtensions {
+            root: root.path().to_owned(),
+            state: Default::default(),
+        };
+        let signed = include_bytes!("../../../tests/fixtures/webext-native.crx");
+        let verified = crx::verify(signed, None).unwrap();
+        let staged = stage(
+            root.path(),
+            Source::Store(verified.id, signed.to_vec()),
+            ProfileId::from(1),
+            &[],
+        )
+        .unwrap();
+        let id = staged.pending.entry.id.clone();
+        let mut registry = crate::webext::Registry {
+            extensions: vec![staged.pending.entry.clone()],
+        };
+        registry.extensions[0].version = "2.0".into();
+        extensions.save(ProfileId::from(1), &registry).unwrap();
+        registry.extensions[0].version = "1.0".into();
+        extensions.save(ProfileId::from(2), &registry).unwrap();
+        assert_eq!(
+            installed_versions(&extensions).get(&id).map(String::as_str),
+            Some("1.0")
+        );
+
+        let mut current = extensions.registry(ProfileId::from(1));
+        let fresh = current.extensions[0].clone();
+        assert!(update_target(&mut current, &fresh, &fresh).is_none());
+        let old = registry.extensions[0].clone();
+        let target = update_target(&mut registry, &old, &fresh).unwrap();
+        target.held_update = Some(fresh.version.clone());
+        assert_eq!(registry.extensions[0].held_update.as_deref(), Some("2.0"));
+        assert_eq!(current.extensions[0].held_update, None);
+        assert!(update_target(&mut current, &fresh, &old).is_none());
     }
 
     #[test]
