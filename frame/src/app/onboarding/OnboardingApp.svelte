@@ -62,7 +62,7 @@
     void operations.init();
     // Bootstraps the shell behind this page, so a kept site or a name lands
     // in the session the browser opens with.
-    const tabsReady = tabs.init();
+    const tabsReady = tabs.init().then(tabs.waitForSession);
     // An embedder (a test) may have provided its own port already.
     const ownsImport = !browserImport.available();
     if (ownsImport) browserImport.provide(nativeImportAdapter());

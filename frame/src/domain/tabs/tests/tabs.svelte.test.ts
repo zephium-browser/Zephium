@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ItemsState, TabView } from "$shared/ipc/bindings";
 import { spaceFixture } from "$shared/testing/fixtures";
 
@@ -123,6 +123,156 @@ describe("Svelte tab state lifecycle", () => {
     state.dispose();
     state.dispose();
     expect(harness.stops.map((stop) => stop.mock.calls.length)).toEqual([1, 1, 1, 1]);
+  });
+
+  describe("the first session", () => {
+    function session(value: number): ItemsState {
+      return {
+        projection_revision: revision(value),
+        profile: { id: "p", name: "Personal", kind: "default" },
+        spaces: [spaceFixture("home", "Home")],
+        active_space_id: "home",
+        nodes: [],
+        tabs: [],
+        active: null,
+        split_group: null,
+      };
+    }
+
+    let state: typeof import("../tabs.svelte");
+
+    beforeEach(async () => {
+      state = await import("../tabs.svelte");
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      state.dispose();
+      harness.tabsBootstrap.mockReset();
+      vi.useRealTimers();
+    });
+
+    it("never reports readiness after every bootstrap invocation failed", async () => {
+      harness.tabsBootstrap.mockRejectedValue(new Error("not attached"));
+      const failed = expect(state.init()).rejects.toThrow("tab bootstrap failed");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(harness.tabsBootstrap).toHaveBeenCalledTimes(20);
+      await failed;
+      for (const stop of harness.stops) expect(stop).toHaveBeenCalledOnce();
+
+      harness.tabsBootstrap.mockReset();
+      await state.init();
+      expect(harness.tabsBootstrap).toHaveBeenCalledOnce();
+    });
+
+    it("keeps the original listener set when the last retry succeeds", async () => {
+      for (let i = 0; i < 19; i++)
+        harness.tabsBootstrap.mockRejectedValueOnce(new Error("not attached"));
+      const ready = state.init();
+      await vi.advanceTimersByTimeAsync(4750);
+      await ready;
+      expect(harness.tabsBootstrap).toHaveBeenCalledTimes(20);
+      expect(harness.order.filter((entry) => entry === "items")).toHaveLength(1);
+      expect(harness.stops.some((stop) => stop.mock.calls.length)).toBe(false);
+    });
+
+    it("cannot retry into the next document after disposal", async () => {
+      harness.tabsBootstrap.mockRejectedValueOnce(new Error("not attached"));
+      const first = state.init();
+      await vi.advanceTimersByTimeAsync(1);
+      state.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+      const next = state.init();
+      await vi.advanceTimersByTimeAsync(5000);
+      await Promise.all([first, next]);
+      expect(harness.tabsBootstrap).toHaveBeenCalledTimes(2);
+      for (const stop of harness.stops) expect(stop).toHaveBeenCalledOnce();
+    });
+
+    it("waits for a fresh session even if bootstrap returned or a tab arrived first", async () => {
+      await state.init();
+      const shown = vi.fn();
+      const pending = state.waitForSession();
+      expect(state.waitForSession()).toBe(pending);
+      const ready = pending.then(shown);
+      harness.listeners.tab?.({ payload: tab("a", 3) });
+      harness.listeners.items?.({ payload: session(2) });
+      harness.listeners.items?.({ payload: { ...session(4), profile: null } });
+      harness.listeners.items?.({ payload: { ...session(5), active_space_id: "missing" } });
+      harness.listeners.items?.({ payload: { ...session(6), active: "missing" } });
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(shown).not.toHaveBeenCalled();
+      expect(harness.tabsBootstrap).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(harness.tabsBootstrap).toHaveBeenCalledTimes(2);
+      harness.listeners.items?.({ payload: session(7) });
+      await ready;
+      expect(shown).toHaveBeenCalledOnce();
+      expect(state.activeSpaceId()).toBe("home");
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("accepts a session delivered before a lost command reply", async () => {
+      harness.tabsBootstrap.mockImplementationOnce(() => {
+        harness.listeners.items?.({ payload: session(1) });
+        return new Promise<void>(() => {});
+      });
+      await state.init().then(state.waitForSession);
+      expect(state.profile()?.id).toBe("p");
+      expect(harness.tabsBootstrap).toHaveBeenCalledOnce();
+    });
+
+    it("keeps a snapshot delivered during the last failed attempt", async () => {
+      for (let i = 0; i < 19; i++)
+        harness.tabsBootstrap.mockRejectedValueOnce(new Error("not attached"));
+      harness.tabsBootstrap.mockImplementationOnce(() => {
+        harness.listeners.items?.({ payload: session(1) });
+        throw new Error("reply lost");
+      });
+      const ready = state
+        .init()
+        .then(state.waitForSession)
+        .then(
+          () => true,
+          () => false,
+        );
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await ready).toBe(true);
+      expect(state.profile()?.id).toBe("p");
+      expect(harness.tabsBootstrap).toHaveBeenCalledTimes(20);
+    });
+
+    it("bounds snapshot requests and accepts a late empty space", async () => {
+      await state.init();
+      harness.tabsBootstrap.mockRejectedValueOnce(new Error("not attached"));
+      const shown = vi.fn();
+      const ready = state.waitForSession().then(shown);
+      await vi.advanceTimersByTimeAsync(12000);
+      expect(harness.tabsBootstrap).toHaveBeenCalledTimes(3);
+      expect(shown).not.toHaveBeenCalled();
+      harness.listeners.items?.({ payload: session(2) });
+      await ready;
+      expect(shown).toHaveBeenCalledOnce();
+    });
+
+    it("does not reuse a session or listeners across a remount", async () => {
+      await state.init();
+      const old = harness.listeners.items!;
+      old({ payload: session(1) });
+      await state.waitForSession();
+      state.dispose();
+      await state.init();
+      const ready = state.waitForSession();
+      old({ payload: session(8) });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(harness.tabsBootstrap).toHaveBeenCalledTimes(3);
+      state.dispose();
+      await ready;
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(harness.tabsBootstrap).toHaveBeenCalledTimes(3);
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 
   it("offers no close on the window's one empty new tab", async () => {

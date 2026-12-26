@@ -1,4 +1,5 @@
 import { listenAll } from "$shared/lib/lifecycle";
+import { observe } from "$shared/lib/observe";
 import { forgetDrafts } from "$shared/lib/drafts";
 import { flushSync } from "svelte";
 import type { ItemsState, SpaceLookInputV1, TabMenuContext, TabView } from "$shared/ipc/bindings";
@@ -27,6 +28,8 @@ let lifecycle = 0;
 let initialized = false;
 let initializing: Promise<void> | null = null;
 let unlisten: Unlisten | null = null;
+let firstSession: Promise<void> | null = null;
+let confirming: Promise<void> | null = null;
 
 function publishModelState() {
   if (state.profile?.id !== model.value.profile?.id) menuTarget = null;
@@ -34,13 +37,27 @@ function publishModelState() {
 }
 
 async function initialize(generation: number) {
+  let received: (() => void) | undefined;
+  const snapshot = new Promise<void>((resolve) => (received = resolve));
+
   // These calls synchronously install their DOM listeners. Keep every scoped
   // listener registration before the first await so no privileged projection
   // can arrive in a gap during startup.
   const listeners = await listenAll([
     events.itemsChanged.listen((event) => {
       if (generation !== lifecycle) return;
-      if (model.applySnapshot(event.payload)) publishModelState();
+      if (model.applySnapshot(event.payload)) {
+        publishModelState();
+        if (
+          received &&
+          state.profile?.id &&
+          activeSpace() &&
+          (state.active === null || activeTab())
+        ) {
+          received();
+          received = undefined;
+        }
+      }
     }),
     events.tabChanged.listen((event) => {
       if (generation !== lifecycle) return;
@@ -68,21 +85,44 @@ async function initialize(generation: number) {
     return;
   }
 
+  firstSession = snapshot;
   unlisten = () => {
+    received?.();
     for (const stop of listeners) stop();
   };
   initialized = true;
 
-  // A cold first run can outrace Tauri setup. Preserve the bounded bootstrap
-  // retry while allowing disposal to cancel further attempts.
-  for (let attempt = 0; attempt < 20 && generation === lifecycle; attempt += 1) {
+  for (let attempt = 1; attempt <= 20 && generation === lifecycle; attempt++) {
     try {
-      await commands.tabsBootstrap();
+      await Promise.race([snapshot, commands.tabsBootstrap()]);
       return;
     } catch {
-      await new Promise<void>((resolve) => setTimeout(resolve, 250));
+      if (generation !== lifecycle || !received) return;
+      if (attempt === 20) {
+        dispose();
+        throw new Error("tab bootstrap failed");
+      }
+      if ((await observe(snapshot, 250)).state === "received") return;
     }
   }
+}
+
+async function confirmSession(snapshot: Promise<void>) {
+  for (const delay of [2000, 4000]) {
+    const result = await observe(snapshot, delay);
+    if (result.state === "received" || firstSession !== snapshot) return;
+    try {
+      await Promise.race([snapshot, commands.tabsBootstrap()]);
+    } catch {
+      continue;
+    }
+  }
+  await snapshot;
+}
+
+export function waitForSession(): Promise<void> {
+  if (!firstSession) return Promise.reject(new Error("tab listeners not installed"));
+  return (confirming ??= confirmSession(firstSession));
 }
 
 export function init(): Promise<void> {
@@ -110,6 +150,8 @@ export function dispose() {
   lifecycle += 1;
   initialized = false;
   initializing = null;
+  firstSession = null;
+  confirming = null;
   unlisten?.();
   unlisten = null;
 }

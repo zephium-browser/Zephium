@@ -181,6 +181,20 @@ const formed = () =>
     })
     .toMatch(/^(formed|still)$/u);
 
+test("welcome waits for the session that will receive the profile name and sites", async () => {
+  let open!: () => void;
+  const session = new Promise<void>((resolve) => (open = resolve));
+  const pending = vi.spyOn(fakeTabs, "waitForSession").mockReturnValueOnce(session);
+  render(OnboardingApp);
+  await expect.poll(() => pending.mock.calls.length).toBe(1);
+  expect(native.ready).toBe(0);
+  expect(document.querySelector(".onboarding")).toBeNull();
+
+  open();
+  await expect.poll(() => native.ready, { timeout: 5000 }).toBe(1);
+  expect(document.querySelector(".onboarding")).not.toBeNull();
+});
+
 test("the first run, from the name in the air to the browser", { timeout: 180_000 }, async () => {
   document.documentElement.dataset.theme = "dark";
   render(OnboardingApp);
