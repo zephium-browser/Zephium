@@ -14,11 +14,12 @@ import { duration, easing, reducedMotion } from "./motion";
  */
 
 export type Origin = {
+  host: HTMLElement;
   rect: DOMRect;
   style: Pick<CSSStyleDeclaration, "backgroundColor" | "boxShadow" | "borderRadius">;
 };
 
-let flight: { plate: HTMLElement; target: HTMLElement } | null = null;
+const flights = new WeakMap<HTMLElement, { plate: HTMLElement; target: HTMLElement }>();
 
 /** The element's resting box: an in-flight list move is a transform that is
  *  about to be undone, and the plate has to land where the row will be. */
@@ -38,10 +39,11 @@ function inView(element: HTMLElement, rect: DOMRect): boolean {
   return rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
 }
 
-function land() {
+function land(host: HTMLElement) {
+  const flight = flights.get(host);
   if (!flight) return;
   const { plate, target } = flight;
-  flight = null;
+  flights.delete(host);
   // Hand the plate back without the row's own fade replaying underneath it.
   target.style.transition = "none";
   delete target.dataset.gliding;
@@ -52,13 +54,21 @@ function land() {
 
 /** Before the change: where the current plate is drawn right now. */
 export function captureFrom(element: HTMLElement | null): Origin | null {
-  if (reducedMotion()) return null;
-  if (flight) {
+  if (!element?.isConnected) return null;
+  const host = element.closest<HTMLElement>("[data-glide-host]");
+  if (!host) return null;
+  if (reducedMotion()) {
+    land(host);
+    return null;
+  }
+  const flight = flights.get(host);
+  if (flight?.target === element && flight.plate.parentElement === host) {
     // A plate already travelling is the one on screen; the next leg starts
     // from wherever it has got to.
     const { plate } = flight;
     const style = getComputedStyle(plate.firstElementChild ?? plate);
     const origin = {
+      host,
       rect: plate.getBoundingClientRect(),
       style: {
         backgroundColor: style.backgroundColor,
@@ -66,10 +76,10 @@ export function captureFrom(element: HTMLElement | null): Origin | null {
         borderRadius: style.borderRadius,
       },
     };
-    land();
+    land(host);
     return origin;
   }
-  if (!element) return null;
+  if (flight) land(host);
   const rect = restingRect(element);
   if (!inView(element, rect)) return null;
   const style = getComputedStyle(element);
@@ -77,6 +87,7 @@ export function captureFrom(element: HTMLElement | null): Origin | null {
   element.style.transition = "none";
   requestAnimationFrame(() => (element.style.transition = ""));
   return {
+    host,
     rect,
     style: {
       backgroundColor: style.backgroundColor,
@@ -88,8 +99,11 @@ export function captureFrom(element: HTMLElement | null): Origin | null {
 
 /** After the change: carry the plate from where it was to the new current. */
 export function playTo(origin: Origin | null, target: HTMLElement | null) {
-  const host = target?.closest<HTMLElement>("[data-glide-host]");
-  if (!origin || !target || !host) return;
+  if (!origin || !target?.isConnected) return;
+  const { host } = origin;
+  if (target.closest("[data-glide-host]") !== host) return;
+  land(host);
+  if (reducedMotion()) return;
   const to = restingRect(target);
   if (!inView(target, to)) return;
   const dx = origin.rect.x - to.x;
@@ -145,7 +159,7 @@ export function playTo(origin: Origin | null, target: HTMLElement | null) {
   plate.append(fill);
   host.prepend(plate);
   target.dataset.gliding = "";
-  flight = { plate, target };
+  flights.set(host, { plate, target });
 
   // It answers the click at once and is there in about a quarter of a
   // second; a longer journey adds a little, never enough to lag the page.
@@ -171,6 +185,6 @@ export function playTo(origin: Origin | null, target: HTMLElement | null) {
   void travel.finished
     .catch(() => undefined)
     .then(() => {
-      if (flight?.plate === plate) land();
+      if (flights.get(host)?.plate === plate) land(host);
     });
 }
