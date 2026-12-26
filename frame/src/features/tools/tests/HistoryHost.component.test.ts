@@ -75,6 +75,48 @@ test("history fills the sidebar tool host and scrolls inside it", async () => {
   }
 });
 
+test.each([340, 700])(
+  "expanded closed tabs leave history usable in a %i px sidebar",
+  async (height) => {
+    await page.viewport(1000, 800);
+    document.head.append(style);
+    const closed = Array.from({ length: 32 }, (_, index) => ({
+      id: String(index),
+      title: `Closed page ${index}`,
+      url: `https://example-${index}.com/`,
+      icon: null,
+    }));
+    native.history.mockImplementation(async (_profile: string, call: HistoryCall) => {
+      if (call.kind === "closed_tabs") return { kind: "closed_tabs", tabs: closed };
+      if (call.kind === "reopen_closed") return { kind: "reopened" };
+      return { kind: "page", visits: visits(60), next: null };
+    });
+
+    const screen = await render(HistoryHost, { profile: `closed-${height}` });
+    screen.container.querySelector<HTMLElement>(".host")!.style.height = `${height}px`;
+    await screen.getByRole("button", { name: "Show more" }).click();
+    const content = screen.container.querySelector<HTMLElement>(".shared-tool-content")!;
+    const recent = screen.getByRole("region", { name: "Recently closed" });
+    const list = recent.getByRole("list").element();
+    const history = screen.getByRole("listbox").element();
+    expect(content.scrollHeight).toBe(content.clientHeight);
+    expect(history.clientHeight).toBeGreaterThanOrEqual(Math.floor(content.clientHeight / 2));
+    expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+
+    const last = recent.getByRole("button", { name: "Closed page 31" });
+    last.element().focus();
+    await expect.poll(() => list.scrollTop).toBeGreaterThan(0);
+    expect(last.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      list.getBoundingClientRect().bottom + 1,
+    );
+    expect(history.scrollTop).toBe(0);
+    expect(content.scrollTop).toBe(0);
+    await recent.getByRole("button", { name: "Show fewer" }).click();
+    await expect.element(last).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Visited page number 0", { exact: true })).toBeVisible();
+  },
+);
+
 test("the history search parks an idle caret and takes the next key", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   document.head.append(style);
