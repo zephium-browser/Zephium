@@ -30,6 +30,8 @@ jobs:
           persist-credentials: false
       - name: Require pinned actions
         run: ruby scripts/ci/check_action_pins.rb
+      - name: Test action and image pinning
+        run: python3 -m unittest scripts/ci/test_action_pins.py -v
       - name: Test the macOS blocker seed probe policy
         run: bash scripts/ci/test_macos_blocker_seed_probe.sh
       - name: Test which changes need which jobs
