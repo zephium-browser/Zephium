@@ -13,7 +13,7 @@ describe("accelerators", () => {
     expect(acceleratorKeys("", true)).toEqual([]);
   });
 
-  it("spells a key press by physical key, and nothing for modifiers alone", () => {
+  it("spells a key press by layout letter or physical key, and nothing for modifiers alone", () => {
     const press = (init: Partial<KeyboardEvent>) =>
       ({
         ctrlKey: false,
@@ -28,6 +28,10 @@ describe("accelerators", () => {
     expect(acceleratorFrom(press({ code: "KeyK", ctrlKey: true, shiftKey: true }), false)).toBe(
       "Ctrl+Shift+KeyK",
     );
+    const azertyA = press({ code: "KeyQ", key: "a", ctrlKey: true });
+    expect(acceleratorFrom(azertyA, false)).toBe("Ctrl+A");
+    const cyrillicA = press({ code: "KeyA", key: "\u0444", ctrlKey: true });
+    expect(acceleratorFrom(cyrillicA, false)).toBe("Ctrl+KeyA");
     expect(acceleratorFrom(press({ code: "MetaLeft", metaKey: true }), true)).toBeNull();
     expect(acceleratorFrom(press({ code: "KeyK", ctrlKey: true, keyCode: 229 }), false)).toBeNull();
     expect(

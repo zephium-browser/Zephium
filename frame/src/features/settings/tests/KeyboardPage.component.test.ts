@@ -79,7 +79,7 @@ test("shows both profile shortcuts and rebinds the previous-profile command", as
   await previous.click();
   await userEvent.keyboard("{Control>}{Meta>}k{/Meta}{/Control}");
   await vi.waitFor(() =>
-    expect(native.bind).toHaveBeenLastCalledWith("profile.previous", "Ctrl+Cmd+KeyK", false),
+    expect(native.bind).toHaveBeenLastCalledWith("profile.previous", "Ctrl+Cmd+K", false),
   );
 });
 
@@ -94,14 +94,12 @@ test("records a shortcut, names a conflict, and takes the keys when asked", asyn
   await newTab.click();
   expect(native.record).toHaveBeenLastCalledWith(true);
   await userEvent.keyboard("{Meta>}w{/Meta}");
-  await vi.waitFor(() =>
-    expect(native.bind).toHaveBeenLastCalledWith("tab.new", "Cmd+KeyW", false),
-  );
+  await vi.waitFor(() => expect(native.bind).toHaveBeenLastCalledWith("tab.new", "Cmd+W", false));
   expect(native.record).toHaveBeenLastCalledWith(false);
   await expect.element(screen.getByText("Already used by Close tab.")).toBeVisible();
 
   await screen.getByRole("button", { name: "Use here" }).click();
-  await vi.waitFor(() => expect(native.bind).toHaveBeenLastCalledWith("tab.new", "Cmd+KeyW", true));
+  await vi.waitFor(() => expect(native.bind).toHaveBeenLastCalledWith("tab.new", "Cmd+W", true));
   await expect.element(screen.getByText("Already used by Close tab.")).not.toBeInTheDocument();
 
   document.documentElement.dataset.theme = "dark";
@@ -150,7 +148,7 @@ test("composition keys leave shortcut recording active", async () => {
   expect(native.record.mock.calls).toEqual([[true]]);
 
   await userEvent.keyboard("{Meta>}k{/Meta}");
-  expect(native.bind).toHaveBeenLastCalledWith("tab.close", "Cmd+KeyK", false);
+  expect(native.bind).toHaveBeenLastCalledWith("tab.close", "Cmd+K", false);
 });
 
 test.each(["refused", "rejected"])(

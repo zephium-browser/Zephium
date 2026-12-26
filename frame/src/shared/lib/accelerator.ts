@@ -145,8 +145,6 @@ const MODIFIER_CODES = new Set([
   "Fn",
 ]);
 
-/** The accelerator a key press spells, by physical key so it does not change
- *  with the keyboard layout, or null while only modifiers are held. */
 export function acceleratorFrom(event: KeyboardEvent, mac: boolean): string | null {
   if (event.isComposing || event.keyCode === 229 || !event.code || MODIFIER_CODES.has(event.code))
     return null;
@@ -155,6 +153,6 @@ export function acceleratorFrom(event: KeyboardEvent, mac: boolean): string | nu
   if (event.altKey) parts.push("Alt");
   if (event.shiftKey) parts.push("Shift");
   if (event.metaKey) parts.push(mac ? "Cmd" : "Super");
-  parts.push(event.code);
+  parts.push(/^[a-zA-Z]$/u.test(event.key) ? event.key.toUpperCase() : event.code);
   return parts.join("+");
 }
