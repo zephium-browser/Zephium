@@ -1631,7 +1631,23 @@ impl EngineHost {
                 let menu_navigation = navigation.clone();
                 let menu_presentation = presentation_permit.clone();
                 let menu_save = resource_save.clone();
+                let menu_source = id.clone();
+                let menu_intent = download_surface_intent.clone();
+                let menu = super::page_menu::PageMenu::default();
+                let labels = self
+                    .page_menu_labels
+                    .filter(|_| !matches!(partition, Partition::Ephemeral(_)));
                 builder = builder.with_native_context_menu_handler(move |controller, args| {
+                    let offer = menu.begin(
+                        args,
+                        &menu_navigation,
+                        labels.filter(|_| {
+                            menu_intent.load(Ordering::Acquire)
+                                && crate::platform::imp::permission_window_is_foreground(
+                                    permission_window,
+                                )
+                        }),
+                    );
                     let admitted = super::page_open::filter_windows_context_menu(
                         &menu_permit,
                         &menu_navigation,
@@ -1640,6 +1656,16 @@ impl EngineHost {
                         args,
                     );
                     menu_save.menu(&menu_navigation, args, admitted);
+                    if let Some(offer) = offer.filter(|_| admitted) {
+                        let _ = menu.insert(
+                            offer,
+                            menu_source.get(),
+                            &menu_permit,
+                            &menu_navigation,
+                            controller,
+                            args,
+                        );
+                    }
                     admitted
                 });
             }

@@ -1589,6 +1589,25 @@ pub enum MediaAction {
     PictureInPicture,
 }
 
+#[derive(Clone, PartialEq)]
+pub enum PageMenuAction {
+    OpenLinkInTab(String),
+    OpenLinkInBackground(String),
+    SearchSelection(String),
+}
+
+impl std::fmt::Debug for PageMenuAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::OpenLinkInTab(_) => "OpenLinkInTab",
+            Self::OpenLinkInBackground(_) => "OpenLinkInBackground",
+            Self::SearchSelection(_) => "SearchSelection",
+        })
+    }
+}
+
+pub const MAX_MENU_SELECTION_BYTES: usize = 4 * 1024;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineEvent {
     /// A native browser environment reported that a newer runtime is
@@ -1968,6 +1987,11 @@ pub enum EngineEvent {
     NewWindowRequested {
         id: ItemId,
         url: String,
+    },
+    PageMenuRequested {
+        id: ItemId,
+        navigation: NavigationPresentationId,
+        action: PageMenuAction,
     },
     PermissionRequested {
         id: ItemId,
