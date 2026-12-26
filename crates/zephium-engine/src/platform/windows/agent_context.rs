@@ -1759,6 +1759,9 @@ where
     let semantic_browser = semantic_plan.clone();
 
     let mut builder = WebViewBuilder::new()
+        .with_browser_accelerator_keys(false)
+        .with_initialization_script_for_main_only(crate::PAGE_PRINT_DENY_SCRIPT, false)
+        .with_default_context_menus(false)
         .with_url("about:blank")
         .with_bounds(Rect {
             position: Position::Logical(LogicalPosition::new(0.0, 0.0)),
@@ -1881,9 +1884,6 @@ where
         .with_download_policy(DownloadPolicy::DenyWithoutMetadata)
         .with_page_close_policy(PageClosePolicy::Ignore)
         .with_additional_browser_args(crate::network::browser_arguments())
-        .with_browser_accelerator_keys(false)
-        .with_initialization_script_for_main_only(crate::PAGE_PRINT_DENY_SCRIPT, false)
-        .with_default_context_menus(false)
         .with_environment(environment.clone());
     if work_navigation.is_none() {
         builder = builder.with_navigation_presentation_guard(|| {});

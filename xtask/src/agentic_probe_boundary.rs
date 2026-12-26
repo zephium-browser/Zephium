@@ -1944,10 +1944,12 @@ fn validate_engine_windows_agent_context_boundary(
     let guarded_builder = format!(
         ".with_browser_accelerator_keys(false){page_print_guard}.with_default_context_menus(false)"
     );
+    // Match the start of the chain. A commented copy further down the
+    // builder must not count as a registration.
     let installs_guard = adapter
         .split_once("letmutbuilder=WebViewBuilder::new()")
         .and_then(|(_, builder)| builder.split_once("letview=builder.build_as_child(parent)"))
-        .is_some_and(|(builder, _)| builder.contains(&guarded_builder));
+        .is_some_and(|(builder, _)| builder.starts_with(&guarded_builder));
     if !installs_guard || adapter.matches(page_print_guard).count() != 1 {
         return Err(
             "production Windows agent-context adapter must install the page print guard exactly once"
@@ -15104,6 +15106,9 @@ mod tests {
                 ".with_initialization_script_for_main_only(crate::PAGE_PRINT_DENY_SCRIPT, false)",
                 "// .with_initialization_script_for_main_only(crate::PAGE_PRINT_DENY_SCRIPT, false)",
             ),
+            adapter
+                .replace(".with_browser_accelerator_keys(false)", "/* .with_browser_accelerator_keys(false)")
+                .replace(".with_default_context_menus(false)", ".with_default_context_menus(false) */"),
             format!("{adapter}\nsuper::extensions::add();"),
             format!("{adapter}\nwith_browser_extension_startup_gate();"),
         ] {
