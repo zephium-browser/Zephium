@@ -134,7 +134,8 @@ fn rewrite(line: &str, protected: &[&OutlineNode]) -> Line {
     let mut contrast = 0u16;
     let background = declarations
         .iter()
-        .find(|(property, ..)| property == "background-color" || property == "background")
+        .filter(|(property, ..)| property == "background-color" || property == "background")
+        .max_by_key(|(_, _, important)| *important)
         .and_then(|(_, value, _)| hex(value));
     if let Some(background) = background {
         for (property, value, _) in &mut declarations {
@@ -337,6 +338,26 @@ mod tests {
             .contains("article{background-color:#fff;color:#111111}"));
         assert!(guarded.css.contains("color:#f5f5f7!important"));
         assert!(guarded.css.contains("p{color:#444}"));
+    }
+
+    #[test]
+    fn text_is_read_against_the_background_that_wins() {
+        let guarded = run("p{background:#fff;background:#000;color:#333}", None).unwrap();
+        assert_eq!(guarded.contrast_repaired, 1);
+        assert!(guarded.css.contains("color:#f5f5f7"));
+        let guarded = run(
+            "p{background:#fff!important;background:#000;color:#333}",
+            None,
+        )
+        .unwrap();
+        assert_eq!(guarded.contrast_repaired, 0);
+        let guarded = run(
+            "p{background:#fff!important;background-color:#000!important;color:#333}",
+            None,
+        )
+        .unwrap();
+        assert_eq!(guarded.contrast_repaired, 1);
+        assert!(guarded.css.contains("color:#f5f5f7"));
     }
 
     #[test]
