@@ -46,6 +46,7 @@ WebView2 version, filesystem type, test result and any failure for each row.
 | Attachment, redirect, cookie-authenticated, POST, blob, large data URL | Exact expected bytes; native session semantics; Completed only after publication |
 | Empty file / unknown Content-Length | Completes with exact zero/actual bytes; no false 100% during transfer |
 | Truncated response and disconnect | Failed/interrupted; no published partial advertised as Completed |
+| Interrupted download without range support, first click on a fresh fixture | Watch for a second `DownloadStarting` after 64 KiB. No card stays at zero or blocks another download. Only a file matching the printed digest may show Completed. |
 | Existing name, repeated download, maximum-length Unicode name | Existing file untouched; bounded distinct suffix; correct extension |
 | Save dialog cancel, receiving cancel, cancel at completion | Settles once; no published partial; temporary ownership eventually cleared |
 | Close source tab during slow transfer | Transfer finishes or truthfully fails; closed page cannot regain authority |
