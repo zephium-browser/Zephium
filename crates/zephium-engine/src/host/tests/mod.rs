@@ -1005,7 +1005,7 @@ fn warm_spare_cannot_outlive_its_profiles_last_real_view() {
 }
 
 #[test]
-fn windows_raw_autofill_surfaces_are_mandatory_verified_postconditions() {
+fn windows_raw_views_verify_bridge_and_autofill_settings_before_navigation() {
     let source = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/src/platform/windows/mod.rs"
@@ -1018,6 +1018,11 @@ fn windows_raw_autofill_surfaces_are_mandatory_verified_postconditions() {
         .next()
         .expect("pre-navigation raw WebView2 policy");
     for required in [
+        "SetAreHostObjectsAllowed(false)?",
+        "SetIsWebMessageEnabled(false)?",
+        "AreHostObjectsAllowed(&mut host_objects_allowed)?",
+        "IsWebMessageEnabled(&mut web_messages_enabled)?",
+        "host_objects_allowed.as_bool() || web_messages_enabled.as_bool()",
         "settings.cast::<ICoreWebView2Settings4>()?",
         "SetIsPasswordAutosaveEnabled(false)?",
         "SetIsGeneralAutofillEnabled(false)?",
@@ -1028,7 +1033,7 @@ fn windows_raw_autofill_surfaces_are_mandatory_verified_postconditions() {
     ] {
         assert!(
             configure.contains(required),
-            "raw WebView2 autofill postcondition lost invariant: {required}"
+            "raw WebView2 settings postcondition lost invariant: {required}"
         );
     }
 }
