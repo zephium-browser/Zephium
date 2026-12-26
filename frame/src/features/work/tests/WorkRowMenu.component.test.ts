@@ -37,6 +37,7 @@ test("actions load for the requested Work and leave the search usable while load
     await screen.getByRole("button", { name: "Works" }).click();
     const search = page.getByPlaceholder("Search works");
     const options = page.getByRole("button", { name: "Options for Packing" });
+    const menu = page.getByRole("menu");
     const rename = page.getByRole("menuitem", { name: "Rename" });
     await expect.element(options).toBeInTheDocument();
     await expect.element(search).toHaveFocus();
@@ -65,11 +66,15 @@ test("actions load for the requested Work and leave the search usable while load
     (options.element() as HTMLButtonElement).focus();
     await userEvent.keyboard("{Enter}");
     await expect.element(rename).toBeVisible();
+    await expect.element(menu).toHaveFocus();
     await userEvent.keyboard("{Escape}");
     await expect.element(options).toHaveFocus();
     await userEvent.keyboard("{Enter}");
     await expect.element(rename).toBeVisible();
-    await userEvent.keyboard("{ArrowDown}{Enter}");
+    await expect.element(menu).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(rename).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
     await expect.element(input).toHaveValue("Packing");
     await expect.element(input).toHaveFocus();
   } finally {
