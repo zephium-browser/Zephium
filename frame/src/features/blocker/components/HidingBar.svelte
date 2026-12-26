@@ -32,7 +32,7 @@
       hiding.finish();
     } else if (
       !editing &&
-      event.key === "z" &&
+      event.key.toLowerCase() === "z" &&
       (event.metaKey || event.ctrlKey) &&
       !event.shiftKey
     ) {

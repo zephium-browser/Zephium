@@ -81,6 +81,26 @@ test("Undo leaves native text-field editing shortcuts alone", async () => {
   expect(undo).toHaveBeenCalledTimes(2);
 });
 
+test("Caps Lock preserves Undo without intercepting Redo", async () => {
+  const undo = vi.mocked(hiding.undo);
+  undo.mockClear();
+  const screen = await render(HidingBar);
+  for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+    for (const shiftKey of [true, false]) {
+      const event = new KeyboardEvent("keydown", {
+        key: "Z",
+        ...modifier,
+        shiftKey,
+        bubbles: true,
+        cancelable: true,
+      });
+      screen.container.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(!shiftKey);
+    }
+  }
+  expect(undo).toHaveBeenCalledTimes(2);
+});
+
 test("the in-app reduce-motion switch stills the bar", async () => {
   const screen = await render(HidingBar);
   const bar = screen.getByRole("status").element();
