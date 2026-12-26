@@ -1,19 +1,18 @@
+import { tabs } from "$domain/tabs";
 import { pageSite } from "./site-data";
 
-/** The page whose data a person was asked to clear. A tab menu command, and
- *  later a site-info popover, opens the confirmation by asking here. */
-type ClearRequest = { url: string; host: string };
+/** A confirmation belongs to one profile and one web origin. */
+type ClearRequest = { profile: string; origin: string; host: string };
 
 let request = $state.raw<ClearRequest | null>(null);
 
 export const pending = () => request;
 
-/** Asks to clear the data of the site a page is on; false when the address
- *  has none. */
 export function ask(url: string | null | undefined): boolean {
+  const profile = tabs.profile()?.id;
   const site = pageSite(url);
-  if (!url || !site) return false;
-  request = { url, host: site.host };
+  if (!profile || !site) return false;
+  request = { profile, ...site };
   return true;
 }
 

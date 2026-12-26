@@ -1219,6 +1219,8 @@ pub(crate) struct FakeStore {
     barrier_order: Mutex<Option<Arc<Mutex<Vec<&'static str>>>>>,
     panic_on_save: std::sync::atomic::AtomicBool,
     panic_on_flush: std::sync::atomic::AtomicBool,
+    setting_reads: std::sync::atomic::AtomicUsize,
+    panic_on_setting_read: std::sync::atomic::AtomicBool,
     panic_on_shutdown: std::sync::atomic::AtomicBool,
     load_failed: Mutex<bool>,
     recovery_reason: Mutex<Option<String>>,
@@ -1810,6 +1812,14 @@ impl Store for FakeStore {
         self.visits.lock().unwrap().push(url);
     }
     fn app_setting(&self, key: &str) -> Option<String> {
+        self.setting_reads
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        assert!(
+            !self
+                .panic_on_setting_read
+                .load(std::sync::atomic::Ordering::Acquire),
+            "injected settings read panic"
+        );
         if key == "work.enabled"
             && self
                 .work_disabled

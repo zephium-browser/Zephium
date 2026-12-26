@@ -22,6 +22,36 @@ describe("interface language", () => {
     expect(root.lang).toBe("en");
   });
 
+  it.each([
+    { tags: ["pt-br", "fr"], expected: "pt-BR" },
+    { tags: ["pt-BR-u-nu-latn", "fr"], expected: "pt-BR" },
+    { tags: ["zh-cn", "de"], expected: "zh-CN" },
+    { tags: ["ZH_hAnT_HK", "it"], expected: "zh-TW" },
+    { tags: ["zh-Hans-SG", "en"], expected: "zh-CN" },
+    { tags: ["DE-at", "fr"], expected: "de" },
+    { tags: ["EN-us", "fr"], expected: "en" },
+    { tags: ["enochian", "uk"], expected: "uk" },
+    { tags: ["pt-PT", "fr-CA"], expected: "fr" },
+    { tags: ["zh-Hantish", "fr"], expected: "fr" },
+    { tags: ["es-419", "en"], expected: "es" },
+  ])("selects $expected from $tags in system order", async ({ tags, expected }) => {
+    const { locale } = await load(tags);
+    expect(locale.systemLocale()).toBe(expected);
+  });
+
+  it("uses the primary language when the preferred list is empty", async () => {
+    const { locale } = await load([]);
+    vi.stubGlobal("navigator", { languages: [], language: "fr-CA" });
+    expect(locale.systemLocale()).toBe("fr");
+  });
+
+  it("loads the dictionary under its shipped name", async () => {
+    const { locale, runtime, root } = await load(["pt-br", "fr"]);
+    await locale.applyLanguage("system");
+    expect(runtime.getLocale()).toBe("pt-BR");
+    expect(root.lang).toBe("pt-BR");
+  });
+
   it("falls back to the base language for anything untranslated", async () => {
     const { locale, runtime } = await load(["xx"]);
     locale.applyLanguage("system");
@@ -43,6 +73,23 @@ describe("interface language", () => {
     locale.applyLanguage("ar");
     expect(runtime.getLocale()).toBe(runtime.baseLocale);
     expect(root).toMatchObject({ lang: "en", dir: "ltr" });
+  });
+
+  it("keeps dynamic labels and the literal search placeholder when switching languages", async () => {
+    const { locale } = await load(["fr-CA"]);
+    const { webext_access_prompt_title } =
+      await import("$shared/i18n/messages/webext_access_prompt_title.js");
+    const { search_shortcut_url } = await import("$shared/i18n/messages/search_shortcut_url.js");
+    const { tab_selection_count } = await import("$shared/i18n/messages/tab_selection_count.js");
+
+    await locale.applyLanguage("system");
+    expect(webext_access_prompt_title({ name: "Lens" })).toMatch(/Lens.*autorisations/u);
+    expect(search_shortcut_url({ query: "{query}" })).toBe("URL de recherche avec {query}");
+    expect(tab_selection_count({ count: 3 })).toBe("Onglets sélectionnés (3)");
+
+    await locale.applyLanguage("en");
+    expect(search_shortcut_url({ query: "{query}" })).toBe("Search URL with {query}");
+    expect(tab_selection_count({ count: 3 })).toBe("3 tabs selected");
   });
 
   it(

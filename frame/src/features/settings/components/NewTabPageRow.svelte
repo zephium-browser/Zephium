@@ -3,6 +3,7 @@
   import * as m from "$shared/i18n/messages";
   import { preferences } from "$domain/preferences";
   import Button from "$shared/ui/Button";
+  import PreferenceControl from "./PreferenceControl.svelte";
   import Field from "$shared/ui/Field";
 
   let { resetting = false }: { resetting?: boolean } = $props();
@@ -32,28 +33,30 @@
     <h3>{m.ntp_page()}</h3>
     <p>{m.ntp_page_help()}</p>
   </div>
-  <form onsubmit={save}>
-    <Field
-      label={m.ntp_page()}
-      labelHidden
-      value={draft}
-      disabled={resetting}
-      autocomplete="off"
-      inputmode="url"
-      spellcheck={false}
-      maxlength={2048}
-      placeholder="https://example.com"
-      error={invalid ? m.field_invalid_url() : undefined}
-      oninput={(event) => {
-        editing = true;
-        invalid = false;
-        draft = event.currentTarget.value;
-      }}
-    />
-    <Button type="submit" disabled={resetting || preferences.saving() || draft.trim() === saved}>
-      {m.search_save()}
-    </Button>
-  </form>
+  <PreferenceControl preference="tabs.new-page" label={m.ntp_page()}>
+    <form onsubmit={save}>
+      <Field
+        label={m.ntp_page()}
+        labelHidden
+        value={draft}
+        disabled={resetting}
+        autocomplete="off"
+        inputmode="url"
+        spellcheck={false}
+        maxlength={2048}
+        placeholder="https://example.com"
+        error={invalid ? m.field_invalid_url() : undefined}
+        oninput={(event) => {
+          editing = true;
+          invalid = false;
+          draft = event.currentTarget.value;
+        }}
+      />
+      <Button type="submit" disabled={resetting || preferences.saving() || draft.trim() === saved}>
+        {m.search_save()}
+      </Button>
+    </form>
+  </PreferenceControl>
 </div>
 
 <style>

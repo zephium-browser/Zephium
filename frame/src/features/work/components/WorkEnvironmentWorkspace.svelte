@@ -53,7 +53,6 @@
   } from "./asks/asks";
   import BarTool from "./bar/BarTool.svelte";
   import { preferences } from "$domain/preferences";
-  import NotePanel from "./bar/NotePanel.svelte";
   import TasksPanel from "./bar/TasksPanel.svelte";
   import BlocksPanel, { type BlockKind } from "./bar/BlocksPanel.svelte";
   import AttachPanel, { type AttachKind } from "./bar/AttachPanel.svelte";
@@ -961,7 +960,7 @@
   const snapshot = $derived(session.snapshot);
   const pickerWork = $derived(snapshot?.id);
   // An outgoing picker can stay mounted until the panel animation finishes.
-  const pickerScope = $derived({ panel, attachKind, aiEnabled, pickerWork });
+  const pickerScope = $derived({ panel, attachKind, blocksView, aiEnabled, pickerWork });
   provideLeadLook(() => session.snapshot?.id);
   // A resource that is neither a note nor a file is one of the person's objects: read it.
   $effect(() => {
@@ -1851,6 +1850,7 @@
   const loadFile = () => import("./WorkFileInspector.svelte");
   /** A new work's first screen, fetched only when a work is empty. */
   const loadStart = () => import("./start/WorkStart.svelte");
+  const loadNotePanel = () => import("./bar/NotePanel.svelte");
   const loadCentre = () => import("./objects/ObjectCentre.svelte");
   const loadModels = () => import("./bar/ModelPicker.svelte");
   const loadSubject = () => import("./WorkSubjectInspector.svelte");
@@ -2075,20 +2075,30 @@
     if (placed && form === attachmentForm) panel = null;
     return placed;
   }
+  let creatingNote = $state(false);
+  let failedNoteForm = $state.raw<typeof pickerScope>();
   /** A new note joins the canvas and opens over it, ready to write in. */
   async function createNote() {
-    const current = notes;
-    const environment = session.snapshot?.id;
-    if (!current || busy) return;
-    await current.start();
-    // A note has no file, and so no identity to attach, until it has text.
-    await current.create(`# ${m.note_untitled()}\n`);
-    const id = current.note?.id;
-    if (!id || !(await current.flush()) || environment !== session.snapshot?.id) return;
-    const reference = { kind: "resource" as const, resource: id };
-    if (!(await placing.place(reference, "note", clearSpot(null, NOTE_SIZE)))) return;
-    const element = session.snapshot ? elementFor(session.snapshot, reference) : undefined;
-    if (element) lift(element.id);
+    const here = session.captureWork();
+    if (!notes || creatingNote || busy || !here()) return;
+    const form = pickerScope;
+    creatingNote = true;
+    failedNoteForm = undefined;
+    try {
+      const id = await workNotes.create(form, `# ${m.note_untitled()}\n`, notes);
+      if (!here() || !notes.active || form !== pickerScope) return;
+      if (!id) {
+        failedNoteForm = form;
+        return;
+      }
+      panel = null;
+      const reference = { kind: "resource" as const, resource: id };
+      if (!(await placing.place(reference, "note", clearSpot(null, NOTE_SIZE))) || !here()) return;
+      const element = session.snapshot ? elementFor(session.snapshot, reference) : undefined;
+      if (element) lift(element.id);
+    } finally {
+      creatingNote = false;
+    }
   }
   const NOTE_SIZE = { width: 360, height: 304 } as const;
   /** A block the person puts down: an empty table, checklist or calendar of their own, ready to fill. */
@@ -2517,19 +2527,25 @@
         onattach={(ids) => void closeAfterPlacement(attachResources(ids))}
       />{/snippet}</AttachPanel
   >{/snippet}
-{#snippet notesList(back: () => void)}{#if notes}<NotePanel
-      {notes}
-      placed={snapshot?.elements.flatMap((element) =>
-        element.reference.kind === "resource" ? [element.reference.resource] : [],
-      ) ?? []}
-      {busy}
-      oncreate={() => {
-        panel = null;
-        void createNote();
-      }}
-      onpick={(id) => void placeNote(id)}
-      onback={back}
-    />{/if}{/snippet}
+{#snippet notesList(back: () => void)}{#if notes}
+    <LazyView
+      loader={loadNotePanel}
+      loadingLabel={m.surface_loading()}
+      failureLabel={m.surface_render_failed()}
+      retryLabel={m.surface_retry()}
+      >{#snippet children(NotePanel)}<NotePanel
+          {notes}
+          placed={snapshot?.elements.flatMap((element) =>
+            element.reference.kind === "resource" ? [element.reference.resource] : [],
+          ) ?? []}
+          busy={busy || creatingNote}
+          createFailed={failedNoteForm === pickerScope}
+          oncreate={() => void createNote()}
+          onpick={(id) => void placeNote(id)}
+          onback={back}
+        />{/snippet}</LazyView
+    >
+  {/if}{/snippet}
 {#snippet barTools()}
   {@const hand = pointerTool() === "hand"}
   <BarTool

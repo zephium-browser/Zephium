@@ -35,3 +35,20 @@ test("a changed link query cannot select the previous query's note", async () =>
     "Trip",
   );
 });
+
+test.each([false, true])("the body hint respects editable=%s", async (editable) => {
+  const screen = await render(NoteEditor, {
+    source: "# Draft",
+    editable,
+    onchange: vi.fn(),
+    onopenlink: vi.fn(),
+    onopennote: vi.fn(),
+    resolve: async () => ({}),
+    find: async () => [],
+  });
+  const field = screen.getByRole("textbox", { name: "Note" });
+  await expect.element(field).toBeVisible();
+  const hint = field.element().querySelector(".note-hint")!;
+  hint.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+  expect(field.element().querySelector("p:not(.note-hint)") !== null).toBe(editable);
+});

@@ -280,8 +280,8 @@
   .dock .bar :global(.ui-search[data-size]:hover),
   .dock .bar :global(.ui-search[data-size]:focus-within) {
     min-height: 44px;
-    padding-inline: 18px;
-    gap: 11px;
+    padding-inline: clamp(8px, 6%, 18px);
+    gap: clamp(6px, 4%, 11px);
     border-radius: 0;
     background: transparent;
     box-shadow: none;
