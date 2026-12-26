@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import SiteData from "../components/SiteData.svelte";
 
 const native = vi.hoisted(() => ({ call: vi.fn(), switchProfile: (_id: string) => {} }));
@@ -16,7 +16,8 @@ vi.mock("$domain/tabs", async () => {
   return { tabs: { profile: () => ({ id: active.get("id") }) } };
 });
 
-afterEach(() => {
+afterEach(async () => {
+  if (page.getByRole("dialog").query()) await userEvent.keyboard("{Escape}");
   native.call.mockReset();
   native.switchProfile("profile");
 });
@@ -115,6 +116,63 @@ test("reopening waits for the previous removal before listing fresh data", async
   await expect.element(dialog.getByText("example.com")).toBeVisible();
   expect(native.call).toHaveBeenNthCalledWith(3, "profile", { kind: "sites" });
   await expect.element(dialog.getByRole("alert")).not.toBeInTheDocument();
+});
+
+test("one profile can load and remove a site while another profile's removal is pending", async () => {
+  let first!: (reply: { kind: "cleared" }) => void;
+  let second!: (reply: { kind: "error"; error: "failed" }) => void;
+  listing();
+  native.call.mockReturnValueOnce(new Promise((resolve) => (first = resolve)));
+  listing();
+  native.call.mockReturnValueOnce(new Promise((resolve) => (second = resolve)));
+  const dialog = await open();
+  const remove = dialog.getByRole("button", { name: "Remove data for example.com" });
+  await remove.click();
+  native.switchProfile("other-profile");
+  await expect.element(dialog).not.toBeInTheDocument();
+
+  await page.getByRole("button", { name: "Manage…" }).click();
+  expect(native.call).toHaveBeenNthCalledWith(3, "other-profile", { kind: "sites" });
+  await remove.click();
+  expect(native.call).toHaveBeenNthCalledWith(4, "other-profile", {
+    kind: "forget_site",
+    site: "example.com",
+  });
+  first({ kind: "cleared" });
+  await new Promise(requestAnimationFrame);
+  await expect.element(remove).toBeDisabled();
+  await expect.element(dialog.getByRole("listitem")).toHaveLength(3);
+
+  second({ kind: "error", error: "failed" });
+  await expect
+    .element(dialog.getByRole("alert"))
+    .toHaveTextContent("Couldn't remove the data of example.com");
+  await expect.element(remove).toBeEnabled();
+});
+
+test("returning to a profile waits for its own pending removal before refreshing", async () => {
+  let finish!: (reply: { kind: "cleared" }) => void;
+  listing();
+  native.call.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  listing();
+  native.call.mockResolvedValueOnce({ kind: "sites", sites: [], partial: false });
+  const dialog = await open();
+  await dialog.getByRole("button", { name: "Remove all", exact: true }).click();
+  await dialog.getByRole("button", { name: "Remove all data" }).click();
+
+  native.switchProfile("other-profile");
+  await expect.element(dialog).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Manage…" }).click();
+  expect(native.call).toHaveBeenNthCalledWith(3, "other-profile", { kind: "sites" });
+  await expect.element(dialog.getByRole("listitem")).toHaveLength(3);
+  native.switchProfile("profile");
+  await expect.element(dialog).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Manage…" }).click();
+  expect(native.call).toHaveBeenCalledTimes(3);
+
+  finish({ kind: "cleared" });
+  await expect.element(dialog.getByText("No site data")).toBeVisible();
+  expect(native.call).toHaveBeenNthCalledWith(4, "profile", { kind: "sites" });
 });
 
 test("switching profiles closes the list and loads the new profile on reopen", async () => {
