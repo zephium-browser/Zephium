@@ -13,6 +13,7 @@ import time
 
 # Other scripts run this file by its path, without its folder to import from.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_import
 import check_outside
 import check_windows
 import check_quit
@@ -341,6 +342,11 @@ PARTS = {
         "follow up", "answer pending", "answer stopped", "navigation accepted", "page changed",
         "margin closed", "page thread restored", "note on canvas", "note kept", "kept opens note",
     ),
+    "import-photo": (
+        "sample browser found", "history refused after one bookmark", "first bookmark saved",
+        "history repaired", "history imported on retry", "saved visit read",
+        "bookmark read after retry", "same bookmark retained",
+    ),
     "migration": (
         "previous profile found", "previous profile imported",
     ),
@@ -498,6 +504,8 @@ def report(out, log, status, samples, windows, *, camera=True):
     else:
         required = required_steps(only)
     pictures_of = {
+        "import-photo": [f"import-{stage}-{theme}" for stage in ("partial", "retried")
+                         for theme in ("light", "dark")],
         "migration": [f"migration-{stage}-{theme}" for stage in ("retry", "imported")
                       for theme in ("light", "dark")],
         "voice": [f"voice-{scene}-light" for scene in ("listening", "words", "device", "settings", "asked")],
@@ -701,6 +709,11 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
     samples = {}
     scenes = threading.Event()
     with environment(out, camera=camera) as env:
+        history = None
+        if env.get("ZEPHIUM_CHECK_ONLY") == "import-photo":
+            home = out / "sample-browser"
+            history = check_import.prepare(home)
+            env["ZEPHIUM_MADE_UP_BROWSERS"] = str(home)
         started = time.monotonic()
         # A busy machine is slow but keeps reporting; only silence means a hang.
         heard = [started]
@@ -718,6 +731,9 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
                     if len(log) < 4096:
                         line = cut(raw)
                         log.append(line)
+                        if history is not None and line == "PASS first bookmark saved\n":
+                            check_import.repair(history)
+                            (out / "history-ready").touch()
                         # What a failed step found instead, or where the app fell
                         # over. Only the place: the words can hold an address.
                         if fell := re.search(r"panicked at ([\w./-]+:\d+)", line):

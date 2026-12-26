@@ -15,7 +15,7 @@ elif [ "${1:-}" = watch ]; then
 elif [ "${1:-}" = outside ]; then
     unset ZEPHIUM_MODEL_ORIGIN ZEPHIUM_CHECK_LIVE_ONLY ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES
     export ZEPHIUM_CHECK_ONLY=outside
-elif [ "${1:-}" = services ] || [ "${1:-}" = pages ] || [ "${1:-}" = places ] || [ "${1:-}" = morning ] || [ "${1:-}" = talk ] || [ "${1:-}" = voice ] || [ "${1:-}" = migration ]; then
+elif [ "${1:-}" = services ] || [ "${1:-}" = pages ] || [ "${1:-}" = places ] || [ "${1:-}" = morning ] || [ "${1:-}" = talk ] || [ "${1:-}" = voice ] || [ "${1:-}" = migration ] || [ "${1:-}" = import-photo ]; then
     unset ZEPHIUM_MODEL_ORIGIN ZEPHIUM_CHECK_LIVE_ONLY ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES
     export ZEPHIUM_CHECK_ONLY="$1"
     folder=q2
@@ -25,6 +25,7 @@ elif [ "${1:-}" = services ] || [ "${1:-}" = pages ] || [ "${1:-}" = places ] ||
     if [ "$1" = places ]; then folder=g3-check; fi
     if [ "$1" = voice ]; then folder=v2; fi
     if [ "$1" = migration ]; then folder=migration-check; fi
+    if [ "$1" = import-photo ]; then folder=import-check; fi
     export ZEPHIUM_CHECK_ROOT="${ZEPHIUM_CHECK_ROOT:-$PWD/target/$folder}"
     jobs=2
 fi

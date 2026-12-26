@@ -21,6 +21,20 @@ import check_native
 
 
 class Native(unittest.TestCase):
+    def test_import_retry_has_only_a_repaired_history_to_read(self):
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as out:
+            history = check.check_import.prepare(Path(out))
+            mark = json.loads(history.with_name("Bookmarks").read_text(encoding="utf-8"))
+            link, = mark["roots"]["bookmark_bar"]["children"]
+            with closing(sqlite3.connect(history)) as db, self.assertRaises(sqlite3.OperationalError):
+                db.execute("SELECT * FROM visits")
+            check.check_import.repair(history)
+            self.assertFalse(history.with_name("Bookmarks").exists())
+            with closing(sqlite3.connect(history)) as db:
+                rows = db.execute("SELECT urls.url FROM urls JOIN visits ON visits.url = urls.id")
+                self.assertEqual(list(rows), [(link["url"],)])
+
     def test_quit_needs_real_evidence_speed_and_no_surviving_process(self):
         steps = "".join(f"PASS {step}\n" for step in quit_check.required("early"))
         row = quit_check.Result("early", 0, False, .25, steps, elapsed=10.24)
@@ -123,7 +137,8 @@ class Log(unittest.TestCase):
         for part, own in check.PARTS.items():
             with self.subTest(part=part), tempfile.TemporaryDirectory() as out, patch.dict(
                     check.os.environ, {"ZEPHIUM_CHECK_ONLY": part}, clear=True), patch("builtins.print"):
-                for name in ("migration-retry", "migration-imported", "voice-listening", "voice-words",
+                for name in ("import-partial", "import-retried", "migration-retry", "migration-imported",
+                             "voice-listening", "voice-words",
                              "voice-device", "voice-settings", "voice-asked"):
                     for theme in ("light", "dark"):
                         picture = b"\x89PNG\r\n\x1a\n" + bytes(8) + (1500).to_bytes(4, "big") * 2

@@ -12,6 +12,7 @@ use gpui::{
     Window,
 };
 use gpui_component::input::{InputEvent, InputState};
+use zephium_core::ids::ProfileId;
 use zephium_core::preferences::{Preference, PreferenceValue};
 use zephium_host::bookmarks::{BookmarkAsk, Browser};
 use zephium_host::contract::Ask;
@@ -95,43 +96,130 @@ fn column() -> Pixels {
     size::place() * 0.92
 }
 
-/// How far one browser's things have come.
-#[derive(Clone, Debug)]
-enum Bringing {
-    Bookmarks,
-    History {
-        bookmarks: u32,
-    },
-    Done {
-        bookmarks: u32,
-        visits: u32,
-    },
-    /// Its bookmarks came over and its history did not.
-    Partly {
-        bookmarks: u32,
-        why: &'static str,
-    },
-    Failed(&'static str),
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Imported {
+    Absent,
+    Waiting,
+    Added(u32),
+    Skipped(u32),
+    NoCount,
+    Unconfirmed(&'static str),
 }
 
-/// What one browser is said to have brought. A part the profile has and that
-/// could not be read is never counted as done.
-fn brought_outcome(
-    (has_bookmarks, has_history): (bool, bool),
-    bookmarks: Result<u32, &'static str>,
-    visits: Result<u32, &'static str>,
-) -> Bringing {
-    match (bookmarks, visits) {
-        (Err(why), _) if has_bookmarks => Bringing::Failed(why),
-        (Ok(bookmarks), Err(why)) if has_history && has_bookmarks => {
-            Bringing::Partly { bookmarks, why }
+impl Imported {
+    fn settled(
+        done: Result<(), &'static str>,
+        before: u64,
+        after: u64,
+        count: Option<(u32, bool)>,
+    ) -> Self {
+        match (done, count.filter(|_| after == before + 1)) {
+            (Err(why), _) => {
+                Self::Unconfirmed(why.strip_suffix(" Nothing was changed.").unwrap_or(why))
+            }
+            (Ok(()), Some((n, false))) => Self::Added(n),
+            (Ok(()), Some((n, true))) => Self::Skipped(n),
+            (Ok(()), None) => Self::NoCount,
         }
-        (_, Err(why)) if has_history => Bringing::Failed(why),
-        (Err(why), Err(_)) => Bringing::Failed(why),
-        (bookmarks, visits) => Bringing::Done {
-            bookmarks: bookmarks.unwrap_or(0),
-            visits: visits.unwrap_or(0),
-        },
+    }
+
+    fn words(self, name: &str, one: &str, many_name: &str) -> Option<String> {
+        Some(match self {
+            Self::Absent => return None,
+            Self::Waiting => format!("Reading {}…", name.to_lowercase()),
+            Self::Added(n) => format!("{} added", many(n as usize, one, many_name)),
+            Self::Skipped(n) => {
+                format!("{} added · some skipped", many(n as usize, one, many_name))
+            }
+            Self::NoCount => format!("{name} processed · details unavailable"),
+            Self::Unconfirmed(why) => format!("{name} could not be confirmed. {why}"),
+        })
+    }
+}
+
+struct Bringing {
+    bookmarks: Imported,
+    history: Imported,
+}
+
+impl Bringing {
+    fn new(bookmarks: bool, history: bool) -> Self {
+        let part = |available| {
+            if available {
+                Imported::Waiting
+            } else {
+                Imported::Absent
+            }
+        };
+        Self {
+            bookmarks: part(bookmarks),
+            history: part(history),
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.bookmarks == Imported::Waiting || self.history == Imported::Waiting
+    }
+
+    fn saved(&self) -> bool {
+        [self.bookmarks, self.history].iter().any(|part| {
+            matches!(
+                part,
+                Imported::Added(_) | Imported::Skipped(_) | Imported::NoCount
+            )
+        })
+    }
+
+    fn retry_label(&self) -> Option<&'static str> {
+        match (self.bookmarks, self.history) {
+            (Imported::Unconfirmed(_), Imported::Unconfirmed(_)) => Some("Try again"),
+            (Imported::Unconfirmed(_), _) => Some("Retry bookmarks"),
+            (_, Imported::Unconfirmed(_)) => Some("Retry history"),
+            _ => None,
+        }
+    }
+
+    fn retry(&mut self) {
+        for part in [&mut self.bookmarks, &mut self.history] {
+            if matches!(part, Imported::Unconfirmed(_)) {
+                *part = Imported::Waiting;
+            }
+        }
+    }
+
+    fn next(&self, browser: Browser, profile: &str) -> Option<Ask> {
+        if self.bookmarks == Imported::Waiting {
+            Some(Ask::Bookmarks(BookmarkAsk::Browser {
+                browser,
+                profile: profile.into(),
+            }))
+        } else if self.history == Imported::Waiting {
+            Some(Ask::History(HistoryAsk::Browser {
+                browser,
+                profile: profile.into(),
+            }))
+        } else {
+            None
+        }
+    }
+
+    fn about(&self) -> String {
+        if let (Imported::Unconfirmed(a), Imported::Unconfirmed(b)) = (self.bookmarks, self.history)
+            && a == b
+        {
+            return format!("Bookmarks and history could not be confirmed. {a}");
+        }
+        let bookmarks = self.bookmarks.words("Bookmarks", "bookmark", "bookmarks");
+        let history = if self.bookmarks == Imported::Waiting {
+            None
+        } else {
+            self.history.words("History", "visit", "visits")
+        };
+        [bookmarks, history]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 }
 
@@ -143,8 +231,9 @@ pub(in crate::shell) struct Start {
     /// Only bringing things over, from the menu.
     alone: bool,
     /// Which of a browser's profiles is taken.
-    profiles: HashMap<Browser, usize>,
-    brought: Vec<(Browser, Bringing)>,
+    profiles: HashMap<Browser, String>,
+    sheet: ResourceId,
+    brought: HashMap<(Browser, String), Bringing>,
     /// Sites to offer, with their address: pinned elsewhere, or seen often.
     offers: Vec<(SharedString, String)>,
     site: Option<(Entity<InputState>, gpui::Subscription)>,
@@ -157,6 +246,14 @@ pub(in crate::shell) struct Start {
 }
 
 impl Start {
+    fn selected(&self, source: &zephium_host::bookmarks::Source) -> usize {
+        source
+            .profiles
+            .iter()
+            .position(|p| self.profiles.get(&source.browser) == Some(&p.id))
+            .unwrap_or(0)
+    }
+
     pub(super) fn step(&self) -> Step {
         self.step
     }
@@ -166,7 +263,8 @@ impl Start {
             way: Spring::at(step as usize as f32, motion::open()),
             alone,
             profiles: HashMap::new(),
-            brought: Vec::new(),
+            sheet: ResourceId::generate(),
+            brought: HashMap::new(),
             offers: Vec::new(),
             site: None,
             adding: false,
@@ -214,9 +312,31 @@ impl Shell {
     }
 
     /// Brings things over any time later.
-    pub(super) fn show_bringing(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn show_bringing(&mut self, cx: &mut Context<Self>) {
         self.show_panel(None, cx);
         self.begin_start(Start::new(Step::Bring, true), cx);
+    }
+
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn checked_import(
+        &self,
+        browser: Browser,
+        id: &str,
+    ) -> Option<(String, Option<&'static str>)> {
+        let state = self
+            .everyday
+            .start
+            .as_ref()?
+            .brought
+            .get(&(browser, id.into()))?;
+        (!state.busy()).then(|| (state.about(), state.retry_label()))
+    }
+
+    fn import_sheet(&self) -> Option<(ResourceId, ProfileId)> {
+        Some((
+            self.everyday.start.as_ref()?.sheet,
+            self.store.scope().0.profile,
+        ))
     }
 
     fn begin_start(&mut self, start: Start, cx: &mut Context<Self>) {
@@ -346,67 +466,97 @@ impl Shell {
 
     // Bringing ------------------------------------------------------------------
 
-    fn brought(&mut self, browser: Browser, now: Bringing, cx: &mut Context<Self>) {
-        if let Some(start) = &mut self.everyday.start {
-            match start.brought.iter_mut().find(|(b, _)| *b == browser) {
-                Some((_, was)) => *was = now,
-                None => start.brought.push((browser, now)),
+    pub fn bring_from(&mut self, browser: Browser, profile: String, cx: &mut Context<Self>) {
+        let Some(start) = &mut self.everyday.start else {
+            return;
+        };
+        let Some(source) = self.everyday.view.as_ref().and_then(|view| {
+            view.bookmarks
+                .value
+                .sources
+                .iter()
+                .find(|s| s.browser == browser && !s.needs_permission)
+        }) else {
+            return;
+        };
+        let Some(source) = source
+            .profiles
+            .get(start.selected(source))
+            .filter(|p| p.id == profile && (p.bookmarks || p.history))
+        else {
+            return;
+        };
+        let key = (browser, profile);
+        if let Some(state) = start.brought.get_mut(&key) {
+            if state.busy() || state.retry_label().is_none() {
+                return;
             }
+            state.retry();
+        } else {
+            start
+                .brought
+                .insert(key.clone(), Bringing::new(source.bookmarks, source.history));
         }
-        cx.notify();
+        self.bring_next(key, cx);
     }
 
-    /// Bookmarks first, then the pages, each counted as it arrives.
-    pub fn bring_from(&mut self, browser: Browser, profile: String, cx: &mut Context<Self>) {
-        let has = self
-            .everyday
-            .view
-            .as_ref()
-            .and_then(|v| {
-                let sources = &v.bookmarks.value.sources;
-                sources.iter().find(|s| s.browser == browser)
-            })
-            .and_then(|s| s.profiles.iter().find(|p| p.id == profile))
-            .map_or((true, true), |p| (p.bookmarks, p.history));
-        self.brought(browser, Bringing::Bookmarks, cx);
-        let next = profile.clone();
+    fn bring_next(&mut self, key: (Browser, String), cx: &mut Context<Self>) {
+        let Some(start) = &self.everyday.start else {
+            return;
+        };
+        let Some(ask) = start.brought.get(&key).and_then(|s| s.next(key.0, &key.1)) else {
+            return;
+        };
+        let sheet = (start.sheet, self.store.scope().0.profile);
+        let suggest_apps = !start.alone;
+        let bookmarks = matches!(ask, Ask::Bookmarks(_));
+        let feeds = self.store.link.feeds();
+        let before = if bookmarks {
+            feeds.bookmarks.borrow().revision
+        } else {
+            feeds.history.borrow().revision
+        };
+        cx.notify();
         self.browse_then(
-            Ask::Bookmarks(BookmarkAsk::Browser { browser, profile }),
+            ask,
             move |this, done, cx| {
-                let view = this
-                    .everyday
-                    .view
-                    .as_ref()
-                    .map(|v| v.bookmarks.value.clone());
-                let bookmarks = match (done, &view) {
-                    (Ok(()), Some(list)) => list.imported.map_or(0, |(n, _)| n),
-                    // A browser may have pages but no bookmarks.
-                    _ => 0,
-                };
-                if let Some(list) = view {
-                    this.offer_sites(list.pinned.iter().map(|e| (e.title.clone(), e.url.clone())));
+                if this.import_sheet() != Some(sheet) {
+                    return;
                 }
-                this.brought(browser, Bringing::History { bookmarks }, cx);
-                this.browse_then(
-                    Ask::History(HistoryAsk::Browser {
-                        browser,
-                        profile: next,
-                    }),
-                    move |this, read, cx| {
-                        // A refused read leaves the last browser's count behind.
-                        let visits = read.map(|()| {
-                            this.everyday
-                                .view
-                                .as_ref()
-                                .and_then(|v| v.history.value.imported)
-                                .unwrap_or(0)
-                        });
-                        let now = brought_outcome(has, done.map(|()| bookmarks), visits);
-                        this.brought(browser, now, cx);
-                        this.offer_often_seen(cx);
-                    },
-                    cx,
-                );
+                let Some(state) = this
+                    .everyday
+                    .start
+                    .as_mut()
+                    .and_then(|s| s.brought.get_mut(&key))
+                else {
+                    return;
+                };
+                let Some(view) = &this.everyday.view else {
+                    return;
+                };
+                if bookmarks {
+                    let list = view.bookmarks.value.clone();
+                    state.bookmarks =
+                        Imported::settled(done, before, view.bookmarks.revision, list.imported);
+                    if suggest_apps
+                        && matches!(state.bookmarks, Imported::Added(_) | Imported::Skipped(_))
+                    {
+                        this.offer_sites(
+                            list.pinned.iter().map(|e| (e.title.clone(), e.url.clone())),
+                        );
+                    }
+                    this.bring_next(key, cx);
+                } else {
+                    state.history = Imported::settled(
+                        done,
+                        before,
+                        view.history.revision,
+                        view.history.value.imported.map(|n| (n, false)),
+                    );
+                    if suggest_apps && matches!(state.history, Imported::Added(_)) {
+                        this.offer_often_seen(sheet, cx);
+                    }
+                }
             },
             cx,
         );
@@ -431,13 +581,20 @@ impl Shell {
     }
 
     /// The sites among the last pages that came over, most seen first.
-    fn offer_often_seen(&mut self, cx: &mut Context<Self>) {
+    fn offer_often_seen(&mut self, sheet: (ResourceId, ProfileId), cx: &mut Context<Self>) {
+        let before = self.store.link.feeds().history.borrow().revision;
         self.browse_then(
             Ask::History(HistoryAsk::Find(Default::default())),
-            |this, _, cx| {
+            move |this, done, cx| {
+                if done.is_err() || this.import_sheet() != Some(sheet) {
+                    return;
+                }
                 let Some(view) = this.everyday.view.as_ref() else {
                     return;
                 };
+                if view.history.revision != before + 1 {
+                    return;
+                }
                 let mut seen: Vec<(String, usize)> = Vec::new();
                 for visit in view.history.value.visits.iter() {
                     let Some(site) = crate::media::site(&visit.url) else {
@@ -704,6 +861,7 @@ impl Shell {
         let Some(start) = &self.everyday.start else {
             return div().into_any_element();
         };
+        let sheet = (start.sheet, self.store.scope().0.profile);
         let mut rows: Vec<AnyElement> = self.before_row(cx).into_iter().collect();
         for (n, source) in sources.iter().enumerate() {
             let browser = source.browser;
@@ -731,37 +889,21 @@ impl Shell {
                 );
                 continue;
             }
-            let at = start.profiles.get(&browser).copied().unwrap_or(0);
+            let at = start.selected(source);
             let Some(profile) = source.profiles.get(at) else {
                 continue;
             };
-            let state = start.brought.iter().find(|(b, _)| *b == browser);
+            let state = start.brought.get(&(browser, profile.id.clone()));
             let mut end = Vec::new();
-            let busy = matches!(
-                state,
-                Some((_, Bringing::Bookmarks | Bringing::History { .. }))
-            );
-            let about = match state.map(|(_, s)| s) {
+            let busy = state.is_some_and(Bringing::busy);
+            let about = match state {
                 None => match (profile.bookmarks, profile.history) {
                     (true, true) => "Bookmarks and history".to_owned(),
                     (true, false) => "Bookmarks".to_owned(),
-                    _ => "History".to_owned(),
+                    (false, true) => "History".to_owned(),
+                    (false, false) => "No bookmarks or history".to_owned(),
                 },
-                Some(Bringing::Bookmarks) => "Reading its bookmarks…".into(),
-                Some(Bringing::History { bookmarks }) => format!(
-                    "{} · reading its history…",
-                    many(*bookmarks as usize, "bookmark", "bookmarks")
-                ),
-                Some(Bringing::Done { bookmarks, visits }) => format!(
-                    "{} · {}",
-                    many(*bookmarks as usize, "bookmark", "bookmarks"),
-                    many(*visits as usize, "visit", "visits")
-                ),
-                Some(Bringing::Partly { bookmarks, why }) => format!(
-                    "{} · history didn’t come over. {why}",
-                    many(*bookmarks as usize, "bookmark", "bookmarks")
-                ),
-                Some(Bringing::Failed(why)) => (*why).to_owned(),
+                Some(state) => state.about(),
             };
             if source.profiles.len() > 1 && !busy {
                 let items = source
@@ -769,12 +911,14 @@ impl Shell {
                     .iter()
                     .enumerate()
                     .map(|(p, profile)| {
+                        let id = profile.id.clone();
                         let item =
                             MenuItem::new(("their-profile", n * 100 + p), profile.name.clone())
                                 .on_press(act(cx, move |this, _, cx| {
-                                    if let Some(start) = &mut this.everyday.start {
-                                        start.profiles.insert(browser, p);
-                                        start.brought.retain(|(b, _)| *b != browser);
+                                    if this.import_sheet() == Some(sheet)
+                                        && let Some(start) = &mut this.everyday.start
+                                    {
+                                        start.profiles.insert(browser, id.clone());
                                     }
                                     cx.notify();
                                 }));
@@ -802,23 +946,36 @@ impl Shell {
                     .into_any_element(),
                 );
             }
-            match state.map(|(_, s)| s) {
-                Some(Bringing::Done { .. }) => end.push(
-                    Glyph::new(Sign::Tick)
-                        .size(size::icon_m())
-                        .color(look.status.good.text)
-                        .into_any_element(),
-                ),
-                Some(Bringing::Bookmarks | Bringing::History { .. }) => end.push(
-                    crate::shell::creature::at_work(RunState::Working(Turning::Going)),
-                ),
-                other => {
-                    let again = other.is_some();
+            let retry = state.and_then(Bringing::retry_label);
+            match state {
+                None if !profile.bookmarks && !profile.history => {}
+                Some(_) if busy => end.push(crate::shell::creature::at_work(RunState::Working(
+                    Turning::Going,
+                ))),
+                Some(s) if retry.is_none() && s.saved() => {
+                    let (sign, color) =
+                        if matches!(s.bookmarks, Imported::Skipped(_) | Imported::NoCount)
+                            || s.history == Imported::NoCount
+                        {
+                            (Sign::Warning, look.status.wait.text)
+                        } else {
+                            (Sign::Tick, look.status.good.text)
+                        };
+                    end.push(
+                        Glyph::new(sign)
+                            .size(size::icon_m())
+                            .color(color)
+                            .into_any_element(),
+                    );
+                }
+                _ => {
                     let profile = profile.id.clone();
                     end.push(
-                        Button::new(("bring", n), if again { "Try again" } else { "Bring" })
+                        Button::new(("bring", n), retry.unwrap_or("Bring"))
                             .on_press(act(cx, move |this, _, cx| {
-                                this.bring_from(browser, profile.clone(), cx)
+                                if this.import_sheet() == Some(sheet) {
+                                    this.bring_from(browser, profile.clone(), cx);
+                                }
                             }))
                             .into_any_element(),
                     );
@@ -1146,15 +1303,9 @@ impl Shell {
         let (step, alone) = (start.step, start.alone);
         let previous = self.everyday.view.as_ref().map(|v| v.bringing.as_ref());
         let busy = matches!(previous, Some(MigrationState::Bringing { .. }))
-            || start
-                .brought
-                .iter()
-                .any(|(_, s)| matches!(s, Bringing::Bookmarks | Bringing::History { .. }));
+            || start.brought.values().any(Bringing::busy);
         let some = matches!(previous, Some(MigrationState::Done(_)))
-            || start
-                .brought
-                .iter()
-                .any(|(_, s)| matches!(s, Bringing::Done { .. } | Bringing::Partly { .. }));
+            || start.brought.values().any(Bringing::saved);
         let look = cx.look();
         let marks = (!alone).then(|| {
             div()
@@ -1311,6 +1462,83 @@ impl Shell {
     }
 }
 
+#[test]
+fn retry_skips_the_category_already_saved() {
+    let browser = Browser::Chrome;
+    let mut batch = Bringing::new(true, true);
+    batch.bookmarks = Imported::settled(Ok(()), 10, 11, Some((5, true)));
+    batch.history = Imported::settled(Err("Close the other browser."), 17, 18, Some((99, false)));
+    assert_eq!(batch.retry_label(), Some("Retry history"));
+    assert_eq!(
+        batch.about(),
+        "5 bookmarks added · some skipped · History could not be confirmed. Close the other browser."
+    );
+    batch.retry();
+    let Some(Ask::History(HistoryAsk::Browser { profile, .. })) = batch.next(browser, "One") else {
+        panic!("expected only a history retry")
+    };
+    assert_eq!(profile, "One");
+    batch.history = Imported::settled(Ok(()), 18, 19, Some((4, false)));
+    assert_eq!(
+        batch.about(),
+        "5 bookmarks added · some skipped · 4 visits added"
+    );
+    assert!(batch.next(browser, "One").is_none());
+
+    let mut batch = Bringing::new(true, true);
+    batch.bookmarks = Imported::settled(Err("Unavailable."), 11, 11, None);
+    batch.history = Imported::settled(Ok(()), 18, 19, Some((4, false)));
+    assert_eq!(batch.retry_label(), Some("Retry bookmarks"));
+    batch.retry();
+    assert!(matches!(
+        batch.next(browser, "One"),
+        Some(Ask::Bookmarks(BookmarkAsk::Browser { .. }))
+    ));
+    batch.bookmarks = Imported::settled(Ok(()), 11, 12, Some((0, false)));
+    assert!(batch.next(browser, "One").is_none());
+    assert_eq!(batch.about(), "0 bookmarks added · 4 visits added");
+}
+
+#[test]
+fn failed_settlement_does_not_claim_nothing_changed() {
+    let batch = Bringing {
+        bookmarks: Imported::Absent,
+        history: Imported::settled(
+            Err("Zephium is closing. Nothing was changed."),
+            3,
+            4,
+            Some((99, false)),
+        ),
+    };
+    assert_eq!(
+        batch.about(),
+        "History could not be confirmed. Zephium is closing."
+    );
+    assert!(!batch.saved());
+    assert_eq!(batch.retry_label(), Some("Retry history"));
+}
+
+#[test]
+fn absent_categories_are_never_requested() {
+    let batch = Bringing::new(false, false);
+    assert!(batch.next(Browser::Chrome, "One").is_none());
+    assert!(!batch.saved());
+    assert!(!batch.busy());
+}
+
+#[test]
+fn history_alone_never_claims_another_imports_count() {
+    let mut batch = Bringing::new(false, true);
+    assert!(matches!(
+        batch.next(Browser::Chrome, "Two"),
+        Some(Ask::History(_))
+    ));
+    batch.history = Imported::settled(Ok(()), 3, 5, Some((45, false)));
+    batch.retry();
+    assert_eq!(batch.about(), "History processed · details unavailable");
+    assert!(batch.next(Browser::Chrome, "Two").is_none());
+}
+
 #[cfg(debug_assertions)]
 impl Shell {
     /// The start as a new person sees it open.
@@ -1441,31 +1669,26 @@ fn first_start_guidance_distinguishes_retry_from_a_completed_copy() {
 #[test]
 fn a_part_that_could_not_be_read_is_never_counted_as_done() {
     let why = "Close the other browser and try again.";
-    assert!(matches!(
-        brought_outcome((true, true), Ok(5), Err(why)),
-        Bringing::Partly { bookmarks: 5, .. }
-    ));
-    assert!(matches!(
-        brought_outcome((true, true), Err(why), Ok(9)),
-        Bringing::Failed(_)
-    ));
-    assert!(matches!(
-        brought_outcome((false, true), Err(why), Err(why)),
-        Bringing::Failed(_)
-    ));
-    // A browser may have pages but no bookmarks, or the other way round.
-    assert!(matches!(
-        brought_outcome((false, true), Err(why), Ok(9)),
-        Bringing::Done {
-            bookmarks: 0,
-            visits: 9
+    for (has_bookmarks, has_history, marks, visits, retry) in [
+        (true, true, Ok(5), Err(why), Some("Retry history")),
+        (true, true, Err(why), Ok(9), Some("Retry bookmarks")),
+        (false, true, Err(why), Err(why), Some("Retry history")),
+        (false, true, Err(why), Ok(9), None),
+        (true, false, Ok(5), Err(why), None),
+    ] {
+        let mut batch = Bringing::new(has_bookmarks, has_history);
+        if has_bookmarks {
+            batch.bookmarks =
+                Imported::settled(marks.map(|_| ()), 0, 1, marks.ok().map(|n| (n, false)));
         }
-    ));
-    assert!(matches!(
-        brought_outcome((true, false), Ok(5), Err(why)),
-        Bringing::Done {
-            bookmarks: 5,
-            visits: 0
+        if has_history {
+            batch.history =
+                Imported::settled(visits.map(|_| ()), 0, 1, visits.ok().map(|n| (n, false)));
         }
-    ));
+        assert!(!batch.busy());
+        assert_eq!(batch.retry_label(), retry);
+        assert_eq!(batch.saved(), marks.is_ok() || visits.is_ok());
+        assert_eq!(batch.about().contains("5 bookmarks added"), marks.is_ok());
+        assert_eq!(batch.about().contains("9 visits added"), visits.is_ok());
+    }
 }

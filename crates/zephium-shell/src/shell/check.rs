@@ -7,6 +7,7 @@ mod evening;
 mod everyday_places;
 mod front;
 mod home;
+mod import;
 mod live;
 mod look;
 #[cfg(feature = "measure")]
@@ -1184,6 +1185,11 @@ pub async fn run<H: Capture>(
         .context("no workspace")?;
     #[cfg(feature = "measure")]
     println!("MEASURE scenes");
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("import-photo") {
+        check.import_browser().await?;
+        println!("PASS journey complete");
+        return Ok(());
+    }
     if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("migration") {
         use zephium_host::migration::{MigrationAsk, MigrationState};
         ensure!(

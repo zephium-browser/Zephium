@@ -659,6 +659,59 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_history_after_a_bookmark_can_be_retried_on_its_own() {
+        let home = tempfile::tempdir().unwrap();
+        let locations = Locations::scratch(Os::Windows, home.path());
+        let root = home.path().join("Local/Google/Chrome/User Data");
+        let profile = root.join("Default");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(
+            root.join("Local State"),
+            br#"{"profile":{"info_cache":{"Default":{"name":"Personal"}}}}"#,
+        )
+        .unwrap();
+        let marks = profile.join("Bookmarks");
+        std::fs::write(
+            &marks,
+            chrome_file(&url(5, "A", "https://a.example/"), "", ""),
+        )
+        .unwrap();
+        let path = profile.join("History");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT, title TEXT);
+             INSERT INTO urls VALUES(1, 'https://a.example/', 'A');",
+        )
+        .unwrap();
+        drop(db);
+        let source = crate::source(&locations, Browser::Chrome).unwrap();
+        let found = &source.profiles[0];
+        assert!(found.bookmarks && found.history);
+        let (items, partial) = crate::bookmarks(&locations, Browser::Chrome, &found.id).unwrap();
+        assert_eq!(items, vec![link("A", "https://a.example/")]);
+        assert!(!partial);
+        let now = 1_700_000_000;
+        let retry = || crate::history(&locations, Browser::Chrome, &found.id, now);
+        assert!(matches!(retry(), Err(ImportError::Unreadable)));
+
+        // No bookmark data is available to the second request.
+        std::fs::remove_file(marks).unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE visits(url INTEGER, visit_time INTEGER);")
+            .unwrap();
+        db.execute(
+            "INSERT INTO visits VALUES(1, ?1)",
+            [(now + EPOCH_OFFSET_SECONDS) * 1_000_000],
+        )
+        .unwrap();
+        drop(db);
+        let visits = retry().unwrap();
+        assert_eq!(visits.len(), 1);
+        assert_eq!(visits[0].url, "https://a.example/");
+        assert_eq!(visits[0].visited_at, now);
+    }
+
+    #[test]
     fn a_profile_with_only_account_bookmarks_is_offered() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(
