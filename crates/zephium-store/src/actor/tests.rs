@@ -1560,7 +1560,13 @@ fn first_visit_lands_even_inside_the_save_debounce() {
     let (reply, received) = mpsc::channel();
     store
         .tx
-        .send(Cmd::SearchHistory(profile, "news".into(), 10, reply))
+        .send(Cmd::SearchHistory {
+            profile,
+            query: "news".into(),
+            site: None,
+            limit: 10,
+            reply,
+        })
         .unwrap();
     let hits = received.recv_timeout(REPLY_TIMEOUT).unwrap();
     assert_eq!(hits.len(), 1, "visit must not race the registry flush");
@@ -4623,7 +4629,7 @@ fn clearing_a_range_leaves_older_visits_and_drops_recorded_searches() {
     assert_eq!(cleared, 1);
     assert_eq!(hub.search_history(profile, "ancient", 10).len(), 1);
     assert!(hub.search_history(profile, "recent", 10).is_empty());
-    assert!(hub.search_queries(profile, "recent").is_empty());
+    assert!(hub.search_queries(profile, "recent", None).is_empty());
 }
 
 #[test]

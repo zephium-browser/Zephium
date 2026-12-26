@@ -15,10 +15,11 @@ use zephium_core::export::{ExportKind, HISTORY_CSV_HEADER, MAX_EXPORT_VISITS};
 use zephium_core::extension_data::{
     ExtensionDataChange, ExtensionDataInterest, ExtensionDataReply, HistoryReply, HistoryRequest,
 };
+use zephium_core::icon;
 use zephium_core::ids::{ItemId, ProfileId, SpaceId};
 use zephium_core::item::sanitize_page_title;
 use zephium_core::ports::store::HistoryHit;
-use zephium_core::{icon, navigation};
+use zephium_core::search::allowed_local_match;
 
 use crate::{CallbackHandle, Command, SharedStore};
 
@@ -89,10 +90,11 @@ pub struct PageFavicon {
 }
 
 /// What a launcher read looks through.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sources {
     pub history: bool,
     pub bookmarks: bool,
+    pub site: Option<String>,
 }
 
 #[cfg(test)]
@@ -100,6 +102,7 @@ impl Sources {
     pub const HISTORY: Self = Self {
         history: true,
         bookmarks: false,
+        site: None,
     };
 }
 
@@ -800,12 +803,13 @@ pub(crate) fn read_suggestions(
     query: &str,
     sources: Sources,
 ) -> (Vec<HistoryHit>, Vec<BookmarkHit>) {
+    let site = sources.site.as_deref();
     let hits = if sources.history {
         store
-            .search_history(profile, query, HISTORY_READ_LIMIT)
+            .search_history_scoped(profile, query, site, HISTORY_READ_LIMIT)
             .into_iter()
             .take(HISTORY_READ_LIMIT as usize)
-            .filter(|hit| navigation::is_allowed_str(&hit.url))
+            .filter(|hit| allowed_local_match(&hit.url, site))
             .map(|mut hit| {
                 hit.title = sanitize_page_title(&hit.title);
                 hit
@@ -819,13 +823,14 @@ pub(crate) fn read_suggestions(
             profile,
             BookmarkRequest::Search {
                 query: query.to_owned(),
+                site: sources.site.clone(),
             },
         ) {
             BookmarkReply::Nodes(nodes) => nodes
                 .into_iter()
                 .filter_map(|node| {
                     let url = node.url?;
-                    navigation::is_allowed_str(&url).then(|| BookmarkHit {
+                    allowed_local_match(&url, site).then(|| BookmarkHit {
                         title: sanitize_page_title(&node.title),
                         url,
                     })
@@ -920,7 +925,7 @@ fn bookmark_work(
             })
         }),
         BookmarkCall::Search { query } => {
-            nodes(store.bookmarks(profile, BookmarkRequest::Search { query }))
+            nodes(store.bookmarks(profile, BookmarkRequest::Search { query, site: None }))
                 .map(BookmarkSurfaceReply::Results)
         }
         BookmarkCall::AddFolder { parent: at, title } => {
@@ -1315,6 +1320,128 @@ fn extension_work(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shortcut_store() -> (SharedStore, ProfileId) {
+        use zephium_core::{
+            profiles::ProfileKind,
+            session::{PersistedProfile, PersistedSpace, SessionState},
+        };
+        let store: SharedStore = Arc::new(zephium_store::SqliteStore::in_memory().unwrap());
+        let profile = ProfileId::from(1);
+        store.save_session(SessionState {
+            profiles: vec![PersistedProfile {
+                id: profile,
+                name: "Test".into(),
+                kind: ProfileKind::Default,
+            }],
+            spaces: vec![PersistedSpace {
+                id: SpaceId::from(2),
+                profile,
+                name: "Test".into(),
+                look: Default::default(),
+            }],
+            active_space: Some(SpaceId::from(2)),
+            ..Default::default()
+        });
+        assert!(store.flush());
+        (store, profile)
+    }
+
+    #[test]
+    fn site_shortcut_keeps_all_eight_words_before_limiting_visits_and_bookmarks() {
+        let (store, profile) = shortcut_store();
+        let query = "one two three four five six seven eight";
+        let matched = "https://sub.docs.google.com/report";
+        let mut nodes = Vec::new();
+        let mut save = |url: &str, title: &str| {
+            nodes.push(zephium_core::bookmarks::ImportNode::Link {
+                title: title.into(),
+                url: url.into(),
+            });
+        };
+        for (url, title) in [
+            (matched, query),
+            (
+                "https://docs.google.com/seven",
+                "one two three four five six seven",
+            ),
+        ] {
+            store.record_visit(profile, url.into(), title.into());
+            save(url, title);
+        }
+        // The domain in the path passes a text prefilter. None of these
+        // newer rows should spend a place in either result set.
+        for n in 0..zephium_core::bookmarks::MAX_SEARCH_RESULTS {
+            let url = format!("https://other.example/docs.google.com/{n}");
+            save(&url, query);
+            if n < HISTORY_READ_LIMIT {
+                store.record_visit(profile, url, query.into());
+            }
+        }
+        assert_eq!(
+            store.bookmarks(
+                profile,
+                BookmarkRequest::Import {
+                    folder: "Test".into(),
+                    nodes,
+                }
+            ),
+            BookmarkReply::Imported {
+                added: zephium_core::bookmarks::MAX_SEARCH_RESULTS + 2,
+                partial: false,
+            }
+        );
+        assert!(store.flush());
+        let sources = Sources {
+            history: true,
+            bookmarks: true,
+            site: Some("docs.google.com".into()),
+        };
+        let (visits, saved) = read_suggestions(&*store, profile, query, sources.clone());
+        assert_eq!(visits.len(), 1);
+        assert_eq!(visits[0].url, matched);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].url, matched);
+
+        // A selected shortcut can also have no text after it yet.
+        let (visits, saved) = read_suggestions(&*store, profile, "", sources);
+        assert_eq!(visits.len(), 2);
+        assert_eq!(saved.len(), 2);
+    }
+
+    #[test]
+    fn site_shortcut_uses_the_submitted_prefix_and_checks_its_destination() {
+        let (store, profile) = shortcut_store();
+        let expected = "https://www.youtube.com/results?search_query=cat+videos";
+        assert!(store.record_search(profile, "cat videos".into(), expected.into()));
+        // More popular submissions on other sites must not spend the three
+        // available prefix matches.
+        for (n, url) in [
+            "https://other.example/youtube.com/",
+            "https://notyoutube.com/",
+            "https://youtube.com.example/",
+        ]
+        .iter()
+        .enumerate()
+        {
+            for _ in 0..2 {
+                assert!(store.record_search(profile, format!("cat {n}"), (*url).into()));
+            }
+        }
+        assert!(store.flush());
+        let (hits, _) = read_suggestions(
+            &*store,
+            profile,
+            "cat",
+            Sources {
+                site: Some("youtube.com".into()),
+                ..Sources::HISTORY
+            },
+        );
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, expected);
+        assert_eq!(hits[0].title, "cat videos");
+    }
 
     #[test]
     fn history_export_refuses_first_or_middle_page_errors_and_accepts_real_eof() {

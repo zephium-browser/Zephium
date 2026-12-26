@@ -218,9 +218,14 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
             }
             Ok(Ok(BookmarkReply::Nodes(path)))
         }
-        BookmarkRequest::Search { query } => {
+        BookmarkRequest::Search { query, site } => {
             let query = query.trim();
-            if query.is_empty() || query.len() > MAX_QUERY_BYTES {
+            if (query.is_empty() && site.is_none())
+                || query.len() > MAX_QUERY_BYTES
+                || site
+                    .as_ref()
+                    .is_some_and(|s| s.is_empty() || s.len() > MAX_URL_BYTES)
+            {
                 return Ok(Err(Refused(BookmarkFailure::Invalid)));
             }
             // Every word must appear in the title or the address, in any
@@ -243,13 +248,19 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
                 })
                 .collect::<String>();
             let limit = MAX_SEARCH_RESULTS;
+            let site_arg = patterns.len() + 1;
             let mut rows = conn.prepare_cached(&format!(
                 "SELECT {NODE_COLUMNS} FROM bookmarks b
                  WHERE b.url IS NOT NULL{matches}
+                   AND (?{site_arg} IS NULL OR zephium_on_site(b.url, ?{site_arg}))
                  ORDER BY b.added_at DESC, b.id DESC LIMIT {limit}"
             ))?;
+            let args = patterns
+                .iter()
+                .map(|word| Some(word.as_str()))
+                .chain([site.as_deref()]);
             let nodes = rows
-                .query_map(rusqlite::params_from_iter(&patterns), node)?
+                .query_map(rusqlite::params_from_iter(args), node)?
                 .collect::<rusqlite::Result<_>>()?;
             Ok(Ok(BookmarkReply::Nodes(nodes)))
         }
@@ -1529,6 +1540,7 @@ mod tests {
             titles(hub.bookmarks(
                 profile,
                 BookmarkRequest::Search {
+                    site: None,
                     query: "rust-lang".into()
                 }
             )),
@@ -1816,6 +1828,7 @@ mod tests {
         let BookmarkReply::Nodes(found) = hub.bookmarks(
             profile,
             BookmarkRequest::Search {
+                site: None,
                 query: "deep.example".into(),
             },
         ) else {
@@ -1868,6 +1881,7 @@ mod tests {
             titles(hub.bookmarks(
                 profile,
                 BookmarkRequest::Search {
+                    site: None,
                     query: "a.exam".into()
                 }
             )),
@@ -1881,6 +1895,7 @@ mod tests {
             titles(hub.bookmarks(
                 profile,
                 BookmarkRequest::Search {
+                    site: None,
                     query: "a.example".into()
                 }
             )),
@@ -1888,7 +1903,13 @@ mod tests {
         );
         // LIKE wildcards in a query are literal text.
         assert_eq!(
-            titles(hub.bookmarks(profile, BookmarkRequest::Search { query: "%".into() })),
+            titles(hub.bookmarks(
+                profile,
+                BookmarkRequest::Search {
+                    site: None,
+                    query: "%".into()
+                }
+            )),
             Vec::<String>::new()
         );
     }
@@ -1903,6 +1924,7 @@ mod tests {
             let mut found = titles(hub.bookmarks(
                 profile,
                 BookmarkRequest::Search {
+                    site: None,
                     query: query.into(),
                 },
             ));

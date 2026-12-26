@@ -124,6 +124,16 @@ impl Hub {
         query: &str,
         limit: u32,
     ) -> Vec<HistoryHit> {
+        self.search_history_scoped(profile, query, None, limit)
+    }
+
+    pub(crate) fn search_history_scoped(
+        &mut self,
+        profile: ProfileId,
+        query: &str,
+        site: Option<&str>,
+        limit: u32,
+    ) -> Vec<HistoryHit> {
         if !self.registry.contains(&profile)
             || self.degraded_profiles.contains(&profile)
             || query.len() > MAX_HISTORY_QUERY_BYTES
@@ -131,7 +141,15 @@ impl Hub {
         {
             return Vec::new();
         }
-        let Some(fts) = fts_query(query) else {
+        // FTS only searches the user's words. Its URL tokens need not match
+        // the parsed host of an imported address (for example, %64ocs).
+        let fts = fts_query(query);
+        let source = if fts.is_some() {
+            "history_fts f JOIN history h ON h.id = f.rowid WHERE history_fts MATCH ?1"
+        } else if site.is_some() && query.trim().is_empty() {
+            // A shortcut alone has no words to look up in the index.
+            "history h WHERE ?1 IS NULL"
+        } else {
             return Vec::new();
         };
         let limit = limit.min(MAX_HISTORY_RESULTS);
@@ -150,13 +168,13 @@ impl Hub {
         // Ranking is frecency, not recency alone. A daily destination should
         // outrank a page opened once an hour ago, which bare `last DESC` got
         // backwards.
-        let Ok(mut stmt) = conn.prepare_cached(
+        let Ok(mut stmt) = conn.prepare_cached(&format!(
             "WITH recent AS (
                  SELECT h.id, h.url, h.title, h.visited_at
-                 FROM history_fts f JOIN history h ON h.id = f.rowid
-                 WHERE history_fts MATCH ?1
+                 FROM {source}
                    AND length(CAST(h.url AS BLOB)) <= ?3
                    AND length(CAST(h.title AS BLOB)) <= ?4
+                   AND (?7 IS NULL OR zephium_on_site(h.url, ?7))
                  ORDER BY h.id DESC
                  LIMIT ?5
              )
@@ -172,8 +190,8 @@ impl Hub {
                  END DESC,
                  last DESC,
                  url
-             LIMIT ?2",
-        ) else {
+             LIMIT ?2"
+        )) else {
             return Vec::new();
         };
         let now = SystemTime::now()
@@ -186,7 +204,8 @@ impl Hub {
                 MAX_URL_BYTES as i64,
                 MAX_TITLE_BYTES as i64,
                 MAX_HISTORY_SEARCH_ROWS,
-                now
+                now,
+                site
             ],
             |r| {
                 Ok(HistoryHit {
@@ -804,7 +823,12 @@ impl Hub {
         }
     }
 
-    pub(crate) fn search_queries(&mut self, profile: ProfileId, query: &str) -> Vec<HistoryHit> {
+    pub(crate) fn search_queries(
+        &mut self,
+        profile: ProfileId,
+        query: &str,
+        site: Option<&str>,
+    ) -> Vec<HistoryHit> {
         if !self.knows(profile) || query.is_empty() || query.len() > 512 {
             return Vec::new();
         }
@@ -814,6 +838,7 @@ impl Hub {
         let Ok(mut statement) = conn.prepare_cached(
             "SELECT url, query, last_used FROM search_queries
              WHERE query_key >= ?1 AND query_key < ?2
+               AND (?3 IS NULL OR zephium_on_site(url, ?3))
              ORDER BY use_count DESC, last_used DESC
              LIMIT 3",
         ) else {
@@ -821,7 +846,7 @@ impl Hub {
         };
         let query = query.to_lowercase();
         statement
-            .query_map(params![query, format!("{query}\u{10ffff}")], |row| {
+            .query_map(params![query, format!("{query}\u{10ffff}"), site], |row| {
                 Ok(HistoryHit {
                     url: row.get(0)?,
                     title: row.get(1)?,
@@ -1375,6 +1400,46 @@ mod extension_tests {
 #[cfg(test)]
 mod import_bound_tests {
     use super::*;
+
+    fn imported_shortcut_visits() -> (Hub, ProfileId) {
+        let mut hub = Hub::in_memory().unwrap();
+        let profile = ProfileId::from(1);
+        hub.registry.insert(profile);
+        let visits = [
+            ImportedVisit {
+                url: "https://%64ocs.google.com/stats".into(),
+                title: "Quarterly report".into(),
+                visited_at: 1,
+            },
+            ImportedVisit {
+                url: "https://_/".into(),
+                title: "Home".into(),
+                visited_at: 2,
+            },
+        ];
+        assert_eq!(hub.import_history(profile, &visits), Some(2));
+        (hub, profile)
+    }
+
+    #[test]
+    fn shortcut_matches_an_imported_host_by_its_parsed_name() {
+        let (mut hub, profile) = imported_shortcut_visits();
+        let hits = hub.search_history_scoped(profile, "quarterly", Some("docs.google.com"), 1);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, "https://%64ocs.google.com/stats");
+        assert!(hub
+            .search_history_scoped(profile, "missing", Some("docs.google.com"), 1)
+            .is_empty());
+    }
+
+    #[test]
+    fn shortcut_with_no_remaining_words_needs_no_index_tokens() {
+        let (mut hub, profile) = imported_shortcut_visits();
+        let hits = hub.search_history_scoped(profile, "  ", Some("_"), 1);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, "https://_/");
+        assert!(hub.search_history(profile, "  ", 1).is_empty());
+    }
 
     #[test]
     fn importing_a_visit_keeps_only_addresses_history_can_read_back() {

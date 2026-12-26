@@ -544,7 +544,18 @@ pub trait Store {
     }
     /// Prefix search over the profile's history FTS index, deduped by url,
     /// most recent first.
-    fn search_history(&self, profile: ProfileId, query: &str, limit: u32) -> Vec<HistoryHit>;
+    fn search_history(&self, profile: ProfileId, query: &str, limit: u32) -> Vec<HistoryHit> {
+        self.search_history_scoped(profile, query, None, limit)
+    }
+    /// A shortcut constrains destinations separately from the text used to
+    /// search visits and the prefix used to recall submitted queries.
+    fn search_history_scoped(
+        &self,
+        profile: ProfileId,
+        query: &str,
+        site: Option<&str>,
+        limit: u32,
+    ) -> Vec<HistoryHit>;
     /// One page of visits, newest first, optionally narrowed by a query and by
     /// `since`. `before` is the id of the last visit already seen.
     fn history_page(

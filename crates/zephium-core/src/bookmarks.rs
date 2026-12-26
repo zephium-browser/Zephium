@@ -50,6 +50,8 @@ pub enum BookmarkRequest {
     },
     Search {
         query: String,
+        /// Optional shortcut domain, independent of the user's query words.
+        site: Option<String>,
     },
     /// Every folder and link with siblings in order, for an export. Child
     /// counts are not filled in.

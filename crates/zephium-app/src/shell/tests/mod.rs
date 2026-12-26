@@ -1839,10 +1839,11 @@ impl Store for FakeStore {
         self.settings.lock().unwrap().insert(key, value);
         true
     }
-    fn search_history(
+    fn search_history_scoped(
         &self,
         _profile: ProfileId,
         _query: &str,
+        _site: Option<&str>,
         _limit: u32,
     ) -> Vec<zephium_core::ports::store::HistoryHit> {
         self.history_started
@@ -1861,7 +1862,7 @@ impl Store for FakeStore {
         request: zephium_core::bookmarks::BookmarkRequest,
     ) -> zephium_core::bookmarks::BookmarkReply {
         use zephium_core::bookmarks::{BookmarkNode, BookmarkReply, BookmarkRequest};
-        let BookmarkRequest::Search { query } = request else {
+        let BookmarkRequest::Search { query, .. } = request else {
             return BookmarkReply::Done;
         };
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();

@@ -14,7 +14,7 @@ windows-namespace-validation = ["work-execution", "zephium-private-fs/windows-na
 zephium-agentic.workspace = true
 zephium-core.workspace = true
 zephium-private-fs = { workspace = true, optional = true }
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["functions"] }
 serde.workspace = true
 sha2 = "=0.10.9"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }

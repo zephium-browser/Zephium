@@ -386,7 +386,13 @@ enum Cmd {
         String,
         Sender<zephium_core::ports::store::AppSettingReadback>,
     ),
-    SearchHistory(ProfileId, String, u32, Sender<Vec<HistoryHit>>),
+    SearchHistory {
+        profile: ProfileId,
+        query: String,
+        site: Option<String>,
+        limit: u32,
+        reply: Sender<Vec<HistoryHit>>,
+    },
     RecordSearch(ProfileId, String, String),
     // Two adjacent Option<i64> bounds mean different things; name them.
     HistoryPage {
@@ -1372,19 +1378,29 @@ impl Store for SqliteStore {
             .is_ok()
     }
 
-    fn search_history(&self, profile: ProfileId, query: &str, limit: u32) -> Vec<HistoryHit> {
-        if query.len() > MAX_HISTORY_QUERY_BYTES || limit == 0 {
+    fn search_history_scoped(
+        &self,
+        profile: ProfileId,
+        query: &str,
+        site: Option<&str>,
+        limit: u32,
+    ) -> Vec<HistoryHit> {
+        if query.len() > MAX_HISTORY_QUERY_BYTES
+            || site.is_some_and(|s| s.is_empty() || s.len() > MAX_HISTORY_QUERY_BYTES)
+            || limit == 0
+        {
             return Vec::new();
         }
         let (tx, rx) = mpsc::channel();
         if self
             .tx
-            .try_send(Cmd::SearchHistory(
+            .try_send(Cmd::SearchHistory {
                 profile,
-                query.into(),
-                limit.min(MAX_HISTORY_RESULTS),
-                tx,
-            ))
+                query: query.into(),
+                site: site.map(str::to_owned),
+                limit: limit.min(MAX_HISTORY_RESULTS),
+                reply: tx,
+            })
             .is_err()
         {
             return Vec::new();
@@ -2184,9 +2200,16 @@ fn actor(
             Some(Cmd::RecordSearch(profile, query, url)) => {
                 hub.record_search(profile, &query, &url);
             }
-            Some(Cmd::SearchHistory(profile, query, limit, reply)) => {
-                let mut hits = hub.search_queries(profile, &query);
-                hits.extend(hub.search_history(profile, &query, limit));
+            Some(Cmd::SearchHistory {
+                profile,
+                query,
+                site,
+                limit,
+                reply,
+            }) => {
+                let site = site.as_deref();
+                let mut hits = hub.search_queries(profile, &query, site);
+                hits.extend(hub.search_history_scoped(profile, &query, site, limit));
                 let mut seen = std::collections::HashSet::new();
                 hits.retain(|hit| seen.insert(hit.url.clone()));
                 hits.truncate(limit as usize);
