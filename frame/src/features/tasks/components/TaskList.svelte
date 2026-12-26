@@ -14,6 +14,7 @@
   import TaskBulkBar from "./TaskBulkBar.svelte";
 
   let {
+    profile,
     rows,
     scope = "all",
     density = "panel",
@@ -34,6 +35,7 @@
     onopenpage,
     onposition,
   }: {
+    profile: string;
     rows: readonly Row[];
     scope?: TaskScope;
     density?: "panel" | "rail" | "page";
@@ -300,7 +302,6 @@
   let reorderable = $derived(
     !trashed && !searching && scope !== "completed" && onposition !== undefined,
   );
-  let drop = $state<{ id: string; after: boolean } | null>(null);
 
   function groupOf(id: string): Row[] {
     const home = entries.find((entry) => entry.kind === "task" && entry.id === id);
@@ -335,30 +336,25 @@
   }
 
   const drag = createPointerDrag<Row>({
+    scope: () => [profile, scope, listId, reorderable],
     ondrop(task, target, at) {
-      drop = null;
       const spot = landing(task.id, target, at.y);
       if (spot) place(task.id, spot.id, spot.after);
     },
   });
 
   function press(event: PointerEvent, task: Row) {
-    if (!reorderable) return;
     // The title carries the row and may be dragged by; controls may not.
     const control = (event.target as Element).closest("button, input, textarea, a");
     if (control && !control.classList.contains("task-title")) return;
-    drag.begin(event, task);
+    drag.begin(event, reorderable ? task : null);
   }
 
-  function carry(event: PointerEvent) {
-    drag.move(event);
-    if (drag.item)
-      drop = landing(
-        drag.item.id,
-        document.elementFromPoint(event.clientX, event.clientY),
-        event.clientY,
-      );
-  }
+  const drop = $derived.by(() => {
+    if (!drag.item) return null;
+    const { x, y } = drag.at;
+    return landing(drag.item.id, document.elementFromPoint(x, y), y);
+  });
 
   /** The keyboard's equal of dragging: one place up or down within the group. */
   function shift(offset: number) {
@@ -372,7 +368,7 @@
   }
 
   function select(id: string, event?: MouseEvent) {
-    if (drag.absorbClick()) return;
+    if (drag.absorbClick(event)) return;
     if (event && (event.metaKey || event.ctrlKey)) {
       if (marked.has(id)) marked.delete(id);
       else marked.add(id);
@@ -541,12 +537,9 @@
         data-carrying={drag.item?.id === entry.id}
         use:measure={entry.id}
         onpointerdown={(event) => press(event, entry.task)}
-        onpointermove={carry}
+        onpointermove={drag.move}
         onpointerup={drag.end}
-        onpointercancel={(event) => {
-          drop = null;
-          drag.cancel(event);
-        }}
+        onpointercancel={drag.cancel}
       >
         <TaskRow
           task={entry.task}

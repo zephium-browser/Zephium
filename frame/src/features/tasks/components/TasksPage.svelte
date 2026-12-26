@@ -235,6 +235,7 @@
             failureLabel={m.task_read_failed()}
             retryLabel={m.surface_retry()}
             >{#snippet children(TaskBoard)}<TaskBoard
+                profile={session.profile}
                 rows={session.rows}
                 selectedId={session.selectedId}
                 onmove={(id, status, key) => session.move(id, status, key)}

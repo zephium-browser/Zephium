@@ -30,6 +30,7 @@
   import SiteMark from "./SiteMark.svelte";
 
   let {
+    profile,
     rows,
     selectedId = null,
     announce,
@@ -37,6 +38,7 @@
     onselect,
     onopenpage,
   }: {
+    profile: string;
     rows: readonly TaskRow[];
     selectedId?: string | null;
     announce?: (message: string) => void;
@@ -85,6 +87,7 @@
       }
       void commitMove(task, status, key);
     },
+    scope: () => profile,
   });
 
   const keyOf = (id: string) => rows.find((row) => row.id === id)?.sortKey ?? null;
@@ -172,7 +175,7 @@
       </header>
       <div class="board-cards">
         {#each column.rows as task (task.id)}
-          {#if marker?.column === column.id && marker.before === task.id}
+          {#if drag.item && marker?.column === column.id && marker.before === task.id}
             <span class="board-marker" aria-hidden="true"></span>
           {/if}
           <article
@@ -197,8 +200,8 @@
               <button
                 type="button"
                 class="board-card-title"
-                onclick={() => {
-                  if (!drag.absorbClick()) onselect(task.id);
+                onclick={(event) => {
+                  if (!drag.absorbClick(event)) onselect(task.id);
                 }}
               >
                 {#if task.origin === "agent"}<Icon
@@ -296,8 +299,8 @@
                     type="button"
                     class="board-site"
                     title={task.context.url}
-                    onclick={() => {
-                      if (!drag.absorbClick()) onopenpage(task.context!.url);
+                    onclick={(event) => {
+                      if (!drag.absorbClick(event)) onopenpage(task.context!.url);
                     }}
                     ><SiteMark url={task.context.url} size={11} />{hostOf(task.context.url)}</button
                   >{/if}
@@ -305,7 +308,7 @@
             {/if}
           </article>
         {/each}
-        {#if marker?.column === column.id && marker.before === null}
+        {#if drag.item && marker?.column === column.id && marker.before === null}
           <span class="board-marker" aria-hidden="true"></span>
         {/if}
         {#if !column.rows.length}

@@ -215,10 +215,18 @@ test("a task is dragged into place, and the keyboard can move it too", async () 
         clientY: y,
       }),
     );
-  at(start.left + 60, start.top + 10, "pointerdown");
-  at(start.left + 60, start.top - 10, "pointermove");
-  at(end.left + 60, end.top + 4, "pointermove");
-  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const dragAbove = async () => {
+    at(start.left + 60, start.top + 10, "pointerdown");
+    at(start.left + 60, start.top - 10, "pointermove");
+    at(end.left + 60, end.top + 4, "pointermove");
+    await expect.poll(() => to.dataset.drop).toBe("before");
+  };
+  await dragAbove();
+  at(end.left + 60, end.top + 4, "lostpointercapture");
+  await expect.poll(() => to.dataset.drop).toBeUndefined();
+  expect(order()).toEqual(initial);
+
+  await dragAbove();
   at(end.left + 60, end.top + 4, "pointerup");
   await expect.poll(order).toEqual([initial[2], initial[0], initial[1]]);
 

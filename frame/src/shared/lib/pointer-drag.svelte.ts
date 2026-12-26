@@ -12,6 +12,7 @@ export type DragPosition = { x: number; y: number };
 const THRESHOLD = 4;
 
 export function createPointerDrag<T>(options: {
+  scope: () => unknown;
   /** Where the pointer let go. `target` is whatever sits under it. */
   ondrop: (item: T, target: Element | null, at: DragPosition) => void;
   threshold?: number;
@@ -20,28 +21,38 @@ export function createPointerDrag<T>(options: {
 
   let carrying = $state<T | null>(null);
   let at = $state<DragPosition>({ x: 0, y: 0 });
-  let origin: DragPosition | null = null;
-  let pending: T | null = null;
+  let press: {
+    pointerId: number;
+    source: HTMLElement;
+    origin: DragPosition;
+    item: T;
+    listeners: AbortController;
+  } | null = null;
   let queued: DragPosition = { x: 0, y: 0 };
   let frame = 0;
-  /** A drag ends with a click the row must not act on. */
-  let consumed = false;
+  let dragged: number | null = null;
 
   function reset() {
+    if (!press) return;
+    const { pointerId, source, listeners } = press;
+    press = null;
+    listeners.abort();
     if (frame !== 0) {
       cancelAnimationFrame(frame);
       frame = 0;
     }
-    origin = null;
-    pending = null;
     carrying = null;
+    if (source.hasPointerCapture(pointerId)) source.releasePointerCapture(pointerId);
   }
 
-  function release(event: PointerEvent) {
-    const target = event.currentTarget;
-    if (target instanceof HTMLElement && target.hasPointerCapture(event.pointerId))
-      target.releasePointerCapture(event.pointerId);
+  function cancel(event: PointerEvent) {
+    if (event.pointerId === press?.pointerId) reset();
   }
+
+  $effect(() => {
+    options.scope();
+    return reset;
+  });
 
   return {
     /** The item being carried, or null while nothing is. */
@@ -51,31 +62,52 @@ export function createPointerDrag<T>(options: {
     get at() {
       return at;
     },
-    /** True exactly once after a drag, so the click it ends with is ignored. */
-    absorbClick() {
-      if (!consumed) return false;
-      consumed = false;
+    absorbClick(event?: MouseEvent) {
+      if (dragged === null || !event?.detail || event.button !== 0) return false;
+      if (event instanceof PointerEvent && event.pointerId !== dragged) return false;
+      dragged = null;
       return true;
     },
-    begin(event: PointerEvent, item: T) {
-      if (event.button !== 0) return;
-      // A drag released away from its source ends without a click, so the
-      // click it would have absorbed is not this press's.
-      consumed = false;
-      origin = { x: event.clientX, y: event.clientY };
-      pending = item;
+    begin(event: PointerEvent, item: T | null) {
+      const source = event.currentTarget;
+      if (event.button !== 0 || !(source instanceof HTMLElement)) return;
+      if (press && event.pointerId !== press.pointerId) return;
+      reset();
+      dragged = null;
+      if (item === null) return;
+      const listeners = new AbortController();
+      const { signal } = listeners;
+      const origin = { x: event.clientX, y: event.clientY };
+      press = { pointerId: event.pointerId, source, origin, item, listeners };
+      window.addEventListener("pointerup", cancel, { signal });
+      window.addEventListener("pointercancel", cancel, { signal });
+      window.addEventListener("blur", reset, { signal });
+      source.addEventListener(
+        "lostpointercapture",
+        (lost) => {
+          if (lost.target === source) cancel(lost);
+        },
+        { signal },
+      );
     },
     move(event: PointerEvent) {
-      if (origin === null || pending === null) return;
-      if (
-        carrying === null &&
-        Math.abs(event.clientX - origin.x) + Math.abs(event.clientY - origin.y) <= threshold
-      )
+      if (!press || event.pointerId !== press.pointerId) return;
+      const { source, origin, item } = press;
+      if (!source.isConnected || (event.pointerType === "mouse" && !(event.buttons & 1))) {
+        reset();
         return;
+      }
       if (carrying === null) {
-        const target = event.currentTarget;
-        if (target instanceof HTMLElement) target.setPointerCapture(event.pointerId);
-        carrying = pending;
+        if (Math.abs(event.clientX - origin.x) + Math.abs(event.clientY - origin.y) <= threshold)
+          return;
+        try {
+          source.setPointerCapture(event.pointerId);
+        } catch {
+          reset();
+          return;
+        }
+        carrying = item;
+        dragged = event.pointerId;
       }
       queued = { x: event.clientX, y: event.clientY };
       if (frame !== 0) return;
@@ -85,20 +117,16 @@ export function createPointerDrag<T>(options: {
       });
     },
     end(event: PointerEvent) {
-      const item = carrying;
-      release(event);
+      if (!press || event.pointerId !== press.pointerId) return;
+      const item = press.source.isConnected ? carrying : null;
       reset();
       if (item === null) return;
-      consumed = true;
       // Read the drop target before anything re-renders under the pointer.
       options.ondrop(item, document.elementFromPoint(event.clientX, event.clientY), {
         x: event.clientX,
         y: event.clientY,
       });
     },
-    cancel(event: PointerEvent) {
-      release(event);
-      reset();
-    },
+    cancel,
   };
 }

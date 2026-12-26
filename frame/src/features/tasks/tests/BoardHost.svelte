@@ -20,6 +20,7 @@
 
 <div class="board-host">
   <TaskBoard
+    profile={session.profile}
     rows={session.rows}
     onmove={(id, status, key) => session.move(id, status, key)}
     onselect={() => {}}
