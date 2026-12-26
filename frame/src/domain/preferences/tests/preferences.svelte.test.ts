@@ -102,6 +102,23 @@ describe("preference observation lifecycle", () => {
       preferences.dispose();
     },
   );
+  it("retries a timed-out title bar read before showing the saved preference", async () => {
+    platform.IS_WINDOWS = true;
+    const preferences = await import("../preferences.svelte");
+    native.get.mockImplementation((key: string) =>
+      key === "ui.windows-title-bar" ? new Promise(() => {}) : Promise.resolve(null),
+    );
+    const startup = preferences.init();
+    await vi.advanceTimersByTimeAsync(2000);
+    await startup;
+    expect(preferences.unread("ui.windows-title-bar")).toBe(true);
+    native.get.mockResolvedValueOnce("true");
+    await preferences.retryRead("ui.windows-title-bar");
+    expect(preferences.unread("ui.windows-title-bar")).toBe(false);
+    expect(preferences.value("ui.windows-title-bar")).toBe("true");
+    expect(native.set).not.toHaveBeenCalled();
+    preferences.dispose();
+  });
   it("limits native startup reads and reuses a free slot while another read is held", async () => {
     const preferences = await import("../preferences.svelte");
     const releases: (() => void)[] = [];

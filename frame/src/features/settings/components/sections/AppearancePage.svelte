@@ -1,5 +1,6 @@
 <script lang="ts">
   import PreferenceSelect from "../PreferenceSelect.svelte";
+  import PreferenceSwitch from "../PreferenceSwitch.svelte";
   import ZoomLevels from "../ZoomLevels.svelte";
   import ModePicker from "../appearance/ModePicker.svelte";
   import ThemeGallery from "../appearance/ThemeGallery.svelte";
@@ -217,6 +218,9 @@
 
 <SettingsGroup title={m.look_advanced()}>
   <PreferenceSelect id="appearance.density" preference="ui.density" />
+  {#if IS_WINDOWS}
+    <PreferenceSwitch id="appearance.title-bar" preference="ui.windows-title-bar" />
+  {/if}
   <SettingsRow
     settingId="appearance.motion"
     title={m.settings_reduce_motion()}
