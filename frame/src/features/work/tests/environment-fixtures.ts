@@ -73,6 +73,20 @@ export const projection: WorkRuntimeProjection = {
     plan: null,
   },
 };
+export function requestedPlan(
+  objective: string,
+): NonNullable<WorkRuntimeProjection["work"]["plan"]> {
+  return {
+    author: "user",
+    basis_revision: projection.work.revision,
+    revision: "5",
+    draft: {
+      id: "request",
+      nodes: [{ id: "node", objective, dependencies: [], outputs: [] }],
+    },
+  };
+}
+
 export const snapshot: WorkEnvironmentSnapshot = {
   version: 1,
   profile: "profile",

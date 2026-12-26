@@ -81,6 +81,49 @@ beforeEach(() => {
   native.close = null;
 });
 
+test("create returns its own receipt even if selection changes while refreshing the list", async () => {
+  const { WorkSession } = await import("../work.svelte");
+  const session = new WorkSession(profile);
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => {
+    if (call.kind === "author")
+      return response({
+        kind: "authoring_applied",
+        receipt: { command: call.command.command, work, applied_revision: "1", deleted: false },
+      });
+    if (session.selected === work) session.back();
+    return reads(call);
+  });
+  await session.start();
+  expect(await session.create("One request")).toBe(work);
+  expect(session.selected).toBeNull();
+  session.dispose();
+});
+
+test("only the original command and objective may resume an unconfirmed create", async () => {
+  const { WorkSession } = await import("../work.svelte");
+  const session = new WorkSession(profile);
+  const sent: WorkCallV1[] = [];
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => {
+    if (call.kind !== "author") return reads(call);
+    sent.push(structuredClone(call));
+    return sent.length === 1
+      ? response({ kind: "error", error: "outcome_unknown" })
+      : response({
+          kind: "authoring_applied",
+          receipt: { command: call.command.command, work, applied_revision: "1", deleted: false },
+        });
+  });
+  const command = "00000000000000000000000003";
+  expect(await session.create("First", command)).toBeNull();
+  expect(await session.create("Other", command)).toBeNull();
+  expect(await session.create("First", "00000000000000000000000004")).toBeNull();
+  expect(sent).toHaveLength(1);
+  expect(await session.create("First", command)).toBe(work);
+  expect(sent).toEqual([sent[0], sent[0]]);
+  expect(session.pending).toBeNull();
+  session.dispose();
+});
+
 test("an edit refused as a conflict stays a conflict across a reopen", async () => {
   const { WorkSession } = await import("../work.svelte");
   let revision = "1";
@@ -382,7 +425,7 @@ test("the next request first acknowledges a run an earlier launch left running",
   });
   const begin = vi.spyOn(session.operations, "begin").mockImplementation(async (input) => {
     order.push(input.kind);
-    return { id: "operation", input, state: { kind: "pending", work } };
+    return { id: "operation", profile, input, state: { kind: "pending", work } };
   });
   await session.run();
   expect(execute).toHaveBeenCalledExactlyOnceWith({
@@ -487,6 +530,150 @@ test("a refused run is retained and the same retry click recovers without duplic
   expect(native.begin).toHaveBeenCalledTimes(2);
   expect(session.queue).toEqual([]);
   session.dispose();
+});
+
+test("a first run with a lost reply can only be confirmed by its own operation", async () => {
+  const { WorkSession } = await import("../work.svelte");
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => reads(call));
+  native.begin.mockRejectedValue(new Error("lost admission response"));
+  let state: WorkOperationResponseV1["state"] = { kind: "unknown" };
+  native.status.mockImplementation((_profile: string, _work: string, id: string) =>
+    operationResponse(id, state),
+  );
+  const session = new WorkSession(profile);
+  await session.start();
+  await session.open(work);
+  const admission = await session.run();
+  const operation = session.operations.latest(work, "run")!;
+  expect(admission).toEqual({ kind: "unknown", operation });
+  expect(await session.reconcileRun(work, operation)).toEqual(admission);
+  state = { kind: "pending", work };
+  expect(await session.reconcileRun(otherWork, operation)).toEqual(admission);
+  expect(await session.reconcileRun(work, operation)).toEqual({ kind: "pending", operation });
+  const foreign = { id: operation.id, input: operation.input, profile: "other", state };
+  expect(session.runStatus(work, foreign)).toEqual({ kind: "unknown", operation: foreign });
+  expect(session.delivery).toBe("unknown");
+  state = {
+    kind: "settled",
+    response: response({ kind: "projection", projection: projection("3") }),
+  };
+  expect(await session.reconcileRun(work, operation)).toEqual({ kind: "accepted" });
+  expect(session.delivery).toBe("ready");
+  expect(session.failure).toBeNull();
+  expect(native.begin).toHaveBeenCalledOnce();
+  session.dispose();
+});
+
+test("a settled unknown outcome still holds the first run", async () => {
+  const { WorkSession } = await import("../work.svelte");
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => reads(call));
+  native.begin.mockImplementation((_profile: string, id: string) =>
+    operationResponse(id, {
+      kind: "settled",
+      response: response({ kind: "error", error: "outcome_unknown" }),
+    }),
+  );
+  const session = new WorkSession(profile);
+  await session.start();
+  await session.open(work);
+  const admission = await session.run();
+  const operation = session.operations.latest(work, "run")!;
+  expect(admission).toEqual({ kind: "unknown", operation });
+  expect(await session.reconcileRun(work, operation)).toEqual(admission);
+  expect(native.begin).toHaveBeenCalledOnce();
+  session.dispose();
+});
+
+test("refresh during startup checks a held run after the reader starts", async () => {
+  const { WorkSession } = await import("../work.svelte");
+  const { AGENT_GRANT, AGENT_LIMITS } = await import("../work-model");
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => reads(call));
+  native.begin.mockImplementation((_profile: string, id: string) =>
+    operationResponse(id, { kind: "pending", work }),
+  );
+  native.status.mockImplementation((_profile: string, _work: string, id: string) =>
+    operationResponse(id, { kind: "refused", error: "conflict" }),
+  );
+  const session = new WorkSession(profile);
+  try {
+    const held = await session.operations.begin({
+      kind: "run",
+      command: {
+        version: 1,
+        work,
+        expected_revision: "1",
+        command: "00000000000000000000000003",
+        intent: { kind: "begin_agent", grant: AGENT_GRANT, limits: AGENT_LIMITS },
+      },
+    });
+    const first = session.start();
+    const refresh = session.start().then(() => session.reconcileRun(work, held!));
+    const [, result] = await Promise.all([first, refresh]);
+    expect(result.kind).toBe("refused");
+    expect(native.status).toHaveBeenCalledWith(profile, work, held!.id, false);
+    expect(native.begin).toHaveBeenCalledOnce();
+    expect(session.selected).toBeNull();
+  } finally {
+    session.dispose();
+  }
+});
+
+test("leaving during the first list read cannot restart status polling", async () => {
+  const { WorkSession } = await import("../work.svelte");
+  const session = new WorkSession(profile);
+  const poll = vi.spyOn(session.operations, "start");
+  vi.spyOn(session, "reload").mockImplementationOnce(async () => session.stopObserving());
+  try {
+    await session.start();
+    expect(poll).not.toHaveBeenCalled();
+    native.call.mockImplementation((_profile: string, call: WorkCallV1) => reads(call));
+    await session.start();
+    expect(poll).toHaveBeenCalledOnce();
+  } finally {
+    session.dispose();
+  }
+});
+
+test("a failed subscription can be retried before checking a held start", async () => {
+  const { WorkSession } = await import("../work.svelte");
+  const { events } = await import("$shared/ipc/native-events");
+  const listen = vi.spyOn(events.workChanged, "listen").mockRejectedValueOnce(new Error("offline"));
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => reads(call));
+  const session = new WorkSession(profile);
+  try {
+    await expect(session.start()).rejects.toThrow("offline");
+    await session.start();
+    expect(listen).toHaveBeenCalledTimes(2);
+    expect(native.call).toHaveBeenCalledOnce();
+    expect(native.begin).not.toHaveBeenCalled();
+  } finally {
+    session.dispose();
+    listen.mockRestore();
+  }
+});
+
+test("an unconfirmed run protects the objective and stays observable after leaving it", async () => {
+  const { WorkSession } = await import("../work.svelte");
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => reads(call));
+  native.begin.mockRejectedValue(new Error("lost admission response"));
+  native.status.mockImplementation((_profile: string, _work: string, id: string) =>
+    operationResponse(id, { kind: "unknown" }),
+  );
+  const session = new WorkSession(profile);
+  try {
+    await session.start();
+    await session.open(work);
+    const edit = vi.spyOn(session, "edit").mockResolvedValue(true);
+    expect((await session.run()).kind).toBe("unknown");
+    expect(await session.continueWith("Another request")).toBe(false);
+    expect(edit).not.toHaveBeenCalled();
+    expect(native.begin).toHaveBeenCalledOnce();
+    session.stopObserving();
+    session.selected = null;
+    expect(session.canRelease).toBe(false);
+  } finally {
+    session.dispose();
+  }
 });
 
 test("an unknown queued admission reconciles the original operation without dispatching again", async () => {

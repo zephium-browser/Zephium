@@ -1,4 +1,5 @@
-export { WorkSession, workSession } from "./work.svelte";
+export { WorkSession, workSession, type RunAdmission } from "./work.svelte";
+export type { OperationObservation } from "./work-operations.svelte";
 export type {
   WorkRuntimeProjection,
   WorkArtifactV1,
