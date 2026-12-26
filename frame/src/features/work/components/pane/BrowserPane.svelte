@@ -159,32 +159,33 @@
   onMount(() => {
     heading?.focus({ preventScroll: true });
     const element = root;
-    if (!element || reduce() || !origin) {
+    let disposed = false;
+    const settle = () => {
+      if (disposed || closing) return;
       settled = true;
       measure();
-      return;
-    }
+    };
+    if (!element || reduce() || !origin) return settle();
     const sx = origin.width / rect.width;
     const sy = origin.height / rect.height;
     try {
-      element
-        .animate(
-          [
-            {
-              transform: `translate(${origin.left - rect.x}px, ${origin.top - rect.y}px) scale(${sx}, ${sy})`,
-              opacity: 0.4,
-            },
-            { transform: "none", opacity: 1 },
-          ],
-          { duration: 260, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
-        )
-        .finished.finally(() => {
-          settled = true;
-          measure();
-        });
+      const opening = element.animate(
+        [
+          {
+            transform: `translate(${origin.left - rect.x}px, ${origin.top - rect.y}px) scale(${sx}, ${sy})`,
+            opacity: 0.4,
+          },
+          { transform: "none", opacity: 1 },
+        ],
+        { duration: 260, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
+      );
+      void opening.finished.then(settle, settle);
+      return () => {
+        disposed = true;
+        opening.cancel();
+      };
     } catch {
-      settled = true;
-      measure();
+      settle();
     }
   });
   export function close() {
