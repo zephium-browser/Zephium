@@ -59,7 +59,9 @@
 {:else if account}
   {#if !account.signed_in}
     <AccountGate>
-      <AccountSignIn {notices} />
+      {#key account.server}
+        <AccountSignIn {notices} />
+      {/key}
       {#snippet foot()}<AccountServer />{/snippet}
     </AccountGate>
   {:else}

@@ -4,6 +4,7 @@ import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import type { AccountReplyV1, AccountV1 } from "$shared/ipc/bindings";
 import { accountFixture as account } from "$shared/testing/account";
+import { emitNativeEvent } from "$shared/testing/native-events";
 import AccountPage from "../components/sections/AccountPage.svelte";
 
 const native = vi.hoisted(() => ({
@@ -75,6 +76,40 @@ test("both steps stand in one sheet that keeps its size, with the other waiting 
   await expect.element(email).toHaveValue("ada@example.com");
   expect(sheet().dataset.step).toBe("email");
   expect(height()).toBeCloseTo(size, 0);
+});
+
+test("a partial code survives a refresh only for the same address and server", async () => {
+  native.get.mockResolvedValue(reply(waiting));
+  const screen = await render(AccountPage);
+  const code = screen.getByLabelText("Code");
+  await code.fill("123");
+
+  native.get.mockResolvedValue(reply({ ...waiting, update_required: true }));
+  emitNativeEvent("accountChanged", { version: 1 });
+  await expect.element(screen.getByText(/Update Zephium/u)).toBeVisible();
+  await expect.element(code).toHaveValue("123");
+
+  const next = { ...waiting, pending_email: "grace@example.com" };
+  native.get.mockResolvedValue(reply(next));
+  emitNativeEvent("accountChanged", { version: 1 });
+  await expect.element(code).toHaveValue("");
+  await expect.element(code).toHaveFocus();
+
+  await code.fill("456");
+  native.get.mockResolvedValue(reply({ ...next, server: "https://accounts.example.com" }));
+  emitNativeEvent("accountChanged", { version: 1 });
+  await expect.element(code).toHaveValue("");
+  expect(native.verify).not.toHaveBeenCalled();
+});
+
+test("a new account server starts with an empty address field", async () => {
+  const screen = await render(AccountPage);
+  const email = screen.getByLabelText("Email address");
+  await email.fill("ada@example.com");
+  native.get.mockResolvedValue(reply(account({ server: "https://accounts.example.com" })));
+  emitNativeEvent("accountChanged", { version: 1 });
+  await expect.element(email).toHaveValue("");
+  expect(native.send).not.toHaveBeenCalled();
 });
 
 test("a fault arrives in room the sheet keeps, and marks the field it is about", async () => {
