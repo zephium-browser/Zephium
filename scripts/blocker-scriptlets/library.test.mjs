@@ -7,7 +7,7 @@ import vm from 'node:vm';
 const library = new URL('../../crates/zephium-blocker/src/scriptlets/', import.meta.url);
 const source = (name) => readFileSync(new URL(name, library), 'utf8')
   .split('\n').filter((line) => !line.startsWith('//')).join('\n');
-const files = ['pattern.js', 'json-pruner.js', 'request-matcher.js', 'timer-booster.js', 'text-replacer.js',
+const files = ['pattern.js', 'constant.js', 'set-constant.js', 'json-pruner.js', 'request-matcher.js', 'timer-booster.js', 'text-replacer.js',
   'json-prune.js', 'json-prune-fetch-response.js', 'json-prune-xhr-response.js', 'nano-settimeout-booster.js',
   'nano-setinterval-booster.js', 'trusted-replace-fetch-response.js', 'trusted-replace-xhr-response.js',
   'trusted-prevent-dom-bypass.js', 'no-xhr-if.js', 'object-editor.js', 'trusted-edit-inbound-object.js',
@@ -86,6 +86,14 @@ const player = () => ({
   assert.ok(context.zephiumPattern('player')('/v1/player'));
   assert.ok(context.zephiumPattern('')('anything'));
   assert.ok(!context.zephiumPattern('/(/')('anything'));
+}
+
+{
+  const context = page('{}');
+  context.zephiumSetConstant('lowerBound', '-32767');
+  assert.equal(context.lowerBound, -32767);
+  context.zephiumSetConstant('outOfRange', '-32768');
+  assert.equal(context.outOfRange, undefined);
 }
 
 // json-prune: JSON.parse and Response.json.
