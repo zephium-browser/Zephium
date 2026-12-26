@@ -41,6 +41,7 @@ const defaults = {
   "tabs.startup": "new-tab",
   "tabs.startup-pages": "",
   "tabs.home": "",
+  "tabs.settings-tab": "false",
   "tabs.new-page": "",
   "network.proxy": "system",
   "network.proxy-address": "",

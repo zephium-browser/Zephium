@@ -89,6 +89,7 @@ pub(super) struct TabPreferences {
     /// Launch opens these pages instead, when there are any.
     pub(super) start_with_pages: bool,
     pub(super) startup_pages: Vec<String>,
+    pub(super) settings_tab: Option<bool>,
     /// Where the Home command goes.
     pub(super) home: Option<String>,
     /// A regular new tab opens this page; none keeps the built-in page.
@@ -108,6 +109,7 @@ impl Default for TabPreferences {
             start_with_new_tab: true,
             start_with_pages: false,
             startup_pages: Vec::new(),
+            settings_tab: Some(false),
             home: None,
             new_page: None,
         }
@@ -121,7 +123,16 @@ impl TabPreferences {
     }
 
     pub(super) fn load(store: &dyn zephium_core::ports::store::Store) -> Self {
-        let mut preferences = Self::default();
+        use zephium_core::ports::store::AppSettingReadback;
+
+        let mut preferences = Self {
+            settings_tab: match store.app_setting_readback("tabs.settings-tab") {
+                AppSettingReadback::Value(value) => Some(value == "true"),
+                AppSettingReadback::Missing => Some(false),
+                AppSettingReadback::Unavailable => None,
+            },
+            ..Self::default()
+        };
         for key in [
             "tabs.new-position",
             "tabs.after-close",
@@ -160,6 +171,7 @@ impl TabPreferences {
             ("tabs.startup-pages", value) => {
                 self.startup_pages = zephium_core::preferences::startup_pages(value)
             }
+            ("tabs.settings-tab", "true" | "false") => self.settings_tab = Some(value == "true"),
             ("tabs.home", value) => self.home = zephium_core::preferences::home_page(value),
             ("tabs.new-page", value) => {
                 self.new_page = zephium_core::preferences::new_tab_page(value)

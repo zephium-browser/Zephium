@@ -139,6 +139,17 @@ test("a lone new tab has no rail close, by badge or by middle click", async () =
   expect(closeTab).not.toHaveBeenCalled();
 });
 
+test("a Settings tab stays closable even when it is the only tab and has no URL", async () => {
+  const open = [tabFixture({ id: "a", title: "Settings", url: null, content: "settings" })];
+  const screen = await rail({ open, closable: new Set(["a"]) });
+  const row = screen.container.querySelector<HTMLElement>('[data-zephium-tab-id="a"]')!;
+  const close = row.querySelector<HTMLButtonElement>(".rail-close")!;
+  expect(close.getAttribute("aria-label")).toContain("Settings");
+  await userEvent.hover(row);
+  await userEvent.click(close);
+  expect(closeTab).toHaveBeenCalledExactlyOnceWith("a");
+});
+
 test("the spaces button opens a stack beside the rail and switching happens there", async () => {
   const screen = await rail();
   expect(screen.container.querySelector(".rail-spaces .space-glyph")).toBeNull();
