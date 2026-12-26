@@ -126,3 +126,17 @@ it("does not end a newer episode when the old bar fails to load", async () => {
   expect(native.finish).not.toHaveBeenCalled();
   expect(native.show).not.toHaveBeenCalled();
 });
+
+it("ignores a late success and cleanup belonging to a replaced picker", async () => {
+  const { hideElements, finishOnLeave, loadForHiding } = await load();
+  await hideElements();
+  const finish = finishOnLeave();
+  const pending = loadForHiding(async () => ({ default: "old" }));
+  native.start.mock.calls[0]![1]();
+  await hideElements();
+  native.isActive.mockReturnValue(true);
+  finish();
+  expect(await pending).toBeNull();
+  expect(native.finish).not.toHaveBeenCalled();
+  expect(native.show).not.toHaveBeenCalled();
+});

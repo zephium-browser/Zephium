@@ -19,10 +19,18 @@ export async function toggleSiteProtection(): Promise<void> {
 // bar the episode is shown in.
 let hold: (() => void) | null = null;
 
+export function finishOnLeave(): () => void {
+  const episode = hold;
+  return () => {
+    if (episode === hold && hiding.isActive()) hiding.finish();
+  };
+}
+
 export async function loadForHiding<T>(load: () => Promise<{ default: T }>): Promise<T | null> {
   const episode = hold;
   try {
-    return (await load()).default;
+    const component = (await load()).default;
+    return episode === hold && hiding.isActive() ? component : null;
   } catch {
     // A previous load must not close a picker started after it.
     if (episode === hold && hiding.isActive()) {

@@ -41,7 +41,7 @@
   import { hiding } from "$domain/blocker";
   import {
     BlockerShield,
-    loadHidingBar,
+    HidingSession,
     hideElements,
     toggleSiteProtection,
   } from "$features/blocker";
@@ -541,8 +541,7 @@
             <!-- Work floats its page over the whole window, sidebar included. -->
             {#if !inWork}<SidebarPagePermission />{/if}
 
-            {#if hiding.isActive()}{#await loadHidingBar() then HidingBar}{#if HidingBar}<HidingBar
-                  />{/if}{/await}{/if}
+            {#if hiding.isActive()}<HidingSession />{/if}
             {#if splitting}<div class="flex shrink-0 items-center gap-1 px-3 pb-1">
                 <p class="flex-1 text-[12px] text-accent" aria-live="polite">{m.choose_split()}</p>
                 <Button variant="ghost" bind:ref={splitCancel} onclick={() => finishSplit()}
