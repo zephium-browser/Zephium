@@ -60,6 +60,8 @@ test("a site's parts across its countries are one, named as people call it", () 
   // Without a real name, the address as written: never a name made from a fragment.
   expect(siteName("dthain.github.io")).toBe("dthain.github.io");
   expect(siteName("www.cl.cam.ac.uk")).toBe("cam.ac.uk");
+  expect(siteName("constructor.io")).toBe("constructor.io");
+  expect(siteName("constructor")).toBe("constructor");
   expect(siteName("craftinginterpreters.com", ["Scanning · Crafting Interpreters"])).toBe(
     "Crafting Interpreters",
   );

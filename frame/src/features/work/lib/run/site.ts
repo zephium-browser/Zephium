@@ -136,12 +136,14 @@ const squash = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, 
  * made up from a fragment of a host.
  */
 export function siteName(host: string, titles: readonly string[] = []): string {
-  const product = PRODUCTS[host.replace(/^www\./u, "").toLowerCase()];
+  const address = host.replace(/^www\./u, "").toLowerCase();
+  const product = Object.hasOwn(PRODUCTS, address) ? PRODUCTS[address] : undefined;
   if (product) return product;
   const site = registrableSite(host);
   const key = siteKey(host);
   if (!key) return host;
-  if (KNOWN[key]) return KNOWN[key];
+  const known = Object.hasOwn(KNOWN, key) ? KNOWN[key] : undefined;
+  if (known) return known;
   const whole = squash(site);
   for (const title of titles)
     for (const segment of title.split(/\s+[|·•–—-]\s+|\s*[|·•]\s*/u)) {
