@@ -4,6 +4,7 @@ import type {
   WorkSiteAccessV1,
   WorkSiteRowV1,
 } from "$shared/ipc/bindings";
+import { hostnameOf } from "$shared/lib/hostname";
 import { observe } from "$shared/lib/observe";
 
 const TIMEOUT = 9000;
@@ -86,7 +87,7 @@ export function siteOf(text: string): string | null {
   const value = text.trim().toLowerCase();
   if (!value) return null;
   const address = /^[a-z][a-z0-9+.-]*:\/\//u.test(value) ? value : `https://${value}`;
-  const host = URL.canParse(address) ? URL.parse(address)!.hostname : null;
+  const host = hostnameOf(address);
   if (!host) return null;
   const labels = host.replace(/\.$/u, "").split(".").filter(Boolean);
   if (labels.length < 2 || !labels.every((label) => /^[a-z0-9-]+$/u.test(label))) return null;

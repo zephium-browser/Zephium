@@ -1,3 +1,4 @@
+import { hostnameOf } from "$shared/lib/hostname";
 import { matchRange as titleMatchRange } from "$shared/lib/match-range";
 import type { SearchResult, SearchContext } from "$shared/ipc/bindings";
 
@@ -114,7 +115,7 @@ function comparableHost(result: SearchResult, keepWWW: boolean): string {
       : result.kind === "history" && result.action.type === "OpenUrl"
         ? result.action.url
         : "";
-  const host = URL.parse(value)?.hostname.toLowerCase() ?? "";
+  const host = hostnameOf(value).toLowerCase();
   return keepWWW ? host : host.replace(/^www\./u, "");
 }
 
