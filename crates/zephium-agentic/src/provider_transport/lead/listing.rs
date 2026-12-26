@@ -378,10 +378,8 @@ fn row_entry(
                 "voxtral",
                 "safeguard",
             ];
-            if other
-                .iter()
-                .any(|word| id.to_ascii_lowercase().contains(word))
-            {
+            let lower_id = id.to_ascii_lowercase();
+            if other.iter().any(|word| lower_id.contains(word)) {
                 return None;
             }
             let window =

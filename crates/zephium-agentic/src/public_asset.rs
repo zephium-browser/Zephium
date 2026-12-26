@@ -4,7 +4,11 @@
 //! Every fetch connects directly, and only while the shared route is direct:
 //! it never goes around the person's proxy.
 use reqwest::{dns::Resolve, redirect::Policy, Client};
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 pub use zephium_public_fetch::guard::{public_address, public_https, public_resolver};
 use zephium_public_fetch::SYSTEM_ROUTE_TIMEOUT;
 pub use zephium_public_fetch::{PublicRoute, RouteSource};
@@ -173,7 +177,10 @@ pub async fn fetch_public_image(
     url: &str,
 ) -> Result<Vec<u8>, PublicAssetError> {
     let parsed = image_target(url)?;
-    with_direct_route(routes, fetch_image(public_resolver(), url, parsed)).await
+    with_direct_route(routes, async {
+        fetch_image_with(cached_public_client()?, url, parsed).await
+    })
+    .await
 }
 
 fn image_target(url: &str) -> Result<url::Url, PublicAssetError> {
@@ -184,18 +191,27 @@ fn image_target(url: &str) -> Result<url::Url, PublicAssetError> {
     Ok(parsed)
 }
 
+#[cfg(test)]
 async fn fetch_image(
     resolver: Arc<dyn Resolve>,
     url: &str,
     parsed: url::Url,
 ) -> Result<Vec<u8>, PublicAssetError> {
     let client = public_client(resolver)?;
+    fetch_image_with(&client, url, parsed).await
+}
+
+async fn fetch_image_with(
+    client: &Client,
+    url: &str,
+    parsed: url::Url,
+) -> Result<Vec<u8>, PublicAssetError> {
     if let Some(variant) = display_variant(url).and_then(|v| url::Url::parse(&v).ok()) {
-        if let Ok(bytes) = fetch_with(&client, variant).await {
+        if let Ok(bytes) = fetch_with(client, variant).await {
             return Ok(bytes);
         }
     }
-    fetch_with(&client, parsed).await
+    fetch_with(client, parsed).await
 }
 
 /// Exact anonymous record-source retrieval: no URL variants, credentials or redirects.
@@ -205,7 +221,15 @@ pub async fn fetch_public_record_image(
     raw: &str,
 ) -> Result<Vec<u8>, PublicAssetError> {
     let target = record_target(raw)?;
-    with_direct_route(routes, fetch_record_image(public_resolver(), target)).await
+    with_direct_route(routes, async {
+        fetch_bounded(
+            cached_no_redirect_client()?,
+            target.as_url().clone(),
+            crate::MAX_PUBLIC_RECORD_IMAGE_BYTES,
+        )
+        .await
+    })
+    .await
 }
 
 fn record_target(raw: &str) -> Result<crate::ContextNavigationTarget, PublicAssetError> {
@@ -217,6 +241,7 @@ fn record_target(raw: &str) -> Result<crate::ContextNavigationTarget, PublicAsse
     Ok(target)
 }
 
+#[cfg(test)]
 async fn fetch_record_image(
     resolver: Arc<dyn Resolve>,
     target: crate::ContextNavigationTarget,
@@ -235,17 +260,30 @@ async fn fetch_record_image(
 
 /// A client for one small anonymous JSON lookup: no redirects, a short
 /// deadline, the same public-address resolver as image fetches.
-pub(crate) fn lookup_client(
-    route: PublicRoute,
-    timeout: Duration,
-) -> Result<Client, PublicAssetError> {
+pub(crate) fn lookup_client(route: PublicRoute) -> Result<Client, PublicAssetError> {
     direct(route)?;
-    public_client_builder(public_resolver())
-        .redirect(Policy::none())
-        .timeout(timeout)
-        .connect_timeout(timeout)
-        .build()
-        .map_err(|_| PublicAssetError::Unavailable)
+    cached_no_redirect_client().cloned()
+}
+
+fn cached_public_client() -> Result<&'static Client, PublicAssetError> {
+    static CLIENT: OnceLock<Option<Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| public_client(public_resolver()).ok())
+        .as_ref()
+        .ok_or(PublicAssetError::Unavailable)
+}
+
+fn cached_no_redirect_client() -> Result<&'static Client, PublicAssetError> {
+    static CLIENT: OnceLock<Option<Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            public_client_builder(public_resolver())
+                .redirect(Policy::none())
+                .build()
+                .ok()
+        })
+        .as_ref()
+        .ok_or(PublicAssetError::Unavailable)
 }
 
 fn public_client(resolver: Arc<dyn Resolve>) -> Result<Client, PublicAssetError> {
@@ -452,7 +490,7 @@ mod tests {
                 Err(PublicAssetError::RouteRefused)
             );
             assert_eq!(
-                lookup_client(route, Duration::from_secs(1)).err(),
+                lookup_client(route).err(),
                 Some(PublicAssetError::RouteRefused)
             );
             assert_eq!(resolver.0.load(std::sync::atomic::Ordering::Acquire), 0);
@@ -467,7 +505,7 @@ mod tests {
             Err(PublicAssetError::Unavailable)
         );
         assert_eq!(resolver.0.load(std::sync::atomic::Ordering::Acquire), 2);
-        assert!(lookup_client(PublicRoute::Direct, Duration::from_secs(1)).is_ok());
+        assert!(lookup_client(PublicRoute::Direct).is_ok());
         assert_eq!(
             image(
                 std::future::pending(),

@@ -111,7 +111,19 @@ impl OpenAiResponseReplay {
             #[cfg(feature = "provider-transport")]
             if let OpenAiResponseReplayItem::ModelTurn { call_id, parts } = item {
                 let part_bytes = parts.iter().try_fold(0_usize, |total, part| {
-                    total.checked_add(serde_json::to_vec(part).ok()?.len())
+                    struct CountWriter(usize);
+                    impl std::io::Write for CountWriter {
+                        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                            self.0 = self.0.saturating_add(buf.len());
+                            Ok(buf.len())
+                        }
+                        fn flush(&mut self) -> std::io::Result<()> {
+                            Ok(())
+                        }
+                    }
+                    let mut writer = CountWriter(0);
+                    serde_json::to_writer(&mut writer, part).ok()?;
+                    total.checked_add(writer.0)
                 })?;
                 if call_id.is_empty()
                     || call_id.len() > MAX_MODEL_CALL_ID_BYTES

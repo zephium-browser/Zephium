@@ -128,16 +128,14 @@ fn entries<T: for<'de> Deserialize<'de>>(
     values
         .into_iter()
         .enumerate()
-        .filter_map(
-            |(index, value)| match serde_json::from_value(value.clone()) {
-                Ok(entry) => Some(entry),
-                Err(_) => {
-                    let (path, expected) = fault(&value);
-                    drop(faults, join(&format!("{field}[{index}]"), &path), expected);
-                    None
-                }
-            },
-        )
+        .filter_map(|(index, value)| match T::deserialize(&value) {
+            Ok(entry) => Some(entry),
+            Err(_) => {
+                let (path, expected) = fault(&value);
+                drop(faults, join(&format!("{field}[{index}]"), &path), expected);
+                None
+            }
+        })
         .collect()
 }
 
