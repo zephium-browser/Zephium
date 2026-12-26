@@ -44,7 +44,7 @@ export const ENTITY = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-
 /** The character a reference stands for, or `null` when it is not known. */
 export function decodeEntity(match: RegExpExecArray): string | null {
   const [, decimal, hex, name] = match;
-  if (name !== undefined) return NAMED[name] ?? null;
+  if (name !== undefined) return Object.hasOwn(NAMED, name) ? NAMED[name]! : null;
   const code = decimal !== undefined ? Number(decimal) : Number.parseInt(hex!, 16);
   if (code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return "�";
   return String.fromCodePoint(code);
