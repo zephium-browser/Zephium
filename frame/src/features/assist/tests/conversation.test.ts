@@ -217,3 +217,58 @@ test("a task item keeps its box on the line of its words", () => {
     },
   ]);
 });
+
+test("incremental streaming matches a fresh parse, including late link definitions", () => {
+  const full = [
+    "Intro with [docs] and **bold**.",
+    "",
+    "- item one",
+    "- item two",
+    "",
+    "```ts",
+    "const x = 1;",
+    "```",
+    "",
+    "Closing paragraph ⟦1⟧.",
+    "",
+    "[docs]: https://example.com/docs",
+  ].join("\n");
+
+  let streamed: ReturnType<typeof parse> = [];
+  for (let end = 1; end <= full.length; end += 7) {
+    const slice = full.slice(0, end);
+    streamed = parse(slice, [{ at: Math.max(0, end - 7), length: Math.min(7, end) }]);
+  }
+  const finalDelta = [{ at: full.length - 5, length: 5 }];
+  const incremental = parse(full, finalDelta);
+  // Reset cache by parsing an unrelated string, then compare against a cold parse.
+  parse("reset");
+  const cold = parse(full, finalDelta);
+  expect(incremental).toEqual(cold);
+  expect(streamed.length).toBeGreaterThan(0);
+});
+
+test("reuses stable streaming blocks and matches a cold parse while the tail grows", () => {
+  const start = "Stable **intro**.\n\nTail";
+  const first = parse(start);
+  const extended = start + " grows";
+  const arrivals = [{ at: 5, length: 6 }];
+  const streamed = parse(extended, arrivals);
+  expect(streamed[0]).toBe(first[0]);
+  parse("reset");
+  expect(streamed).toEqual(parse(extended, arrivals));
+});
+
+test.each([
+  ["See [docs].\n\nTail", "\n\n> [docs]: https://example.com"],
+  ["See [docs].\n\n> [docs]: https://example.com\n\nTail", " [docs]"],
+  ['[a]: https://example.com "unfinished\n\nTail', '"'],
+  ["First\r\n\r\nTail", " grows"],
+  ["First\r\rTail", " grows"],
+])("streamed markdown matches a cold parse after %j", (initial, delta) => {
+  parse("reset");
+  parse(initial);
+  const streamed = parse(initial + delta);
+  parse("reset");
+  expect(streamed).toEqual(parse(initial + delta));
+});
