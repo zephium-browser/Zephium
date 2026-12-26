@@ -1,13 +1,12 @@
 import * as m from "$shared/i18n/messages";
 import { formatLocale } from "$shared/lib/format-locale";
+import { recentDate, untilTomorrow } from "$shared/lib/recent-date";
 import type { SectionKey } from "./sections";
+
+export { untilTomorrow };
 
 let formats: {
   locale: string;
-  time: Intl.DateTimeFormat;
-  weekday: Intl.DateTimeFormat;
-  date: Intl.DateTimeFormat;
-  dateYear: Intl.DateTimeFormat;
   month: Intl.DateTimeFormat;
   monthYear: Intl.DateTimeFormat;
   relative: Intl.RelativeTimeFormat;
@@ -19,14 +18,6 @@ function f() {
   if (formats?.locale === locale) return formats;
   formats = {
     locale,
-    time: new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }),
-    weekday: new Intl.DateTimeFormat(locale, { weekday: "long" }),
-    date: new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" }),
-    dateYear: new Intl.DateTimeFormat(locale, {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-    }),
     month: new Intl.DateTimeFormat(locale, { month: "long" }),
     monthYear: new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" }),
     relative: new Intl.RelativeTimeFormat(locale, { numeric: "auto" }),
@@ -35,28 +26,8 @@ function f() {
   return formats;
 }
 
-function startOfDay(time: number, daysAgo = 0): number {
-  const date = new Date(time);
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() - daysAgo).getTime();
-}
-
-/** When a note last changed, as its row shows it: a time today, a weekday
- *  this week, a date before that. */
 export function rowDate(modified: number, now: number): string {
-  const today = startOfDay(now);
-  if (modified >= today) return f().time.format(modified);
-  if (modified >= startOfDay(today, 1)) return m.note_yesterday();
-  if (modified >= startOfDay(today, 6)) return f().weekday.format(modified);
-  return new Date(modified).getFullYear() === new Date(now).getFullYear()
-    ? f().date.format(modified)
-    : f().dateYear.format(modified);
-}
-
-/** Milliseconds until the next local midnight, when every date shown
- *  relative to today reads differently. */
-export function untilTomorrow(now: number): number {
-  const date = new Date(now);
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime() - now;
+  return recentDate(modified, now, m.note_yesterday);
 }
 
 /** Milliseconds until `edited(modified, now)` reads differently. */
@@ -79,9 +50,7 @@ export function edited(modified: number, now: number): string {
       ? f().relative.format(0, "second")
       : Math.abs(seconds) < 45 * 60
         ? f().relative.format(Math.round(seconds / 60), "minute")
-        : modified >= startOfDay(now)
-          ? f().time.format(modified)
-          : rowDate(modified, now);
+        : rowDate(modified, now);
   return m.note_edited({ when });
 }
 

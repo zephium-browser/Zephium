@@ -1,4 +1,5 @@
 import type { NoteSummary } from "$domain/notes";
+import { startOfDay } from "$shared/lib/recent-date";
 
 export type SectionKey =
   | { kind: "pinned" }
@@ -10,11 +11,6 @@ export type SectionKey =
   | { kind: "results" };
 
 export type Section = { key: SectionKey; id: string; items: NoteSummary[] };
-
-function startOfDay(time: number, daysAgo = 0): number {
-  const date = new Date(time);
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() - daysAgo).getTime();
-}
 
 type Boundaries = { today: number; yesterday: number; week: number; month: number };
 

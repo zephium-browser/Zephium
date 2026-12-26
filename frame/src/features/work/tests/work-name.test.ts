@@ -1,6 +1,6 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { WorkEnvironmentSummary, WorkRuntimeProjection } from "$shared/ipc/bindings";
-import { defaultTitle, firstRunName, listedName, requestName } from "../lib/work-name";
+import { defaultTitle, firstRunName, listedName, requestName, workedAt } from "../lib/work-name";
 
 const work = (over: Partial<WorkEnvironmentSummary>): WorkEnvironmentSummary => ({
   id: "01M3PGBTDZVSAZZ8MBTKGXXDR9",
@@ -13,6 +13,24 @@ const work = (over: Partial<WorkEnvironmentSummary>): WorkEnvironmentSummary => 
   touched_ms: "0",
   empty: false,
   ...over,
+});
+
+test("recent work uses calendar days across both daylight saving changes", () => {
+  const system = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  vi.stubEnv("TZ", "Europe/Paris");
+  try {
+    const late = new Date(2026, 2, 28, 23, 30).getTime();
+    expect.soft(workedAt(late, new Date(2026, 2, 30, 12).getTime())).toBe("Saturday");
+    expect.soft(workedAt(late, new Date(2026, 3, 4, 12).getTime())).not.toBe("Saturday");
+
+    const early = new Date(2026, 9, 25, 0, 30).getTime();
+    expect.soft(workedAt(early, new Date(2026, 9, 26, 12).getTime())).toBe("Yesterday");
+    expect.soft(workedAt(early, new Date(2026, 9, 31, 12).getTime())).toBe("Sunday");
+  } finally {
+    vi.stubEnv("TZ", system);
+    vi.unstubAllEnvs();
+  }
+  expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(system);
 });
 
 describe("a work's name", () => {

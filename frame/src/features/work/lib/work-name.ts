@@ -1,6 +1,7 @@
 import type { WorkEnvironmentSummary, WorkRuntimeProjection } from "$shared/ipc/bindings";
 import * as m from "$shared/i18n/messages";
 import { clipGraphemes } from "$shared/lib/grapheme";
+import { recentDate } from "$shared/lib/recent-date";
 
 /** Names a work carries until something names it: today's and the earlier runtime's. */
 const DEFAULTS = new Set(["untitled project", "new work"]);
@@ -67,32 +68,6 @@ export function firstRunName(
   return clipGraphemes(titled || reply || requestName(request), 64);
 }
 
-const DAY = 24 * 60 * 60 * 1000;
-let formats: {
-  time: Intl.DateTimeFormat;
-  weekday: Intl.DateTimeFormat;
-  date: Intl.DateTimeFormat;
-  year: Intl.DateTimeFormat;
-} | null = null;
-function f() {
-  formats ??= {
-    time: new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }),
-    weekday: new Intl.DateTimeFormat(undefined, { weekday: "long" }),
-    date: new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" }),
-    year: new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" }),
-  };
-  return formats;
-}
-
-/** When a work was last worked in, as its row says it: a time today, Yesterday, a weekday, a date. */
 export function workedAt(time: number, now: number): string {
-  const midnight = new Date(now);
-  midnight.setHours(0, 0, 0, 0);
-  const today = midnight.getTime();
-  if (time >= today) return f().time.format(time);
-  if (time >= today - DAY) return m.work_menu_yesterday();
-  if (time >= today - 6 * DAY) return f().weekday.format(time);
-  return new Date(time).getFullYear() === new Date(now).getFullYear()
-    ? f().date.format(time)
-    : f().year.format(time);
+  return recentDate(time, now, m.work_menu_yesterday);
 }
