@@ -2,7 +2,7 @@
 //! is the standard authorization-code flow with PKCE: the person approves in
 //! their browser and the redirect comes back to a one-shot listener on the
 //! loopback address. Tokens live wherever the caller's store keeps them.
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rmcp::model::ClientConfig;
@@ -123,16 +123,11 @@ fn config(url: &str) -> StreamableHttpClientTransportConfig {
 }
 
 fn http_client() -> reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(10))
-                .user_agent(concat!("Zephium/", env!("CARGO_PKG_VERSION")))
-                .build()
-                .unwrap_or_default()
-        })
-        .clone()
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .user_agent(concat!("Zephium/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .unwrap_or_default()
 }
 
 /// Whether the server turns away a request without credentials.
