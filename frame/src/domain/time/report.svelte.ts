@@ -149,7 +149,7 @@ export class TimeSession {
     this.failed = false;
     this.overview = overview;
     this.report = narrowed?.kind === "report" ? narrowed : site === null ? overview : null;
-    this.focus = focused?.kind === "focus_days" ? focused.days : [];
+    if (focused?.kind === "focus_days") this.focus = focused.days;
     this.now = Date.now();
   }
 }
