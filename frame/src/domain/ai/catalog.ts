@@ -68,6 +68,11 @@ export const compatiblePresets: readonly CompatiblePreset[] = [
     base: "https://api.orcarouter.ai/v1",
     models: ["openai/gpt-5"],
   },
+  {
+    label: "TrustedRouter",
+    base: "https://api.trustedrouter.com/v1",
+    models: ["anthropic/claude-sonnet-5.5", "openai/gpt-6-luna", "deepseek/deepseek-v4-flash"],
+  },
 ];
 
 /** The model's name as the trigger shows it: the mark beside it says the family. */
