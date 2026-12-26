@@ -61,7 +61,6 @@
   import OpenTabsChip from "./composer/OpenTabsChip.svelte";
   import { contextSelection, referencesCanvasBlock } from "../lib/context-selection";
   import WorkTabPicker from "./WorkTabPicker.svelte";
-  import WorkMediaPicker from "./WorkMediaPicker.svelte";
   import MediaLift from "./MediaLift.svelte";
   import { mediaSize } from "$domain/resources";
   import BrowserPane from "./pane/BrowserPane.svelte";
@@ -1993,6 +1992,7 @@
     ) ?? [],
   );
   const loadCanvas = () => import("./WorkCanvas.svelte");
+  const loadMediaPicker = () => import("./WorkMediaPicker.svelte");
   const loadAgentLine = () => import("./AgentLine.svelte");
   const loadTakeover = () => import("./pane/TakeoverPane.svelte");
   $effect(() => {
@@ -2516,16 +2516,22 @@
         onattach={(ids) => void attach(ids)}
         onopen={(id) => openPane({ kind: "tab", id }, null)}
         {onnewtab}
-      />{/snippet}{#snippet media(kind: "document" | "image")}<WorkMediaPicker
-        profile={session.profile}
-        {kind}
-        scope={() => pickerScope}
-        attachedIds={snapshot?.elements.flatMap((element) =>
-          element.reference.kind === "resource" ? [element.reference.resource] : [],
-        ) ?? []}
-        pending={busy}
-        onattach={(ids) => void closeAfterPlacement(attachResources(ids))}
-      />{/snippet}</AttachPanel
+      />{/snippet}{#snippet media(kind: "document" | "image")}<LazyView
+        loader={loadMediaPicker}
+        loadingLabel={m.surface_loading()}
+        failureLabel={m.surface_render_failed()}
+        retryLabel={m.surface_retry()}
+        >{#snippet children(Picker)}<Picker
+            profile={session.profile}
+            {kind}
+            scope={() => pickerScope}
+            attachedIds={snapshot?.elements.flatMap((element) =>
+              element.reference.kind === "resource" ? [element.reference.resource] : [],
+            ) ?? []}
+            pending={busy}
+            onattach={(ids) => void closeAfterPlacement(attachResources(ids))}
+          />{/snippet}</LazyView
+      >{/snippet}</AttachPanel
   >{/snippet}
 {#snippet notesList(back: () => void)}{#if notes}
     <LazyView

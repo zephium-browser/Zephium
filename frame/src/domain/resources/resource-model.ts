@@ -1,5 +1,5 @@
 import type { ResourceSummary } from "$shared/ipc/bindings";
-const MAX_LISTED = 1000;
+export const MAX_LISTED = 1000;
 export function mergePage(
   previous: readonly ResourceSummary[],
   next: readonly ResourceSummary[],
