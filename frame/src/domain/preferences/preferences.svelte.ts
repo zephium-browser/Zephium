@@ -220,6 +220,25 @@ export function dispose() {
     delete versions[key];
   }
 }
+/** Retry an unavailable startup read without replacing a newer preference event. */
+export async function ensureRead(key: PreferenceKey): Promise<boolean> {
+  const startup = init();
+  const generation = epoch;
+  try {
+    await startup;
+  } catch {
+    return false;
+  }
+  if (generation !== epoch || !initialized) return false;
+  if (versions[key] !== undefined) return true;
+  const stored = await observe(commands.settingGet(key), STARTUP_TIMEOUT_MS, lifetime?.signal);
+  if (generation !== epoch) return false;
+  if (versions[key] !== undefined) return true;
+  if (stored.state !== "received") return false;
+  apply(key, stored.value ?? defaults[key]);
+  return true;
+}
+
 export async function set(key: PreferenceKey, next: string) {
   if (!initialized) {
     failed = true;

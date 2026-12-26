@@ -102,6 +102,52 @@ describe("preference observation lifecycle", () => {
       preferences.dispose();
     },
   );
+  it("can read the title bar on a cold start and retry failed initialization", async () => {
+    const preferences = await import("../preferences.svelte");
+    native.listen.mockRejectedValueOnce(new Error("not ready"));
+    expect(await preferences.ensureRead("ui.windows-title-bar")).toBe(false);
+    native.get.mockImplementation(async (key: string) =>
+      key === "ui.windows-title-bar" ? "true" : null,
+    );
+    expect(await preferences.ensureRead("ui.windows-title-bar")).toBe(true);
+    expect(preferences.value("ui.windows-title-bar")).toBe("true");
+    preferences.dispose();
+  });
+  it("keeps a title bar event ahead of an older retry", async () => {
+    const preferences = await import("../preferences.svelte");
+    native.get.mockRejectedValue(new Error("unavailable"));
+    await preferences.init();
+    let finish!: (value: string) => void;
+    native.get.mockReturnValueOnce(
+      new Promise<string>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const read = preferences.ensureRead("ui.windows-title-bar");
+    await vi.advanceTimersByTimeAsync(0);
+    native.listener?.({ payload: "preference.ui.windows-title-bar=true" });
+    finish("false");
+    expect(await read).toBe(true);
+    expect(preferences.value("ui.windows-title-bar")).toBe("true");
+    preferences.dispose();
+  });
+  it("retries a timed-out title bar read before showing the saved preference", async () => {
+    platform.IS_WINDOWS = true;
+    const preferences = await import("../preferences.svelte");
+    native.get.mockImplementation((key: string) =>
+      key === "ui.windows-title-bar" ? new Promise(() => {}) : Promise.resolve(null),
+    );
+    const startup = preferences.init();
+    await vi.advanceTimersByTimeAsync(2000);
+    await startup;
+    native.get.mockRejectedValueOnce(new Error("unavailable"));
+    expect(await preferences.ensureRead("ui.windows-title-bar")).toBe(false);
+    native.get.mockResolvedValueOnce("true");
+    expect(await preferences.ensureRead("ui.windows-title-bar")).toBe(true);
+    expect(preferences.value("ui.windows-title-bar")).toBe("true");
+    expect(native.set).not.toHaveBeenCalled();
+    preferences.dispose();
+  });
   it("limits native startup reads and reuses a free slot while another read is held", async () => {
     const preferences = await import("../preferences.svelte");
     const releases: (() => void)[] = [];
