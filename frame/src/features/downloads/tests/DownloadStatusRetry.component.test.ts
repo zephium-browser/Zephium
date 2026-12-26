@@ -40,6 +40,28 @@ const entry: DownloadView = {
   insecure: false,
 };
 
+test("the card leaves Finishing if the final notification hits a busy reader", async () => {
+  const snapshot = (state: "finalizing" | "completed", revision: string) => ({
+    kind: "updates",
+    entries: [{ ...entry, state, revision, received: "100" }],
+    cleanup: { running: false, error: null },
+    removed: [],
+  });
+  native.call
+    .mockReset()
+    .mockResolvedValueOnce(snapshot("finalizing", "00000002"))
+    .mockResolvedValueOnce({ kind: "error", error: "capacity" })
+    .mockResolvedValue(snapshot("completed", "00000003"));
+  const screen = await render(DownloadStatus, { props: { profile, onopen: () => {} } });
+  await expect.element(page.getByText("Finishing", { exact: true })).toBeVisible();
+  native.listener?.({ payload: { profile } });
+  await expect
+    .element(page.getByRole("button", { name: "Show in folder", exact: true }), { timeout: 3500 })
+    .toBeVisible();
+  expect(native.call.mock.calls).toEqual(Array(3).fill([profile, { kind: "updates" }]));
+  await screen.unmount();
+});
+
 test("a retry that fails again is announced after the first card was dismissed", async () => {
   let current: DownloadView = { ...entry, revision: "00000002", state: "failed", error: "network" };
   native.call.mockImplementation(async (_profile: string, call: DownloadCall) => {

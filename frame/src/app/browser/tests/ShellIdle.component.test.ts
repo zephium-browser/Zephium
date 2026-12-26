@@ -15,6 +15,15 @@ vi.mock("$shared/ipc/bindings", async () => {
   return mockBindings({
     pagePermissionCardHost: async () => {},
     tabsBootstrap: async () => {},
+    downloadCall: async (_profile, call) => {
+      if (call.kind !== "updates") throw new Error(`Unexpected download call: ${call.kind}`);
+      return {
+        kind: "updates",
+        entries: [],
+        removed: [],
+        cleanup: { running: false, error: null },
+      };
+    },
   });
 });
 
