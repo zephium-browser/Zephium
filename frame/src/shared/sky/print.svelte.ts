@@ -1,5 +1,6 @@
 import { SvelteSet } from "svelte/reactivity";
-import { INKS, edgeLight, printSky, type Picture, type Rgb, type SkyFrame } from "./dither";
+import { INKS, edgeLight, printSky, type Picture, type SkyFrame } from "./dither";
+import { setSkyEdgeLight } from "./placement.svelte";
 import type { Scene } from "./scenes";
 
 let last: { key: string; pixels: ImageData } | null = null;
@@ -31,15 +32,9 @@ export function printed(scene: Scene, picture: Picture, frame: SkyFrame): ImageD
   printSky(pixels.data, picture, INKS[scene], frame);
   last = { key, pixels };
   shown.add(scene);
-  light = { scene, bands: edgeLight(pixels.data, frame.columns, frame.rows) };
+  setSkyEdgeLight(scene, edgeLight(pixels.data, frame.columns, frame.rows));
   return pixels;
 }
-
-let light = $state.raw<{ scene: Scene; bands: Rgb[] } | null>(null);
-
-/** The light the last printed sky throws from its left edge, band by band down
- *  the page, for the window's glass beside it. */
-export const skyEdgeLight = () => light;
 
 const FROST_WIDTH = 24;
 /** How a frost is evened out under the interface's ink: pulled toward its own
