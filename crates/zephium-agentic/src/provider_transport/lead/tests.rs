@@ -468,6 +468,34 @@ fn targets_build_exact_urls_for_direct_and_cloud() {
     assert!(headers["authorization"].is_sensitive());
 }
 
+#[test]
+fn only_the_two_routers_are_told_the_app_name() {
+    let headers = |target: &LeadTarget| {
+        let mut headers = HeaderMap::new();
+        target
+            .authorize(&mut headers, &LeadSecret::new("tok".into()).unwrap())
+            .unwrap();
+        headers
+    };
+    for target in [
+        LeadTarget::direct(WorkModelProvider::OpenRouter).unwrap(),
+        LeadTarget::compatible("https://api.trustedrouter.com/v1").unwrap(),
+    ] {
+        let headers = headers(&target);
+        assert_eq!(headers["authorization"], "Bearer tok");
+        assert_eq!(headers["x-title"], "Zephium");
+        assert_eq!(headers["http-referer"], "https://zephium.app");
+    }
+    for base in [
+        "https://api.orcarouter.ai/v1",
+        "https://api.trustedrouter.com.example/v1",
+    ] {
+        let headers = headers(&LeadTarget::compatible(base).unwrap());
+        assert!(!headers.contains_key("x-title"));
+        assert!(!headers.contains_key("http-referer"));
+    }
+}
+
 /// A loopback server answering each connection with the next canned reply.
 pub(super) fn serve(replies: Vec<String>) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

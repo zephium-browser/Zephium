@@ -10,6 +10,9 @@ use super::{http, join, LeadSecret, LeadTarget};
 
 const MAX_LIST_BYTES: usize = 8 * 1024 * 1024;
 const MAX_LISTED: usize = 400;
+/// TrustedRouter lists more tool models than `MAX_LISTED`; cutting its sorted
+/// list there would drop whole vendors from the end of the alphabet.
+const MAX_ROUTER_LISTED: usize = 1000;
 
 /// What a key check found. It never carries provider text.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -258,11 +261,23 @@ pub(super) fn parse_list(target: &LeadTarget, body: &Value) -> Vec<WorkModelEntr
         .unwrap_or_default();
     let mut entries: Vec<WorkModelEntry> = rows
         .iter()
-        .filter_map(|row| row_entry(provider, target.wire, target.is_go(), row))
+        .filter_map(|row| {
+            row_entry(
+                provider,
+                target.wire,
+                target.is_go(),
+                target.is_trustedrouter(),
+                row,
+            )
+        })
         .collect();
     entries.sort_by(|a, b| a.display_name.cmp(&b.display_name));
     entries.dedup_by(|a, b| a.id == b.id);
-    entries.truncate(MAX_LISTED);
+    entries.truncate(if target.is_trustedrouter() {
+        MAX_ROUTER_LISTED
+    } else {
+        MAX_LISTED
+    });
     entries
 }
 
@@ -270,8 +285,15 @@ fn row_entry(
     provider: WorkModelProvider,
     wire: WorkModelWire,
     go: bool,
+    trustedrouter: bool,
     row: &Value,
 ) -> Option<WorkModelEntry> {
+    // TrustedRouter's rows are read as OpenRouter's; the entry stays Compatible.
+    let shape = if trustedrouter {
+        WorkModelProvider::OpenRouter
+    } else {
+        provider
+    };
     if go && provider == WorkModelProvider::Compatible {
         return go_entry(wire, row);
     }
@@ -290,7 +312,7 @@ fn row_entry(
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
     };
-    let (model, name, context, output, vision, tools) = match provider {
+    let (model, name, context, output, vision, tools) = match shape {
         WorkModelProvider::OpenAi => {
             let id = text("id")?;
             if !chat_model(id, &["gpt-", "o1", "o3", "o4", "o5", "chatgpt-"]) {
@@ -393,7 +415,7 @@ fn row_entry(
     if deprecated(provider, &model) || !valid_text(&model, 160) || !valid_text(&name, 96) {
         return None;
     }
-    let price = if provider == WorkModelProvider::OpenRouter {
+    let price = if shape == WorkModelProvider::OpenRouter {
         openrouter_price(row)
     } else {
         builtin_price(provider, &model)
@@ -870,5 +892,43 @@ mod tests {
         let price = listed[0].price.as_ref().unwrap();
         assert_eq!((price.input, price.output), (600_000, 2_500_000));
         assert!(!listed[0].roles.contains(&WorkModelRole::Page));
+    }
+
+    #[test]
+    fn trustedrouter_rows_keep_their_limits_prices_and_every_vendor() {
+        let body = json!({"data": [
+            {"id": "anthropic/claude-sonnet-5.5", "name": "Claude Sonnet 5.5",
+             "context_length": 1_000_000,
+             "supported_parameters": ["tools", "max_tokens"],
+             "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
+             "top_provider": {"max_completion_tokens": 128_000},
+             "pricing": {"prompt": "0.000002", "completion": "0.00001"}},
+            {"id": "baai/bge-m3-multi", "name": "BGE-M3", "supported_parameters": [],
+             "architecture": {"input_modalities": ["text"], "output_modalities": ["embeddings"]}}
+        ]});
+        let router = LeadTarget::compatible("https://api.trustedrouter.com/v1").unwrap();
+        let listed = parse_list(&router, &body);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].model.provider, WorkModelProvider::Compatible);
+        assert_eq!(listed[0].model.model, "anthropic/claude-sonnet-5.5");
+        assert_eq!(listed[0].display_name, "Claude Sonnet 5.5");
+        assert_eq!(listed[0].context_window, 1_000_000);
+        assert_eq!(listed[0].max_output, 128_000);
+        assert!(listed[0].roles.contains(&WorkModelRole::Page));
+        let price = listed[0].price.as_ref().unwrap();
+        assert_eq!((price.input, price.output), (2_000_000, 10_000_000));
+
+        // A look-alike host stays an ordinary endpoint.
+        let other = LeadTarget::compatible("https://api.trustedrouter.com.example/v1").unwrap();
+        let listed = parse_list(&other, &body);
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|entry| entry.price.is_none()));
+
+        let many: Vec<_> = (0..600)
+            .map(|n| json!({"id": format!("vendor/{n:03}"), "supported_parameters": ["tools"]}))
+            .collect();
+        let many = json!({"data": many});
+        assert_eq!(parse_list(&router, &many).len(), 600);
+        assert_eq!(parse_list(&other, &many).len(), super::MAX_LISTED);
     }
 }

@@ -225,6 +225,13 @@ impl LeadTarget {
         self.go
     }
 
+    /// Whether the person configured TrustedRouter's API host, whose catalog
+    /// has OpenRouter's row shape. A look-alike host is an ordinary endpoint.
+    pub(super) fn is_trustedrouter(&self) -> bool {
+        self.upstream == WorkModelProvider::Compatible
+            && self.base.host_str() == Some("api.trustedrouter.com")
+    }
+
     /// The catalog for this endpoint. Go serves its models one directory
     /// above the OpenAI-compatible chat base; every other compatible base
     /// keeps the usual `/models` path.
@@ -344,7 +351,7 @@ impl LeadTarget {
                 headers.insert("authorization", secret.header("Bearer ")?);
             }
         }
-        if self.upstream == WorkModelProvider::OpenRouter {
+        if self.upstream == WorkModelProvider::OpenRouter || self.is_trustedrouter() {
             headers.insert("x-title", HeaderValue::from_static("Zephium"));
             headers.insert(
                 "http-referer",
