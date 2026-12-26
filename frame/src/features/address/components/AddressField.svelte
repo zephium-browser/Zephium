@@ -65,7 +65,11 @@
     });
   });
   let form: HTMLFormElement;
-  let editing = $state(false);
+  const activeId = $derived(tabs.activeId());
+  const profileId = $derived(tabs.profile()?.id);
+  const owner = $derived({ activeId, profileId });
+  let editOwner = $state.raw<typeof owner>();
+  const editing = $derived(editOwner === owner);
   let pending = $state(false);
   let failed = $state(false);
   // What hangs from the field (its tray) is as wide as the field.
@@ -170,7 +174,7 @@
     input.select();
   }
 
-  let pendingFocus = $state.raw<{ tab: string | null; cancel: () => void } | null>(null);
+  let pendingFocus = $state.raw<{ owner: typeof owner; cancel: () => void } | null>(null);
   $effect(() => {
     const command = ui.uiCommand();
     if (command.seq === 0 || command.id !== "url.focus" || input === undefined) return;
@@ -192,13 +196,13 @@
     };
     const timeout = setTimeout(cancel, 1500);
     window.addEventListener("blur", cancel);
-    pendingFocus = { tab: untrack(tabs.activeId), cancel };
+    pendingFocus = { owner: untrack(() => owner), cancel };
     return cancel;
   });
   $effect(() => {
     const request = pendingFocus;
     if (!request) return;
-    if (request.tab !== tabs.activeId()) request.cancel();
+    if (request.owner !== owner) request.cancel();
     else if (sidebarVisible) {
       focusAddress();
       request.cancel();
@@ -247,7 +251,7 @@
     // when the user explicitly enters edit mode.
     const from = textStart();
     draft = editingAddress(failedUrl ?? activeUrl) || value;
-    editing = true;
+    editOwner = owner;
     flushSync();
     input.select();
     slide(from);
@@ -255,10 +259,16 @@
 
   function endEditing() {
     const from = textStart();
-    editing = false;
+    editOwner = undefined;
+    draft = "";
+    composing = false;
     flushSync();
     slide(from);
   }
+
+  $effect(() => {
+    if (editOwner && !editing) input.blur();
+  });
 
   let ruler: CanvasRenderingContext2D | null = null;
 
