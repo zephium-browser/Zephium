@@ -1,7 +1,7 @@
 //! The objects the lead agent makes: typed, bounded data the canvas sets in
 //! designed shapes. Limits count characters, never truncate, and come back to
 //! the model as closed faults naming the field so it can correct itself.
-use super::artifact::{WorkArtifactField as F, CODE_LANGUAGES};
+use super::artifact::{markdown_faults, Validation, WorkArtifactField as F, CODE_LANGUAGES};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_PICKS: usize = 12;
@@ -770,21 +770,13 @@ fn measured(value: &str) -> WorkTextFound {
 pub const MAX_OBJECT_TEXT_BYTES: usize = 32 * 1024;
 pub(super) struct Budget {
     used: usize,
-    /// The person's own object: a table, list or plan may stand empty while
-    /// they fill it.
-    owned: bool,
+    validation: Validation,
 }
 impl Budget {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(validation: Validation) -> Self {
         Self {
             used: 0,
-            owned: false,
-        }
-    }
-    pub(super) fn owned() -> Self {
-        Self {
-            used: 0,
-            owned: true,
+            validation,
         }
     }
     fn add(&mut self, value: &str) -> Checked {
@@ -796,7 +788,7 @@ impl Budget {
     }
     /// `count`, except that the person's own object may hold none yet.
     fn gathered(&self, len: usize, max: usize, field: F, at: Place) -> Checked {
-        if self.owned && len == 0 {
+        if self.validation == Validation::Owned && len == 0 {
             return Ok(());
         }
         count(len, max, field, at)
@@ -903,8 +895,8 @@ fn extra(len: usize, max: usize, field: F, at: Place) -> Checked {
 }
 
 /// Block syntax, links, images and HTML are outside inline text.
-fn inline_only(text: &str) -> bool {
-    let faults = super::artifact::answer_faults(text);
+fn inline_only(text: &str, validation: Validation) -> bool {
+    let faults = markdown_faults(text, validation);
     faults.is_empty()
         && text.lines().all(|line| {
             let line = line.trim_start();
@@ -948,7 +940,7 @@ pub(super) fn check_reply(
             ..place("text", None).fault(F::ReplyText)
         });
     }
-    if !inline_only(text) {
+    if !inline_only(text, budget.validation) {
         return Err(place("text", None).fault(F::ReplyMarkup));
     }
     budget.add(text)?;
@@ -1823,7 +1815,7 @@ impl Draft<'_> {
                 ..place("body", None).fault(F::DraftBody)
             });
         }
-        if super::artifact::answer_faults(self.body)
+        if markdown_faults(self.body, budget.validation)
             .iter()
             .any(|field| *field != F::AnswerLink)
         {
@@ -2153,7 +2145,7 @@ impl Subject<'_> {
             if summary.trim().is_empty()
                 || summary.chars().count() > L::SUBJECT_SUMMARY
                 || summary.chars().any(char::is_control)
-                || !inline_only(summary)
+                || !inline_only(summary, budget.validation)
             {
                 return Err(WorkObjectFault {
                     found: Some(measured(summary)),

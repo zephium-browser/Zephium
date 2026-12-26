@@ -875,6 +875,32 @@ fn agent_executions_commit_steps_incrementally_and_finish_explicitly() {
     fact.provider_evidence.push(record);
     fact.artifacts.push(sources);
     fact.validate(&plan, revision).unwrap();
+    for data in [
+        WorkArtifactDataV1::Answer {
+            markdown: "Ownership\n=".into(),
+        },
+        WorkArtifactDataV1::Answer {
+            markdown: "- alpha\n  ===".into(),
+        },
+        WorkArtifactDataV1::Reply {
+            headline: "Ownership".into(),
+            text: "Ownership\n=".into(),
+            figures: vec![],
+            points: vec![],
+        },
+        WorkArtifactDataV1::Draft {
+            destination: objects::WorkDraftDestinationV1::Message,
+            to: None,
+            subject: None,
+            body: "Ownership\n=".into(),
+            target_url: None,
+        },
+    ] {
+        let mut saved = fact.clone();
+        saved.artifacts[0].data = data;
+        assert_eq!(saved.artifacts[0].validate(), Err(WorkError::Invalid));
+        saved.validate(&plan, revision).unwrap();
+    }
     // Unclaimed artifacts and unknown questions never validate.
     let mut orphan = fact.clone();
     orphan.steps[1].artifacts.clear();

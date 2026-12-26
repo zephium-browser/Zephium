@@ -2297,7 +2297,7 @@ impl WorkExecutionFact {
                 return Err(WorkError::Invalid);
             }
             if let Some(data) = &edit.edited_data {
-                data.validate(edit.evidence.len())?;
+                data.validate_with(edit.evidence.len(), Validation::Stored)?;
             }
         }
         if self.approved_revision <= plan.revision
@@ -2385,7 +2385,7 @@ impl WorkExecutionFact {
         let mut artifacts = BTreeSet::new();
         let mut outputs = BTreeSet::new();
         for artifact in &self.artifacts {
-            artifact.validate()?;
+            artifact.validate_with(Validation::Stored)?;
             let attempt = self
                 .attempts
                 .iter()
@@ -2859,7 +2859,7 @@ impl WorkExecutionFact {
         }
         let mut artifacts = BTreeSet::new();
         for artifact in &self.artifacts {
-            artifact.validate()?;
+            artifact.validate_with(Validation::Stored)?;
             let fact = attempt.ok_or(WorkError::Invalid)?;
             let output = planned
                 .outputs
