@@ -93,6 +93,7 @@ const day = (offset: number) => {
 };
 
 beforeEach(() => {
+  native.search.mockClear();
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
 });
@@ -208,8 +209,8 @@ test("typing turns the page over to results dropping from the field", async () =
   const screen = await setup();
   const input = screen.getByRole("combobox");
   await input.fill("rust");
-  await vi.waitFor(() => expect(native.search).toHaveBeenCalled());
-  const context = native.search.mock.calls.at(-1)![1];
+  await expect.poll(() => native.search.mock.lastCall?.[0]).toBe("rust");
+  const context = native.search.mock.lastCall![1];
   emitNativeEvent("searchChanged", {
     context: context as never,
     query: "rust",
