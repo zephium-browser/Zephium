@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import type { ProfileEntryView, ProfilesView, SpaceView } from "$shared/ipc/bindings";
@@ -8,6 +8,7 @@ import { revision, spaceFixture, tabFixture } from "$shared/testing/fixtures";
 import { favicons } from "$domain/favicons";
 import { surface } from "$domain/surface";
 import { tabs } from "$domain/tabs";
+import { uiCommands } from "$domain/ui-commands";
 import { preferences } from "$domain/preferences";
 import { keymap } from "$domain/keymap";
 import * as sidebar from "$session/sidebar-mode.svelte";
@@ -17,6 +18,7 @@ import { paint, settle, themed, wallpaper } from "./look-bench";
 const native = vi.hoisted(() => ({
   settings: { appearance: "light" } as Record<string, string>,
   profiles: null as ProfilesView | null,
+  peek: vi.fn(async (_raised: boolean, _shown: boolean, _slide: boolean) => {}),
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -25,7 +27,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     pagePermissionCardHost: async () => {},
     tabsBootstrap: async () => {},
     sidebarSetHidden: async () => {},
-    sidebarPeek: async () => {},
+    sidebarPeek: native.peek,
     sidebarSetWidth: async () => {},
     sidebarResize: async () => false,
     sidebarResizeGuide: async () => true,
@@ -140,7 +142,7 @@ const SPACES: SpaceView[] = [
 
 let projection = 50_000;
 /** The bench's sidebar with real spaces; `empty` shows a space with no tabs. */
-function spaced(active: string, empty = false) {
+function spaced(active: string, empty = false, spaces = SPACES) {
   const open = ["github", "spotify", "ddg", "slack"].map((key) =>
     tabFixture({
       id: key,
@@ -155,7 +157,7 @@ function spaced(active: string, empty = false) {
   emitNativeEvent("itemsChanged", {
     projection_revision: revision((projection += 1)),
     profile: { id: "p", name: "Personal", kind: "default" },
-    spaces: SPACES,
+    spaces,
     active_space_id: active,
     nodes: [
       ...kept.map((tab) => ({
@@ -212,6 +214,8 @@ const THREE: ProfilesView = {
 };
 
 afterEach(() => {
+  native.profiles = null;
+  uiCommands.dispose();
   sidebar.setMode("default");
   favicons.dispose();
   surface.dispose();
@@ -237,6 +241,39 @@ async function stage(theme: "light" | "dark") {
 }
 
 const away = () => document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+
+test.each(["space.edit", "space.new"])(
+  "%s raises the hidden column over the page",
+  async (command) => {
+    await uiCommands.init();
+    const screen = await stage("dark");
+    sidebar.setMode("hidden");
+    const column = screen.container.querySelector<HTMLElement>(".browser-sidebar")!;
+    await expect.poll(() => column.dataset.hidden).toBe("true");
+    expect(column.dataset.peek).toBeUndefined();
+    native.peek.mockClear();
+
+    emitNativeEvent("uiCommand", command);
+    await expect
+      .poll(() => column.querySelector(".space-panel")?.getAttribute("data-open"))
+      .toBe("true");
+    if (command === "space.new")
+      spaced("made", false, [...SPACES, spaceFixture("made", "Space 5")]);
+    const name = screen.getByRole("textbox", { name: "Name", exact: true });
+    await expect.element(name).toHaveValue(command === "space.new" ? "Space 5" : "Personal");
+    expect(column.querySelector(".editor-name")).toBe(name.element());
+    await expect
+      .poll(() => native.peek.mock.calls.some(([raised, shown]) => raised && shown))
+      .toBe(true);
+    await expect.poll(() => column.dataset.peek).toBe("true");
+    expect(sidebar.isHidden()).toBe(true);
+
+    await userEvent.click(document.body, { position: { x: 800, y: 340 } });
+    await expect.poll(() => column.dataset.peek).toBeUndefined();
+    await expect.poll(() => native.peek.mock.calls.at(-1)?.[0]).toBe(false);
+    expect(sidebar.isHidden()).toBe(true);
+  },
+);
 
 type Stage = Awaited<ReturnType<typeof stage>>;
 type ColumnLook = {
@@ -268,7 +305,19 @@ const columnLooks: readonly ColumnLook[] = [
     name: "editor",
     prepare: async (screen) => {
       await screen.getByRole("button", { name: "Spaces — Personal" }).click();
-      await screen.getByRole("button", { name: "Edit Studio" }).click();
+      // The edit button takes the place of the previews on hover.
+      await userEvent.hover(screen.getByRole("menuitemradio", { name: "Studio" }));
+      const edit = screen.getByRole("button", { name: "Edit Studio" });
+      await expect.element(edit).toBeVisible();
+      await expect
+        .poll(() => {
+          const button = edit.element();
+          const { left, top, width, height } = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+        })
+        .toBe(true);
+      await edit.click();
+      await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Studio");
     },
   },
   {
@@ -389,40 +438,50 @@ for (const theme of ["light", "dark"] as const) {
     row.dispatchEvent(new PointerEvent("pointercancel", at(from.left + 60, from.top + 100)));
   });
 
-  test(`the profile menu, ${theme}`, async () => {
-    for (const [count, roster] of [
-      [1, ONE],
-      [3, THREE],
-    ] as const) {
-      native.profiles = roster;
-      const screen = await stage(theme);
-      emitNativeEvent("profilesChanged", roster);
-      await screen.getByRole("button", { name: /^Tools/ }).click();
-      await settle();
-      await crop(`${theme}-profile-menu-${count}`);
-      away();
+  // Budget one screenshot per test. The last view still exercises the entire round trip.
+  for (const [count, roster] of [
+    [1, ONE],
+    [3, THREE],
+  ] as const) {
+    for (const view of ["menu", "rail", "after-rail"] as const) {
+      test(`the profile menu, ${theme}, roster of ${count}, ${view}`, async () => {
+        native.profiles = roster;
+        const screen = await stage(theme);
+        const open = async () => {
+          const tools = screen.getByRole("button", { name: /^Tools/ });
+          await tools.click();
+          await expect.element(tools).toHaveAttribute("aria-expanded", "true");
+          await settle();
+        };
+        try {
+          emitNativeEvent("profilesChanged", roster);
+          await open();
+          if (view !== "menu") {
+            away();
+            sidebar.setMode("compact");
+            await settle();
+            emitNativeEvent("profilesChanged", roster);
+            await open();
+          }
+          if (view === "after-rail") {
+            away();
+            sidebar.setMode("default");
+            await settle();
+            await open();
+          }
 
-      sidebar.setMode("compact");
-      await settle();
-      emitNativeEvent("profilesChanged", roster);
-      await screen.getByRole("button", { name: /^Tools/ }).click();
-      await settle();
-      await crop(`${theme}-profile-rail-${count}`);
-      away();
-
-      // Back from the rail, the stack opens whole again.
-      sidebar.setMode("default");
-      await settle();
-      await screen.getByRole("button", { name: /^Tools/ }).click();
-      await settle();
-      await crop(`${theme}-profile-after-rail-${count}`);
-      away();
-      await screen.unmount();
-      sidebar.setMode("default");
-      favicons.dispose();
-      surface.dispose();
-      tabs.dispose();
-      preferences.dispose();
+          await expect
+            .element(screen.getByRole("menuitem", { name: /^Personal — / }))
+            .toBeVisible();
+          const other = screen.getByRole("menuitem", { name: "Switch to Work" });
+          if (count === 3) await expect.element(other).toBeVisible();
+          else expect(other.query()).toBeNull();
+          await crop(`${theme}-profile-${view}-${count}`);
+          away();
+        } finally {
+          await screen.unmount();
+        }
+      });
     }
-  });
+  }
 }

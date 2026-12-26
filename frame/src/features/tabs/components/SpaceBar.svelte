@@ -4,6 +4,7 @@
   import { Add01Icon, ArrowDown01Icon } from "@hugeicons/core-free-icons";
   import { tabs } from "$domain/tabs";
   import { uiCommands as ui } from "$domain/ui-commands";
+  import * as attention from "$session/attention.svelte";
   import Icon from "$shared/ui/Icon";
   import { untrack, type Snippet } from "svelte";
   import SpaceGlyph from "./SpaceGlyph.svelte";
@@ -20,7 +21,9 @@
   let loaded = $state(false);
   const load = () => (loaded = true);
   $effect(() => {
-    if (flow.open) load();
+    if (!flow.open) return;
+    load();
+    return attention.hold();
   });
 
   let panel = $state<HTMLElement>();
