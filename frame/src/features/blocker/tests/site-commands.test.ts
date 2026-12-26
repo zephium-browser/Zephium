@@ -4,14 +4,19 @@ const native = vi.hoisted(() => ({
   status: vi.fn(),
   isActive: vi.fn(),
   start: vi.fn(),
+  finish: vi.fn(),
+  show: vi.fn(),
   expand: vi.fn(),
 }));
 
 vi.mock("$domain/blocker", () => ({
   blocker: { status: native.status },
   blockerSites: {},
-  hiding: { isActive: native.isActive, start: native.start },
+  hiding: { isActive: native.isActive, start: native.start, finish: native.finish },
 }));
+vi.mock("$shared/i18n/messages", () => ({ panel_load_failed: () => "Could not load view" }));
+vi.mock("$session/notice.svelte", () => ({ show: native.show }));
+const fail = () => Promise.reject(new Error("chunk unavailable"));
 vi.mock("$session/sidebar-mode.svelte", () => ({ expandBriefly: native.expand }));
 
 const context = { profile: "profile", tab: "tab", site: "example.com", revision: "1" };
@@ -99,4 +104,39 @@ it("does nothing without a page", async () => {
 
   expect(native.expand).not.toHaveBeenCalled();
   expect(native.start).not.toHaveBeenCalled();
+});
+
+it("ends hiding and reports a failed bar import", async () => {
+  const { hideElements, loadForHiding } = await load();
+  await hideElements();
+  native.isActive.mockReturnValue(true);
+  expect(await loadForHiding(fail)).toBeNull();
+  expect(native.finish).toHaveBeenCalledOnce();
+  expect(native.show).toHaveBeenCalledWith("Could not load view");
+});
+
+it("does not end a newer episode when the old bar fails to load", async () => {
+  const { hideElements, loadForHiding } = await load();
+  await hideElements();
+  const pending = loadForHiding(fail);
+  native.start.mock.calls[0]![1]();
+  await hideElements();
+  native.isActive.mockReturnValue(true);
+  expect(await pending).toBeNull();
+  expect(native.finish).not.toHaveBeenCalled();
+  expect(native.show).not.toHaveBeenCalled();
+});
+
+it("ignores a late success and cleanup belonging to a replaced picker", async () => {
+  const { hideElements, finishOnLeave, loadForHiding } = await load();
+  await hideElements();
+  const finish = finishOnLeave();
+  const pending = loadForHiding(async () => ({ default: "old" }));
+  native.start.mock.calls[0]![1]();
+  await hideElements();
+  native.isActive.mockReturnValue(true);
+  finish();
+  expect(await pending).toBeNull();
+  expect(native.finish).not.toHaveBeenCalled();
+  expect(native.show).not.toHaveBeenCalled();
 });

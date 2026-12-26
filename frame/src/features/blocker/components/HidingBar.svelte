@@ -1,6 +1,5 @@
 <script lang="ts">
   import { hiding } from "$domain/blocker";
-  import { tabs } from "$domain/tabs";
   import * as m from "$shared/i18n/messages";
   import { acceleratorKeys } from "$shared/lib/accelerator";
   import { isComposing } from "$shared/lib/keyboard";
@@ -10,13 +9,6 @@
 
   let added = $derived(hiding.added());
   let last = $derived(added.at(-1));
-
-  // Leaving the page ends hiding; the picker belongs to that document.
-  let page = $derived(`${tabs.activeId()} ${tabs.activeTab()?.url ?? ""}`);
-  $effect(() => {
-    void page;
-    return () => hiding.finish();
-  });
 
   function onkeydown(event: KeyboardEvent) {
     // A key an input method is composing belongs to it: Escape there
