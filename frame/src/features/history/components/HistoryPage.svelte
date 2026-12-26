@@ -34,12 +34,12 @@
     });
   });
 
-  const ranges = [
+  const ranges = $derived([
     { value: "everything", label: m.history_range_all() },
     { value: "hour", label: m.history_range_hour() },
     { value: "day", label: m.history_range_day() },
     { value: "week", label: m.history_range_week() },
-  ];
+  ]);
   let confirmLabel = $derived(
     {
       everything: m.history_clear_confirm_all(),
