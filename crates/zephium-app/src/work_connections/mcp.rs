@@ -42,7 +42,16 @@ fn model_safe(text: &str) -> String {
 /// `linear__create_issue`, within the providers' 64-character limit.
 pub fn tool_name(server: &str, tool: &str) -> String {
     let name = format!("{}{SEPARATOR}{}", model_safe(server), model_safe(tool));
-    name.chars().take(MAX_TOOL_NAME).collect()
+    // Reserve the entire 64-byte space for derived aliases. A server that
+    // later lists an alias literally cannot inherit the original call.
+    if name.len() < MAX_TOOL_NAME {
+        return name;
+    }
+    // Server ids are at most 40 ASCII bytes. Keep the whole routing prefix
+    // and distinguish long names even when they differ only at the end.
+    use sha2::{Digest, Sha256};
+    let digest = format!("{:x}", Sha256::digest(tool.as_bytes()));
+    format!("{}_{}", &name[..MAX_TOOL_NAME - 21], &digest[..20])
 }
 
 /// Generic servers have no locally reviewed per-tool capability policy. Service
@@ -126,9 +135,19 @@ pub fn endpoint_with(
 
 /// A server's tools for the model, namespaced and marked when they ask.
 pub fn definitions(server: &WorkServerV1, tools: &[McpTool]) -> Vec<WorkModelTool> {
+    let aliases: Vec<_> = tools
+        .iter()
+        .map(|tool| tool_name(&server.id, &tool.name))
+        .collect();
+    let mut counts = std::collections::HashMap::new();
+    for name in &aliases {
+        *counts.entry(name).or_insert(0) += 1;
+    }
     tools
         .iter()
-        .map(|tool| {
+        .zip(&aliases)
+        .filter(|(_, name)| counts[*name] == 1)
+        .map(|(tool, name)| {
             let mut description = format!("[{}] ", server.name);
             description.push_str(if tool.description.is_empty() {
                 tool.title.as_deref().unwrap_or(&tool.name)
@@ -143,7 +162,7 @@ pub fn definitions(server: &WorkServerV1, tools: &[McpTool]) -> Vec<WorkModelToo
                 schema = json!({"type": "object", "properties": {}});
             }
             WorkModelTool {
-                name: tool_name(&server.id, &tool.name),
+                name: name.clone(),
                 description,
                 schema,
                 strict: false,
@@ -267,9 +286,12 @@ impl McpConnection {
     }
 
     fn find(&self, name: &str) -> Option<&McpTool> {
-        self.tools
+        let mut matches = self
+            .tools
             .iter()
-            .find(|tool| tool_name(&self.server.id, &tool.name) == name)
+            .filter(|tool| tool_name(&self.server.id, &tool.name) == name);
+        let tool = matches.next()?;
+        matches.next().is_none().then_some(tool)
     }
 
     async fn allowed(&self, host: &dyn ConnectionHost) -> Result<(), ToolReply> {
@@ -346,14 +368,22 @@ impl McpConnection {
                 })
                 .take(8)
                 .collect();
+            let headline = format!(
+                "{} on {}?",
+                tool.title.as_deref().unwrap_or(&tool.name),
+                self.server.name
+            );
             let confirm = WorkConfirmV1 {
                 site: self.host(),
                 category: category(&tool.name),
-                headline: format!(
-                    "{} on {}?",
-                    tool.title.clone().unwrap_or_else(|| tool.name.clone()),
-                    self.server.name
-                ),
+                // The action always carries the complete raw name.
+                headline: if headline.len()
+                    <= zephium_core::work::runtime::MAX_WORK_CONFIRM_LINE_BYTES
+                {
+                    headline
+                } else {
+                    format!("{name} on {}?", self.server.name)
+                },
                 action: format!("run {}", tool.name),
                 text: Some(text),
                 facts,
@@ -487,7 +517,10 @@ mod tests {
             tool_name("my-notes", "notes/search.v2"),
             "my-notes__notes_search_v2"
         );
-        assert!(tool_name("x", &"y".repeat(100)).len() <= 64);
+        let alias = tool_name("x", &"y".repeat(100));
+        assert_eq!(alias.len(), MAX_TOOL_NAME);
+        let literal = alias.strip_prefix("x__").unwrap();
+        assert_ne!(tool_name("x", literal), alias);
         assert!(asks(&tool("search_issues", None, None)));
         assert!(asks(&tool("get_page", Some(true), None)));
         assert!(

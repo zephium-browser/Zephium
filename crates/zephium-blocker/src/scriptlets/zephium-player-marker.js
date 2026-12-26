@@ -325,8 +325,8 @@ function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, 
         findingSince = Date.now();
         finding = setInterval(find, 50);
     };
+    // Becoming visible restarts sampling. It does not finish a navigation.
     const watch = () => {
-        navigating = undefined;
         if (!active) {
             return;
         }
@@ -348,7 +348,10 @@ function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, 
         }
         look();
     });
-    document.addEventListener('yt-navigate-finish', watch);
+    document.addEventListener('yt-navigate-finish', () => {
+        navigating = undefined;
+        watch();
+    });
     // Playback asked for after watching ended, as after a long dialog, or
     // after a navigation that never finished.
     document.addEventListener('play', () => {
