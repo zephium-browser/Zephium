@@ -23,6 +23,7 @@ export function frameConfig(pages: readonly Page[]): UserConfig {
       paraglideVitePlugin({
         project: "./project.inlang",
         outdir: "./src/shared/i18n",
+        outputStructure: "message-modules",
         emitTsDeclarations: true,
         strategy: ["baseLocale"],
       }),
