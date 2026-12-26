@@ -1,5 +1,8 @@
 import { expect, test } from "vitest";
 import { commands } from "vitest/browser";
+// SpaceFlowBody already has the messages for its loading and failure states.
+// Load the generated catalog before intercepting the lazy view's request.
+import "$shared/i18n/messages";
 import { loadEditor, loadSwitcher } from "../components/space-views";
 
 declare module "vitest/browser" {
