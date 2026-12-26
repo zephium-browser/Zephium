@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyFeedback } from "$shared/lib/copy-feedback.svelte";
   import LazyView from "$shared/ui/LazyView";
   import { loadCodeBlock } from "../Code";
   import type { DocumentNodeView as Block } from "./artifact";
@@ -16,29 +17,7 @@
   } = $props();
   const marked = (node: Block, type: string) => node.marks?.some((mark) => mark.type === type);
   const code = (node: Block) => (node.content ?? []).map((child) => child.text ?? "").join("");
-  let copied = $state<number | null>(null);
-  let failed = $state(false);
-  // Code blocks are numbered in reading order so each keeps its own Copy state.
-  const fences = $derived.by(() => {
-    const found: Block[] = [];
-    const walk = (nodes: readonly Block[]) => {
-      for (const node of nodes)
-        if (node.type === "codeBlock") found.push(node);
-        else walk(node.content ?? []);
-    };
-    walk(blocks);
-    return found;
-  });
-  function copy(node: Block) {
-    const index = fences.indexOf(node);
-    void navigator.clipboard.writeText(code(node)).then(
-      () => {
-        copied = index;
-        failed = false;
-      },
-      () => (failed = true),
-    );
-  }
+  const clipboard = copyFeedback(() => blocks);
 </script>
 
 {#snippet inline(
@@ -78,10 +57,19 @@
               {label}
             />{/snippet}</LazyView
         >
-        {#if page}<button type="button" class="copy" onclick={() => copy(node)}
-            >{copied === fences.indexOf(node) ? m.work_code_copied() : m.work_code_copy()}</button
+        {#if page}<button
+            type="button"
+            class="copy"
+            aria-busy={clipboard.state(node) === "pending"}
+            onclick={() => void clipboard.write(code(node), node)}
+            >{clipboard.state(node) === "copied"
+              ? m.work_code_copied()
+              : m.work_code_copy()}</button
           >{/if}
       </div>
+      {#if clipboard.state(node) === "failed"}<p role="alert" class="failed">
+          {m.work_code_copy_failed()}
+        </p>{/if}
     {:else if node.type === "horizontalRule"}<hr />
     {/if}
   {/each}
@@ -89,7 +77,6 @@
 
 <div class="answer" class:page>
   {@render flow(blocks)}
-  {#if failed}<p role="alert" class="failed">{m.work_code_copy_failed()}</p>{/if}
 </div>
 
 <style>

@@ -1,19 +1,12 @@
 <script lang="ts">
+  import { copyFeedback } from "$shared/lib/copy-feedback.svelte";
   import type { WorkCommandRecordV1 } from "$shared/ipc/bindings";
   import Button from "$shared/ui/Button";
   import * as m from "$shared/i18n/messages";
   import { commandSummary } from "../../lib/local-steps";
   import { homePath } from "../../lib/work-files";
   let { record }: { record: WorkCommandRecordV1 } = $props();
-  let copyState = $state<"idle" | "copied" | "failed">("idle");
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(record.command.text);
-      copyState = "copied";
-    } catch {
-      copyState = "failed";
-    }
-  }
+  const clipboard = copyFeedback(() => record);
 </script>
 
 <section aria-label={m.work_local_record()}>
@@ -21,7 +14,11 @@
   <pre class="command">{record.command.command}</pre>
   <div class="facts">
     <span>{commandSummary(record)}</span>
-    <Button size="compact" onclick={() => void copy()}>{m.work_local_copy_output()}</Button>
+    <Button
+      size="compact"
+      pending={clipboard.state() === "pending"}
+      onclick={() => void clipboard.write(record.command.text)}>{m.work_local_copy_output()}</Button
+    >
   </div>
   {#if record.command.truncated}<p>
       {m.work_local_output_truncated({ bytes: String(record.command.bytes) })}
@@ -33,9 +30,9 @@
     aria-label={m.work_local_output()}
     value={record.command.text || m.work_local_no_output()}></textarea>
   <span class="status" role="status"
-    >{copyState === "copied"
+    >{clipboard.state() === "copied"
       ? m.work_local_copied()
-      : copyState === "failed"
+      : clipboard.state() === "failed"
         ? m.work_local_copy_failed()
         : ""}</span
   >

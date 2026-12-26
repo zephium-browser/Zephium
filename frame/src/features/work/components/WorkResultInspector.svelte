@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyFeedback } from "$shared/lib/copy-feedback.svelte";
   import type { WorkSession } from "$domain/work";
   import type { ResultReference } from "../lib/project-environment-results";
   import type { EvidenceReference } from "$shared/ui/data/Artifact";
@@ -154,26 +155,24 @@
         : m.work_lift_claims({ count: content.items.length });
     return session.projection?.work.objective ?? "";
   });
-  let copied = $state<"idle" | "copied" | "failed">("idle");
+  const clipboard = copyFeedback(() => view);
   /** Code's primary action copies the whole text; an answer's copies its Markdown. */
   const copy = $derived.by((): LiftAction | undefined => {
     const content = view?.content;
     if (content?.kind !== "code" && content?.kind !== "answer") return undefined;
     const text = content.kind === "code" ? content.text : content.markdown;
+    const copied = clipboard.state() === "copied";
     return {
       label:
         content.kind === "answer"
-          ? copied === "copied"
+          ? copied
             ? m.work_answer_copied()
             : m.work_answer_copy()
-          : copied === "copied"
+          : copied
             ? m.work_code_copied()
             : m.work_code_copy(),
-      onclick: () =>
-        void navigator.clipboard.writeText(text).then(
-          () => (copied = "copied"),
-          () => (copied = "failed"),
-        ),
+      disabled: clipboard.state() === "pending",
+      onclick: () => void clipboard.write(text),
     };
   });
   let evidence = $state.raw<EvidenceView | null>(null);
@@ -275,7 +274,7 @@
         >
       </div>
     {:else}<Artifact artifact={view} embedded onevidence={pick} onlink={onopen} />{/if}
-    {#if copied === "failed"}<p role="alert">{m.work_code_copy_failed()}</p>{/if}
+    {#if clipboard.state() === "failed"}<p role="alert">{m.work_code_copy_failed()}</p>{/if}
     {#if evidence}<Evidence {evidence} {onopen} />{/if}
     <SourcesRail references={cited} onpick={pick} />
     {#if accepting}<footer>

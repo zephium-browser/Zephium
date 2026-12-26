@@ -6,6 +6,7 @@ import { loadChart } from "../index";
 import type { ChartKind, ChartSpec } from "../chart";
 
 afterEach(() => {
+  vi.restoreAllMocks();
   document.documentElement.dataset.reduceMotion = "false";
 });
 
@@ -100,6 +101,26 @@ test("the lift names the extremes to assistive technology, keeps a legend and co
   await screen.getByText("Values", { exact: true }).click();
   await screen.getByRole("button", { name: "Copy values (CSV)" }).click();
   expect(writeText).toHaveBeenCalledWith("Day,Reading,Writing\nMon,30,5\nTue,10,15\nWed,20,25");
+});
+
+test("a chart reports a refused clipboard write and accepts a retry", async () => {
+  const { default: Chart } = await loadChart();
+  const write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockRejectedValueOnce(new Error("denied"))
+    .mockResolvedValue();
+  const screen = await render(Chart, { title: "Week", spec: two("bars") });
+  await screen.getByText("Values", { exact: true }).click();
+  const button = screen.getByRole("button", { name: "Copy values (CSV)" });
+  await button.click();
+  await expect.element(screen.getByRole("alert")).toBeVisible();
+  await button.click();
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+  const copied = screen.getByRole("button", { name: "Copied", exact: true });
+  await expect.element(copied).toBeVisible();
+  expect(write).toHaveBeenCalledTimes(2);
+  await screen.rerender({ spec: two("line") });
+  expect(copied.query()).toBeNull();
 });
 
 test("the lift shows every series at the hovered x, and hands a source back", async () => {

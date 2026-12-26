@@ -1,5 +1,5 @@
 import "$styles/global.css";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import { WorkSession } from "$domain/work";
@@ -12,6 +12,8 @@ vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({ workCall: native.call });
 });
+
+afterEach(() => vi.restoreAllMocks());
 
 const profile = "00000000000000000000000001";
 const work = "00000000000000000000000002";
@@ -183,6 +185,31 @@ test("a comparison reads as a product compare, a cell is corrected in place, and
     artifact: "artifact",
     decision: "accepted",
   });
+  await screen.unmount();
+  session.dispose();
+});
+
+test("a copy confirmation ends when the comparison changes", async () => {
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  const session = new WorkSession(profile);
+  session.selected = work;
+  session.projection = projection();
+  const screen = await render(WorkResultInspector, {
+    session,
+    reference: { kind: "artifact", objective: work, execution: "execution", artifact: "artifact" },
+    source: null,
+  });
+  const button = screen.getByRole("button", { name: "Copy as CSV" });
+  await button.click();
+  expect(write).toHaveBeenCalledOnce();
+  await expect.element(screen.getByRole("button", { name: "Copied" })).toBeVisible();
+  const revised = projection();
+  const data = revised.executions[0]!.artifacts[0]!.data;
+  if (data.kind !== "comparison_matrix") throw new Error("Missing comparison");
+  data.subjects[0]!.name = "Updated";
+  session.projection = revised;
+  await expect.element(screen.getByRole("columnheader", { name: /Updated/ })).toBeVisible();
+  expect(button.element()).toBeEnabled();
   await screen.unmount();
   session.dispose();
 });
