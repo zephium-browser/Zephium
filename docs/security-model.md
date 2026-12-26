@@ -1683,7 +1683,8 @@ These inherited properties must not be overstated:
 - Raw content has the pinned Wry native permission denial. For each privileged view,
   Zephium verifies that the native website data store is non-persistent and immediately
   replaces Wry's permissive delegate with a retained native UIDelegate that denies media
-  capture, device motion, and file selection. Optional dialog/popup delegate methods are
+  capture, device motion, and file selection. Before navigation, WebKit must report
+  that exact delegate instance for the view. Optional dialog/popup delegate methods are
   omitted to retain WebKit's cancel/no-dialog default. `Permissions-Policy` remains an
   independent script-facing layer.
 - Raw content also sets Wry's macOS fullscreen and Picture-in-Picture private
