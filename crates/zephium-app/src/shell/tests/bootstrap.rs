@@ -280,6 +280,67 @@ fn starting_with_pages_opens_the_list_in_front_and_loads_no_restored_tab() {
 }
 
 #[test]
+fn starting_with_pages_opens_the_list_over_a_browser_owned_front_tab() {
+    let profile = ProfileId::from(9300);
+    let space = SpaceId::from(9301);
+    let extensions = ItemId::from(9302);
+    let store = Arc::new(FakeStore {
+        saved: Mutex::new(Some(SessionState {
+            profiles: vec![PersistedProfile {
+                id: profile,
+                name: "Personal".into(),
+                kind: ProfileKind::Default,
+            }],
+            spaces: vec![PersistedSpace {
+                id: space,
+                profile,
+                name: "Today".into(),
+                look: Default::default(),
+            }],
+            items: vec![PersistedItem {
+                id: extensions,
+                parent: None,
+                placement: Placement::Space {
+                    space,
+                    section: SpaceSection::Today,
+                },
+                kind: PersistedKind::BrowserTab {
+                    page: zephium_core::item::BrowserOwnedTab::Extensions,
+                },
+            }],
+            active_space: Some(space),
+            active_item: Some(extensions),
+            splits: None,
+            recently_closed: Vec::new(),
+        })),
+        ..Default::default()
+    });
+    store.settings.lock().unwrap().extend([
+        ("tabs.startup".to_owned(), "pages".to_owned()),
+        (
+            "tabs.startup-pages".to_owned(),
+            "https://start.example/\nhttps://second.example/".to_owned(),
+        ),
+    ]);
+
+    let (mut shell, engine, screen) = setup_with(store);
+    shell.handle(Command::Bootstrap);
+
+    let front = active_id(&screen);
+    assert_ne!(front, extensions);
+    assert!(shell.items.tab(extensions).is_some());
+    let calls = engine.calls();
+    let created: Vec<_> = calls
+        .iter()
+        .filter(|call| call.starts_with("create "))
+        .collect();
+    assert_eq!(created.len(), 2, "{calls:?}");
+    assert!(created[0].ends_with("https://start.example/ [default]"));
+    assert!(created[0].contains(&front.to_string()));
+    assert!(created[1].ends_with("https://second.example/ [default]"));
+}
+
+#[test]
 fn an_empty_list_of_startup_pages_starts_where_the_person_left_off() {
     let store = Arc::new(FakeStore::default());
     let (mut shell, _engine, screen) = setup_with(store.clone());
