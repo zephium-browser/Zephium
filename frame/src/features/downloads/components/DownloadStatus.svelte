@@ -23,12 +23,21 @@
     if (current) focused = card?.contains(document.activeElement) ?? false;
   });
   const rates = new TransferRate();
+  let manualExit: ReturnType<typeof setTimeout> | undefined;
+  let announced: Record<string, true> = {};
   $effect(() => {
     const next = new DownloadSession(profile);
     session = next;
     // Read one bounded native snapshot, then listen without idle polling.
     void next.start(false);
-    return () => next.stop();
+    return () => {
+      next.stop();
+      clearTimeout(manualExit);
+      dismissed = null;
+      leaving = false;
+      announced = {};
+      rates.retain([]);
+    };
   });
 
   /** How long a finished card stays: long enough to read why one failed. */
@@ -54,7 +63,6 @@
   // A hidden column comes out as a download sets off, and stays while one
   // waits on a decision.
   // Bookkeeping only; nothing redraws from it.
-  const announced: Record<string, true> = {};
   $effect(() => {
     for (const entry of active) {
       if (announced[entry.id]) continue;
@@ -232,7 +240,10 @@
         label={m.download_dismiss()}
         size={13}
         buttonSize={24}
-        onclick={dismiss}
+        onclick={() => {
+          clearTimeout(manualExit);
+          manualExit = dismiss();
+        }}
       />
     {/if}
     {#if current.state === "pending" || current.state === "receiving"}

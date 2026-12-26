@@ -141,6 +141,31 @@ function moveOffCards() {
   });
 }
 
+test("a dismissal in progress belongs to the profile that started it", async () => {
+  await moveOffCards();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    serving({ ...entry, state: "cancelled" }, () => null);
+    const screen = await render(DownloadStatus, { props: { profile, onopen: () => {} } });
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    screen.container.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!.click();
+    flushSync();
+    expect(screen.container.querySelector(".leaving")).not.toBeNull();
+
+    // Each profile owns its ids. A matching snapshot is a separate card.
+    serving({ ...entry, state: "cancelled", filename: "second.txt" }, () => null);
+    await screen.rerender({ profile: "00000000000000000000000002" });
+    await vi.advanceTimersByTimeAsync(200);
+    flushSync();
+    expect(screen.container.textContent).toContain("second.txt");
+    expect(screen.container.querySelector(".leaving")).toBeNull();
+    await screen.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a finished card stays while its action has focus", async () => {
   await moveOffCards();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
