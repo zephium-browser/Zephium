@@ -33,6 +33,14 @@ impl Default for Metrics {
     }
 }
 
+pub fn tab_strip_height(horizontal: bool) -> f64 {
+    if horizontal {
+        40.0
+    } else {
+        0.0
+    }
+}
+
 /// The sidebar's admitted width range, spanning the compact rail through the
 /// widest expanded column.
 ///
