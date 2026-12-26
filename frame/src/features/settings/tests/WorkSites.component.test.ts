@@ -42,6 +42,26 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 
+test("adding a site leaves the next address in the field", async () => {
+  const screen = await render(SitesPage);
+  const field = screen.getByRole("textbox", { name: "Add a site" });
+  const set = native.set.getMockImplementation()!;
+  let finish!: () => void;
+  const waiting = new Promise<void>((done) => {
+    finish = done;
+  });
+  native.set.mockImplementationOnce(async (...args) => {
+    await waiting;
+    return set(...args);
+  });
+  await field.fill("example.com");
+  await screen.getByRole("button", { name: "Add", exact: true }).click();
+  await field.fill("next.example");
+  finish();
+  await expect.element(screen.getByRole("button", { name: "Forget example.com" })).toBeVisible();
+  expect(field.element()).toHaveValue("next.example");
+});
+
 test("a site's standing answer changes, a sensitive site can't be Always, and a typed site is added", async () => {
   await page.viewport(1000, 800);
   const screen = await render(SitesPage);
