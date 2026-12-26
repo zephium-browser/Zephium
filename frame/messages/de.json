@@ -3705,7 +3705,7 @@
   "space_theme_none": "Keine",
   "space_emoji_short": "Emoji",
   "space_done": "Fertig",
-  "space_new_failed": "Der neue Bereich konnte nicht erstellt werden. Versuch es erneut.",
+  "space_new_failed": "Der neue Bereich konnte nicht bestätigt werden. Prüfe vor einem neuen Versuch die Liste.",
   "browse_profile_settings": "Profileinstellungen",
   "browse_incognito_window": "Neues Inkognitofenster",
   "model_effort_low_hint": "Antwortet am schnellsten",

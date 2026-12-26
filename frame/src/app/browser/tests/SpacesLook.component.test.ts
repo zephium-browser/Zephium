@@ -268,6 +268,7 @@ const columnLooks: readonly ColumnLook[] = [
     name: "editor",
     prepare: async (screen) => {
       await screen.getByRole("button", { name: "Spaces — Personal" }).click();
+      await screen.getByRole("menuitemradio", { name: "Studio" }).hover();
       await screen.getByRole("button", { name: "Edit Studio" }).click();
     },
   },

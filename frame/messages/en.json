@@ -3705,7 +3705,7 @@
   "space_theme_none": "None",
   "space_emoji_short": "Emoji",
   "space_done": "Done",
-  "space_new_failed": "A new space could not be made. Try again.",
+  "space_new_failed": "Couldn’t confirm the new space. Check the list before trying again.",
   "browse_profile_settings": "Profile Settings",
   "browse_incognito_window": "New Incognito Window",
   "model_effort_low_hint": "Answers fastest",

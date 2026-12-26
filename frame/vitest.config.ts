@@ -145,7 +145,19 @@ export default defineConfig({
             enabled: true,
             headless: true,
             screenshotFailures: false,
-            commands: { benchPhotos, webkitFootprint },
+            commands: {
+              benchPhotos,
+              webkitFootprint,
+              async failSpaceView({ page }, view: "SpaceEditor" | "SpaceSwitcher") {
+                await page.route(
+                  (url) =>
+                    url.pathname.endsWith(`/features/tabs/components/${view}.svelte`) &&
+                    !url.searchParams.has("import"),
+                  (route) => route.abort("failed"),
+                  { times: 1 },
+                );
+              },
+            },
             // Retina is the display this chrome is drawn for, and the one
             // where a radius or a hairline can actually be judged. Dates and
             // amounts follow the browser's locale, which is the machine's own

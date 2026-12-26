@@ -3705,7 +3705,7 @@
   "space_theme_none": "Нет",
   "space_emoji_short": "Эмодзи",
   "space_done": "Готово",
-  "space_new_failed": "Не удалось создать пространство. Попробуйте еще раз.",
+  "space_new_failed": "Не удалось подтвердить создание пространства. Перед повторной попыткой проверьте список.",
   "browse_profile_settings": "Настройки профиля",
   "browse_incognito_window": "Новое окно инкогнито",
   "model_effort_low_hint": "Отвечает быстрее всего",
