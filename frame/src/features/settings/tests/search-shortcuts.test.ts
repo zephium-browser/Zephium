@@ -15,12 +15,23 @@ it("validates custom shortcuts and derives their home and icon domain", () => {
     domain: "example.com",
     suggestions: null,
   });
+  expect(
+    customShortcut("Example", "ex", "https://example.com/?q=%23{query}", [], "custom:example"),
+  ).not.toBeNull();
   expect(shortcutKeywords("EX", "custom:other", [entry!])).toBeNull();
   expect(shortcutKeywords("EX ex", "custom:example", [entry!])).toBeNull();
   expect(shortcutKeywords("new alias", "custom:example", [entry!])).toEqual(["new", "alias"]);
 });
 
+it("allows only core's ASCII keywords, including when a Unicode letter folds to ASCII", () => {
+  expect(shortcutKeywords("Az-0_9", "custom:example", [])).toEqual(["Az-0_9"]);
+  for (const keyword of ["\u212A", "te\u017Ft", "alias \u212A"]) {
+    expect(shortcutKeywords(keyword, "custom:example", [])).toBeNull();
+  }
+});
+
 it.each([
+  "https://example.com/?q={query}#",
   "http://example.com/?q={query}",
   "https://{query}.example.com/",
   "https://user:secret@example.com/?q={query}",

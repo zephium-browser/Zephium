@@ -376,7 +376,13 @@ export const fields = {
   "search.engines": {
     section: "search",
     label: m.pref_search_engines,
-    description: m.pref_search_engines_help,
+    description: () => m.pref_search_engines_help({ template: "{searchTerms}" }),
+    initial: "",
+  },
+  "search.shortcuts": {
+    section: "search",
+    label: m.pref_search_shortcuts,
+    description: m.pref_search_shortcuts_help,
     initial: "",
   },
   "privacy.smartscreen": {
