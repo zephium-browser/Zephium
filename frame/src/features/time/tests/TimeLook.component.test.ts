@@ -6,11 +6,13 @@ import { emitNativeEvent } from "$shared/testing/native-events";
 import type { FocusStatus, SiteTimeView, TimeCall } from "$shared/ipc/bindings";
 import { preferences } from "$domain/preferences";
 import { focus } from "$domain/time";
+import * as notices from "$session/notice.svelte";
 import TimeLook from "./TimeLook.svelte";
 
 const native = vi.hoisted(() => ({
   profile: "00000000000000000000000901",
   settings: {} as Record<string, string>,
+  open: vi.fn(),
   control: vi.fn(async () => ({ accepted: true, operation_id: null })),
 }));
 
@@ -71,6 +73,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     settingGet: async (key: string) => native.settings[key] ?? null,
     timeCall: async (_profile: string, call: TimeCall) => report(call),
     focusControl: native.control,
+    browserOpenUrl: native.open,
   });
 });
 vi.mock("$domain/tabs", () => ({
@@ -81,6 +84,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   preferences.dispose();
   focus.dispose();
+  notices.dismiss(notices.notice()?.id ?? 0);
   delete document.documentElement.dataset.theme;
   delete document.documentElement.dataset.reduceMotion;
 });
@@ -162,6 +166,19 @@ test("the page shows a period, a site in depth and the sites focus shuts", async
     .click();
   await expect.element(screen.getByRole("heading", { name: "linear.app" })).toBeVisible();
   await capture(screen.container, "page-site");
+});
+
+test("a failed site link keeps the time report open", async () => {
+  const screen = await setup("page");
+  await screen
+    .getByRole("button", { name: /linear\.app/u })
+    .first()
+    .click();
+  native.open.mockRejectedValueOnce(new Error("offline"));
+  await screen.getByRole("button", { name: "Open site" }).click();
+  expect(native.open).toHaveBeenCalledExactlyOnceWith("https://linear.app/", true);
+  expect(notices.notice()?.text).toBe("Could not open this page. Try again.");
+  await expect.element(screen.getByRole("heading", { name: "linear.app" })).toBeVisible();
 });
 
 test("a shut page is covered with the round's time and a way out", async () => {

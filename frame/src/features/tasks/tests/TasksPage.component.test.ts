@@ -9,17 +9,26 @@ import { resourceTestServer } from "$shared/testing/resources/server";
 import { taskSession } from "$domain/resources";
 import { dayKey } from "../lib/task-sections";
 import { pageView, setPageView } from "../lib/page-view.svelte";
+import * as notices from "$session/notice.svelte";
+import { operations } from "$domain/operations";
 import PageHost from "./PageHost.svelte";
 
 const native = vi.hoisted(() => ({
   call: vi.fn(),
   open: vi.fn(),
+  status: vi.fn(),
   profile: "00000000000000000000000071",
   switchProfile: (_id: string) => {},
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
-  return mockBindings({ resourceCall: native.call, browserOpenUrl: native.open });
+  return mockBindings({
+    resourceCall: native.call,
+    browserOpenUrl: native.open,
+    operationsReconcile: async () => [],
+    operationStatus: native.status,
+    operationAcknowledge: async () => true,
+  });
 });
 vi.mock("$domain/tabs", async () => {
   const { SvelteMap } = await import("svelte/reactivity");
@@ -37,6 +46,7 @@ const style = document.createElement("style");
 style.textContent = primitives + tokens.replace("@theme static", ":root") + browserCSS;
 document.head.append(style);
 afterEach(() => {
+  notices.dismiss(notices.notice()?.id ?? 0);
   delete document.documentElement.dataset.theme;
 });
 
@@ -94,6 +104,30 @@ test("full page opens the selected task from board and preserves editing", async
   await expect
     .element(screen.getByRole("textbox", { name: "Rename", exact: true }))
     .not.toBeInTheDocument();
+});
+
+test("a task board link reports a rejection after admission", async () => {
+  const id = "0123456789abcdef";
+  native.open.mockResolvedValueOnce({ accepted: true, operation_id: id });
+  native.status.mockResolvedValueOnce({
+    state: "processed",
+    disposition: { operation_id: id, outcome: "rejected", reason: null },
+  });
+  await operations.init();
+  try {
+    await page.viewport(1440, 900);
+    const { screen } = await setup("all");
+    await screen.getByRole("radio", { name: "Board", exact: true }).click();
+    await screen.getByText("github.com", { exact: true }).first().click();
+    expect(native.open).toHaveBeenCalledExactlyOnceWith(
+      "https://github.com/zephium/browser",
+      false,
+    );
+    expect(native.status).toHaveBeenCalledWith(id);
+    expect(notices.notice()?.text).toBe("Could not open this page. Try again.");
+  } finally {
+    operations.dispose();
+  }
 });
 
 test("page capture opens an editable composer and keeps the source separate", async () => {

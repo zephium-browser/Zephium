@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
-  import { commands } from "$shared/ipc/bindings";
+  import { createPageOpener } from "$session/page-opener.svelte";
   import type { TaskContext, TaskRow, TaskSession } from "$domain/resources";
   import EmptyState from "$shared/ui/EmptyState";
   import Icon from "$shared/ui/Icon";
@@ -77,7 +77,7 @@
     });
   });
 
-  const open = (url: string) => void commands.browserOpenUrl(url, false);
+  const open = createPageOpener(() => session);
   function select(id: string | null, activate = true) {
     session.selectedId = id;
     if (activate) opened = id !== null;

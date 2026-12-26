@@ -8,6 +8,7 @@ import type {
   HistoryResponse,
   HistoryVisitView,
 } from "$shared/ipc/bindings";
+import * as notices from "$session/notice.svelte";
 import HistoryPanel from "../components/HistoryPanel.svelte";
 
 const native = vi.hoisted(() => ({
@@ -25,6 +26,7 @@ vi.mock("$shared/ipc/bindings", async () => {
 
 afterEach(() => {
   vi.clearAllMocks();
+  notices.dismiss(notices.notice()?.id ?? 0);
   delete document.documentElement.dataset.theme;
 });
 
@@ -105,6 +107,45 @@ test("takes its query from the frame that owns the field", async () => {
   expect(native.history.mock.calls[0]?.[1]).toMatchObject({ query: "rust" });
   expect(page.getByText("Release Notes").elements()).toHaveLength(0);
 });
+
+test("a refused history link leaves the list available for a manual retry", async () => {
+  const item = visit("Release notes", 60);
+  serve([item]);
+  native.open.mockResolvedValueOnce({ accepted: false, operation_id: null });
+  const screen = await render(HistoryPanel, { profile: "refused-link", query: "" });
+  const link = screen.getByText("Release notes");
+  await expect.element(link).toBeVisible();
+  await link.click({ modifiers: ["Control"] });
+  expect(native.open).toHaveBeenCalledExactlyOnceWith(item.url, true);
+  expect(notices.notice()?.text).toBe("Could not open this page. Try again.");
+  expect(screen.getByText("Release notes").query()).not.toBeNull();
+});
+
+test.each(["profile", "next link", "new notice"])(
+  "a late link failure is ignored after a change (%s)",
+  async (change) => {
+    let finish!: () => void;
+    native.open.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve({ accepted: false, operation_id: null });
+      }),
+    );
+    serve([visit("Release notes", 60), visit("Another page", 120)]);
+    const screen = await render(HistoryPanel, { profile: "first", query: "" });
+    await expect.element(screen.getByText("Release notes")).toBeVisible();
+    await screen.getByText("Release notes").click();
+    expect(native.open).toHaveBeenCalledOnce();
+    if (change === "profile") await screen.rerender({ profile: "second" });
+    if (change === "next link") {
+      await screen.getByText("Another page").click();
+      expect(native.open).toHaveBeenCalledTimes(2);
+    }
+    if (change === "new notice") notices.show("New download", "download");
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(notices.notice()?.text).toBe(change === "new notice" ? "New download" : undefined);
+  },
+);
 
 test("opens a page in the window the panel belongs to, not a tab it names", async () => {
   const only = visit("Rust Book", 60);

@@ -7,6 +7,7 @@ import tokens from "../../../styles/tokens.css?raw";
 import browserCSS from "../../../styles/browser.css?raw";
 import { notesTestServer } from "$shared/testing/notes/server";
 import { emitNativeEvent } from "$shared/testing/native-events";
+import * as notices from "$session/notice.svelte";
 import ResourceHost from "./ResourceHost.svelte";
 
 const native = vi.hoisted(() => ({ call: vi.fn(), open: vi.fn() }));
@@ -19,6 +20,7 @@ const style = document.createElement("style");
 style.textContent = primitives + tokens.replace("@theme static", ":root") + browserCSS;
 document.head.append(style);
 afterEach(() => {
+  notices.dismiss(notices.notice()?.id ?? 0);
   delete document.documentElement.dataset.theme;
 });
 
@@ -124,6 +126,18 @@ test("an empty panel invites the first note", async () => {
   });
   await expect.element(screen.getByText("No notes yet")).toBeVisible();
   await shot("panel-sidebar-empty-dark");
+});
+
+test("a refused external link leaves the note open", async () => {
+  const { profile, notes } = server();
+  notes.seed("# Sources\n\n[Opening times](https://museum.example/hours)\n");
+  const screen = await render(ResourceHost, { profile, tool: "notes" });
+  await screen.getByRole("option", { name: /^Sources/u }).click();
+  native.open.mockResolvedValueOnce({ accepted: false, operation_id: null });
+  await screen.getByRole("link", { name: "Opening times" }).click();
+  expect(native.open).toHaveBeenCalledExactlyOnceWith("https://museum.example/hours", true);
+  expect(notices.notice()?.text).toBe("Could not open this page. Try again.");
+  await expect.element(screen.getByRole("textbox", { name: "Note" })).toBeVisible();
 });
 
 test("formatting stays inside the sidebar, clear of the page beside it", async () => {
