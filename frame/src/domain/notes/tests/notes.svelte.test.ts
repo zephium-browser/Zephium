@@ -611,3 +611,42 @@ test("the newest external refresh wins even when the first reply arrives first",
   await settle(10);
   expect(session.note?.source).toBe("# Third\n");
 });
+
+test("a mixed-case Markdown extension shares the title cache until a link changes", async () => {
+  const session = await started();
+  const note = server.seed("# ΟΣ");
+  await session.resolveTargets(["ΟΣ"]);
+  expect((await session.resolveTargets(["ΟΣ.Md#Goals"]))["ΟΣ.Md#Goals"]?.id).toBe(note.id);
+  host.listener?.({ payload: { profile, notes: [], reset: false, links: ["ος"] } });
+  const before = server.calls.length;
+  await session.resolveTargets(["ΟΣ.mD"]);
+  expect(server.calls.slice(before)).toEqual([{ kind: "resolve", targets: ["ΟΣ.mD"] }]);
+});
+
+test("a delayed link lookup cannot overwrite a target created during the read", async () => {
+  const session = await started();
+  let release!: () => void;
+  const held = new Promise<void>((done) => (release = done));
+  let asked!: () => void;
+  const pending = new Promise<void>((done) => (asked = done));
+  host.call = async (owner, call) => {
+    const reply = await server.call(owner, call);
+    if (call.kind === "resolve") {
+      asked();
+      await held;
+    }
+    return reply;
+  };
+  const lookup = session.resolveTargets(["Roadmap"]);
+  await pending;
+  const note = server.seed("# Roadmap");
+  host.listener?.({ payload: { profile, notes: [], reset: false, links: ["roadmap"] } });
+  host.call = server.call;
+  release();
+  expect((await lookup).Roadmap?.id).toBe(note.id);
+  const before = server.calls.length;
+  expect((await session.resolveTargets(["Roadmap.Md#Goals"]))["Roadmap.Md#Goals"]?.id).toBe(
+    note.id,
+  );
+  expect(server.calls).toHaveLength(before);
+});

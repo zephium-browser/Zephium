@@ -50,7 +50,7 @@ export type NoteReader = (blocks?: number) => string;
 /** A `[[target]]` as native matches it to a title or a file name. */
 function linkKey(target: string): string {
   const text = target.split(/[#^]/u)[0]!.trim();
-  const stem = text.endsWith(".md") || text.endsWith(".MD") ? text.slice(0, -3) : text;
+  const stem = text.replace(/\.md$/iu, "");
   return stem.normalize("NFC").toLowerCase().replace(/\s+/gu, " ").trim();
 }
 
@@ -330,10 +330,7 @@ export class NoteSession {
       this.linksRevision++;
     } else if (links.length) {
       for (const [target, found] of this.#targets)
-        if (
-          links.includes(linkKey(target)) ||
-          (found && notes.some((changed) => changed.id === found.id))
-        )
+        if (links.includes(target) || (found && notes.some((changed) => changed.id === found.id)))
           this.#targets.delete(target);
       this.linksRevision++;
     }
@@ -901,17 +898,25 @@ export class NoteSession {
   /** What each `[[target]]` currently points at; cached until notes appear
    *  or disappear. */
   async resolveTargets(targets: string[]): Promise<Record<string, NoteSummary | null>> {
-    const key = (target: string) => target.normalize("NFC").toLowerCase().trim();
-    const missing = targets
-      .map(key)
-      .filter((target, index, all) => all.indexOf(target) === index && !this.#targets.has(target));
-    for (let at = 0; at < missing.length; at += 128) {
-      const result = await this.#call({ kind: "resolve", targets: missing.slice(at, at + 128) });
-      if (result.kind !== "targets") break;
-      for (const item of result.items) this.#targets.set(key(item.target), item.note);
+    const epoch = this.#epoch;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const revision = this.linksRevision;
+      const unique = new SvelteMap<string, string>();
+      for (const target of targets) {
+        const key = linkKey(target);
+        if (!this.#targets.has(key)) unique.set(key, target);
+      }
+      const missing = [...unique.values()];
+      for (let at = 0; at < missing.length; at += 128) {
+        const result = await this.#call({ kind: "resolve", targets: missing.slice(at, at + 128) });
+        if (epoch !== this.#epoch || revision !== this.linksRevision || result.kind !== "targets")
+          break;
+        for (const item of result.items) this.#targets.set(linkKey(item.target), item.note);
+      }
+      if (epoch !== this.#epoch || revision === this.linksRevision) break;
     }
     return Object.fromEntries(
-      targets.map((target) => [target, this.#targets.get(key(target)) ?? null]),
+      targets.map((target) => [target, this.#targets.get(linkKey(target)) ?? null]),
     );
   }
 
