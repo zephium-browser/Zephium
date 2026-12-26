@@ -58,7 +58,7 @@
 
 <style>
   .query {
-    color: var(--color-label-primary);
+    color: var(--color-text);
     overflow-wrap: anywhere;
     white-space: pre-wrap;
     unicode-bidi: plaintext;
