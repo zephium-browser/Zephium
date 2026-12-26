@@ -19,6 +19,17 @@ describe("keymap model", () => {
     expect(commandTitle(entry("future.command", "file"))).toBe("native future.command");
   });
 
+  it.each([
+    ["tool.notes", "Notes"],
+    ["tool.ai", "Ask Zephium"],
+    ["tool.tasks", "Tasks"],
+    ["tool.time", "Time"],
+    ["tool.history", "History"],
+    ["browser.time", "Show Time"],
+  ])("localizes %s instead of returning the native title", (id, title) => {
+    expect(commandTitle(entry(id, "file"))).toBe(title);
+  });
+
   it("lists rebindable commands by section and drops empty sections", () => {
     const sections = keymapSections([
       entry("browser.settings", "app"),
