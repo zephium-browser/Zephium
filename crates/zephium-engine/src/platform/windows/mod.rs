@@ -408,6 +408,16 @@ fn configure_with_credential_denied(
     unsafe {
         settings.SetAreHostObjectsAllowed(false)?;
         settings.SetIsWebMessageEnabled(false)?;
+        // Require an explicit false from both getters before the first navigation.
+        let mut host_objects_allowed = windows_core::BOOL::from(true);
+        let mut web_messages_enabled = windows_core::BOOL::from(true);
+        settings.AreHostObjectsAllowed(&mut host_objects_allowed)?;
+        settings.IsWebMessageEnabled(&mut web_messages_enabled)?;
+        if host_objects_allowed.as_bool() || web_messages_enabled.as_bool() {
+            return Err(windows_core::Error::from_hresult(
+                windows::Win32::Foundation::E_ACCESSDENIED,
+            ));
+        }
         // Password/form UI and suggestions are profile-persistent native
         // surfaces. A caller preference is insufficient: require Settings4,
         // disable both independent controls, and verify the runtime applied
