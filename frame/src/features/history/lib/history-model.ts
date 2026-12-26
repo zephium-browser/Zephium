@@ -1,3 +1,4 @@
+import { dateFormatter } from "$shared/lib/format-locale";
 import type { HistoryVisitView } from "$shared/ipc/bindings";
 
 /** A visit row, or the heading that opens the day it belongs to. */
@@ -5,17 +6,17 @@ export type HistoryRow =
   | { kind: "day"; id: string; day: string; label: string; count: number }
   | { kind: "visit"; id: string; day: string; visit: HistoryVisitView };
 
-const DAY_LABEL = new Intl.DateTimeFormat(undefined, {
+const weekdayDate = dateFormatter({
   weekday: "long",
   day: "numeric",
   month: "long",
 });
-const DAY_LABEL_WITH_YEAR = new Intl.DateTimeFormat(undefined, {
+const dateWithYear = dateFormatter({
   day: "numeric",
   month: "long",
   year: "numeric",
 });
-const TIME_LABEL = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const clock = dateFormatter({ hour: "numeric", minute: "2-digit" });
 
 export function visitedAt(visit: HistoryVisitView): Date {
   return new Date(Number(visit.visited_at) * 1000);
@@ -32,13 +33,11 @@ export function dayLabel(at: Date, today: Date, labels: { today: string; yesterd
   const yesterday = new Date(today);
   yesterday.setDate(today.getDate() - 1);
   if (key === dayKey(yesterday)) return labels.yesterday;
-  return at.getFullYear() === today.getFullYear()
-    ? DAY_LABEL.format(at)
-    : DAY_LABEL_WITH_YEAR.format(at);
+  return at.getFullYear() === today.getFullYear() ? weekdayDate(at) : dateWithYear(at);
 }
 
 export function timeLabel(at: Date): string {
-  return TIME_LABEL.format(at);
+  return clock(at);
 }
 
 export function hostOf(url: string): string {

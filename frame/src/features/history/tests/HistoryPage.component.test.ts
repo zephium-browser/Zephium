@@ -6,6 +6,7 @@ import primitives from "../../../styles/tokens/primitive.css?raw";
 import tokens from "../../../styles/tokens.css?raw";
 import browserCSS from "../../../styles/browser.css?raw";
 import type { HistoryCall, HistoryResponse, HistoryVisitView } from "$shared/ipc/bindings";
+import { applyLanguage } from "$shared/lib/locale.svelte";
 import HistoryPage from "./PageHost.svelte";
 
 const native = vi.hoisted(() => ({
@@ -89,6 +90,26 @@ function serve(all: HistoryVisitView[]) {
     } satisfies HistoryResponse;
   });
 }
+
+test("an open history list changes the language of past days and visit times", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 8, 24, 12));
+  const when = new Date(2025, 7, 19, 17, 5);
+  serve([visit("Travel notes", (Date.now() - when.getTime()) / 1000)]);
+  const screen = await render(HistoryPage);
+  try {
+    await expect.element(page.getByText("Travel notes")).toBeVisible();
+    await applyLanguage("fr");
+    await expect.element(page.getByText("19 août 2025")).toBeVisible();
+    await expect.element(page.getByText("17:05", { exact: true })).toBeVisible();
+    await applyLanguage("en");
+    await expect.element(page.getByText("August")).toBeVisible();
+    expect(native.history).toHaveBeenCalledOnce();
+  } finally {
+    await applyLanguage("en");
+    await screen.unmount();
+  }
+});
 
 test.each([0, 12, 23])("groups visits under the day they happened at %i:30", async (hour) => {
   vi.useFakeTimers({ toFake: ["Date"] });
