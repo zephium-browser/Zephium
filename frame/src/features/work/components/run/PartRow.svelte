@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
   import type { CanvasItem, PartPage } from "../../lib/canvas-model";
   import { PART, partLead, rowKey, stackSize } from "../../lib/run/part-size";
@@ -81,9 +82,29 @@
   // row never takes it down.
   const Content = $derived(loadedView(content));
   const Asking = $derived(loadedView(asking));
+  let retry = $state<(() => Promise<void>) | null>(null);
+  let loading = $state(false);
   $effect(() => {
-    loadView(content);
-    loadView(asking);
+    const loader = shape === "ask" ? asking : content;
+    retry = null;
+    if (!loader) return;
+    let live = true;
+    async function load() {
+      if (!live) return;
+      loading = true;
+      try {
+        await loadView(loader);
+        if (live) retry = null;
+      } catch {
+        if (live) retry = load;
+      } finally {
+        if (live) loading = false;
+      }
+    }
+    untrack(() => void load());
+    return () => {
+      live = false;
+    };
   });
   const LINE = {
     read: File01Icon,
@@ -143,6 +164,15 @@
   });
 </script>
 
+{#snippet recovery()}
+  {#if retry}
+    <div class="recovery nodrag nopan" role="alert">
+      {m.panel_load_failed()}
+      <Button size="compact" pending={loading} onclick={retry}>{m.surface_retry()}</Button>
+    </div>
+  {/if}
+{/snippet}
+
 <section
   class="part work-drag-handle {shape}"
   class:label-only={shape === "label"}
@@ -191,7 +221,7 @@
   {#if shape === "ask" && part.ask}
     <div class="slot" style:inset-inline-start="{partLead}px" data-part-ask={item.id}>
       <div bind:this={workBody}>
-        {#if Asking}<Asking {...part.ask.props} />{/if}
+        {#if Asking}<Asking {...part.ask.props} />{:else}{@render recovery()}{/if}
       </div>
     </div>
   {:else if shape === "helper"}
@@ -202,7 +232,7 @@
               {part}
               objective={part.objective ?? ""}
               steps={part.steps ?? []}
-            />{/if}
+            />{:else}{@render recovery()}{/if}
         {:else}<ul class="lines">
             {#each lines.slice(0, PART.helperLines) as line, index (index)}<li class={line.kind}>
                 <Icon icon={LINE[line.kind]} size={13} /><span>{line.text}</span>
@@ -447,6 +477,15 @@
 
   .part.selected .name {
     box-shadow: 0 0 0 1.5px var(--color-ring);
+  }
+
+  .recovery {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    color: var(--color-muted);
+    font-size: var(--text-label);
   }
 
   .slot {

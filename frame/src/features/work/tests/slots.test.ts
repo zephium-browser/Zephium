@@ -14,36 +14,32 @@ it("a view whose load fails is retried while its row stays mounted", async () =>
     if (calls === 1) throw new Error("offline");
     return { default: view };
   });
-  loadView(loader);
+  const request = loadView(loader);
   await vi.advanceTimersByTimeAsync(0);
   expect(loadedView(loader)).toBeNull();
   await vi.advanceTimersByTimeAsync(500);
+  await request;
   expect(loadedView(loader)).toBe(view);
   expect(loader).toHaveBeenCalledTimes(2);
 });
 
 it("a load that keeps failing gives up after its retries and can be started again", async () => {
-  const reported: unknown[] = [];
-  const onError = (error: unknown) => reported.push(error);
-  process.on("unhandledRejection", onError);
-  try {
-    const thrown: Error[] = [];
-    const loader = vi.fn(async (): Promise<{ default: typeof view }> => {
-      const error = new Error(`gone ${thrown.length}`);
-      thrown.push(error);
-      throw error;
-    });
-    loadView(loader);
-    await vi.advanceTimersByTimeAsync(3000);
-    await vi.waitFor(() => expect(reported).toEqual([thrown[2]]));
-    expect(loader).toHaveBeenCalledTimes(3);
-    expect(loadedView(loader)).toBeNull();
+  const thrown: Error[] = [];
+  const loader = vi.fn(async (): Promise<{ default: typeof view }> => {
+    const error = new Error(`gone ${thrown.length}`);
+    thrown.push(error);
+    throw error;
+  });
+  const first = loadView(loader);
+  expect(loadView(loader)).toBe(first);
+  const reported = first.catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(await reported).toBe(thrown[2]);
+  expect(loader).toHaveBeenCalledTimes(3);
+  expect(loadedView(loader)).toBeNull();
 
-    loadView(loader);
-    await vi.advanceTimersByTimeAsync(3000);
-    await vi.waitFor(() => expect(reported).toEqual([thrown[2], thrown[5]]));
-    expect(loader).toHaveBeenCalledTimes(6);
-  } finally {
-    process.off("unhandledRejection", onError);
-  }
+  const later = loadView(loader).catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(await later).toBe(thrown[5]);
+  expect(loader).toHaveBeenCalledTimes(6);
 });
