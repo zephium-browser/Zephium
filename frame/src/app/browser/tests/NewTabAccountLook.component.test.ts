@@ -2,6 +2,9 @@ import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
+import { accountSession } from "$domain/account";
+import { loadNewTab } from "$features/newtab";
+import { loadNewTabSearch } from "$features/search";
 import type { AccountV1 } from "$shared/ipc/bindings";
 import { accountFixture, portraitFixture, usageFixture } from "$shared/testing/account";
 import NewTabLook from "./NewTabLook.svelte";
@@ -46,6 +49,8 @@ vi.mock("$domain/tabs", () => ({
   },
 }));
 
+await Promise.all([loadNewTab(), loadNewTabSearch()]);
+
 const onaccount = vi.fn();
 const shots = "../../../../../target/look/newtab-account";
 const settled = () =>
@@ -82,7 +87,8 @@ async function stage(account: AccountV1) {
   await page.viewport(860, 560);
   const screen = await render(NewTabLook, { onaccount });
   screen.container.style.cssText = "inline-size:820px;block-size:520px;padding:6px";
-  await new Promise((done) => setTimeout(done, 300));
+  await expect.element(screen.getByRole("button", { name: "Customize New Tab" })).toBeVisible();
+  await expect.poll(accountSession.account).toEqual(account);
   return screen;
 }
 
@@ -172,11 +178,12 @@ test("with a photo, the corner and the panel show the account's own picture", as
   await shoot(screen, "photo-open");
 });
 
-test("near and at the limit, a fine ring says so; no credits for sale, no offer", async () => {
-  for (const [name, used] of [
-    ["high", 91],
-    ["full", 100],
-  ] as const) {
+test.each([
+  ["high", 91],
+  ["full", 100],
+] as const)(
+  "the %s usage ring shows the current limit without a credit offer",
+  async (name, used) => {
     const screen = await stage(signedIn("ada@example.com", used));
     await expect
       .poll(() => screen.container.querySelector(".usage-ring")?.getAttribute("data-tone"))
@@ -186,9 +193,8 @@ test("near and at the limit, a fine ring says so; no credits for sale, no offer"
     await expect.element(page.getByText(`${used}% used`)).toBeVisible();
     expect(page.getByRole("menuitem", { name: "Buy credits" }).query()).toBeNull();
     await shoot(screen, `${name}-open`);
-    await screen.unmount();
-  }
-});
+  },
+);
 
 test("a long address is cut short, never the panel widened", async () => {
   const screen = await stage(signedIn("ada.lovelace@analytical-engine.example", 42, true));
