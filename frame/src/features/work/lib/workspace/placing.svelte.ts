@@ -63,13 +63,22 @@ type Deps = {
  */
 export class CanvasPlacing {
   folderPending = $state(false);
-  folderRefused = $state(false);
+  #refusal = $state.raw<{
+    kind: "folder" | "link";
+    current: () => boolean;
+    link?: WorkEnvironmentReference;
+  } | null>(null);
   #notice: ReturnType<typeof setTimeout> | undefined;
+  #paste = 0;
   readonly #deps: Deps;
   #lifetime = 0;
 
   constructor(deps: Deps) {
     this.#deps = deps;
+  }
+
+  get refused() {
+    return this.#refusal?.current() ? this.#refusal.kind : null;
   }
 
   #captureCanvas() {
@@ -118,11 +127,18 @@ export class CanvasPlacing {
     return true;
   }
 
+  clearPlacedLink() {
+    const refusal = this.#refusal;
+    if (!refusal?.link || !refusal.current()) return;
+    const snapshot = this.#deps.session().snapshot;
+    if (snapshot && elementFor(snapshot, refusal.link)) this.#refusal = null;
+  }
+
   /** One quiet line, and it goes away on its own. */
-  #refuse() {
-    this.folderRefused = true;
+  #refuse(kind: "folder" | "link", link?: WorkEnvironmentReference) {
+    this.#refusal = { kind, current: this.#captureCanvas(), link };
     clearTimeout(this.#notice);
-    this.#notice = setTimeout(() => (this.folderRefused = false), 6000);
+    this.#notice = setTimeout(() => (this.#refusal = null), 6000);
   }
 
   /**
@@ -143,7 +159,7 @@ export class CanvasPlacing {
           admitted.data.kind === "refused" &&
           admitted.data.not_a_folder;
         if (dropped && file) this.#deps.file?.(path);
-        else this.#refuse();
+        else this.#refuse("folder");
         return false;
       }
       return await this.#placeFolder(admitted.data, at ?? null);
@@ -165,7 +181,7 @@ export class CanvasPlacing {
       const chosen = await commands.workPickFolder(this.#deps.session().profile).catch(() => null);
       if (!here() || chosen?.status !== "ok" || !chosen.data) return false;
       if (chosen.data.kind !== "admitted") {
-        this.#refuse();
+        this.#refuse("folder");
         return false;
       }
       return await this.#placeFolder(chosen.data, null);
@@ -184,6 +200,22 @@ export class CanvasPlacing {
     const link = linkReference(raw);
     if (!link || this.#deps.busy()) return false;
     return this.place(link, "link", null);
+  }
+
+  async pasteLink(event: ClipboardEvent) {
+    const data = event.clipboardData;
+    if (!data || data.files.length || this.#deps.busy()) return;
+    const text = data.getData("text/plain").trim();
+    if (text.length > WORK_LINK_URL_LIMIT || !/^https:\/\/\S+$/iu.test(text)) return;
+    const link = linkReference(text);
+    if (!link) return;
+    event.preventDefault();
+    const request = ++this.#paste;
+    const here = this.#captureCanvas();
+    const placed = await this.place(link, "link", null).catch(() => false);
+    if (request !== this.#paste || !here()) return;
+    if (!placed) this.#refuse("link", link);
+    else if (this.refused === "link") this.#refusal = null;
   }
 
   /**
@@ -208,6 +240,7 @@ export class CanvasPlacing {
     return () => {
       this.#lifetime++;
       window.removeEventListener("zephium:work-paths-dropped", dropped);
+      this.#refusal = null;
       clearTimeout(this.#notice);
     };
   }
