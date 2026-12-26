@@ -434,8 +434,13 @@
   {/if}
 
   {#if session.error === "unavailable" || session.error === "capacity"}
-    <EmptyState title={m.bookmarks_unavailable()} description={m.surface_retry()}>
+    <EmptyState title={m.tool_bookmarks()} description={m.bookmarks_unavailable()}>
       {#snippet icon()}<Icon icon={Bookmark02Icon} size={22} />{/snippet}
+      {#snippet action()}
+        <Button size="compact" pending={session.loading} onclick={() => void session.retry()}
+          >{m.surface_retry()}</Button
+        >
+      {/snippet}
     </EmptyState>
   {:else if session.empty}
     <EmptyState
