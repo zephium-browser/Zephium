@@ -23,6 +23,34 @@ test("the arrows wrap past a disabled segment instead of stopping on it", async 
   await expect.element(ask).toHaveFocus();
 });
 
+test("a right-to-left group mirrors only the sideways arrows", async () => {
+  const previous = document.documentElement.getAttribute("dir");
+  document.documentElement.dir = "rtl";
+  try {
+    const screen = await render(SegmentedControl, {
+      label: "Access",
+      options: [
+        { value: "one", label: "One" },
+        { value: "two", label: "Two" },
+        { value: "three", label: "Three" },
+      ],
+      value: "two",
+    });
+    const two = screen.getByRole("radio", { name: "Two" });
+    const three = screen.getByRole("radio", { name: "Three" });
+    await two.click();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(three).toHaveFocus();
+    await userEvent.keyboard("{ArrowUp}");
+    await expect.element(two).toHaveFocus();
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect.element(three).toHaveFocus();
+  } finally {
+    if (previous === null) document.documentElement.removeAttribute("dir");
+    else document.documentElement.setAttribute("dir", previous);
+  }
+});
+
 test("Home and End land on the ends that can take focus", async () => {
   const screen = await render(SegmentedControl, { label: "Access", options, value: "ask" });
   const ask = screen.getByRole("radio", { name: "Ask" });
