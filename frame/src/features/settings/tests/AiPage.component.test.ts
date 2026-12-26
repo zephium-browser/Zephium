@@ -351,3 +351,32 @@ test("a custom server is asked for its models once per address, even when it has
   await expect.poll(() => native.more.mock.calls.length).toBe(2);
   screen.unmount();
 });
+
+test("a failed model list can be retried in Settings without saving a choice", async () => {
+  const saved = models({});
+  const pending = deferred<typeof saved>();
+  native.read
+    .mockReset()
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({ ...saved, profile: "other" })
+    .mockReturnValueOnce(pending.promise);
+  native.choose.mockClear();
+  const screen = await render(AiPage);
+  try {
+    const retry = screen.getByRole("button", { name: "Try again", exact: true });
+    await expect.element(retry).toBeEnabled();
+    await retry.click();
+    await expect.poll(() => native.read.mock.calls.length).toBe(2);
+    await expect.element(retry).toBeEnabled();
+    await retry.click();
+    await expect.element(retry).toBeDisabled();
+    pending.resolve(saved);
+    await expect.element(screen.getByRole("button", { name: "Set up", exact: true })).toBeVisible();
+    await expect.element(retry).not.toBeInTheDocument();
+    expect(native.read).toHaveBeenCalledTimes(3);
+    expect(native.choose).not.toHaveBeenCalled();
+  } finally {
+    pending.resolve(saved);
+    await screen.unmount();
+  }
+});

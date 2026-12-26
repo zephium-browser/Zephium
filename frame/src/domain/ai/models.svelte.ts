@@ -22,6 +22,7 @@ const KEY_TIMEOUT = 20000;
 export class ModelsSession {
   models = $state.raw<WorkModelsV1 | null>(null);
   unavailable = $state(false);
+  reading = $state(false);
   /** The action in flight, such as `key:anthropic` or `choose:lead`. */
   busy = $state<string | null>(null);
   /** What the last action could not do, with the action it belongs to. */
@@ -35,7 +36,6 @@ export class ModelsSession {
   private listed: string | null = null;
   private readSequence = 0;
   private readPending = false;
-  private reading = false;
   private active = false;
   private generation = 0;
   private stop: (() => void) | null = null;
@@ -54,6 +54,11 @@ export class ModelsSession {
       return;
     }
     this.stop = stop;
+    await this.read();
+  }
+
+  async retry() {
+    if (!this.active || !this.unavailable || this.models || this.reading || this.busy) return;
     await this.read();
   }
 

@@ -95,3 +95,30 @@ test("an identical answer keeps the same object, so nothing downstream runs agai
   expect(session.models).toBe(first);
   session.dispose();
 });
+
+test("retrying the model list shares the current read and ignores a disposed profile", async () => {
+  const saved = answer();
+  let resolve!: (value: typeof saved) => void;
+  const pending = new Promise<typeof saved>((done) => (resolve = done));
+  const read = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(pending);
+  host.read = read;
+  const session = new ModelsSession(profile);
+  try {
+    await session.start();
+    expect(session.unavailable).toBe(true);
+    const retry = session.retry();
+    await session.retry();
+    expect(session.reading).toBe(true);
+    expect(read).toHaveBeenCalledTimes(2);
+    session.dispose();
+    resolve(saved);
+    await retry;
+    await session.retry();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(session.models).toBeNull();
+    expect(session.reading).toBe(false);
+  } finally {
+    resolve(saved);
+    session.dispose();
+  }
+});

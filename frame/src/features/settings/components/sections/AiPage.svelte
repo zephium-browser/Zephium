@@ -93,7 +93,13 @@
 </script>
 
 {#if !profile || profile.kind === "incognito"}<p class="ai-note">{m.work_regular_profile()}</p>
-{:else if session?.unavailable && !models}<p class="ai-note" role="alert">{m.ai_unavailable()}</p>
+{:else if session?.unavailable && !models}
+  <div class="ai-note" role="alert">
+    {m.ai_unavailable()}
+    <Button size="compact" pending={session.reading} onclick={() => void session?.retry()}
+      >{m.surface_retry()}</Button
+    >
+  </div>
 {:else}
   {#if !anyUsable}<p class="ai-note">{m.ai_byok_start()}</p>{/if}
 
