@@ -89,9 +89,11 @@ Prettier, Knip and unit tests. Build precedes emitted-style checks.
 See [frontend ownership and testing](docs/frontend.md).
 
 Browser-component tests are separate. On macOS, the
-[component workflow](.github/workflows/components.yml) installs WebKit and runs
-`pnpm --dir frame run test:component --retry=1 --shard=1/8`, repeated for shards
-2 through 8. Its setup is:
+[component workflow](.github/workflows/components.yml) runs two batches per job,
+each in a fresh WebKit session. Job `n` runs batches `n` and `n + 8`. For
+example, job 1 runs `pnpm --dir frame run test:component --retry=1 --shard=1/16`
+then `pnpm --dir frame run test:component --retry=1 --shard=9/16`. Run the
+following setup once before reproducing either batch locally.
 
 ```sh
 pnpm --dir frame run i18n
