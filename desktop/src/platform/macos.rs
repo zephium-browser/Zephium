@@ -413,6 +413,12 @@ pub fn window_content_size(window: &WebviewWindow) -> Option<zephium_core::geome
     ))
 }
 
+// WebKit holds the UI delegate weakly. The registry must retain the exact
+// object handling permission requests for this view.
+fn delegate_matches<T>(expected: &T, installed: Option<&T>) -> bool {
+    installed.is_some_and(|actual| std::ptr::eq(actual, expected))
+}
+
 pub fn harden_privileged(window: &WebviewWindow) -> bool {
     let installed = Arc::new(AtomicU64::new(0));
     let completed = installed.clone();
@@ -455,8 +461,17 @@ pub fn harden_privileged(window: &WebviewWindow) -> bool {
             return;
         }
         let delegate = PrivilegedUIDelegate::new(mtm);
-        unsafe {
-            webkit.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        let expected = ProtocolObject::from_ref(&*delegate);
+        // SAFETY: the live view and delegate are held on the main thread.
+        let installed = unsafe {
+            webkit.setUIDelegate(Some(expected));
+            webkit.UIDelegate()
+        };
+        if !delegate_matches(expected, installed.as_deref()) {
+            crate::write_diagnostic(format_args!(
+                "security: privileged WKWebView UI delegate verification failed"
+            ));
+            return;
         }
         PRIVILEGED_UI_DELEGATES.with(|delegates| {
             delegates.borrow_mut().push(PrivilegedDelegateState {
@@ -1010,6 +1025,15 @@ mod tests {
     #[test]
     fn privileged_ui_delegate_class_registers() {
         let _ = <PrivilegedUIDelegate as objc2::ClassType>::class();
+    }
+
+    #[test]
+    fn privileged_ui_delegate_must_be_the_registered_instance() {
+        let expected = 1;
+        let other = 1;
+        assert!(delegate_matches(&expected, Some(&expected)));
+        assert!(!delegate_matches(&expected, None));
+        assert!(!delegate_matches(&expected, Some(&other)));
     }
 
     #[test]
