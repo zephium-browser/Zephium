@@ -140,6 +140,7 @@ const MAX_CRITICAL_LIFECYCLE_FACTS: usize = zephium_core::session::MAX_SESSION_I
     + zephium_core::extensions::MAX_PENDING_EXTENSION_BROWSER_REQUESTS
     + zephium_core::permissions::MAX_PENDING_PAGE_PERMISSION_REQUESTS
     + 6 // Includes the single preview capture and replaceable memory-pressure and guide-cleanup facts.
+    + 1
     + cfg!(feature = "work-execution") as usize;
 const COMMAND_QUEUE_CAPACITY: usize = NORMAL_COMMAND_CAPACITY + MAX_CRITICAL_LIFECYCLE_FACTS + 1;
 const LIFECYCLE_COMMAND_CAPACITY: usize = COMMAND_QUEUE_CAPACITY - 1;
@@ -271,6 +272,7 @@ enum RecoveryKey {
     Fullscreen(ItemId),
     RuntimeRestart,
     MemoryPressure,
+    WindowSize,
     SidebarGuideEnd,
     Url(ItemId),
     Presentation(ItemId),
@@ -300,6 +302,7 @@ fn recovery_key(command: &Command) -> Option<RecoveryKey> {
         }
         Command::Engine(EngineEvent::RuntimeRestartRequired) => Some(RecoveryKey::RuntimeRestart),
         Command::SetMemoryPressure(_) => Some(RecoveryKey::MemoryPressure),
+        Command::SetWindowSize(_) => Some(RecoveryKey::WindowSize),
         Command::SidebarResizeGuide(None) => Some(RecoveryKey::SidebarGuideEnd),
         Command::Engine(EngineEvent::UrlChanged { id, .. }) => Some(RecoveryKey::Url(*id)),
         Command::Engine(
@@ -1296,7 +1299,7 @@ fn enqueue(
         // back. This preserves its ordering relative to intervening commands
         // while preventing a page from crowding out a renderer-death or final
         // source update with repeated callbacks for one tab.
-        if critical {
+        if critical && !matches!(command, Command::SetWindowSize(_)) {
             if let Some(key) = recovery_key(&command) {
                 if let Some(index) = commands
                     .iter()
@@ -1323,9 +1326,6 @@ fn enqueue(
     Ok(())
 }
 
-/// Native state transitions whose loss can leave Rust believing a destroyed
-/// or failed view is still live. They receive reserved admission and may
-/// displace older presentation facts at the absolute lifecycle ceiling.
 fn command_is_critical(command: &Command) -> bool {
     #[cfg(feature = "work-execution")]
     if matches!(command, Command::WorkWake) {
@@ -1339,6 +1339,7 @@ fn command_is_critical(command: &Command) -> bool {
             | Command::SetChromeModal(false)
             | Command::BlockerReady(_)
             | Command::SetMemoryPressure(_)
+            | Command::SetWindowSize(_)
             | Command::SidebarResizeGuide(None)
             | Command::BlockerStoreReady(_)
             | Command::ProfileDeletionReady(_)

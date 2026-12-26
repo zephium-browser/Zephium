@@ -7,6 +7,9 @@ mod menus;
 mod pointer;
 #[path = "windows_renderer.rs"]
 pub(crate) mod renderer;
+#[path = "windows_scale.rs"]
+mod scale;
+pub use scale::{content_size, frame_scale_factor, watch_window_scale};
 #[path = "windows_sidebar_edge.rs"]
 mod sidebar_edge;
 use std::path::Path;
@@ -22,7 +25,6 @@ use zephium_app::{
     ChromePresentation, ChromePresentationCallback, ChromePresentationDispatch, PresentationChrome,
     SharedChrome,
 };
-use zephium_core::geometry::Size;
 use zephium_core::ports::chrome::{Chrome, ChromeFrame};
 use zephium_engine::MainThreadDispatch;
 
@@ -918,10 +920,6 @@ impl PresentationChrome for ChromeAdapter {
     ) -> ChromePresentationDispatch {
         crate::mini::apply_presentation(self.window.app_handle(), window, presentation, done)
     }
-}
-
-pub fn content_size(_window: &WebviewWindow) -> Option<Size> {
-    None
 }
 
 #[cfg(test)]
