@@ -14,6 +14,7 @@
     spaces,
     active,
     open = true,
+    ctrl,
     onchoose,
     making = false,
     failed = false,
@@ -24,8 +25,8 @@
   }: {
     spaces: SpaceView[];
     active: string | null;
-    /** The panel is showing, which is when the keys are listened for. */
     open?: boolean;
+    ctrl: boolean;
     /** A new space was asked for and has not appeared yet. */
     making?: boolean;
     failed?: boolean;
@@ -54,33 +55,23 @@
     onfocused?.();
   });
 
-  // Holding Control names the key of every row, as a menu's alternates appear.
-  let ctrl = $state(false);
   $effect(() => {
     if (!open) {
-      ctrl = false;
       held = null;
       moved = false;
       return;
     }
-    const read = (event: KeyboardEvent) => (ctrl = event.ctrlKey);
     const lost = () => {
-      ctrl = false;
       held = null;
     };
-    window.addEventListener("keydown", read, true);
-    window.addEventListener("keyup", read, true);
     window.addEventListener("blur", lost);
     // Before a row captures the pointer it may be released anywhere in the window.
     window.addEventListener("pointerup", cancel);
     window.addEventListener("pointercancel", cancel);
     return () => {
-      window.removeEventListener("keydown", read, true);
-      window.removeEventListener("keyup", read, true);
       window.removeEventListener("blur", lost);
       window.removeEventListener("pointerup", cancel);
       window.removeEventListener("pointercancel", cancel);
-      ctrl = false;
     };
   });
 

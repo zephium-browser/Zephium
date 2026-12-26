@@ -3705,7 +3705,7 @@
   "space_theme_none": "Nenhum",
   "space_emoji_short": "Emoji",
   "space_done": "Concluído",
-  "space_new_failed": "Não foi possível criar a nova mesa. Tente novamente.",
+  "space_new_failed": "Não foi possível confirmar a criação da mesa. Confira a lista antes de tentar novamente.",
   "browse_profile_settings": "Ajustes do Perfil",
   "browse_incognito_window": "Nova janela anônima",
   "model_effort_low_hint": "Responde mais rápido",

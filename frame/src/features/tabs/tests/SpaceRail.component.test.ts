@@ -158,6 +158,17 @@ test("New Space and Edit from the stack open the column in place", async () => {
   expect(sidebar.isCompact()).toBe(false);
 });
 
+test("two commands before the picker mounts borrow the column once", async () => {
+  await rail();
+  requests.openInColumn("new");
+  requests.openInColumn("edit");
+  expect(sidebar.isCompact()).toBe(false);
+  const latest = requests.take();
+  expect(latest?.kind).toBe("edit");
+  latest?.release?.();
+  expect(sidebar.isCompact()).toBe(true);
+});
+
 test("the full flow opens the column in place and hands the rail back when it is done", async () => {
   await rail();
   expect(sidebar.isCompact()).toBe(true);
