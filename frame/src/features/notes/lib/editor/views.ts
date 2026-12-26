@@ -1,8 +1,9 @@
 import type { Node } from "@tiptap/pm/model";
 import type { NodeView, NodeViewConstructor } from "@tiptap/pm/view";
 import { lex } from "../markdown/lexer";
+import { embeddedPicture } from "$shared/lib/note-picture";
 
-type Labels = { check: string; kept: string };
+type Labels = { check: string; kept: string; image: string };
 
 /** A list item; a task carries a check in front of its text. */
 function listItem(labels: Labels): NodeViewConstructor {
@@ -127,10 +128,25 @@ function rawBlock(labels: Labels): NodeViewConstructor {
 function rawInline(labels: Labels): NodeViewConstructor {
   return (node) => {
     const dom = document.createElement("span");
-    dom.className = "note-raw-inline";
+    const source = String(node.attrs.source);
+    const picture = embeddedPicture(source);
+    const literal = () => {
+      dom.className = "note-raw-inline";
+      dom.title = labels.kept;
+      dom.textContent = source;
+    };
     dom.contentEditable = "false";
-    dom.title = labels.kept;
-    dom.textContent = String(node.attrs.source);
+    if (picture) {
+      dom.className = "note-picture";
+      const image = document.createElement("img");
+      image.alt = picture.alt || labels.image;
+      image.draggable = false;
+      image.loading = "lazy";
+      image.decoding = "async";
+      image.addEventListener("error", literal, { once: true });
+      image.src = picture.src;
+      dom.append(image);
+    } else literal();
     return { dom, ignoreMutation: () => true } satisfies NodeView;
   };
 }

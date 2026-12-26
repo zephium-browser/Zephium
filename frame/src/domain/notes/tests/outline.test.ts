@@ -52,6 +52,37 @@ test("heading emphasis preserves identifiers, long link labels and literal runs"
   expect(outline("# [Guide](https://example.test/" + "a".repeat(800) + ")").heading).toBe("Guide");
 });
 
+test("live titles and previews keep the words after inline pictures", () => {
+  const png = "data:image/png;base64," + "A".repeat(32_768);
+  expect(outline(`# ![](${png})Trip\n\nSee ![map](${png}) and ![key](${png}) _here_.`)).toEqual({
+    heading: "Trip",
+    preview: "See map and key here.",
+  });
+});
+
+test("a complete image near the preview limit leaves room for the rest of the line", () => {
+  const image = "![](data:image/png;base64," + "A".repeat(684) + ")";
+  expect(outline(`# ${image}Trip planning\n\nBefore ${image}after`)).toEqual({
+    heading: "Trip planning",
+    preview: "Before after",
+  });
+});
+
+test("escaped brackets stay inside the labels of links and images", () => {
+  const url = "https://example.test/" + "x".repeat(900);
+  expect(outline(`# [a\\[b](${url})\n\n![c\\]d](${url}) after`)).toEqual({
+    heading: "a[b",
+    preview: "c]d after",
+  });
+  expect(outline("[a\\[b](short) and ![c\\]d](pic.png)").preview).toBe("a[b and c]d");
+});
+
+test("a missing closing parenthesis leaves the Markdown as text", () => {
+  expect(outline("![photo](unfinished" + "a".repeat(800)).preview).toMatch(
+    /^!\[photo\]\(unfinished/u,
+  );
+});
+
 test("the preview can close emphasis beyond its cleanup limit", () => {
   const body = "a".repeat(719);
   const preview = (text: string) => outline("# Title\n\n" + text).preview;
@@ -59,6 +90,13 @@ test("the preview can close emphasis beyond its cleanup limit", () => {
   expect(preview("__" + body + "__")).toBe("a".repeat(180) + "…");
   expect(preview("_" + body)).toBe("_" + "a".repeat(179) + "…");
   expect(preview("_" + body + "_id")).toBe("_" + "a".repeat(179) + "…");
+});
+
+test("an empty heading stays out of the preview and a literal hash stays in the title", () => {
+  expect(outline("#\n\nCaption")).toEqual({ heading: null, preview: "Caption" });
+  expect(outline("######\r\n\r\nCaption").preview).toBe("Caption");
+  expect(outline("# Notes on C#\n\nCode").heading).toBe("Notes on C#");
+  expect(outline("# Notes on C# ###\n\nCode").heading).toBe("Notes on C#");
 });
 
 test("a setext heading underlines the title too", () => {

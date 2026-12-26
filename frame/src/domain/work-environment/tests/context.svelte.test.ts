@@ -171,6 +171,55 @@ test("attached context reads are bounded to two, use queries only, and discard l
   expect(native.call).toHaveBeenCalledTimes(3);
 });
 
+const pixel =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+test("the canvas limits note covers and clears them when the attachment list changes", async () => {
+  const { WorkEnvironmentContext } = await import("../context.svelte");
+  native.resources.mockReset().mockResolvedValue({ profile, response: { kind: "missing" } });
+  let removed = false;
+  native.notes.mockReset().mockImplementation(async (_profile: string, { id }: { id: string }) => ({
+    profile: id === "other" ? "another profile" : profile,
+    response: {
+      kind: "record",
+      record: {
+        summary: {
+          id: id === "wrong" ? "substitute" : id,
+          revision: removed && id === "0" ? "2" : "1",
+          trashed: id === "trash",
+          title: id,
+        },
+        markdown: removed && id === "0" ? "Only text" : `![${id}](${pixel})`,
+      },
+    },
+  }));
+  const context = new WorkEnvironmentContext(profile);
+  const ids = ["other", "trash", "wrong", ...Array.from({ length: 10 }, (_, i) => String(i))];
+  const attach = (resources: string[]) =>
+    context.update({
+      ...snapshot,
+      elements: resources.map((resource) => ({
+        id: `card-${resource}`,
+        area: null,
+        reference: { kind: "resource", resource },
+      })),
+    });
+  attach(ids);
+  await context.start();
+  await vi.waitFor(() => expect(context.notes.map((note) => note.title)).toEqual(ids.slice(3)));
+  expect([...context.noteCovers.keys()]).toEqual(ids.slice(3, 11));
+  expect(native.notes).toHaveBeenCalledTimes(ids.length);
+  const kept = context.noteCovers.get("1");
+  removed = true;
+  attach(ids.slice(3));
+  await vi.waitFor(() => expect(context.notes[0]?.revision).toBe("2"));
+  expect(context.noteCovers.get("1")).toBe(kept);
+  expect([...context.noteCovers.keys()]).toEqual(ids.slice(4, 12));
+  attach([]);
+  expect(context.noteCovers.size).toBe(0);
+  context.dispose();
+});
+
 test("note labels resolve only attached IDs without starting an objective", async () => {
   const { WorkEnvironmentContext } = await import("../context.svelte");
   native.call.mockReset();
@@ -193,7 +242,7 @@ test("note labels resolve only attached IDs without starting an objective", asyn
           modified_at: "1",
           path: "Saved findings.md",
         },
-        markdown: "# Saved findings\n",
+        markdown: `# Saved findings\n\n![Sketch](${pixel})\n\nDescription`,
       },
     },
   });
@@ -204,10 +253,13 @@ test("note labels resolve only attached IDs without starting an objective", asyn
   });
   await context.start();
   await vi.waitFor(() => expect(context.notes[0]?.title).toBe("Saved findings"));
+  expect(context.noteCovers.get("note")).toEqual({ src: pixel, alt: "Sketch" });
+  expect(context.notes[0]).not.toHaveProperty("src");
   expect(native.notes).toHaveBeenCalledExactlyOnceWith(profile, { kind: "get", id: "note" });
   expect(native.resources).not.toHaveBeenCalled();
   expect(native.call).not.toHaveBeenCalled();
   context.dispose();
+  expect(context.noteCovers.size).toBe(0);
 });
 
 test("an attached URL's revision is the SHA-256 Rust recomputes, and leaves with the URL", async () => {

@@ -9,6 +9,7 @@ export const canvasEvidence = Symbol("canvas-evidence");
 export const canvasFocusResult = Symbol("canvas-focus-result");
 export const canvasOpen = Symbol("canvas-open");
 export const canvasOpenLink = Symbol("canvas-open-link");
+export const canvasNoteCover = Symbol("canvas-note-cover");
 /** Opens the person's tasks over the canvas. */
 export const canvasOpenTasks = Symbol("canvas-open-tasks");
 export const canvasAreas = Symbol("canvas-areas");
