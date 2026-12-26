@@ -47,6 +47,7 @@ export class HistorySession {
 
   /** Cursor for the next page, or null once the list is exhausted. */
   private cursor: string | null = null;
+  private retryMore = false;
   private listing = 0;
   private lifetime = new AbortController();
   private searchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -90,6 +91,7 @@ export class HistorySession {
     this.query = "";
     this.range = "everything";
     this.error = null;
+    this.retryMore = false;
     this.loading = false;
     this.busy = false;
   }
@@ -124,12 +126,8 @@ export class HistorySession {
     });
     if (generation !== this.listing) return;
     this.loading = false;
-    if (!response) {
-      this.error = "unavailable";
-      return;
-    }
-    if (response.kind === "error") {
-      this.error = response.error;
+    if (!response || response.kind === "error") {
+      this.fail(response?.error ?? "unavailable", more);
       return;
     }
     if (response.kind !== "page") return;
@@ -153,7 +151,7 @@ export class HistorySession {
       await this.reload();
       return;
     }
-    this.error = response?.kind === "error" ? response.error : "unavailable";
+    this.fail(response?.kind === "error" ? response.error : "unavailable");
   }
 
   /** Removes exactly what the list is showing. */
@@ -169,12 +167,19 @@ export class HistorySession {
       await this.reload();
       return;
     }
-    this.error = response?.kind === "error" ? response.error : "unavailable";
+    this.fail(response?.kind === "error" ? response.error : "unavailable");
+  }
+
+  private fail(error: HistoryError, more = false) {
+    this.error = error;
+    this.retryMore = more;
   }
 
   retry() {
+    const more = this.retryMore && !this.exhausted;
     this.error = null;
-    void this.reload();
+    this.retryMore = false;
+    return this.reload(more);
   }
 
   private async call(call: HistoryCall) {
