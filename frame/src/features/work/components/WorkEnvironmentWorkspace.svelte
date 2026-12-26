@@ -2817,7 +2817,10 @@
             >{:else if session.delivery === "conflict" && session.viewDraft}<Button
               size="compact"
               onclick={() => void session.discardView()}>{m.work_env_discard_view()}</Button
-            >{:else if session.failure}<Button size="compact" onclick={() => void session.refresh()}
+            >{:else if session.failure}<Button
+              size="compact"
+              pending={session.loading}
+              onclick={() => void session.reloadWork(m.work_env_default_title())}
               >{m.work_env_reload()}</Button
             >{/if}
         </div>{/if}

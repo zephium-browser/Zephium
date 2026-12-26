@@ -117,6 +117,45 @@ function memory(): Storage {
   };
 }
 
+test.each([
+  ["open", false],
+  ["open", true],
+  ["reopen", false],
+  ["reopen", true],
+  ["create", false],
+  ["create", true],
+] as const)(
+  "%s does not outlive the visit while saving the view (restarted: %s)",
+  async (kind, restart) => {
+    const { WorkEnvironmentSession } = await import("../environment.svelte");
+    const opened = response({
+      kind: "environment",
+      reply: { kind: "snapshot", snapshot: snapshot() },
+    });
+    native.call.mockImplementation((_profile: string, call: WorkCallV1) =>
+      call.kind === "environment" && call.request.kind === "list" ? page() : opened,
+    );
+    const session = new WorkEnvironmentSession(profile, space);
+    try {
+      await session.start("New work");
+      native.call.mockClear();
+      const leaving =
+        kind === "create"
+          ? session.create("Other work")
+          : session.open(kind === "reopen" ? id : "other");
+      session.stopObserving();
+      if (restart) await session.start("New work");
+      expect(await leaving).toBe(false);
+      expect(session.loading).toBe(false);
+      expect(native.call.mock.calls.map(([, call]) => call.request)).toEqual(
+        restart ? [expect.objectContaining({ kind: "list" }), { kind: "open", id }] : [],
+      );
+    } finally {
+      session.dispose();
+    }
+  },
+);
+
 test("reopens persisted selection without creating an objective or a second Work", async () => {
   const { WorkEnvironmentSession } = await import("../environment.svelte");
   native.call.mockImplementation((_profile: string, call: WorkCallV1) => {
@@ -130,6 +169,112 @@ test("reopens persisted selection without creating an objective or a second Work
   expect(session.snapshot?.id).toBe(id);
   expect(native.call).toHaveBeenCalledTimes(2);
   session.dispose();
+});
+
+test.each([
+  { works: null },
+  { works: [{ id, space: "elsewhere" }] },
+  { works: [{ id: "", space, lifecycle: "active" }] },
+  { works: Array.from({ length: 33 }, () => ({ id, space })) },
+  { selected: "" },
+  { next: {} },
+])("an invalid list is not an empty space (case %#)", async (invalid) => {
+  const { WorkEnvironmentSession } = await import("../environment.svelte");
+  const opened = response({
+    kind: "environment",
+    reply: { kind: "snapshot", snapshot: snapshot() },
+  });
+  native.call
+    .mockResolvedValueOnce({
+      ...page(),
+      reply: {
+        kind: "environment",
+        reply: { kind: "page", works: [], selected: null, next: null, ...invalid },
+      },
+    })
+    .mockResolvedValueOnce(page())
+    .mockResolvedValue(opened);
+  const session = new WorkEnvironmentSession(profile, space);
+  try {
+    await session.start("New work");
+    expect(session.failure).toBe("outcome_unknown");
+    expect(session.loading).toBe(false);
+    expect(native.call).toHaveBeenCalledOnce();
+    await session.reloadWork("New work");
+    expect(session.snapshot?.id).toBe(id);
+    await session.reloadWork("New work");
+    expect(native.call.mock.calls.map(([, call]) => call.request.kind)).toEqual([
+      "list",
+      "list",
+      "open",
+      "read",
+    ]);
+  } finally {
+    session.dispose();
+  }
+});
+
+test("an incomplete first open leaves Refresh Work available", async () => {
+  const { WorkEnvironmentSession } = await import("../environment.svelte");
+  native.call
+    .mockResolvedValueOnce(page())
+    .mockResolvedValueOnce({
+      ...page(),
+      reply: {
+        kind: "environment",
+        reply: { kind: "snapshot", snapshot: { ...snapshot(), view: null } },
+      },
+    })
+    .mockResolvedValueOnce(page())
+    .mockResolvedValueOnce(
+      response({ kind: "environment", reply: { kind: "snapshot", snapshot: snapshot() } }),
+    );
+  const session = new WorkEnvironmentSession(profile, space);
+  try {
+    await session.start("New work");
+    expect(session.failure).toBe("outcome_unknown");
+    expect(session.loading).toBe(false);
+    expect(session.snapshot).toBeNull();
+    await session.reloadWork("New work");
+    expect(session.snapshot?.id).toBe(id);
+    expect(session.failure).toBeNull();
+  } finally {
+    session.dispose();
+  }
+});
+
+test("a previous visit cannot open its selection or release the next list", async () => {
+  const { WorkEnvironmentSession } = await import("../environment.svelte");
+  let first!: (value: WorkResponseV1) => void;
+  let second!: (value: WorkResponseV1) => void;
+  native.call
+    .mockReturnValueOnce(new Promise<WorkResponseV1>((resolve) => (first = resolve)))
+    .mockReturnValueOnce(new Promise<WorkResponseV1>((resolve) => (second = resolve)))
+    .mockResolvedValueOnce(
+      response({ kind: "environment", reply: { kind: "snapshot", snapshot: snapshot() } }),
+    );
+  const session = new WorkEnvironmentSession(profile, space);
+  try {
+    const before = session.start("New work");
+    await vi.waitFor(() => expect(native.call).toHaveBeenCalledOnce());
+    session.stopObserving();
+    const after = session.start("New work");
+    await vi.waitFor(() => expect(native.call).toHaveBeenCalledTimes(2));
+    first(page("stale"));
+    await before;
+    expect(session.loading).toBe(true);
+    expect(session.selected).toBeNull();
+    await session.reloadWork("New work");
+    expect(native.call).toHaveBeenCalledTimes(2);
+    second(page());
+    await after;
+    expect(session.snapshot?.id).toBe(id);
+    expect(session.loading).toBe(false);
+  } finally {
+    first(page());
+    second(page());
+    session.dispose();
+  }
 });
 
 test("creates an empty persistent environment only after a confirmed empty list", async () => {
