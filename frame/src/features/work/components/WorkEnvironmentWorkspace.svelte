@@ -177,18 +177,6 @@
   });
   // Steps read their tasks from a session of their own, whose scope never changes.
   const stepTaskSession = untrack(() => taskSession(session.profile, `work:${session.space}`));
-  onMount(() => {
-    let live = true;
-    void stepTaskSession.start().then(async () => {
-      // A lane's tasks may sit past the first page; a few pages cover a working list.
-      while (live && stepTaskSession.next && stepTaskSession.items.length < 500)
-        await stepTaskSession.reload(true);
-    });
-    return () => {
-      live = false;
-      stepTaskSession.stop();
-    };
-  });
   let objectiveSession = $state.raw<WorkSession | null>(null);
   let inspected = $state<string | null>(null);
   let lifted = $state.raw<{
@@ -1496,6 +1484,10 @@
     () => new WorkTasks(session.profile, stepTaskSession, () => stepPlans, openTask),
   );
   setContext(workTasksKey, workTasks);
+  onMount(() => {
+    void workTasks.start();
+    return () => workTasks.stop();
+  });
   // The lift asks for a site's icon as the canvas does: once per origin.
   const probedOrigins: Record<string, true> = {};
   setContext(canvasProbe, (origin: string) => {
@@ -1592,15 +1584,7 @@
   );
   /** The lift's one action for a result: Make tasks for a plan, Save as note for a document. */
   function resultAction(id: string): LiftAction | undefined {
-    const state = workTasks.state(id);
-    // Once the steps are tasks, the result's action is its note, never a spent "made" label.
-    if (state === "none" || state === "made") return noteAction(id);
-    return {
-      label: state === "making" ? m.work_making_tasks() : m.work_make_tasks(),
-      title: m.work_make_tasks_hint(),
-      disabled: state !== "ready",
-      onclick: () => void workTasks.make(id),
-    };
+    return workTasks.action(id) ?? noteAction(id);
   }
   /** A trail's command opened whole, as the run recorded it. */
   let liftRecord = $state<string | null>(null);
