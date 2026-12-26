@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { projection, snapshot } from "./environment-fixtures";
-import { environmentItems } from "../lib/project-environment";
+import { environmentItems, needView } from "../lib/project-environment";
 import { boardOf } from "../lib/board/adapter";
 test("joins exact objective and historical artifact identities without replacing originals", () => {
   // A result whose request left the canvas is a card of its own.
@@ -198,4 +198,10 @@ test("catalogue rows enrich the hub a detail read created without becoming cards
       entity: expect.objectContaining({ name: "Tower Bridge", price: "$119.99" }),
     }),
   ]);
+});
+
+test("a folder need is named by its folder on either separator", () => {
+  const target = (path: string) => needView({ kind: "allow_folder", path }).target;
+  expect(target("/Users/ana/Dev/Lunios")).toBe("Lunios");
+  expect(target("C:\\Users\\ana\\Dev\\Lunios")).toBe("Lunios");
 });

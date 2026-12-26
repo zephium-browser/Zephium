@@ -670,7 +670,7 @@ function citedSites(rows: readonly SourceRow[]) {
 const TOOLS: Record<string, string> = { gh: "GitHub", glab: "GitLab" };
 
 /** A part's need as its row says it, named the way a person names the thing. */
-function needView(need: NonNullable<RunPart["need"]>, host?: string): PartNeed {
+export function needView(need: NonNullable<RunPart["need"]>, host?: string): PartNeed {
   switch (need.kind) {
     case "sign_in":
     case "check":
@@ -681,7 +681,7 @@ function needView(need: NonNullable<RunPart["need"]>, host?: string): PartNeed {
     case "allow_folder":
       return {
         kind: need.kind,
-        target: need.path.replace(/\/+$/u, "").split("/").at(-1) || need.path,
+        target: fileName(need.path),
         address: need.path,
       };
     case "use_connection":
