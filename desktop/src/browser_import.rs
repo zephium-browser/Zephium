@@ -462,16 +462,16 @@ async fn read(
             .ok_or(ImportError::Missing)?;
         match kind {
             ImportKindView::Essentials => {
-                let sites: Vec<zephium_app::ImportedSite> =
-                    zephium_import::essentials(&locations, browser, &profile)?
-                        .into_iter()
-                        .map(|site| zephium_app::ImportedSite {
-                            url: site.url,
-                            title: site.title,
-                        })
-                        .collect();
+                let (sites, partial) = zephium_import::essentials(&locations, browser, &profile)?;
+                let sites: Vec<_> = sites
+                    .into_iter()
+                    .map(|site| zephium_app::ImportedSite {
+                        url: site.url,
+                        title: site.title,
+                    })
+                    .collect();
                 let total = u32::try_from(sites.len()).unwrap_or(u32::MAX);
-                Ok((zephium_app::ImportWork::Essentials(sites), total, false))
+                Ok((zephium_app::ImportWork::Essentials(sites), total, partial))
             }
             ImportKindView::Bookmarks => {
                 let (nodes, partial) = zephium_import::bookmarks(&locations, browser, &profile)?;
