@@ -3,8 +3,7 @@
   import { type ConnectionsSession, serverKey, serviceMark } from "$domain/connections";
   import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
-  import Menu from "$shared/ui/Menu";
-  import MoreHorizontalIcon from "@hugeicons/core-free-icons/MoreHorizontalIcon";
+  import RowOptions from "../RowOptions.svelte";
   import * as m from "$shared/i18n/messages";
   import { serverAddress } from "../../lib/connections";
   import ServerEditor from "./ServerEditor.svelte";
@@ -110,10 +109,8 @@
               ? m.connections_retry()
               : m.connections_reconnect()}</Button
           >{/if}
-        <Menu
+        <RowOptions
           label={m.connections_options({ name: server.name })}
-          triggerClass="server-row-more"
-          align="end"
           entries={[
             { kind: "item", id: "edit", label: m.connections_edit() },
             {
@@ -129,9 +126,7 @@
             else if (choice === "enable") void session.enable(row, !server.enabled);
             else void session.remove(id);
           }}
-        >
-          {#snippet trigger()}<Icon icon={MoreHorizontalIcon} size={16} />{/snippet}
-        </Menu>
+        />
       </div>
     {/if}
   </div>
@@ -254,29 +249,5 @@
     flex: none;
     align-items: center;
     gap: 4px;
-  }
-
-  :global(.server-row-more) {
-    display: grid;
-    inline-size: 28px;
-    block-size: 28px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-control-compact);
-    background: transparent;
-    color: var(--color-muted);
-    place-items: center;
-    transition: background-color var(--motion-instant) var(--ease-smooth);
-  }
-
-  :global(.server-row-more:hover),
-  :global(.server-row-more[data-state="open"]) {
-    background: var(--color-fill-hover);
-    color: var(--color-text);
-  }
-
-  :global(.server-row-more:focus-visible) {
-    outline: 2px solid var(--color-ring);
-    outline-offset: 1px;
   }
 </style>

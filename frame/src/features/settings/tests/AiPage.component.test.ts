@@ -1,5 +1,5 @@
 import "$styles/global.css";
-import { expect, test, vi } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import type { WorkLocalServerV1, WorkMoreModelsV1_Serialize } from "$shared/ipc/bindings";
@@ -55,6 +55,10 @@ vi.mock("$shared/ipc/bindings", async () => {
       error: null,
     }),
   });
+});
+
+beforeEach(() => {
+  for (const command of Object.values(native)) command.mockReset();
 });
 
 function deferred<T>() {
@@ -318,6 +322,9 @@ test("a model server already running here is one click away", async () => {
   const screen = await render(AiPage);
   await screen.getByRole("button", { name: "Use Ollama on this computer" }).click();
   expect(native.endpoint).toHaveBeenCalledWith(PROFILE, "http://localhost:11434/v1");
+  await expect
+    .element(screen.getByRole("button", { name: "Custom server key options" }))
+    .toBeEnabled();
   await expect
     .element(screen.getByText("Set OLLAMA_CONTEXT_LENGTH", { exact: false }))
     .toBeVisible();
