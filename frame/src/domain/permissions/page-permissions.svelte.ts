@@ -7,6 +7,7 @@ import type {
 import * as m from "$shared/i18n/messages";
 import { commands } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
+import { observe } from "$shared/lib/observe";
 import { operations } from "$domain/operations";
 import {
   PagePermissionPromptProjectionModel,
@@ -18,7 +19,7 @@ const SETTLEMENT_TIMEOUT_MS = 30_000;
 
 const model = new PagePermissionPromptProjectionModel();
 let state = $state.raw<PagePermissionPromptView>(model.view);
-let responding = $state(false);
+let response = $state.raw<AbortController | null>(null);
 let notice = $state<string | null>(null);
 let lifecycle = 0;
 let initialized = false;
@@ -26,7 +27,7 @@ let initializing: Promise<void> | null = null;
 let unlisten: (() => void) | null = null;
 
 export const prompt = () => state.prompt;
-export const busy = () => responding || state.prompt?.processing === true;
+export const busy = () => response !== null || state.prompt?.processing === true;
 export const failure = () => notice;
 
 function samePrompt(
@@ -40,18 +41,15 @@ function samePrompt(
   );
 }
 
-async function boundedIpc<T>(request: Promise<T>, milliseconds: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      request,
-      new Promise<T>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error("bounded privileged IPC timeout")), milliseconds);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
+function replacePrompt(view: PagePermissionPromptView) {
+  // Moving a request between the sidebar and the sheet keeps the same answer.
+  // Closing or replacing it ends observation, even if admission is still pending.
+  if (view.prompt === null || !samePrompt(state.prompt, view.prompt)) {
+    response?.abort();
+    response = null;
+    notice = null;
   }
+  state = view;
 }
 
 function dispositionMessage(disposition: OperationDisposition): string | null {
@@ -74,9 +72,7 @@ function dispositionMessage(disposition: OperationDisposition): string | null {
 async function initialize(generation: number) {
   const stop = await events.pagePermissionPromptChanged.listen((event) => {
     if (generation !== lifecycle || !model.apply(event.payload)) return;
-    state = model.view;
-    responding = false;
-    notice = null;
+    replacePrompt(model.view);
   });
   if (generation !== lifecycle) {
     stop();
@@ -109,9 +105,7 @@ export function dispose() {
   initializing = null;
   unlisten?.();
   unlisten = null;
-  state = initialPagePermissionPrompt();
-  responding = false;
-  notice = null;
+  replacePrompt(initialPagePermissionPrompt());
 }
 
 async function settle(
@@ -119,7 +113,8 @@ async function settle(
   decision: PagePermissionPromptDecisionInput,
 ): Promise<void> {
   if (!samePrompt(state.prompt, retained) || busy()) return;
-  responding = true;
+  response = new AbortController();
+  const { signal } = response;
   notice = null;
   try {
     try {
@@ -128,7 +123,12 @@ async function settle(
       // The operation ledger remains the bounded reconciliation path if its
       // listener races this foreground gesture.
     }
-    const admission = await boundedIpc(
+    if (signal.aborted) return;
+    if (state.prompt?.processing) {
+      response = null;
+      return;
+    }
+    const observed = await observe(
       commands.pagePermissionRespond(
         retained.profile_id,
         retained.item_id,
@@ -136,30 +136,39 @@ async function settle(
         decision,
       ),
       IPC_TIMEOUT_MS,
+      signal,
     );
+    if (signal.aborted) return;
+    if (observed.state !== "received") {
+      notice = m.page_permission_service_unavailable();
+      response = null;
+      return;
+    }
+    const admission = observed.value;
     if (!admission.accepted || admission.operation_id === null) {
       notice = m.page_permission_unavailable();
-      responding = false;
+      response = null;
       return;
     }
     const resolution = await operations.waitForDisposition(
       admission.operation_id,
       SETTLEMENT_TIMEOUT_MS,
+      signal,
     );
-    if (!samePrompt(state.prompt, retained)) return;
+    if (signal.aborted) return;
     if (resolution.state === "processed") {
       notice = dispositionMessage(resolution.disposition);
-      if (notice !== null) responding = false;
+      if (notice !== null) response = null;
     } else if (resolution.state === "pending") {
       notice = m.page_permission_still_applying();
     } else {
       notice = m.page_permission_unverified();
-      responding = false;
+      response = null;
     }
   } catch {
-    if (samePrompt(state.prompt, retained)) {
+    if (!signal.aborted) {
       notice = m.page_permission_service_unavailable();
-      responding = false;
+      response = null;
     }
   }
 }
