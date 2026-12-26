@@ -290,6 +290,29 @@ test("a removal cannot be resurrected by an older in-flight history page", async
   expect(session.entries).toHaveLength(0);
 });
 
+test("stopping a profile clears its folder and ignores a pending folder choice", async () => {
+  const folder = deferred();
+  const response: DownloadResponse = {
+    kind: "preferences",
+    preferences: { directory: "/work/files", directory_identity: "work", ask_destination: true },
+    site_downloads_require_confirmation: true,
+    supported: true,
+  };
+  host.call.mockResolvedValueOnce(response).mockReturnValueOnce(folder.promise);
+  const { DownloadSession } = await import("../downloads.svelte");
+  const session = new DownloadSession(profile);
+  await session.perform({ kind: "preferences" });
+  expect(session.preferences?.directory).toBe("/work/files");
+
+  const choosing = session.perform({ kind: "choose_directory" });
+  session.stop();
+  expect(session.preferences).toBeNull();
+  expect(session.siteDownloadsRequireConfirmation).toBe(false);
+  folder.resolve(response);
+  await choosing;
+  expect(session.preferences).toBeNull();
+});
+
 test("a stopped profile ignores an outstanding native response", async () => {
   const page = deferred();
   host.call.mockReturnValue(page.promise);

@@ -97,6 +97,9 @@ export class DownloadSession {
     this.stopListening?.();
     this.stopListening = null;
     this.entries = [];
+    this.preferences = null;
+    this.supported = true;
+    this.siteDownloadsRequireConfirmation = false;
     this.requestError = null;
     this.updateError = null;
     this.cleanup = { running: false, error: null };
