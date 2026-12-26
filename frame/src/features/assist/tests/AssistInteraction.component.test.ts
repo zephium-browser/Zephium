@@ -4,6 +4,7 @@ import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import type { PageAssistPickResponseV1, PageAssistStatusV1 } from "$shared/ipc/bindings";
 import { PROFILE } from "$shared/testing/work-models";
+import { loadModelPicker } from "$features/work";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import PanelStage from "./PanelStage.svelte";
 import { setTabs, tab } from "./tabs-stub.svelte";
@@ -24,6 +25,7 @@ import {
 const native = vi.hoisted(() => ({
   status: null as PageAssistStatusV1 | null,
   statusCalls: 0,
+  cancelVoice: vi.fn(async () => true),
   ask: vi.fn(async () => ({ reply: 2, fault: null })),
   stop: vi.fn(async () => true),
   focus: vi.fn(async () => true),
@@ -50,6 +52,10 @@ const native = vi.hoisted(() => ({
   surface: vi.fn(async () => true),
 }));
 
+vi.mock("$features/work", async (importOriginal) => {
+  const work = await importOriginal<typeof import("$features/work")>();
+  return { ...work, loadModelPicker: vi.fn(work.loadModelPicker) };
+});
 vi.mock("$domain/tabs", async () => ({ tabs: (await import("./tabs-stub.svelte")).tabs }));
 vi.mock("$domain/surface", () => ({ surface: { open: native.surface } }));
 vi.mock("$shared/ipc/bindings", async () => {
@@ -61,6 +67,8 @@ vi.mock("$shared/ipc/bindings", async () => {
       native.statusCalls++;
       return native.status!;
     },
+    voiceStart: async () => ({ take: 7, engine: "on_device", fault: null }),
+    voiceCancel: native.cancelVoice,
     pageAssistAsk: native.ask,
     pageAssistStop: native.stop,
     pageAssistFocus: native.focus,
@@ -130,6 +138,32 @@ test("Enter sends with the page in front; Shift+Enter only adds a line; × leave
   expect(native.ask).toHaveBeenLastCalledWith(expect.objectContaining({ attachments: [] }));
 });
 
+test("a failed picker import can be retried without losing the question", async () => {
+  const load = vi.mocked(loadModelPicker);
+  load.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline"));
+  const { screen, field, onclose } = await open(status());
+  const retry = screen.getByRole("button", { name: /Models.*Try again/u });
+  await expect.element(retry).toBeVisible();
+  await expect.element(field).toHaveFocus();
+  await field.fill("Read this page");
+  const input = field.element() as HTMLTextAreaElement;
+  input.setSelectionRange(5, 9);
+  await retry.click();
+  await expect.poll(() => load.mock.calls.length).toBe(2);
+  await expect.element(retry).toBeVisible();
+  await expect.element(field).toHaveFocus();
+  (retry.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByRole("button", { name: /Model: GPT-6 Luna/u })).toBeVisible();
+  await expect.element(field).toHaveFocus();
+  expect(field.element()).toBe(input);
+  expect(input.value).toBe("Read this page");
+  expect([input.selectionStart, input.selectionEnd]).toEqual([5, 9]);
+  expect(load).toHaveBeenCalledTimes(3);
+  expect(onclose).not.toHaveBeenCalled();
+  expect(native.ask).not.toHaveBeenCalled();
+});
+
 test("words typed while a question is on its way stay in the field", async () => {
   let accept!: (value: { reply: number; fault: null }) => void;
   native.ask.mockReturnValueOnce(new Promise((resolve) => (accept = resolve)));
@@ -155,6 +189,19 @@ test("a suggestion sends itself with the page", async () => {
       attachments: [{ kind: "page", tab: TAB }],
     }),
   );
+});
+
+test("Escape cancels dictation before it closes the panel", async () => {
+  const { screen, field, onclose } = await open(status());
+  await screen.getByRole("button", { name: "Dictate", exact: true }).click();
+  await expect.element(screen.getByRole("button", { name: "Stop and insert" })).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => native.cancelVoice.mock.calls.length).toBe(1);
+  await expect.element(field).toHaveFocus();
+  expect(onclose).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Escape}");
+  expect(onclose).toHaveBeenCalledOnce();
+  await screen.unmount();
 });
 
 test("Escape closes the panel when chrome focus is outside its content", async () => {
