@@ -32,7 +32,8 @@
         if (live) hosted = account.available && account.hosted_models !== false;
       })
       .catch(() => {});
-    if (!discovering) discovering = true;
+    server = null;
+    discovering = true;
     // Asks only this computer's own ports.
     void Promise.resolve()
       .then(() => commands.workLocalServers())
