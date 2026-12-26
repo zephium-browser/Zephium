@@ -231,6 +231,7 @@ pub enum TabAction {
     CloseOthers,
     /// Closes the open tabs listed after this one.
     CloseBelow,
+    Sleep,
 }
 
 /// Space mutations from chrome, menus and keys. The shell checks each

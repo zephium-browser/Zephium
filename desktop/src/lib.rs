@@ -4519,6 +4519,7 @@ fn execute_tab_menu_action(
     };
     match action {
         "reload" => dispatch_operation(app, &shell, Command::Reload(id)),
+        "sleep" => dispatch_operation(app, &shell, tab_action(TabAction::Sleep)),
         "close" => dispatch_operation(app, &shell, Command::Close(id)),
         "duplicate" => dispatch_operation(app, &shell, tab_action(TabAction::Duplicate)),
         "bookmark" => dispatch_operation(app, &shell, tab_action(TabAction::Bookmark)),
@@ -6731,7 +6732,7 @@ const BOOKMARK_MENU_ACTION_IDS: [&str; 6] = [
     "bookmarkmenu.removeFolder",
 ];
 
-const TAB_MENU_ACTION_IDS: [&str; 14] = [
+const TAB_MENU_ACTION_IDS: [&str; 15] = [
     "tabmenu.reload",
     "tabmenu.duplicate",
     "tabmenu.copyLink",
@@ -6746,6 +6747,7 @@ const TAB_MENU_ACTION_IDS: [&str; 14] = [
     "tabmenu.unmute",
     "tabmenu.stopCapture",
     "tabmenu.clearSiteData",
+    "tabmenu.sleep",
 ];
 const TAB_MENU_CLEAR_SITE_DATA: usize = 13;
 
@@ -6942,6 +6944,7 @@ fn build_tab_menu(
             .build(handle)
     };
     let reload = item(0, "Refresh", true)?;
+    let sleep = item(14, "Sleep Tab", context.page)?;
     let duplicate = item(1, "Duplicate Tab", context.page)?;
     let copy_link = item(2, "Copy Link", context.page)?;
     let bookmark = item(3, "Bookmark Tab", context.page)?;
@@ -6990,6 +6993,7 @@ fn build_tab_menu(
         &first,
         &keep,
         &split,
+        &sleep,
     ];
     if let Some(move_to) = &move_to {
         items.push(move_to);
@@ -9716,7 +9720,8 @@ mod tests {
                 "tabmenu.mute",
                 "tabmenu.unmute",
                 "tabmenu.stopCapture",
-                "tabmenu.clearSiteData"
+                "tabmenu.clearSiteData",
+                "tabmenu.sleep"
             ]
         );
         assert_eq!(

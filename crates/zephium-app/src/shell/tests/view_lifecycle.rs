@@ -829,6 +829,70 @@ fn hidden_pages_with_sound_capture_or_picture_in_picture_stay_awake() {
 }
 
 #[test]
+fn manual_sleep_waits_for_a_safety_probe_and_activation_cancels_it() {
+    let (mut shell, _engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let id = active_id(&screen);
+    navigate_and_commit(&mut shell, id, "sleep.example");
+    let sleep = || Command::TabAction {
+        id,
+        action: crate::TabAction::Sleep,
+    };
+    assert_eq!(
+        shell.handle_operation(sleep()).outcome,
+        OperationOutcome::NoOp
+    );
+    shell.handle(Command::Open);
+    let active = active_id(&screen);
+    navigate_and_commit(&mut shell, active, "active.example");
+    assert!(shell.residency.discard_probes.is_empty());
+
+    assert_eq!(
+        shell.handle_operation(sleep()).outcome,
+        OperationOutcome::Deferred
+    );
+    let (candidate, probe) = first_probing_discard(&shell);
+    assert_eq!(candidate, id);
+    assert!(shell.items.tab(id).unwrap().has_view());
+
+    shell.handle(Command::Activate(id));
+    shell.handle(Command::Engine(EngineEvent::DiscardSafety {
+        id,
+        probe,
+        can_discard: true,
+    }));
+    assert!(shell.residency.discard_probes.is_empty());
+    assert!(shell.items.tab(id).unwrap().has_view());
+}
+
+#[test]
+fn rejected_manual_sleep_does_not_retry_after_cooldown() {
+    let (mut shell, _engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let id = active_id(&screen);
+    navigate_and_commit(&mut shell, id, "sleep.example");
+    shell.handle(Command::Open);
+    let active = active_id(&screen);
+    navigate_and_commit(&mut shell, active, "active.example");
+    shell.residency.discard_protected_until.insert(
+        id,
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+    );
+
+    assert!(!shell.request_manual_sleep(id));
+    shell.residency.discard_protected_until.remove(&id);
+    shell.handle(Command::Tick);
+    assert!(shell.residency.discard_probes.is_empty());
+
+    assert!(shell.request_manual_sleep(id));
+    assert!(!shell.request_manual_sleep(id));
+    let (candidate, probe) = first_probing_discard(&shell);
+    assert_eq!(candidate, id);
+    acknowledge_safe_discard(&mut shell, id, probe);
+    assert!(!shell.items.tab(id).unwrap().has_view());
+}
+
+#[test]
 fn idle_hidden_pages_beyond_the_warm_set_sleep_only_after_acknowledgement() {
     let (mut shell, _engine, screen) = setup();
     shell.residency.warm_view_limit = 2;
@@ -1130,6 +1194,7 @@ fn disabled_sleep_is_honored_until_critical_memory_pressure() {
         shell.residency.discard_probes.is_empty(),
         "a waiting page does not override the user's choice to keep tabs awake"
     );
+    assert!(!shell.request_manual_sleep(first));
     shell.handle(Command::SetMemoryPressure(MemoryPressure::Critical));
     // The least recently used pages are probed first, in a bounded batch.
     let Some(PendingDiscardProbe::Probing { probe, .. }) =

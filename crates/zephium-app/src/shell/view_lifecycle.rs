@@ -224,6 +224,7 @@ pub(super) struct ResidencyState {
     pub(super) discard_protected_until: std::collections::HashMap<ItemId, std::time::Instant>,
     /// While a warm spare may be waiting, the last browsing activity.
     pub(super) spare_activity: Option<std::time::Instant>,
+    manual_sleep: std::collections::HashSet<ItemId>,
 }
 
 impl Default for ResidencyState {
@@ -264,6 +265,7 @@ impl Default for ResidencyState {
             discard_probes: std::collections::HashMap::new(),
             discard_protected_until: std::collections::HashMap::new(),
             spare_activity: None,
+            manual_sleep: std::collections::HashSet::new(),
         }
     }
 }
@@ -558,6 +560,19 @@ impl Shell {
         }
     }
 
+    pub(super) fn request_manual_sleep(&mut self, id: ItemId) -> bool {
+        if self.residency.discard_probes.contains_key(&id) {
+            return false;
+        }
+        self.residency.manual_sleep.insert(id);
+        self.maintain_views();
+        let pending = self.residency.discard_probes.contains_key(&id);
+        if !pending {
+            self.residency.manual_sleep.remove(&id);
+        }
+        pending
+    }
+
     /// Only a foreground intent may wait for an acknowledged safe close. The
     /// queue is bounded by visible panes and never makes an unsafe page eligible.
     pub(super) fn wait_for_view_capacity(&mut self, id: ItemId, url: String) -> bool {
@@ -766,6 +781,9 @@ impl Shell {
         self.residency
             .last_focus
             .retain(|id, _| self.items.tab(*id).is_some());
+        self.residency
+            .manual_sleep
+            .retain(|id| self.items.tab(*id).is_some_and(TabState::has_view));
         self.residency
             .resident_since
             .retain(|id, _| self.items.tab(*id).is_some_and(TabState::has_view));
@@ -1055,6 +1073,9 @@ impl Shell {
         if self.site_kept_awake(id, false) || self.keeps_running(id) {
             return false;
         }
+        if self.residency.sleeping && self.residency.manual_sleep.contains(&id) {
+            return true;
+        }
         if self.discard_is_urgent(live_count) {
             return true;
         }
@@ -1124,9 +1145,11 @@ impl Shell {
             id,
             std::time::Instant::now() + self.residency.discard_protected_retry,
         );
+        self.residency.manual_sleep.remove(&id);
     }
 
     pub(super) fn cancel_discard_probe(&mut self, id: ItemId) {
+        self.residency.manual_sleep.remove(&id);
         match self.residency.discard_probes.get_mut(&id) {
             Some(PendingDiscardProbe::Closing {
                 probe, recreate, ..
@@ -1196,6 +1219,7 @@ impl Shell {
             || !self.candidate_is_still_discardable(id, &committed_url)
         {
             self.residency.discard_probes.remove(&id);
+            self.residency.manual_sleep.remove(&id);
             if !can_discard || deadline <= std::time::Instant::now() {
                 self.protect_discard_candidate(id);
             }
@@ -1380,6 +1404,7 @@ impl Shell {
         self.residency.resident_since.remove(&id);
         self.residency.inactive_since.remove(&id);
         self.residency.suspend_refused.remove(&id);
+        self.residency.manual_sleep.remove(&id);
         self.forget_view_protection(id);
     }
 

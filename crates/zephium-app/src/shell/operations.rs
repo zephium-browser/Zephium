@@ -176,6 +176,18 @@ impl Shell {
             TabAction::Bookmark => self.operation_bookmark_page(Some(id)),
             TabAction::CloseOthers => self.operation_close_around(id, false),
             TabAction::CloseBelow => self.operation_close_around(id, true),
+            TabAction::Sleep => self.operation_sleep_tab(id),
+        }
+    }
+
+    fn operation_sleep_tab(&mut self, id: ItemId) -> OperationDisposition {
+        if self.request_manual_sleep(id) {
+            operation_result(
+                OperationOutcome::Deferred,
+                OperationReason::DiscardCompletionPending,
+            )
+        } else {
+            operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged)
         }
     }
 
