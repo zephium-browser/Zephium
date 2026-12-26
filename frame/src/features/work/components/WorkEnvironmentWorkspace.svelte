@@ -848,8 +848,6 @@
     return () => window.removeEventListener("zephium:work-tool", toolAsked);
   });
   let attachKind = $state<AttachKind>("tabs");
-  // Reopening the panel or swapping toolbars mounts a new form, even for the same kind.
-  const attachmentForm = $derived({ panel, kind: attachKind, aiEnabled });
   let objectivePending = $state(false);
   let composerElement = $state<HTMLElement>();
   let composerSurface = $state<HTMLElement>();
@@ -2070,9 +2068,9 @@
     return current();
   }
   async function closeAfterPlacement(placement: Promise<boolean>) {
-    const form = attachmentForm;
+    const form = pickerScope;
     const placed = await placement;
-    if (placed && form === attachmentForm) panel = null;
+    if (placed && form === pickerScope) panel = null;
     return placed;
   }
   let creatingNote = $state(false);
@@ -2092,10 +2090,11 @@
         return;
       }
       panel = null;
+      const afterClose = pickerScope;
       const reference = { kind: "resource" as const, resource: id };
       if (!(await placing.place(reference, "note", clearSpot(null, NOTE_SIZE))) || !here()) return;
       const element = session.snapshot ? elementFor(session.snapshot, reference) : undefined;
-      if (element) lift(element.id);
+      if (element && afterClose === pickerScope && !pane && !lifted && !takeover) lift(element.id);
     } finally {
       creatingNote = false;
     }
@@ -2220,9 +2219,9 @@
     event.preventDefault();
   }
   /** One of the person's own notes, placed on the canvas as it is. */
-  async function placeNote(id: string) {
+  function placeNote(id: string) {
     const reference = { kind: "resource" as const, resource: id };
-    if (await placing.place(reference, "note", clearSpot(null, NOTE_SIZE))) panel = null;
+    return closeAfterPlacement(placing.place(reference, "note", clearSpot(null, NOTE_SIZE)));
   }
   /** The work this canvas is already talking to, if its request card is here. */
   const runningObjective = $derived(
