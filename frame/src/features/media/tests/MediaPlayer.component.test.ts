@@ -129,6 +129,69 @@ test("without engine mute the player offers none", async () => {
   expect(screen.container.querySelector('[aria-label="Mute tab"]')).toBeNull();
 });
 
+async function timeline() {
+  const screen = await render(MediaPlayer);
+  emitNativeEvent("mediaPlayerChanged", view({ playing: false }));
+  await screen.getByRole("region", { name: "Now playing" }).hover();
+  const slider = screen.getByRole("slider", { name: "Playback position" });
+  const input = slider.element() as HTMLInputElement;
+  function seek(seconds: number) {
+    input.value = String(seconds);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  return { slider, input, seek };
+}
+
+test.each(["rejected", "no_op", "failed"])(
+  "a seek that was not dispatched (%s) restores the page position",
+  async (outcome) => {
+    const { slider, input, seek } = await timeline();
+    native.settle.mockResolvedValueOnce(
+      outcome === "failed" ? { outcome, reason: "transport" } : { outcome, disposition: null },
+    );
+    seek(150);
+    expect(native.player).toHaveBeenCalledExactlyOnceWith("tab-1", { kind: "seek", seconds: 150 });
+    await expect.poll(() => input.value).toBe("65");
+    await expect.element(slider).toHaveAttribute("aria-valuetext", "1:05 of 3:20");
+  },
+);
+
+test("a late refusal cannot undo the next seek, but a page report replaces it", async () => {
+  const { slider, input, seek } = await timeline();
+  let refuse!: () => void;
+  native.settle.mockReturnValueOnce(
+    new Promise((resolve) => {
+      refuse = () => resolve({ outcome: "rejected", disposition: null });
+    }),
+  );
+  seek(80);
+  seek(120);
+  await expect.element(slider).toHaveAttribute("aria-valuetext", "2:00 of 3:20");
+  refuse();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(input.value).toBe("120");
+  emitNativeEvent("mediaPlayerChanged", view({ playing: false, position: 119 }));
+  await expect.element(slider).toHaveAttribute("aria-valuetext", "1:59 of 3:20");
+  expect(input.value).toBe("119");
+});
+
+test("a scheduled seek cannot hold a silent page at the requested time forever", async () => {
+  const { input, seek } = await timeline();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    seek(150);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(input.getAttribute("aria-valuetext")).toBe("2:30 of 3:20");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(input.value).toBe("65");
+    expect(input.getAttribute("aria-valuetext")).toBe("1:05 of 3:20");
+    expect(native.player).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("the card sits flush with the column's edges, which the window already insets", async () => {
   const screen = await render(MediaPlayer);
   emitNativeEvent("mediaPlayerChanged", view());

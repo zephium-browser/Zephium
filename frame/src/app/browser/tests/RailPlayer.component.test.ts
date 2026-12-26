@@ -137,32 +137,41 @@ test("a player with nothing played has no ring fill, not a dot, and a live one h
   await expect.poll(() => screen.container.querySelectorAll(".media-ring circle").length).toBe(1);
 });
 
-test("with kept sites it stands a gap above them, and the profile a gap below the rule", async () => {
+let projection = 1000;
+
+async function railWithTab(section: "favorites" | "today") {
   await page.viewport(900, 640);
   await paint();
-  const { query } = await rail();
+  await surface.init();
+  await tabs.init();
+  const tab = tabFixture({
+    projection_revision: revision(++projection),
+    url: "https://night.example/",
+  });
+  emitNativeEvent("itemsChanged", {
+    projection_revision: revision(++projection),
+    profile: { id: "p", name: "Personal", kind: "default" },
+    spaces: [],
+    active_space_id: null,
+    nodes: [{ id: tab.id, parent_id: null, section, kind: { type: "tab", tab_id: tab.id } }],
+    tabs: [tab],
+    active: tab.id,
+    split_group: null,
+  });
+  return rail();
+}
+
+test("with kept sites it stands a gap above them, and the profile a gap below the rule", async () => {
+  const { query } = await railWithTab("favorites");
   const disc = query(".media-disc");
+  expect(query<HTMLElement>(".rail-sites").hidden).toBe(false);
   expect(box(query(".rail-sites")).top - box(disc).bottom).toBe(8);
   const rule = query(".dock-rule");
   expect(box(query(".shelf .case")).top - box(rule).bottom).toBe(8);
 });
 
 test("with none kept it stands one gap above the rule, as the profile does below it", async () => {
-  await page.viewport(900, 640);
-  await surface.init();
-  await tabs.init();
-  const tab = tabFixture({ projection_revision: revision(1001), url: "https://night.example/" });
-  emitNativeEvent("itemsChanged", {
-    projection_revision: revision(1002),
-    profile: { id: "p", name: "Personal", kind: "default" },
-    spaces: [],
-    active_space_id: null,
-    nodes: [],
-    tabs: [tab],
-    active: tab.id,
-    split_group: null,
-  });
-  const { query } = await rail();
+  const { query } = await railWithTab("today");
   const disc = query(".media-disc");
   const rule = query(".dock-rule");
   const profile = query(".shelf .case");

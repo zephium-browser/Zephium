@@ -61,16 +61,22 @@ export function dispose() {
   held = null;
 }
 
-function act(action: MediaPlayerAction) {
+async function act(action: MediaPlayerAction) {
   const id = held?.view.tab_id;
-  if (id) void settle(commands.mediaPlayer(id, action));
+  if (!id) return false;
+  try {
+    const { outcome } = await settle(commands.mediaPlayer(id, action));
+    return outcome === "applied" || outcome === "deferred";
+  } catch {
+    return false;
+  }
 }
 
-export const play = () => act({ kind: "play" });
-export const pause = () => act({ kind: "pause" });
+export const play = () => void act({ kind: "play" });
+export const pause = () => void act({ kind: "pause" });
 export const seek = (seconds: number) => act({ kind: "seek", seconds });
-export const pictureInPicture = () => act({ kind: "picture_in_picture" });
+export const pictureInPicture = () => void act({ kind: "picture_in_picture" });
 /** Puts the player away until its tab plays something else. */
-export const close = () => act({ kind: "close" });
+export const close = () => void act({ kind: "close" });
 /** Brings the player's tab to front, in its own space. */
-export const show = () => act({ kind: "show" });
+export const show = () => void act({ kind: "show" });
