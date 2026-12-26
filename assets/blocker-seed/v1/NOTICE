@@ -20,50 +20,50 @@ Upstream terms: https://github.com/uBlockOrigin/uAssets/blob/master/LICENSE
 
 EasyList
 Source: https://easylist.to/easylist/easylist.txt
-Version: 202611172310
-Commit: c048351de4db4d9c150c383547944c883e6f4342
-Raw SHA-256: 673aa2319c5d12b113d0f79bf4ff9b6403c9fc118fa7ba537e903d153fe20c57
+Version: 202612261623
+Commit: 00fdef38245168c0908cb5c3dde84554bcc2de72
+Raw SHA-256: 410f3963f4cc880479294e1cda15c0c3118b1f6c934a50167f4ef339f1d3898c
 
 EasyPrivacy
 Source: https://easylist.to/easylist/easyprivacy.txt
-Version: 202611172316
-Commit: e114301d1544c34a15da2cacc0b847d872253785
-Raw SHA-256: ce6bb53f23c9286d2f367cbe7ee811c15becd6e2623814abbf4eadb85b970e25
+Version: 202612261623
+Commit: 00fdef38245168c0908cb5c3dde84554bcc2de72
+Raw SHA-256: 8e5fabd2a770c1aea832c43496047471a82ff3080b646e348337f34a6abe1f6c
 
 uBlock filters
 Source: https://ublockorigin.github.io/uAssets/filters/filters.min.txt
-Version: 202611171221
-Raw SHA-256: f8853b2a9a2239dcf8a54fbf8a81a8249ba70db9cfb5df76c302981125420c3d
+Version: 202612261628
+Raw SHA-256: d970bdd3fb9ebd8a6082cb57b7493d2d25c532f9b3909c1e06a7df887650071e
 
 uBlock₀ filters – Quick fixes
 Source: https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt
-Version: 202611170241
-Raw SHA-256: 05936a55c12c64dd54df4e343eb3577cb1cc10f3bf65fba0ef39b820e0bcfd43
+Version: 202612261520
+Raw SHA-256: 7ecb8f5b20e50a422f0e4efbc8d920d38acab7ab3d22dc7ed9201ec0cab68980
 
 uBlock filters – Link shorteners
 Source: https://ublockorigin.github.io/uAssets/filters/ubo-link-shorteners.txt
-Version: 202611160104
-Raw SHA-256: 8a53124da6ff2282e7c1cb51a78e417ba232f04b3e7d401b6ac5ee33ca308332
+Version: 202612261516
+Raw SHA-256: d2d9984123463f898149306b1d7df11c58539a05b59c20144471bc551b466e9d
 
 uBlock filters – Privacy
 Source: https://ublockorigin.github.io/uAssets/filters/privacy.min.txt
-Version: 202611160504
-Raw SHA-256: 34661b5159bae7d4b3a5f10fa46ce563fb86b9e911f4df561277f0f1f9df3b65
+Version: 202612260706
+Raw SHA-256: 5f14658359f4b40c54c0080d7f22736de53292ac5d9120e1a606344b3287360c
 
 uBlock filters – Resource abuse
 Source: https://ublockorigin.github.io/uAssets/filters/resource-abuse.txt
-Version: 202610020529
-Raw SHA-256: e77991b337dad1ef43ea181b36504fc9ff9bfa549eb2b9a9aec47181339e8584
+Version: 202611192008
+Raw SHA-256: 0e019a26fb36f94a617f2c6e30e671b5092face67ecc9f575beae4c6cb9cfcb1
 
 uBlock filters – Unbreak
 Source: https://ublockorigin.github.io/uAssets/filters/unbreak.min.txt
-Version: 202611160325
-Raw SHA-256: 6ba6d2f146afc25c46f0911567f3038ed94e03d03c9bd0a1805acc2c52bcdb2d
+Version: 202612261126
+Raw SHA-256: d551c53c6ca9e4d3643be750978fbc2976bd8ba435757d3fb2b2b47c20ffece9
 
 uBlock filters – Badware risks
 Source: https://ublockorigin.github.io/uAssets/filters/badware.min.txt
-Version: 202611160536
-Raw SHA-256: efdaff62b66704b7e7534c6aaf3debe37f0603770d16b2b88f73e5be9e0d6483
+Version: 202612261129
+Raw SHA-256: ba4dd22128a168ee3d1f9f52a2b18d79e0ebcfbeada55b6740c2c022ca398043
 
 The upstream authors do not endorse Zephium. Release engineering must regenerate
 and verify this record with `cargo xtask update-blocker-seed` whenever a
