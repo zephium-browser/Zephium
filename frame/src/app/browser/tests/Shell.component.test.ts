@@ -107,12 +107,15 @@ test("Settings takes the whole column and returns to the same web tab", async ()
   const screen = await render(Shell);
   emitNativeEvent("uiCommand", "browser.settings");
   expect(screen.container.querySelector('[data-zephium-surface="settings"]')).not.toBeNull();
-  expect(screen.container.querySelector(".settings-sidebar-navigation")).not.toBeNull();
   // Settings is the column's only content: no tab rail beside it.
   expect(screen.container.querySelector(`[data-zephium-tab-id="${tab.id}"]`)).toBeNull();
+  await expect
+    .poll(() => screen.container.querySelector(".settings-sidebar-navigation"))
+    .not.toBeNull();
   expect(screen.container.querySelector("aside")!.style.width).not.toBe("56px");
   emitNativeEvent("browserReturn", { ...items, projection_revision: revision(42) });
   expect(screen.container.querySelector('[data-zephium-surface="browse"]')).not.toBeNull();
+  expect(screen.container.querySelector(".settings-sidebar-navigation")).toBeNull();
   const tabRows = () => screen.container.querySelectorAll(`[data-zephium-tab-id="${tab.id}"]`);
   await expect.poll(() => tabRows().length).toBe(1);
   const rows = tabRows();
