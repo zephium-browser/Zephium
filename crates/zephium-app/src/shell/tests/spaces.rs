@@ -595,3 +595,32 @@ fn imported_essentials_keep_the_admitted_space_after_switching() {
     assert_eq!(essentials_of(&shell, studio).len(), 2);
     assert!(essentials_of(&shell, home).is_empty());
 }
+
+#[test]
+fn space_steps_accumulate_while_browser_return_is_pending() {
+    let (mut shell, _engine, chrome, screen) = setup_with_async_chrome();
+    shell.handle(Command::Bootstrap);
+    let home = current(&shell);
+    let music = create(&mut shell, "Music", SpaceLook::default());
+    let studio = create(&mut shell, "Studio", SpaceLook::default());
+    space_op(&mut shell, SpaceCommand::Switch(home));
+    let page = active_id(&screen);
+    navigate_and_commit(&mut shell, page, "example.com");
+    shell.handle(Command::ShowBrowserPage(Some(crate::BrowserPage::Settings)));
+
+    for (step, target) in [(1, music), (1, studio), (-1, music), (1, studio)] {
+        let result = space_op(&mut shell, SpaceCommand::Step(step));
+        assert_eq!(result.outcome, OperationOutcome::Deferred);
+        assert_eq!(current(&shell), home);
+        let Some(Command::Space(command)) = shell.browser_after_return.as_deref() else {
+            panic!("expected a queued space switch");
+        };
+        assert!(matches!(command.as_ref(), SpaceCommand::Switch(id) if *id == target));
+    }
+
+    let (revision, _) = chrome.complete_browser_return(true);
+    shell.browser_chrome_restored(revision, true);
+    assert_eq!(current(&shell), studio);
+    assert_eq!(shell.active_browser_page(), None);
+    assert!(shell.browser_after_return.is_none());
+}
