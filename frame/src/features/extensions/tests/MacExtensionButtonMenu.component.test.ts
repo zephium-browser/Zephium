@@ -32,7 +32,7 @@ vi.mock("$domain/webext", () => ({
   webext: {
     byInstall: (install: string) =>
       native.catalogReady && install === action.runtime.install_id ? extension : null,
-    pinnedCount: () => 1,
+    isPinning: () => false,
     requestRemoval: native.requestRemoval,
   },
 }));
