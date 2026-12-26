@@ -178,7 +178,12 @@ impl Shell {
         profile: ProfileId,
     ) -> Option<session::SessionState> {
         let candidate = self.profiles.get(profile)?;
+        let regular = self
+            .private
+            .as_ref()
+            .and_then(|session| session.regular_scope());
         if !self.bootstrapped
+            || regular.is_some_and(|(owner, _)| owner == profile)
             || candidate.kind != ProfileKind::Named
             || self
                 .windows
@@ -194,14 +199,14 @@ impl Shell {
             return None;
         }
 
-        let window = self.windows.focused();
+        let (space, active, splits) = self.persisted_scope();
         let mut filtered = session::snapshot_with_recently_closed(
             &self.profiles,
             &self.spaces,
             &self.items,
-            window.map(|window| window.space),
-            window.and_then(|window| window.active),
-            window.and_then(|window| window.splits.as_ref()),
+            space,
+            active,
+            splits,
             &self.recently_closed,
         );
         if !filtered
