@@ -1766,25 +1766,18 @@ impl NativeWorkComposition {
             match snapshot.phase {
                 RetainedWorkPhase::Refused => {
                     trace(&refusal_line(&snapshot, intervention_origin.is_some()));
+                    let (note, stage) = refusal_reason(
+                        snapshot.refusal.map(|(cause, _)| cause),
+                        snapshot.persistence_failure,
+                    );
                     return Ok(BrowserRun {
                         status: WorkAttemptStatus::Failed,
                         usage: Some(WorkUsage::default()),
                         artifacts: vec![],
                         intervention: None,
-                        note: Some(
-                            storage_note(&snapshot)
-                                .or_else(|| refusal_note(&snapshot))
-                                .unwrap_or("The browser was not ready for this page")
-                                .into(),
-                        ),
+                        note: Some(note.into()),
                         measurements: WorkStepMeasurementsV1 {
-                            outcome: Some(WorkPageOutcomeV1::Refused {
-                                stage: if storage_note(&snapshot).is_some() {
-                                    WorkPageFailureStageV1::Storage
-                                } else {
-                                    WorkPageFailureStageV1::Admission
-                                },
-                            }),
+                            outcome: Some(WorkPageOutcomeV1::Refused { stage }),
                             ..measure.settle(started, model_in_flight)
                         },
                         helped,
@@ -1803,7 +1796,7 @@ impl NativeWorkComposition {
                         )),
                         artifacts: vec![],
                         note: Some(
-                            storage_note(&snapshot)
+                            storage_note(snapshot.persistence_failure)
                                 .or_else(|| {
                                     construction_note(
                                         snapshot.construction_timed_out,
@@ -2329,11 +2322,12 @@ impl NativeWorkComposition {
                         "work: phase=page event=artifact_conversion_refused error={error:?}; content=redacted"
                     ));
                 }
+                let storage = storage_note(snapshot.persistence_failure);
                 let note = match disposition {
                     _ if snapshot.construction_timed_out => {
                         construction_note(true, construction_attempt, snapshot.failure)
                     }
-                    _ if storage_note(&snapshot).is_some() => storage_note(&snapshot),
+                    _ if storage.is_some() => storage,
                     _ if not_ready => Some("The browser was not ready for this page"),
                     Some(AgentWorkDisposition::Succeeded | AgentWorkDisposition::Cancelled) => None,
                     Some(AgentWorkDisposition::WaitingForHuman) if gave_up_on_person => {
@@ -2585,17 +2579,25 @@ fn redirect_note(destination: &ContextNavigationTarget) -> String {
     format!("The page redirects to {}", destination.as_url())
 }
 
-/// The Store refused the page because recovery history fills it.
-fn refusal_note(snapshot: &zephium_app::RetainedWorkSnapshot) -> Option<&'static str> {
-    matches!(
-        snapshot.refusal,
-        Some((zephium_app::RetainedRefusal::Unsettled, _))
-    )
-    .then_some(zephium_core::work::runtime::read_note::STORAGE_UNCONFIRMED)
+fn refusal_reason(
+    cause: Option<zephium_app::RetainedRefusal>,
+    persistence: Option<AgentWorkJournalError>,
+) -> (&'static str, WorkPageFailureStageV1) {
+    use WorkPageFailureStageV1 as Stage;
+    if let Some(note) = storage_note(persistence) {
+        (note, Stage::Storage)
+    } else if cause == Some(zephium_app::RetainedRefusal::Unsettled) {
+        (
+            zephium_core::work::runtime::read_note::STORAGE_UNCONFIRMED,
+            Stage::Storage,
+        )
+    } else {
+        ("The browser was not ready for this page", Stage::Admission)
+    }
 }
 
-fn storage_note(snapshot: &zephium_app::RetainedWorkSnapshot) -> Option<&'static str> {
-    (snapshot.persistence_failure == Some(AgentWorkJournalError::Capacity))
+fn storage_note(persistence: Option<AgentWorkJournalError>) -> Option<&'static str> {
+    (persistence == Some(AgentWorkJournalError::Capacity))
         .then_some(zephium_core::work::runtime::read_note::WORK_STORAGE)
 }
 
@@ -2643,6 +2645,7 @@ fn failure_note(failure: AgentWorkFailure) -> &'static str {
             "Work could not bind its decision to the current page state; this does not establish a site loading failure"
         }
         AgentWorkFailure::Contract => "Work could not validate its internal page-task contract",
+        AgentWorkFailure::JournalAdmissionRefused => zephium_core::work::runtime::read_note::JOURNAL_ADMISSION_REFUSED,
         AgentWorkFailure::ArtifactPublication(_) => {
             "Work could not preserve the extracted page result"
         }
@@ -2832,7 +2835,9 @@ fn page_failure_outcome(failure: AgentWorkFailure) -> WorkPageOutcomeV1 {
             | Browser::Proposal,
         ) => Stage::Provider,
         AgentWorkFailure::Browser(_) => Stage::Runtime,
-        AgentWorkFailure::Audit | AgentWorkFailure::ArtifactPublication(_) => Stage::Storage,
+        AgentWorkFailure::Audit
+        | AgentWorkFailure::JournalAdmissionRefused
+        | AgentWorkFailure::ArtifactPublication(_) => Stage::Storage,
         AgentWorkFailure::Deadline | AgentWorkFailure::ContextLost => return Outcome::Incomplete,
         _ => Stage::Runtime,
     };
@@ -2885,6 +2890,47 @@ mod closed_result_tests {
         );
         assert_eq!(failure_note(failure),
             "Work could not validate the extracted records; this does not mean the page had fewer matches");
+    }
+
+    #[test]
+    fn a_proven_journal_refusal_reports_storage_without_asking_for_a_restart() {
+        let failure = AgentWorkFailure::JournalAdmissionRefused;
+        assert_eq!(
+            failure_note(failure),
+            zephium_core::work::runtime::read_note::JOURNAL_ADMISSION_REFUSED,
+        );
+        assert_eq!(
+            page_failure_outcome(failure),
+            WorkPageOutcomeV1::Refused {
+                stage: WorkPageFailureStageV1::Storage,
+            }
+        );
+        assert_eq!(
+            page_failure_outcome(AgentWorkFailure::Contract),
+            WorkPageOutcomeV1::Refused {
+                stage: WorkPageFailureStageV1::Admission,
+            }
+        );
+    }
+
+    #[test]
+    fn a_page_blocked_by_an_unconfirmed_write_has_a_storage_outcome() {
+        use zephium_app::RetainedRefusal;
+        use zephium_core::work::runtime::read_note;
+        use WorkPageFailureStageV1 as Stage;
+
+        assert_eq!(
+            refusal_reason(Some(RetainedRefusal::Unsettled), None),
+            (read_note::STORAGE_UNCONFIRMED, Stage::Storage),
+        );
+        assert_eq!(
+            refusal_reason(None, Some(AgentWorkJournalError::Capacity)),
+            (read_note::WORK_STORAGE, Stage::Storage),
+        );
+        assert_eq!(
+            refusal_reason(Some(RetainedRefusal::Busy), None).1,
+            Stage::Admission
+        );
     }
 
     #[test]

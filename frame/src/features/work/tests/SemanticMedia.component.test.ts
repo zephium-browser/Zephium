@@ -98,8 +98,9 @@ test("a larger observed image is sanitized before crossing the bounded native re
   const frame = document.createElement("iframe");
   frame.width = "800";
   frame.height = "600";
-  const loaded = new Promise<void>((done) =>
-    frame.addEventListener("load", () => done(), { once: true }),
+  // Loading the document only starts the JPEG encode and image decodes.
+  const completed = new Promise<void>((done) =>
+    frame.addEventListener("media-complete", () => done(), { once: true }),
   );
   frame.srcdoc = `<article><img alt="" style="width:320px;height:240px"><h2>Observed image</h2></article><script>${inject("semanticMediaRuntime")}
     addEventListener("load", async () => {
@@ -122,11 +123,11 @@ test("a larger observed image is sanitized before crossing the bounded native re
         const stale=JSON.parse(await api.invoke("M1:"+JSON.stringify({i:2,g:2,k:media.k,n:heading.k})));
         URL.revokeObjectURL(url);URL.revokeObjectURL(replacement);document.documentElement.dataset.result=JSON.stringify({source:blob.size,status:result.s,stale:stale.s,bytes,width,height});
       }catch(error){document.documentElement.dataset.result=JSON.stringify({error:String(error)});}
+      finally{frameElement.dispatchEvent(new Event("media-complete"));}
     });</script>`;
   document.body.append(frame);
   try {
-    await loaded;
-    await expect.poll(() => frame.contentDocument?.documentElement.dataset.result).toBeTruthy();
+    await completed;
     const result = JSON.parse(frame.contentDocument!.documentElement.dataset.result!);
     expect(result.error).toBeUndefined();
     expect(result.source).toBeGreaterThan(65536);

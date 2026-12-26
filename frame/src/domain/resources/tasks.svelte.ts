@@ -2,12 +2,13 @@ import { SvelteDate, SvelteMap, SvelteSet } from "svelte/reactivity";
 import { registerCloseTask } from "$shared/lib/close";
 import { events } from "$shared/ipc/native-events";
 import { resourceCall } from "./transport";
-import { mergePage, newerRevision, settleInto } from "./resource-model";
+import { mergePage, newerRevision, settleInto, validRevision } from "./resource-model";
 import type {
   ResourceCall_Deserialize as ResourceCall,
   ResourceDraft_Deserialize as ResourceDraft,
   ResourceIntent_Deserialize as ResourceIntent,
   ResourceRecord_Serialize as ResourceRecord,
+  ResourceResponse_Serialize as ResourceResponse,
   ResourceSummary,
   ResourceCommand_Deserialize as ResourceCommand,
   TaskCounts,
@@ -22,6 +23,27 @@ import type {
   TaskPriority,
 } from "$shared/ipc/bindings";
 
+function confirmsList(intent: ResourceIntent, list: TaskList): boolean {
+  if (
+    typeof list?.id !== "string" ||
+    !list.id ||
+    typeof list.title !== "string" ||
+    !validRevision(list.revision) ||
+    !Number.isSafeInteger(list.count) ||
+    list.count < 0 ||
+    typeof list.deleted !== "boolean"
+  )
+    return false;
+  if (intent.kind === "create_task_list") return true;
+  if (intent.kind !== "rename_task_list" && intent.kind !== "delete_task_list") return false;
+  return (
+    list.id === intent.id &&
+    newerRevision(list.revision, intent.expected_revision) &&
+    (intent.kind !== "delete_task_list" || list.deleted)
+  );
+}
+
+const listTitle = (title: string) => title.trim().slice(0, 64);
 const PAGE_SIZE = 100;
 const SEARCH_DEBOUNCE_MS = 180;
 const REFRESH_DEBOUNCE_MS = 100;
@@ -300,7 +322,10 @@ export class TaskSession {
   #metadata = new SvelteMap<string, TaskMetadata>();
   #listMutation = $state.raw<ResourceCommand | null>(null);
   #listFailure = $state<string | null>(null);
-  #listBusy: Promise<TaskList | null> | null = null;
+  #listBusy: { command: ResourceCommand; promise: Promise<TaskList | null> } | null = null;
+  #listWrites = 0;
+  #totalsRead = 0;
+  #totalsApplied = $state(0);
   day = $state("");
   trash = $state(false);
   loading = $state(false);
@@ -332,6 +357,7 @@ export class TaskSession {
   #listing = 0;
   #stop: (() => void) | null = null;
   #refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  #refreshAfterRead = false;
   #overviewTimer: ReturnType<typeof setTimeout> | undefined;
   /** The newest totals request: a slower, older answer may not replace it. */
   #overview = 0;
@@ -412,6 +438,11 @@ export class TaskSession {
   get undoable() {
     return this.#undo.length > 0;
   }
+  /** Only a successful read can establish that the selected list has gone. */
+  get missingList() {
+    const id = this.listId;
+    return this.#totalsApplied && id && !this.lists.some((list) => list.id === id) ? id : null;
+  }
   get empty() {
     return !this.loading && this.rows.length === 0 && this.failure === null;
   }
@@ -437,6 +468,7 @@ export class TaskSession {
   async start(query = "") {
     if (this.#active) return;
     this.query = query.slice(0, 512);
+    this.#totalsApplied = 0;
     this.#active = true;
     const epoch = ++this.#epoch;
     try {
@@ -487,7 +519,7 @@ export class TaskSession {
     await Promise.allSettled([
       ...this.#chain.values(),
       ...(this.#creating ? [this.#creating] : []),
-      ...(this.#listBusy ? [this.#listBusy] : []),
+      ...(this.#listBusy ? [this.#listBusy.promise] : []),
     ]);
     return (
       this.#jobs.size === 0 &&
@@ -520,22 +552,7 @@ export class TaskSession {
   async retry() {
     this.error = null;
     if (this.#creation) await this.#saveCreation();
-    if (this.#listMutation) {
-      if (this.#listFailure === "conflict") {
-        await this.reload();
-        const intent = this.#listMutation.intent;
-        if (intent.kind === "rename_task_list" || intent.kind === "delete_task_list") {
-          const found = this.lists.find((list) => list.id === intent.id);
-          if (found)
-            this.#listMutation = {
-              ...this.#listMutation,
-              request_id: crypto.randomUUID(),
-              intent: { ...intent, expected_revision: found.revision },
-            };
-        }
-      }
-      await this.#saveList();
-    }
+    if (this.#listMutation && !this.#listBusy) await this.#retryList(this.#listMutation);
     for (const [id, jobs] of this.#jobs) {
       // Explicit retry after a conflict means saving the retained local version.
       // An uncertain write instead replays its exact command and request ID.
@@ -570,10 +587,27 @@ export class TaskSession {
   }
 
   async reload(more = false, reset = false) {
-    clearTimeout(this.#refreshTimer);
     if (!this.#active || (more && (!this.next || this.loading))) return;
+    // Loading the next page cannot refresh rows already on screen.
+    if (!more) {
+      clearTimeout(this.#refreshTimer);
+      this.#refreshAfterRead = false;
+    }
     const generation = ++this.#listing;
     this.loading = true;
+    try {
+      await this.#readPage(generation, more, reset);
+    } finally {
+      if (generation === this.#listing) {
+        this.loading = false;
+        if (this.#refreshAfterRead) this.#scheduleRefresh();
+      }
+    }
+  }
+
+  async #readPage(generation: number, more: boolean, reset: boolean) {
+    const order = ++this.#totalsRead;
+    const writes = this.#listWrites;
     const today = this.day || localDay();
     const searching = this.query.trim();
     const query = {
@@ -589,7 +623,6 @@ export class TaskSession {
     });
     if (generation !== this.#listing || !this.#active) return;
     if (response.kind !== "task_page") {
-      this.loading = false;
       this.error = response.kind === "error" ? response.error : "unavailable";
       return;
     }
@@ -599,7 +632,6 @@ export class TaskSession {
       response = await this.#call({ kind: "list_tasks", query: { ...query, after: page.next } });
       if (generation !== this.#listing || !this.#active) return;
       if (response.kind !== "task_page") {
-        this.loading = false;
         this.error = response.kind === "error" ? response.error : "unavailable";
         return;
       }
@@ -610,9 +642,7 @@ export class TaskSession {
       page.metadata = [...page.metadata, ...response.metadata];
     }
     this.error = null;
-    this.loading = false;
-    this.counts = page.counts;
-    this.lists = page.lists;
+    this.#applyTotals(order, writes, page, more);
     const revisions = new SvelteMap(page.items.map((row) => [row.id, row.revision]));
     for (const meta of page.metadata) {
       const current = this.#index.get(meta.id);
@@ -1136,11 +1166,23 @@ export class TaskSession {
     for (const id of [...this.#bodies.keys()]) if (!listed.has(id)) this.#bodies.delete(id);
   }
 
+  hasListEdit(title: string, id?: string) {
+    const pending = this.#listMutation?.intent;
+    if (pending?.kind !== "create_task_list" && pending?.kind !== "rename_task_list") return false;
+    const target = pending.kind === "rename_task_list" ? pending.id : undefined;
+    return target === id && pending.title === listTitle(title);
+  }
+
   async saveList(title: string, id?: string): Promise<TaskList | null> {
-    if (this.#listMutation) return this.#saveList();
-    const found = this.lists.find((list) => list.id === id);
-    const value = title.trim().slice(0, 64);
+    // Only the same edit can reuse its request ID. A delete needs explicit retry.
+    if (this.#listMutation) return this.hasListEdit(title, id) ? this.#saveList() : null;
+    const value = listTitle(title);
     if (!value) return null;
+    const found = this.lists.find((list) => list.id === id);
+    if (id !== undefined && !found) {
+      this.error = "not_found";
+      return null;
+    }
     this.#listMutation = {
       version: 1,
       request_id: crypto.randomUUID(),
@@ -1168,27 +1210,74 @@ export class TaskSession {
     return (await this.#saveList()) !== null;
   }
 
+  async #retryList(command: ResourceCommand) {
+    const { intent } = command;
+    if (
+      this.#listFailure === "conflict" &&
+      (intent.kind === "rename_task_list" || intent.kind === "delete_task_list")
+    ) {
+      await this.reload();
+      if (this.#listMutation !== command || this.#listBusy || this.error) return;
+      const found = this.lists.find((list) => list.id === intent.id);
+      if (!found) {
+        this.#listFailure = "not_found";
+        return;
+      }
+      this.#listMutation = {
+        ...command,
+        request_id: crypto.randomUUID(),
+        intent: { ...intent, expected_revision: found.revision },
+      };
+    }
+    await this.#saveList();
+  }
+
   #saveList(): Promise<TaskList | null> {
-    if (this.#listBusy) return this.#listBusy;
     const command = this.#listMutation;
     if (!command) return Promise.resolve(null);
-    this.#listBusy = (async () => {
-      const response = await this.#mutate(command);
-      if (response.kind !== "task_list_applied" || response.request_id !== command.request_id) {
-        this.#listFailure = response.kind === "error" ? response.error : "outcome_unknown";
+    if (this.#listBusy) {
+      // Discard can release the editor while the previous write still has a reply due.
+      const busy = this.#listBusy;
+      if (busy.command === command) return busy.promise;
+      return busy.promise.then(() => (this.#listMutation === command ? this.#saveList() : null));
+    }
+    const promise = (async () => {
+      const response = await this.#mutate(command).catch(() => null);
+      if (
+        response?.kind !== "task_list_applied" ||
+        response.request_id !== command.request_id ||
+        !confirmsList(command.intent, response.list)
+      ) {
+        if (this.#listMutation === command)
+          this.#listFailure = response?.kind === "error" ? response.error : "outcome_unknown";
         return null;
       }
       this.#ack(command.request_id);
+      if (this.#listMutation !== command) {
+        this.#scheduleRefresh();
+        return null;
+      }
       this.#listFailure = null;
       this.#listMutation = null;
-      this.lists = this.lists.filter((list) => list.id !== response.list.id);
-      if (!response.list.deleted)
-        this.lists = [...this.lists, response.list].sort((a, b) => a.title.localeCompare(b.title));
-      // Deleting a list moves its tasks, which only a reload can show.
-      if (response.list.deleted) this.#scheduleRefresh();
-      return response.list;
+      ++this.#listWrites;
+      const list = response.list;
+      // A replay can report deletion after a rename. Members moved to Inbox
+      // even if an overview has already removed the list from navigation.
+      if (list.deleted) this.#scheduleRefresh();
+      const current = this.lists.find((item) => item.id === list.id);
+      // Membership changes the count without advancing the list revision.
+      if (current && !newerRevision(list.revision, current.revision))
+        return list.deleted ? null : current;
+      if (!current && command.intent.kind === "rename_task_list") return null;
+      this.lists = this.lists.filter((item) => item.id !== list.id);
+      if (!list.deleted) {
+        this.lists = [...this.lists, list].sort((a, b) => a.title.localeCompare(b.title));
+        return list;
+      }
+      return command.intent.kind === "delete_task_list" ? list : null;
     })().finally(() => (this.#listBusy = null));
-    return this.#listBusy;
+    this.#listBusy = { command, promise };
+    return promise;
   }
 
   /** A busy or unanswered write is sent again as the same request, which
@@ -1214,7 +1303,33 @@ export class TaskSession {
   #scheduleRefresh() {
     if (!this.#active) return;
     clearTimeout(this.#refreshTimer);
-    this.#refreshTimer = setTimeout(() => void this.reload(), REFRESH_DEBOUNCE_MS);
+    this.#refreshTimer = setTimeout(() => {
+      // A full refresh must include the page the user is still waiting for.
+      if (this.loading) this.#refreshAfterRead = true;
+      else void this.reload();
+    }, REFRESH_DEBOUNCE_MS);
+  }
+
+  // Page and overview reads share the same totals, but only a full page
+  // refresh can move the members of a deleted list back to Inbox.
+  #applyTotals(
+    order: number,
+    writes: number,
+    reply: Extract<ResourceResponse, { kind: "task_overview" | "task_page" }>,
+    more = false,
+  ) {
+    if (order < this.#totalsApplied) return;
+    if (writes !== this.#listWrites) {
+      this.#scheduleOverview();
+      return;
+    }
+    if (more || reply.kind === "task_overview") {
+      const remaining = new SvelteSet(reply.lists.map((list) => list.id));
+      if (this.lists.some((list) => !remaining.has(list.id))) this.#scheduleRefresh();
+    }
+    this.#totalsApplied = order;
+    this.counts = reply.counts;
+    this.lists = reply.lists;
   }
 
   /** Counts and lists only: a settled write already carries its own record. */
@@ -1224,13 +1339,14 @@ export class TaskSession {
     const generation = ++this.#overview;
     this.#overviewTimer = setTimeout(async () => {
       const epoch = this.#epoch;
+      const order = ++this.#totalsRead;
+      const writes = this.#listWrites;
       const response = await this.#call({ kind: "task_overview", today: this.day || localDay() });
       // Two refreshes can be asked for before the first answers; the older
       // answer describes an older state and may not put its counts back.
       if (epoch !== this.#epoch || generation !== this.#overview) return;
       if (response.kind !== "task_overview") return;
-      this.counts = response.counts;
-      this.lists = response.lists;
+      this.#applyTotals(order, writes, response);
     }, REFRESH_DEBOUNCE_MS);
   }
 

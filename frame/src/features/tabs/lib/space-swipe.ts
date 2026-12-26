@@ -228,9 +228,13 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
     }, IDLE);
   }
 
+  // Native swipe events have no DOM target. Keep the whole gesture with
+  // the strip where it began, even if the pointer later moves away.
+  let scrollingPins = false;
   const sink: SwipeSink = {
     began(dx, dy, time) {
-      if (held) return;
+      scrollingPins = host.querySelector("[data-pins-overflow]:hover") !== null;
+      if (held || scrollingPins) return;
       clearTimeout(idle);
       idle = undefined;
       clearTimeout(lost);
@@ -240,26 +244,34 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
       if (dx !== 0 || dy !== 0) sink.moved(dx, dy, time);
     },
     moved(dx, dy, time) {
-      if (held) return;
+      if (held || scrollingPins) return;
       apply(tracker.move(dx, dy, time));
       clearTimeout(lost);
       if (tracker.tracking) lost = setTimeout(() => sink.lifted(), LOST);
     },
     lifted() {
+      if (scrollingPins) {
+        scrollingPins = false;
+        return;
+      }
       clearTimeout(lost);
       if (!held) apply(tracker.lift());
     },
   };
 
   function onwheel(event: Wheel) {
-    if (nativeSwipeLive() || event.ctrlKey || event.deltaMode !== 0 || held) return;
-    if (event.target instanceof Element && event.target.closest("input, textarea, select")) return;
+    if (nativeSwipeLive() || event.ctrlKey || event.deltaMode !== 0) return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest("input, textarea, select, [data-pins-overflow]")
+    )
+      return;
     heard = performance.now();
     const natural = event.webkitDirectionInvertedFromDevice !== false;
     const fingers = natural ? -event.deltaX : event.deltaX;
     // A sheet still settling is taken up from where it is.
-    if (!tracker.tracking) base = mode === "spring" ? motion.x : 0;
-    apply(tracker.wheel(fingers, event.deltaY, heard));
+    if (!held && !tracker.tracking) base = mode === "spring" ? motion.x : 0;
+    apply(tracker.wheel(fingers, event.deltaY, heard, held !== null));
     watch();
   }
 

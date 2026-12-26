@@ -167,6 +167,35 @@ function canvas() {
   return { session, placing, file, edit, switchWork };
 }
 
+test("dropping the same file with spaces twice preserves the draft and adds one path", async () => {
+  const { session } = canvas();
+  const path = String.raw`C:\Users\Reader\Trip notes\itinerary (1).pdf`;
+  const last = String.raw`C:\Users\Reader\more.pdf`;
+  session.composer = "Review these files:\n";
+  native.admitFolder.mockClear().mockResolvedValue({
+    status: "ok",
+    data: { kind: "refused", not_a_folder: true },
+  });
+  const screen = await render(WorkEnvironmentWorkspace, {
+    session,
+    tabs: [],
+    spaceName: "Personal",
+    aiEnabled: true,
+    onopen: vi.fn(),
+    onnewtab: vi.fn(),
+  });
+  try {
+    window.dispatchEvent(
+      new CustomEvent("zephium:work-paths-dropped", { detail: { paths: [path, path, last] } }),
+    );
+    await expect.poll(() => session.composer.endsWith(last)).toBe(true);
+    expect(session.composer).toBe(`Review these files:\n${path} ${last}`);
+  } finally {
+    await screen.unmount();
+    session.dispose();
+  }
+});
+
 test("a folder chosen for a previous Work cannot become a card in the next one", async () => {
   const { session, placing, edit, switchWork } = canvas();
   const chosen = { status: "ok", data: { kind: "admitted", path: "/Papers", name: "Papers" } };

@@ -17,6 +17,60 @@ test("switch has a stable label and keyboard behavior", async () => {
   await expect.element(control).toHaveFocus();
   await userEvent.keyboard(" ");
   expect(onchange).toHaveBeenCalledWith(true);
+  await expect.element(control).toBeChecked();
+  await userEvent.keyboard(" ");
+  expect(onchange).toHaveBeenLastCalledWith(false);
+  await expect.element(control).not.toBeChecked();
+});
+
+function dragRight(control: HTMLButtonElement) {
+  vi.spyOn(control, "setPointerCapture").mockImplementation(() => {});
+  const send = (type: string, clientX: number) =>
+    control.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 3, clientX }));
+  send("pointerdown", 10);
+  send("pointermove", 32);
+  return () => send("pointerup", 32);
+}
+
+test("dragging requests a value but the thumb follows the owner", async () => {
+  const onchange = vi.fn();
+  const screen = await render(Switch, { label: "Reduce motion", checked: false, onchange });
+  const control = screen.getByRole("switch").element() as HTMLButtonElement;
+  const release = dragRight(control);
+  await expect.poll(() => control.style.getPropertyValue("--progress")).toBe("1");
+  release();
+  control.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+
+  expect(onchange.mock.calls).toEqual([[true]]);
+  await expect.poll(() => control.style.getPropertyValue("--progress")).toBe("0");
+  expect(control).toHaveAttribute("aria-checked", "false");
+  await screen.rerender({ checked: true });
+  await expect.poll(() => control.style.getPropertyValue("--progress")).toBe("1");
+  expect(control).toHaveAttribute("aria-checked", "true");
+});
+
+test("a pending drag without a follow-up click does not swallow a keyboard retry", async () => {
+  const onchange = vi.fn();
+  const screen = await render(Switch, { label: "Reduce motion", checked: false, onchange });
+  const control = screen.getByRole("switch").element() as HTMLButtonElement;
+  const release = dragRight(control);
+  release();
+  await screen.rerender({ disabled: true });
+  await screen.rerender({ disabled: false });
+  control.focus();
+  await userEvent.keyboard(" ");
+  expect(onchange.mock.calls).toEqual([[true], [true]]);
+});
+
+test("disabling a switch during a drag cancels the change", async () => {
+  const onchange = vi.fn();
+  const screen = await render(Switch, { label: "Reduce motion", checked: false, onchange });
+  const control = screen.getByRole("switch").element() as HTMLButtonElement;
+  const release = dragRight(control);
+  await screen.rerender({ disabled: true });
+  release();
+  expect(onchange).not.toHaveBeenCalled();
+  await expect.poll(() => control.style.getPropertyValue("--progress")).toBe("0");
 });
 
 test("in RTL the checked thumb rests at the inline end, the left edge", async () => {

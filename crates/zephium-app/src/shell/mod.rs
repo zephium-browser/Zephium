@@ -498,21 +498,20 @@ impl Shell {
         store_reads: impl Into<Option<StoreReadQueue>>,
         #[cfg(test)] auto_settle_content_rules: bool,
     ) -> Self {
-        let mut shell = Self::with_store_reads_deferred_blocker_catalog(
+        let mut shell = Self::new_suspended(
             ports,
             store_reads,
             #[cfg(test)]
             auto_settle_content_rules,
         );
-        shell.initialize_blocker_catalog();
+        shell.initialize_after_admission();
         shell
     }
 
     /// Builds only actor-owned state and does not enter any external port.
-    /// The actor installs `ShellExitGuard` before completing catalog admission,
-    /// so a panic cannot strand the Store/native/blocker cleanup graph outside
-    /// an observable terminal path.
-    pub(super) fn with_store_reads_deferred_blocker_catalog(
+    /// The actor installs `ShellExitGuard` and waits for desktop admission
+    /// before loading preferences or entering the blocker.
+    pub(super) fn new_suspended(
         ports: ShellPorts,
         store_reads: impl Into<Option<StoreReadQueue>>,
         #[cfg(test)] auto_settle_content_rules: bool,
@@ -543,29 +542,13 @@ impl Shell {
             extension_data: Default::default(),
             history_lists: history_list::HistoryListState::default(),
             sources: page_source::SourceState::default(),
-            time: time::TimeState::load(&store),
-            search: SearchState {
-                shortcuts: store
-                    .app_setting("search.shortcuts")
-                    .as_deref()
-                    .and_then(zephium_core::search::ShortcutRegistry::from_setting)
-                    .unwrap_or_default(),
-                custom_url: store.app_setting("search.custom-url").unwrap_or_default(),
-                engine: store
-                    .app_setting("search.engine")
-                    .as_deref()
-                    .and_then(zephium_core::search::SearchEngine::from_id)
-                    .unwrap_or_default(),
-                include_history: store
-                    .app_setting("search.history")
-                    .is_none_or(|value| value != "false"),
-                ..SearchState::default()
-            },
-            tab_preferences: tabs::TabPreferences::load(&*store),
+            time: time::TimeState::default(),
+            search: SearchState::default(),
+            tab_preferences: tabs::TabPreferences::default(),
             new_tab_destinations: Default::default(),
-            proxy: network::ProxyPreference::load(&*store),
+            proxy: network::ProxyPreference::default(),
             presentation: PresentationState::default(),
-            zoom: ZoomState::load(&*store),
+            zoom: ZoomState::default(),
             audio_quiet: std::collections::HashSet::new(),
             media: zephium_core::media::MediaPlayers::default(),
             divider: None,
@@ -579,7 +562,7 @@ impl Shell {
             download_sites: std::collections::HashMap::new(),
             continued_certificates: std::collections::HashSet::new(),
             https_first: https_first::HttpsFirst::default(),
-            residency: ResidencyState::load(&*store),
+            residency: ResidencyState::default(),
             last_visits: std::collections::HashMap::new(),
             pending_visit_titles: std::collections::HashSet::new(),
             window_visible: true,
@@ -648,7 +631,13 @@ impl Shell {
         }
     }
 
-    pub(super) fn initialize_blocker_catalog(&mut self) {
+    pub(super) fn initialize_after_admission(&mut self) {
+        self.time.load(&self.store);
+        self.search = SearchState::load(&*self.store);
+        self.tab_preferences = tabs::TabPreferences::load(&*self.store);
+        self.proxy = network::ProxyPreference::load(&*self.store);
+        self.zoom = ZoomState::load(&*self.store);
+        self.residency = ResidencyState::load(&*self.store);
         self.blocker.initialize_catalog();
     }
 

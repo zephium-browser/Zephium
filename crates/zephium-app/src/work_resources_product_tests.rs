@@ -1375,7 +1375,11 @@ fn proven_claim_refusal_releases_the_page_lane() {
     let native = Arc::new(Native::default());
     let refused = attach(native.clone());
     pump(&queue, &mut shell, || refused.snapshot().failure.is_some());
-    assert_eq!(refused.snapshot().failure, Some(AgentWorkFailure::Contract));
+    assert_eq!(
+        refused.snapshot().failure,
+        Some(AgentWorkFailure::JournalAdmissionRefused)
+    );
+    assert_eq!(refused.snapshot().persistence_failure, None);
     assert!(refused.snapshot().record.is_none());
     assert!(refused.close());
     pump(&queue, &mut shell, || refused.is_closed());

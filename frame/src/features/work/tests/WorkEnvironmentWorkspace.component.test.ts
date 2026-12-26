@@ -119,6 +119,11 @@ test("the production manual environment attaches a real tab, opens it in the pan
   root.style.height = "720px";
   root.style.width = "1100px";
   await screen.getByRole("button", { name: "Add to canvas", exact: true }).click();
+  const newTab = screen.getByRole("button", { name: "New tab", exact: true });
+  await screen.rerender({ browsing: true });
+  await expect.element(newTab).toBeDisabled();
+  await screen.rerender({ browsing: false });
+  await expect.element(newTab).toBeEnabled();
   await screen.getByRole("checkbox", { name: /Research tab/ }).click();
   await screen.getByRole("button", { name: "Add to Work (1)" }).click();
   await expect
@@ -144,6 +149,9 @@ test("the production manual environment attaches a real tab, opens it in the pan
   const handoff = screen
     .getByRole("region", { name: "Browser pane", exact: true })
     .getByRole("button", { name: "Open in Browse", exact: true });
+  await screen.rerender({ browsing: true });
+  await expect.element(handoff).toBeDisabled();
+  await screen.rerender({ browsing: false });
   await expect.element(handoff).toBeEnabled();
   await handoff.click();
   await expect.poll(() => onopen.mock.calls).toEqual([["retained-tab"]]);

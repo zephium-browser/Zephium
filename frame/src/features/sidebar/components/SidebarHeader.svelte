@@ -4,10 +4,14 @@
     ArrowLeft02Icon,
     ArrowRight02Icon,
     EllipsisIcon,
+    Home01Icon,
     Refresh01Icon,
     SidebarLeftIcon,
   } from "@hugeicons/core-free-icons";
   import { tabs } from "$domain/tabs";
+  import { settle } from "$domain/operations";
+  import * as notices from "$session/notice.svelte";
+  import { preferences } from "$domain/preferences";
   import { blocker, siteMenuState } from "$domain/blocker";
   import { pageSite } from "$domain/site-data";
   import { extensions } from "$domain/extensions";
@@ -41,6 +45,22 @@
   } = $props();
 
   let active = $derived(tabs.activeTab());
+  let headerWidth = $state(0);
+  let showHome = $derived(preferences.value("tabs.home") !== "" && headerWidth >= 220);
+  let homePending = $state(false);
+
+  async function openHome(event: MouseEvent) {
+    const button = event.currentTarget;
+    if (homePending || !(button instanceof HTMLButtonElement)) return;
+    const tab = tabs.activeId();
+    const profile = tabs.profile()?.id;
+    homePending = true;
+    const { outcome } = await settle(commands.runCommand("nav.home"));
+    homePending = false;
+    if (!button.isConnected || tab !== tabs.activeId() || profile !== tabs.profile()?.id) return;
+    if (outcome === "failed" || outcome === "rejected") notices.show(m.browser_nav_failed());
+  }
+
   // In fullscreen the lights are gone, and so is the room kept for them.
   let lights = $derived(IS_MAC && !fullscreen());
 
@@ -141,6 +161,7 @@
 {:else}
   <header
     class="flex shrink-0 items-center gap-px pe-1.5"
+    bind:clientWidth={headerWidth}
     style:height="var(--titlebar-height)"
     style:padding-inline-start={lights
       ? "var(--traffic-light-inset)"
@@ -194,6 +215,14 @@
           disabled={active === undefined}
           onclick={tabs.reloadActive}
         />
+        {#if showHome}<IconButton
+            icon={Home01Icon}
+            label={m.command_nav_home()}
+            buttonSize={28}
+            size={16}
+            pending={homePending}
+            onclick={openHome}
+          />{/if}
       </div>{/if}
 
     {#if !IS_MAC && !IS_WINDOWS}

@@ -52,6 +52,9 @@ export function dispose() {
   lifecycle += 1;
   initialized = false;
   initializing = null;
+  // A remounted shell must wait for a new command. Keep the sequence counter
+  // monotonic for listeners that survive the restart.
+  command = { id: "", seq: 0 };
   unlisten?.();
   unlisten = null;
 }

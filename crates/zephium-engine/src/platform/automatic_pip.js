@@ -27,7 +27,7 @@
 
   // Select a substantial playing video, not a muted autoplay thumbnail. Respect
   // the site's PiP policy and leave manual native presentation alone.
-  const candidates = [];
+  let largest = null, largestArea = 0;
   const documents = [document], depths = [0];
   let docCount = 1, nodeCount = 0;
   for (let index = 0; index < documents.length; index++) {
@@ -51,21 +51,26 @@
     }
     if (doc.pictureInPictureElement) return false;
     if (doc.fullscreenElement) continue;
-    for (const video of Array.from(root.querySelectorAll('video')).slice(0, 32)) {
+    const videos = root.querySelectorAll('video');
+    for (let i = 0; i < videos.length && i < 32; i++) {
+      const video = videos[i];
       if (active(video)) return false;
-      const rect = video.getBoundingClientRect();
       if (video.paused || video.ended || video.readyState < 2 || video.muted || video.volume === 0
-        || video.disablePictureInPicture || video.videoWidth === 0 || video.videoHeight === 0
-        || rect.width < 160 || rect.height < 90 || rect.bottom <= 0 || rect.right <= 0
-        || rect.top >= doc.defaultView.innerHeight || rect.left >= doc.defaultView.innerWidth) continue;
+        || video.disablePictureInPicture || video.videoWidth === 0 || video.videoHeight === 0) continue;
       if (!(doc.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function')
         && !(typeof video.webkitSupportsPresentationMode === 'function'
           && video.webkitSupportsPresentationMode('picture-in-picture'))) continue;
-      candidates.push({ video, area: rect.width * rect.height });
+      const rect = video.getBoundingClientRect();
+      if (rect.width < 160 || rect.height < 90 || rect.bottom <= 0 || rect.right <= 0
+        || rect.top >= doc.defaultView.innerHeight || rect.left >= doc.defaultView.innerWidth) continue;
+      const area = rect.width * rect.height;
+      if (area > largestArea) {
+        largest = video;
+        largestArea = area;
+      }
     }
   }
-  candidates.sort((a, b) => b.area - a.area);
-  const video = candidates[0]?.video;
+  const video = largest;
   if (!video || sequence !== state.sequence) return false;
   state.pending = true;
   try {

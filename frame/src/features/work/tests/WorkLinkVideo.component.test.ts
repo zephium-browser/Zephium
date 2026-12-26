@@ -1,7 +1,7 @@
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { WorkEnvironmentSession } from "$domain/work-environment";
 import type { WorkCallV1, WorkEnvironmentSnapshot } from "$shared/ipc/bindings";
 import WorkEnvironmentWorkspace from "../components/WorkEnvironmentWorkspace.svelte";
@@ -224,6 +224,68 @@ test("a refused picture stays selected for another attempt", async () => {
     await confirm.click();
     await expect.element(add).toHaveAttribute("aria-expanded", "false");
     expect(edit).toHaveBeenCalledTimes(2);
+  } finally {
+    await screen.unmount();
+    environment.dispose();
+  }
+});
+
+test.each([
+  ["docs.example.test/notes", "https://docs.example.test/notes", "Enter"],
+  ["localhost:3000", "https://localhost:3000/", "Add"],
+  ["example.test/with spaces", "https://example.test/with%20spaces", "Enter"],
+] as const)("the link form submits %s with %s via %s", async (input, url, action) => {
+  const { screen, environment } = await workspace(true);
+  try {
+    vi.spyOn(environment, "flushView").mockResolvedValue(true);
+    const edit = vi.spyOn(environment, "edit").mockResolvedValue(false);
+    await screen.getByRole("button", { name: "Add to canvas", exact: true }).first().click();
+    await page.getByRole("button", { name: "Links", exact: true }).click();
+    const field = page.getByPlaceholder("Paste a link");
+    await field.fill(input);
+    if (action === "Enter") await userEvent.keyboard("{Enter}");
+    else await page.getByRole("button", { name: "Add", exact: true }).click();
+    await expect.poll(() => edit.mock.calls.length).toBe(1);
+    expect(edit.mock.calls[0]![0]).toMatchObject({ kind: "add", reference: { kind: "link", url } });
+    // The address stays editable if the canvas refuses the card.
+    await expect.element(field).toHaveValue(input);
+    await expect.element(page.getByText("That link could not be added.")).toBeVisible();
+  } finally {
+    await screen.unmount();
+    environment.dispose();
+  }
+});
+
+test("the link form reports invalid input before sending a canvas edit", async () => {
+  const { screen, environment } = await workspace(true);
+  try {
+    vi.spyOn(environment, "flushView").mockResolvedValue(true);
+    const edit = vi.spyOn(environment, "edit").mockResolvedValue(false);
+    await screen.getByRole("button", { name: "Add to canvas", exact: true }).first().click();
+    await page.getByRole("button", { name: "Links", exact: true }).click();
+    const field = page.getByPlaceholder("Paste a link");
+    const error = page.getByText("That link could not be added.");
+    const limit = "https://example.com/".padEnd(4096, "a");
+    for (const input of [
+      "not a url",
+      "https://not%20a%20url",
+      "example.com:90000",
+      "mailto:reader@example.com",
+      "http://example.com/",
+      "https://example.com/#section",
+      limit + "a",
+    ]) {
+      await field.fill(input);
+      await expect.element(error).not.toBeInTheDocument();
+      await userEvent.keyboard("{Enter}");
+      await expect.element(error).toBeVisible();
+      await expect.element(field).toHaveValue(input);
+      expect(edit).not.toHaveBeenCalled();
+    }
+    await field.fill(limit);
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => edit.mock.calls.length).toBe(1);
+    expect(edit.mock.calls[0]![0]).toMatchObject({ reference: { url: limit } });
   } finally {
     await screen.unmount();
     environment.dispose();

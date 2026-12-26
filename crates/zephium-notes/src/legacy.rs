@@ -24,7 +24,9 @@ fn escape(text: &str, line_start: bool) -> String {
         let special = match c {
             '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '~' | '|' => true,
             '#' | '>' if at_start => true,
-            '-' | '+' | '=' if at_start => next.is_none_or(char::is_whitespace) || c == '=',
+            // A leading dash run is a list marker, a setext underline or a rule.
+            '-' if at_start => next.is_none_or(char::is_whitespace) || next == Some('-'),
+            '+' | '=' if at_start => next.is_none_or(char::is_whitespace) || c == '=',
             '.' | ')'
                 if index > 0 && chars[..index].iter().all(char::is_ascii_digit) && line_start =>
             {
@@ -232,7 +234,7 @@ pub fn to_markdown(note: &LegacyNote, titles: &HashMap<String, String>) -> Strin
     let first = note.document.document.content.first();
     let headed = first.is_some_and(|node| {
         node.kind == "heading"
-            && converter.inline(&node.content).trim() == escape(note.title.trim(), false)
+            && converter.inline(&node.content).trim() == escape(note.title.trim(), true)
     });
     let title = note.title.trim();
     let mut markdown = if headed || title.is_empty() {
@@ -402,5 +404,63 @@ mod tests {
             },
         };
         assert_eq!(to_markdown(&note, &HashMap::new()), "# Notes\n");
+    }
+
+    #[test]
+    fn a_dash_prefixed_heading_is_not_repeated() {
+        let document = node(
+            "doc",
+            vec![with(
+                node("heading", vec![text("--foo", &[])]),
+                DocumentAttrs {
+                    level: Some(1),
+                    ..Default::default()
+                },
+            )],
+        );
+        let note = LegacyNote {
+            id: String::new(),
+            title: "--foo".into(),
+            pinned: false,
+            trashed: false,
+            updated_at: 0,
+            document: NoteDocument {
+                version: 1,
+                document,
+            },
+        };
+        assert_eq!(to_markdown(&note, &HashMap::new()), "# \\--foo\n");
+    }
+
+    #[test]
+    fn a_divider_in_legacy_text_stays_text() {
+        use pulldown_cmark::{Event, Parser};
+
+        let document = node("doc", vec![node("paragraph", vec![text("---", &[])])]);
+        let note = LegacyNote {
+            id: String::new(),
+            title: "Notes".into(),
+            pinned: false,
+            trashed: false,
+            updated_at: 0,
+            document: NoteDocument {
+                version: 1,
+                document,
+            },
+        };
+        let markdown = to_markdown(&note, &HashMap::new());
+        let events: Vec<Event> = Parser::new(&markdown).collect();
+        let text: String = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Text(text) => Some(text.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !events.iter().any(|event| matches!(event, Event::Rule)),
+            "{markdown:?} turned the divider into a rule"
+        );
+        assert!(text.contains("---"), "{markdown:?} lost the divider text");
     }
 }

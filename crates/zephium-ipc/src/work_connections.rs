@@ -162,8 +162,32 @@ fn words(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
 }
 
+/// Whether credentials may go to this address: `https` anywhere, or plain
+/// `http` only to this machine. The frame form and the MCP client hold the
+/// same rule, so native admits exactly what they can use.
+fn encrypted_or_local(value: &str) -> bool {
+    let Ok(url) = url::Url::parse(value) else {
+        return false;
+    };
+    match url.scheme() {
+        "https" => true,
+        "http" => matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
+        _ => false,
+    }
+}
+
 impl WorkServerV1 {
     pub fn validate(&self) -> bool {
+        self.valid_stored_record()
+            && match &self.transport {
+                WorkServerTransportV1::Http { url, .. } => encrypted_or_local(url),
+                WorkServerTransportV1::Stdio { .. } => true,
+            }
+    }
+
+    /// Keep existing records through unrelated edits. New drafts and writes
+    /// must also pass the transport policy in validate.
+    pub fn valid_stored_record(&self) -> bool {
         let id_ok = !self.id.is_empty()
             && self.id.len() <= 40
             && !self.id.starts_with('-')
@@ -264,5 +288,36 @@ mod tests {
             serde_json::to_value(&http).unwrap()["transport"]["auth"],
             "oauth"
         );
+    }
+
+    #[test]
+    fn a_server_address_is_encrypted_or_local() {
+        let http = |url: &str| WorkServerV1 {
+            id: "linear".into(),
+            name: "Linear".into(),
+            transport: WorkServerTransportV1::Http {
+                url: url.into(),
+                auth: WorkServerAuthV1::OAuth,
+            },
+            enabled: true,
+        };
+        assert!(http("https://mcp.linear.app/mcp").validate());
+        for local in [
+            "http://localhost:3845/mcp",
+            "http://127.0.0.1:3845/mcp",
+            "http://[::1]:3845/mcp",
+        ] {
+            assert!(http(local).validate(), "{local}");
+        }
+        for remote in [
+            "http://mcp.example.com/mcp",
+            "http://192.168.1.5:3845/mcp",
+            "http://[2001:db8::1]/mcp",
+            "http://localhost.example.com/mcp",
+            "https://",
+            "http://",
+        ] {
+            assert!(!http(remote).validate(), "{remote}");
+        }
     }
 }

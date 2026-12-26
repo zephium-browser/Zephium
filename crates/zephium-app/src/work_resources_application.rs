@@ -1008,7 +1008,7 @@ impl RetainedWork {
                     {
                         group.refuse_admission(self.resource.identity().context(), mutation.next());
                     }
-                    self.fail(crate::contract_failure!());
+                    self.fail(AgentWorkFailure::JournalAdmissionRefused);
                     // This staged controller never obtained durable execution authority.
                     self.unstarted.take();
                 } else {

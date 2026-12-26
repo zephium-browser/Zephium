@@ -37,6 +37,8 @@
   });
 
   function closed() {
+    // close() queues its event. A new prompt may already be using the same dialog.
+    if (!dialog?.isConnected || dialog.open) return;
     open = false;
     if (opener?.isConnected) opener.focus();
     opener = null;

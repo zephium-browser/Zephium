@@ -277,7 +277,8 @@ impl Shell {
             return self.operation_show_browser_page(None);
         }
         let mut effects = Vec::new();
-        if self.private_shown() {
+        let leaving_private = self.private_shown();
+        if leaving_private {
             effects.extend(self.swap_private_scope());
         }
         let Some((leaving, active)) = self
@@ -288,7 +289,10 @@ impl Shell {
             return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
         };
         if leaving == profile {
-            return if effects.is_empty() {
+            // Swapping back from a private scope with no native effects (its
+            // tab kept its view) still changed what the window shows. Only a
+            // command that changed nothing at all is a no-op.
+            return if effects.is_empty() && !leaving_private {
                 operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged)
             } else {
                 mutation_result(self.commit(effects))

@@ -11,7 +11,6 @@
   import * as m from "$shared/i18n/messages";
   import { preferences } from "$domain/preferences";
   import type { Mode } from "$domain/appearance";
-  import Button from "$shared/ui/Button";
   import Select from "$shared/ui/Select";
   import Switch from "$shared/ui/Switch";
   import Slider from "$shared/ui/Slider";
@@ -33,13 +32,7 @@
   // Colours are edited for one mode at a time; it starts as the window's.
   let mode = $state<Mode>(rootMode());
   let installed = $state<string[]>([]);
-  let titleBarReady = $state<boolean | null>(null);
-  async function readTitleBar() {
-    titleBarReady = null;
-    titleBarReady = await preferences.ensureRead("ui.windows-title-bar").catch(() => false);
-  }
   onMount(() => {
-    if (IS_WINDOWS) void readTitleBar();
     const update = () => {
       material = root.dataset.material ?? "none";
       const next = rootMode();
@@ -226,17 +219,7 @@
 <SettingsGroup title={m.look_advanced()}>
   <PreferenceSelect id="appearance.density" preference="ui.density" />
   {#if IS_WINDOWS}
-    {#if titleBarReady}
-      <PreferenceSwitch id="appearance.title-bar" preference="ui.windows-title-bar" />
-    {:else}
-      <SettingsRow settingId="appearance.title-bar" title={m.settings_windows_title_bar()}>
-        {#if titleBarReady === null}
-          {m.surface_loading()}
-        {:else}
-          <Button onclick={() => void readTitleBar()}>{m.surface_retry()}</Button>
-        {/if}
-      </SettingsRow>
-    {/if}
+    <PreferenceSwitch id="appearance.title-bar" preference="ui.windows-title-bar" />
   {/if}
   <SettingsRow
     settingId="appearance.motion"

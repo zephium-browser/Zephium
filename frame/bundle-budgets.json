@@ -7,7 +7,7 @@
   },
   "browser-panel-mini": {
     "browser": {
-      "js": 522918,
+      "js": 499205,
       "css": 159079
     },
     "lazy:app/browser/WorkWorkspace.svelte": {
@@ -211,7 +211,7 @@
       "css": 3760
     },
     "lazy:features/settings/components/Settings.svelte": {
-      "js": 145530,
+      "js": 183516,
       "css": 11031
     },
     "lazy:features/settings/components/SettingsIdentity.svelte": {

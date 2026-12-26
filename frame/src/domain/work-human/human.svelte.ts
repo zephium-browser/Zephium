@@ -29,7 +29,7 @@ export class WorkHumanSession {
   private generation = 0;
   private stop: (() => void) | null = null;
   private lifetime = new AbortController();
-  private reading = new SvelteSet<string>();
+  private reading = new SvelteMap<string, Promise<void>>();
   private again = new SvelteSet<string>();
   /** Works whose last read left no trustworthy list: the beat asks again. */
   private failed = new SvelteMap<string, number>();
@@ -75,9 +75,11 @@ export class WorkHumanSession {
       this.again.add(work);
       return;
     }
-    this.reading.add(work);
     const generation = this.generation;
-    void this.read(work, generation).finally(() => {
+    const pending = this.read(work, generation);
+    this.reading.set(work, pending);
+    void pending.finally(() => {
+      if (this.reading.get(work) !== pending) return;
       this.reading.delete(work);
       if (this.again.delete(work) && this.works.includes(work)) this.refresh(work);
     });
@@ -151,7 +153,7 @@ export class WorkHumanSession {
     return this.act(work, commands.workHumanContinue(this.profile, work, page, account));
   }
   release(work: string, page: WorkHumanPageIdV1) {
-    return this.act(work, commands.workHumanRelease(this.profile, work, page));
+    return this.act(work, commands.workHumanRelease(this.profile, work, page), true);
   }
   /** Keeps a short wait (a bot check's) going a while longer; Rust bounds it. */
   extend(work: string, page: WorkHumanPageIdV1) {
@@ -198,12 +200,17 @@ export class WorkHumanSession {
   private async act(
     work: string,
     request: Promise<WorkHumanResponseV1>,
+    reconcileRelease = false,
   ): Promise<WorkHumanFailure | null> {
     const generation = this.generation;
     const order = this.order(work);
     const response = await observe(request, 9000, this.lifetime.signal);
     if (response.state !== "received") return "transport";
     this.adopt(work, generation, order, response.value);
+    // A newer poll owns the projection when it overtakes a release.
+    // Wait for that bounded observation before checking whether the page remains held.
+    if (reconcileRelease && generation === this.generation && order !== this.orders.get(work))
+      await this.reading.get(work);
     return response.value.error ?? (response.value.accepted ? null : "conflict");
   }
   dispose() {

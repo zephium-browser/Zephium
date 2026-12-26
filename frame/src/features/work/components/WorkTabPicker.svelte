@@ -13,6 +13,7 @@
     currentTabId = null,
     attachedTabIds = [],
     pending = false,
+    browsing = false,
     status = "",
     openTabs = false,
     onopentabs,
@@ -27,6 +28,7 @@
     currentTabId?: string | null;
     attachedTabIds?: readonly TabView["id"][];
     pending?: boolean;
+    browsing?: boolean;
     status?: string;
     /** The person's consent to list every open tab, for the next request only. */
     openTabs?: boolean;
@@ -122,7 +124,7 @@
   </ul>
   {#if status}<p role="status">{status}</p>{/if}
   <footer>
-    <Button size="compact" variant="ghost" disabled={pending} onclick={onnewtab}
+    <Button size="compact" variant="ghost" disabled={pending || browsing} onclick={onnewtab}
       >{m.work_env_new_tab()}</Button
     ><Button
       size="compact"

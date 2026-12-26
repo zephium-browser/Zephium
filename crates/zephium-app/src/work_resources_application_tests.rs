@@ -2231,7 +2231,10 @@ fn late_admission_ack_after_proven_refusal_cannot_reopen_the_page() {
 
     store.release(0);
     assert!(work.poll_shutdown(now()).unwrap());
-    assert_eq!(work.failures(), (Some(AgentWorkFailure::Contract), None));
+    assert_eq!(
+        work.failures(),
+        (Some(AgentWorkFailure::JournalAdmissionRefused), None)
+    );
     assert!(work.record().is_none());
     assert!(!work.reconcile());
     assert_eq!(native.destructions.load(Ordering::Acquire), 1);

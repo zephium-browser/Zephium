@@ -1,7 +1,7 @@
 <script lang="ts">
   import { preferences, type PreferenceKey } from "$domain/preferences";
   import { fields, type FieldId } from "../lib/catalog";
-  import SettingsRow from "$shared/ui/SettingsRow";
+  import SettingsRow from "./PreferenceRow.svelte";
   import Select from "$shared/ui/Select";
 
   /** `id` names the row (labels, options, search); `preference` is what it
@@ -15,7 +15,7 @@
   );
 </script>
 
-<SettingsRow settingId={id} title={field.label()} description={field.description()}
+<SettingsRow {id} {preference}
   ><Select
     label={field.label()}
     labelHidden

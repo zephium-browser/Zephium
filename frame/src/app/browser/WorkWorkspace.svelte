@@ -25,16 +25,39 @@
     void current?.start(m.work_env_default_title());
     return () => current?.stopObserving();
   });
+  // A checkpoint can update the revision without changing the open Work.
+  const workId = $derived(session?.snapshot?.id);
+  let opening = $state.raw<AbortController | null>(null);
+  $effect(() => {
+    void session;
+    void workId;
+    navigationError = false;
+    return () => {
+      opening?.abort();
+      opening = null;
+    };
+  });
+
   async function browse(tab?: string) {
     const current = session;
-    if (current && !(await current.flushView())) return;
+    if (!current || opening) return;
+    const task = new AbortController();
+    opening = task;
     navigationError = false;
     try {
-      const result = await settle(tab ? commands.tabsActivate(tab) : commands.tabsOpen());
+      if (!(await current.flushView()) || task.signal.aborted) return;
+      const result = await settle(
+        tab ? commands.tabsActivate(tab) : commands.tabsOpen(),
+        5000,
+        task.signal,
+      );
+      if (task.signal.aborted) return;
       if (result.outcome === "applied" || result.outcome === "no_op") await surface.open(null);
       else if (result.outcome !== "deferred") navigationError = true;
     } catch {
-      navigationError = true;
+      if (!task.signal.aborted) navigationError = true;
+    } finally {
+      if (opening === task) opening = null;
     }
   }
 </script>
@@ -52,6 +75,7 @@
             spaceName={tabs.spaces().find((space) => space.id === owner.space)?.name ?? ""}
             currentTabId={tabs.activeId()}
             aiEnabled={preferences.value("ai.enabled") !== "false"}
+            browsing={opening !== null}
             onopen={(id: string) => void browse(id)}
             onnewtab={() => void browse()}
           />{/snippet}</LazyView

@@ -12,6 +12,7 @@ vi.mock("$domain/preferences", () => ({
         "performance.memory": "balanced",
         "performance.exceptions": "kept.example",
       })[key],
+    unread: () => false,
     saving: () => false,
     saveFailed: () => false,
     set: vi.fn().mockResolvedValue(undefined),
