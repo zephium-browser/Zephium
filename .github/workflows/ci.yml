@@ -39,6 +39,8 @@ jobs:
         run: bash scripts/ci/test_scope.sh
       - name: Test native gate failures
         run: python3 -m unittest discover -s scripts/ci -p 'test_*.py'
+      - name: Test the app check harness
+        run: python3 -m unittest discover -s scripts -p 'test_check_*.py'
       - name: Test release policy
         run: python3 -m unittest discover -s scripts/release -p 'test_*.py' -v
       - name: actionlint
@@ -152,14 +154,23 @@ jobs:
           fallback: none
       # The scriptlet library on synthetic payloads, outside any browser.
       - run: node scripts/blocker-scriptlets/library.test.mjs
+      - name: Test embedded page scripts
+        run: >-
+          node --test
+          scripts/test-automatic-pip.mjs
+          scripts/test-content-style-picker.mjs
+          crates/zephium-webext-macos/tests/compat.test.mjs
+          crates/zephium-webext/src/windows/*.test.mjs
+      # The boundary checks also run if an earlier script failed.
       - run: cargo build --locked -p xtask
-      - run: cargo xtask check-layers
+        if: ${{ !cancelled() }}
+      - run: target/debug/xtask check-layers
         env:
           ZEPHIUM_LAYER_PARENT: "1"
       - name: Security review deadlines (warn only)
         run: |
-          cargo xtask check-engine-floors
-          cargo xtask check-advisory-exceptions
+          target/debug/xtask check-engine-floors
+          target/debug/xtask check-advisory-exceptions
       # The fork-lock gate inspects the Windows graph offline, so every target's
       # crates must be downloaded first.
       - run: |
@@ -167,12 +178,12 @@ jobs:
           for fork in adblock wry gpui-fast-windows; do
             cargo fetch --locked --manifest-path "vendor/${fork}/Cargo.toml"
           done
-      - run: cargo xtask check-security-fork-locks
-      - run: cargo xtask check-agentic-probe-boundary
+      - run: target/debug/xtask check-security-fork-locks
+      - run: target/debug/xtask check-agentic-probe-boundary
         if: ${{ !cancelled() }}
-      - run: cargo xtask check-page-reader-boundary
+      - run: target/debug/xtask check-page-reader-boundary
         if: ${{ !cancelled() }}
-      - run: cargo xtask check-page-assist-boundary
+      - run: target/debug/xtask check-page-assist-boundary
         if: ${{ !cancelled() }}
       - name: Check both shipping graphs and all workspace advisories
         if: ${{ !cancelled() }}
@@ -208,7 +219,7 @@ jobs:
       - name: Install NSIS
         if: runner.os == 'Windows'
         run: choco install nsis -y --no-progress
-      - name: Package the shipping shell
+      - name: Prepare protection lists and package the shipping shell
         run: ${{ env.PYTHON }} scripts/release/bundle.py
       - name: Open twice and verify Today after quit
         timeout-minutes: 10
@@ -246,9 +257,15 @@ jobs:
           tool: cargo-nextest@0.9.137
           fallback: none
       - run: cargo fmt --all -- --check
+      - name: Test the app check harness on ${{ matrix.host }}
+        if: ${{ !cancelled() && github.base_ref == 'next' }}
+        run: $PYTHON -m unittest discover -s scripts -p 'test_check_*.py'
       - run: scripts/lint-ui.sh
+        if: ${{ !cancelled() }}
       - run: cargo run --locked -p xtask -- bundle-cli
+        if: ${{ !cancelled() }}
       - run: cargo build --locked -p zephium-shell --bin zephium-shell
+        if: ${{ !cancelled() }}
       - name: Launch a temporary shell and require a clean quit
         timeout-minutes: 15
         run: |

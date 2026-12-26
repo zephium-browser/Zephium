@@ -35,7 +35,7 @@ use crate::{
 };
 
 const CACHE_MAGIC: &[u8; 8] = b"ZPHBLK01";
-const CACHE_FORMAT_VERSION: u32 = 5;
+const CACHE_FORMAT_VERSION: u32 = 6;
 const CACHE_KEY_DOMAIN: &[u8] = b"zephium-compiled-blocker-cache-key";
 #[cfg(feature = "webkit")]
 const WEBKIT_DIGEST_DOMAIN: &[u8] = b"zephium-webkit-content-rules";
@@ -320,7 +320,7 @@ impl PersistentArtifactCache {
         for name in [CURRENT_FILE, PREVIOUS_FILE] {
             #[cfg(feature = "webkit")]
             if target == CompileTarget::WebKit {
-                match load_webkit_record(&self.root.join(name), key, limits) {
+                match load_webkit_record(&self.root.join(name), key, limits, parallel) {
                     Ok(Some(artifact)) => return Ok(Some(artifact)),
                     Ok(None) | Err(CacheError::Invalid) => continue,
                     Err(error) => return Err(error),
@@ -767,6 +767,7 @@ fn load_webkit_record(
     path: &Path,
     key: CacheKey,
     limits: CompileLimits,
+    parallel: bool,
 ) -> Result<Option<LoadedArtifact>, CacheError> {
     const CHUNK_BYTES: usize = 64 * 1024;
 
@@ -806,6 +807,9 @@ fn load_webkit_record(
     let mut chunk = vec![0; CHUNK_BYTES];
     let mut remaining = header.payload_len;
     while remaining != 0 {
+        if crate::priority::preparation_cancelled() {
+            return Ok(None);
+        }
         let part = &mut chunk[..remaining.min(CHUNK_BYTES)];
         file.read_exact(part).map_err(|_| CacheError::Io)?;
         record_digest.update(&*part);
@@ -826,12 +830,54 @@ fn load_webkit_record(
     }
     let artifact_digest = header.native_digest;
     #[cfg(feature = "runtime")]
-    let Some(decoded) = decode_navigation(&navigation, limits) else {
-        return Ok(None);
+    let (navigation, cosmetics) = {
+        // Navigation used to be checked first. Do not publish even a weak
+        // reference to a new policy until that matcher has also succeeded.
+        let overlap = parallel && !navigation.is_empty() && !cosmetics.is_empty();
+        let decode = || {
+            if cosmetics.is_empty() {
+                return Ok(Some((None, false)));
+            }
+            if let Some(policy) = crate::cosmetics::reuse_live_policy(&cosmetics) {
+                return Ok(PreparedCosmetics::new(policy, CompileTarget::WebKit)
+                    .ok()
+                    .map(|prepared| (Some(prepared), false)));
+            }
+            let Ok(data) = crate::cosmetics::CosmeticDecoder::parse(Cow::Owned(cosmetics)) else {
+                return Ok(None);
+            };
+            let Some((generic, program)) = checked_pair(
+                parallel,
+                "zephium-blocker-cosmetics",
+                || data.selectors(),
+                || Ok(data.program()),
+            )?
+            else {
+                return Ok(None);
+            };
+            Ok(data
+                .finish(program, generic, CompileTarget::WebKit)
+                .ok()
+                .map(|prepared| (Some(prepared), true)))
+        };
+        let Some((decoded, (prepared, publish))) = checked_pair(
+            overlap,
+            "zephium-blocker-navigation",
+            || decode_navigation(&navigation, limits),
+            decode,
+        )?
+        else {
+            return Ok(None);
+        };
+        drop(navigation);
+        if publish && let Some(prepared) = &prepared {
+            crate::cosmetics::set_live_policy(&prepared.policy);
+        }
+        (decoded.map(|(rules, _)| rules), prepared)
     };
-    drop(navigation);
-    #[cfg(feature = "runtime")]
-    let navigation = decoded.map(|(rules, _)| rules);
+    #[cfg(not(feature = "runtime"))]
+    let _ = (parallel, navigation);
+    #[cfg(not(feature = "runtime"))]
     let cosmetics = if cosmetics.is_empty() {
         None
     } else {
@@ -890,6 +936,13 @@ impl DeclarativeRuleText for CachedWebKitRules {
     }
 
     fn load(&self) -> Option<Arc<str>> {
+        self.load_unless(&crate::priority::preparation_cancelled)
+    }
+
+    fn load_unless(&self, cancelled: &dyn Fn() -> bool) -> Option<Arc<str>> {
+        if cancelled() {
+            return None;
+        }
         let mut payload = vec![0; self.len];
         {
             let mut file = self.file.lock().ok()?;
@@ -903,7 +956,7 @@ impl DeclarativeRuleText for CachedWebKitRules {
             return None;
         }
         let (encoded, blocking_entries) =
-            validate_canonical_webkit_payload(&payload, self.rule_count)?;
+            validate_canonical_webkit_payload(&payload, self.rule_count, cancelled)?;
         (u64::try_from(blocking_entries).ok()? == self.blocking_entries).then_some(encoded)
     }
 }
@@ -917,31 +970,64 @@ fn webkit_artifact_digest_prefix() -> Sha256 {
 }
 
 #[cfg(feature = "runtime")]
-fn decode_parts<C: Send, M>(
+fn checked_pair<A: Send, B>(
     parallel: bool,
-    cosmetics: impl FnOnce() -> Option<C> + Send,
-    matchers: impl FnOnce() -> Option<M> + std::panic::UnwindSafe,
-) -> Result<Option<(C, M)>, CacheError> {
+    name: &'static str,
+    first: impl FnOnce() -> Option<A> + Send,
+    rest: impl FnOnce() -> Result<Option<B>, CacheError> + std::panic::UnwindSafe,
+) -> Result<Option<(A, B)>, CacheError> {
     if !parallel {
-        return Ok(cosmetics().and_then(|c| matchers().map(|m| (c, m))));
+        let Some(a) = first() else { return Ok(None) };
+        return Ok(rest()?.map(|b| (a, b)));
     }
     std::thread::scope(|scope| {
+        let stop = crate::priority::current_stop();
         let helper = std::thread::Builder::new()
-            .name("zephium-blocker-cosmetics".into())
-            .spawn_scoped(scope, cosmetics)
+            .name(name.into())
+            .spawn_scoped(scope, move || crate::priority::with_stop(stop, first))
             .map_err(|_| CacheError::Decoder)?;
-        let matched = std::panic::catch_unwind(matchers);
-        // Always join, even on a matcher miss. Invalid cosmetics used to
-        // stop the reader before the matcher could run.
-        let Some(prepared) = helper
+        let later = std::panic::catch_unwind(rest);
+        // Join before propagating any error. An earlier miss still takes
+        // precedence over a later failure, including a panic.
+        let Some(a) = helper
             .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            .unwrap_or_else(|p| std::panic::resume_unwind(p))
         else {
             return Ok(None);
         };
-        let matched = matched.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        Ok(matched.map(|rules| (prepared, rules)))
+        let later = later.unwrap_or_else(|p| std::panic::resume_unwind(p))?;
+        Ok(later.map(|b| (a, b)))
     })
+}
+
+// Two helpers at most. Runtime records check the program first, then
+// selectors and controls, then the matchers on the original worker.
+#[cfg(feature = "runtime")]
+fn decode_parts<P: Send, S: Send, M>(
+    parallel: bool,
+    program: impl FnOnce() -> Option<P> + Send,
+    selectors: impl FnOnce() -> Option<S> + Send + std::panic::UnwindSafe,
+    matchers: impl FnOnce() -> Option<M> + std::panic::UnwindSafe,
+) -> Result<Option<(P, S, M)>, CacheError> {
+    let parts = checked_pair(parallel, "zephium-blocker-scriptlets", program, || {
+        checked_pair(parallel, "zephium-blocker-cosmetics", selectors, || {
+            Ok(matchers())
+        })
+    })?;
+    Ok(parts.map(|(program, (generic, rules))| (program, generic, rules)))
+}
+
+// The helper and browser validate independently and share the report pipe.
+#[cfg(all(windows, feature = "measure", feature = "runtime"))]
+pub(crate) fn decode_step(step: &str) {
+    if std::env::var_os("ZEPHIUM_MEASURE_PAIR").is_some() {
+        let process = if std::env::var_os("ZEPHIUM_SEED_ROOT").is_some() {
+            "seed"
+        } else {
+            "browser"
+        };
+        println!("MEASURE {process}_{step}");
+    }
 }
 
 #[cfg(feature = "runtime")]
@@ -959,6 +1045,8 @@ fn validate_payload(
     {
         return Ok(None);
     }
+    #[cfg(all(windows, feature = "measure"))]
+    decode_step("record");
     let matchers = || decode_matchers(&record, limits);
     let live = crate::cosmetics::reuse_live_policy(record.cosmetics);
     let (cosmetics, (engine, navigation)) = if record.cosmetics.is_empty() || live.is_some() {
@@ -973,10 +1061,20 @@ fn validate_payload(
         };
         (prepared, rules)
     } else {
-        let Ok(decode) = PreparedCosmetics::runtime_decoder(record.cosmetics) else {
+        let Ok(decode) = crate::cosmetics::CosmeticDecoder::parse(Cow::Borrowed(record.cosmetics))
+        else {
             return Ok(None);
         };
-        let Some((prepared, rules)) = decode_parts(parallel, decode, matchers)? else {
+        let Some((program, generic, rules)) = decode_parts(
+            parallel,
+            || decode.program(),
+            || decode.selectors(),
+            matchers,
+        )?
+        else {
+            return Ok(None);
+        };
+        let Ok(prepared) = decode.finish(program, generic, record.target) else {
             return Ok(None);
         };
         (Some(prepared), rules)
@@ -1007,6 +1105,8 @@ fn decode_matchers(
     if u64::try_from(blocking_entries).ok()? != record.coverage.blocking_rule_entries {
         return None;
     }
+    #[cfg(all(windows, feature = "measure"))]
+    decode_step("matchers");
     Some((engine, navigation.map(|(rules, _)| rules)))
 }
 
@@ -1747,6 +1847,7 @@ enum CachedWebKitLoadType {
 fn validate_canonical_webkit_payload(
     payload: &[u8],
     expected_rules: usize,
+    cancelled: &dyn Fn() -> bool,
 ) -> Option<(Arc<str>, usize)> {
     use serde::de::{Error, SeqAccess, Visitor};
     use std::io::Write;
@@ -1756,6 +1857,7 @@ fn validate_canonical_webkit_payload(
     struct Rules<'a> {
         payload: &'a [u8],
         expected: usize,
+        cancelled: &'a dyn Fn() -> bool,
     }
     impl<'de> Visitor<'de> for Rules<'_> {
         type Value = usize;
@@ -1772,6 +1874,9 @@ fn validate_canonical_webkit_payload(
             let mut blocking = 0usize;
             let mut exceptions = false;
             while let Some(rule) = seq.next_element::<CachedWebKitRule>()? {
+                if (self.cancelled)() {
+                    return Err(A::Error::custom("validation cancelled"));
+                }
                 if count >= self.expected || !valid_cached_webkit_rule(&rule) {
                     return Err(A::Error::custom("invalid cached rule"));
                 }
@@ -1801,6 +1906,7 @@ fn validate_canonical_webkit_payload(
         Rules {
             payload,
             expected: expected_rules,
+            cancelled,
         },
     )
     .ok()?;
@@ -1917,7 +2023,10 @@ pub(crate) fn private_test_root() -> tempfile::TempDir {
 mod tests {
     use super::*;
 
-    #[cfg(all(windows, feature = "runtime"))]
+    #[cfg(any(
+        all(windows, feature = "runtime"),
+        all(not(windows), feature = "webkit")
+    ))]
     #[test]
     fn cancelled_compile_keeps_the_last_verified_cache() {
         use crate::{
@@ -1944,7 +2053,7 @@ mod tests {
         let next = catalog("||track.example^");
         let (candidate, _) = next.compiled_record().unwrap();
         let cancelled = Arc::new(AtomicBool::new(true));
-        crate::priority::in_background(&cancelled, &AtomicBool::new(false), || {
+        crate::priority::with_stop(Some(cancelled), || {
             assert!(matches!(
                 next.compiled_record(),
                 Err(BlockerCompileFailure::Internal)
@@ -2192,7 +2301,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "webkit")]
+    #[cfg(any(feature = "webkit", feature = "runtime"))]
     fn key(byte: u8) -> CacheKey {
         CacheKey([byte; 32])
     }
@@ -2220,7 +2329,7 @@ mod tests {
         let root = private_root();
         let path = root.path().join(CURRENT_FILE);
         write_new_private_file(&path, record).unwrap();
-        let loaded = load_webkit_record(&path, cache_key, CompileLimits::default()).unwrap();
+        let loaded = load_webkit_record(&path, cache_key, CompileLimits::default(), true).unwrap();
         (root, loaded)
     }
 
@@ -2574,9 +2683,9 @@ mod tests {
 
         let forbidden =
             br#"[{"action":{"type":"css-display-none","selector":"body"},"trigger":{"url-filter":".*"}}]"#;
-        assert!(validate_canonical_webkit_payload(forbidden, 1).is_none());
+        assert!(validate_canonical_webkit_payload(forbidden, 1, &|| false).is_none());
         let reordered = br#"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#;
-        assert!(validate_canonical_webkit_payload(reordered, 1).is_none());
+        assert!(validate_canonical_webkit_payload(reordered, 1, &|| false).is_none());
     }
 
     #[cfg(feature = "runtime")]
@@ -2680,14 +2789,82 @@ mod tests {
         }
     }
 
+    #[cfg(all(feature = "runtime", feature = "webkit"))]
+    #[test]
+    fn webkit_joins_navigation_before_publishing_the_encoded_policy() {
+        let key = key(8);
+        let webkit = webkit_record(key, 7);
+        let record = decode_record(&webkit, key, CompileTarget::WebKit).unwrap();
+        let (runtime, _) = runtime_record(key);
+        let matcher = decode_record(&runtime, key, CompileTarget::Runtime)
+            .unwrap()
+            .payload;
+        let compiled =
+            crate::CosmeticPolicy::compile(["##.banner\nexample.com##+js(set-constant, a.b, 1)"])
+                .unwrap();
+        let bytes = compiled.encode().unwrap();
+        let load = |navigation| {
+            let encoded = encode_record_with_cosmetics(
+                key,
+                CompileTarget::WebKit,
+                record.policy_digest,
+                record.native_digest,
+                record.coverage,
+                record.rule_count,
+                record.payload,
+                &bytes,
+                navigation,
+            )
+            .unwrap();
+            load_webkit_bytes(&encoded, key).1
+        };
+        let current = crate::CosmeticPolicy::compile(["##.current"]).unwrap();
+        assert!(load(b"broken").is_none());
+        assert!(Arc::ptr_eq(
+            &crate::cosmetics::live_policy().unwrap(),
+            &current
+        ));
+        let Some(LoadedArtifact::WebKit {
+            cosmetics: Some(prepared),
+            navigation: Some(_),
+            ..
+        }) = load(matcher)
+        else {
+            panic!("missing checked policy");
+        };
+        assert_eq!(prepared.policy.encode().unwrap(), bytes);
+        assert_eq!(
+            prepared.policy.scriptlet_program(),
+            compiled.scriptlet_program()
+        );
+        assert!(Arc::ptr_eq(
+            &crate::cosmetics::live_policy().unwrap(),
+            &prepared.policy
+        ));
+    }
+
     #[cfg(feature = "runtime")]
     #[test]
-    fn runtime_hit_waits_for_both_parts_in_either_completion_order() {
+    fn both_helpers_observe_the_callers_cancellation() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        crate::priority::with_stop(Some(stop), || {
+            let check = || Some(crate::priority::preparation_cancelled());
+            assert_eq!(
+                decode_parts(true, check, check, check),
+                Ok(Some((true, true, true)))
+            );
+        });
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn runtime_hit_waits_for_each_of_the_three_checks() {
         use std::sync::mpsc;
         use std::time::Duration;
 
         const TIMEOUT: Duration = Duration::from_secs(5);
-        for slow in ["cosmetics", "matcher"] {
+        let parts = ["program", "selectors", "matcher"];
+        for slow in parts {
             let (events, received) = mpsc::channel();
             let (release, gate) = mpsc::channel();
             let gate = std::sync::Mutex::new(gate);
@@ -2703,21 +2880,19 @@ mod tests {
                     };
                     let hit = decode_parts(
                         true,
-                        || part("cosmetics"),
+                        || part("program"),
+                        std::panic::AssertUnwindSafe(|| part("selectors")),
                         std::panic::AssertUnwindSafe(|| part("matcher")),
                     );
-                    assert_eq!(hit, Ok(Some(("cosmetics", "matcher"))));
+                    assert_eq!(hit, Ok(Some(("program", "selectors", "matcher"))));
                     events.send("delivered").unwrap();
                 });
                 let next = || received.recv_timeout(TIMEOUT).unwrap();
-                let mut first = [next(), next()];
+                let mut first = [next(), next(), next()];
                 first.sort();
-                let fast = if slow == "matcher" {
-                    "cosmetics"
-                } else {
-                    "matcher"
-                };
-                assert_eq!(first, [fast, "waiting"]);
+                let mut expected = parts.map(|part| if part == slow { "waiting" } else { part });
+                expected.sort();
+                assert_eq!(first, expected);
                 assert_eq!(received.try_recv(), Err(mpsc::TryRecvError::Empty));
                 release.send(()).unwrap();
                 assert_eq!(next(), slow);
@@ -2742,6 +2917,7 @@ mod tests {
         let catalog = crate::PolicyCatalog::deferred([7; 32], move || {
             let _ = decode_parts(
                 true,
+                || Some(()),
                 || -> Option<()> { panic!("failed cosmetics") },
                 || {
                     matched.send(()).unwrap();
@@ -2781,6 +2957,16 @@ mod tests {
             assert_eq!(
                 decode_parts(
                     parallel,
+                    || None::<()>,
+                    || -> Option<()> { panic!("failed selectors") },
+                    || -> Option<()> { panic!("failed matcher") }
+                ),
+                Ok(None)
+            );
+            assert_eq!(
+                decode_parts(
+                    parallel,
+                    || Some(()),
                     || None::<()>,
                     || -> Option<()> { panic!("failed matcher") }
                 ),

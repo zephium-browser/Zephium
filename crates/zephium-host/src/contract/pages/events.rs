@@ -26,6 +26,25 @@ impl MainThread {
             return out;
         }
         match event {
+            PageNotification {
+                id,
+                navigation,
+                serial,
+                notice,
+            } => {
+                if let Some(card) = self.page_of(id)
+                    && let Some(page) = self.pages.get(&card)
+                    && (notice.is_none() || page.state.navigation == Some(navigation))
+                {
+                    out.push(PageEvent::Notification {
+                        card,
+                        item: id,
+                        navigation,
+                        serial,
+                        notice,
+                    });
+                }
+            }
             UrlChanged { id, url } => {
                 if let Some(page) = self.page_of(id) {
                     if let Some(p) = self.pages.get_mut(&page) {
@@ -118,7 +137,7 @@ impl MainThread {
                         state.refused = None;
                     }
                 }
-                if !loading && self.items.contains_key(&id) {
+                if !loading && self.page_of(id).is_some_and(|card| !self.core.own(card)) {
                     let _ = self.engine.discover_favicon(id);
                 }
             }
@@ -143,6 +162,11 @@ impl MainThread {
                         .is_some_and(|p| p.shown && p.presented.is_some() && p.url == page.url)
                 {
                     out.push(PageEvent::AskAbout { id });
+                }
+            }
+            MediaReturnRequested { id } => {
+                if let Some(id) = self.page_of(id) {
+                    out.push(PageEvent::MediaReturn { id });
                 }
             }
             PasswordsRequested { id } => {
@@ -308,7 +332,7 @@ impl MainThread {
             }
             NativeTabCloseRequested { id } => {
                 if let Some(page) = self.page_of(id)
-                    && self.resident(page).is_some_and(|p| p.adopted)
+                    && (self.core.own(page) || self.resident(page).is_some_and(|p| p.adopted))
                 {
                     out.push(PageEvent::Closed { id: page })
                 }
@@ -407,9 +431,9 @@ impl MainThread {
     pub fn event_item(event: &EngineEvent) -> Option<ItemId> {
         use EngineEvent::*;
         match event {
-            ExtensionPageClosed { id, .. }
-            | ExtensionPageChanged { id, .. }
-            | ExtensionActionsSnapshotSettled { tab: id, .. }
+            ExtensionActionsSnapshotSettled { tab: id, .. }
+            | StoreButtonClicked { id, .. }
+            | PageNotification { id, .. }
             | UrlChanged { id, .. }
             | TitleChanged { id, .. }
             | PresentationPending { id, .. }
@@ -438,6 +462,7 @@ impl MainThread {
             | ZoomSettled { id, .. }
             | ZoomGesture { id, .. }
             | MediaChanged { id, .. }
+            | MediaReturnRequested { id }
             | DocumentRead { id, .. }
             | MediaCaptureChanged { id, .. }
             | AudioChanged { id, .. }

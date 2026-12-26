@@ -4,12 +4,16 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::{MainThreadMarker, Message};
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    NSPopover,
+};
 use objc2_app_kit::{NSMenu, NSMenuItem, NSPopoverBehavior, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSRectEdge, NSSize, NSString};
 use objc2_web_kit::{WKWebExtensionAction, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore};
@@ -32,10 +36,7 @@ use zephium_webext_macos::{
     TabSnapshot, WindowSnapshot,
 };
 
-use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadOnly};
-use objc2_foundation::{NSObjectProtocol, NSURLRequest, NSURL};
-use objc2_web_kit::{WKNavigationDelegate, WKUIDelegate};
 
 use super::permits::{EventPermit, Sink};
 
@@ -45,34 +46,139 @@ pub(crate) struct WebextHost {
     // Extensions loaded earlier in this session: loading one again (turning it
     // back on, an update) gets no startup event to wake its worker.
     loaded_before: std::collections::HashSet<(ProfileId, String)>,
-    pages: HashMap<ItemId, Page>,
+    /// Watches for the shortcuts extensions registered, once one is on.
+    keys: Option<Retained<objc2::runtime::AnyObject>>,
     #[cfg(test)]
     unsupported: bool,
 }
 
-const UNSUPPORTED: &str = "Extensions need macOS 15.4 or later";
-
-/// An extension page shown in an extension-owned tab.
-struct Page {
-    profile: ProfileId,
-    view: Retained<WKWebView>,
-    stage: Retained<crate::platform::imp::ContentStage>,
-    _delegate: Retained<PageDelegate>,
+struct Popup {
+    anchor: Weak<NSView>,
+    popover: Weak<NSPopover>,
+    page: Weak<WKWebView>,
 }
 
-pub(crate) enum BrowserRequestOutcome {
-    NotOurs,
-    Settled,
-    /// The shell made an extension-owned tab; the page still has to be put
-    /// into it.
-    Page {
-        extension_id: String,
-        url: String,
-        done: Option<TabRequestDone>,
-    },
+thread_local! {
+    static POPUP: RefCell<Option<Popup>> = const { RefCell::new(None) };
+    static DARK: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+fn style_popup(page: &WKWebView, dark: bool) {
+    // The shell can override the system appearance. Apply it only to the
+    // extension view, leaving the browser window's system observer alone.
+    let name = unsafe {
+        if dark {
+            NSAppearanceNameDarkAqua
+        } else {
+            NSAppearanceNameAqua
+        }
+    };
+    page.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+    // WebKit leaves the popup clear, and dark words of a popup that names no
+    // ground then stand on the window's dark material. Every other browser
+    // gives it the page's own canvas.
+    let on = objc2_foundation::NSNumber::new_bool(true);
+    let _: () = unsafe {
+        objc2::msg_send![page, setValue: &*on, forKey: objc2_foundation::ns_string!("drawsBackground")]
+    };
+}
+
+pub fn extension_appearance(dark: bool) {
+    DARK.set(Some(dark));
+    if let Some(page) = POPUP.with_borrow(|slot| slot.as_ref()?.page.load()) {
+        style_popup(&page, dark);
+    }
+}
+
+/// Called for browser windows only. A sheet or a file panel temporarily
+/// taking key status must leave the extension document alive.
+pub fn extension_window(window: &dyn raw_window_handle::HasWindowHandle, showing: bool) {
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let raw_window_handle::RawWindowHandle::AppKit(raw) = handle.as_raw() else {
+        return;
+    };
+    let close = POPUP.with_borrow_mut(|slot| {
+        let popup = slot.as_ref()?;
+        let same = popup
+            .anchor
+            .load()
+            .is_some_and(|parent| std::ptr::eq(&*parent, raw.ns_view.as_ptr().cast::<NSView>()));
+        (showing != same)
+            .then(|| slot.take()?.popover.load())
+            .flatten()
+    });
+    if let Some(popover) = close.filter(|p| p.isShown()) {
+        popover.close();
+    }
+}
+
+const UNSUPPORTED: &str = "Extensions need macOS 15.4 or later";
+
+// One deadline for the whole batch. A slow extension cannot renew it.
+struct Startup {
+    deadline: Instant,
+    waiting: RefCell<Vec<(EventPermit, wry::NavigationDecision)>>,
+}
+
+impl Startup {
+    fn new() -> Self {
+        Self {
+            deadline: Instant::now() + Duration::from_millis(1500),
+            waiting: RefCell::default(),
+        }
+    }
+
+    fn wait(self: &Rc<Self>, permit: EventPermit, answer: wry::NavigationDecision) {
+        use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSTimer};
+        if permit.active_token().is_none() {
+            return;
+        }
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || self.waiting.borrow().len() >= 64 {
+            answer.allow();
+            return;
+        }
+        self.waiting.borrow_mut().push((permit, answer));
+        if self.waiting.borrow().len() != 1 {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let release = block2::RcBlock::new(move |_: std::ptr::NonNull<NSTimer>| {
+            if let Some(group) = weak.upgrade() {
+                group.release();
+            }
+        });
+        // The timer must run during a menu or modal sheet as well.
+        unsafe {
+            let timer = NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+                remaining.as_secs_f64(),
+                false,
+                &release,
+            );
+            NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+        }
+    }
+
+    fn release(&self) {
+        let waiting = self.waiting.take();
+        for (permit, answer) in waiting {
+            if permit.active_token().is_some() {
+                answer.allow();
+            }
+        }
+    }
+}
+
+impl Drop for Startup {
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 struct ProfileRuntime {
+    starting: std::rc::Weak<Startup>,
     runtime: Option<Runtime>,
     store: Retained<WKWebsiteDataStore>,
     bridge: Rc<Bridge>,
@@ -83,20 +189,13 @@ struct ProfileRuntime {
 }
 
 impl ProfileRuntime {
-    /// Chrome closes an extension's own pages when it is turned off or
-    /// removed; left open they would also keep its process running.
-    fn close_pages(&self, extension_id: &str) {
-        let Some(runtime) = &self.runtime else {
-            return;
-        };
-        for tab in runtime.tabs_showing(extension_id) {
-            if let Some(item) = self.bridge.item(tab) {
-                self.bridge.request(
-                    ExtensionBrowserRequestAction::CloseTab { tab: item },
-                    Box::new(|_| {}),
-                );
-            }
-        }
+    /// Its own pages belong to the context that goes, so their views go too.
+    /// What stands in their place is the shell's.
+    fn let_pages_go(&self, extension_id: &str) {
+        self.bridge.sink.emit(EngineEvent::ExtensionStopped {
+            profile: self.bridge.profile,
+            extension: extension_id.into(),
+        });
     }
 }
 
@@ -231,7 +330,6 @@ impl WebextHost {
                 sink: sink.clone(),
                 ids: RefCell::new(IdMap::default()),
                 pending: RefCell::new(HashMap::new()),
-                pending_pages: RefCell::new(HashMap::new()),
                 next_request: Cell::new(1),
                 popup: RefCell::new(None),
                 popup_click: Cell::new(0),
@@ -249,6 +347,7 @@ impl WebextHost {
                 zephium_webext_macos::PageScript::new(runtime.controller(), identifier.is_none())
             });
             ProfileRuntime {
+                starting: Default::default(),
                 runtime,
                 store,
                 bridge,
@@ -258,6 +357,33 @@ impl WebextHost {
                 page_script,
             }
         })
+    }
+
+    pub(super) fn await_extensions(
+        &self,
+        partition: Partition,
+        view: &wry::WebView,
+        permit: &EventPermit,
+    ) {
+        use wry::WebViewExtMacOS;
+        if !crate::store_allows_extensions(partition) {
+            return;
+        }
+        let Some(profile) = self.profiles.get(&partition.profile()) else {
+            return;
+        };
+        let group = profile.starting.clone();
+        if group.strong_count() == 0 {
+            return;
+        }
+        let permit = permit.clone();
+        view.defer_next_navigation(move |answer| {
+            if let Some(startup) = group.upgrade() {
+                startup.wait(permit, answer);
+            } else if permit.active_token().is_some() {
+                answer.allow();
+            }
+        });
     }
 
     pub(crate) fn load(&mut self, profile: ProfileId, load: WebExtensionLoad, sink: &Sink) {
@@ -279,6 +405,7 @@ impl WebextHost {
             .auth_extensions
             .borrow_mut()
             .remove(&load.extension_id);
+        entry.bridge.deny_access(Some(&load.extension_id));
         cancel_extension_auth_flows(profile, &load.extension_id);
         if let Some(install) = entry.installs.remove(&load.install) {
             entry
@@ -286,9 +413,10 @@ impl WebextHost {
                 .auth_extensions
                 .borrow_mut()
                 .remove(&install.extension_id);
+            entry.bridge.deny_access(Some(&install.extension_id));
             cancel_extension_auth_flows(profile, &install.extension_id);
             // Their views belong to the context being replaced.
-            entry.close_pages(&install.extension_id);
+            entry.let_pages_go(&install.extension_id);
             if let Some(runtime) = &entry.runtime {
                 runtime.unload(&install.extension_id);
             }
@@ -334,6 +462,13 @@ impl WebextHost {
             sink.emit(EngineEvent::ExtensionActionsInvalidated { profile });
             return;
         };
+        // Each native completion owns one strong reference. The last one
+        // releases the profile's initial navigations, including on failure.
+        let startup = entry.starting.upgrade().unwrap_or_else(|| {
+            let group = Rc::new(Startup::new());
+            entry.starting = Rc::downgrade(&group);
+            group
+        });
         runtime.load(spec, move |result| {
             let result = result.map(|loaded| {
                 let extension_id = loaded.id.clone();
@@ -363,7 +498,9 @@ impl WebextHost {
                         if start_background && let Some(runtime) = &entry.runtime {
                             runtime.start_background(&extension_id, |_| {});
                         }
+                        host.webext.watch_keys();
                     }
+                    drop(startup);
                 });
                 WebExtensionLoaded {
                     name: loaded.name,
@@ -382,6 +519,31 @@ impl WebextHost {
         });
     }
 
+    /// A page never sees a key an extension's shortcut takes, as in Chrome.
+    fn watch_keys(&mut self) {
+        if self.keys.is_some() {
+            return;
+        }
+        let taken = block2::RcBlock::new(|event: std::ptr::NonNull<objc2_app_kit::NSEvent>| {
+            // SAFETY: AppKit lends the event for this local callback.
+            let took = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::perform_extension_command(unsafe { event.as_ref() })
+            }));
+            if took.unwrap_or_default() {
+                std::ptr::null_mut()
+            } else {
+                event.as_ptr()
+            }
+        });
+        // SAFETY: a local, main-thread monitor needs no input permission.
+        self.keys = unsafe {
+            objc2_app_kit::NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                objc2_app_kit::NSEventMask::KeyDown,
+                &taken,
+            )
+        };
+    }
+
     pub(crate) fn unload(&mut self, profile: ProfileId, install: ExtensionInstallId, sink: &Sink) {
         if let Some(entry) = self.profiles.get_mut(&profile)
             && let Some(install) = entry.installs.remove(&install)
@@ -391,8 +553,9 @@ impl WebextHost {
                 .auth_extensions
                 .borrow_mut()
                 .remove(&install.extension_id);
+            entry.bridge.deny_access(Some(&install.extension_id));
             cancel_extension_auth_flows(profile, &install.extension_id);
-            entry.close_pages(&install.extension_id);
+            entry.let_pages_go(&install.extension_id);
             if let Some(runtime) = &entry.runtime {
                 runtime.unload(&install.extension_id);
             }
@@ -412,11 +575,12 @@ impl WebextHost {
             .auth_extensions
             .borrow_mut()
             .remove(&load.extension_id);
+        entry.bridge.deny_access(Some(&load.extension_id));
         cancel_extension_auth_flows(profile, &load.extension_id);
         entry.installs.remove(&load.install);
         sink.emit(EngineEvent::ExtensionActionsInvalidated { profile });
         let id = load.extension_id;
-        entry.close_pages(&id);
+        entry.let_pages_go(&id);
         let Some(runtime) = &entry.runtime else {
             return;
         };
@@ -506,15 +670,7 @@ impl WebextHost {
         let mut views = Vec::new();
         for tab in surface.tabs() {
             let id = entry.bridge.ids.borrow_mut().tab(tab.id());
-            // Extension pages are not engine views; without this, every
-            // publish after one opens unbinds it, so its messages arrive
-            // without a sender tab and the extension cannot close it.
-            let view = view_for(tab.id()).or_else(|| {
-                self.pages
-                    .get(&tab.id())
-                    .filter(|page| page.profile == surface.profile())
-                    .map(|page| page.view.clone())
-            });
+            let view = view_for(tab.id());
             if zephium_webext_macos::tracing() {
                 eprintln!(
                     "webext-trace: publish tab {id} resident={} view={} url={:?}",
@@ -566,6 +722,7 @@ impl WebextHost {
     pub(super) fn cancel_profile_auth_flows(&mut self, profile: ProfileId) {
         if let Some(entry) = self.profiles.get(&profile) {
             entry.bridge.auth_enabled.set(false);
+            entry.bridge.deny_access(None);
         }
         settle_auth_flows(
             |flow| flow.profile == profile,
@@ -577,6 +734,7 @@ impl WebextHost {
     pub(super) fn cancel_auth_flows(&mut self) {
         for entry in self.profiles.values() {
             entry.bridge.auth_enabled.set(false);
+            entry.bridge.deny_access(None);
         }
         settle_auth_flows(|_| true, "The browser is shutting down.", false);
     }
@@ -699,14 +857,12 @@ impl WebextHost {
             identifier.as_str(),
             "_execute_action" | "_execute_browser_action" | "_execute_page_action"
         ) {
-            if let Some(tab) = shortcut_tab(surface.windows(), surface.focused()) {
+            if shortcut_acts(surface.windows(), surface.focused()) {
                 entry
                     .bridge
                     .sink
                     .emit(EngineEvent::ExtensionActionShortcutRequested {
                         runtime: ExtensionRuntimeInstance::new(profile, install, generation),
-                        tab,
-                        surface_generation: surface.generation(),
                     });
             }
         } else {
@@ -823,39 +979,16 @@ impl WebextHost {
         profile: ProfileId,
         request: ExtensionBrowserRequestId,
         settlement: ExtensionBrowserRequestSettlement,
-    ) -> BrowserRequestOutcome {
+    ) -> bool {
         let Some(entry) = self.profiles.get(&profile) else {
-            return BrowserRequestOutcome::NotOurs;
+            return false;
         };
-        if let Some(page) = entry.bridge.pending_pages.borrow_mut().remove(&request) {
-            if entry.runtime.is_none() {
-                if let Some(done) = page.done {
-                    done(Err(UNSUPPORTED.into()));
-                }
-                return BrowserRequestOutcome::Settled;
-            }
-            return match settlement {
-                ExtensionBrowserRequestSettlement::Applied(
-                    ExtensionBrowserRequestResult::ExtensionPageAuthorized { .. },
-                ) => BrowserRequestOutcome::Page {
-                    extension_id: page.extension_id,
-                    url: page.url,
-                    done: page.done,
-                },
-                _ => {
-                    if let Some(done) = page.done {
-                        done(Err("The browser declined to open the page.".into()));
-                    }
-                    BrowserRequestOutcome::Settled
-                }
-            };
-        }
         let Some(done) = entry.bridge.pending.borrow_mut().remove(&request) else {
-            return BrowserRequestOutcome::NotOurs;
+            return false;
         };
         if entry.runtime.is_none() {
             done(Err(UNSUPPORTED.into()));
-            return BrowserRequestOutcome::Settled;
+            return true;
         }
         match settlement {
             ExtensionBrowserRequestSettlement::Applied(
@@ -869,76 +1002,44 @@ impl WebextHost {
                 "The browser declined the request ({rejection:?})."
             ))),
         }
-        BrowserRequestOutcome::Settled
+        true
     }
 
-    /// Shows an extension page in the tab the shell created for it.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn present_page(
-        &mut self,
+    /// What WebKit needs to show one of an extension's own pages, while the
+    /// extension runs. The page's messages are its own, never the sites'.
+    pub(super) fn page_configuration(
+        &self,
         profile: ProfileId,
-        tab: ItemId,
-        stage: Retained<crate::platform::imp::ContentStage>,
-        permit: Arc<std::sync::atomic::AtomicBool>,
-        extension_id: &str,
-        url: &str,
-        sink: &Sink,
-    ) -> Result<(), String> {
-        let entry = self
+        extension: &str,
+    ) -> Option<Retained<WKWebViewConfiguration>> {
+        let context = self
             .profiles
-            .get(&profile)
-            .ok_or("no runtime for this profile")?;
-        let context = entry
+            .get(&profile)?
             .runtime
-            .as_ref()
-            .ok_or(UNSUPPORTED)?
-            .context(extension_id)
-            .ok_or("the extension is not running")?;
-        let configuration = unsafe { context.webViewConfiguration() }
-            .ok_or("the extension has no page configuration")?;
-        crate::platform::imp::proxy::apply(
-            &configuration,
-            crate::network::for_profile(profile)?.as_ref(),
-        )?;
-        let mtm = MainThreadMarker::new().ok_or("main thread required")?;
-        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(960.0, 720.0));
-        let view = unsafe {
-            WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, &configuration)
-        };
-        let origin = format!("chrome-extension://{extension_id}/");
-        let delegate = PageDelegate::new(
-            mtm,
-            profile,
-            tab,
-            origin,
-            sink.clone(),
-            Rc::downgrade(&entry.bridge),
-        );
+            .as_ref()?
+            .context(extension)?;
+        // SAFETY: the context is loaded and this is the main thread.
+        let configuration = unsafe { context.webViewConfiguration() }?;
+        let mtm = MainThreadMarker::new()?;
         unsafe {
-            view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            view.setInspectable(true);
+            configuration
+                .setUserContentController(&objc2_web_kit::WKUserContentController::new(mtm));
         }
-        let url = NSURL::URLWithString(&NSString::from_str(url)).ok_or("invalid page address")?;
-        if !stage.insert_view(tab, Retained::into_super(view.clone()), permit) {
-            return Err("the tab could not take the page".into());
-        }
-        unsafe { view.loadRequest(&NSURLRequest::requestWithURL(&url)) };
-        let _ = stage.set_ready(tab);
-        let id = entry.bridge.ids.borrow_mut().tab(tab);
-        if let Some(runtime) = &entry.runtime {
-            runtime.bind_view(id, Some(&view));
-        }
-        self.pages.insert(
-            tab,
-            Page {
-                profile,
-                view,
-                stage,
-                _delegate: delegate,
-            },
-        );
-        Ok(())
+        Some(configuration)
+    }
+
+    /// The memory of the hidden page each extension works in. One that sleeps
+    /// has none and is left out.
+    pub(crate) fn weights(&self, profile: ProfileId) -> Vec<(ExtensionInstallId, u64)> {
+        let entry = self.profiles.get(&profile);
+        let Some((entry, runtime)) = entry.and_then(|e| Some((e, e.runtime.as_ref()?))) else {
+            return Vec::new();
+        };
+        let weigh = |(id, install): (&ExtensionInstallId, &Install)| {
+            let page = runtime.background_page(&install.extension_id)?;
+            Some((*id, crate::platform::imp::process_footprint(&page)?))
+        };
+        entry.installs.iter().filter_map(weigh).collect()
     }
 
     pub(crate) fn tab_number(&self, profile: ProfileId, tab: ItemId) -> u64 {
@@ -947,54 +1048,24 @@ impl WebextHost {
             .map_or(0, |entry| entry.bridge.ids.borrow_mut().tab(tab))
     }
 
-    /// Closes an extension page; false when `tab` shows none.
-    pub(crate) fn close_page(&mut self, tab: ItemId) -> bool {
-        let Some(page) = self.pages.remove(&tab) else {
-            return false;
-        };
-        unsafe {
-            page.view.stopLoading();
-            page.view.setNavigationDelegate(None);
-            page.view.setUIDelegate(None);
+    /// A link on an extension's own page leads to a page beside it.
+    pub(super) fn open_beside(&self, profile: ProfileId, extension: Arc<str>, url: &str) {
+        if let Some(entry) = self.profiles.get(&profile) {
+            entry.bridge.create(extension, url);
         }
-        page.stage.remove_view(tab);
-        if let Some(entry) = self.profiles.get(&page.profile)
-            && let Some(runtime) = &entry.runtime
-        {
-            let id = entry.bridge.ids.borrow_mut().tab(tab);
-            runtime.bind_view(id, None);
-        }
-        true
-    }
-
-    /// Reload (0), back (1), forward (2) or stop (3) on an extension page.
-    pub(crate) fn navigate_page(&self, tab: ItemId, action: u8) -> bool {
-        let Some(page) = self.pages.get(&tab) else {
-            return false;
-        };
-        unsafe {
-            match action {
-                0 => drop(page.view.reload()),
-                1 => drop(page.view.goBack()),
-                2 => drop(page.view.goForward()),
-                _ => page.view.stopLoading(),
-            }
-        }
-        true
     }
 }
 
-/// The tab a toolbar shortcut acts on: the focused window's active one.
-/// Private windows run no extensions, as the snapshot WebKit gets leaves them
-/// out, so a shortcut pressed there does nothing.
-fn shortcut_tab(
+/// Whether a toolbar shortcut acts in the focused window. Private windows run
+/// no extensions, as the snapshot WebKit gets leaves them out, so a shortcut
+/// pressed there does nothing.
+fn shortcut_acts(
     windows: &[zephium_core::extensions::ExtensionBrowserWindow],
     focused: Option<WindowId>,
-) -> Option<ItemId> {
+) -> bool {
     windows
         .iter()
-        .find(|window| Some(window.id()) == focused && !window.is_private())
-        .and_then(|window| window.active())
+        .any(|window| Some(window.id()) == focused && !window.is_private())
 }
 
 /// Chrome's `contextMenus.ACTION_MENU_TOP_LEVEL_LIMIT`.
@@ -1273,23 +1344,29 @@ struct Bridge {
     sink: Sink,
     ids: RefCell<IdMap>,
     pending: RefCell<HashMap<ExtensionBrowserRequestId, TabRequestDone>>,
-    pending_pages: RefCell<HashMap<ExtensionBrowserRequestId, PendingPage>>,
     next_request: Cell<u64>,
     popup: RefCell<Option<(Retained<NSView>, Rect)>>,
     /// The toolbar click that stored `popup`.
     popup_click: Cell<u64>,
     self_weak: RefCell<std::rc::Weak<Bridge>>,
     repeats: RefCell<HashMap<u64, (std::time::Instant, u32)>>,
-    access: RefCell<HashMap<u64, AccessAnswer>>,
+    access: RefCell<HashMap<u64, (String, AccessAnswer)>>,
     auth_enabled: Cell<bool>,
     auth_extensions: RefCell<std::collections::HashSet<String>>,
     data: RefCell<HashMap<u64, DataAnswer>>,
 }
 
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        for (_, (_, answer)) in self.access.get_mut().drain() {
+            answer(false);
+        }
+    }
+}
+
 type AccessAnswer = Box<dyn FnOnce(bool)>;
 type DataAnswer = Box<dyn FnOnce(ExtensionDataReply)>;
-/// The shell answers every data request; this bounds one it never could.
-const DATA_TIMEOUT_SECONDS: f64 = 60.0;
+const REPLY_TIMEOUT_SECONDS: f64 = 60.0;
 
 impl Bridge {
     fn request(&self, action: ExtensionBrowserRequestAction, done: TabRequestDone) {
@@ -1313,48 +1390,17 @@ impl Bridge {
         self.ids.borrow().tabs_back.get(&tab).copied()
     }
 
-    /// Asks the shell for an extension-owned tab showing one of an
-    /// extension's own pages; WebKit serves those pages only to views built
-    /// from that extension's configuration.
-    fn open_page(&self, extension_id: String, url: String, done: Option<TabRequestDone>) {
-        let number = self.next_request.get();
-        self.next_request.set(number + 1);
-        let Some(id) = ExtensionBrowserRequestId::new(number | (1 << 63)) else {
-            if let Some(done) = done {
-                done(Err("request identity exhausted".into()));
-            }
-            return;
-        };
-        match ExtensionBrowserRequest::new(
-            self.profile,
-            id,
-            ExtensionBrowserRequestAction::OpenExtensionPage,
-        ) {
-            Ok(request) => {
-                self.pending_pages.borrow_mut().insert(
-                    id,
-                    PendingPage {
-                        extension_id,
-                        url,
-                        done,
-                    },
-                );
-                self.sink
-                    .emit(EngineEvent::ExtensionBrowserRequested { request });
-            }
-            Err(_) => {
-                if let Some(done) = done {
-                    done(Err("The page cannot be opened.".into()));
-                }
-            }
-        }
+    fn create(&self, by: Arc<str>, url: &str) {
+        self.request(
+            ExtensionBrowserRequestAction::CreateTab {
+                by: Some(by),
+                window: None,
+                url: Some(Arc::from(url)),
+                active: true,
+            },
+            Box::new(|_| {}),
+        );
     }
-}
-
-struct PendingPage {
-    extension_id: String,
-    url: String,
-    done: Option<TabRequestDone>,
 }
 
 const MAX_PENDING_AUTH_FLOWS: usize = 16;
@@ -1681,9 +1727,47 @@ fn extension_of(url: &str) -> Option<&str> {
 }
 
 impl Bridge {
+    fn expire_reply(&self, on_timeout: impl Fn(&Bridge) + 'static) {
+        let bridge = self.self_weak.borrow().clone();
+        let expire = block2::RcBlock::new(
+            move |_timer: std::ptr::NonNull<objc2_foundation::NSTimer>| {
+                if let Some(bridge) = bridge.upgrade() {
+                    on_timeout(&bridge);
+                }
+            },
+        );
+        unsafe {
+            objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+                REPLY_TIMEOUT_SECONDS,
+                false,
+                &expire,
+            )
+        };
+    }
+
+    fn deny_access(&self, extension: Option<&str>) {
+        let answers = self
+            .access
+            .borrow_mut()
+            .extract_if(|_, (id, _)| extension.is_none_or(|e| e == id))
+            .collect::<Vec<_>>();
+        for (_, (_, done)) in answers {
+            done(false);
+        }
+    }
+
+    fn track_access(&self, extension: &str, done: AccessAnswer) -> u64 {
+        static NEXT_ACCESS: AtomicU64 = AtomicU64::new(1);
+        let number = NEXT_ACCESS.fetch_add(1, Ordering::Relaxed);
+        self.access
+            .borrow_mut()
+            .insert(number, (extension.to_owned(), done));
+        number
+    }
+
     fn answer_access(&self, request: u64, allowed: bool) {
         let done = self.access.borrow_mut().remove(&request);
-        if let Some(done) = done {
+        if let Some((_, done)) = done {
             done(allowed);
         }
     }
@@ -1701,16 +1785,28 @@ impl Host for Bridge {
         crate::platform::macos::autofill::set_filling(self.profile, enabled);
     }
 
-    fn access_removed(&self, extension: &str, permissions: &[String], patterns: &[String]) {
+    fn access_removed(
+        &self,
+        extension: &str,
+        permissions: &[String],
+        patterns: &[String],
+        done: AccessAnswer,
+    ) {
+        if !self.auth_enabled.get() || self.access.borrow().len() >= 8 {
+            return done(false);
+        }
+        let request = self.track_access(extension, done);
         self.sink
             .emit(EngineEvent::WebExtensionAccessRemoved(Box::new(
                 zephium_core::ports::engine::WebExtensionAccessRemoval {
                     profile: self.profile,
+                    request,
                     extension_id: extension.to_owned(),
                     permissions: permissions.to_vec(),
                     patterns: patterns.to_vec(),
                 },
             )));
+        self.expire_reply(move |bridge| bridge.answer_access(request, false));
     }
 
     fn prompt_access(
@@ -1718,9 +1814,11 @@ impl Host for Bridge {
         request: zephium_webext_macos::AccessRequest,
         done: Box<dyn FnOnce(bool)>,
     ) {
-        let number = self.next_request.get();
-        self.next_request.set(number.wrapping_add(1));
-        self.access.borrow_mut().insert(number, done);
+        if !self.auth_enabled.get() || self.access.borrow().len() >= 8 {
+            return done(false);
+        }
+        let number = self.track_access(&request.extension, done);
+        self.expire_reply(move |bridge| bridge.answer_access(number, false));
         self.sink
             .emit(EngineEvent::WebExtensionAccessRequested(Box::new(
                 zephium_core::ports::engine::WebExtensionAccessRequest {
@@ -1752,21 +1850,9 @@ impl Host for Bridge {
                     call,
                 },
             )));
-        let bridge = self.self_weak.borrow().clone();
-        let expire = block2::RcBlock::new(
-            move |_timer: std::ptr::NonNull<objc2_foundation::NSTimer>| {
-                if let Some(bridge) = bridge.upgrade() {
-                    bridge.answer_data(number, ExtensionDataReply::Unavailable);
-                }
-            },
-        );
-        unsafe {
-            objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(
-                DATA_TIMEOUT_SECONDS,
-                false,
-                &expire,
-            )
-        };
+        self.expire_reply(move |bridge| {
+            bridge.answer_data(number, ExtensionDataReply::Unavailable);
+        });
     }
 
     fn downloads(&self, request: DownloadRequest, done: super::webext_downloads::DownloadDone) {
@@ -1845,34 +1931,15 @@ impl Host for Bridge {
 
     fn tab_request(&self, request: TabRequest, done: TabRequestDone) {
         let tab = |id: u64| self.item(id);
-        match &request {
-            TabRequest::Create { url: Some(url), .. } => {
-                if let Some(extension) = extension_of(url) {
-                    return self.open_page(extension.to_owned(), url.clone(), Some(done));
-                }
-            }
-            TabRequest::Load { tab: id, url } => {
-                if let (Some(extension), Some(item)) = (extension_of(url), tab(*id)) {
-                    // A website sending its tab to an extension page (1Password's
-                    // sign-in) gets the page in an extension-owned tab instead.
-                    let extension = extension.to_owned();
-                    let url = url.clone();
-                    self.request(
-                        ExtensionBrowserRequestAction::CloseTab { tab: item },
-                        Box::new(|_| {}),
-                    );
-                    return self.open_page(extension, url, Some(done));
-                }
-            }
-            _ => {}
-        }
         let action = match request {
             TabRequest::Create {
+                extension,
                 window,
                 url,
                 active,
                 ..
             } => ExtensionBrowserRequestAction::CreateTab {
+                by: Some(Arc::from(extension)),
                 window: window.and_then(|w| self.ids.borrow().windows_back.get(&w).copied()),
                 url: url.filter(|url| url != "about:blank").map(Arc::from),
                 active,
@@ -2006,6 +2073,7 @@ impl Host for Bridge {
         let ids = self.self_weak.borrow().clone();
         self.request(
             ExtensionBrowserRequestAction::CreateTab {
+                by: None,
                 window: None,
                 url: Some(Arc::from(url)),
                 active: true,
@@ -2046,7 +2114,7 @@ impl Host for Bridge {
     }
 
     fn open_options(&self, extension: &str, url: &str) {
-        self.open_page(extension.to_owned(), url.to_owned(), None);
+        self.create(Arc::from(extension), url);
     }
 
     fn present_popup(&self, _extension: &str, action: &WKWebExtensionAction) -> bool {
@@ -2056,6 +2124,12 @@ impl Host for Bridge {
         let Some(popover) = (unsafe { action.popupPopover() }) else {
             return false;
         };
+        if !parent
+            .window()
+            .is_some_and(|window| window.isVisible() && !window.isMiniaturized())
+        {
+            return false;
+        }
         let bounds = parent.bounds();
         let flipped = parent.isFlipped();
         let y = if flipped {
@@ -2072,9 +2146,22 @@ impl Host for Bridge {
         } else {
             NSRectEdge::MinY
         };
-        popover.setBehavior(NSPopoverBehavior::Transient);
+        popover.setBehavior(NSPopoverBehavior::Semitransient);
         popover.showRelativeToRect_ofView_preferredEdge(rect, &parent, edge);
-        popover.isShown()
+        if !popover.isShown() {
+            return false;
+        }
+        if let Some(page) = unsafe { action.popupWebView() } {
+            if let Some(dark) = DARK.get() {
+                style_popup(&page, dark);
+            }
+            POPUP.set(Some(Popup {
+                anchor: Weak::from_retained(&parent),
+                popover: Weak::from_retained(&popover),
+                page: Weak::from_retained(&page),
+            }));
+        }
+        true
     }
 }
 
@@ -2101,20 +2188,16 @@ impl super::EngineHost {
         self.webext.load(profile, load, &sink);
     }
 
+    pub(crate) fn web_extension_weights(
+        &self,
+        profile: ProfileId,
+    ) -> Vec<(ExtensionInstallId, u64)> {
+        self.webext.weights(profile)
+    }
+
     pub(crate) fn unload_web_extension(&mut self, profile: ProfileId, install: ExtensionInstallId) {
         let sink = self.sink.clone();
         self.webext.unload(profile, install, &sink);
-    }
-
-    pub(crate) fn open_web_extension_options(&mut self, profile: ProfileId, extension_id: &str) {
-        if let Some(runtime) = self
-            .webext
-            .profiles
-            .get(&profile)
-            .and_then(|entry| entry.runtime.as_ref())
-        {
-            runtime.open_options(extension_id);
-        }
     }
 
     pub(crate) fn answer_web_extension_access(
@@ -2172,180 +2255,6 @@ impl super::EngineHost {
     }
 }
 
-// objc2 lays out ivars only up to 8-byte alignment; the 16-byte-aligned
-// identities stay behind pointers.
-struct PageIvars {
-    profile: Box<ProfileId>,
-    tab: Box<ItemId>,
-    origin: String,
-    sink: Sink,
-    bridge: std::rc::Weak<Bridge>,
-}
-
-objc2::define_class!(
-    #[unsafe(super(objc2::runtime::NSObject))]
-    #[thread_kind = objc2::MainThreadOnly]
-    #[name = "ZephiumWebExtPageDelegate"]
-    #[ivars = PageIvars]
-    struct PageDelegate;
-
-    unsafe impl NSObjectProtocol for PageDelegate {}
-
-    unsafe impl WKNavigationDelegate for PageDelegate {
-        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
-        fn decide_policy(
-            &self,
-            _view: &WKWebView,
-            action: &objc2_web_kit::WKNavigationAction,
-            decision: &block2::DynBlock<dyn Fn(objc2_web_kit::WKNavigationActionPolicy)>,
-        ) {
-            use objc2_web_kit::WKNavigationActionPolicy as Policy;
-            let url = unsafe { action.request() }
-                .URL()
-                .and_then(|url| url.absoluteString())
-                .map(|url| url.to_string())
-                .unwrap_or_default();
-            let main_frame =
-                unsafe { action.targetFrame() }.is_some_and(|frame| unsafe { frame.isMainFrame() });
-            // An extension-owned tab only shows its extension's pages; leaving
-            // for the web continues in a normal tab.
-            if main_frame && !url.starts_with(&self.ivars().origin) && url.starts_with("http") {
-                decision.call((Policy::Cancel,));
-                if let Some(bridge) = self.ivars().bridge.upgrade() {
-                    bridge.request(
-                        ExtensionBrowserRequestAction::CreateTab {
-                            window: None,
-                            url: Some(Arc::from(url.as_str())),
-                            active: true,
-                        },
-                        Box::new(|_| {}),
-                    );
-                }
-                return;
-            }
-            decision.call((Policy::Allow,));
-        }
-
-        #[unsafe(method(webView:didCommitNavigation:))]
-        fn did_commit(&self, view: &WKWebView, _navigation: Option<&objc2_web_kit::WKNavigation>) {
-            self.changed(view);
-        }
-
-        #[unsafe(method(webView:didFinishNavigation:))]
-        fn did_finish(&self, view: &WKWebView, _navigation: Option<&objc2_web_kit::WKNavigation>) {
-            self.changed(view);
-        }
-
-        #[unsafe(method(webView:didFailNavigation:withError:))]
-        fn did_fail(
-            &self,
-            view: &WKWebView,
-            _navigation: Option<&objc2_web_kit::WKNavigation>,
-            _error: &objc2_foundation::NSError,
-        ) {
-            self.changed(view);
-        }
-    }
-
-    unsafe impl WKUIDelegate for PageDelegate {
-        // WebKit's default for an omitted method is its own prompt; extension
-        // pages never receive camera, microphone or motion access.
-        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
-        fn deny_media_capture(
-            &self,
-            _view: &WKWebView,
-            _origin: &objc2_web_kit::WKSecurityOrigin,
-            _frame: &objc2_web_kit::WKFrameInfo,
-            _capture_type: objc2_web_kit::WKMediaCaptureType,
-            decision: &block2::DynBlock<dyn Fn(objc2_web_kit::WKPermissionDecision)>,
-        ) {
-            decision.call((objc2_web_kit::WKPermissionDecision::Deny,));
-        }
-
-        #[unsafe(method(webView:requestDeviceOrientationAndMotionPermissionForOrigin:initiatedByFrame:decisionHandler:))]
-        fn deny_device_motion(
-            &self,
-            _view: &WKWebView,
-            _origin: &objc2_web_kit::WKSecurityOrigin,
-            _frame: &objc2_web_kit::WKFrameInfo,
-            decision: &block2::DynBlock<dyn Fn(objc2_web_kit::WKPermissionDecision)>,
-        ) {
-            decision.call((objc2_web_kit::WKPermissionDecision::Deny,));
-        }
-        #[unsafe(method(webViewDidClose:))]
-        fn did_close(&self, _view: &WKWebView) {
-            let ivars = self.ivars();
-            ivars.sink.emit(EngineEvent::ExtensionPageClosed {
-                profile: *ivars.profile,
-                id: *ivars.tab,
-            });
-        }
-
-        #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
-        fn create_view(
-            &self,
-            _view: &WKWebView,
-            _configuration: &WKWebViewConfiguration,
-            action: &objc2_web_kit::WKNavigationAction,
-            _features: &objc2_web_kit::WKWindowFeatures,
-        ) -> Option<Retained<WKWebView>> {
-            let url: Option<String> = unsafe { action.request() }
-                .URL()
-                .and_then(|url| url.absoluteString())
-                .map(|url| url.to_string());
-            if let (Some(url), Some(bridge)) = (url, self.ivars().bridge.upgrade()) {
-                match extension_of(&url) {
-                    Some(extension) => bridge.open_page(extension.to_owned(), url, None),
-                    None => bridge.request(
-                        ExtensionBrowserRequestAction::CreateTab {
-                            window: None,
-                            url: Some(Arc::from(url.as_str())),
-                            active: true,
-                        },
-                        Box::new(|_| {}),
-                    ),
-                }
-            }
-            None
-        }
-    }
-);
-
-impl PageDelegate {
-    fn new(
-        mtm: MainThreadMarker,
-        profile: ProfileId,
-        tab: ItemId,
-        origin: String,
-        sink: Sink,
-        bridge: std::rc::Weak<Bridge>,
-    ) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(PageIvars {
-            profile: Box::new(profile),
-            tab: Box::new(tab),
-            origin,
-            sink,
-            bridge,
-        });
-        unsafe { objc2::msg_send![super(this), init] }
-    }
-
-    fn changed(&self, view: &WKWebView) {
-        let ivars = self.ivars();
-        let title = unsafe { view.title() }
-            .map(|title| title.to_string())
-            .unwrap_or_default();
-        ivars.sink.emit(EngineEvent::ExtensionPageChanged {
-            profile: *ivars.profile,
-            id: *ivars.tab,
-            title: zephium_core::item::sanitize_page_title(&title),
-            loading: unsafe { view.isLoading() },
-            can_go_back: unsafe { view.canGoBack() },
-            can_go_forward: unsafe { view.canGoForward() },
-        });
-    }
-}
-
 #[cfg(all(debug_assertions, feature = "check-app"))]
 impl super::EngineHost {
     fn check_action(
@@ -2359,10 +2268,10 @@ impl super::EngineHost {
             return None;
         }
         let runtime = entry.runtime.as_ref()?;
-        let object = runtime.tab_object(entry.bridge.ids.borrow_mut().tab(tab))?;
+        let object = runtime.tab_object(entry.bridge.ids.borrow_mut().tab(tab));
         let context = runtime.context(&install.extension_id)?;
         // SAFETY: this is the live WebKit context on the native thread.
-        unsafe { context.actionForTab(Some(&object)) }
+        unsafe { context.actionForTab(object.as_deref()) }
     }
 
     pub(crate) fn check_popup_escape(
@@ -2498,12 +2407,9 @@ mod tests {
             ExtensionBrowserWindow::new(id, private, Some(item), vec![tab]).unwrap()
         };
         let windows = [window(1, false, 10), window(2, true, 20)];
-        assert_eq!(
-            super::shortcut_tab(&windows, Some(1)),
-            Some(ItemId::from(10))
-        );
-        assert_eq!(super::shortcut_tab(&windows, Some(2)), None);
-        assert_eq!(super::shortcut_tab(&windows, None), None);
+        assert!(super::shortcut_acts(&windows, Some(1)));
+        assert!(!super::shortcut_acts(&windows, Some(2)));
+        assert!(!super::shortcut_acts(&windows, None));
     }
 
     use super::*;

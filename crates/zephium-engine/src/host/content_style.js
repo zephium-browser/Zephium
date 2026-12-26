@@ -32,10 +32,36 @@
   // sheet (or its absence after a failed save) takes over.
   const picked = [];
   let generic = null;
+  // One sheet per document, emptied on pause even for detached components.
+  // Never copy the document's other rules into a component.
+  const openRoot = Object.getOwnPropertyDescriptor(Element.prototype, "shadowRoot")?.get;
+  const treeRoot = Element.prototype.getRootNode;
+  let componentSheet = null;
+  function visitComponent(state, node) {
+    const root = apply(openRoot, node, []);
+    if (!root || state.roots.size >= 512) return;
+    if (!state.components.has(root)) {
+      if (state.componentCount >= 1024) return;
+      state.components.add(root);
+      state.componentCount++;
+      state.observer.observe(root, { subtree: true, childList: true });
+    }
+    const sheets = root.adoptedStyleSheets;
+    if (sheets && sheets.length < 256 && !sheets.includes(componentSheet)) {
+      root.adoptedStyleSheets = [...sheets, componentSheet];
+    }
+    // A shadow root is not in the host's TreeWalker. Descend separately
+    // under the same idle budget to find any nested component hosts.
+    state.roots.set(root, true);
+  }
+  function walkFinished(state) {
+    return state.seen.size >= 2048 && !state.actions.length && !state.components;
+  }
 
   function stopGeneric() {
     if (!generic) return;
     generic.observer.disconnect();
+    if (generic.components) { generic.components = new WeakSet(); generic.componentCount = 0; }
     if (generic.idle !== null) {
       if (globalThis.cancelIdleCallback) cancelIdleCallback(generic.idle);
       else clearTimeout(generic.idle);
@@ -45,6 +71,7 @@
     if (generic.waiter) { const done = generic.waiter; generic.waiter = null; done(null); }
   }
   function addGenericToken(state, key) {
+    if (!state.lookup || state.seen.size >= 2048) return true;
     if (state.remote) {
       // The immutable host index has ASCII class/id keys. Escaped and Unicode
       // selectors already belong to the unconditional native-supplied CSS.
@@ -66,7 +93,7 @@
         // No further rule can be admitted in this document/policy. Stop
         // observing rather than scanning every later mutation forever,
         // and release the now-unused per-document lookup payload.
-        stopGeneric(); state.index.clear(); state.exceptions.clear();
+        if (walkFinished(state)) stopGeneric(); state.index.clear(); state.exceptions.clear();
         return true;
       }
     }
@@ -124,17 +151,119 @@
       state.tokens.add(key); state.tokenBytes += key.length;
     }
     state.batch = null; state.blocked = false;
-    if (state.seen.size >= 2048) stopGeneric();
+    if (walkFinished(state)) stopGeneric();
     else scheduleGeneric();
     return true;
   }
+  // Only literal alternatives and anchors leave the compiler. Page text
+  // never reaches a regular expression compiled from list data.
+  function textTest(raw) {
+    if (!raw.startsWith("/")) return value => value.includes(raw);
+    const fold = raw.endsWith("/i");
+    const parts = raw.slice(1, fold ? -2 : -1).split("|").map(part => {
+      const start = part.startsWith("^"), end = part.endsWith("$");
+      const word = part.slice(+start, part.length - end);
+      return { start, end, word: fold ? word.toLowerCase() : word };
+    });
+    return value => {
+      if (fold) value = value.toLowerCase();
+      return parts.some(({ start, end, word }) => start
+        ? (end ? value === word : value.startsWith(word))
+        : (end ? value.endsWith(word) : value.includes(word)));
+    };
+  }
+  function hasText(root, test, budget) {
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_ALL);
+    let text = "";
+    for (let node; (node = walk.nextNode());) {
+      if (--budget.nodes < 0) return false;
+      if (node.nodeType !== Node.TEXT_NODE) continue;
+      if (text.length + node.length > 8192) return false;
+      text += node.data;
+    }
+    return test(text);
+  }
+  function stepFor(step) {
+    if (step.text) {
+      const test = textTest(step.text);
+      return (node, budget) => hasText(node, test, budget) && node;
+    }
+    if (step.descendant) {
+      const [selector, text] = step.descendant, test = textTest(text);
+      return (node, budget) => {
+        const walk = document.createTreeWalker(node, NodeFilter.SHOW_ALL);
+        for (let child; (child = walk.nextNode()) && --budget.nodes >= 0;) {
+          if (child.nodeType === Node.ELEMENT_NODE && child.matches(selector) &&
+              hasText(child, test, budget)) return node;
+        }
+      };
+    }
+    if (step.upward) {
+      const levels = Number(step.upward);
+      return node => {
+        for (let i = 1; i <= 16 && (node = node.parentElement); i++) {
+          if (levels ? levels === i : node.matches(step.upward)) return node;
+        }
+      };
+    }
+    if (step.css) {
+      const [pseudo, name, value] = step.css;
+      const test = value.startsWith("/") ? textTest(value) : actual => actual === value;
+      return node => test(getComputedStyle(node, pseudo || null).getPropertyValue(name).slice(0, 8192)) && node;
+    }
+    if (step.path) {
+      const negate = step.path.startsWith("~"), value = step.path.slice(+negate);
+      return node => (location.pathname + location.search).includes(value) !== negate && node;
+    }
+    return () => false;
+  }
+  function prepareAction(sheet, [selector, action]) {
+    const filter = action.filter;
+    const steps = filter ? filter.steps.map(stepFor) : [];
+    const remove = action === "remove" || filter.remove;
+    // The marker is unrelated to the native document identity. Removing
+    // this sheet on pause immediately stops all its effects.
+    const marker = "data-" + crypto.getRandomValues(new Uint32Array(2)).join("-");
+    if (!remove) sheet.insertRule(`[${marker}]{${filter.style || "display:none!important"}}`, sheet.cssRules.length);
+    const previous = new WeakMap(), counts = new WeakMap();
+    return (source, removals) => {
+      let target = source.matches(selector) ? source : null;
+      const old = previous.get(source);
+      if (!target && !old) return;
+      if (target && steps.length) {
+        const budget = { nodes: 128 };
+        for (const step of steps) {
+          target = step(target, budget);
+          if (!target) break;
+        }
+      }
+      if (target === document.documentElement || target === document.body) target = null;
+      if (remove) {
+        if (target) removals.push(target);
+        return;
+      }
+      if (old === target) return;
+      if (old) {
+        previous.delete(source);
+        const left = counts.get(old) - 1;
+        counts.set(old, left);
+        if (!left) old.removeAttribute(marker);
+      }
+      if (target) {
+        previous.set(source, target);
+        counts.set(target, (counts.get(target) || 0) + 1);
+        target.setAttribute(marker, "");
+      }
+    };
+  }
   function scheduleGeneric() {
     const state = generic;
-    if (!state || state.seen.size >= 2048 || document.hidden || state.blocked || state.idle !== null || (!state.walker && !state.roots.size)) return;
+    if (!state || walkFinished(state) || document.hidden || state.blocked || state.idle !== null || (!state.walker && !state.roots.size)) return;
     const callback = deadline => {
       state.idle = null;
       if (generic !== state || document.hidden) return;
       const end = performance.now() + 2;
+      const removals = [];
       let visited = 0;
       while (visited < 200 && performance.now() < end && (!deadline || deadline.timeRemaining() > 1 || deadline.didTimeout)) {
         if (!state.walker) {
@@ -167,6 +296,14 @@
           if (document.documentElement) state.roots.set(document.documentElement, true);
           continue;
         }
+        if (state.components && !cursor.id) {
+          if (node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) {
+            try { visitComponent(state, node); } catch (_) {}
+          }
+          if (apply(treeRoot, node, []) !== document) {
+            state.cursor = null; visited++; continue;
+          }
+        }
         if (!cursor.id) {
           if (node.id && node.id.length <= 4096 && !addGenericToken(state, `#${node.id}`)) break;
           cursor.id = true;
@@ -177,7 +314,21 @@
           cursor.index++;
         }
         if (state.blocked) break;
+        if (state.actions.length && node !== document.documentElement && node !== document.body) {
+          for (const action of state.actions) {
+            try { action(node, removals); } catch (_) {} // Unsupported selector.
+          }
+        }
         state.cursor = null; visited++;
+      }
+      // Keep the walker attached across batches, even if its last element
+      // or an ancestor is removed.
+      for (const node of removals) {
+        if (state.walker && node.contains(state.walker.currentNode)) {
+          if (state.walker.root === node) state.walker = null;
+          else { state.walker.currentNode = node.parentElement; state.first = false; }
+        }
+        node.remove();
       }
       settleGeneric(state); scheduleGeneric();
     };
@@ -186,8 +337,8 @@
       : setTimeout(() => callback(null), 32);
   }
   function observeGeneric() {
-    if (!generic || generic.seen.size >= 2048 || document.hidden) return;
-    generic.observer.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["id", "class"] });
+    if (!generic || walkFinished(generic) || document.hidden) return;
+    generic.observer.observe(document, { subtree: true, childList: true, characterData: generic.watchText, attributes: true, attributeFilter: ["id", "class"] });
     if (document.documentElement) generic.roots.set(document.documentElement, true);
     scheduleGeneric();
   }
@@ -205,7 +356,8 @@
     if (generic?.remote && generic.waiter) { const done = generic.waiter; generic.waiter = null; done(null); }
     return true;
   }
-  function setSubscription(expectedToken, expectedUrl, generation, fingerprint, css, indexJson, exceptionJson) {
+  function setSubscription(expectedToken, expectedUrl, generation, fingerprint, css, indexJson, exceptionJson, actionJson = "[]") {
+    if (typeof actionJson !== "string" || actionJson.length > 65536) return false;
     const remote = typeof indexJson === "boolean";
     if (!matches(expectedToken, expectedUrl) || (!remote && (typeof indexJson !== "string" || indexJson.length > 1048576)) ||
         typeof exceptionJson !== "string" || exceptionJson.length > 1048576) return false;
@@ -216,14 +368,27 @@
       old.generation = generation; return true;
     }
     try {
+      const plan = JSON.parse(actionJson);
+      if (!Array.isArray(plan) || plan.length > 64) return false;
+      const actions = plan.filter(([, action]) => action !== "shadow");
+      const components = plan.filter(([, action]) => action === "shadow");
       const entries = remote ? [] : JSON.parse(indexJson), exceptions = remote ? [] : JSON.parse(exceptionJson);
       if (!Array.isArray(entries) || entries.length > 50000 || !Array.isArray(exceptions) || exceptions.length > 50000) return false;
       stopGeneric(); generic = null;
       if (!setStyle("subscription", expectedToken, expectedUrl, generation, fingerprint, css)) return false;
-      if (remote ? !indexJson : !entries.length) return true;
+      const lookup = remote ? indexJson : entries.length > 0;
+      if (components.length) componentSheet ??= new CSSStyleSheet();
+      if (componentSheet) apply(replace, componentSheet, [
+        components.map(([selector]) => selector + "{display:none!important}").join("\n")
+      ]);
+      if (!lookup && !actions.length && !components.length) return true;
       const sheet = slots.get("subscription").sheet;
       if (!getSheets().includes(sheet)) setSheets([...getSheets(), sheet]);
-      const state = { fingerprint, sheet, remote, index: remote ? null : new Map(entries), exceptions: new Set(exceptions), seen: new Set(), roots: new Map(), walker: null, cursor: null, first: false, idle: null, observer: null,
+      const state = { fingerprint, sheet, remote, lookup,
+        components: components.length ? new WeakSet() : null, componentCount: 0,
+        actions: actions.map(action => prepareAction(sheet, action)),
+        watchText: actions.some(([, action]) => action.filter?.steps.some(step => step.text || step.descendant)),
+        index: remote ? null : new Map(entries), exceptions: new Set(exceptions), seen: new Set(), roots: new Map(), walker: null, cursor: null, first: false, idle: null, observer: null,
         tokens: new Set(), tokenBytes: 0, pending: new Set(), pendingBytes: 0, batch: null, serial: 0, waiter: null, blocked: false };
       state.observer = new MutationObserver(records => {
         if (generic !== state || document.hidden) return;
@@ -232,6 +397,14 @@
         scan: for (const record of records) {
           if (whole && state.roots.get(whole) === true) break;
           if (++admitted > 256 || state.roots.size >= 256) { overflow = true; break; }
+          if (state.watchText && record.type !== "attributes") {
+            let parent = record.type === "characterData" ? record.target.parentElement : record.target;
+            for (let n = 0; parent && n < 8; n++, parent = parent.parentElement) {
+              if (state.roots.size >= 256) { overflow = true; break scan; }
+              if (!state.roots.has(parent)) state.roots.set(parent, false);
+            }
+            if (record.type === "characterData") continue;
+          }
           if (record.type === "attributes") {
             if (!state.roots.has(record.target)) state.roots.set(record.target, false);
           }

@@ -62,13 +62,18 @@ impl Shell {
                 "Nothing is kept here",
                 "This window is private. Your bookmarks are in your other windows.",
             ),
+            Panel::Extensions => (
+                "Extensions",
+                "None of them runs here",
+                "This window is private. Your extensions are in your other windows.",
+            ),
             _ => (
                 "History",
                 "Nothing is kept here",
                 "This window is private. The pages you open in it are forgotten when it closes.",
             ),
         };
-        self.place_frame("not-here", cx)
+        self.place_frame(super::places::hands::At::Middle, "not-here", cx)
             .child(div().w(wide).mx_auto().child(PlaceHead::new(name)))
             .child(div().w(wide).mx_auto().child(Empty::new(says, about)))
             .into_any_element()

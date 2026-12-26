@@ -9,21 +9,70 @@ pub(crate) async fn initialize(link: &mut Link, backlog: &mut Vec<V>) -> Result<
     }
     Ok(v["agentCapabilities"].clone())
 }
-fn configs(d: &mut Driver, opts: &V) {
-    if let Some(m) = arr(opts).find(|o| o["category"] == "model") {
-        d.model_config = field(&m["id"], 512);
-        d.caps.models = arr(&m["options"])
+pub(crate) fn configs(d: &mut Driver, opts: &V) -> Result<(), Failure> {
+    for option in arr(opts).take(64) {
+        let category = s(option, "category");
+        if !matches!(category, "model" | "mode" | "thought_level") || !option["options"].is_array()
+        {
+            continue;
+        }
+        let config = ident(&option["id"])?;
+        let mut choices = vec![];
+        for value in arr(&option["options"])
             .take(128)
-            .filter_map(|o| {
-                Some(ModelChoice {
-                    id: ident(&o["value"]).ok()?,
-                    label: field(&o["name"], 512),
-                })
+            .flat_map(|group| {
+                group["options"]
+                    .as_array()
+                    .map_or(std::slice::from_ref(group), Vec::as_slice)
             })
-            .collect();
-        d.model = m["currentValue"].as_str().map(|s| cap(s, 512));
+            .take(128)
+        {
+            let id = ident(&value["value"])?;
+            if choices.iter().any(|choice: &ModelChoice| choice.id == id) {
+                return Err(Failure::Protocol);
+            }
+            choices.push(ModelChoice {
+                id,
+                label: field(&value["name"], 512),
+            });
+        }
+        let current = option["currentValue"].as_str().map(|s| cap(s, 512));
+        match category {
+            "thought_level" => {
+                d.effort_config = config;
+                d.caps.efforts = choices.into_iter().map(|c| c.id).collect();
+                d.effort = current;
+            }
+            "mode" => {
+                d.mode_config = Some(config);
+                d.caps.modes = choices.into_iter().map(|c| mode(&c.id, &c.label)).collect();
+                if let Some(value) = current {
+                    d.mode = ModeId(value)
+                }
+            }
+            _ => {
+                d.model_config = config;
+                d.caps.models = choices;
+                d.model = current;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn mode_change(d: &Driver, mode: &ModeId) -> (&'static str, V) {
+    match &d.mode_config {
+        Some(config) => (
+            "session/set_config_option",
+            json!({"sessionId":d.native,"configId":config,"value":mode}),
+        ),
+        None => (
+            "session/set_mode",
+            json!({"sessionId":d.native,"modeId":mode}),
+        ),
     }
 }
+
 pub(crate) async fn start(
     d: &mut Driver,
     link: &mut Link,
@@ -69,29 +118,43 @@ pub(crate) async fn start(
         .take(64)
         .filter_map(|m| Some(mode(&ident(&m["id"]).ok()?, &field(&m["name"], 512))))
         .collect();
-    configs(d, &result["configOptions"]);
+    configs(d, &result["configOptions"])?;
     if !spec.mode.0.is_empty() && spec.mode.0 != "default" {
         if !d.caps.modes.iter().any(|m| m.id == spec.mode) {
             return Err(Failure::Protocol);
         }
-        link.call(
-            "session/set_mode",
-            json!({"sessionId":d.native,"modeId":spec.mode}),
-            &mut d.backlog,
-        )
-        .await?;
+        let (method, params) = mode_change(d, &spec.mode);
+        let response = link.call(method, params, &mut d.backlog).await?;
+        d.mode = spec.mode.clone();
+        configs(d, &response["configOptions"])?;
     }
     if let Some(model) = &spec.model {
         if !d.caps.models.iter().any(|m| m.id == *model) {
             return Err(Failure::Protocol);
         }
-        link.call(
-            "session/set_config_option",
-            json!({"sessionId":d.native,"configId":d.model_config,"value":model}),
-            &mut d.backlog,
-        )
-        .await?;
-        d.model = Some(model.clone())
+        let response = link
+            .call(
+                "session/set_config_option",
+                json!({"sessionId":d.native,"configId":d.model_config,"value":model}),
+                &mut d.backlog,
+            )
+            .await?;
+        d.model = Some(model.clone());
+        configs(d, &response["configOptions"])?;
+    }
+    if let Some(effort) = &spec.effort {
+        if !d.caps.efforts.contains(effort) {
+            return Err(Failure::Protocol);
+        }
+        let response = link
+            .call(
+                "session/set_config_option",
+                json!({"sessionId":d.native,"configId":d.effort_config,"value":effort}),
+                &mut d.backlog,
+            )
+            .await?;
+        d.effort = Some(effort.clone());
+        configs(d, &response["configOptions"])?;
     }
     Ok(())
 }
@@ -150,7 +213,9 @@ pub(crate) async fn receive(
             &v["id"],
             p,
             RequestKind::Tool {
-                name: field(&tool["kind"], 256),
+                name: tool["kind"]
+                    .as_str()
+                    .map_or_else(|| "Tool".to_owned(), |kind| cap(kind, 256)),
                 title: field(&tool["title"], 512),
                 input: field(&tool["rawInput"], TOOL_INPUT),
             },
@@ -249,15 +314,18 @@ pub(crate) async fn receive(
         "usage_update" => usage(
             u["used"].as_u64().unwrap_or(0),
             0,
+            u["used"].as_u64(),
             u["size"].as_u64(),
-            u["cost"]["amount"].as_f64(),
+            u["cost"]["amount"]
+                .as_f64()
+                .filter(|_| u["cost"]["currency"] == "USD"),
         ),
         "current_mode_update" => {
             d.mode = ModeId(ident(&u["currentModeId"])?);
             d.started()
         }
         "config_option_update" => {
-            configs(d, &u["configOptions"]);
+            configs(d, &u["configOptions"])?;
             d.started()
         }
         "user_message_chunk" => d.item(

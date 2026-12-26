@@ -1,5 +1,6 @@
 //! Manifest host-access narrowing for native WebView2 packages.
-//! This never implements extension APIs; Chromium enforces the resulting grants.
+//! Native API and host enforcement stays with Chromium. Optional requests go to the browser.
+pub mod access;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
@@ -8,9 +9,13 @@ pub const HOST_DIRECTORY: &str = "zephium-windows-host";
 const READY_FILE: &str = "zephium-windows-prepared.txt";
 const OBSERVER: &str = include_str!("windows/action-observer.js");
 const WORKER_COMPAT: &str = include_str!("windows/worker-compat.js");
+const ACCESS: &str = include_str!("windows/access.js");
+const BROKER: &str = include_str!("windows/access-host.js");
 const HOST_SCRIPT: &str = include_str!("windows/action-host.js");
 pub const POPUP_TARGET_SCRIPT: &str = include_str!("windows/popup-target.js");
 pub const POPUP_SIZE_SCRIPT: &str = include_str!("windows/popup-size.js");
+/// Every extension context: worker, pages in tabs and the action popup.
+pub const WINDOW_REMOVE_SCRIPT: &str = include_str!("windows/window-remove.js");
 
 pub fn prepare(dir: &Path, sites: Option<&[String]>) -> Result<(), String> {
     let manifest = crate::manifest::Manifest::load(dir).map_err(|e| e.to_string())?;
@@ -21,14 +26,30 @@ pub fn prepare(dir: &Path, sites: Option<&[String]>) -> Result<(), String> {
     if let Some(sites) = sites {
         narrow_hosts(&mut raw, sites)?;
     }
-    let owned = dir.join(HOST_DIRECTORY);
-    fs::create_dir(&owned).map_err(|e| e.to_string())?;
-    fs::write(
-        owned.join("observer.js"),
-        format!("{WORKER_COMPAT}\n{OBSERVER}"),
+    let mut files = Vec::new();
+    crate::prepare::list_files(dir, "", &mut files).map_err(|e| e.to_string())?;
+    let mut report = crate::prepare::PrepareReport::default();
+    crate::prepare::inject_pages(
+        dir,
+        &manifest,
+        &files,
+        &format!("/{HOST_DIRECTORY}/access.js"),
+        &mut report,
     )
     .map_err(|e| e.to_string())?;
-    fs::write(owned.join("host.js"), HOST_SCRIPT).map_err(|e| e.to_string())?;
+    if !report.html_skipped.is_empty() {
+        return Err("Extension pages must use UTF-8.".into());
+    }
+    let owned = dir.join(HOST_DIRECTORY);
+    fs::create_dir(&owned).map_err(|e| e.to_string())?;
+    fs::write(owned.join("access.js"), ACCESS).map_err(|e| e.to_string())?;
+    fs::write(
+        owned.join("observer.js"),
+        format!("{ACCESS}\n{WORKER_COMPAT}\n{WINDOW_REMOVE_SCRIPT}\n{OBSERVER}"),
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(owned.join("host.js"), format!("{BROKER}\n{HOST_SCRIPT}"))
+        .map_err(|e| e.to_string())?;
     fs::write(
         owned.join("host.html"),
         "<!doctype html><meta charset=utf-8><script src=host.js></script>",
@@ -107,7 +128,10 @@ pub fn access_revision(sites: Option<&[String]>) -> String {
     hash.update(b"zephium-windows-manifest-v1");
     hash.update(OBSERVER);
     hash.update(WORKER_COMPAT);
+    hash.update(WINDOW_REMOVE_SCRIPT);
     hash.update(HOST_SCRIPT);
+    hash.update(ACCESS);
+    hash.update(BROKER);
     hash.update(serde_json::to_vec(&sites).expect("string lists serialize"));
     format!("windows-{:x}", hash.finalize())[..40].to_owned()
 }
@@ -317,6 +341,12 @@ mod tests {
         assert!(fs::read_to_string(dir.join("worker.js"))
             .unwrap()
             .contains("observer.js"));
+        // The worker must never reach WebView2's own windows.remove.
+        assert!(
+            fs::read_to_string(dir.join(HOST_DIRECTORY).join("observer.js"))
+                .unwrap()
+                .contains(WINDOW_REMOVE_SCRIPT)
+        );
     }
 }
 

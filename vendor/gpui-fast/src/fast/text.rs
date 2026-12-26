@@ -224,11 +224,14 @@ fn measure_inputs(
 ) -> TextMeasureInputs {
     let text_style = crate::fast::text_style::text_style(window);
     let font_size = text_style.font_size.to_pixels(window.rem_size());
-    let line_height = window.pixel_snap(
-        text_style
-            .line_height
-            .to_pixels(font_size.into(), window.rem_size()),
-    );
+    let line_height = text_style
+        .line_height
+        .to_pixels(font_size.into(), window.rem_size());
+    let line_height = if text_style.quantize_glyphs {
+        line_height
+    } else {
+        window.pixel_snap(line_height)
+    };
     TextMeasureInputs {
         text,
         runs,

@@ -4,30 +4,32 @@ use super::*;
 use crate::{
     model as m,
     pages::runs,
-    shell::{
-        answer::{self, AnswerIntent, Now},
-        head,
-    },
+    shell::answer::{self, AnswerIntent, Now},
 };
 use gpui::{
-    div, point, AppContext as _, Bounds, Entity, InteractiveElement, KeyDownEvent, Pixels,
-    ScrollHandle, StatefulInteractiveElement as _, Window,
+    div, AppContext as _, Entity, InteractiveElement, KeyDownEvent, Pixels, ScrollHandle,
+    StatefulInteractiveElement as _, Window,
 };
-use std::rc::Rc;
+use std::{rc::Rc, time::Instant};
 use zephium_ui::{
     parts::{
         answer::{citation, Trace},
         inline::{self, InputEvent, TextareaState},
         ButtonKind, Lead, ListRow,
     },
-    tokens::radius,
+    tokens::{motion, radius},
 };
 
 pub(in crate::shell) struct Talk {
     pub(in crate::shell) input: Entity<TextareaState>,
     _subscription: gpui::Subscription,
     scroll: ScrollHandle,
+    /// The words of its answers that are marked.
+    pub(in crate::shell) marks: zephium_ui::parts::answer::Marks,
     epoch: u64,
+    /// Since when the page is being read, and what wakes the card to say so
+    /// where it takes long.
+    reads: (Instant, gpui::Task<()>),
     pub(in crate::shell) changed: bool,
     last: String,
     mentions: Vec<(CardId, String)>,
@@ -35,7 +37,7 @@ pub(in crate::shell) struct Talk {
     shown: usize,
     requested: Vec<m::ResourceId>,
     #[cfg(debug_assertions)]
-    sample: Option<(answer::AnswerView, String)>,
+    pub(in crate::shell) sample: Option<(answer::AnswerView, String)>,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) citation: crate::shell::check::Target,
     #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -83,18 +85,22 @@ impl Shell {
     }
 
     pub(in crate::shell) fn toggle_talk(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.front.talk.take().is_some() {
+        if self.aside_out() {
+            let written = self.writes_aside(w, cx);
+            self.show_aside(false, cx);
             if self.front.tools.presented
                 && !self.store.link.private
                 && let Some(id) = self.front.card
             {
                 let _ = self.pages.borrow().ask_page(id, PageAsk::EndAbout);
             }
-            self.canvas.update(cx, |_, cx| cx.notify());
-            self.return_focus(w, cx);
-            cx.notify();
-        } else {
+            if written {
+                self.return_focus(w, cx);
+            }
+        } else if self.open_page_id().is_some() {
             self.open_talk(w, cx)
+        } else {
+            self.show_aside(true, cx);
         }
     }
 
@@ -104,30 +110,48 @@ impl Shell {
         let Some(id) = self.open_page_id() else {
             return self.notice("Open a page first.", cx);
         };
-        if self.front.beside.is_some() {
-            self.end_beside(w, cx);
-            if self.place.card() != Some(id) {
-                self.show_page(id, w, cx);
-            }
+        if self.own_page().is_some() {
+            return self.notice("The agent stays out of an extension’s page.", cx);
         }
         self.end_reading(cx);
         self.follow_page(cx);
         self.pages.borrow_mut().blur(id, &self.focus, w, cx);
+        self.show_aside(true, cx);
+        self.begin_talk(true, w, cx);
+    }
+
+    /// Turns the agent's card to the page in front. It takes the keyboard
+    /// only from a person who asked for it.
+    pub(in crate::shell) fn begin_talk(
+        &mut self,
+        writes: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open_page_id().is_none() {
+            return;
+        }
         if let Some(talk) = &self.front.talk {
-            talk.input.update(cx, |input, cx| input.focus(w, cx));
+            if writes {
+                talk.input.update(cx, |input, cx| input.focus(w, cx));
+            }
             if self.front.tools.presented && !self.store.link.private {
-                self.ask_page(PageAsk::About, cx);
+                self.read_for_talk(cx);
             }
             return;
         }
-        let input = cx.new(|cx| {
-            let state = TextareaState::new(w, cx)
-                .auto_grow(1, 6)
-                .submit_on_enter(true)
-                .placeholder("Ask about this page");
-            state.focus(w, cx);
-            state
+        // What was being written goes along to the next page.
+        let input = self.front.draft.take().unwrap_or_else(|| {
+            cx.new(|cx| {
+                TextareaState::new(w, cx)
+                    .auto_grow(1, 6)
+                    .submit_on_enter(true)
+                    .placeholder("Ask about this page")
+            })
         });
+        if writes {
+            input.update(cx, |input, cx| input.focus(w, cx));
+        }
         let sub = cx.subscribe_in(&input, w, |this, editor, event: &InputEvent, w, cx| {
             if !this.front.talk.as_ref().is_some_and(|t| t.input == *editor) {
                 return;
@@ -142,7 +166,9 @@ impl Shell {
             input,
             _subscription: sub,
             scroll: ScrollHandle::new(),
+            marks: Default::default(),
             epoch: 0,
+            reads: (Instant::now(), self.say_if_long(cx)),
             changed: false,
             last: String::new(),
             mentions: vec![],
@@ -203,6 +229,21 @@ impl Shell {
             .collect()
     }
 
+    fn say_if_long(&self, cx: &mut Context<Self>) -> gpui::Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(motion::takes_long()).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+    }
+
+    fn read_for_talk(&mut self, cx: &mut Context<Self>) -> bool {
+        let wake = self.say_if_long(cx);
+        if let Some(talk) = &mut self.front.talk {
+            talk.reads = (Instant::now(), wake);
+        }
+        self.ask_page(PageAsk::About, cx)
+    }
+
     pub(super) fn refresh_talk(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.open_page_id() else {
             return;
@@ -216,7 +257,7 @@ impl Shell {
             && epoch != 0
             && (epoch != talk.epoch || self.front.tools.needs_about())
             && !self.store.link.private
-            && self.ask_page(PageAsk::About, cx)
+            && self.read_for_talk(cx)
             && let Some(talk) = &mut self.front.talk
         {
             talk.changed |= talk.epoch != 0 && talk.epoch != epoch;
@@ -269,8 +310,8 @@ impl Shell {
         {
             return self.notice("Finish the current run first.", cx);
         }
-        if words.len() > 8192 {
-            return self.notice("Shorten the question and try again.", cx);
+        if words.len() > zephium_host::cards::runs::MOST_WORDS {
+            return self.notice(super::super::connect::agent::TOO_LONG, cx);
         }
         let original = words.clone();
         let state = &self.store.state;
@@ -329,7 +370,7 @@ impl Shell {
                 });
             }
         }
-        self.begin_agent(words, None, selected, w, cx);
+        self.begin_agent(words, None, (selected, typed), w, cx);
     }
 
     fn talk_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -507,94 +548,153 @@ impl Shell {
         body.into_any_element()
     }
 
-    fn talk_links<'a>(
+    /// The answer with its places on this page numbered in the order they are
+    /// relied on, and what leads to them: over a number the place is marked on
+    /// the page, a press goes there.
+    fn on_page<'a>(
         &self,
         page: CardId,
         view: &answer::AnswerView,
         passage: impl Fn(usize) -> Option<&'a str>,
         cx: &Context<Self>,
-    ) -> Vec<Vec<AnyElement>> {
-        let look = cx.look();
+    ) -> (answer::AnswerView, Trace) {
+        struct Place {
+            card: Option<CardId>,
+            url: String,
+            quote: String,
+            current: bool,
+        }
         let address = self.page_address(page);
-        let mut marks = Vec::with_capacity(view.blocks.len());
-        for block in &view.blocks {
-            let mut links = vec![];
-            let mut seen = Vec::new();
-            for n in block.citations() {
-                if seen.contains(&n) {
-                    continue;
-                }
-                seen.push(n);
-                let at = usize::from(n).wrapping_sub(1);
-                let Some(s) = view.sources.get(at) else {
-                    continue;
-                };
-                let (Some(url), Some(words)) = (&s.url, passage(at)) else {
-                    continue;
-                };
-                let quote: Rc<str> = words[..words.floor_char_boundary(2048)].into();
-                let epoch = self.front.tools.epoch;
-                let card = s.card;
-                let label = answer::short(&quote, 180);
-                let target = url.to_string();
-                let hover = quote.clone();
-                let current = same_page(address.as_deref(), url);
-                let click = self.on_shell(cx, move |s, w, cx| {
-                    if Some(page) == card {
-                        if !current {
+        let mut view = view.clone();
+        let mut order = Vec::new();
+        for n in view.blocks.iter().flat_map(answer::Block::citations) {
+            if !order.contains(&n) {
+                order.push(n);
+            }
+        }
+        let mut places = std::collections::HashMap::new();
+        for (at, n) in order.into_iter().enumerate() {
+            let i = usize::from(n).wrapping_sub(1);
+            let Some(s) = view.sources.get_mut(i) else {
+                continue;
+            };
+            let (Some(url), Some(words)) = (s.url.clone(), passage(i)) else {
+                continue;
+            };
+            let quote = words[..words.floor_char_boundary(2048)].to_owned();
+            if s.card == Some(page) {
+                s.site = (at + 1).to_string().into();
+                s.title = answer::short(&quote, 180).into();
+                s.icon = None;
+            }
+            places.insert(
+                n,
+                Place {
+                    card: s.card,
+                    current: same_page(address.as_deref(), &url),
+                    url: url.to_string(),
+                    quote,
+                },
+            );
+        }
+        let epoch = self.front.tools.epoch;
+        let places = Rc::new(places);
+        let (shell, hovers) = (cx.weak_entity(), cx.weak_entity());
+        let known = places.clone();
+        let marking = cx.weak_entity();
+        let trace = Trace {
+            marks: (self.front.talk.as_ref())
+                .map(|talk| talk.marks.clone())
+                .unwrap_or_default(),
+            marking: Rc::new(move |cx| {
+                let _ = marking.update(cx, |_, cx| cx.notify());
+            }),
+            lit: None,
+            open: Rc::new(move |n, w, cx| {
+                let Some(place) = places.get(&n) else { return };
+                let _ = shell.update(cx, |s, cx| {
+                    if Some(page) == place.card {
+                        if !place.current {
                             return s.notice("This passage belongs to the previous page.", cx);
                         }
+                        let quote = place.quote.clone();
+                        let scroll = true;
                         s.ask_page(
                             PageAsk::Passage {
-                                quote: quote.to_string(),
-                                scroll: true,
+                                quote,
+                                scroll,
                                 epoch,
                             },
                             cx,
                         );
-                    } else if let Some(card) = card.filter(|id| s.card(*id).is_some()) {
+                    } else if let Some(card) = place.card.filter(|id| s.card(*id).is_some()) {
                         s.open_card(card, w, cx)
                     } else {
-                        s.open_page(target.clone(), m::Origin::Field);
+                        s.open_page(place.url.clone(), m::Origin::Field);
                     }
                 });
-                let over = self.on_shell(cx, move |s, _, cx| {
-                    if current && card == Some(page) {
-                        s.ask_page(
-                            PageAsk::Passage {
-                                quote: hover.to_string(),
-                                scroll: false,
-                                epoch,
-                            },
-                            cx,
-                        );
-                    }
-                });
-                let trace = Trace {
-                    lit: None,
-                    open: Rc::new(move |_, w, cx| click(w, cx)),
-                    over: Rc::new(move |source, w, cx| {
-                        if source.is_some() {
-                            over(w, cx)
-                        }
-                    }),
+            }),
+            over: Rc::new(move |n, _w, cx| {
+                let Some(place) = n.and_then(|n| known.get(&n)) else {
+                    return;
                 };
-                let mark = citation(n, label.into(), &trace, &look);
-                #[cfg(all(debug_assertions, feature = "check-app"))]
-                if let Some(t) = &self.front.talk
-                    && marks.is_empty()
-                    && links.is_empty()
-                {
-                    links.push(
-                        crate::shell::check::locate(mark, t.citation.clone()).into_any_element(),
-                    );
-                    continue;
+                if !place.current || place.card != Some(page) {
+                    return;
                 }
-                links.push(mark.into_any_element());
+                let _ = hovers.update(cx, |s, cx| {
+                    #[cfg(all(debug_assertions, feature = "check-app"))]
+                    if let Some(t) = &s.front.talk {
+                        t.citation.set(Some(_w.mouse_position()));
+                    }
+                    let quote = place.quote.clone();
+                    let scroll = false;
+                    s.ask_page(
+                        PageAsk::Passage {
+                            quote,
+                            scroll,
+                            epoch,
+                        },
+                        cx,
+                    );
+                });
+            }),
+        };
+        (view, trace)
+    }
+
+    /// The numbers under a part that was not written as a page.
+    fn talk_links(
+        &self,
+        view: &answer::AnswerView,
+        trace: &Trace,
+        cx: &Context<Self>,
+    ) -> Vec<Vec<AnyElement>> {
+        let look = cx.look();
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let first = std::cell::Cell::new(false);
+        let links = |block: &answer::Block| {
+            let mut seen = Vec::new();
+            for n in block.citations() {
+                if !seen.contains(&n) {
+                    seen.push(n);
+                }
             }
-            marks.push(links);
-        }
-        marks
+            seen.into_iter()
+                .filter_map(|n| Some((n, view.sources.get(usize::from(n).wrapping_sub(1))?)))
+                .map(|(n, s)| {
+                    let mark = citation(n, s.title.clone(), trace, &look);
+                    #[cfg(all(debug_assertions, feature = "check-app"))]
+                    if let Some(t) = &self.front.talk
+                        && !first.replace(true)
+                    {
+                        return crate::shell::check::locate(mark, t.citation.clone())
+                            .into_any_element();
+                    }
+                    mark.into_any_element()
+                })
+                .collect()
+        };
+        view.blocks.iter().map(links).collect()
     }
 
     fn talk_answer<'a>(
@@ -610,10 +710,14 @@ impl Shell {
         let mut body = div().flex().flex_col().gap(space::s12()).flex_none();
         let source = view.sources.iter().rev().find(|s| s.card == Some(page));
         body = body.child(div().step(text::title()).child(view.asked.clone()));
-        let marks = self.talk_links(page, view, passage, cx);
-        let parts = self
-            .answer_layer
-            .update(cx, |layer, cx| layer.margin(view, wide.into(), marks, cx));
+        let (shown, trace) = self.on_page(page, view, passage, cx);
+        let marks = match shown.blocks.iter().any(|b| b.written()) {
+            true => vec![],
+            false => self.talk_links(&shown, &trace, cx),
+        };
+        let parts = self.answer_layer.update(cx, |layer, cx| {
+            layer.margin(&shown, wide.into(), trace, marks, cx)
+        });
         body = body.children(parts);
         if actions != Actions::Live && !view.blocks.is_empty() {
             let mut words = view.kept();
@@ -686,15 +790,9 @@ impl Shell {
         &self,
         area: gpui::Size<Pixels>,
         cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, Bounds<Pixels>)> {
+    ) -> Option<AnyElement> {
         let t = self.front.talk.as_ref()?;
         let page = self.open_page_id()?;
-        let width = Self::task_width().min(area.width);
-        let top = head::bar();
-        let at = Bounds::new(
-            point(area.width - width, top),
-            gpui::size(width, area.height - top),
-        );
         let look = cx.look();
         let title = &self.card(page)?.title;
         let title = if title.trim().is_empty() {
@@ -708,10 +806,13 @@ impl Shell {
             .icon(page, site)
             .map_or(Lead::Sign(Sign::Page), Lead::Picture);
         drop(board);
+        // The face stands at its end.
         let header = div()
             .flex()
             .flex_none()
             .items_center()
+            .h(size::field_bar())
+            .pr(size::control_m() + space::s8())
             .gap(space::s8())
             .child(mark.draw(look.ink.secondary, &look))
             .child(
@@ -721,12 +822,11 @@ impl Shell {
                     .truncate()
                     .step(text::title())
                     .child(title),
-            )
-            .child(
-                Button::icon("end-talk", Sign::Close, "Close page questions")
-                    .on_press(self.on_shell(cx, |s, w, cx| s.toggle_talk(w, cx))),
             );
         let mut body = div().flex().flex_col().gap(space::s16()).py(space::s16());
+        if let Some(talk) = &self.front.talk {
+            talk.marks.anew(false);
+        }
         let turns = self.turns(page);
         let empty = turns.is_empty();
         #[cfg(debug_assertions)]
@@ -758,12 +858,12 @@ impl Shell {
         } else if tools.epoch == 0 && self.page_state(page).is_some_and(|p| !p.loading) {
             Some("This page isn’t ready to read. You can still copy its link.")
         } else if tools.about.is_none() {
-            Some("Reading the page…")
+            (t.reads.0.elapsed() >= motion::takes_long()).then_some("Reading the page…")
         } else {
             None
         };
         let pad = space::s16();
-        let wide = width - pad * 2.;
+        let wide = area.width - pad * 2.;
         #[cfg(debug_assertions)]
         if let Some((view, quote)) = &t.sample {
             body = body.child(self.talk_answer(
@@ -834,7 +934,7 @@ impl Shell {
         if self.talking_here() && self.connected.agent.start.is_some() {
             body = body.child(div().step(text::title()).child(t.last.clone()));
         }
-        if t.changed {
+        if t.changed && !empty {
             body = body.child(
                 div()
                     .step(text::small())
@@ -842,16 +942,23 @@ impl Shell {
                     .child("The page changed. New questions use this page."),
             );
         }
+        // Whoever opens it writes at its foot, so what it has to say first
+        // stands there too.
+        if empty && can_ask {
+            body = body.min_h_full().pb(space::s2()).child(div().flex_grow(1.));
+        }
         if let Some(message) = message {
             body = body.child(
                 div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .min_h(size::control_l())
+                    .px(space::s8())
                     .step(text::body())
                     .text_color(look.ink.secondary)
-                    .child(message),
+                    .child(div().flex_1().min_w_0().child(message)),
             );
-        }
-        if empty {
-            body = body.min_h_full().pb(space::s2()).child(div().flex_grow(1.));
         }
         if can_ask && let Some(about) = &tools.about {
             if let Some(marked) = &about.marked {
@@ -920,15 +1027,9 @@ impl Shell {
         }
         let mut panel = div()
             .id("page-talk")
-            .absolute()
-            .right_0()
-            .top(top)
-            .bottom_0()
-            .w(width)
-            .occlude()
-            .rounded(radius::well())
-            .bg(look.tone.well)
-            .p(pad)
+            .size_full()
+            .px(pad)
+            .pb(pad)
             .flex()
             .flex_col()
             .gap(space::s8())
@@ -976,6 +1077,6 @@ impl Shell {
                         .child(send),
                 );
         }
-        Some((panel.into_any_element(), at))
+        Some(panel.into_any_element())
     }
 }

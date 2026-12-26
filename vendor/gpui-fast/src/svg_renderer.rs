@@ -30,12 +30,40 @@ fn is_emoji_presentation(c: char) -> bool {
     CodePointSetData::new::<EmojiPresentation>().contains(c)
 }
 
+fn has_unicode_glyph(face: &skrifa::FontRef<'_>, ch: char) -> bool {
+    use skrifa::raw::{
+        tables::cmap::{CmapSubtable, PlatformId},
+        TableProvider,
+    };
+
+    // Check all Unicode mappings, including format 13 fallback fonts.
+    // The shaping charmap selects only a single preferred subtable.
+    let Ok(cmap) = face.cmap() else {
+        return false;
+    };
+    cmap.encoding_records().iter().any(|record| {
+        let Ok(subtable) = record.subtable(cmap.offset_data()) else {
+            return false;
+        };
+        let unicode = match (record.platform_id(), record.encoding_id()) {
+            (PlatformId::Unicode, _) | (PlatformId::Windows, 1) => true,
+            (PlatformId::Windows, 10) => matches!(
+                subtable,
+                CmapSubtable::Format12(_) | CmapSubtable::Format13(_)
+            ),
+            _ => false,
+        };
+        unicode
+            && subtable
+                .map_codepoint(ch)
+                .is_some_and(|id| id.to_u32() != 0)
+    })
+}
+
 fn font_has_char(db: &usvg::fontdb::Database, id: usvg::fontdb::ID, ch: char) -> bool {
     db.with_face_data(id, |font_data, face_index| {
-        ttf_parser::Face::parse(font_data, face_index)
-            .ok()
-            .and_then(|face| face.glyph_index(ch))
-            .is_some()
+        skrifa::FontRef::from_index(font_data, face_index)
+            .is_ok_and(|face| has_unicode_glyph(&face, ch))
     })
     .unwrap_or(false)
 }

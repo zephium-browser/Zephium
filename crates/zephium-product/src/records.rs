@@ -51,6 +51,7 @@ pub struct Learning {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Proposal {
+    Plan(Vec<PlanStep>),
     Learn(Learning),
     Check(Check),
     Watch(watching::Start),
@@ -58,6 +59,8 @@ pub enum Proposal {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Pending {
+    #[serde(default)]
+    pub created_ms: i64,
     pub id: ResourceId,
     pub scope: Scope,
     pub proposal: Proposal,
@@ -125,22 +128,6 @@ impl Records {
             workflow_changes: BTreeMap::new(),
             outside_owners: BTreeMap::new(),
         }
-    }
-
-    pub(super) fn revision(
-        &self,
-        scope: Scope,
-        granted: &[ResourceId],
-        canvas: Revision,
-    ) -> Revision {
-        let knowledge = self
-            .knowledge_changes
-            .iter()
-            .filter_map(|(a, r)| a.includes(scope).then_some(*r));
-        let workflows = granted
-            .iter()
-            .filter_map(|id| self.workflow_changes.get(id).copied());
-        knowledge.chain(workflows).fold(canvas, Revision::max)
     }
 
     pub(super) fn project(&self, view: &mut View) {
@@ -307,6 +294,18 @@ impl Worker<'_> {
             return Err(Error::Missing);
         }
         match &proposal {
+            Proposal::Plan(steps) => {
+                if scope.workspace.is_none()
+                    || client.is_some()
+                    || !valid_plan(steps)
+                    || steps.iter().any(|s| {
+                        !safe(&s.title, 1024)
+                            || matches!(s.assignment.doer, Doer::Coding { .. } | Doer::Offered(_))
+                    })
+                {
+                    return Err(Error::Invalid);
+                }
+            }
             Proposal::Learn(l) => self.validate_learning(scope, l)?,
             Proposal::Watch(start) => {
                 self.prepare_watch(scope, start)?;
@@ -320,6 +319,7 @@ impl Worker<'_> {
         self.records.proposals.insert(
             id,
             Pending {
+                created_ms: self.now,
                 id,
                 scope,
                 proposal,
@@ -344,11 +344,40 @@ impl Worker<'_> {
             .ok_or(Error::Missing)?
             .clone();
         *self.suggested = true;
+        if scope.workspace.is_some() {
+            self.store.record_fact(
+                scope,
+                WorkFact {
+                    doer: None,
+                    source: Proof::Decision(id),
+                    at_ms: self.now,
+                    state: if allow {
+                        WorkState::Done
+                    } else {
+                        WorkState::Cancelled
+                    },
+                    line: match (&pending.proposal, allow) {
+                        (Proposal::Plan(_), true) => "Accepted the plan",
+                        (Proposal::Plan(_), false) => "Declined the plan",
+                        (Proposal::Learn(_), true) => "Saved a memory",
+                        (Proposal::Learn(_), false) => "Declined a memory",
+                        (_, true) => "Started watching",
+                        (_, false) => "Declined a watch",
+                    }
+                    .into(),
+                },
+            )?;
+        }
         if !allow {
             self.records.proposals.remove(&id);
             return Ok(None);
         }
         let op = match pending.proposal {
+            Proposal::Plan(steps) => self.edit(
+                scope,
+                pending.revision,
+                CanvasEdit::Planner(PlannerEdit::Accept(steps)),
+            )?,
             Proposal::Watch(start) => self.start_watch(scope, start, pending.revision)?,
             Proposal::Learn(l) => {
                 self.validate_learning(scope, &l)?;
@@ -412,6 +441,16 @@ impl Worker<'_> {
         edit: CanvasEdit,
     ) -> Result<Operation, Error> {
         match edit {
+            CanvasEdit::Planner(PlannerEdit::Approve(id, steps)) => {
+                let pending = self
+                    .records
+                    .proposals
+                    .get_mut(&id)
+                    .filter(|p| p.scope == scope && matches!(p.proposal, Proposal::Plan(_)))
+                    .ok_or(Error::Missing)?;
+                pending.proposal = Proposal::Plan(steps);
+                self.decide(scope, id, true)?.ok_or(Error::Invalid)
+            }
             CanvasEdit::Intent(Intent::SetRun {
                 state: TaskState::Done,
                 ..

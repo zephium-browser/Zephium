@@ -190,7 +190,6 @@ enum Shot {
     Downloads,
     DownloadsNone,
     Person,
-    PersonSpaces,
     Start(Step),
     StartBrought,
     StartApps,
@@ -237,7 +236,6 @@ impl Shot {
             Self::Downloads => "downloads-place".into(),
             Self::DownloadsNone => "downloads-none".into(),
             Self::Person => "person".into(),
-            Self::PersonSpaces => "person-spaces".into(),
             Self::Start(s) => format!("start-{s:?}").to_lowercase(),
             Self::StartBrought => "start-brought".into(),
             Self::StartApps => "start-apps-brought".into(),
@@ -300,7 +298,6 @@ const ALL: &[Shot] = &[
     Shot::Downloads,
     Shot::DownloadsNone,
     Shot::Person,
-    Shot::PersonSpaces,
     Shot::Start(Step::Bring),
     Shot::Start(Step::Apps),
     Shot::Start(Step::Try),
@@ -599,6 +596,7 @@ fn downloads() -> Vec<Downloading> {
         total: Some(total),
         got,
         insecure: false,
+        at: 0,
     };
     vec![
         one(
@@ -689,9 +687,9 @@ fn said<T>(value: T) -> Arc<zephium_host::owner::State<T>> {
 
 fn extensions() -> zephium_host::extensions::Extensions {
     use zephium_host::extensions::{Extension, Extensions, SiteAccess};
-    let one = |name: &str, version: &str, enabled, hosts: &[&str], update| Extension {
+    let one = |name: &str, version: &str, enabled, hosts: &[&str], update: bool| Extension {
         id: name.to_owned(),
-        has_options: true,
+        options: Some("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/options.html".into()),
         install: zephium_core::ids::ExtensionInstallId::generate(),
         name: name.into(),
         version: version.into(),
@@ -700,7 +698,15 @@ fn extensions() -> zephium_host::extensions::Extensions {
         access: SiteAccess::All,
         hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
         permissions: Vec::new(),
-        update_available: update,
+        held: update.then(|| "1.1.0".into()),
+        warnings: Vec::new(),
+        limitations: Vec::new(),
+        shortcuts: Vec::new(),
+        icon: None,
+        description: String::new(),
+        sideloaded: false,
+        running: enabled,
+        failure: None,
     };
     Extensions {
         installed: vec![
@@ -729,6 +735,9 @@ fn review() -> zephium_host::extensions::Review {
         limitations: Vec::new(),
         hosts: vec!["*://*.video.example/*".into()],
         permissions: Vec::new(),
+        added: Vec::new(),
+        id: "quiet".into(),
+        icon: None,
     }
 }
 
@@ -1083,7 +1092,7 @@ fn render(
             s.show_panel(Some(Panel::Downloads), cx)
         })?,
         Shot::Profiles(which @ ("new" | "change" | "remove" | "list" | "one")) => {
-            act(&mut cx, &|s, _, cx| s.show_settings(Group::Profiles, cx))?;
+            act(&mut cx, &|s, _, cx| s.show_settings(Group::Account, cx))?;
             pass(&mut cx, 6)?;
             act(&mut cx, &|s, w, cx| match which {
                 "new" => s.new_profile(w, cx),
@@ -1151,9 +1160,9 @@ fn render(
                 s.pretend_page(page, state.clone(), Tools::default(), cx)
             })?;
         }
-        Shot::Person | Shot::PersonSpaces | Shot::Profiles(_) | Shot::Private(_) => {
-            // The person's row, at the foot of the sidebar.
-            let (position, button) = (point(px(70.), px(874.)), MouseButton::Left);
+        Shot::Person | Shot::Profiles(_) | Shot::Private(_) => {
+            // The person's picture, at the foot of the line of tools.
+            let (position, button) = (point(px(28.), px(872.)), MouseButton::Left);
             for down in [true, false] {
                 let event = if down {
                     PlatformInput::MouseDown(MouseDownEvent {
@@ -1174,11 +1183,6 @@ fn render(
                     window.dispatch_event(event, cx);
                 })?;
                 pass(&mut cx, 1)?;
-            }
-            if shot == Shot::PersonSpaces {
-                pass(&mut cx, 6)?;
-                press(&mut cx, "down")?;
-                press(&mut cx, "right")?;
             }
             if shot == Shot::Profiles("menu") {
                 pass(&mut cx, 6)?;

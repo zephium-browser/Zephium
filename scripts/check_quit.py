@@ -110,13 +110,16 @@ def snapshot(app, root, kind, log):
     return str(folder)
 
 
-def supervise(app, root, kind, limit, *, trigger=None, started=None, watch=None):
+def supervise(app, root, kind, limit, *, trigger=None, started=None, watch=None, reach=None,
+              on_exit=None):
     # A browser child can inherit stdout. Time the process handle, never EOF.
     log = []
     quitting = None
     opened = None
     if started is None:
         started = time.monotonic()
+    if reach is None:
+        reach = REACH
 
     def drain():
         nonlocal quitting, opened
@@ -140,6 +143,10 @@ def supervise(app, root, kind, limit, *, trigger=None, started=None, watch=None)
                     log.append(line + "\n")
                 # Which closing step failed or ran out of time. Fixed words only.
                 elif TIMING.fullmatch(line) or re.fullmatch(r"Browser shutdown [a-z ()]{1,100}", line):
+                    log.append(line + "\n")
+                elif re.fullmatch(r"Download staging (open directory|read identity|open parent|"
+                                  r"recheck directory|unlink payload|remove directory|sync parent)"
+                                  r" failed \(errno [0-9]{1,3}\)", line):
                     log.append(line + "\n")
                 elif "panicked at" in line:
                     log.append("FAIL panic\n")
@@ -170,7 +177,7 @@ def supervise(app, root, kind, limit, *, trigger=None, started=None, watch=None)
                 elif window == "still running":
                     log.append("FAIL still running shown\n")
                     break
-            end = started + REACH if quitting is None else quitting + limit
+            end = started + reach if quitting is None else quitting + limit
             left = end - time.monotonic()
             if left > 0:
                 try:
@@ -196,6 +203,8 @@ def supervise(app, root, kind, limit, *, trigger=None, started=None, watch=None)
                 log.append("FAIL ended by runner\n")
         app.wait()
         ended = time.monotonic()
+        if on_exit is not None:
+            on_exit()
         if trigger and trigger[0] == "after":
             trigger[1].set()
     reader.join(timeout=1)

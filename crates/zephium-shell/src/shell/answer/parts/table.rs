@@ -27,7 +27,7 @@ pub(in crate::shell::answer) fn empty(words: &str) -> bool {
 /// Where the number in these words is, with what it counts: "$249.00",
 /// "30 hours" in "30 hours with ANC on". All of them, when they are little
 /// more than that.
-fn figure(words: &str) -> Option<Range<usize>> {
+pub(in crate::shell::answer) fn figure(words: &str) -> Option<Range<usize>> {
     const COUNTS: [&str; 18] = [
         "h", "hour", "hours", "min", "minutes", "day", "days", "night", "nights", "km", "kwh",
         "wh/km", "kg", "g", "mm", "cm", "euros", "dollars",

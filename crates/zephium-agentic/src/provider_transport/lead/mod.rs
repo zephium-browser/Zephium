@@ -27,7 +27,7 @@ use futures_util::StreamExt as _;
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, RETRY_AFTER};
 use reqwest::{Client, StatusCode, Url};
 use serde_json::Value;
-use zephium_core::work::model::*;
+use zephium_core::{navigation::is_loopback, work::model::*};
 use zeroize::Zeroizing;
 
 use cloud::classify_cloud;
@@ -177,7 +177,7 @@ impl LeadTarget {
     }
 
     /// A person-configured OpenAI-compatible chat endpoint, such as
-    /// `https://host/v1`. Plain HTTP is accepted only on this Mac.
+    /// `https://host/v1`. Plain HTTP is accepted only on this computer.
     pub fn compatible(base: &str) -> Result<Self, WorkModelError> {
         let base = compatible_base(base).ok_or(WorkModelError::BadRequest)?;
         let go = is_go_base(&base);
@@ -328,6 +328,12 @@ impl LeadTarget {
                 "anthropic-version",
                 HeaderValue::from_static(ANTHROPIC_VERSION),
             );
+            if !self.cloud {
+                headers.insert(
+                    "anthropic-beta",
+                    HeaderValue::from_static(anthropic::BINDING),
+                );
+            }
         }
         if self.cloud {
             headers.insert("authorization", secret.header("Bearer ")?);
@@ -378,8 +384,21 @@ fn join(base: &Url, path: &str) -> Result<Url, WorkModelError> {
     Ok(url)
 }
 
-fn is_loopback(url: &Url) -> bool {
-    matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+/// Answers every name with this computer, without asking anybody: a name such
+/// as `models.localhost` must never be looked up on a network.
+struct ThisComputer;
+impl reqwest::dns::Resolve for ThisComputer {
+    fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+        let here: reqwest::dns::Addrs = Box::new(
+            [
+                SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+            ]
+            .into_iter(),
+        );
+        Box::pin(std::future::ready(Ok(here)))
+    }
 }
 
 pub(crate) fn compatible_base(base: &str) -> Option<Url> {
@@ -409,7 +428,11 @@ fn http(local: bool) -> Result<&'static Client, WorkModelError> {
             .timeout(Duration::from_secs(20 * 60))
             .pool_idle_timeout(Duration::from_secs(60))
             .https_only(!local);
-        let builder = if local { builder.no_proxy() } else { builder };
+        let builder = if local {
+            builder.no_proxy().dns_resolver(ThisComputer)
+        } else {
+            builder
+        };
         builder.build().ok()
     })
     .as_ref()
@@ -1072,6 +1095,7 @@ pub(crate) fn stream_error(code: &str) -> WorkModelError {
         | "credit_balance_exhausted"
         | "billing_hard_limit_reached"
         | "billing_not_active"
+        | "provider_out_of_credit"
         | "402" => WorkModelError::OverBudget,
         "invalid_request_error" | "invalid_prompt" | "INVALID_ARGUMENT" | "400" => {
             WorkModelError::BadRequest

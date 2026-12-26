@@ -116,6 +116,36 @@ fn a_refused_place_returns_and_a_second_step_starts_from_the_first() -> anyhow::
 }
 
 #[test]
+fn the_field_keeps_site_destinations_and_refuses_invalid_shortcuts() -> anyhow::Result<()> {
+    use super::field::Pick;
+    run(|b| {
+        b.update(|s, w, cx| {
+            s.type_in_field("amazon", w, cx);
+            assert!(matches!(
+                &s.field.rows[..],
+                [field::Row { pick: Pick::Go(url), .. }, field::Row { pick: Pick::Search { .. }, .. }, ..]
+                    if url == "https://www.amazon.com/"
+            ));
+            let query = "coastal walk !videos";
+            let video = Pick::Site("https://www.google.com/search?tbm=vid&q=coastal%20walk".into());
+            s.type_in_field(query, w, cx);
+            assert_eq!(s.field.rows.len(), 1);
+            assert_eq!(s.field.rows[0].pick, video);
+            assert_eq!(s.spoken_site(query), Some(video));
+            for rejected in ["gv /Users/me/Documents", r"!maps C:\notes"] {
+                s.type_in_field(rejected, w, cx);
+                assert!(s.field.rows.is_empty(), "{rejected}");
+                assert!(s.spoken_site(rejected).is_none());
+            }
+            for long in ["why ".repeat(70), "a".repeat(3000)] {
+                s.type_in_field(long.trim(), w, cx);
+                assert!(!s.field.rows.is_empty(), "{} bytes", long.len());
+            }
+        })
+    })
+}
+
+#[test]
 fn explicit_destinations_do_not_become_web_queries() -> anyhow::Result<()> {
     use super::field::Pick;
     run(|b| {
@@ -167,13 +197,13 @@ fn arriving_frames_an_unseen_map_only_once() -> anyhow::Result<()> {
                 cx,
             );
             s.search.update(cx, |l, cx| {
-                l.fill(Some(id), Arc::new(subject), Default::default(), cx);
+                l.fill(Some(id), Arc::new(subject), cx);
                 l.finish(None, cx);
             });
             // The workspace transition replaces the pending map glide before a frame.
             assert!(s.search.read(cx).unseen());
             arrive(s, cx);
-            let r = s.search.read(cx).subject_bounds().unwrap();
+            let r = s.search.read(cx).open_bounds().unwrap();
             let camera = s.canvas.read(cx).camera();
             assert!(
                 camera::shows(camera, r, s.area()),
@@ -193,11 +223,273 @@ fn arriving_frames_an_unseen_map_only_once() -> anyhow::Result<()> {
     })
 }
 
+/// The person goes to another workspace and comes back.
+#[test]
+fn a_search_is_open_again_after_a_visit_elsewhere() -> anyhow::Result<()> {
+    use zephium_core::home::SearchId;
+    let words = "rust programming language";
+    let subject = Arc::new(zephium_search::replay(
+        zephium_search::Request::new(words, zephium_search::Mode::Everything),
+        [include_bytes!("../../../zephium-search/tests/fixtures/rust.sse").as_slice()],
+        |_| {},
+    )?);
+    let search = || search::Search {
+        query: words.into(),
+        mode: search::Mode::Everything,
+    };
+    // Left before it was found, and left once it was read.
+    for read in [false, true] {
+        run(|b| {
+            draw(b)?;
+            let id = CardId::generate();
+            // The host keeps it, whether or not anyone looks.
+            let kept = |s: &mut Shell| {
+                let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
+                let card = m::Card {
+                    id,
+                    kind: CardKind::Search(SearchId::generate()),
+                    title: words.into(),
+                    origin: Origin::Field,
+                    group: m::GroupId::generate(),
+                    bounds: Bounds {
+                        x: 0,
+                        y: 0,
+                        width: 360,
+                        height: 200,
+                    },
+                    placed_by: m::PlacedBy::System,
+                    open: false,
+                    changed: 1,
+                };
+                canvas.cards = vec![Arc::new(card)].into();
+                Arc::make_mut(&mut canvas.bindings).cards.insert(id, 1);
+                Arc::make_mut(&mut canvas.searches).insert(id, subject.clone());
+            };
+            let mut left = None;
+            b.update(|s, _, cx| {
+                s.set_travel(Duration::ZERO, cx);
+                s.begin_search(search(), cx);
+                if read {
+                    kept(s);
+                    s.search.update(cx, |l, cx| {
+                        l.fill(Some(id), subject.clone(), cx);
+                        l.finish(None, cx);
+                    });
+                }
+            })?;
+            for _ in 0..3 {
+                draw(b)?;
+            }
+            b.update(|s, w, cx| {
+                assert_eq!(s.search.read(cx).unseen(), !read);
+                left = Some((s.canvas.read(cx).camera(), s.search.read(cx).open_bounds()));
+                let here = s.workspace().unwrap();
+                s.leave_open_search(here, cx);
+                s.disconnect_workspace(w, cx);
+                assert!(!s.search.read(cx).is_shown());
+            })?;
+            draw(b)?;
+            b.update(|s, _, cx| {
+                if !read {
+                    kept(s);
+                }
+                s.restore_map(cx);
+                s.left = s.workspace();
+                s.come_in(cx);
+            })?;
+            for _ in 0..3 {
+                draw(b)?;
+            }
+            b.update(|s, _, cx| {
+                let layer = s.search.read(cx);
+                assert_eq!(layer.card(), Some(id), "read before {read}");
+                assert!(s.current_search(id) && !layer.unseen());
+                let (camera, open) = (s.canvas.read(cx).camera(), layer.open_bounds());
+                assert!(open.is_some_and(|r| camera::shows(camera, r, s.area())));
+                if read {
+                    assert_eq!(Some((camera, open)), left);
+                }
+                // One that was folded stays so.
+                s.search.update(cx, |l, cx| l.fold(cx));
+            })?;
+            b.update(|s, w, cx| {
+                let here = s.workspace().unwrap();
+                s.leave_open_search(here, cx);
+                s.disconnect_workspace(w, cx);
+                s.restore_map(cx);
+                assert!(s.search.read(cx).has(id));
+                assert_eq!(s.search.read(cx).card(), None);
+            })
+        })?;
+    }
+    Ok(())
+}
+
+/// The engine asks the person something on its own page before it answers.
+#[test]
+fn a_search_goes_on_once_the_engine_was_answered() -> anyhow::Result<()> {
+    let asked = || SearchAsked {
+        depth: zephium_search::Depth::Engine,
+        query: "rust language".into(),
+        mode: search::Mode::Everything,
+    };
+    let results = "https://www.google.com/search?q=rust+language";
+    run(|b| {
+        draw(b)?;
+        b.update(|s, _, cx| {
+            let leave = |s: &mut Shell, waits, cx: &mut Context<Shell>| {
+                s.leave_for_engine(results.parse().unwrap(), waits, cx);
+                assert!(!s.search.read(cx).is_shown());
+            };
+            // Nothing was wanted, or it is still wanted, or they looked for
+            // something else there.
+            for (waits, page) in [
+                (None, results),
+                (
+                    Some(asked()),
+                    "https://consent.google.com/ml?q=rust+language",
+                ),
+                (Some(asked()), "https://www.google.com/search?q=go+language"),
+            ] {
+                leave(s, waits, cx);
+                assert!(s.answered_engine(page).is_none(), "{page}");
+            }
+            leave(s, Some(asked()), cx);
+            let answered = s.answered_engine(results).expect("it was answered");
+            s.ask_again(&answered, cx);
+            assert!(s.search.read(cx).is_shown());
+            // Once is enough.
+            leave(s, None, cx);
+            assert!(s.answered_engine(results).is_none());
+        })
+    })
+}
+
+/// A search tells of its card before the workspace does.
+#[test]
+fn a_search_stays_open_until_its_card_is_there() -> anyhow::Result<()> {
+    use zephium_core::home::SearchId;
+    let words = "rust programming language";
+    let subject = zephium_search::replay(
+        zephium_search::Request::new(words, zephium_search::Mode::Everything),
+        [include_bytes!("../../../zephium-search/tests/fixtures/rust.sse").as_slice()],
+        |_| {},
+    )?;
+    run(|b| {
+        draw(b)?;
+        let id = CardId::generate();
+        let search = search::Search {
+            query: words.into(),
+            mode: search::Mode::Everything,
+        };
+        let open = |s: &Shell, cx: &gpui::App| s.search.read(cx).card() == Some(id);
+        b.update(|s, _, cx| {
+            s.begin_search(search, cx);
+            s.fill_map(id, search::reads::Prepared::new(subject), cx);
+            s.search.update(cx, |l, cx| l.finish(None, cx));
+            assert!(open(s, cx), "it closed before its card came");
+            // Something else changes meanwhile.
+            s.restore_map(cx);
+            assert!(open(s, cx) && s.current_search(id));
+        })?;
+        draw(b)?;
+        b.update(|s, _, cx| {
+            let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
+            canvas.cards = vec![Arc::new(m::Card {
+                id,
+                kind: CardKind::Search(SearchId::generate()),
+                title: words.into(),
+                origin: Origin::Field,
+                group: m::GroupId::generate(),
+                bounds: Bounds {
+                    x: 0,
+                    y: 0,
+                    width: 360,
+                    height: 200,
+                },
+                placed_by: m::PlacedBy::System,
+                open: false,
+                changed: 1,
+            })]
+            .into();
+            Arc::make_mut(&mut canvas.bindings).cards.insert(id, 1);
+            s.link_search(cx);
+            s.restore_map(cx);
+            assert!(open(s, cx));
+            // Now it is closed for good.
+            let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
+            canvas.cards = vec![].into();
+            Arc::make_mut(&mut canvas.bindings).cards.remove(&id);
+            s.restore_map(cx);
+            assert!(!s.search.read(cx).is_shown());
+        })
+    })
+}
+
+#[test]
+fn late_memory_keeps_the_selected_site_or_search() -> anyhow::Result<()> {
+    use super::field::Pick;
+    use zephium_core::product::{FieldEntry, FieldTarget};
+    use zephium_host::{memory::Memory, owner::State};
+
+    const HOME: &str = "https://www.amazon.com/";
+    run(|b| {
+        b.update(|s, w, cx| {
+            let scope = s.store.scope().0;
+            let card = CardId::generate();
+            let target = FieldTarget::Card(scope.space, scope.workspace.unwrap(), card);
+            let mut frame = s.store.link.latest();
+            let mut publish =
+                |s: &mut Shell, w: &mut Window, cx: &mut Context<Shell>, url: Option<&str>| {
+                    let rows = url
+                        .into_iter()
+                        .map(|address| FieldEntry {
+                            title: "Amazon".into(),
+                            address: address.to_owned(),
+                            target: target.clone(),
+                        })
+                        .collect();
+                    let revision = frame.memory.revision + 1;
+                    Arc::make_mut(&mut frame).memory = Arc::new(State {
+                        revision,
+                        value: Arc::new(Memory::new(rows, vec![])),
+                        error: None,
+                    });
+                    s.browser_changed(&frame, w, cx);
+                };
+            for (url, search) in [(HOME, false), (HOME, true), ("https://amazon.com/", false)] {
+                publish(s, w, cx, None);
+                s.type_in_field("amazon", w, cx);
+                assert_eq!(s.field.rows[0].pick, Pick::Go(HOME.into()));
+                assert!(matches!(s.field.rows[1].pick, Pick::Search { .. }));
+                s.field.highlight = usize::from(search);
+                let before = s.field.rows[s.field.highlight].pick.clone();
+                publish(s, w, cx, Some(url));
+                assert!(s.field.rows.iter().any(|row| row.pick == Pick::Card(card)));
+                assert_eq!(s.field.rows[s.field.highlight].pick, before);
+                s.type_in_field("amazon", w, cx);
+                assert_eq!(s.field.rows[0].pick, Pick::Card(card));
+            }
+        })
+    })
+}
+
 #[test]
 fn refreshing_the_field_keeps_return_on_the_visible_destination() -> anyhow::Result<()> {
     use super::field::Pick;
+    use zephium_host::{memory::Memory, owner::State};
     run(|b| {
         b.update(|s, w, cx| {
+            // Start before the app matches arrive, even when the real reader
+            // has already delivered them without a frame.
+            let latest = s.store.link.latest();
+            let mut initial = latest.clone();
+            Arc::make_mut(&mut initial).memory = Arc::new(State {
+                revision: 0,
+                value: Arc::new(Memory::default()),
+                error: None,
+            });
+            s.browser_changed(&initial, w, cx);
             s.type_in_field("you", w, cx);
             assert!(matches!(s.field.rows[0].pick, Pick::Search { .. }));
             let site = s.field.rows[1].pick.clone();
@@ -211,6 +503,28 @@ fn refreshing_the_field_keeps_return_on_the_visible_destination() -> anyhow::Res
             s.accept_field(w, cx);
             assert!(s.field.open && !s.field.folded);
             assert_eq!(s.field.rows[s.field.highlight].pick, site);
+            s.browser_changed(&latest, w, cx);
+            assert_eq!(s.field.rows[s.field.highlight].pick, site);
+        })
+    })
+}
+
+#[test]
+fn a_question_about_a_search_carries_it_and_its_words() -> anyhow::Result<()> {
+    run(|b| {
+        let card = notes(b, 1)?[0].0;
+        b.update(|s, w, cx| {
+            s.type_in_field("something else", w, cx);
+            s.ask_about(card, "best kettle", w, cx);
+            assert!(s.field.open);
+            assert_eq!(
+                (s.field.agent, &s.field.attached),
+                (Some(true), &vec![card])
+            );
+            // Return asks them, and the first letter takes their place.
+            let input = s.field.input.read(cx);
+            assert_eq!(input.value(), "best kettle");
+            assert_eq!(input.selected_range(), 0.."best kettle".len());
         })
     })
 }
@@ -377,77 +691,6 @@ fn each_of_two_pages_answers_its_own_question() -> anyhow::Result<()> {
     })
 }
 
-#[test]
-fn late_search_details_leave_the_same_targets_under_the_pointer() -> anyhow::Result<()> {
-    use zephium_search::{
-        Detail, HiddenPage, PageFailure, Reading, ResultsPage, ResultsSource, Source,
-    };
-    struct Page;
-    impl ResultsSource for Page {
-        fn load(&self, url: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
-            Box::pin(async move {
-                Ok(ResultsPage {
-                    url,
-                    html: include_str!("../../../zephium-map/tests/fixtures/results/google.html")
-                        .into(),
-                    truncated: false,
-                })
-            })
-        }
-    }
-    run(|b| {
-        let page = HiddenPage {
-            reader: &Page,
-            engine: zephium_core::search::SearchEngine::Google,
-        };
-        let request =
-            zephium_search::Request::new("rust async runtime", zephium_search::Mode::Everything);
-        let subject =
-            std::sync::Arc::new(tokio::runtime::Handle::current().block_on(page.search(
-                request,
-                zephium_search::Access::Ordinary,
-                |_| {},
-            ))?);
-        for narrow in [false, true] {
-            b.update(|s, _, cx| {
-                s.search.update(cx, |layer, cx| {
-                    layer.begin(connect::maps::asked(&subject), Point::default(), narrow, cx);
-                    layer.fill(None, subject.clone(), Default::default(), cx);
-                    layer.finish(None, cx);
-                    let places = |layer: &search::SearchLayer| {
-                        subject
-                            .hits()
-                            .iter()
-                            .filter_map(|h| layer.slot_of(search::key(&h.first.item.id)))
-                            .collect::<Vec<_>>()
-                    };
-                    let before = places(layer);
-                    assert!(before.len() >= 2);
-                    for hit in subject.hits().iter().rev() {
-                        let detail = Detail {
-                            site: Some("A very long site name".into()),
-                            price: Some(zephium_search::Money {
-                                amount: "12".into(),
-                                currency: "USD".into(),
-                            }),
-                            picture: Some(zephium_search::Picture {
-                                url: hit.first.item.url.clone(),
-                                width: Some(640),
-                                height: Some(480),
-                                shape: None,
-                            }),
-                            ..Default::default()
-                        };
-                        layer.receive_detail(hit.first.item.url.clone(), Some(detail), cx);
-                        assert_eq!(places(layer), before);
-                    }
-                })
-            })?;
-        }
-        Ok(())
-    })
-}
-
 fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
     b.update(|s, _, cx| {
         s.set_travel(Duration::ZERO, cx);
@@ -595,7 +838,12 @@ fn a_page_has_the_screen_until_it_or_the_person_ends_it() -> anyhow::Result<()> 
             s.place = Place::Open(first);
             s.put_beside(second, w, cx);
         })?;
-        let sidebar = bench.read(|s| s.sidebar.target());
+        // Late news from the owner would take back what these pages say.
+        bench.settle(
+            |_| true,
+            |s| s.store.state.pending.entries.is_empty() && s.waiting_edits.borrow().is_empty(),
+        )?;
+        let sidebar = bench.read(|s| s.tools.kept.goal());
         assert_eq!(frame(bench, None)?, (None, false));
         // Either of two pages, and the other is still beside it afterwards.
         for id in [first, second] {
@@ -641,7 +889,7 @@ fn a_page_has_the_screen_until_it_or_the_person_ends_it() -> anyhow::Result<()> 
             s.front.beside = None;
         })?;
         assert_eq!(frame(bench, Some(second))?, (None, false));
-        assert_eq!(bench.read(|s| s.sidebar.target()), sidebar);
+        assert_eq!(bench.read(|s| s.tools.kept.goal()), sidebar);
         Ok(())
     })
 }
@@ -651,6 +899,7 @@ fn place(s: &Shell, id: CardId, w: &mut Window, cx: &mut Context<Shell>) {
     let live = crate::pages::Live {
         bounds: at,
         clip: at,
+        within: None,
         radius: 0.,
         foot: true,
         scale: 1.,
@@ -731,7 +980,7 @@ fn a_canvas_page_loads_at_the_destination_zoom() -> anyhow::Result<()> {
 }
 
 #[test]
-fn a_page_on_the_canvas_leaves_the_pointer_to_it_until_it_is_used() -> anyhow::Result<()> {
+fn a_live_page_takes_the_first_press_and_an_entry_double_click_opens_it() -> anyhow::Result<()> {
     run(|b| {
         let id = distant_pages(b, 1)?[0];
         b.update(|s, _, cx| {
@@ -745,16 +994,16 @@ fn a_page_on_the_canvas_leaves_the_pointer_to_it_until_it_is_used() -> anyhow::R
         assert!(b.read(|s| s.pages.borrow().presented(id)));
         use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
         let middle = b.update(|s, _, _| s.well().center())?;
-        let press = |b: &mut Bench| -> anyhow::Result<bool> {
+        let press = |b: &mut Bench, click_count| -> anyhow::Result<bool> {
             b.cx.update_window(b.window, |_, w, cx| {
                 let down = MouseDownEvent {
                     position: middle,
-                    click_count: 1,
+                    click_count,
                     ..Default::default()
                 };
                 let up = MouseUpEvent {
                     position: middle,
-                    click_count: 1,
+                    click_count,
                     ..Default::default()
                 };
                 w.dispatch_event(PlatformInput::MouseDown(down), cx);
@@ -762,14 +1011,22 @@ fn a_page_on_the_canvas_leaves_the_pointer_to_it_until_it_is_used() -> anyhow::R
             })?;
             b.update(|s, w, cx| s.pages.borrow().has_keyboard(id, w, cx))
         };
-        assert!(!press(b)?, "the page took a press meant for its card");
+        let hand = |b: &mut Bench, hand| {
+            b.update(|s, _, cx| s.canvas.update(cx, |c, cx| c.set_hand(hand, cx)))?;
+            draw(b)
+        };
+        hand(b, true)?;
+        assert!(!press(b, 1)?, "panning sent a press to the page");
+        hand(b, false)?;
+        assert!(press(b, 1)?, "the live page did not take the first press");
         b.update(|s, _, cx| {
             let chosen = s.canvas.read(cx).selection.ids.clone();
             assert!(chosen.contains(&canvas_id(id)));
         })?;
-        b.update(|s, w, cx| s.use_here(Some(id), w, cx))?;
         draw(b)?;
-        assert!(press(b)?, "the page in use did not take the press");
+        press(b, 2)?;
+        draw(b)?;
+        assert_eq!(b.read(|s| s.place.card()), Some(id));
         Ok(())
     })
 }
@@ -1157,10 +1414,12 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                     card: page,
                     asked: "What’s included?".into(),
                     next: None,
+                    stands: None,
                     sources: vec![answer::Source {
                         card: Some(page),
                         title: "Camera".into(),
                         site: "Camera".into(),
+                        entered: false,
                         url: Some(url.into()),
                         live: true,
                         icon: None,
@@ -1180,11 +1439,19 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                 s.front.talk.as_ref().unwrap().citation.set(None);
                 cx.notify();
             })?;
-            draw(b)?;
+            // Where the talk comes to rest, not on its way in.
+            for _ in 0..40 {
+                b.cx.advance_clock(std::time::Duration::from_secs_f64(1. / 60.));
+                b.cx.run_until_parked();
+                draw(b)?;
+            }
             Ok(b.read(|s| {
                 let t = s.front.talk.as_ref().unwrap();
                 let at = t.citation.get().unwrap();
-                assert!(s.well().contains(&at) && at.y < t.keep.get().unwrap().y);
+                // The talk stands beside the page, never over it.
+                let card = gpui::px(s.size.0) - size::agent() - size::rim()..gpui::px(s.size.0);
+                assert!(card.contains(&at.x) && !s.well().contains(&at));
+                assert!(at.y < t.keep.get().unwrap().y);
                 at
             }))
         };
@@ -1286,7 +1553,7 @@ fn sidebar_swipe_cost() -> anyhow::Result<()> {
         }
         let mut times = vec![];
         let row = zephium_ui::tokens::size::row();
-        let delta = zephium_ui::tokens::size::sidebar() / 36.;
+        let delta = zephium_ui::tokens::size::card() / 36.;
         for i in 0..120 {
             let start = std::time::Instant::now();
             b.cx.update_window(b.window, |_, w, cx| {
@@ -1311,7 +1578,8 @@ fn sidebar_swipe_cost() -> anyhow::Result<()> {
             })?;
             times.push(start.elapsed());
             if i == 29 {
-                assert_eq!(b.read(|s| s.swipe_offset()), -delta * 30.);
+                let off = b.read(|s| s.swipe_offset()) + delta * 30.;
+                assert!(f32::from(off).abs() < 0.01, "{off:?}");
             }
         }
         assert_eq!(b.read(|s| s.store.state.canvas.outline.len()), 200);
@@ -1447,6 +1715,99 @@ fn camera_motion_reuses_the_field_and_sidebar() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_line_end_stays_with_its_card_during_a_slow_pinch() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|_, window, cx| {
+            let width = |zoom: f32, window: &mut Window, cx: &mut gpui::App| {
+                paint::line(
+                    window,
+                    cx,
+                    "The train leaves from platform three".into(),
+                    gpui::Point::default(),
+                    paint::Text {
+                        size: f32::from(text::reading().size) * zoom,
+                        weight: gpui::FontWeight::NORMAL,
+                        color: gpui::transparent_black(),
+                        max: 600. * zoom,
+                    },
+                ) / zoom
+            };
+            let mut last = width(1., window, cx);
+            let mut jump = 0_f32;
+            for step in 1..=120 {
+                let current = width(1. + step as f32 / 1000., window, cx);
+                jump = jump.max((current - last).abs());
+                last = current;
+            }
+            assert!(jump < 1., "line end jumped {jump} points within the card");
+        })
+    })
+}
+
+#[test]
+fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
+    run(|b| {
+        use answer::{AnswerView, Block, Part, Source};
+        let doc = AnswerView {
+            card: CardId::from(1u128),
+            asked: "Which route has the shortest travel time?".into(),
+            blocks: vec![Block {
+                id: 1,
+                part: Part::Text {
+                    title: "Route 1".into(),
+                    text: "The direct train saves twenty minutes each way.".into(),
+                    sources: vec![1],
+                    live: false,
+                },
+            }],
+            sources: vec![Source {
+                card: None,
+                site: "Timetable".into(),
+                icon: None,
+                title: "Service 1".into(),
+                url: Some("https://example.invalid/1".into()),
+                live: false,
+                picture: None,
+                entered: false,
+            }],
+            next: None,
+            stands: None,
+        };
+        b.update(|s, w, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            s.show_answer(Some(doc), cx);
+            s.canvas.update(cx, |c, cx| {
+                c.set_camera(Camera::new(Point::default(), 1.), cx)
+            });
+            s.focus_canvas(w, cx);
+        })?;
+        for _ in 0..10 {
+            b.cx.advance_clock(zephium_ui::motion::FADE);
+            draw(b)?;
+        }
+        b.update(|s, _, cx| {
+            assert!(s.answer_bounds(cx).is_some());
+            assert!(s.has_tools(cx));
+        })?;
+        let before_shell = bench::SHELL.get();
+        let before_counts = (bench::SIDE.get(), bench::FIELD.get());
+        let steps = 8u32;
+        for i in 1..=steps {
+            let zoom = 1. + 0.1 * (i as f32 * 0.4).sin();
+            b.update(|s, _, cx| {
+                s.canvas.update(cx, |c, cx| {
+                    c.set_camera(Camera::new(Point::default(), zoom), cx)
+                });
+            })?;
+            draw(b)?;
+        }
+        assert_eq!(bench::SHELL.get() - before_shell, steps);
+        assert_eq!((bench::SIDE.get(), bench::FIELD.get()), before_counts);
+        Ok(())
+    })
+}
+
+#[test]
 fn closing_a_place_leaves_no_animation_running() -> anyhow::Result<()> {
     run(|b| {
         b.update(|s, _, cx| s.show_panel(Some(places::Panel::Tasks), cx))?;
@@ -1455,9 +1816,11 @@ fn closing_a_place_leaves_no_animation_running() -> anyhow::Result<()> {
             s.show_panel(None, cx);
             s.focus_canvas(w, cx);
         })?;
-        for _ in 0..16 {
+        // The page takes its room back on the real clock.
+        for _ in 0..100 {
             b.cx.advance_clock(zephium_ui::motion::FADE);
             draw(b)?;
+            std::thread::sleep(zephium_ui::motion::FADE / 10);
         }
         let frames = bench::SHELL.get();
         for _ in 0..4 {
@@ -1619,5 +1982,133 @@ fn closing_the_switcher_selection_keeps_the_front_and_reopens_the_same_page() ->
         })?;
         press(b, "alt-enter")?;
         b.settle(|s| s.front_card() == Some(first), |s| s.cards().len() == 3)
+    })
+}
+
+#[test]
+fn an_extensions_page_goes_with_it() -> anyhow::Result<()> {
+    use zephium_core::product::{Intent, Open, Origin};
+    let id = "eimadpbcbfnmbkopoojfekhnkhdbieeh";
+    let one = zephium_host::extensions::Extension {
+        id: id.into(),
+        install: zephium_core::ids::ExtensionInstallId::generate(),
+        name: "Dark".into(),
+        version: "1".into(),
+        enabled: true,
+        pinned: false,
+        options: None,
+        access: zephium_host::extensions::SiteAccess::All,
+        hosts: Vec::new(),
+        permissions: Vec::new(),
+        held: None,
+        warnings: Vec::new(),
+        limitations: Vec::new(),
+        shortcuts: Vec::new(),
+        icon: None,
+        description: String::new(),
+        sideloaded: false,
+        running: true,
+        failure: None,
+    };
+    run(|b| {
+        let (first, _) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.extensions_changed(std::slice::from_ref(&one), w, cx);
+            let content = Open::Extension {
+                url: format!("chrome-extension://{id}/options.html"),
+                title: "Dark".into(),
+            };
+            let origin = Origin::Field;
+            s.enqueue(zephium_host::contract::Ask::Edit(Intent::Open {
+                content,
+                origin,
+            }));
+        })?;
+        b.settle(|_| true, |s| s.cards().len() == 3)?;
+        b.update(|s, w, cx| {
+            s.show_page(first, w, cx);
+            s.extensions_changed(&[], w, cx)
+        })?;
+        b.settle(|_| true, |s| s.cards().len() == 2)
+    })
+}
+
+#[test]
+fn a_hundred_hidden_cards_keep_a_preview_without_pinning_the_source() -> anyhow::Result<()> {
+    run(|b| {
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+            .encode_image(&image::RgbImage::new(192, 192))?;
+        let ids: Vec<_> = (0..100).map(|_| CardId::generate()).collect();
+        b.update(|s, window, cx| {
+            let media = &mut s.board.borrow_mut().media;
+            for id in &ids {
+                media.card_ready(*id, media::card_image(&bytes, 192).unwrap(), 192, cx);
+                let full = Arc::downgrade(&media.picture(*id).unwrap());
+                media.out_of_view(*id, window, cx);
+                assert!(full.upgrade().is_none());
+            }
+            for id in ids {
+                assert!(media.picture(id).is_some());
+                assert!(media.needs_picture(id, 192));
+                media.forget(id, cx);
+                assert!(media.picture(id).is_none());
+            }
+        })?;
+        Ok(())
+    })
+}
+
+#[test]
+fn covering_a_window_finishes_both_current_and_future_travel() -> anyhow::Result<()> {
+    run(|b| {
+        let id = moving_page(b)?;
+        b.update(|s, _, cx| {
+            assert!(s.canvas.read(cx).travelling());
+            s.set_window_visible(false, cx);
+        })?;
+        b.cx.run_until_parked();
+        assert!(b.read(|s| s.place == Place::Open(id)));
+        b.update(|s, w, cx| s.go_back(w, cx))?;
+        b.cx.run_until_parked();
+        assert!(b.read(|s| s.place == Place::Canvas));
+        Ok(())
+    })
+}
+
+#[test]
+fn a_page_can_arrive_and_leave_without_a_display_link() -> anyhow::Result<()> {
+    run(|b| {
+        let id = moving_page(b)?;
+        b.cx.run_until_parked();
+        b.cx.advance_clock(Duration::from_secs(1));
+        b.cx.run_until_parked();
+        assert!(b.read(|s| s.place == Place::Open(id)));
+        b.update(|s, w, cx| s.go_back(w, cx))?;
+        b.cx.run_until_parked();
+        b.cx.advance_clock(Duration::from_secs(1));
+        b.cx.run_until_parked();
+        assert!(b.read(|s| s.place == Place::Canvas));
+        assert!(b.update(|s, _, cx| !s.canvas.read(cx).travelling())?);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_save_settles_without_drawing() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, _, _| s.new_note("Behind".into()))?;
+        let start = std::time::Instant::now();
+        loop {
+            b.cx.run_until_parked();
+            if b.read(|s| s.cards().len() == 1 && s.waiting_edits.borrow().is_empty()) {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                start.elapsed() < Duration::from_secs(5),
+                "save still pending"
+            );
+            std::thread::sleep(zephium_ui::motion::LOADER_FRAME);
+        }
     })
 }

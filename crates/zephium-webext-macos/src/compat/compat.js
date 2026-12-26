@@ -615,6 +615,7 @@
     // returned promise; names learned either way are filtered up front.
     const unknownNames = new Set(["proxy", "debugger"]);
     const browserState = () => native("permissions.state", {}).catch(() => ({ granted: [] }));
+    const MAX_REMOVED_ORIGINS = 256;
     const browserPart = {
       contains: (names, ok) =>
         ok && names.length ? browserState().then((state) => names.every((name) => state.granted.includes(name))) : ok,
@@ -628,7 +629,14 @@
         }
         return native("permissions.request", { permissions: names });
       },
-      remove: (names, ok) => (names.length ? native("permissions.remove", { permissions: names }).then((done) => ok && done) : ok),
+      remove: async (names, ok, origins) => {
+        if (!ok) return false;
+        for (let i = 0; i < origins.length; i += MAX_REMOVED_ORIGINS) {
+          const batch = origins.slice(i, i + MAX_REMOVED_ORIGINS);
+          if (!(await native("permissions.remove", { permissions: [], origins: batch }))) return false;
+        }
+        return names.length ? native("permissions.remove", { permissions: names }) : true;
+      },
     };
     const guard = (method, withUnknown) => {
       const original = permissions[method];
@@ -642,12 +650,12 @@
         if (Array.isArray(current.origins)) {
           current.origins = current.origins.map((origin) => String(origin).replace(/^([^:]+:\/\/[^/:]+):\d+(\/|$)/, "$1$2"));
         }
+        const origins = Array.isArray(current.origins) ? current.origins : [];
         let unknown = requested.some((name) => unknownNames.has(name));
         current.permissions = requested.filter((name) => !unknownNames.has(name) && !browserManaged(name));
         let result;
         for (;;) {
           const listed = Array.isArray(current.permissions) ? current.permissions : [];
-          const origins = Array.isArray(current.origins) ? current.origins : [];
           if ((unknown || browserNames.length) && listed.length === 0 && origins.length === 0) {
             result = Promise.resolve(true);
             break;
@@ -670,10 +678,12 @@
           const name = (invalid.exec(String(error && error.message)) || [])[1];
           if (!name) throw error;
           unknownNames.add(name);
+          if (method === "remove" && origins.length) return false;
           return withUnknown();
         });
         if (unknown) result = result.then(withUnknown);
-        return withCallback(result.then((ok) => browserPart[method](browserNames, ok)), callback);
+        const answer = result.then((ok) => browserPart[method](browserNames, ok, origins));
+        return withCallback(answer, callback);
       });
     };
     guard("contains", () => false);
@@ -708,6 +718,25 @@
     }));
   }
 
+  const globs = (glob, text) => new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`, "s").test(text);
+  const covers = (pattern, url) => {
+    if (pattern === "<all_urls>") return /^(https?|wss?|ftp):/.test(url);
+    const match = /^(\*|https?|wss?|ftp|chrome-extension):\/\/(\*|\*\.[^/*]+|[^/*]+)(\/.*)$/.exec(pattern);
+    if (!match) return false;
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return false;
+    }
+    const [, scheme, host, path] = match;
+    const protocol = parsed.protocol.slice(0, -1);
+    if (scheme === "*" ? !/^(https?|wss?)$/.test(protocol) : scheme !== protocol) return false;
+    const name = host.includes(":") ? parsed.host : parsed.hostname;
+    if (host !== "*" && !(host.startsWith("*.") ? name === host.slice(2) || name.endsWith(host.slice(1)) : name === host)) return false;
+    return globs(path, parsed.pathname + parsed.search);
+  };
+
   // Sign-in challenges reach listeners that may answer them (blocking or
   // asyncBlocking with webRequestAuthProvider) through the browser, which
   // asks the person only when none answered. Others keep WebKit's observing
@@ -715,24 +744,6 @@
   const authEvent = hub && declares("webRequestAuthProvider") && chromeApi.webRequest && chromeApi.webRequest.onAuthRequired;
   if (authEvent && typeof authEvent.addListener === "function") {
     const answering = new Map();
-    const covers = (pattern, url) => {
-      if (pattern === "<all_urls>") return /^(https?|wss?|ftp):/.test(url);
-      const match = /^(\*|https?|wss?|ftp):\/\/(\*|\*\.[^/*]+|[^/*]+)(\/.*)$/.exec(pattern);
-      if (!match) return false;
-      let parsed;
-      try {
-        parsed = new URL(url);
-      } catch {
-        return false;
-      }
-      const [, scheme, host, path] = match;
-      const protocol = parsed.protocol.slice(0, -1);
-      if (scheme === "*" ? !/^(https?|wss?)$/.test(protocol) : scheme !== protocol) return false;
-      const name = host.includes(":") ? parsed.host : parsed.hostname;
-      if (host !== "*" && !(host.startsWith("*.") ? name === host.slice(2) || name.endsWith(host.slice(1)) : name === host)) return false;
-      const escaped = path.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
-      return new RegExp(`^${escaped}$`).test(parsed.pathname + parsed.search);
-    };
     const dispatch = hub.event("webRequest.onAuthRequired");
     dispatch.addListener((details, reply) => {
       const chosen = [...answering].filter(([, filter]) =>
@@ -1484,9 +1495,129 @@
     }
   }
 
+  // A popup that only hands over to its worker closes itself while it still
+  // loads. WebKit forgets a close before the popup is on screen and then
+  // shows it empty, so ask again until the page is gone.
+  if (!isContent && globalThis.document && typeof globalThis.close === "function") {
+    const close = globalThis.close.bind(globalThis);
+    globalThis.close = () => {
+      close();
+      let left = 40;
+      const again = setInterval(() => {
+        if (!left--) return clearInterval(again);
+        close();
+      }, 50);
+    };
+  }
+
+  const tabsApi = !isContent && namespace("tabs");
+  // Every tab in Chrome names its group and whether it sleeps. WebKit leaves
+  // both out, and tab managers that compare groups then find no tab at all
+  // (OneTab stores nothing).
+  // With "tabs" Chrome also names the address and title of every tab. WebKit
+  // names them only where the extension may enter the site, so the browser
+  // tells them here. The width of a tab carries which one it is.
+  if (tabsApi) {
+    const marks = new WeakMap();
+    const complete = (value) => {
+      if (Array.isArray(value)) value.forEach(complete);
+      else if (value && typeof value === "object") {
+        if (Array.isArray(value.tabs)) value.tabs.forEach(complete);
+        if (typeof value.id === "number" && typeof value.windowId === "number") {
+          if (value.groupId === undefined) value.groupId = -1;
+          if (value.discarded === undefined) value.discarded = false;
+          if (value.autoDiscardable === undefined) value.autoDiscardable = true;
+          if (value.width % 1) {
+            marks.set(value, Math.round((value.width % 1) * 2 ** 32));
+            value.width = Math.floor(value.width);
+          }
+        }
+      }
+      return value;
+    };
+    const unnamed = (value) => {
+      if (Array.isArray(value)) return value.flatMap(unnamed);
+      if (!value || typeof value !== "object") return [];
+      const inner = Array.isArray(value.tabs) ? value.tabs.flatMap(unnamed) : [];
+      return marks.has(value) && !value.url ? [value, ...inner] : inner;
+    };
+    const addressed = async (value) => {
+      complete(value);
+      const tabs = declares("tabs") ? unnamed(value) : [];
+      if (!tabs.length) return value;
+      const told = await native("tabs.names", { tabs: tabs.map((tab) => marks.get(tab)) }).catch(() => null);
+      if (Array.isArray(told)) told.forEach((it, at) => it && Object.assign(tabs[at], it));
+      return value;
+    };
+    // WebKit looks for an address or a title only among those it names.
+    const find = tabsApi.query;
+    if (typeof find === "function" && declares("tabs")) {
+      pin(tabsApi, "query", function (info, callback) {
+        if (!info || (info.url === undefined && info.title === undefined)) return find.apply(this, arguments);
+        const { url, title, ...rest } = info;
+        const urls = url === undefined ? null : [].concat(url);
+        const found = Promise.resolve(find.call(this, rest)).then(addressed).then((tabs) =>
+          tabs.filter(
+            (tab) =>
+              (!urls || urls.some((pattern) => covers(pattern, tab.url || ""))) &&
+              (title === undefined || globs(String(title), tab.title || "")),
+          ),
+        );
+        return withCallback(found, callback);
+      });
+    }
+    const windowsApi = namespace("windows");
+    for (const [api, methods] of [
+      [tabsApi, ["query", "get", "getCurrent", "create", "update", "duplicate", "move"]],
+      [windowsApi, ["get", "getCurrent", "getLastFocused", "getAll", "create"]],
+    ]) {
+      for (const method of methods) {
+        const original = api && api[method];
+        if (typeof original !== "function") continue;
+        pin(api, method, function (...args) {
+          const callback = args[args.length - 1];
+          if (typeof callback === "function") args[args.length - 1] = (value) => {
+            complete(value);
+            if (!declares("tabs") || !unnamed(value).length) callback(value);
+            else addressed(value).then(callback);
+          };
+          const answer = original.apply(api, args);
+          return answer && typeof answer.then === "function" ? answer.then(addressed) : answer;
+        });
+      }
+    }
+    for (const [area, name] of [
+      ["action", "onClicked"],
+      ["browserAction", "onClicked"],
+      ["contextMenus", "onClicked"],
+      ["menus", "onClicked"],
+      ["commands", "onCommand"],
+      ["tabs", "onCreated"],
+      ["tabs", "onUpdated"],
+      ["windows", "onCreated"],
+    ]) {
+      const owner = namespace(area);
+      const event = owner && owner[name];
+      const methods = event && ["addListener", "removeListener", "hasListener"].map((method) => event[method]);
+      if (!methods || !methods.every((method) => typeof method === "function")) continue;
+      const completing = new WeakMap();
+      const of = (listener) => {
+        if (typeof listener !== "function") return listener;
+        // A press is told at once: what follows it needs the person's gesture.
+        const told = (...args) => listener(...args.map(complete));
+        const named = (...args) => void Promise.all(args.map(addressed)).then(() => listener(...args));
+        if (!completing.has(listener)) completing.set(listener, /^(tabs|windows)$/.test(area) && declares("tabs") ? named : told);
+        return completing.get(listener);
+      };
+      kept.push(event);
+      ["addListener", "removeListener", "hasListener"].forEach((method, at) =>
+        pin(event, method, (listener, ...rest) => methods[at].call(event, of(listener), ...rest)),
+      );
+    }
+  }
+
   // Only normal and popup windows exist here; Chrome answers other types
   // with no tabs, WebKit throws.
-  const tabsApi = !isContent && namespace("tabs");
   if (tabsApi && typeof tabsApi.query === "function") {
     const query = tabsApi.query;
     pin(tabsApi, "query", function (info, callback) {

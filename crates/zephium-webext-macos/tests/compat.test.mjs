@@ -22,12 +22,15 @@ function context(kind, declared = [], globals = {}) {
         switch (message.api) {
           case "trace":
             return false;
+          case "tabs.names":
+            return [{ url: "https://b.example/x?y", title: "B" }];
           case "permissions.state":
             return { granted: this.granted, declared: ["privacy", "idle"] };
           case "permissions.request":
             for (const name of message.permissions) if (!this.granted.includes(name)) this.granted.push(name);
             return true;
           case "permissions.remove":
+            if (this.refuseRemoval) return false;
             this.granted = this.granted.filter((name) => !message.permissions.includes(name));
             return true;
           case "privacy.get":
@@ -88,7 +91,7 @@ function context(kind, declared = [], globals = {}) {
       getManifest: () => ({
         name: "__MSG_name__",
         version: "1.2",
-        permissions: ["tabs", "https://a.test/*", "privacy", "notifications", "offscreen", ...declared],
+        permissions: globals.permissions || ["tabs", "https://a.test/*", "privacy", "notifications", "offscreen", ...declared],
         optional_permissions: ["idle"],
         options_page: "options.html",
       }),
@@ -159,7 +162,13 @@ function context(kind, declared = [], globals = {}) {
         return Promise.resolve(true);
       },
       request: () => Promise.resolve(true),
-      remove: () => Promise.resolve(true),
+      removals: [],
+      removeResult: true,
+      remove(request) {
+        this.removals.push(request);
+        if (request.permissions.includes("unknown")) return Promise.reject(invalid("unknown"));
+        return Promise.resolve(this.removeResult);
+      },
     },
     storage: {
       local: {
@@ -176,7 +185,7 @@ function context(kind, declared = [], globals = {}) {
       updateContentScripts: () => Promise.resolve(),
     },
     webNavigation: { onCommitted: event() },
-    tabs: { onUpdated: event(), onRemoved: event(), sendMessage() {}, query: () => Promise.resolve([{ id: 1 }]), getCurrent: () => Promise.resolve({ id: 1 }) },
+    tabs: { onUpdated: globals.onUpdated || event(), onRemoved: event(), sendMessage() {}, query: globals.query || (() => Promise.resolve([{ id: 1, windowId: 1 }])), getCurrent: () => Promise.resolve({ id: 1 }) },
     extension: { popups: [], getViews({ type }) { return type === "popup" ? this.popups : []; } },
   };
   const g = {
@@ -272,6 +281,7 @@ test("pages and workers get every API fix", async () => {
 
     assert.equal(JSON.stringify(await chrome.tabs.query({ windowType: "app" })), JSON.stringify([]), kind);
     assert.equal((await chrome.tabs.query({ active: true })).length, 1, kind);
+    assert.equal((await chrome.tabs.query({ active: true }))[0].groupId, -1, kind);
 
     class State {
       constructor() {
@@ -293,6 +303,50 @@ test("pages and workers get every API fix", async () => {
     assert.equal(JSON.stringify(self.permissions), JSON.stringify(["tabs", "privacy", "notifications", "offscreen"]), kind);
     assert.equal(self.optionsUrl, "chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html", kind);
   }
+});
+
+test("a removed match pattern is reported so the next start does not grant it again", async () => {
+  for (const kind of ["page", "worker"]) {
+    const { chrome } = context(kind);
+    assert.equal(await chrome.permissions.remove({ origins: ["https://a.test:8443/*"] }), true, kind);
+    const asked = chrome.permissions.removals.at(-1);
+    assert.equal(JSON.stringify(asked.origins), JSON.stringify(["https://a.test/*"]), kind);
+    assert.equal(asked.permissions.length, 0, kind);
+    const removal = chrome.runtime.messages.filter((message) => message.api === "permissions.remove").at(-1);
+    assert.equal(JSON.stringify(removal.origins), JSON.stringify(["https://a.test/*"]), kind);
+    assert.equal(removal.permissions.length, 0, kind);
+  }
+});
+
+test("a refused removal reports no origins to the browser", async () => {
+  const { chrome } = context("page");
+  chrome.permissions.removeResult = false;
+  assert.equal(await chrome.permissions.remove({ origins: ["https://a.test/*"] }), false);
+  assert.equal(chrome.runtime.messages.filter((message) => message.api === "permissions.remove").length, 0);
+});
+
+test("rejected origin removal is not reported as success for an unknown permission", async () => {
+  const { chrome } = context("page");
+  const request = { permissions: ["unknown"], origins: ["https://a.test/*"] };
+  assert.equal(await chrome.permissions.remove(request), false);
+  assert.equal(chrome.runtime.sent.includes("permissions.remove"), false);
+});
+
+test("removed origins reach the browser in bounded batches before managed permissions", async () => {
+  const { chrome } = context("worker");
+  const origins = Array.from({ length: 300 }, (_, i) => `https://host${i}.test/*`);
+  assert.equal(await chrome.permissions.remove({ origins, permissions: ["privacy"] }), true);
+  const calls = chrome.runtime.messages.filter((message) => message.api === "permissions.remove");
+  assert.deepEqual(calls.map((call) => call.origins?.length || 0), [256, 44, 0]);
+  assert.deepEqual(calls.flatMap((call) => call.origins || []), origins);
+  assert.deepEqual(calls.flatMap((call) => call.permissions), ["privacy"]);
+});
+
+test("a refusal to record a removal reaches the callback", async () => {
+  const { chrome } = context("page");
+  chrome.runtime.refuseRemoval = true;
+  const removed = await new Promise((resolve) => chrome.permissions.remove({ origins: ["https://a.test/*"] }, resolve));
+  assert.equal(removed, false);
 });
 
 test("silent authentication fails without a native call in promise and callback forms", async () => {
@@ -576,4 +630,33 @@ test("release missing-variable reporting stays out of content scripts", () => {
   assert.equal(listeners.has("error"), false);
   assert.equal(listeners.has("unhandledrejection"), false);
   assert.equal(g.chrome.runtime.messages.some((message) => message.api === "log"), false);
+});
+
+test("an extension with tabs reads every address, one without reads none", async () => {
+  const mark = (id) => 1200 + id / 2 ** 32;
+  const query = async () => [
+    { id: 71, windowId: 1, width: mark(5), url: "https://a.example/", title: "A" },
+    { id: 72, windowId: 1, width: mark(4000000001), url: "", title: "" },
+  ];
+  for (const permissions of [["tabs"], ["storage"]]) {
+    let updated;
+    const onUpdated = { ...event(), addListener: (listener) => void (updated = listener) };
+    const { chrome } = context("worker", [], { query, permissions, URL, onUpdated });
+    const all = await chrome.tabs.query({});
+    assert.equal(JSON.stringify(all.map((tab) => tab.width)), "[1200,1200]");
+    assert.equal(all[1].url, permissions[0] === "tabs" ? "https://b.example/x?y" : "");
+    if (permissions[0] !== "tabs") continue;
+    const asked = chrome.runtime.messages.find((message) => message.api === "tabs.names");
+    assert.equal(JSON.stringify(asked.tabs), "[4000000001]");
+    const some = async (info) => (await chrome.tabs.query(info)).map((tab) => tab.id).join();
+    assert.equal(await some({ url: "*://b.example/*" }), "72");
+    assert.equal(await some({ url: ["https://a.example/", "https://c.example/*"] }), "71");
+    assert.equal(await some({ title: "B" }), "72");
+
+    const heard = [];
+    chrome.tabs.onUpdated.addListener((id, change, tab) => heard.push([id, change.status, tab.url, tab.width]));
+    updated(72, { status: "complete" }, { id: 72, windowId: 1, width: mark(4000000001), url: "", title: "" });
+    await new Promise((done) => setTimeout(done, 5));
+    assert.equal(JSON.stringify(heard), JSON.stringify([[72, "complete", "https://b.example/x?y", 1200]]));
+  }
 });

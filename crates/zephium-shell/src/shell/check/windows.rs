@@ -8,15 +8,63 @@ use std::io::{Read, Write};
 use zephium_core::preferences::{Preference, PreferenceValue};
 use zephium_host::{contract::Ask, settings::SettingChange};
 
+mod extensions;
 mod leaving;
+#[cfg(windows)]
+mod native;
 mod private;
 mod profiles;
+mod store;
 mod system;
 pub(super) use system::foreground;
 mod two;
 
+#[cfg(windows)]
+impl<H: Capture> Check<'_, H> {
+    pub(super) async fn caption_buttons(&mut self) -> Result<()> {
+        use gpui::{point, px};
+        use zephium_ui::tokens::size;
+
+        let (width, maximized) = self
+            .cx
+            .update(|w, _| (w.viewport_size().width, w.is_maximized()))?;
+        let middle = (size::rim() + size::field_bar()) / 2.;
+        let at = |n: f32| point(width - size::caption_button() * n, middle);
+        let handle = self.cx.window_handle();
+        for (name, n, expected) in [
+            ("minimize", 2.5, 8),
+            ("maximize", 1.5, 9),
+            ("close", 0.5, 20),
+        ] {
+            let center = at(n);
+            let hits = [
+                system::caption_hit(handle, center, self.cx)?,
+                system::caption_hit(handle, point(center.x, px(1.)), self.cx)?,
+            ];
+            // HTTOP owns the restored frame, including the strip over each button.
+            let top = if maximized { expected } else { 12 };
+            observed(name, hits == [expected, top], hits);
+        }
+
+        for (name, position) in [("maximize", at(1.5)), ("close", at(0.5))] {
+            for (state, pressed) in [("hover", false), ("pressed", true)] {
+                self.picture_with(
+                    &format!("caption-{name}-{state}"),
+                    None,
+                    None,
+                    Some(PicturePointer { position, pressed }),
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 struct Opened {
+    #[cfg(windows)]
+    opened_at: Instant,
     handle: AnyWindowHandle,
     shell: WeakEntity<Shell>,
     pages: Weak<RefCell<Surfaces>>,
@@ -49,6 +97,8 @@ pub fn opened(handle: AnyWindowHandle, shell: WeakEntity<Shell>, pages: &Rc<RefC
         let pages = Rc::downgrade(pages);
         OPENED.with_borrow_mut(|all| {
             all.push(Opened {
+                #[cfg(windows)]
+                opened_at: Instant::now(),
                 handle,
                 shell,
                 pages,
@@ -113,9 +163,23 @@ async fn walk_part(cx: &mut AsyncApp) -> Result<()> {
         }
     }
     match part().as_deref() {
+        #[cfg(windows)]
+        Some(which @ ("resume" | "private" | "notices" | "limits")) => {
+            walk.front(0).await?;
+            match which {
+                "resume" => walk.two().await?,
+                "private" => walk.private_close().await?,
+                "notices" => walk.notifications(port).await?,
+                _ => walk.extension_limits().await?,
+            }
+            record("native complete", true);
+            walk.cx.update(crate::request_quit);
+            Ok(())
+        }
         Some("first") => walk.first(port).await,
         Some("second") => walk.second().await,
         Some("third") => walk.third().await,
+        Some("extensions") => walk.extensions().await,
         _ => anyhow::bail!("unknown part"),
     }
 }
@@ -187,6 +251,29 @@ impl Walk<'_> {
         ensure!(self.at(window).wait(label, there).await?);
         self.pause(300).await;
         Ok(window)
+    }
+
+    /// Puts one window entirely behind another, where nobody sees it for as
+    /// long as what comes back is held.
+    async fn cover(&mut self, from: usize, to: usize) -> Result<system::Cover> {
+        system::place(self.eyes[from].handle, [40., 40., 920., 620.], self.cx)?;
+        system::place(self.eyes[to].handle, [0., 0., 1200., 900.], self.cx)?;
+        self.front(to).await?;
+        #[cfg(windows)]
+        return Ok(system::Cover);
+        #[cfg(target_os = "macos")]
+        {
+            let cover = system::Cover::over(self.eyes[from].handle, self.cx)?;
+            let start = Instant::now();
+            while self.at(from).update(|_, w, _| w.is_visible())?
+                && start.elapsed() < Duration::from_secs(3)
+            {
+                self.pause(35).await;
+            }
+            let covered = !self.at(from).update(|_, w, _| w.is_visible())?;
+            record("source fully covered", covered);
+            Ok(cover)
+        }
     }
 
     /// Brings a window to the front, as a press on it does.

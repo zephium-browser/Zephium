@@ -1,4 +1,18 @@
 //! One ordinary profile, with card-owned views. No tab actor or account startup.
+macro_rules! policy_step {
+    ($step:literal) => {
+        #[cfg(all(windows, feature = "measure"))]
+        {
+            static FIRST: std::sync::Once = std::sync::Once::new();
+            FIRST.call_once(|| {
+                if std::env::var_os("ZEPHIUM_MEASURE_PAIR").is_some() {
+                    println!(concat!("MEASURE ", $step));
+                }
+            });
+        }
+    };
+}
+
 pub mod outside;
 mod pages;
 mod pressure;
@@ -14,7 +28,10 @@ pub mod workflows;
 pub use pages::*;
 pub use search::*;
 use seed::compile_elsewhere;
-pub use seed::{compile_blocker_catalog, prepare_blocker_cache, COMPILE_BLOCKER, PREPARE_BLOCKER};
+pub use seed::{
+    compile_blocker_catalog, prepare_blocker_cache, BundledBlocker, COMPILE_BLOCKER,
+    PREPARE_BLOCKER,
+};
 
 use crate::door::Product;
 use crate::{blocker_service, profile, webext, ProfileDirectory, ShutdownOutcome};
@@ -253,7 +270,7 @@ fn registry(
 #[ignore = "entry point for the windowless cold-start measurement"]
 fn seed_helper() {
     if std::env::var_os("ZEPHIUM_SEED_ROOT").is_some() {
-        prepare_blocker_cache().unwrap();
+        prepare_blocker_cache(Default::default()).unwrap();
     }
 }
 
@@ -284,11 +301,17 @@ impl Profile {
             #[cfg(windows)]
             cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
             cmd.env("ZEPHIUM_SEED_ROOT", &dir.path)
-                .stdin(std::process::Stdio::null())
+                .stdin(std::process::Stdio::piped())
                 .kill_on_drop(true);
             Some(cmd.spawn()?)
         };
-        let mut profile = Self::prepare_inner(dir, None, None, Some(layout)).await?;
+        let mut profile = match Self::prepare_inner(dir, None, None, Some(layout)).await {
+            Ok(profile) => profile,
+            Err(error) => {
+                seed::stop_seed(seed).await;
+                return Err(error);
+            }
+        };
         profile.seed = seed;
         profile.helper = true;
         Ok(profile)
@@ -296,8 +319,10 @@ impl Profile {
 
     /// Waits for a first launch's helper, then starts the blocker. Without a
     /// cache the worker compiles in this process instead.
-    async fn seeded(seed: Option<tokio::process::Child>) {
-        let Some(mut child) = seed else { return };
+    async fn seeded(seed: &mut Option<tokio::process::Child>) {
+        let Some(child) = seed.as_mut() else { return };
+        // Child::wait closes stdin. Keep the cancellation pipe open until exit.
+        let _pipe = child.stdin.take();
         if !matches!(
             tokio::time::timeout(Duration::from_secs(90), child.wait()).await,
             Ok(Ok(status)) if status.success()
@@ -314,12 +339,12 @@ impl Profile {
         let root = self.dir.path.clone();
         let target = self.validator.clone();
         let started = self.blocker.clone();
-        #[cfg(windows)]
         let stopping = self.jobs.stopping.subscribe();
         let ready = self.blocker_ready.clone();
         let sites = self.sites.borrow().clone();
         let elsewhere = self.helper.then(|| compile_elsewhere(root.clone()));
         move || {
+            ensure!(!*stopping.borrow(), "profile closing");
             let blocker = blocker_service::start_with_updates(
                 &root,
                 Arc::new(move |rules, done| {
@@ -330,9 +355,9 @@ impl Profile {
                 elsewhere,
             )?;
             let _ = started.set(blocker.clone());
-            #[cfg(windows)]
             if *stopping.borrow() {
                 blocker.stop_preparation();
+                anyhow::bail!("profile closing");
             }
             ready.send_replace(true);
             let sites = blocker
@@ -368,6 +393,31 @@ impl Profile {
             None,
         )
         .await
+    }
+
+    fn settings_prefix(
+        store: &SqliteStore,
+        profile: ProfileId,
+        shared_store: bool,
+    ) -> crate::owner::Result<String> {
+        let key = "profile.original";
+        let id = profile.to_string();
+        match store.app_setting_readback(key) {
+            AppSettingReadback::Value(original) if original == id => Ok(String::new()),
+            AppSettingReadback::Value(_) => Ok(format!("{id}.")),
+            AppSettingReadback::Missing if !shared_store => {
+                if !store.set_app_setting(key.into(), id.clone())
+                    || !store.flush()
+                    || store.app_setting_readback(key) != AppSettingReadback::Value(id)
+                {
+                    return Err("Couldn’t save settings.");
+                }
+                Ok(String::new())
+            }
+            AppSettingReadback::Missing | AppSettingReadback::Unavailable => {
+                Err("Couldn’t read settings.")
+            }
+        }
     }
 
     fn from_registry(store: &SqliteStore, id: ProfileId) -> Result<PersistedProfile> {
@@ -501,18 +551,7 @@ impl Profile {
                         profiles,
                     ));
                 }
-                let key = "profile.original";
-                if store.app_setting(key).is_none()
-                    && (!store.set_app_setting(key.into(), partition.profile().to_string())
-                        || !store.flush())
-                {
-                    return Err("Couldn’t save settings.");
-                }
-                let prefix = if store.app_setting(key) == Some(partition.profile().to_string()) {
-                    String::new()
-                } else {
-                    format!("{}.", partition.profile())
-                };
+                let prefix = Self::settings_prefix(&store, partition.profile(), shared_store)?;
                 crate::settings::load_scoped(
                     store.clone(),
                     validator,
@@ -661,6 +700,7 @@ impl Profile {
         progress: ShutdownProgress,
     ) -> bool {
         progress.enter(ShutdownStep::Jobs);
+        seed::stop_seed(self.seed).await;
         self.searches.shutdown().await;
         progress.enter(ShutdownStep::Migration);
         let migration = tokio::time::timeout_at(deadline.into(), self.migration.drain())
@@ -735,6 +775,11 @@ impl Profile {
         .unwrap_or(false);
         migration && drained && engine_stopped && product && stopped
     }
+    #[cfg(test)]
+    pub(crate) async fn fixture_with_layout(dir: ProfileDirectory) -> Result<Self> {
+        Self::prepare_inner(dir, None, None, Some(oneshot::channel().0)).await
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture_store(&self) -> Arc<SqliteStore> {
         self.store.clone()
@@ -845,9 +890,10 @@ pub struct CardHost {
     outside: Option<outside::Owner>,
     pressure: Option<tokio::task::JoinHandle<()>>,
     schedules: Option<tokio::task::JoinHandle<()>>,
+    /// Newer versions of the extensions from the store.
+    updates: Option<tokio::task::JoinHandle<()>>,
     watches: Option<tokio::task::JoinHandle<()>>,
     startup: tokio::task::JoinHandle<()>,
-    stop: oneshot::Sender<()>,
     search: Search,
 }
 
@@ -962,6 +1008,9 @@ impl CardHost {
             }
         }));
         let public = profile.register_network(&engine)?;
+        if profile.dir.temporary && !profile.private {
+            engine.name_temporary_reader(profile.partition);
+        }
         let template = CardPages::new(
             engine.clone(),
             &profile,
@@ -1042,9 +1091,6 @@ impl CardHost {
             .store(false, std::sync::atomic::Ordering::Release);
         self.admission.send_replace(Some(false));
         true
-    }
-    pub async fn wait_for_policy(&self) -> Result<()> {
-        wait_for_admission(self.admission.subscribe()).await
     }
     pub fn policy(
         &self,
@@ -1134,18 +1180,18 @@ impl CardHost {
             template.ready.clone(),
             admission.subscribe(),
         );
-        let outside = (primary && !profile.dir.temporary).then(|| {
-            outside::Owner::start(
+        let outside = (primary && !profile.private)
+            .then(|| outside::Owner::start(&profile, engine.clone(), visible, tx.clone()));
+        let schedules = (!profile.private).then(|| {
+            schedules::start(
                 &profile,
                 engine.clone(),
-                visible,
-                search.clone(),
-                public,
-                tx.clone(),
+                template.ready.clone(),
+                outside.as_ref().map(|o| o.outside.clone()),
             )
         });
-        let schedules = (!profile.private)
-            .then(|| schedules::start(&profile, engine.clone(), template.ready.clone()));
+        let updates = (!profile.private && !profile.dir.temporary)
+            .then(|| crate::extensions::keep_current(&profile.dir.path, id, &profile.extensions));
         let resume = Arc::new(tokio::sync::Notify::new());
         if let Ok(mut resumes) = routes.resumes.lock() {
             resumes.retain(|r| r.strong_count() > 0);
@@ -1160,7 +1206,7 @@ impl CardHost {
             profile.jobs.stopping.subscribe(),
         );
         let pressure = primary.then(|| tokio::spawn(pressure::monitor(tx.clone(), routes.clone())));
-        let (stop, mut shutdown) = oneshot::channel();
+        let mut shutdown = profile.jobs.stopping.subscribe();
         let startup = tokio::spawn({
             let admitted = admission.clone();
             let private = profile.private;
@@ -1180,7 +1226,7 @@ impl CardHost {
                 if let Some((_, ready)) = &mut shared {
                     tokio::select! {
                         result=ready.wait_for(|v|*v)=>if result.is_err(){return},
-                        _=&mut shutdown=>return,
+                        _=shutdown.wait_for(|v|*v)=>return,
                     }
                 }
                 let blocker = protection::Supply {
@@ -1199,6 +1245,7 @@ impl CardHost {
                     },
                     policy,
                     lists,
+                    notify: notify.clone(),
                 };
                 if protection::protect(
                     [id, public.profile()],
@@ -1207,10 +1254,11 @@ impl CardHost {
                     engine,
                     private.then_some(changes),
                     blocker,
-                    shutdown,
+                    &mut shutdown,
                 )
                 .await
                 .is_err()
+                    && !*shutdown.borrow()
                 {
                     admitted.send_replace(Some(false));
                     emit(&notify, Event::ProfileFailed(id))
@@ -1227,9 +1275,9 @@ impl CardHost {
             profile,
             engine,
             startup,
-            stop,
             pressure,
             schedules,
+            updates,
             watches,
             outside,
             search,
@@ -1244,7 +1292,6 @@ impl CardHost {
 
     pub fn begin_shutdown(&self) {
         self.profile.jobs.stopping.send_replace(true);
-        #[cfg(windows)]
         if !self.profile.private
             && !self.profile.shared_store
             && let Some(blocker) = self.profile.blocker.get()
@@ -1263,8 +1310,12 @@ impl CardHost {
         deadline: Instant,
         progress: ShutdownProgress,
     ) -> ShutdownOutcome {
+        self.begin_shutdown();
         progress.enter(ShutdownStep::Jobs);
         if let Some(task) = self.pressure {
+            task.abort();
+        }
+        if let Some(task) = self.updates {
             task.abort();
         }
         if let Some(task) = self.schedules {
@@ -1279,14 +1330,14 @@ impl CardHost {
             task.abort();
             let _ = task.await;
         }
-        let _ = self.stop.send(());
         self.profile.searches.shutdown().await;
         self.search.stop();
-        let jobs = self.profile.jobs.shutdown().await;
-        let outside = match self.outside {
-            Some(owner) => owner.join().await,
-            None => true,
-        };
+        let (jobs, outside) = tokio::join!(self.profile.jobs.shutdown(), async {
+            match self.outside {
+                Some(owner) => owner.join().await,
+                None => true,
+            }
+        });
         drop(self.downloads);
         if self.primary {
             self.engine.set_page_reader(None);
@@ -1342,6 +1393,113 @@ impl CardHost {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn quit_during_seed_helper_releases_the_cache_for_restart() {
+        let (dir, root) = ProfileDirectory::throwaway().unwrap();
+        let path = dir.path.join(blocker_service::COMPILED_CACHE_DIRECTORY);
+        let mut profile = Profile::prepare_for_shell(dir, oneshot::channel().0)
+            .await
+            .unwrap();
+        let seed = profile.seed.as_mut().unwrap();
+        assert!(seed.try_wait().unwrap().is_none());
+        let start = Instant::now();
+        seed::stop_seed(profile.seed.take()).await;
+        eprintln!("seed shutdown {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_millis(750));
+        assert!(!path.join("stage.bin").exists());
+        assert!(profile.close().await);
+        let dir = ProfileDirectory::temporary(&root).unwrap();
+        let blocker = blocker_service::start_seed_only(&dir.path).unwrap();
+        let (tx, rx) = oneshot::channel();
+        assert_eq!(
+            blocker.compile(
+                ProfileId::generate(),
+                ContentPolicyGeneration::new(1).unwrap(),
+                zephium_core::blocker::BlockerConfig::default(),
+                Box::new(move |v| {
+                    let _ = tx.send(v);
+                })
+            ),
+            BlockerDispatch::Scheduled
+        );
+        let rules = tokio::time::timeout(Duration::from_secs(60), rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(rules, BlockerCompileOutcome::Compiled(r) if r.enabled() && r.coverage().has_blocking_entries())
+        );
+        assert_eq!(
+            blocker.shutdown_until(Instant::now() + Duration::from_secs(2)),
+            BlockerShutdownOutcome::Clean
+        );
+        assert!(path.join("current.bin").is_file());
+    }
+
+    #[test]
+    fn only_the_root_can_claim_unscoped_settings() {
+        let store = SqliteStore::in_memory().unwrap();
+        let original = ProfileId::generate();
+        let sibling = ProfileId::generate();
+        assert_eq!(
+            Profile::settings_prefix(&store, sibling, true),
+            Err("Couldn’t read settings.")
+        );
+        assert!(matches!(
+            store.app_setting_readback("profile.original"),
+            AppSettingReadback::Missing
+        ));
+        assert_eq!(
+            Profile::settings_prefix(&store, original, false).unwrap(),
+            ""
+        );
+        assert_eq!(
+            Profile::settings_prefix(&store, sibling, true).unwrap(),
+            format!("{sibling}.")
+        );
+        assert_eq!(
+            store.app_setting("profile.original"),
+            Some(original.to_string())
+        );
+    }
+
+    #[test]
+    fn unconfirmed_original_profile_cannot_load_unscoped_settings() {
+        let (dir, _keep) = ProfileDirectory::throwaway().unwrap();
+        let store = SqliteStore::open(&dir.path).unwrap();
+        let other = ProfileId::generate();
+        let db = rusqlite::Connection::open(dir.path.join("meta.sqlite")).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TRIGGER change_owner AFTER INSERT ON settings
+             WHEN NEW.key = 'profile.original' BEGIN
+             UPDATE settings SET value = '{other}' WHERE key = NEW.key;
+             END;"
+        ))
+        .unwrap();
+        drop(db);
+        assert_eq!(
+            Profile::settings_prefix(&store, ProfileId::generate(), false),
+            Err("Couldn’t save settings.")
+        );
+        assert_eq!(
+            store.app_setting("profile.original"),
+            Some(other.to_string())
+        );
+    }
+
+    #[test]
+    fn unavailable_settings_cannot_be_claimed_at_startup() {
+        let store = SqliteStore::in_memory().unwrap();
+        assert_eq!(
+            store.shutdown_until(Instant::now() + Duration::from_secs(30)),
+            StoreShutdownOutcome::Clean
+        );
+        assert_eq!(
+            Profile::settings_prefix(&store, ProfileId::generate(), false),
+            Err("Couldn’t read settings.")
+        );
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     async fn a_slow_runtime_leaves_time_to_close_storage_and_finish_the_session() {
@@ -1386,7 +1544,6 @@ mod tests {
         assert!(marker.finish().await);
     }
 
-    #[cfg(windows)]
     #[tokio::test]
     async fn store_cleanup_does_not_hide_an_unfinished_history_drain() {
         let (dir, _temp) = ProfileDirectory::throwaway().unwrap();
@@ -1457,7 +1614,7 @@ async fn cold_profile_measurement() {
     .unwrap();
     let mut profile = profile;
     eprintln!("profile ready {:?}", launch.elapsed());
-    Profile::seeded(profile.seed.take()).await;
+    Profile::seeded(&mut profile.seed).await;
     eprintln!("cache prepared {:?}", launch.elapsed());
     let (blocker, _) = tokio::task::spawn_blocking(profile.blocker_start())
         .await

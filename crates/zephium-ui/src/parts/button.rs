@@ -11,7 +11,7 @@ use super::menu::Tooltip;
 use super::{held, Handler, Held, Pointer, RunMark, RunState, Touch, Turning, Typed, Warm};
 use crate::material::{focus_ring, Edge, Lit, Reach, Relief};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{opacity, size, space, text, ActiveLook, Buttons, Depth, Look, Step};
+use crate::tokens::{opacity, size, space, text, ActiveLook, Buttons, Depth, Look, Near, Step};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
@@ -212,9 +212,11 @@ pub struct Button {
     keys: Option<SharedString>,
     /// The keys shown in its help, for a button without words.
     help_keys: Option<SharedString>,
+    spoken: Option<SharedString>,
     on: bool,
     /// The light of its ring, while it works.
     busy: Option<Turning>,
+    near: Near,
     held: Held,
     press: Option<Handler>,
 }
@@ -233,8 +235,10 @@ impl Button {
             size: ButtonSize::Medium,
             keys: None,
             help_keys: None,
+            spoken: None,
             on: false,
             busy: None,
+            near: Near::HERE,
             held: Held::default(),
             press: None,
         }
@@ -277,9 +281,19 @@ impl Button {
         self.help_keys = Some(keys.into());
         self
     }
+    /// What it is called aloud, where its words alone don't say of what.
+    pub fn spoken(mut self, spoken: impl Into<SharedString>) -> Self {
+        self.spoken = Some(spoken.into());
+        self
+    }
     /// Held down, for a button that stays on.
     pub fn on(mut self, on: bool) -> Self {
         self.on = on;
+        self
+    }
+    /// On the canvas, which may be nearer or further away.
+    pub fn near(mut self, near: Near) -> Self {
+        self.near = near;
         self
     }
     /// Works: a small ring turns in it, `seconds` into the work.
@@ -299,14 +313,15 @@ impl RenderOnce for Button {
         let touch = Touch::new(&self.id, self.held, window, cx);
         let warm = touch.warm(window, cx);
         let mut paint = paint(self.kind, warm, self.on, &look);
-        let h = self.size.height();
+        let near = self.near;
+        let h = near.of(self.size.height());
         let round = h / 2.;
         let has_sign = self.sign.is_some();
         // A small ring takes the place of the icon, or of the words where they
         // stand alone. The button stays as wide as it is.
         let ring = self.busy.map(|turning| {
             RunMark::new(RunState::Working(turning))
-                .size(self.size.ring())
+                .size(near.of(self.size.ring()))
                 .ink(paint.words)
         });
         if ring.is_some() {
@@ -316,23 +331,23 @@ impl RenderOnce for Button {
         let el = div()
             .id(self.id)
             .role(Role::Button)
-            .aria_label(self.name.clone())
+            .aria_label(self.spoken.unwrap_or_else(|| self.name.clone()))
             .relative()
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
-            .gap(self.size.gap())
+            .gap(near.of(self.size.gap()))
             .h(h)
             .when(!self.words, |el| el.w(h))
             .when(self.words, |el| {
-                el.pl(self.size.pad(has_sign))
-                    .pr(self.size.pad(self.keys.is_some()))
+                el.pl(near.of(self.size.pad(has_sign)))
+                    .pr(near.of(self.size.pad(self.keys.is_some())))
             })
             .rounded(round)
             .bg(paint.fill)
-            .shadow(look.shadow(paint.depth))
-            .step(self.size.step())
+            .shadow(near.shadows(look.shadow(paint.depth)))
+            .step(near.step(self.size.step()))
             .text_color(paint.words)
             .whitespace_nowrap()
             .when_some(paint.edge, |el, edge| el.lit(round, edge))
@@ -353,29 +368,31 @@ impl RenderOnce for Button {
                         .flex_none()
                         .items_center()
                         .justify_center()
-                        .size(self.size.icon())
+                        .size(near.of(self.size.icon()))
                         .child(ring),
                 ),
                 (None, _) if self.image.is_some() => el.children(
                     self.image
-                        .map(|image| gpui::img(image).size(self.size.icon())),
+                        .map(|image| gpui::img(image).size(near.of(self.size.icon()))),
                 ),
-                (None, Some(sign)) => {
-                    el.child(Glyph::new(sign).size(self.size.icon()).color(paint.sign))
-                }
+                (None, Some(sign)) => el.child(
+                    Glyph::new(sign)
+                        .size(near.of(self.size.icon()))
+                        .color(paint.sign),
+                ),
                 (None, None) => el,
             })
             .when(self.words, |el| el.child(self.name.clone()))
             .when_some(self.keys, |el, keys| {
                 el.child(
                     div()
-                        .ml(space::s2())
-                        .step(text::caption())
+                        .ml(near.of(space::s2()))
+                        .step(near.step(text::caption()))
                         .text_color(paint.words.opacity(0.6))
                         .map(|el| match Sign::of_key(&keys) {
                             Some(sign) => el.child(
                                 Glyph::new(sign)
-                                    .size(size::key_sign())
+                                    .size(near.of(size::key_sign()))
                                     .color(paint.words.opacity(0.6)),
                             ),
                             None => el.child(keys),

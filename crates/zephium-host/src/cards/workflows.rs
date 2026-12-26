@@ -74,6 +74,11 @@ impl Jobs {
         settings.value.enabled(Preference::Work)
             && (!agent || settings.value.enabled(Preference::Agents))
     }
+    /// Programs from outside have their own switch, whatever our agent's says.
+    pub(super) fn guests(&self) -> bool {
+        use zephium_core::preferences::Preference;
+        self.enabled(false) && self.settings.borrow().value.enabled(Preference::Outside)
+    }
     pub(super) fn until_disabled(
         &self,
         agent: bool,
@@ -350,6 +355,8 @@ impl Workflows {
                     step: step.clone(),
                 });
             });
+        let product = self.store.clone();
+        let scope = self.scope;
         let shutdown = self.jobs.until_disabled(false);
         let halt = cancel.clone();
         self.jobs.spawn(async move {
@@ -366,9 +373,22 @@ impl Workflows {
                     biased;
                     _=&mut shutdown=>{halt.send_replace(true);break job.await},
                     result=&mut job=>break result,
-                    Some(pause)=waiting.recv()=>{let _=tx.try_send(Progress::Waiting(pause));}
+                    Some(pause)=waiting.recv()=>{
+                        let question=match &pause.step{
+                            Step::Ask{name,..}|Step::Instruction(name)=>name.clone(),
+                            Step::Action{description,..}=>format!("Allow {description}?"),
+                            _=>"Continue the workflow?".into(),
+                        };
+                        if question.len()<=512 && !question.contains("://") && !zephium_agents::contains_recognized_secret(&question){
+                            let _=product.report(scope,zephium_product::Drive::Report(pause.run,zephium_product::WorkState::NeedsYou,question)).await;
+                        }
+                        let _=tx.try_send(Progress::Waiting(pause));
+                    }
                 }
             };
+            if result.is_err() && let Some(token)=product.assignment(){
+                let _=product.report(scope,zephium_product::Drive::Failed(token,"The workflow could not start".into())).await;
+            }
             let event = match result {
                 Err(why) => Progress::Failed { why, outcome: None },
                 Ok(outcome) if !outcome.failures.is_empty() => Progress::Failed {

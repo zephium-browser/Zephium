@@ -1,20 +1,19 @@
 //! What there is to say about the day, from what the host knows.
 
-use super::plan::{Counts, Plan};
-use crate::model::WorkspaceId;
-use crate::shell::places::words::say_whole_day;
-use crate::shell::places::{DayNeed, TaskRow};
+use super::plan::Part;
+use crate::model::{ResourceId, WorkspaceId};
+use crate::shell::places::words::{clock, say_day, say_whole_day};
+use crate::shell::places::{DayNeed, Need, TaskRow, TaskState};
 use crate::shell::side::Peek;
+use crate::shell::work::{self, At, Face, Job};
 use crate::shell::Shell;
 use gpui::SharedString;
+use zephium_ui::sign::Sign;
 
 /// The most workspaces it offers to go back to.
 const LEFT: usize = 3;
-
-/// Work that ended and has not been looked at.
-pub(super) struct Done {
-    pub task: TaskRow,
-}
+/// A free time shorter than this is no time to begin something in.
+const FREE: u16 = 30;
 
 /// A workspace to go back to.
 pub(super) struct Left {
@@ -24,94 +23,276 @@ pub(super) struct Left {
     pub about: Option<SharedString>,
 }
 
+/// What stands on the line before a row's words.
+pub(super) enum Mark {
+    /// The person's own, which is ticked off here.
+    Task(Box<TaskRow>),
+    Doer(Face, At),
+    Sign(Sign),
+}
+
+/// Where a row leads.
+#[derive(Clone)]
+pub(super) enum Opens {
+    Work(ResourceId),
+    Task(ResourceId),
+    Change(SharedString),
+}
+
+/// One line of the day, whoever it is about.
+pub(super) struct Row {
+    pub when: SharedString,
+    /// Its day is over.
+    pub late: bool,
+    pub mark: Mark,
+    pub name: SharedString,
+    pub line: SharedString,
+    /// What it is, at the end of its line: ready, or for how long.
+    pub end: SharedString,
+    /// What came of it.
+    pub picture: Option<std::sync::Arc<gpui::RenderImage>>,
+    pub opens: Opens,
+}
+
 pub(super) struct Day {
     pub name: SharedString,
     pub about: SharedString,
-    pub needs: Vec<DayNeed>,
-    pub tasks: Vec<TaskRow>,
-    pub done: Vec<Done>,
+    pub now: SharedString,
+    pub needs: Vec<Need>,
+    /// What the free time until the next hour could be for.
+    pub offer: Option<TaskRow>,
+    pub until: Option<SharedString>,
+    past: Vec<Row>,
+    work: Vec<Row>,
+    ahead: Vec<Row>,
+    any: Vec<Row>,
     pub left: Vec<Left>,
-    pub changes: Vec<DayNeed>,
 }
 
 impl Day {
-    pub fn counts(&self) -> Counts {
-        Counts {
-            needs: self.needs.len(),
-            tasks: self.tasks.len(),
-            done: self.done.len(),
-            left: self.left.len(),
-            changes: self.changes.len(),
+    pub fn rows(&self, part: Part) -> &[Row] {
+        match part {
+            Part::Past => &self.past,
+            Part::Work => &self.work,
+            Part::Ahead => &self.ahead,
+            Part::Any => &self.any,
         }
-    }
-    pub fn plan(&self, wide: f32) -> Plan {
-        Plan::new(self.counts(), wide)
     }
     /// Nothing has happened in this profile yet.
     pub fn is_first(&self) -> bool {
-        self.changes.is_empty()
-            && self.needs.is_empty()
-            && self.tasks.is_empty()
-            && self.done.is_empty()
+        self.needs.is_empty()
+            && self.offer.is_none()
             && self.left.is_empty()
+            && [&self.past, &self.work, &self.ahead, &self.any]
+                .iter()
+                .all(|rows| rows.is_empty())
     }
 }
 
-fn summary(needs: usize, done: usize, due: usize, changes: usize) -> String {
-    let count = |n, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+fn mine(task: TaskRow, today: zephium_core::tasks::Date) -> Row {
+    let late = task.due.filter(|due| *due < today && !task.is_over());
+    let home = task.workspace.as_ref().map(|(_, name)| name.clone());
+    let about = [task.space.clone(), home, task.repeat.clone()];
+    let about: Vec<_> = about
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.trim().is_empty())
+        .collect();
+    Row {
+        when: match late {
+            Some(due) => say_day(due, today).into(),
+            None => task.time.clone().unwrap_or_default(),
+        },
+        late: late.is_some(),
+        name: task.title.clone(),
+        line: about.join(" · ").into(),
+        end: "".into(),
+        picture: None,
+        opens: Opens::Task(task.id),
+        mark: Mark::Task(Box::new(task)),
+    }
+}
+
+fn theirs(job: Job, face: Face, now: i64) -> Row {
+    let end = match job.at {
+        At::Ready => "Ready to look at".into(),
+        At::Working => job.from.map(|from| lasts(now - from)).unwrap_or_default(),
+        _ => "".into(),
+    };
+    let when = match job.at {
+        At::Working => None,
+        At::Planned => job.from,
+        _ => job.to,
+    };
+    Row {
+        when: when.map(work::hour).unwrap_or_default(),
+        late: false,
+        name: job.title,
+        line: job.line,
+        end,
+        picture: None,
+        opens: Opens::Work(job.id),
+        mark: Mark::Doer(face, job.at),
+    }
+}
+
+/// For how long something goes on, to the minute while that says something.
+fn lasts(ms: i64) -> SharedString {
+    let m = (ms / 60_000).max(0);
+    match (m / 60, m % 60) {
+        (0, 0) => "just begun".into(),
+        (0, m) => format!("{m} min").into(),
+        (h, 0) => format!("{h} h").into(),
+        (h, m) if h < 10 => format!("{h} h {m} min").into(),
+        (h, _) => format!("{h} h").into(),
+    }
+}
+
+/// What the day is about, in one sentence.
+fn sentence(
+    away: Option<SharedString>,
+    needs: usize,
+    late: usize,
+    next: Option<(&str, &str)>,
+) -> String {
+    let count = |n, one: &str, many: &str| match n {
+        1 => format!("One {one}"),
+        n => format!("{n} {many}"),
+    };
     let mut parts = Vec::new();
-    if due > 0 {
-        parts.push(count(due, "task is due", "tasks are due"))
+    if let Some(away) = away {
+        parts.push(format!("You were away since {away}."));
     }
     if needs > 0 {
-        parts.push(count(needs, "thing needs you", "things need you"))
+        parts.push(count(needs, "thing waits for you.", "things wait for you."));
+    } else if late > 0 {
+        let words = ["thing is left from before.", "things are left from before."];
+        parts.push(count(late, words[0], words[1]));
+    } else if let Some((name, time)) = next {
+        parts.push(format!("Next is {name} at {time}."));
     }
-    if done > 0 {
-        parts.push(count(done, "run finished", "runs finished"))
-    }
-    if changes > 0 {
-        parts.push(count(changes, "new finding", "new findings"))
-    }
-    let Some(last) = parts.pop() else {
-        return "Nothing needs you today.".into();
-    };
     if parts.is_empty() {
-        format!("{last}.")
-    } else {
-        format!("{} and {last}.", parts.join(", "))
+        return "Nothing has to be done today.".into();
     }
+    parts.join(" ")
 }
 
 impl Shell {
     pub(super) fn day(&self) -> Day {
-        let needs = self.day_needs();
-        let changes = self.day_changes();
-        let tasks = self.due_today();
-        let done: Vec<_> = self
-            .finished()
-            .into_iter()
-            .map(|task| Done { task })
-            .collect();
-        let left = self.left_off();
-        let first = changes.is_empty()
-            && needs.is_empty()
-            && tasks.is_empty()
-            && done.is_empty()
-            && left.is_empty();
-        let open = tasks.iter().filter(|task| !task.is_over()).count();
-        Day {
-            name: say_whole_day(self.today()).into(),
-            about: if first {
-                "Your tasks and recent work will appear here.".into()
-            } else {
-                summary(needs.len(), done.len(), open, changes.len()).into()
-            },
-            needs,
-            tasks,
-            done,
-            left,
-            changes,
+        let today = self.today();
+        let now = self.minute_now();
+        let hour: SharedString = clock(now).into();
+        let needs = self.waits();
+        let since = self.away_since();
+        let ms = self.clock_ms();
+
+        let mut past = Vec::new();
+        let mut running = Vec::new();
+        let mut planned = Vec::new();
+        for job in self.jobs() {
+            let face = self.doer_face(&job.doer);
+            match job.at {
+                // It is among the questions.
+                At::Asks => {}
+                At::Working => running.push(theirs(job, face, ms)),
+                At::Planned => planned.push((job.from, theirs(job, face, ms))),
+                // It was taken back or stopped: nothing to be told about.
+                At::Stopped => {}
+                At::Done if job.to < since || since.is_none() => {
+                    let ended = job.to.and_then(work::spot).map(|(day, _)| day);
+                    if ended == Some(today) && self.work.was_given(job.id) {
+                        past.push((job.to, theirs(job, face, ms)));
+                    }
+                }
+                _ => {
+                    let picture = self.outcome_picture_of(job.id);
+                    let row = Row {
+                        picture,
+                        ..theirs(job.clone(), face, ms)
+                    };
+                    past.push((job.to, row))
+                }
+            }
         }
+        let own = self.due_today();
+        let (over, open): (Vec<_>, Vec<_>) = own
+            .into_iter()
+            .filter(|task| !task.agent)
+            .partition(|task| task.is_over());
+        past.extend(over.into_iter().map(|task| (None, mine(task, today))));
+        past.sort_by_key(|(at, _)| (at.is_some(), *at));
+        let mut past: Vec<_> = past.into_iter().map(|(_, row)| row).collect();
+        past.extend(self.day_changes().into_iter().map(|change: DayNeed| Row {
+            when: "".into(),
+            late: false,
+            mark: Mark::Sign(change.sign),
+            name: change.asks.clone(),
+            line: change.about.clone(),
+            end: "".into(),
+            picture: None,
+            opens: Opens::Change(change.key().clone()),
+        }));
+
+        let late = open.iter().filter(|t| t.due < Some(today)).count();
+        let (timed, mut any): (Vec<_>, Vec<_>) = open
+            .into_iter()
+            .partition(|t| t.time.is_some() && t.due == Some(today));
+        // An hour that went by without it stays with what is still to do.
+        let (gone, timed): (Vec<_>, Vec<_>) =
+            timed.into_iter().partition(|t| t.time < Some(hour.clone()));
+        any.splice(0..0, gone);
+        let next = timed.first().cloned();
+        let free = next.as_ref().and_then(|t| {
+            let (h, m) = t.time.as_deref()?.split_once(':')?;
+            let at = h.parse::<u16>().ok()? * 60 + m.parse::<u16>().ok()?;
+            (at.saturating_sub(now) >= FREE)
+                .then(|| t.time.clone())
+                .flatten()
+        });
+        let offer = (needs.is_empty() && (free.is_some() || next.is_none()))
+            .then(|| {
+                let doing = any.iter().position(|t| t.state == TaskState::Running);
+                doing.or((!any.is_empty()).then_some(0))
+            })
+            .flatten()
+            .map(|at| any.remove(at));
+
+        let mut ahead: Vec<_> = timed
+            .into_iter()
+            .map(|task| (task.time.clone(), mine(task, today)))
+            .collect();
+        ahead.extend(planned.into_iter().map(|(from, row)| {
+            let when = from.map(work::hour);
+            (when, row)
+        }));
+        // What begins after midnight comes after the evening.
+        ahead.sort_by_key(|(when, _)| (*when < Some(hour.clone()), when.clone()));
+
+        let left = self.left_off();
+        let about = sentence(
+            since.map(work::hour),
+            needs.len(),
+            late,
+            next.as_ref()
+                .and_then(|t| Some((t.title.as_ref(), t.time.as_deref()?))),
+        );
+        let mut day = Day {
+            name: say_whole_day(today).into(),
+            about: about.into(),
+            now: hour,
+            needs,
+            until: free,
+            offer,
+            past,
+            work: running,
+            ahead: ahead.into_iter().map(|(_, row)| row).collect(),
+            any: any.into_iter().map(|task| mine(task, today)).collect(),
+            left,
+        };
+        if day.is_first() {
+            day.about = "Your tasks and recent work will appear here.".into();
+        }
+        day
     }
 
     /// Workspaces worth going back to, the last one open first.
@@ -151,16 +332,41 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::summary;
-
-    #[test]
-    fn the_day_is_summed_up_in_plain_words() {
-        assert_eq!(summary(0, 0, 0, 0), "Nothing needs you today.");
-        assert_eq!(summary(1, 0, 0, 0), "1 thing needs you.");
-        assert_eq!(
-            summary(2, 1, 3, 0),
-            "3 tasks are due, 2 things need you and 1 run finished."
-        );
+impl Day {
+    /// A day with so many of each.
+    pub fn made(needs: usize, rows: [usize; 4]) -> Self {
+        let [past, work, ahead, any] = rows.map(|n| {
+            let row = |i| Row {
+                when: "".into(),
+                late: false,
+                mark: Mark::Sign(Sign::Note),
+                name: format!("{i}").into(),
+                line: "".into(),
+                end: "".into(),
+                picture: None,
+                opens: Opens::Change("".into()),
+            };
+            (0..n).map(row).collect::<Vec<_>>()
+        });
+        let need = |i| {
+            Need::new(
+                format!("{i}"),
+                Sign::Agent,
+                "A question that takes its line",
+            )
+        };
+        Self {
+            name: "".into(),
+            about: "".into(),
+            now: "".into(),
+            needs: (0..needs).map(need).collect(),
+            offer: None,
+            until: None,
+            past,
+            work,
+            ahead,
+            any,
+            left: vec![],
+        }
     }
 }

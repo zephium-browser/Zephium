@@ -1,5 +1,7 @@
 #[path = "macos/accessibility.rs"]
 mod accessibility;
+#[path = "macos/veil.rs"]
+mod veil;
 use super::*;
 use anyhow::Context;
 use gpui::{rgb, Focusable, FutureExt as _, NativeView};
@@ -19,6 +21,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::oneshot;
+pub use veil::Veil;
 use zephium_engine::Still;
 
 /// The longest a page has to show its new layout before it is seen anyway.
@@ -27,6 +30,8 @@ const PRESENTS: Duration = Duration::from_millis(400);
 const FRAME: Duration = Duration::from_millis(16);
 /// How long the page takes to turn sharp.
 const SHARPENS: Duration = Duration::from_millis(90);
+/// How long it takes to turn into its new layout.
+const TURNS: Duration = Duration::from_millis(140);
 
 /// A picture on its way.
 pub(super) struct Rest {
@@ -124,9 +129,27 @@ impl Drop for Over {
     }
 }
 
+/// Draws only the view the page lies in: the whole window takes a frame.
+fn again(view: Option<gpui::EntityId>, cx: &mut gpui::AsyncWindowContext) {
+    let _ = cx.update(|window, cx| match view {
+        Some(view) => cx.notify(view),
+        None => window.refresh(),
+    });
+}
+
+/// Takes the picture over a page away again.
+struct Lift {
+    gone: Rc<Cell<bool>>,
+    _task: gpui::Task<()>,
+}
+
 pub(super) struct Host {
     window: gpui::AsyncWindowContext,
-    over: RefCell<Option<gpui::Task<()>>>,
+    /// The view that places the page, drawn again when a picture came or went.
+    drawn_by: Cell<Option<gpui::EntityId>>,
+    over: RefCell<Option<Lift>>,
+    /// The page is on its way with a side of the window.
+    on_way: Rc<Cell<bool>>,
     native: NativeView,
     accessibility: std::rc::Rc<accessibility::Page>,
     scaler: Retained<NSView>,
@@ -162,7 +185,9 @@ impl Host {
         Ok(Self {
             previous: Cell::new(None),
             window: window.to_async(cx),
+            drawn_by: Cell::new(None),
             over: RefCell::default(),
+            on_way: Rc::default(),
             ground: RefCell::default(),
             native,
             scaler,
@@ -171,12 +196,17 @@ impl Host {
         })
     }
 
+    pub fn drawn_by(&self, view: gpui::EntityId) {
+        self.drawn_by.set(Some(view));
+    }
+
     pub fn place(&self, p: Placement, v: Rect, _: &mut Window) -> Result<()> {
         let previous = self.previous.get();
         if previous != Some(p) {
             self.accessibility.place(p);
         }
-        let frame = NSRect::new(NSPoint::ZERO, NSSize::new(v.width, v.height));
+        let along = p.bounds.x - p.frame().x;
+        let frame = NSRect::new(NSPoint::new(along, 0.), NSSize::new(v.width, v.height));
         if self.scaler.frame() != frame {
             self.scaler.setFrame(frame);
         }
@@ -200,6 +230,11 @@ impl Host {
         if previous.is_none() {
             layer.setMasksToBounds(true);
         }
+        if previous.is_some_and(|old| old.room.is_some()) != p.room.is_some() {
+            let ground = p.room.and_then(|_| self.own_ground());
+            let ground = ground.map(|ground| ground.CGColor());
+            at_once(|| layer.setBackgroundColor(ground.as_deref()));
+        }
         if previous.is_none_or(|old| old.radius != p.radius) {
             layer.setCornerRadius(p.radius);
         }
@@ -218,9 +253,36 @@ impl Host {
         }) {
             self.ground(&layer, p);
         }
+        if previous.is_none_or(|old| old.cut() != p.cut()) {
+            self.cut(p.cut());
+        }
         self.previous.set(Some(p));
         self.root.settle();
         Ok(())
+    }
+
+    /// Rounds what is seen of the page. The view around it ends where that
+    /// does.
+    fn cut(&self, [a, b, c, d]: [f64; 4]) {
+        // SAFETY: on the main thread, and the view is only read.
+        let around = unsafe { self.root.superview() };
+        let Some(layer) = around.and_then(|around| around.layer()) else {
+            return;
+        };
+        let corners = [
+            (a, CACornerMask::LayerMinXMaxYCorner),
+            (b, CACornerMask::LayerMaxXMaxYCorner),
+            (c, CACornerMask::LayerMaxXMinYCorner),
+            (d, CACornerMask::LayerMinXMinYCorner),
+        ];
+        let mut mask = CACornerMask::empty();
+        for (_, corner) in corners.into_iter().filter(|(round, _)| *round > 0.) {
+            mask |= corner;
+        }
+        at_once(|| {
+            layer.setCornerRadius(a.max(b).max(c).max(d));
+            layer.setMaskedCorners(mask);
+        });
     }
 
     /// Covers the page from where another one begins to move over it.
@@ -261,9 +323,10 @@ impl Host {
         );
         let answer = Rc::new(Cell::new(None));
         let slot = answer.clone();
+        let view = self.drawn_by.get();
         let wait = self.window.spawn(async move |cx| {
             slot.set(Some(told.await.ok().flatten()));
-            let _ = cx.update(|window, _| window.refresh());
+            again(view, cx);
         });
         Rest {
             answer,
@@ -271,29 +334,65 @@ impl Host {
         }
     }
 
-    /// Lays a picture over the page, as wide as the page was drawn, until it
-    /// shows what was asked of it.
+    /// Whether a side of the window is moving over or beside the page.
+    pub fn goes(&self, on_way: bool) {
+        self.on_way.set(on_way);
+    }
+
+    /// Whether a picture lies over the page.
+    pub fn covered(&self) -> bool {
+        self.over
+            .borrow()
+            .as_ref()
+            .is_some_and(|lift| !lift.gone.get())
+    }
+
+    /// What the page stands on.
+    fn own_ground(&self) -> Option<Retained<NSColor>> {
+        let page = page_in(&self.scaler)?;
+        // SAFETY: page_in found a live WKWebView, and this only reads it.
+        Some(unsafe { msg_send![&*page, underPageBackgroundColor] })
+    }
+
+    /// Lays a picture over the page, where and as wide as the page was drawn,
+    /// until it shows what was asked of it.
     pub fn cover(
         &self,
         engine: &WebviewEngine,
         item: ItemId,
         still: &Still,
-        (p, wide): (Placement, f64),
+        (p, was): (Placement, Rect),
     ) {
         let Some(root) = self.root.layer() else {
             return;
         };
         let layer = CALayer::new();
         let (contents, size) = (still.contents(), still.size());
+        let (wide, room) = (was.width, p.frame());
         let high = wide * size.1 / size.0.max(1.);
-        at_once(|| {
-            layer.setFrame(NSRect::new(
-                NSPoint::new(0., p.bounds.height - high),
-                NSSize::new(wide, high),
+        // SAFETY: a picture is what a layer's contents may be.
+        unsafe { layer.setContents(contents) };
+        let along = p.room.map_or(0., |room| was.x - room.x);
+        layer.setFrame(NSRect::new(
+            NSPoint::new(along, p.bounds.height - high),
+            NSSize::new(wide, high),
+        ));
+        // Beside the picture lies what the page stands on.
+        let (layer, turns) = if p.room.is_some() {
+            let around = CALayer::new();
+            around.setFrame(NSRect::new(
+                NSPoint::ZERO,
+                NSSize::new(room.width, room.height),
             ));
+            let ground = self.own_ground().map(|ground| ground.CGColor());
+            around.setBackgroundColor(ground.as_deref());
+            around.addSublayer(&layer);
+            (around, TURNS)
+        } else {
+            (layer, SHARPENS)
+        };
+        at_once(|| {
             layer.setZPosition(1.);
-            // SAFETY: a picture is what a layer's contents may be.
-            unsafe { layer.setContents(contents) };
             root.addSublayer(&layer);
         });
         let over = Over(layer);
@@ -304,20 +403,32 @@ impl Host {
                 let _ = tell.send(());
             }),
         );
+        let gone = Rc::new(Cell::new(false));
+        let done = gone.clone();
+        let on_way = self.on_way.clone();
+        let view = self.drawn_by.get();
         let lift = self.window.spawn(async move |cx| {
             let clock = cx.background_executor().clone();
             let _ = told.with_timeout(PRESENTS, &clock).await;
             clock.timer(FRAME).await;
+            // One thing after the other: the side comes to rest, then the
+            // page turns over, and two pages side by side do it together.
+            let until = clock.now() + PRESENTS;
+            while on_way.get() && clock.now() < until {
+                clock.timer(FRAME).await;
+            }
             // Letters are set a little wider at a small size, so the sharp
             // ones come in softly.
             CATransaction::begin();
-            CATransaction::setAnimationDuration(SHARPENS.as_secs_f64());
+            CATransaction::setAnimationDuration(turns.as_secs_f64());
             over.0.setOpacity(0.);
             CATransaction::commit();
-            clock.timer(SHARPENS).await;
+            clock.timer(turns).await;
             drop(over);
+            done.set(true);
+            again(view, cx);
         });
-        self.over.replace(Some(lift));
+        self.over.replace(Some(Lift { gone, _task: lift }));
     }
 
     pub fn visible(&self, shown: bool) -> Result<()> {
@@ -426,7 +537,7 @@ impl Sent {
     }
 }
 
-#[cfg(all(debug_assertions, feature = "check-app"))]
+#[cfg(any(feature = "measure", all(debug_assertions, feature = "check-app")))]
 impl Host {
     fn page_hit(&self, local: NSPoint) -> Option<Retained<NSView>> {
         let hit = self
@@ -434,6 +545,34 @@ impl Host {
             .hitTest(self.scaler.convertPoint_toView(local, Some(&self.root)))?;
         let page = page_in(&self.scaler)?;
         hit.isDescendantOf(&page).then_some(hit)
+    }
+
+    #[cfg(feature = "measure")]
+    pub(super) fn renderer(&self) -> Option<i32> {
+        let page = page_in(&self.scaler)?;
+        // SAFETY: page_in found a live WKWebView on the main thread.
+        // Match the optional process query used by the engine's page probe.
+        let supported: bool =
+            unsafe { msg_send![&*page, respondsToSelector: objc2::sel!(_webProcessIdentifier)] };
+        if !supported {
+            return None;
+        }
+        // SAFETY: the selector above returns pid_t on macOS.
+        let pid: i32 = unsafe { msg_send![&*page, _webProcessIdentifier] };
+        (pid > 0).then_some(pid)
+    }
+
+    #[cfg(feature = "measure")]
+    pub(super) fn measure_click(&self, x: f64, y: f64) -> Result<()> {
+        self.send_click(x, y)
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Host {
+    pub(super) fn click(&self, x: f64, y: f64) -> Result<()> {
+        ensure!(self.scaler.window().is_some_and(|w| w.isKeyWindow()));
+        self.send_click(x, y)
     }
 
     // A background check can inspect its own first responder without
@@ -453,9 +592,11 @@ impl Host {
         self.page_hit(NSPoint::new(size.width / 2., size.height / 2.))
             .is_some()
     }
-
+}
+#[cfg(any(feature = "measure", all(debug_assertions, feature = "check-app")))]
+impl Host {
     /// Straight to the page, even if another window is in front.
-    pub(super) fn click(&self, x: f64, y: f64) -> Result<()> {
+    fn send_click(&self, x: f64, y: f64) -> Result<()> {
         let local = NSPoint::new(x, self.scaler.bounds().size.height - y);
         let hit = self
             .page_hit(local)
@@ -465,7 +606,9 @@ impl Host {
         hit.mouseUp(&up);
         Ok(())
     }
-
+}
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Host {
     /// What the window is sent when a person presses there.
     pub(super) fn press(&self, x: f64, y: f64) -> Result<Option<Sent>> {
         let local = NSPoint::new(x, self.scaler.bounds().size.height - y);
@@ -483,6 +626,7 @@ impl Host {
         }
         if !window.isKeyWindow() {
             println!("SEEN press the window has lost the front, someone may be using the computer");
+            anyhow::bail!("page window is not key");
         }
         println!(
             "SEEN press local hit={:?} exposed={} hidden={} ground={}",
@@ -531,12 +675,13 @@ impl Host {
             frame: self.root.clone(),
         })
     }
-
+}
+#[cfg(any(feature = "measure", all(debug_assertions, feature = "check-app")))]
+impl Host {
     fn mouse(&self, local: NSPoint) -> Result<[Retained<objc2_app_kit::NSEvent>; 2]> {
         use objc2_app_kit::{NSEvent, NSEventType};
         use objc2_foundation::NSProcessInfo;
         let window = self.scaler.window().context("missing window")?;
-        ensure!(window.isKeyWindow());
         let point = self.scaler.convertPoint_toView(local, None);
         // Each press has its own number, as a mouse gives them.
         static PRESS: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(1);

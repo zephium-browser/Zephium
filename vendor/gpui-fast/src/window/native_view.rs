@@ -21,11 +21,19 @@ use std::{
 pub struct NativeViewId(u64);
 
 impl NativeViewId {
+    #[cfg(windows)]
+    pub(crate) const BACKDROP: Self = Self(u64::MAX);
+
     /// Identifies the cutout of a composition surface, apart from every
     /// `NativeView`, whose ids count up from zero.
     pub(crate) fn for_cutout(surface: crate::CompositionSurfaceId) -> Self {
         use slotmap::Key as _;
         Self(1 << 63 | surface.data().as_ffi())
+    }
+
+    /// Identifies an opening in the window's content that no view fills.
+    pub(crate) fn for_opening(key: u32) -> Self {
+        Self(1 << 62 | u64::from(key))
     }
 }
 

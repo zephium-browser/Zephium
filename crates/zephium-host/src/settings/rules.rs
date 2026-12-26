@@ -1,9 +1,10 @@
 //! Changes are applied against the latest profile state on the settings owner.
 use super::{Preference, PreferenceValue, Settings};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use zephium_core::time::{normalize_site, site_covers};
+use zephium_product::sites::is_sensitive;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
 pub enum Access {
@@ -45,6 +46,8 @@ pub enum Rule {
     Skill(String),
     Memory,
     OtherSites,
+    /// A site that is opened as the person whenever they name it.
+    AsMe(String),
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Change {
@@ -56,12 +59,19 @@ pub struct Change {
 pub struct Rules {
     actions: BTreeMap<Action, Access>,
     pub sites: BTreeMap<String, Access>,
-    disabled: std::collections::BTreeSet<String>,
+    disabled: BTreeSet<String>,
     no_memory: bool,
     #[serde(default)]
     only_listed: bool,
+    #[serde(default)]
+    as_me: BTreeSet<String>,
     pub history: Vec<Change>,
 }
+/// A site by its own name, which is not one that is never opened as somebody.
+fn may_enter(site: &str) -> bool {
+    site.len() <= 253 && normalize_site(site).as_deref() == Some(site) && !is_sensitive(site)
+}
+
 impl Rules {
     pub fn action(&self, action: Action) -> Access {
         self.actions
@@ -77,6 +87,13 @@ impl Rules {
     }
     pub fn other_sites(&self) -> bool {
         !self.only_listed
+    }
+    /// Whether this site is opened as the person whenever they name it.
+    pub fn enters(&self, site: &str) -> bool {
+        self.as_me.contains(site) && !is_sensitive(site)
+    }
+    pub fn entered(&self) -> impl Iterator<Item = &str> {
+        self.as_me.iter().map(String::as_str)
     }
     // A reader without a per-redirect policy can only be used with unrestricted sites.
     pub(crate) fn unrestricted(&self) -> bool {
@@ -117,6 +134,15 @@ impl Rules {
                     self.sites.insert(site.clone(), v);
                 } else {
                     self.sites.remove(site);
+                }
+            }
+            (Rule::AsMe(site), value) if value.is_none_or(|v| v == Access::Allow) => {
+                if value.is_none() {
+                    self.as_me.remove(site);
+                } else if self.as_me.len() < 64 && may_enter(site) {
+                    self.as_me.insert(site.clone());
+                } else {
+                    return None;
                 }
             }
             (Rule::Skill(name), Some(v))
@@ -164,6 +190,8 @@ pub(super) fn read(
     if rules.history.len() > 64
         || rules.sites.len() > 64
         || rules.disabled.len() > 40
+        || rules.as_me.len() > 64
+        || !rules.as_me.iter().all(|s| may_enter(s))
         || rules
             .actions
             .iter()
@@ -192,6 +220,21 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_site_is_entered_only_after_they_said_so_and_never_a_bank() {
+        let mut r = Rules::default();
+        let site = |s: &str| Rule::AsMe(s.into());
+        assert!(!r.enters("github.com"));
+        for no in ["paypal.com", "https://github.com/pulls", "", "GitHub.com"] {
+            assert!(r.change(site(no), Some(Access::Allow)).is_none(), "{no}");
+        }
+        assert!(r.change(site("github.com"), Some(Access::Ask)).is_none());
+        r.change(site("github.com"), Some(Access::Allow)).unwrap();
+        let mut r: Rules = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert!(r.enters("github.com") && !r.enters("evil.github.com"));
+        r.change(site("github.com"), None).unwrap();
+        assert!(!r.enters("github.com"));
+    }
     #[test]
     fn a_rule_never_grants_irreversible_actions_and_covers_subdomains() {
         let mut r = Rules::default();

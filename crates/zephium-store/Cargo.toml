@@ -5,7 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+measure = []
 default = []
+migration-check = []
 work-execution = []
 # Explicit non-shipping OS fixture campaign; private-fs rejects release builds.
 windows-namespace-validation = ["work-execution", "zephium-private-fs/windows-namespace-validation"]

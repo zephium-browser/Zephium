@@ -5,7 +5,9 @@
 mod images;
 mod input;
 mod paint;
+mod thumbnail;
 mod travel;
+pub use thumbnail::thumbnail;
 
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
@@ -136,6 +138,10 @@ pub trait Cards: 'static {
     fn in_use(&self, _card: Id) -> bool {
         true
     }
+    /// Only a revealed native page may receive a press through its card.
+    fn interactive(&self, card: Id) -> bool {
+        self.in_use(card)
+    }
     /// The person pressed the canvas itself.
     fn pressed(&mut self) {}
     /// Complete visible set, in paint order. Hide attachments missing from it.
@@ -175,6 +181,8 @@ pub enum Intent {
     },
     /// Asked to open a card: a double click, or Enter on the focused one.
     Open(Id),
+    /// A native page took the first press on its card.
+    UsePage(Id),
     /// Escape: back out of whatever is open.
     Back,
     /// A travel finished, inside `entered` or back on the canvas.
@@ -264,6 +272,7 @@ pub struct Canvas {
     views: HashMap<Id, AnyView>,
     images: images::Images,
     gesture: Option<input::Gesture>,
+    first_press: Option<Id>,
     space: bool,
     /// The person chose to move the view by hand.
     hand: bool,
@@ -276,6 +285,9 @@ pub struct Canvas {
     connecting: Option<Id>,
     travel: Option<travel::Travel>,
     tick_pending: bool,
+    window_visible: bool,
+    stalled: Option<Task<()>>,
+    advanced: bool,
     opened: Option<(Id, Camera)>,
     progress: f32,
     settle: Option<Task<()>>,
@@ -330,6 +342,7 @@ impl Canvas {
             views: HashMap::new(),
             culling: Culling::default(),
             gesture: None,
+            first_press: None,
             space: false,
             hand: false,
             over: None,
@@ -338,6 +351,9 @@ impl Canvas {
             connecting: None,
             travel: None,
             tick_pending: false,
+            window_visible: window.is_visible(),
+            stalled: None,
+            advanced: false,
             opened: None,
             progress: 0.,
             settle: None,
@@ -603,6 +619,7 @@ impl Canvas {
     }
     pub fn set_camera(&mut self, camera: Camera, cx: &mut Context<Self>) {
         self.settle = None;
+        self.stalled = None;
         self.travel = None;
         self.opened = None;
         self.progress = 0.;
@@ -649,6 +666,7 @@ impl Canvas {
     pub fn enter_now(&mut self, id: Id, cx: &mut Context<Self>) {
         let home = self.home().unwrap_or(self.camera);
         self.settle = None;
+        self.stalled = None;
         self.travel = None;
         self.opened = Some((id, home));
         self.progress = 1.;
@@ -679,20 +697,71 @@ impl Canvas {
         let Some(travel) = &mut self.travel else {
             return;
         };
-        let (next, there) = travel.step(at, Instant::now(), self.style.travel, self.viewport);
+        let response = if self.window_visible {
+            self.style.travel
+        } else {
+            Duration::ZERO
+        };
+        let (next, there) = travel.step(at, Instant::now(), response, self.viewport);
         (self.camera, self.progress) = (next.camera, next.open);
-        let closing = travel.to().open == 0.;
-        self.publish(cx);
         if !there {
+            self.publish(cx);
+            self.watch_travel(cx);
             return;
         }
-        if closing {
+        self.finish_travel(cx);
+    }
+
+    /// A hidden canvas has no display link to deliver its arrival.
+    pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.window_visible = visible;
+        if !visible && self.travel.is_some() {
+            self.finish_travel(cx);
+            cx.notify();
+        }
+    }
+
+    fn finish_travel(&mut self, cx: &mut Context<Self>) {
+        let Some(travel) = self.travel.take() else {
+            return;
+        };
+        self.stalled = None;
+        let to = travel.to();
+        (self.camera, self.progress) = (to.camera, to.open);
+        self.publish(cx);
+        if to.open == 0. {
             self.opened = None;
         }
-        self.travel = None;
         cx.emit(Intent::Arrived {
             entered: self.entered().filter(|_| self.progress == 1.),
         });
+    }
+
+    // A covered HWND can still report visible. Keep one wakeup only while
+    // travelling, in case the compositor stops delivering frames mid-flight.
+    fn watch_travel(&mut self, cx: &mut Context<Self>) {
+        self.advanced = self.stalled.is_some();
+        if self.advanced {
+            return;
+        }
+        self.stalled = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let again = this.update(cx, |this, cx| {
+                if std::mem::take(&mut this.advanced) {
+                    return true;
+                }
+                if this.travel.is_some() {
+                    this.finish_travel(cx);
+                    cx.notify();
+                }
+                false
+            });
+            if !matches!(again, Ok(true)) {
+                break;
+            }
+        }));
     }
 
     /// Whether a travel is under way.

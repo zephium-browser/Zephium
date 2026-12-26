@@ -5,6 +5,25 @@ pub(super) use zephium_search::formula::{parse, ONE};
 
 /// An amount as a page writes it: "$349.99", "€1.200", "0,398 €/kWh",
 /// "15.2 kWh/100 km". `None` when it holds no number, or two.
+/// Spaces that group thousands belong to the number: "12 000 km".
+pub(super) fn joined(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    chars
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| {
+            let digit = |at: usize| chars.get(at).is_some_and(char::is_ascii_digit);
+            let groups = matches!(c, '\u{a0}' | '\u{202f}' | '\'' | '\u{2019}' | ' ')
+                && *i > 0
+                && digit(i - 1)
+                && (1..=3).all(|n| digit(i + n))
+                && !digit(i + 4);
+            !groups
+        })
+        .map(|(_, c)| *c)
+        .collect()
+}
+
 pub(super) fn amount(text: &str) -> Option<i128> {
     // "per 100 km" is the measure, not a second number.
     let lower = text.to_lowercase();
@@ -13,24 +32,7 @@ pub(super) fn amount(text: &str) -> Option<i128> {
         .find_map(|per| lower.find(per).filter(|at| *at > 0))
         .and_then(|at| text.get(..at))
         .unwrap_or(text);
-    // Spaces that group thousands belong to the number: "12 000 km".
-    let joined: String = {
-        let chars: Vec<char> = text.chars().collect();
-        chars
-            .iter()
-            .enumerate()
-            .filter(|(i, c)| {
-                let digit = |at: usize| chars.get(at).is_some_and(char::is_ascii_digit);
-                let groups = (matches!(c, '\u{a0}' | '\u{202f}' | '\'' | '\u{2019}') || **c == ' ')
-                    && *i > 0
-                    && digit(i - 1)
-                    && (1..=3).all(|n| digit(i + n))
-                    && !digit(i + 4);
-                !groups
-            })
-            .map(|(_, c)| *c)
-            .collect()
-    };
+    let joined = joined(text);
     let mut runs = joined
         .split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
         .filter(|run| run.bytes().any(|b| b.is_ascii_digit()));

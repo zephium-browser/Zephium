@@ -6,6 +6,9 @@ rust-version = "1.100"
 license = "MPL-2.0"
 publish = false
 
+[features]
+measure = []
+
 [dependencies]
 gpui.workspace = true
 gpui-component.workspace = true

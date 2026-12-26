@@ -2,6 +2,8 @@ use crate::key::{check_url, MAX_URL_BYTES};
 use url::Url;
 use zephium_core::search::SearchEngine;
 
+pub use zephium_core::navigation::is_result_redirect;
+
 pub(super) struct Rules<'a> {
     pub engine: SearchEngine,
     pub own: &'a str,
@@ -55,6 +57,24 @@ impl Rules<'_> {
             || ENGINE_HOSTS
                 .iter()
                 .any(|(engine, hosts)| self.engine == *engine && hosts.iter().any(|h| on(host, h)))
+    }
+
+    /// The cited path is often abbreviated. Trust only a separate, complete
+    /// HTTPS target and run it through the ordinary exclusions first.
+    pub(super) fn session_link(&self, source: &Url, direct: Option<&Url>) -> Result<Url, Drop> {
+        if let Some(target) = direct {
+            match self.destination(target) {
+                Ok(url)
+                    if url.host_str() == target.host_str()
+                        && zephium_core::navigation::is_allowed(&url) =>
+                {
+                    return Ok(url)
+                }
+                Err(Drop::Paid) => return Err(Drop::Paid),
+                _ => (),
+            }
+        }
+        Ok(source.clone())
     }
 
     pub fn destination(&self, source: &Url) -> Result<Url, Drop> {

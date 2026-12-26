@@ -27,6 +27,7 @@ choices! {
     Corners { Small, Medium, Round }
     Density { Compact, Regular, Spacious }
     Type { Small, Regular, Large }
+    Face { Geist, System, Serif, Mono }
     Pattern { Dots, Grid, Plain }
 }
 
@@ -43,11 +44,21 @@ pub struct Recipe {
     )]
     pub custom: Option<[u8; 3]>,
     pub warmth: Warmth,
+    /// Any colour for the ground: its hue in degrees and how much of it there
+    /// is, of a hundred. It takes the place of the warmth.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "tint"
+    )]
+    pub tint: Option<[u16; 2]>,
     pub contrast: Contrast,
     pub material: Material,
     pub corners: Corners,
     pub density: Density,
     pub text: Type,
+    #[serde(default = "geist")]
+    pub face: Face,
     pub pattern: Pattern,
 }
 
@@ -60,16 +71,30 @@ fn channels<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<[u8; 3]
         .map_err(|_| serde::de::Error::custom("expected three colour channels"))
 }
 
+fn tint<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<[u16; 2]>, D::Error> {
+    match Vec::<u16>::deserialize(input)?[..] {
+        [hue, depth] if hue < 360 && depth <= 100 => Ok(Some([hue, depth])),
+        _ => Err(serde::de::Error::custom("expected a hue and a strength")),
+    }
+}
+
+/// A look saved before there was a choice.
+fn geist() -> Face {
+    Face::Geist
+}
+
 pub const ORIGINAL: Recipe = Recipe {
     appearance: Light::System,
-    accent: Accent::Blue,
+    accent: Accent::Graphite,
     custom: None,
     warmth: Warmth::Neutral,
+    tint: None,
     contrast: Contrast::Normal,
     material: Material::Blurred,
     corners: Corners::Medium,
     density: Density::Regular,
     text: Type::Regular,
+    face: Face::Geist,
     pattern: Pattern::Dots,
 };
 pub const THEMES: [(&str, Recipe); 6] = [
@@ -213,6 +238,17 @@ fn readable(mut ink: Hsla, dark: bool, ground: Hsla, minimum: f32) -> Hsla {
 }
 
 impl Recipe {
+    /// The hue of the ground in degrees and how much of it there is, of a
+    /// hundred.
+    pub fn ground(self) -> [u16; 2] {
+        self.tint.unwrap_or(match self.warmth {
+            Warmth::Neutral => [30, 0],
+            Warmth::Warm => [30, 54],
+            Warmth::Sage => [90, 42],
+            Warmth::Cool => [205, 48],
+        })
+    }
+
     pub(crate) fn apply(self, look: &mut Look, high: bool) {
         let dark = look.is_dark();
         let high = high || self.contrast == Contrast::High;
@@ -221,12 +257,8 @@ impl Recipe {
             look.sidebar_cover = 1.;
         }
         let tone = |c: &mut Hsla| {
-            let (h, s) = match self.warmth {
-                Warmth::Neutral => (0., 0.),
-                Warmth::Warm => (0.085, 0.27),
-                Warmth::Sage => (0.25, 0.21),
-                Warmth::Cool => (0.57, 0.24),
-            };
+            let [h, s] = self.ground();
+            let (h, s) = (h as f32 / 360., s as f32 / 200.);
             let offset = if high {
                 -0.055
             } else if soft {
@@ -236,10 +268,27 @@ impl Recipe {
             };
             c.l = (c.l + if dark { offset } else { -offset }).clamp(0., 1.);
             if s > 0. {
+                let light = luminance(*c);
                 c.h = h;
                 c.s = s;
                 if !dark {
                     c.l = c.l.min(0.97);
+                }
+                // Yellow is far brighter than blue at the same lightness. A
+                // colour somebody mixed is as bright as the grey it replaces.
+                if self.tint.is_some() {
+                    let (mut low, mut high) = (0., 1.);
+                    for _ in 0..12 {
+                        c.l = (low + high) / 2.;
+                        if luminance(*c) < light {
+                            low = c.l;
+                        } else {
+                            high = c.l;
+                        }
+                    }
+                    if !dark {
+                        c.l = c.l.min(0.98);
+                    }
                 }
             }
         };
@@ -277,6 +326,7 @@ impl Recipe {
         let check = |c| readable(c, dark, ground, min);
         look.ink.primary = check(look.ink.primary);
         look.ink.secondary = readable(look.ink.secondary, dark, ground, min + 1.);
+        look.ink.name = check(look.ink.name);
         look.ink.tertiary = check(look.ink.tertiary);
         if high {
             look.focus = look.ink.primary;
@@ -285,8 +335,14 @@ impl Recipe {
             look.edge.sunken.base = 0.6;
         }
         let accent = check(crate::tokens::accent_colour(self.accent, self.custom, dark));
-        look.accent.text = accent;
-        look.accent.solid = accent;
+        if self.accent == Accent::Graphite && self.custom.is_none() {
+            // Plain ink. A link stays the colour everyone knows a link by.
+            look.accent.text = check(look.accent.text);
+            look.accent.solid = look.ink.primary;
+        } else {
+            look.accent.text = accent;
+            look.accent.solid = accent;
+        }
         look.accent.wash = accent.opacity(look.accent.wash.a);
         look.marked = accent.opacity(0.22);
         for tint in [
@@ -386,6 +442,8 @@ mod tests {
         assert_eq!(ThemeFile::parse(text.as_bytes()).unwrap().theme, ORIGINAL);
         let mut file = ThemeFile::parse(text.as_bytes()).unwrap();
         file.theme.custom = Some([255, 0, 127]);
+        file.theme.tint = Some([359, 100]);
+        file.theme.face = Face::Serif;
         assert_eq!(
             ThemeFile::parse(file.encode().unwrap().as_bytes())
                 .unwrap()
@@ -393,9 +451,12 @@ mod tests {
             file.theme
         );
         for bad in [
-            text.replace("blue", "unknown"),
+            text.replace("graphite", "unknown"),
             format!("{text}custom = [0, 0, 256]"),
             format!("{text}custom = [1, 2, 3, 4]"),
+            format!("{text}tint = [360, 40]"),
+            format!("{text}tint = [20, 101]"),
+            format!("{text}tint = [20]"),
             text.replace("My paper", "https://example.org"),
             text.replace("regular", "999"),
             format!("{text}\nscript = \"run\""),
@@ -428,12 +489,23 @@ mod tests {
     #[test]
     fn text_survives_every_surface_and_extreme() {
         for mode in [Mode::Dark, Mode::Light] {
-            for recipe in THEMES.map(|(_, r)| r).into_iter().chain(
-                [[0; 3], [255; 3], [0, 255, 0], [0, 0, 255]].map(|rgb| Recipe {
-                    custom: Some(rgb),
-                    ..ORIGINAL
-                }),
-            ) {
+            for recipe in THEMES
+                .map(|(_, r)| r)
+                .into_iter()
+                .chain(
+                    [[0; 3], [255; 3], [0, 255, 0], [0, 0, 255]].map(|rgb| Recipe {
+                        custom: Some(rgb),
+                        ..ORIGINAL
+                    }),
+                )
+                .chain((0..12).flat_map(|i| {
+                    [40, 100].map(|depth| Recipe {
+                        tint: Some([i * 30, depth]),
+                        custom: Some([200, 40, i as u8 * 20]),
+                        ..ORIGINAL
+                    })
+                }))
+            {
                 for &warmth in Warmth::ALL {
                     for &contrast in Contrast::ALL {
                         let mut l = Look::new(mode);
@@ -451,12 +523,15 @@ mod tests {
                             l.fill.rest,
                             l.fill.hover,
                             l.fill.on,
+                            l.tone.raised.blend(l.fill.slip),
                         ] {
                             for ink in [
                                 l.ink.primary,
                                 l.ink.secondary,
                                 l.ink.tertiary,
                                 l.accent.text,
+                                l.status.good.text,
+                                l.status.wait.text,
                                 l.status.bad.text,
                             ] {
                                 assert!(
@@ -465,6 +540,21 @@ mod tests {
                                     "{mode:?} {recipe:?} {bg:?} {ink:?}"
                                 );
                             }
+                        }
+                        // What is written on a colour, not on the ground.
+                        let page = l.tone.raised;
+                        for (name, bg, ink) in [
+                            ("slab", l.fill.slab, l.ink.primary),
+                            ("slab", l.fill.slab_hover, l.ink.primary),
+                            ("marked", page.blend(l.marked), l.ink.primary),
+                            ("wash", page.blend(l.accent.wash), l.ink.primary),
+                            ("solid", l.accent.solid, l.tone.well),
+                        ] {
+                            assert!(
+                                ratio(bg, ink) >= 4.5,
+                                "{name} {} {mode:?} {recipe:?}",
+                                ratio(bg, ink)
+                            );
                         }
                     }
                 }

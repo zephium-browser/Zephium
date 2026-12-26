@@ -19,14 +19,15 @@ use zephium_ui::parts::{Button, ButtonSize, KeyHint, Lead, Notice, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
+use super::hands::At;
 use super::{act, Panel};
 use crate::model::{Intent, Open, Origin};
-use crate::shell::Shell;
+use crate::shell::{Place, Shell};
 
 /// Long enough to read and to reach.
 const STAYS: Duration = Duration::from_secs(9);
 
-pub(super) type Run = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
+pub(in crate::shell) type Run = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
 
 /// What was just done, and what takes it back.
 struct Said {
@@ -39,11 +40,13 @@ struct Said {
 #[derive(Default)]
 pub(in crate::shell) struct Everyday {
     pub view: Option<std::sync::Arc<Frame>>,
+    /// What the last frame brought. `view` runs ahead of it once a change is
+    /// answered, and still has to be told as news.
+    told: Option<std::sync::Arc<Frame>>,
     /// What the open list was last asked for.
     pub(super) asked: Option<String>,
     /// The next part of a long list is on its way.
     pub(super) more: bool,
-    pub(super) older: Option<String>,
     pub(super) address: bool,
     pub(super) at: Option<usize>,
     /// The one folder all bookmarks are in: the place opens inside it.
@@ -53,9 +56,11 @@ pub(in crate::shell) struct Everyday {
     pub(super) sure: bool,
     said: Option<Said>,
     pub(super) settings: super::settings::Place,
+    pub(in crate::shell) added: super::extensions::Added,
     pub(super) start: Option<super::start::Start>,
     pub(super) halt: super::halt::Known,
     pub(super) lines: std::cell::RefCell<super::history::Lines>,
+    pub(super) library: super::library::Library,
     /// Sites whose kept icon was looked for.
     icons: std::cell::RefCell<std::collections::HashSet<String>>,
     /// Taken off the list, and forgotten once it can't be taken back.
@@ -93,11 +98,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let old = self.everyday.view.replace(view.clone());
+        self.everyday.view = Some(view.clone());
+        let old = self.everyday.told.replace(view.clone());
         let title = self.window_title();
         if self.titled != title {
             window.set_window_title(&title);
             self.titled = title;
+        }
+        if old
+            .as_ref()
+            .is_none_or(|old| !std::sync::Arc::ptr_eq(&old.extensions, &view.extensions))
+        {
+            self.extensions_changed(&view.extensions.value.installed, window, cx);
         }
         let same = |f: fn(&Frame) -> *const ()| old.as_ref().is_some_and(|o| f(o) == f(view));
         if !std::sync::Arc::ptr_eq(&self.store.state.settings, &view.settings)
@@ -111,11 +123,8 @@ impl Shell {
             }
             cx.notify();
         }
-        if !same(|v| std::sync::Arc::as_ptr(&v.history).cast()) {
-            self.everyday.more = false;
-            cx.notify();
-        }
-        if !same(|v| std::sync::Arc::as_ptr(&v.bookmarks).cast())
+        if !same(|v| std::sync::Arc::as_ptr(&v.history).cast())
+            || !same(|v| std::sync::Arc::as_ptr(&v.bookmarks).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.profiles).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.bringing).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.credentials).cast())
@@ -214,7 +223,6 @@ impl Shell {
         let day = &mut self.everyday;
         day.asked = None;
         day.more = false;
-        day.older = None;
         day.address = false;
         day.at = None;
         day.sole = None;
@@ -223,6 +231,8 @@ impl Shell {
         day.people.leave();
         day.passwords.leave();
         day.settings.turn();
+        *day.lines.get_mut() = Default::default();
+        self.leave_library(cx);
         self.unsay(cx);
         // It keeps nothing, and its settings are its owner's.
         if self.store.link.private {
@@ -230,6 +240,9 @@ impl Shell {
         }
         if panel == Some(Panel::Settings) {
             self.read_settings(cx);
+        }
+        if panel == Some(Panel::Extensions) {
+            self.arrive_extensions(cx);
         }
         if panel != Some(Panel::History) && self.holds_history() {
             // The visits read so far need not stay in memory.
@@ -254,7 +267,14 @@ impl Shell {
             self.focus_place(window, cx);
             return true;
         }
-        if self.everyday.people.leave()
+        if self.library_escape(cx) {
+            cx.notify();
+            return true;
+        }
+        let extension = self.places.open == Some(Panel::Extensions)
+            && self.everyday.added.open.take().is_some();
+        if extension
+            || self.everyday.people.leave()
             || std::mem::take(&mut self.everyday.sure)
             || self.everyday.editing.take().is_some()
         {
@@ -280,15 +300,15 @@ impl Shell {
             return;
         }
         self.everyday.address = true;
-        self.places.line = None;
+        self.places.hands.middle.line = None;
         self.everyday.at = None;
-        self.line("Address", Self::save_address, w, cx);
-        self.focus_line(w, cx);
+        self.line(At::Middle, "Address", Self::save_address, w, cx);
+        self.focus_line(At::Middle, w, cx);
         cx.notify()
     }
     fn dismiss_address(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.everyday.address = false;
-        self.places.line = None;
+        self.places.hands.middle.line = None;
         self.focus_place(w, cx);
         cx.notify()
     }
@@ -296,9 +316,16 @@ impl Shell {
         if !self.everyday.address {
             return;
         }
-        let Some(address) = self.places.line.as_ref().and_then(|(input, _)| {
-            zephium_core::navigation::web_address(input.read(cx).value().trim())
-        }) else {
+        let Some(address) = self
+            .places
+            .hands
+            .middle
+            .line
+            .as_ref()
+            .and_then(|(input, _)| {
+                zephium_core::navigation::web_address(input.read(cx).value().trim())
+            })
+        else {
             return self.notice("Enter a web address", cx);
         };
         let title = address.host_str().unwrap_or_default().to_owned();
@@ -320,14 +347,13 @@ impl Shell {
     /// The line a place is searched on.
     pub(super) fn find_line(
         &mut self,
-        placeholder: &'static str,
         rows: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, String) {
         if self.everyday.address {
             let download = self.places.open == Some(Panel::Downloads);
-            let line = self.line("Address", Self::save_address, window, cx);
+            let line = self.line(At::Middle, "Address", Self::save_address, window, cx);
             let help = if download {
                 "Paste a fresh download link"
             } else {
@@ -353,14 +379,13 @@ impl Shell {
                         .size(ButtonSize::Small)
                         .on_press(act(cx, |s, w, cx| s.dismiss_address(w, cx))),
                 );
-            return (
-                editor.into_any_element(),
-                self.everyday.asked.clone().unwrap_or_default(),
-            );
+            return (editor.into_any_element(), String::new());
         }
-        let line = self.line(placeholder, Self::open_at_cursor, window, cx);
+        let placeholder = self.places.open.map_or("", super::library::placeholder);
+        let line = self.line(At::Middle, placeholder, Self::open_at_cursor, window, cx);
         let words = line.read(cx).value().trim().to_owned();
         let mut compose = Compose::new(&line, placeholder).sign(Sign::Search);
+        let empty = line.read(cx).value().is_empty();
         if !words.is_empty() && rows > 0 {
             compose = compose.end(KeyHint("↩".into()));
         }
@@ -370,6 +395,11 @@ impl Shell {
                     this.focus_place(window, cx);
                     this.step(1, cx);
                     cx.stop_propagation();
+                }
+                // What narrows the list stands before the words.
+                if e.keystroke.key == "backspace" && empty && this.library_escape(cx) {
+                    cx.stop_propagation();
+                    cx.notify();
                 }
             }))
             .child(compose)
@@ -392,9 +422,12 @@ impl Shell {
             None => 0,
         };
         self.everyday.at = Some(rows[next]);
+        let across = self.everyday.library.across.max(1);
         self.places
+            .hands
+            .middle
             .list
-            .scroll_to_item(rows[next], ScrollStrategy::Nearest);
+            .scroll_to_item(rows[next] / across, ScrollStrategy::Nearest);
         cx.notify();
     }
 
@@ -408,7 +441,12 @@ impl Shell {
     }
 
     /// Return on the search line opens the first thing found.
-    fn open_at_cursor(&mut self, new: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_at_cursor(
+        &mut self,
+        new: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.everyday.at.is_none() {
             self.everyday.at = self.rows_to_choose(cx).first().copied();
         }
@@ -434,6 +472,8 @@ impl Shell {
     ) {
         let typing = !self
             .places
+            .hands
+            .middle
             .focus
             .as_ref()
             .is_some_and(|focus| focus.is_focused(window));
@@ -441,18 +481,26 @@ impl Shell {
             return;
         }
         let k = &e.keystroke;
+        let across = self.everyday.library.across.max(1);
         match k.key.as_str() {
-            "up" | "down" if k.modifiers.alt => {
-                self.shift_bookmark(if k.key == "up" { -1 } else { 1 }, cx);
+            "up" | "down" | "left" | "right" if k.modifiers.alt => {
+                let back = matches!(k.key.as_str(), "up" | "left");
+                self.shift_bookmark(if back { -1 } else { 1 }, cx);
             }
-            "down" => self.step(1, cx),
+            "left" if across > 1 => self.step(-1, cx),
+            "right" if across > 1 => self.step(1, cx),
+            "down" => self.step(across as isize, cx),
             "up" => {
-                let first = self.rows_to_choose(cx).first().copied();
-                if self.everyday.at == first {
-                    self.focus_line(window, cx);
+                let rows = self.rows_to_choose(cx);
+                if self
+                    .everyday
+                    .at
+                    .is_none_or(|at| rows.iter().take(across).any(|r| *r == at))
+                {
+                    self.focus_line(At::Middle, window, cx);
                     self.everyday.at = None;
                 } else {
-                    self.step(-1, cx);
+                    self.step(-(across as isize), cx);
                 }
             }
             "enter" => self.open_row_here(k.modifiers.secondary(cx), window, cx),
@@ -468,10 +516,10 @@ impl Shell {
             _ if !k.modifiers.modified() && k.key_char.is_some() => {
                 // Letters belong to the search line, wherever the cursor is.
                 if let (Some(line), Some(typed)) = (
-                    self.places.line.as_ref().map(|l| l.0.clone()),
+                    self.places.hands.middle.line.as_ref().map(|l| l.0.clone()),
                     k.key_char.clone(),
                 ) {
-                    self.focus_line(window, cx);
+                    self.focus_line(At::Middle, window, cx);
                     self.everyday.at = None;
                     line.update(cx, |line, cx| {
                         let words = format!("{}{typed}", line.value());
@@ -485,31 +533,6 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn visit_address(
-        &mut self,
-        url: String,
-        title: String,
-        new: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !zephium_core::product::valid_url(&url) {
-            return self.notice("This address can’t be opened", cx);
-        }
-        if !new
-            && let Some(id) = self.front_card()
-            && self.store.state.pages.cards.contains_key(&id)
-        {
-            if self.pages.borrow_mut().navigate(id, &url) {
-                self.show_panel(None, cx);
-                self.return_focus(w, cx)
-            } else {
-                self.notice("Couldn’t open this page. Try opening a new page.", cx)
-            }
-        } else {
-            self.open_from_place(url, title, w, cx)
-        }
-    }
     /// Opens an address from one of these places and leaves the place.
     pub(in crate::shell) fn open_from_place(
         &mut self,
@@ -585,24 +608,16 @@ impl Shell {
                             .collect::<Vec<_>>()
                     }),
                 )
-                .track_scroll(&self.places.list)
+                .track_scroll(&self.places.hands.middle.list)
                 .size_full()
                 .pb(space::s32())
                 .into_any_element(),
             };
-        let said = self.render_said(cx);
-        self.place_frame(name, cx)
+        let said = self.render_said(gpui::px(0.), cx);
+        self.place_frame(At::Middle, name, cx)
             .on_key_down(cx.listener(Self::list_key))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .gap(space::s16())
-                    .w(wide)
-                    .mx_auto()
-                    .child(head),
-            )
+            .gap(space::s4())
+            .child(div().flex_none().w(wide).mx_auto().child(head))
             .child(
                 div()
                     .id((name, 1usize))
@@ -619,14 +634,11 @@ impl Shell {
     /// The whole room of a place, holding the keyboard.
     pub(in crate::shell) fn place_frame(
         &mut self,
+        at: At,
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let focus = self
-            .places
-            .focus
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
+        let focus = self.places.hands.at_mut(at).focus(cx);
         div()
             .id(id)
             .key_context("Place")
@@ -640,7 +652,7 @@ impl Shell {
             .text_color(cx.look().ink.primary)
     }
 
-    pub(super) fn render_said(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_said(&self, over: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
         let said = self.everyday.said.as_ref()?;
         let mut line = Notice::new("said-here", said.sign, said.words.clone());
         if let Some((name, run)) = &said.action {
@@ -661,7 +673,7 @@ impl Shell {
         Some(
             div()
                 .absolute()
-                .bottom(space::s16())
+                .bottom(space::s16() + over)
                 .left_0()
                 .w_full()
                 .flex()
@@ -681,22 +693,52 @@ impl Shell {
         if self.places.open.is_some() {
             return None;
         }
-        let line = self.render_said(cx)?;
+        // The tools of the canvas stay in reach under it.
+        let island = self.island_bounds.filter(|_| self.place == Place::Canvas);
+        let over = island.map_or_else(Pixels::default, |b| b.size.height + space::s8());
+        let line = self.render_said(over, cx)?;
         let (wide, tall) = (size::ask(), size::table_row());
         let at = gpui::point(
             (gpui::px(cw) - wide) / 2.,
-            gpui::px(ch) - space::s16() - tall,
+            gpui::px(ch) - space::s16() - over - tall,
         );
         Some((line, gpui::Bounds::new(at, gpui::size(wide, tall))))
     }
 
-    pub(super) fn set(
+    pub(in crate::shell) fn set(
         &mut self,
         what: zephium_core::preferences::Preference,
         to: zephium_core::preferences::PreferenceValue,
         cx: &mut Context<Self>,
     ) {
-        self.browse(Ask::Set(SettingChange::Set(what, to)), cx);
+        let ask = Ask::Set(SettingChange::Set(what, to));
+        if what == zephium_core::preferences::Preference::Startup {
+            let profile = self.store.scope().0.profile;
+            self.browse_then(
+                ask,
+                move |this, done, cx| {
+                    if this.store.scope().0.profile == profile {
+                        this.startup_settled(done, cx);
+                    }
+                },
+                cx,
+            );
+        } else {
+            self.browse(ask, cx);
+        }
+    }
+
+    pub(super) fn startup_settled(
+        &mut self,
+        done: Result<(), &'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(why) = done {
+            self.notice(why, cx);
+            if why == owner::STALE {
+                self.browse(Ask::Set(SettingChange::ReloadStartup), cx);
+            }
+        }
     }
 }
 

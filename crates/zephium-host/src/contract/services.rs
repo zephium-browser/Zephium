@@ -59,12 +59,9 @@ impl Services {
     pub fn submit(&self, ask: &Ask) -> Option<Reply> {
         Some(match ask {
             Ask::Set(change) => (self.settings)(change.clone()),
-            Ask::ResetSiteZoom(site) => {
+            Ask::ResetSiteZoom(level) => {
                 self.zoom.upgrade().ok_or(owner::CLOSED).and_then(|levels| {
-                    if !levels.latest().value.iter().any(|v| v.site == *site) {
-                        return Err(owner::STALE);
-                    }
-                    levels.ask(crate::page_tools::ZoomChange::Save(site.clone(), None))
+                    levels.ask(crate::page_tools::ZoomChange::Reset(level.clone()))
                 })
             }
             Ask::Site(change) => (self.sites)(change.clone()),
@@ -103,6 +100,8 @@ pub(super) async fn settle(entry: Command, reply: Reply, revision: Revision) -> 
             workspace: None,
             card: None,
             preview: None,
+            #[cfg(feature = "measure")]
+            timing: None,
         }),
         Err(owner::BUSY) => Outcome::Refused(Refusal::Busy),
         Err(owner::STALE) => Outcome::Refused(Refusal::Stale),
@@ -214,6 +213,20 @@ impl Window {
         }
     }
 
+    /// The model servers that answer on this computer, for a window that may
+    /// keep one.
+    pub fn servers_here(
+        &self,
+    ) -> impl Future<Output = Vec<crate::settings::provider::Here>> + Send + 'static + use<> {
+        let allowed = self.persistent();
+        async move {
+            if allowed {
+                crate::settings::provider::here().await
+            } else {
+                Vec::new()
+            }
+        }
+    }
     pub fn provider(
         &self,
         edit: crate::settings::provider::Edit,

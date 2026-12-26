@@ -28,6 +28,39 @@ pub struct PagePosition {
     pub zoom_percent: u16,
 }
 
+/// A page that was closed and can be opened again where it stood.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosedPage {
+    pub card: CardId,
+    pub revision: Revision,
+    pub title: String,
+    pub url: String,
+    /// Unix seconds; not known for those closed before it was written down.
+    pub at: Option<i64>,
+}
+
+/// Which closed pages go together with the visits that are forgotten.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Forgotten {
+    All,
+    /// Closed between two moments, Unix seconds, end exclusive.
+    Between(i64, i64),
+    Site(String),
+    Page {
+        url: String,
+        start: i64,
+    },
+}
+
+/// A step of the canvas as it was before closed pages were taken from it.
+#[derive(Clone, Debug)]
+pub struct ClosedStep {
+    pub workspace: WorkspaceId,
+    pub revision: Revision,
+    pub step: String,
+    pub at: i64,
+}
+
 pub const MAX_SELECTION: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -472,6 +505,12 @@ pub enum Open {
         url: String,
         title: String,
     },
+    /// An extension's own page. Only the extension or the person's Options
+    /// leads to one; no address that was typed, dropped or found does.
+    Extension {
+        url: String,
+        title: String,
+    },
     Search(String),
     Reference {
         kind: CardKind,
@@ -648,7 +687,7 @@ pub enum View {
     TaskPin(Option<TaskPin>),
     Calendar(Agenda),
     TaskProjects(Vec<TaskProject>),
-    ClosedPages(Vec<(CardId, Revision, String)>),
+    ClosedPages(Vec<ClosedPage>),
     Outline(Vec<CardId>),
     WindowTasks(Vec<WindowTask>),
     Visits(Vec<(WorkspaceId, i64)>),
@@ -680,6 +719,8 @@ pub enum View {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
+    /// The pages closed lately, in any workspace.
+    Closed,
     Visit(WorkspaceId, i64),
     Space(SpaceId),
     Workspace(WorkspaceId),
@@ -719,6 +760,10 @@ pub fn text(s: &str, max: usize) -> bool {
 }
 pub fn valid_url(s: &str) -> bool {
     bounded(s, 8192) && navigation::is_allowed_str(s)
+}
+/// What a page that is already here may show: a site, or an extension's own.
+pub fn valid_page(s: &str) -> bool {
+    bounded(s, 8192) && navigation::is_browser_target_str(s)
 }
 
 impl Workflow {

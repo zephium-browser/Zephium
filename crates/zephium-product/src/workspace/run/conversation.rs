@@ -15,6 +15,12 @@ pub(super) struct Conversation {
     pub unnamed: bool,
     #[serde(default)]
     pub conclude: bool,
+    /// The stronger model has taken over.
+    #[serde(default)]
+    pub stronger: bool,
+    /// The answer as it was written.
+    #[serde(default)]
+    pub page: String,
     pub memories: Vec<ResourceId>,
 }
 
@@ -27,7 +33,9 @@ pub(super) struct Reply {
     pub body: Value,
     pub error: bool,
     pub action: bool,
-    pub picture: Option<u16>,
+    /// Asked to open pages as the person.
+    #[serde(default)]
+    pub visit: bool,
 }
 
 impl Reply {
@@ -108,6 +116,8 @@ pub(super) fn evidence(i: usize, s: &Source) -> Value {
     value
 }
 
+const ENOUGH: &str = "If this leaves their question open, look on. If they will buy or book, and what you would weigh against each other is not here on pages that offer it today where they live, look all of it up now, at once. If it settles it, write the answer now in its three parts, no longer than the two examples, and what there is to choose from in one table. Only a plan, a text or an explanation they asked for runs on.";
+
 impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) async fn conversation(&mut self, canvas: &Canvas) -> Result<()> {
         use WorkModelMessage::*;
@@ -169,7 +179,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     parts.push(Text(boundary.evidence(entry.to_string())));
                 }
             }
-            if self.state.request.beside && !self.actions.is_empty() {
+            if !self.actions.is_empty() {
                 let offers = self.actions.iter().enumerate().map(|(index,a)|json!({"index":index,"source":a.source,"effect":a.action.effect,"preview":a.action.preview})).collect::<Vec<_>>();
                 parts.push(Text(
                     boundary.evidence(json!({"actions":offers}).to_string()),
@@ -226,12 +236,22 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     r.body = json!({"receipts":receipts});
                 }
             }
-            if let Some(id) = r.picture
-                && !self.state.answer.blocks().iter().any(|b| b.id == id)
-            {
-                r.refuse("No picture was available.");
+            let visited: Vec<_> = self
+                .state
+                .record
+                .iter()
+                .skip(self.state.chat.since)
+                .filter_map(|a| match a {
+                    Activity::Visited(id) if r.visit => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            if r.visit && !r.error && visited.is_empty() {
+                r.refuse(
+                    "The person did not want this opened. Do not ask again; answer without it.",
+                );
             }
-            if !r.error && (r.card.is_some() || !r.more.is_empty() || r.action) {
+            if !r.error && (r.card.is_some() || !r.more.is_empty() || r.action || r.visit) {
                 let mut pages = vec![];
                 let mut unread = vec![];
                 let mut actions = vec![];
@@ -256,6 +276,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                         continue;
                     }
                     if Some(s.card) != r.card
+                        && !visited.contains(&s.card)
                         && !r.action
                         && !s.page.as_ref().is_some_and(|(url, _)| {
                             r.more.contains(url)
@@ -305,9 +326,19 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 is_error: r.error,
             });
         }
+        let read = self
+            .state
+            .sources
+            .iter()
+            .skip(first)
+            .any(|s| s.page.is_some());
         let chat = &mut self.state.chat;
         if !results.is_empty() {
             chat.messages.push(ToolResults(results));
+            // Pages are long. What an answer looks like is far behind them.
+            if read && !self.state.request.beside {
+                chat.messages.push(User(vec![Text(ENOUGH.into())]));
+            }
         }
         for words in self.state.corrections.iter().skip(chat.corrections) {
             chat.messages.push(User(vec![Text(words.clone())]));

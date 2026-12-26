@@ -251,6 +251,24 @@ impl RenderOnce for Switch {
                                     .edge(Relief::Raised, Reach::Control)
                                     .gain(1. + warm.heat * 0.3);
                                 Outline::rounded(piece, end).paint(&edge.turned(at.lean()), window);
+                                // A ring that closes to a line on its way: off and
+                                // on, for an eye that can't tell the inks apart.
+                                let ground = if tone.l > 0.5 {
+                                    gpui::black()
+                                } else {
+                                    gpui::white()
+                                };
+                                let side = size::switch_mark();
+                                let thin = line::focus();
+                                let mark = area(side + (thin - side) * part, side);
+                                window.paint_quad(gpui::quad(
+                                    Bounds::centered_at(piece.center(), mark),
+                                    mark.width / 2.,
+                                    gpui::transparent_black(),
+                                    thin.min(mark.width / 2.),
+                                    ground.opacity(0.4 + 0.45 * part),
+                                    gpui::BorderStyle::Solid,
+                                ));
                             },
                         )
                         .size_full(),
@@ -301,6 +319,32 @@ impl RenderOnce for Switch {
 const STEP: f32 = 0.05;
 
 /// A value between 0 and 1 on a line.
+/// A channel that goes from one colour to the next.
+fn paint_way(channel: Bounds<Pixels>, colours: &[Hsla], window: &mut Window) {
+    let (count, round) = (colours.len() - 1, channel.size.height / 2.);
+    let at = |i: usize| channel.left() + (channel.size.width * (i as f32 / count as f32)).floor();
+    for (i, pair) in colours.windows(2).enumerate() {
+        let (left, right) = (at(i), at(i + 1));
+        let part = Bounds::new(
+            point(left, channel.top()),
+            area(right - left, channel.size.height),
+        );
+        let round = |here: bool| if here { round } else { px(0.) };
+        let (first, last) = (round(i == 0), round(i + 1 == count));
+        let way = gpui::linear_gradient(
+            90.,
+            gpui::linear_color_stop(pair[0], 0.),
+            gpui::linear_color_stop(pair[1], 1.),
+        );
+        window.paint_quad(fill(part, way).corner_radii(gpui::Corners {
+            top_left: first,
+            bottom_left: first,
+            top_right: last,
+            bottom_right: last,
+        }));
+    }
+}
+
 #[derive(IntoElement)]
 pub struct Slider {
     id: ElementId,
@@ -309,6 +353,8 @@ pub struct Slider {
     width: Pixels,
     scale: f32,
     intervals: Option<usize>,
+    /// The colours it goes through, where it picks one.
+    through: Rc<[Hsla]>,
     held: Held,
     change: Option<Changed<f32>>,
 }
@@ -324,9 +370,15 @@ impl Slider {
             width: size::slider(),
             scale: 1.,
             intervals: None,
+            through: Rc::from([]),
             held: Held::default(),
             change: None,
         }
+    }
+    /// It picks a colour: the way it slides shows them, from one to the next.
+    pub fn through(mut self, colours: Vec<Hsla>) -> Self {
+        self.through = colours.into();
+        self
     }
     /// Snap the pointer and arrow keys to the same visible stops.
     pub fn stops(mut self, count: usize) -> Self {
@@ -355,6 +407,7 @@ impl RenderOnce for Slider {
         let warm = touch.warm(window, cx);
         let focus = touch.shows_focus(window);
         let intervals = self.intervals;
+        let through = self.through;
         let snap = move |x: f32| intervals.map_or(x, |n| (x * n as f32).round() / n as f32);
         let step = intervals.map_or(STEP, |n| 1. / n as f32);
         let (value, width) = (snap(self.value), self.width);
@@ -412,14 +465,21 @@ impl RenderOnce for Slider {
                             area(bounds.size.width, channel_h),
                         );
                         let round = channel_h / 2.;
-                        window.paint_quad(fill(channel, look.fill.groove).corner_radii(round));
+                        if through.len() > 1 {
+                            paint_way(channel, &through, window);
+                        } else {
+                            window.paint_quad(fill(channel, look.fill.groove).corner_radii(round));
+                        }
                         let x = bounds.left() + (bounds.size.width - slab.width) * value;
                         let amount = Bounds::new(
                             channel.origin,
                             area(x - bounds.left() + corner, channel_h),
                         );
-                        window.paint_quad(fill(amount, look.ink.primary).corner_radii(round));
-                        if let Some(n) = intervals {
+                        if through.is_empty() {
+                            let ink = look.ink.primary;
+                            window.paint_quad(fill(amount, ink).corner_radii(round));
+                        }
+                        if let Some(n) = intervals.filter(|_| through.is_empty()) {
                             let dot = channel_h * 0.6;
                             for i in 0..=n {
                                 let stop = i as f32 / n as f32;

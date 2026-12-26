@@ -192,10 +192,64 @@ impl Drop for Input {
     }
 }
 pub(super) struct Tree {
-    job: OwnedHandle,
+    job: std::sync::Arc<OwnedHandle>,
     exit: tokio::sync::oneshot::Receiver<Result<ExitStatus, Failure>>,
 }
+fn job_object() -> Result<OwnedHandle, Failure> {
+    let raw_job = unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map_err(|_| Failure::Spawn)?;
+    let job = unsafe { OwnedHandle::from_raw_handle(raw_job.0) };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    unsafe {
+        SetInformationJobObject(
+            raw_job,
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            size_of_val(&limits) as u32,
+        )
+    }
+    .map_err(|_| Failure::Spawn)?;
+    Ok(job)
+}
 impl Tree {
+    pub(super) fn terminal(
+        mut child: Box<dyn portable_pty::Child + Send + Sync>,
+    ) -> Result<Self, Failure> {
+        use ::windows::Win32::System::JobObjects::AssignProcessToJobObject;
+        let job = job_object().and_then(|job| {
+            let process = child.as_raw_handle().ok_or(Failure::Spawn)?;
+            unsafe { AssignProcessToJobObject(handle(&job), HANDLE(process)) }
+                .map_err(|_| Failure::Spawn)?;
+            Ok(job)
+        });
+        let Ok(job) = job else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Failure::Spawn);
+        };
+        let (done, exit) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("terminal-exit".into())
+            .spawn(move || {
+                let _ = done.send(
+                    child
+                        .wait()
+                        .map(|s| ExitStatus::from_raw(s.exit_code()))
+                        .map_err(|_| Failure::Spawn),
+                );
+            })
+            .map_err(|_| Failure::Spawn)?;
+        Ok(Self {
+            job: std::sync::Arc::new(job),
+            exit,
+        })
+    }
+
+    pub(super) fn listeners(&self) -> super::Listeners {
+        super::Listeners {
+            job: std::sync::Arc::downgrade(&self.job),
+        }
+    }
     pub(super) async fn exited(&mut self) -> Result<ExitStatus, Failure> {
         (&mut self.exit).await.map_err(|_| Failure::Spawn)?
     }
@@ -230,19 +284,8 @@ pub(super) fn spawn(spec: &super::Command) -> Result<super::Pipes, Failure> {
         environment.extend(wide(&key)?);
     }
     environment.push(0u16);
-    let raw_job = unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map_err(|_| Failure::Spawn)?;
-    let job = unsafe { OwnedHandle::from_raw_handle(raw_job.0) };
-    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    unsafe {
-        SetInformationJobObject(
-            raw_job,
-            JobObjectExtendedLimitInformation,
-            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            size_of_val(&limits) as u32,
-        )
-    }
-    .map_err(|_| Failure::Spawn)?;
+    let job = job_object()?;
+    let raw_job = handle(&job);
     let (stdin, input) = stdin_pipe()?;
     let (out, stdout) = pipe()?;
     let (err, stderr) = pipe()?;
@@ -322,7 +365,10 @@ pub(super) fn spawn(spec: &super::Command) -> Result<super::Pipes, Failure> {
         .map_err(|_| Failure::Spawn)?;
     let pipe = |h| tokio::fs::File::from_std(File::from(h));
     Ok(super::Pipes {
-        tree: Tree { job, exit },
+        tree: Tree {
+            job: std::sync::Arc::new(job),
+            exit,
+        },
         input: Box::new(input),
         output: Box::new(pipe(out)),
         error: Box::new(pipe(err)),

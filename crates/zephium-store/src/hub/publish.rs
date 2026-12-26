@@ -140,6 +140,7 @@ impl Hub {
             entry.transfer(root, &ready, true)?;
         }
         sync_dirs(root)?;
+        sync_dirs(&ready)?;
         self.meta
             .execute("DELETE FROM settings WHERE key=?1", [MOVING])?;
         Ok(())
@@ -374,6 +375,11 @@ mod tests {
         for key in ["zoom.default", SELECTED, IMPORT_REPORT] {
             assert_eq!(reopened.app_setting(key), None);
         }
+        let browser = &paths(incoming)[0];
+        move_new(&root.join(browser), &ready.join(browser)).unwrap();
+        drop(reopened);
+        let mut reopened = Hub::open(root.clone()).unwrap();
+        reopened.undo_import().unwrap();
         reopened.undo_import().unwrap();
         for rel in &paths(incoming)[..2] {
             assert!(ready.join(rel).is_file());

@@ -206,38 +206,27 @@ impl Shell {
 
     // The menu ----------------------------------------------------------------
 
-    /// The profiles and what can be done about them, behind the person's row.
-    pub(super) fn profiles_menu(&self, cx: &Context<Self>) -> Option<Menu> {
-        let view = self.profiles()?;
-        if view.profiles.len() < 2 {
-            return None;
+    /// The profiles, once there is more than one, and the way to another.
+    pub(super) fn profile_lines(&self, cx: &Context<Self>) -> Vec<MenuItem> {
+        let mut lines = Vec::new();
+        if let Some(view) = self.profiles().filter(|view| view.profiles.len() > 1) {
+            lines.extend(view.profiles.iter().enumerate().map(|(n, p)| {
+                let id = p.id;
+                let avatar = Avatar::new(p.name.clone()).face(self.face_of(id));
+                let item = MenuItem::new(("person-profile", n), p.name.clone()).avatar(avatar);
+                if id == view.current {
+                    // Already here: it only closes the menu.
+                    item.ticked().on_press(|_, _| {})
+                } else {
+                    item.on_press(move |_, cx| cx.dispatch_action(&OpenProfile(id)))
+                }
+            }));
         }
-        let rows = view.profiles.iter().enumerate().map(|(n, p)| {
-            let id = p.id;
-            let avatar = Avatar::new(p.name.clone()).face(self.face_of(id));
-            let item = MenuItem::new(("person-profile", n), p.name.clone()).avatar(avatar);
-            if id == view.current {
-                // Already here: it only closes the menu.
-                item.ticked().on_press(|_, _| {})
-            } else {
-                item.on_press(move |_, cx| cx.dispatch_action(&OpenProfile(id)))
-            }
-        });
-        Some(
-            Menu::new("person-profiles", size::menu_wide())
-                .group(rows.collect())
-                .group(vec![
-                    self.new_profile_line(cx),
-                    MenuItem::new("person-edit-profiles", "Edit profiles")
-                        .sign(Sign::Rename)
-                        .on_press(act(cx, |this, _, cx| {
-                            this.show_settings(Group::Profiles, cx)
-                        })),
-                ]),
-        )
+        lines.push(self.new_profile_line(cx));
+        lines
     }
 
-    pub(super) fn new_profile_line(&self, cx: &Context<Self>) -> MenuItem {
+    fn new_profile_line(&self, cx: &Context<Self>) -> MenuItem {
         MenuItem::new("person-new-profile", "New profile…")
             .sign(Sign::Add)
             .on_press(act(cx, |this, window, cx| this.new_profile(window, cx)))
@@ -256,7 +245,6 @@ impl Shell {
             )
             .control(
                 Button::new("profiles-new", "New profile")
-                    .size(ButtonSize::Small)
                     .on_press(act(cx, |this, window, cx| this.new_profile(window, cx))),
             );
         let mut rows = vec![(
@@ -402,9 +390,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show_settings(Group::Profiles, cx);
+        self.show_settings(Group::Account, cx);
         // The sheet's field has the keys, not the place it opens over.
-        self.places.arriving = false;
+        self.places.arriving = None;
         let name = name.to_owned();
         let input = cx.new(|cx| {
             InputState::new(window, cx)

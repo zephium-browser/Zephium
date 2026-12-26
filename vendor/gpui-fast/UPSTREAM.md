@@ -21,6 +21,21 @@ paint order decides what covers a page on both platforms.
 
 `gpui-fast`:
 
+- Use the SVG renderer’s existing Skrifa version for character coverage, fixed
+  pitch and color glyph metadata. Keep the platform limits on COLR versions
+  and bitmap support. This removes the unmaintained ttf-parser from desktop builds.
+- `TextStyle::quantize_glyphs` keeps half-point raster sizes for zooming text
+  while retaining fractional line heights, advances and wrapping.
+
+- On Windows, `src/fast/composition.rs` publishes clipped control rectangles
+  in composition order at the frame swap, with the size and scale used to
+  draw them. The frame can answer native queries during a nested update.
+  The test platform can query controls independently of the current pointer.
+  Both paths reject stale geometry. Other platforms keep their hover callback.
+- `src/elements/div.rs` shows a left press on Windows caption buttons only
+  while hovered and clears it on cancellation. The window exposes contrast
+  colours and caption invocation. A backdrop cutout uses the existing eraser
+  without attaching an input target, with solid backing over a live page.
 - With `profiler`, `Window::atlas_texture_bytes` reports the distinct backend
   texture bytes referenced by resident images and cached glyphs for memory checks.
 - `Window::paint_composition_cutout(surface, hitbox)` (`src/fast/composition.rs`)
@@ -31,6 +46,11 @@ paint order decides what covers a page on both platforms.
   `NativeView`. Anchors are carried through retained-view replay like hitbox
   owners. Windows without anchors route exactly as before.
 - `NativeViewId::for_cutout` names a cutout apart from `NativeView` ids.
+- `Window::paint_opening` (`src/fast/rounded_clip.rs`) inserts the same
+  primitive without a view, inside a rounded clip of its own, so the window's
+  material shows where content was painted before. Its hitbox takes no input.
+  A negative radius of a clip's shape hollows that corner. Both shaders
+  (`rounded_clip_shader.rs`, `rounded_clip_shader_build.rs`) know it.
 - `WindowComposition::place_below` accepts the base surface as the sibling of a
   native surface. Moving the base surface itself is still refused.
 

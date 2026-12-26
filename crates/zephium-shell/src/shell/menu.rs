@@ -18,6 +18,17 @@ pub(super) enum Subject {
     /// A row of the sidebar.
     Row(RowKey),
     App(crate::model::ResourceId),
+    /// One pinned to the page bar.
+    Extension(zephium_core::ids::ExtensionInstallId),
+    Note(crate::model::ResourceId),
+    /// All of the notes.
+    Notes,
+    /// A page of the history.
+    Visit(i64),
+    /// A bookmark or a folder of them.
+    Kept(i64),
+    /// Something of a task, or of its list.
+    Task(super::places::planner::TaskMenu),
 }
 
 /// The menu and what it was opened for last.
@@ -117,6 +128,12 @@ impl Shell {
             Subject::Canvas => self.canvas_menu(&menu.selected, cx),
             Subject::Row(key) => self.row_menu(key, cx),
             Subject::App(id) => self.app_menu(id, cx),
+            Subject::Extension(id) => self.extension_menu(id, cx),
+            Subject::Note(id) => self.render_note_menu(id, cx),
+            Subject::Notes => self.render_notes_menu(cx),
+            Subject::Visit(id) => self.render_visit_menu(id, cx),
+            Subject::Kept(id) => self.render_kept_menu(id, cx),
+            Subject::Task(menu) => self.render_task_menu(menu, cx),
         }?;
         let element = menu_at(&flyout, menu, window, cx);
         if element.is_none() {

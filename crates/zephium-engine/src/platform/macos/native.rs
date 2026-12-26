@@ -373,6 +373,7 @@ pub fn reload_ignoring_cache(view: &wry::WebView) -> bool {
 }
 
 pub fn stop_loading(view: &wry::WebView) {
+    wry::WebViewExtMacOS::cancel_deferred_navigation(view);
     unsafe { webkit(view).stopLoading() };
 }
 
@@ -513,14 +514,17 @@ pub fn query_document_playback(
 /// The renderer process footprint, as Activity Monitor reports it. WebKit
 /// exposes the process only through SPI; without it no page counts as heavy.
 pub(crate) fn page_footprint(view: &wry::WebView) -> Option<u64> {
-    let page = webkit(view);
+    process_footprint(&webkit(view))
+}
+
+pub(crate) fn process_footprint(page: &objc2_web_kit::WKWebView) -> Option<u64> {
     // SAFETY: main-thread WebKit access; the SPI is used only when present.
     let supported: bool =
-        unsafe { objc2::msg_send![&*page, respondsToSelector: objc2::sel!(_webProcessIdentifier)] };
+        unsafe { objc2::msg_send![page, respondsToSelector: objc2::sel!(_webProcessIdentifier)] };
     if !supported {
         return None;
     }
-    let pid: libc::pid_t = unsafe { objc2::msg_send![&*page, _webProcessIdentifier] };
+    let pid: libc::pid_t = unsafe { objc2::msg_send![page, _webProcessIdentifier] };
     if pid <= 0 {
         return None;
     }

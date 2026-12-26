@@ -151,6 +151,7 @@ catalog! {
         CodeFont "ui.code-font" Choice(super::CODE_FONTS), PreferenceValue::Text("system".into()) => "Choose the font for code.";
         Sidebar "sidebar.mode" Choice(&["default", "compact", "hidden"]), PreferenceValue::Text("default".into()) => "Choose how much of the sidebar to show.";
         SidebarRows "sidebar.rows" Lines, PreferenceValue::Text(String::new()), check=|v| v.lines().count()<=512 && v.lines().all(|l|l.split_once(' ').is_some_and(|(id,flags)|id.parse::<u128>().is_ok() && flags.parse::<u8>().is_ok_and(|n|n<24))) => "Remember folded workspaces and their symbols.";
+        Tools "toolbar.tools" Lines, PreferenceValue::Text(String::new()), check=|v| v.lines().count()<=8 && v.lines().all(|l|matches!(l,"history"|"bookmarks"|"downloads"|"extensions"|"passwords")) => "Remember what stays in the toolbar.";
         Width "sidebar.width" Number, PreferenceValue::Number(240), check=|v|v.parse().is_ok_and(|n:u16|(180..=460).contains(&n)) => "Set the width of the open sidebar.";
     }
     "Voice" {
@@ -198,9 +199,11 @@ catalog! {
         Agents "ai.enabled" Switch, PreferenceValue::Switch(true) => "Make agent assistance available.";
         Work "work.enabled" Switch, PreferenceValue::Switch(true) => "Enable tools for work with agents.";
         Screenshots "work.screenshots" Switch, PreferenceValue::Switch(false) => "Allow page pictures in authorised work.";
+        Character "agent.character" Choice(&["pip", "pip-robin", "pip-tit", "pip-finch", "puff", "pebble", "kite"]), PreferenceValue::Text("pip".into()) => "Choose who does the work.";
+        CharacterName "agent.name" Text, PreferenceValue::Text(String::new()), check=|v| v.chars().count() <= 24 && v.trim() == v && !v.chars().any(char::is_control) => "Give it a name of your own.";
         AgentRules "work.agent-rules" Text, PreferenceValue::Text(String::new()) => "Choose what the agent may use.";
         AnswerModel "work.answer-model" Text, PreferenceValue::Text(String::new()), check=|v| v.is_empty() || (v.len()<=160 && v.bytes().all(|c|c.is_ascii_graphic())) => "Choose the answering model.";
-        Thinking "work.thinking" Choice(&["auto","low","medium","high"]), PreferenceValue::Text("auto".into()) => "Set how hard the agent thinks.";
+        Thinking "work.thinking" Choice(&["auto","low","medium","high","xhigh","max"]), PreferenceValue::Text("auto".into()) => "Set how hard the agent thinks.";
         Models "work.favourite-models" Lines, PreferenceValue::Text("".into()), check=models => "Show favourite models first in the picker.";
         Notes "notes.enabled" Switch, PreferenceValue::Switch(true) => "Show notes in your workspace.";
         Tasks "tasks.enabled" Switch, PreferenceValue::Switch(true) => "Show tasks in your workspace.";

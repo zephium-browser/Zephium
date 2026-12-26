@@ -28,12 +28,16 @@ mod pictures;
 pub(super) mod read;
 mod run;
 mod sheet;
+mod stands;
 mod work;
 mod world;
+mod written;
 
 pub use layer::AnswerLayer;
+pub(in crate::shell) use layer::TURN;
 pub use read::{short, shown};
 pub use run::{Now, Remedy, RunIntent, RunView, Running};
+pub(in crate::shell) use stands::{stands_as, BROAD as WIDE};
 pub use world::{Listing, Twofold};
 
 /// A citation: the place of a source in [`AnswerView::sources`], from 1.
@@ -52,6 +56,8 @@ pub struct Source {
     pub url: Option<SharedString>,
     /// The page is open on the canvas, not only read.
     pub live: bool,
+    /// It was read signed in as the person, and is looked up nowhere else.
+    pub entered: bool,
     /// What the open page looks like.
     pub picture: Option<Arc<RenderImage>>,
 }
@@ -97,6 +103,8 @@ pub struct Node {
 
 #[derive(Clone)]
 pub enum Part {
+    /// A stretch of the page the answer is written as.
+    Written(zephium_host::cards::runs::Section),
     Text {
         /// The verdict, as a headline; empty for a plain paragraph.
         title: SharedString,
@@ -184,6 +192,8 @@ pub struct AnswerView {
     pub sources: Vec<Source>,
     /// What the run is making next, while it works.
     pub next: Option<SharedString>,
+    /// How it stands on the canvas, where it is more than a page.
+    pub stands: Option<Arc<zephium_host::cards::runs::Layout>>,
 }
 
 impl Block {
@@ -211,6 +221,21 @@ impl AnswerView {
             })
             .collect()
     }
+}
+
+/// What a site calls itself in the title of its page, where that is its
+/// address in other letters: "Tom's Hardware" for tomshardware.com.
+pub fn spelled(site: &str, title: &str) -> SharedString {
+    let bare = |s: &str| -> String {
+        let letters = s.chars().filter(|c| c.is_alphanumeric());
+        letters.flat_map(char::to_lowercase).collect()
+    };
+    let stem = bare(site.split('.').next().unwrap_or(site));
+    let ends = [" | ", " - ", " – ", " — ", " · "].into_iter();
+    ends.flat_map(|mark| title.split(mark))
+        .map(str::trim)
+        .find(|name| bare(name) == stem && name.contains(char::is_uppercase))
+        .map_or_else(|| site.to_owned().into(), |name| name.to_owned().into())
 }
 
 /// How many pages these addresses are.
@@ -303,13 +328,25 @@ pub enum AnswerIntent {
     Result(CardId, String),
     /// Open a page that was read without being shown: the search, the address.
     OpenRead(CardId, String),
-    Rewrite(CardId),
+    /// Open an address the answer leads to.
+    OpenLink(CardId, String),
+    /// Open where they are asked, with these words ready for them to send.
+    Reply {
+        card: CardId,
+        url: String,
+        words: String,
+    },
     /// Turn a plan's steps into tasks: the answer, the plan block.
     Tasks(CardId, u16),
     /// Make the whole answer something to do, by its name.
     Task(CardId, String),
     /// Ask on from this answer.
-    Further(CardId, String),
+    Further {
+        card: CardId,
+        words: String,
+        /// In words the person typed, not in some that were offered.
+        typed: bool,
+    },
     /// Keep these words as a card of their own.
     Keep(String),
     /// Show this much of the canvas.
@@ -317,8 +354,20 @@ pub enum AnswerIntent {
     Run(RunIntent),
 }
 
+impl AnswerIntent {
+    /// Ask on in words the answer offers.
+    fn further(card: CardId, words: String) -> Self {
+        Self::Further {
+            card,
+            words,
+            typed: false,
+        }
+    }
+}
+
 pub use zephium_host::cards::runs::Fate;
 
+#[derive(Clone)]
 pub struct Hit {
     pub url: String,
     pub open: Option<AnswerIntent>,
@@ -364,6 +413,20 @@ mod tests {
         assert_eq!(
             ranked(&[option(1, false), option(0, true)]),
             vec![(1, true), (0, false)]
+        );
+    }
+    #[test]
+    fn a_site_is_called_what_it_calls_itself() {
+        let title = "RTX 5060 Ti review | Tom's Hardware";
+        assert_eq!(spelled("tomshardware.com", title), "Tom's Hardware");
+        assert_eq!(
+            spelled("shop.example", "Best shop | Trust us"),
+            "shop.example"
+        );
+        // A page can only spell its own address.
+        assert_eq!(
+            spelled("evil.example", "Sign in | Your Bank"),
+            "evil.example"
         );
     }
     #[test]

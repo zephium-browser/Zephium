@@ -1893,6 +1893,8 @@ pub fn platform_webview_version() -> Result<String> {
 
 impl Drop for InnerWebView {
   fn drop(&mut self) {
+    #[cfg(target_os = "macos")]
+    self.navigation_policy_delegate.ivars().delay.cancel();
     url_scheme_handler::cancel_pending_for_webview(&self.id);
     for admission in &self.webview.ivars().custom_protocol_admission {
       admission.seal_and_drain();

@@ -1,6 +1,7 @@
 use super::*;
 use crate::pages::runs::replay::Scripted;
 use zephium_host::page_tools::PassageResult;
+use zephium_ui::tokens::space;
 
 pub(super) const FIRST: &str = "What resolution does it have?";
 pub(super) const SECOND: &str = "And how much does it cost?";
@@ -103,10 +104,39 @@ impl<H: Capture> Check<'_, H> {
         }
     }
 
+    /// Goes over the answer with the pointer, line by line as an eye does,
+    /// until it is on the mark of the page. A mark stands within the words.
+    fn citation(&mut self) -> Result<gpui::Point<gpui::Pixels>> {
+        let keep = self
+            .update(|s, _, _| s.front.talk.as_ref()?.keep.get())?
+            .context("answer")?;
+        let right = self.cx.update(|w, _| w.viewport_size().width)?;
+        let mut at = gpui::point(keep.x, size::field_bar() + space::s8());
+        while at.y < keep.y {
+            self.cx.update(|w, cx| {
+                w.dispatch_event(
+                    PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                        position: at,
+                        pressed_button: None,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+            })?;
+            let on = self.update(|s, _, _| s.front.talk.as_ref()?.citation.get())?;
+            if let Some(at) = on {
+                return Ok(at);
+            }
+            // Closer steps than a mark is wide or high.
+            at.x += space::s6();
+            if at.x >= right {
+                at = gpui::point(keep.x, at.y + space::s6());
+            }
+        }
+        anyhow::bail!("no mark of the page in the answer")
+    }
+
     async fn passage(&mut self, id: CardId) -> Result<()> {
-        let at = self
-            .update(|s, _, _| s.front.talk.as_ref()?.citation.get())?
-            .context("citation")?;
         println!("SEEN moving page to 500 before hover");
         self.host()?
             .borrow()
@@ -119,16 +149,8 @@ impl<H: Capture> Check<'_, H> {
             )
             .context("moving the camera page before hover")?;
         self.scroll_at(id, 500).await?;
-        self.cx.update(|w, cx| {
-            w.dispatch_event(
-                PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                    position: at,
-                    pressed_button: None,
-                    modifiers: Default::default(),
-                }),
-                cx,
-            );
-        })?;
+        let at = self.citation()?;
+        println!("SEEN the mark of the page at {at:?}");
         self.talk_step("passage lit", "hover matched the passage", |s| {
             s.front.tools.passage == Some(PassageResult::Previewed)
         })
@@ -226,27 +248,19 @@ impl<H: Capture> Check<'_, H> {
             },
         )
         .await?;
-        self.talk_step(
-            "page answer",
-            "completed 33 MP answer and visible citation",
-            |s| {
-                let a = &s.connected.agent;
-                a.done
-                    && !a.live
-                    && s.talking_here()
-                    && s.place == Place::Open(id)
-                    && s.front
-                        .talk
-                        .as_ref()
-                        .is_some_and(|t| t.citation.get().is_some())
-                    && a.document.as_ref().is_some_and(|d| {
-                        d.answer.blocks().len() == 1
-                            && d.sources
-                                .iter()
-                                .any(|source| source.card == id && source.text.contains("33 MP"))
-                    })
-            },
-        )
+        self.talk_step("page answer", "completed 33 MP answer", |s| {
+            let a = &s.connected.agent;
+            a.done
+                && !a.live
+                && s.talking_here()
+                && s.place == Place::Open(id)
+                && a.document.as_ref().is_some_and(|d| {
+                    d.answer.blocks().len() == 1
+                        && d.sources
+                            .iter()
+                            .any(|source| source.card == id && source.text.contains("33 MP"))
+                })
+        })
         .await?;
         Ok(())
     }
@@ -279,7 +293,7 @@ impl<H: Capture> Check<'_, H> {
                 let a = &s.connected.agent;
                 a.done
                     && !a.live
-                    && script.calls() == before + 4
+                    && script.calls() == before + 2
                     && a.document.as_ref().is_some_and(|d| {
                         d.request() == SECOND
                             && d.sources
@@ -291,7 +305,7 @@ impl<H: Capture> Check<'_, H> {
         .await?;
         self.question("What is included?")?;
         self.talk_step("answer pending", "third question still running", |s| {
-            script.calls() == before + 5
+            script.calls() == before + 3
                 && s.connected
                     .agent
                     .projected
@@ -403,7 +417,7 @@ impl<H: Capture> Check<'_, H> {
             .context("Kept link")?;
         self.click(kept).await?;
         self.talk_step("kept opens note", "Notes open from Kept", |s| {
-            s.places.open == Some(places::Panel::Notes)
+            s.card_shows(places::Panel::Notes)
         })
         .await
     }

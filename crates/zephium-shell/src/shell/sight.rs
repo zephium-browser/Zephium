@@ -3,6 +3,7 @@
 
 use gpui::{Context, Window};
 use zephium_canvas::model::{Camera, Point, Rect};
+use zephium_ui::parts::ground::Layout;
 use zephium_ui::tokens::{motion, size, space};
 
 use super::board::{FOLLOWED, READABLE};
@@ -17,7 +18,7 @@ const AIR: f32 = 24.;
 impl Shell {
     /// The canvas and the part of it nothing covers, as the layout is heading.
     pub(super) fn area(&self) -> camera::Area {
-        let well = self.well_at(self.sidebar.target());
+        let well = self.settled_well();
         let side = |v: gpui::Pixels| f32::from(v);
         let (x, y) = (side(well.left()), side(well.top()));
         let (w, h) = (
@@ -39,18 +40,51 @@ impl Shell {
         }
     }
 
-    /// The canvas in the window, beside as much of the sidebar as shows.
-    pub(super) fn well(&self) -> gpui::Bounds<gpui::Pixels> {
-        self.well_at(self.sidebar.value())
+    /// Where everything in the window stands now.
+    pub(super) fn layout(&self) -> Layout {
+        let (w, h) = self.size;
+        let corner = self.tools.corner;
+        Layout {
+            window: gpui::size(gpui::px(w), gpui::px(h)),
+            corner: (corner > gpui::px(0.)).then_some(corner),
+            out: self.tools.out.part(),
+            kept: self.tools.kept.part(),
+            agent: self.aside_part(),
+            aside: self.tools.aside.part(),
+        }
     }
 
-    pub(super) fn well_at(&self, sidebar: f32) -> gpui::Bounds<gpui::Pixels> {
-        let (w, h) = self.size;
-        zephium_ui::parts::ground::well_with_width(
-            gpui::size(gpui::px(w), gpui::px(h)),
-            sidebar,
-            self.side_width(),
-        )
+    /// The canvas in the window, beside as much of the sides as is kept.
+    pub(super) fn well(&self) -> gpui::Bounds<gpui::Pixels> {
+        self.layout().well()
+    }
+
+    /// As much of it as the sides leave free.
+    pub(super) fn seen(&self) -> gpui::Bounds<gpui::Pixels> {
+        self.layout().seen()
+    }
+
+    /// The canvas once everything lies still.
+    pub(super) fn settled_well(&self) -> gpui::Bounds<gpui::Pixels> {
+        Layout {
+            kept: self.tools.kept.goal(),
+            agent: self.aside_goal(),
+            ..self.layout()
+        }
+        .well()
+    }
+
+    /// The canvas without the sides that are on their way: as wide as it gets
+    /// before everything lies still.
+    pub(super) fn widest_well(&self) -> gpui::Bounds<gpui::Pixels> {
+        let layout = self.layout();
+        let still = |moving: bool, part: f32| if moving { 0. } else { part };
+        Layout {
+            kept: still(self.tools.kept.moving(), layout.kept),
+            agent: still(self.tools.aside.moving(), layout.agent),
+            ..layout
+        }
+        .well()
     }
 
     /// Goes along to a page an agent opened, as near as it takes to see what
@@ -85,13 +119,16 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.board.borrow_mut().in_use = card;
+        let old = std::mem::replace(&mut self.board.borrow_mut().in_use, card);
+        if let Some(id) = old.filter(|_| card.is_none()) {
+            self.pages.borrow_mut().blur(id, &self.focus, window, cx);
+        }
         match card {
             Some(id) => {
                 self.pages.borrow_mut().focus(id, window, cx);
                 let at = self.card(id).map(|card| card.bounds.rect());
                 let zoom = self.canvas.read(cx).camera().zoom();
-                let page = self.board.borrow().doc_width;
+                let page = self.board.borrow().width_of(id);
                 if let Some(at) = at.filter(|at| at.size.x * zoom < READABLE * page) {
                     self.look_near(at, READABLE, cx);
                 }
@@ -286,10 +323,13 @@ impl Shell {
             return;
         }
         let extras = self
-            .answer_bounds(cx)
+            .answer_layer
+            .read(cx)
+            .span(cx)
             .into_iter()
             .chain(self.connected.workflow.rect)
             .chain(self.search.read(cx).bounds())
+            .chain(self.search.read(cx).open_bounds())
             .chain(self.day_rect())
             .reduce(join);
         if let Some(rect) = extras {

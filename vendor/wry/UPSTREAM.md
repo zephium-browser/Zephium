@@ -10,6 +10,13 @@ reviewed native security adapter under active hardening, not an unmodified copy
 of the crates.io package and not yet an externally audited production boundary.
 Its security-relevant deltas currently enforce these invariants:
 
+- Windows notification permission has an optional, exclusive deferred handler.
+  As for geolocation, the request must be scoped to this decision and errors
+  deny it before the native prompt can run.
+
+- On macOS an embedder can defer the next admitted main-frame policy reply.
+  Stop, replacement and teardown cancel the outstanding reply exactly once.
+  Subframes and refused requests never wait.
 - macOS file selection is deny-by-default with an explicit embedder callback.
   Native frame origins are bounded before Rust allocation. The single-use,
   non-Send responder cancels on drop, including unwind, and returns only native
@@ -380,3 +387,8 @@ Rollback and teardown disconnect the visual before retryable controller close.
 Reparenting a composed view is refused. Recheck two simultaneous views,
 construction rollback, overlapping commits and device recovery on Windows
 when rebasing. Upstream and standalone dependencies are unchanged.
+
+- Focused macOS child views forward Cmd+Z, Shift+Cmd+Z, and Cmd+A to WebKit
+  before the Edit menu (#663). Key translation uses the Command layout with
+  Shift and Caps Lock removed. The event's Shift flag still distinguishes
+  redo from undo and excludes Shift+Cmd+A.

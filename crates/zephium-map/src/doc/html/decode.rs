@@ -77,7 +77,7 @@ fn attrs_charset(mut bytes: &[u8]) -> Option<&'static Encoding> {
     if !pragma?.eq_ignore_ascii_case(b"content-type") {
         return None;
     }
-    content?.split(|&c| c == b';').skip(1).find_map(|param| {
+    content?.split(|&c| c == b';').find_map(|param| {
         let eq = param.iter().position(|&c| c == b'=')?;
         if !param[..eq].trim_ascii().eq_ignore_ascii_case(b"charset") {
             return None;
@@ -353,6 +353,16 @@ mod tests {
         let valid =
             format!("<!DOCTYPE html><title>hello</title><!-- comment --><link title='>'>{meta}");
         assert_eq!(meta_charset(valid.as_bytes()), Some(encoding_rs::SHIFT_JIS));
+    }
+
+    #[test]
+    fn a_charset_declared_without_a_media_type_is_read() {
+        let meta = b"<meta http-equiv=content-type content=\"charset=windows-1252\">";
+        assert_eq!(meta_charset(meta), Some(encoding_rs::WINDOWS_1252));
+        let typed = b"<meta http-equiv=content-type content=\"text/html; charset=windows-1252\">";
+        assert_eq!(meta_charset(typed), Some(encoding_rs::WINDOWS_1252));
+        let unrelated = b"<meta http-equiv=content-type content=\"text/html; foo=charset=bar\">";
+        assert_eq!(meta_charset(unrelated), None);
     }
 
     #[test]

@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use zephium_core::ids::{ExtensionInstallId, ProfileId};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use zephium_core::ports::engine::Engine as _;
 use zephium_core::ports::engine::WebExtensionAccessRemoval;
 use zephium_core::ports::engine::WebExtensionLoad;
 use zephium_webext::manifest::Manifest;
@@ -134,19 +136,22 @@ async fn publication(
 }
 
 /// Forgets access an extension gave up itself, so the next launch doesn't
-/// grant it again.
+/// grant it again. The extension hears yes only once that is saved.
 pub(crate) fn access_removed(
     extensions: &std::sync::Arc<WebExtensions>,
+    engine: std::sync::Arc<zephium_engine::WebviewEngine>,
     removal: WebExtensionAccessRemoval,
 ) {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let extensions = extensions.clone();
+        let (profile, request) = (removal.profile, removal.request);
         tokio::spawn(async move {
             let result = publication(move || record_removal(&extensions, removal)).await;
-            if let Err(error) = result {
+            if let Err(error) = &result {
                 eprintln!("webext: could not record removed access: {error}");
             }
+            let _ = engine.answer_web_extension_access(profile, request, result.is_ok());
         });
     }
 }
@@ -225,27 +230,36 @@ impl WebExtensions {
         }
     }
 
-    pub(crate) fn restore_cards(&self, profile: ProfileId, engine: &zephium_engine::WebviewEngine) {
+    /// Starts what was on, and names what could not even be handed over.
+    pub(crate) fn restore_cards(
+        &self,
+        profile: ProfileId,
+        engine: &zephium_engine::WebviewEngine,
+    ) -> Vec<(ExtensionInstallId, String)> {
         use zephium_core::ports::engine::{Engine, NativeDispatch};
         if self.registry(profile).extensions.is_empty() {
-            return;
+            return Vec::new();
         }
-        let restored = self.restore(profile, |loads, mut ok| {
+        self.restore(profile, |loads, mut failed| {
             for load in loads {
-                ok &= engine.load_web_extension(profile, load) == NativeDispatch::Scheduled;
+                let install = load.install;
+                if engine.load_web_extension(profile, load) != NativeDispatch::Scheduled {
+                    failed.push((install, "The browser was closing.".into()));
+                }
             }
-            ok
-        });
-        if restored != Some(true) {
-            eprintln!("Some extensions could not start")
-        }
+            failed
+        })
+        .unwrap_or_default()
     }
 
     fn restore(
         &self,
         profile: ProfileId,
-        dispatch: impl FnOnce(Vec<WebExtensionLoad>, bool) -> bool,
-    ) -> Option<bool> {
+        dispatch: impl FnOnce(
+            Vec<WebExtensionLoad>,
+            Vec<(ExtensionInstallId, String)>,
+        ) -> Vec<(ExtensionInstallId, String)>,
+    ) -> Option<Vec<(ExtensionInstallId, String)>> {
         let baseline = std::fs::read(self.registry_path(profile)).ok()?;
         let mut registry = serde_json::from_slice(&baseline).ok()?;
         let (loads, failures, changed) = self.native_loads(profile, &mut registry);
@@ -259,7 +273,7 @@ impl WebExtensions {
             eprintln!("extensions: could not commit prepared packages");
         }
         drop(registry_io);
-        Some(dispatch(loads, failures.is_empty()))
+        Some(dispatch(loads, failures))
     }
     fn native_loads(
         &self,

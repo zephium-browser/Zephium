@@ -266,6 +266,7 @@ pub fn shown(block: &core::Block, output: &core::Output) -> Option<Block> {
                     .collect(),
             }
         }
+        (P::Written { section }, _) => Part::Written(section.clone()),
         (part, output) => super::world::shown(part, output)?,
     };
     Some(Block { id: block.id, part })

@@ -2,7 +2,8 @@ use crate::{
     auth::Token,
     files::{ControlFiles, GrantFile},
     grants::*,
-    ports::{Access, Caller, ClientKind, ClientRegistry},
+    ports::{Access, Caller, ClientKind},
+    registry::Registry,
     wire::Error,
 };
 use std::{
@@ -11,13 +12,19 @@ use std::{
     sync::{Arc, Mutex},
 };
 pub struct FileGrantIssuer {
-    registry: Arc<dyn ClientRegistry>,
+    registry: Arc<Registry>,
     files: ControlFiles,
     program: PathBuf,
+    identity: Option<crate::transport::Identity>,
     live: Mutex<HashMap<GrantId, Access>>,
     closed: std::sync::atomic::AtomicBool,
 }
 impl FileGrantIssuer {
+    /// Match the listener even for a temporary profile or a different build.
+    pub fn for_identity(mut self, identity: crate::transport::Identity) -> Self {
+        self.identity = Some(identity);
+        self
+    }
     pub fn close(&self) {
         let mut live = self
             .live
@@ -26,14 +33,11 @@ impl FileGrantIssuer {
         self.closed
             .store(true, std::sync::atomic::Ordering::Release);
         for (id, _) in live.drain() {
-            let _ = self.registry.revoke(&id.0);
+            self.registry.revoke(&id.0);
             let _ = self.files.delete_grant(&id.0);
         }
     }
-    pub fn bundled(
-        registry: Arc<dyn ClientRegistry>,
-        files: ControlFiles,
-    ) -> Result<Self, GrantRefusal> {
+    pub fn bundled(registry: Arc<Registry>, files: ControlFiles) -> Result<Self, GrantRefusal> {
         files
             .clear_session_grants()
             .map_err(|_| GrantRefusal::Store)?;
@@ -41,25 +45,16 @@ impl FileGrantIssuer {
         program.set_file_name(format!("zephium-cli{}", std::env::consts::EXE_SUFFIX));
         Ok(Self::new(registry, files, program))
     }
-    pub fn new(
-        registry: Arc<dyn ClientRegistry>,
-        files: ControlFiles,
-        bundled_cli: PathBuf,
-    ) -> Self {
+    pub fn new(registry: Arc<Registry>, files: ControlFiles, bundled_cli: PathBuf) -> Self {
         Self {
             registry,
             files,
             program: bundled_cli,
+            identity: None,
             live: Default::default(),
             closed: Default::default(),
         }
     }
-}
-fn permitted(task: Option<&str>, scopes: &ScopeSet) -> bool {
-    let ceiling = ScopeSet::agent_session(task).with_browser_access(true);
-    scopes
-        .iter()
-        .all(|(s, t)| ceiling.iter().any(|g| g == (s, t)))
 }
 impl GrantIssuer for FileGrantIssuer {
     fn issue(&self, r: SessionGrantRequest) -> Result<ScopedMcpEndpoint, GrantRefusal> {
@@ -67,13 +62,9 @@ impl GrantIssuer for FileGrantIssuer {
             return Err(GrantRefusal::CliMissing);
         }
         if r.label.chars().count() > 80
-            || !permitted(r.task.as_deref(), &r.scopes)
             || [&r.profile, &r.space, &r.session]
                 .into_iter()
                 .any(|s| s.is_empty() || s.len() > 128)
-            || r.task
-                .as_ref()
-                .is_some_and(|s| s.is_empty() || s.len() > 128)
         {
             return Err(GrantRefusal::Store);
         }
@@ -90,7 +81,7 @@ impl GrantIssuer for FileGrantIssuer {
         }
         let profile = self
             .registry
-            .regular_profile(&r.profile)
+            .profile(&r.profile)
             .map_err(|_| GrantRefusal::Store)?;
         let id = GrantId(ulid::Ulid::new().to_string());
         let token = Token::generate().map_err(|_| GrantRefusal::Store)?;
@@ -114,11 +105,9 @@ impl GrantIssuer for FileGrantIssuer {
             kind: ClientKind::Session,
             label: r.label,
             profile,
-            task: r.task.clone(),
             session: Some(r.session),
             space: Some(r.space),
-            scopes: r.scopes,
-            permission_tool: r.permission_tool,
+            work: r.work,
         };
         let access = self.registry.register(caller, digest).map_err(|e| {
             let _ = self.files.delete_grant(&id.0);
@@ -129,33 +118,26 @@ impl GrantIssuer for FileGrantIssuer {
             }
         })?;
         live.insert(id.clone(), access);
+        let mut env = vec![("ZEPHIUM_GRANT".into(), path.clone())];
+        if let Some(identity) = &self.identity {
+            env.push((
+                "ZEPHIUM_CONTROL_CHANNEL".into(),
+                identity.identifier().to_owned(),
+            ));
+        }
         Ok(ScopedMcpEndpoint {
+            work: r.work,
             grant: id,
             program: self.program.clone(),
             args: vec!["mcp".into(), "--grant".into(), path.clone()],
-            env: vec![("ZEPHIUM_GRANT".into(), path)],
+            env,
         })
-    }
-    fn update(&self, id: &GrantId, scopes: ScopeSet) -> Result<(), GrantRefusal> {
-        let live = self.live.lock().unwrap();
-        let access = live.get(id).ok_or(GrantRefusal::Store)?;
-        if !access
-            .borrow()
-            .as_ref()
-            .is_some_and(|c| permitted(c.task.as_deref(), &scopes))
-        {
-            return Err(GrantRefusal::Store);
-        }
-        self.registry
-            .update_scopes(&id.0, scopes)
-            .map_err(|_| GrantRefusal::Store)
     }
     fn revoke(&self, id: &GrantId) {
         let mut live = self.live.lock().unwrap();
         if live.contains_key(id) {
-            let row = self.registry.revoke(&id.0);
-            let file = self.files.delete_grant(&id.0);
-            if row.is_ok() && file.is_ok() {
+            self.registry.revoke(&id.0);
+            if self.files.delete_grant(&id.0).is_ok() {
                 live.remove(id);
             }
         }

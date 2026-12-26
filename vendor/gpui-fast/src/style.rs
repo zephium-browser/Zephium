@@ -452,6 +452,10 @@ pub struct TextStyle {
     /// The font size to use, in pixels or rems.
     pub font_size: AbsoluteLength,
 
+    /// Keep a bounded set of glyph sizes when zooming text. Layout and
+    /// advances still use the requested size.
+    pub quantize_glyphs: bool,
+
     /// The line height to use, in pixels or fractions
     pub line_height: DefiniteLength,
 
@@ -491,6 +495,7 @@ impl Default for TextStyle {
             font_family: ".SystemUIFont".into(),
             font_features: FontFeatures::default(),
             font_fallbacks: None,
+            quantize_glyphs: false,
             font_size: rems(1.).into(),
             line_height: phi(),
             font_weight: FontWeight::default(),

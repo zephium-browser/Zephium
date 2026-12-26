@@ -17,6 +17,90 @@ spec = importlib.util.spec_from_file_location("check_app", Path(__file__).with_n
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 quit_check = check.check_quit
+import check_native
+
+
+class Native(unittest.TestCase):
+    def test_import_retry_has_only_a_repaired_history_to_read(self):
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as out:
+            history = check.check_import.prepare(Path(out))
+            mark = json.loads(history.with_name("Bookmarks").read_text(encoding="utf-8"))
+            link, = mark["roots"]["bookmark_bar"]["children"]
+            with closing(sqlite3.connect(history)) as db, self.assertRaises(sqlite3.OperationalError):
+                db.execute("SELECT * FROM visits")
+            check.check_import.repair(history)
+            self.assertFalse(history.with_name("Bookmarks").exists())
+            with closing(sqlite3.connect(history)) as db:
+                rows = db.execute("SELECT urls.url FROM urls JOIN visits ON visits.url = urls.id")
+                self.assertEqual(list(rows), [(link["url"],)])
+
+    def test_quit_needs_real_evidence_speed_and_no_surviving_process(self):
+        steps = "".join(f"PASS {step}\n" for step in quit_check.required("early"))
+        row = quit_check.Result("early", 0, False, .25, steps, elapsed=10.24)
+        self.assertTrue(check_native.quit_ok(row, 0))
+        self.assertFalse(check_native.quit_ok(row, 1))
+        row.elapsed = 10.25
+        self.assertFalse(check_native.quit_ok(row, 0))
+        row.seconds = 1
+        self.assertFalse(check_native.quit_ok(row, 0))
+        row.seconds, row.elapsed, row.log = .25, 1, "PASS clean quit\n"
+        self.assertFalse(check_native.quit_ok(row, 0))
+
+    def test_press_needs_a_delegate_and_the_page_returning(self):
+        log = ["PASS " + name for name in (*check_native.STEPS["notices"], "native complete", "clean quit")]
+        self.assertFalse(check_native.verdict("notices", log))
+        for line in log:
+            self.assertTrue(check_native.verdict("notices", [x for x in log if x != line]))
+        self.assertTrue(check_native.verdict("notices", [*log, "FAIL stale"]))
+        self.assertTrue(check_native.verdict("banner", log))
+
+    def test_native_fixture_only_releases_the_background_page_for_its_owner(self):
+        with tempfile.TemporaryDirectory() as temp:
+            world = check.check_windows.World(Path(temp), "quiet" + "a" * 24, "b" * 32)
+            site = check_native.fixtures(check.Site, world)
+            with check.environment(Path(temp), site_type=site) as env:
+                def get(path, headers=None):
+                    with closing(http.client.HTTPConnection("127.0.0.1", int(env["ZEPHIUM_CHECK_PORT"]),
+                                                            timeout=3)) as connection:
+                        connection.request("GET", path, headers=headers or {})
+                        response = connection.getresponse()
+                        return response.status, response.read()
+                self.assertEqual(get("/check/notify")[0], 403)
+                self.assertFalse(world.release.is_set())
+                self.assertEqual(get("/check/notify", {"X-Check": world.token}), (200, b"ready"))
+                self.assertEqual(get("/wait-for-background"), (200, b"ready"))
+                self.assertIn(world.mark.encode(), get("/" + world.mark)[1])
+                self.assertIn(b"Notification.requestPermission", get("/workflow")[1])
+                self.assertIn(b"Walking map", get("/quit/twelve/11")[1])
+
+    @unittest.skipUnless(os.name == "nt", "Windows job objects")
+    def test_job_sees_descendant_after_its_parent_exits(self):
+        import quit_windows
+        code = ("import subprocess,sys; "
+                "subprocess.Popen([sys.executable,'-S','-c','import time; time.sleep(20)'],"
+                "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)")
+        with quit_windows.tree([sys.executable, "-S", "-c", code], os.environ) as (app, active):
+            self.assertEqual(app.wait(timeout=8), 0)
+            self.assertEqual(active(), 1)
+            app.stdout.close()
+
+
+class Launch(unittest.TestCase):
+    def test_only_checkout_builds_run_and_failures_propagate(self):
+        with patch.object(check.subprocess, "check_output", return_value=".git"), \
+                patch.object(check, "run", return_value=1) as run:
+            for args, profile in (([], "app"), (["--debug"], "debug")):
+                with self.subTest(profile=profile), tempfile.TemporaryDirectory() as out, \
+                        patch.dict(check.os.environ, {"ZEPHIUM_CHECK_ROOT": out}, clear=True), \
+                        patch.object(check.sys, "argv", ["check-app.py", *args]):
+                    self.assertEqual(check.main(), 1)
+                    self.assertEqual(run.call_args.args[0].parent, check.ROOT / "target" / profile)
+                    self.assertTrue(run.call_args.kwargs["windows"])
+            with patch.object(check.sys, "argv", ["check-app.py", "--debug", "../other"]):
+                with self.assertRaises(SystemExit):
+                    check.main()
+            self.assertEqual(run.call_count, 2)
 
 
 class Log(unittest.TestCase):
@@ -27,7 +111,7 @@ class Log(unittest.TestCase):
                        "same page from address and card", "link", "window", "grouped children"),
             "agent": ("not set up", "host permission", "model waiting", "answer complete",
                       "adjustment settled", "agent refused", "agent allowed", "agent paused",
-                      "agent replay", "budget changed", "opening rewritten", "agent page runs on Today",
+                      "agent replay", "budget changed", "asked again for the new budget", "agent page runs on Today",
                       "agent page released on Today"),
             "workflow": ("workflow page", "download permission", "picker ready", "piece captured",
                          "recording", "grab preview", "workflow review", "workflow saved",
@@ -48,6 +132,28 @@ class Log(unittest.TestCase):
                 if part == "agent":
                     check.os.environ["ZEPHIUM_MODEL_ORIGIN"] = "configured"
                     self.assertEqual(verdict(log.replace("PASS not set up\n", "")), 0)
+
+    def test_every_part_is_judged_by_its_own_steps_alone(self):
+        for part, own in check.PARTS.items():
+            with self.subTest(part=part), tempfile.TemporaryDirectory() as out, patch.dict(
+                    check.os.environ, {"ZEPHIUM_CHECK_ONLY": part}, clear=True), patch("builtins.print"):
+                for name in ("import-partial", "import-retried", "migration-retry", "migration-imported",
+                             "voice-listening", "voice-words",
+                             "voice-device", "voice-settings", "voice-asked"):
+                    for theme in ("light", "dark"):
+                        picture = b"\x89PNG\r\n\x1a\n" + bytes(8) + (1500).to_bytes(4, "big") * 2
+                        (Path(out) / f"{name}-{theme}.png").write_bytes(picture)
+                steps = check.required_steps(part)
+                self.assertLessEqual({"clean quit", "journey complete", *own}, set(steps))
+                self.assertNotIn("knowledge corrected", steps)
+                log = "PAGE_MS 500\n" + "".join(f"PASS {step}\n" for step in steps)
+                self.assertEqual(check.report(Path(out), log, 0, {}, None, camera=False), 0)
+                missing = log.replace(f"PASS {steps[-1]}\n", "")
+                self.assertEqual(check.report(Path(out), missing, 0, {}, None, camera=False), 1)
+        with tempfile.TemporaryDirectory() as out, patch.dict(
+                check.os.environ, {"ZEPHIUM_CHECK_ONLY": "plcaes"}, clear=True), patch("builtins.print"):
+            log = "PASS clean quit\nPASS journey complete\n"
+            self.assertEqual(check.report(Path(out), log, 0, {}, None, camera=False), 1)
 
     def test_a_long_line_leaves_the_next_one_whole(self):
         for length in (0, 505, 506, 507, 600, 5000):
@@ -343,12 +449,16 @@ print("PASS clean quit")
                   "controllers 20ms engine processes 11000ms handles 25ms cleanup 30ms downloads 0ms "
                   "product 1ms protection 0ms store 20ms marker 1ms updates 0ms diagnostics 0ms "
                   "temporary 0ms release 2ms listener 0ms")
-        lines = ["PASS journey complete", timing, timing.replace("writers", "private"),
+        failure = "Download staging remove directory failed (errno 66)"
+        lines = ["PASS journey complete", failure, failure + " /private/name",
+                 failure.replace("remove directory", "private"), timing, timing.replace("writers", "private"),
                  timing.replace("25ms", "25ms extra"), timing + " https://private.invalid/"]
         command = [sys.executable, "-S", "-c", f"print({chr(10).join(lines)!r}); raise SystemExit(1)"]
         with subprocess.Popen(command, stdout=subprocess.PIPE) as app:
             result = quit_check.supervise(app, self.root, "page", 5)
         self.assertEqual(result.summary().count(timing), 1)
+        self.assertEqual(result.log.count("Download staging"), 1)
+        self.assertIn(failure + "\n", result.log)
         self.assertEqual(result.log.count("Browser shutdown"), 1)
         self.assertIn("exit 1", result.summary())
 

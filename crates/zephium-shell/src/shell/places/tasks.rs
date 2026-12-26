@@ -3,21 +3,21 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, uniform_list, AnyElement, Context, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled,
-    Window,
+    div, prelude::FluentBuilder as _, uniform_list, AnyElement, Context, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled, Window,
 };
 use zephium_core::tasks::Date;
 use zephium_ui::parts::place::{self, Compose, Empty, GroupHead, PlaceRow};
-use zephium_ui::parts::{
-    Button, ButtonKind, ButtonSize, RunMark, RunState, Tone, Turning, Typed as _,
-};
+use zephium_ui::parts::{Button, ButtonKind, ButtonSize, RunState, Tone, Turning, Typed as _};
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{size, space, text, ActiveLook as _};
+use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
 
-use super::words::{say_day, say_repeat};
-use super::{act, Panel, PlaceIntent, TaskRow, TaskState};
+use super::hands::At;
+use super::words::say_day;
+use super::{act, PlaceIntent, TaskRow, TaskState};
 use crate::model::ResourceId;
+use crate::shell::creature::at_work;
 use crate::shell::Shell;
 
 /// What a task asks of the person, in the order it is shown.
@@ -89,6 +89,17 @@ fn lines(tasks: &[TaskRow], today: Date, done_open: bool) -> Vec<Line> {
     lines
 }
 
+fn run_state(state: TaskState) -> RunState {
+    match state {
+        TaskState::Running => RunState::Working(Turning::Going),
+        TaskState::Waiting => RunState::Waiting,
+        TaskState::Failed => RunState::Failed,
+        TaskState::Done => RunState::Done,
+        TaskState::Ready => RunState::Starting,
+        TaskState::Paused | TaskState::Stopped => RunState::Stopped,
+    }
+}
+
 impl Shell {
     fn task_lines(&self) -> Vec<Line> {
         lines(
@@ -113,6 +124,7 @@ impl Shell {
     ) -> AnyElement {
         let lines = Rc::new(self.task_lines());
         let today = self.today();
+        let narrow = place::narrow(wide);
         let left = self
             .places
             .tasks
@@ -123,7 +135,7 @@ impl Shell {
         let list: AnyElement = if lines.is_empty() || !left && !self.places.done_open {
             let (name, about) = if lines.is_empty() {
                 (
-                    "No agent runs yet",
+                    "No work given yet",
                     "Tasks you give to an agent appear here.",
                 )
             } else {
@@ -136,7 +148,7 @@ impl Shell {
                 .mx_auto()
                 .child(Empty::new(name, about));
             for line in lines.iter() {
-                body = body.child(self.task_line(line, today, window, cx));
+                body = body.child(self.task_line(line, narrow, today, window, cx));
             }
             body.into_any_element()
         } else {
@@ -150,7 +162,7 @@ impl Shell {
                         .unwrap_or_default()
                         .iter()
                         .map(|line| {
-                            let row = this.task_line(line, today, window, cx);
+                            let row = this.task_line(line, narrow, today, window, cx);
                             div()
                                 .w_full()
                                 .flex()
@@ -160,31 +172,36 @@ impl Shell {
                         .collect::<Vec<_>>()
                 }),
             )
-            .track_scroll(&self.places.list)
+            .track_scroll(&self.places.hands.tasks.list)
             .size_full()
             .pb(space::s32())
             .into_any_element()
         };
-        let compose = self.render_compose(today, window, cx);
+        let compose = self.render_compose(narrow, window, cx);
+        let apart = self.lists_in_card(super::Panel::Tasks);
         let head = div()
             .flex()
             .flex_col()
             .flex_none()
-            .gap(space::s16())
+            .gap(if narrow { gpui::px(0.) } else { space::s16() })
             .w(wide)
             .mx_auto()
             .child(
                 place::toolbar()
-                    .child(
+                    .children((!apart).then(|| {
                         place::task_back("back-to-tasks").on_press(act(cx, |s, w, cx| {
-                            s.leave_task_view(cx);
-                            s.focus_place(w, cx);
-                        })),
-                    )
-                    .child(place::title().child("Agent runs")),
+                            s.leave_view(At::Tasks, cx);
+                            s.focus_at(At::Tasks, w, cx);
+                        }))
+                    }))
+                    .child(
+                        place::title()
+                            .when(narrow, |el| el.step(text::title()))
+                            .child("Agent’s work"),
+                    ),
             )
             .child(compose);
-        self.place_frame("tasks-place", cx)
+        self.place_frame(At::Tasks, "tasks-place", cx)
             .on_key_down(cx.listener(Self::tasks_key))
             .child(head)
             .child(
@@ -200,69 +217,47 @@ impl Shell {
     }
 
     /// The line a task is written on, with what was understood at its end.
-    pub(super) fn render_compose(
+    /// The line itself, with what it understood underlined.
+    pub(super) fn compose_field(
         &mut self,
-        today: Date,
+        side: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let line = self.line("Write a task", Self::write_task, window, cx);
-        let agent = self.places.to_agent;
-        let look = cx.look();
-        let mut compose = Compose::new(&line, "Write a task");
-        if let Some(w) = &self.places.written
-            && !self.has_plan_command()
-        {
-            let when = match (w.due, &w.time) {
-                (Some(due), Some(time)) => format!("{}, {time}", say_day(due, today)),
-                (Some(due), None) => say_day(due, today),
-                (None, _) if w.later => "Later".into(),
-                (None, _) if agent => "Now".into(),
-                (None, _) => match self.places.planner.list {
-                    zephium_core::product::TaskList::Today => "Today",
-                    zephium_core::product::TaskList::Upcoming => "Tomorrow",
-                    zephium_core::product::TaskList::Someday => "Someday",
-                    _ => "Anytime",
+        let line = self.line(
+            At::Tasks,
+            "Add a task, or say it",
+            Self::write_task,
+            window,
+            cx,
+        );
+        let mut compose = Compose::new(&line, "Add a task").quiet(side);
+        match self.places.planner.command() {
+            Some("/") => compose = compose.sign(Sign::Search),
+            Some(_) => compose = compose.sign(Sign::Rename),
+            None => {
+                let hears = self.hears();
+                if hears || line.read(cx).value().is_empty() {
+                    let name = if hears { "Stop dictating" } else { "Dictate" };
+                    let into = line.clone();
+                    let hear = act(cx, move |s, w, cx| {
+                        into.update(cx, |line, cx| line.focus(w, cx));
+                        s.toggle_voice(w, cx);
+                    });
+                    compose = compose.end(
+                        Button::icon("dictate-task", Sign::Speak, name)
+                            .kind(ButtonKind::Bare)
+                            .size(ButtonSize::Small)
+                            .on(hears)
+                            .on_press(hear),
+                    );
                 }
-                .into(),
-            };
-            let mut read = vec![when];
-            if let Some(repeat) = &w.repeat {
-                read.push(say_repeat(repeat));
             }
-            if let Some(m) = w.duration {
-                read.push(format!("{m} min"));
-            }
-            if let Some(d) = w.deadline {
-                read.push(format!("By {}", say_day(d, today)));
-            }
-            compose = compose
-                .end(
-                    div()
-                        .max_w(size::peek())
-                        .step(text::body())
-                        .one_line()
-                        .text_color(look.ink.tertiary)
-                        .child(read.join(" · ")),
-                )
-                .end(
-                    Button::icon("to-agent", Sign::Agent, "Give to agent")
-                        .help_keys(if cfg!(windows) {
-                            "Ctrl Enter"
-                        } else {
-                            "⌘↩"
-                        })
-                        .kind(ButtonKind::Bare)
-                        .size(ButtonSize::Small)
-                        .on(agent)
-                        .on_press(act(cx, |s, _, cx| {
-                            s.places.to_agent = !s.places.to_agent;
-                            cx.notify();
-                        })),
-                );
         }
         let marks = self
             .places
+            .hands
+            .tasks
             .written
             .as_ref()
             .map(|w| w.marks.clone())
@@ -272,7 +267,7 @@ impl Shell {
             .flex_none()
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "down" && !e.keystroke.modifiers.modified() {
-                    this.focus_place(window, cx);
+                    this.focus_at(At::Tasks, window, cx);
                     if this.places.planner.runs {
                         this.move_cursor(1, cx);
                     } else {
@@ -323,30 +318,47 @@ impl Shell {
     ) {
         if !self.places.planner.runs {
             if secondary && !self.has_plan_command() {
-                self.places.to_agent = true;
+                self.places.hands.tasks.to_agent = true;
             }
             return self.submit_plan(window, cx);
         }
-        let Some(mut task) = self.places.written.take() else {
+        let Some(mut task) = self.places.hands.tasks.written.take() else {
             return;
         };
-        let agent = self.places.to_agent || secondary;
+        let agent = self.places.hands.tasks.to_agent || secondary;
         // What an agent does without a day is done now.
         if task.due.is_none() && !task.later && !agent {
             task.due = Some(self.today());
         }
-        self.places.to_agent = false;
-        self.clear_line(window, cx);
+        self.places.hands.tasks.to_agent = false;
+        self.clear_line(At::Tasks, window, cx);
         self.place_intent(PlaceIntent::Write { task, agent }, window, cx);
     }
 
     fn task_line(
         &mut self,
         line: &Line,
+        narrow: bool,
         today: Date,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Every line is as high as the next one.
+        let line = match line {
+            Line::Head(..) if narrow => {
+                let head = self.task_line(line, false, today, window, cx);
+                return div()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .ml(-space::s4())
+                    .h(size::table_row() + space::s4())
+                    .child(head)
+                    .into_any_element();
+            }
+            Line::Task(task) if narrow => return self.narrow_row(task, window, cx),
+            line => line,
+        };
         match line {
             Line::Head(stage, count) => {
                 let head = GroupHead::new(stage.name(), stage.name(), *count);
@@ -367,6 +379,83 @@ impl Shell {
         }
     }
 
+    /// What it is, and under it what goes on or what is asked.
+    fn narrow_row(
+        &mut self,
+        task: &TaskRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let look = cx.look();
+        let id = task.id;
+        let focus = self.places.hands.tasks.focus.as_ref();
+        let here = focus.is_some_and(|f| f.contains_focused(window, cx));
+        let cursor = here && self.places.hands.tasks.cursor == Some(id);
+        let waits = task.state == TaskState::Waiting;
+        let closed = matches!(task.state, TaskState::Done | TaskState::Stopped);
+        let detail = self.say_row(task);
+        div()
+            .id(SharedString::from(format!("work-{id}")))
+            .role(gpui::Role::ListItem)
+            .aria_label(SharedString::from(format!("{}, {detail}", task.title)))
+            .flex()
+            .items_center()
+            .gap(space::s12())
+            .px(space::s8())
+            .h(size::table_row() + space::s4())
+            .rounded(radius::row())
+            .cursor_pointer()
+            .when(cursor, |el| el.bg(look.fill.quiet))
+            .hover(|el| el.bg(look.fill.quiet_hover))
+            .child(at_work(run_state(task.state)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .one_line()
+                            .step(text::label())
+                            .text_color(if closed {
+                                look.ink.secondary
+                            } else {
+                                look.ink.primary
+                            })
+                            .child(task.title.clone()),
+                    )
+                    .when(!detail.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .one_line()
+                                .step(text::small())
+                                .text_color(if waits {
+                                    look.status.wait.text
+                                } else {
+                                    look.ink.tertiary
+                                })
+                                .child(detail),
+                        )
+                    }),
+            )
+            .on_click(cx.listener(move |s, _, w, cx| {
+                s.places.hands.tasks.cursor = Some(id);
+                s.open_row(id, w, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// What an agent does on it, or what it needs.
+    fn say_row(&self, task: &TaskRow) -> SharedString {
+        use zephium_core::product::TaskState as At;
+        match task.state {
+            TaskState::Waiting if task.run => self.say_work(task.id, At::NeedsYou).1,
+            TaskState::Running if task.run && task.by.is_none() => {
+                self.say_work(task.id, At::Running).1
+            }
+            _ => task.detail.clone(),
+        }
+    }
+
     fn task_row(
         &mut self,
         task: &TaskRow,
@@ -376,22 +465,17 @@ impl Shell {
     ) -> AnyElement {
         let id = task.id;
         let key = |what: &str| SharedString::from(format!("{what}-{id}"));
-        let cursor = self.places.cursor == Some(id)
+        let cursor = self.places.hands.tasks.cursor == Some(id)
             && self
                 .places
+                .hands
+                .tasks
                 .focus
                 .as_ref()
                 .is_some_and(|focus| focus.contains_focused(window, cx));
         let closed = matches!(task.state, TaskState::Done | TaskState::Stopped);
-        let lead: AnyElement = RunMark::new(match task.state {
-            TaskState::Running => RunState::Working(Turning::Going),
-            TaskState::Waiting => RunState::Waiting,
-            TaskState::Failed => RunState::Failed,
-            TaskState::Done => RunState::Done,
-            TaskState::Ready => RunState::Starting,
-            TaskState::Paused | TaskState::Stopped => RunState::Stopped,
-        })
-        .into_any_element();
+        let lead = at_work(run_state(task.state));
+        let detail = self.say_row(task);
         let home = match (&task.by, &task.workspace) {
             (Some(by), _) => Some(by.clone()),
             (None, Some((_, name))) => Some(name.clone()),
@@ -403,14 +487,14 @@ impl Shell {
                 if due == today {
                     when = task.time.as_ref().map_or(String::new(), |t| t.to_string());
                 }
-                (when, if due < today { Tone::Wait } else { Tone::Plain })
+                (when, if due < today { Tone::Bad } else { Tone::Plain })
             }
             None => (String::new(), Tone::Plain),
         };
         let mut spoken = vec![task.title.to_string()];
         spoken.extend(
             [
-                Some(task.detail.to_string()),
+                Some(detail.to_string()),
                 home.as_ref().map(|h| h.to_string()),
                 task.repeat.as_ref().map(|r| r.to_string()),
                 Some(when.clone()),
@@ -424,15 +508,15 @@ impl Shell {
             .lead(lead)
             .cursor(cursor, cursor && window.last_input_was_keyboard())
             .on_press(act(cx, move |this, window, cx| {
-                this.places.cursor = Some(id);
+                this.places.hands.tasks.cursor = Some(id);
                 this.open_row(id, window, cx);
             }));
         let waits = matches!(task.state, TaskState::Waiting | TaskState::Failed);
         if !waits {
             row = row.end(when, tone);
         }
-        if !task.detail.is_empty() {
-            row = row.detail(task.detail.clone());
+        if !detail.is_empty() {
+            row = row.detail(detail);
         } else if let Some(repeat) = &task.repeat {
             row = row.detail(repeat.clone());
         }
@@ -507,8 +591,8 @@ impl Shell {
         let Some(task) = self.places_task(id) else {
             return;
         };
-        if task.state == TaskState::Waiting && self.answers_here(id) {
-            return self.show_panel(Some(Panel::Needs), cx);
+        if task.state == TaskState::Waiting {
+            return self.open_work(id, window, cx);
         }
         self.place_intent(PlaceIntent::OpenTask(id), window, cx);
     }
@@ -527,22 +611,24 @@ impl Shell {
             .collect();
         let at = rows
             .iter()
-            .position(|(_, id)| Some(*id) == self.places.cursor);
+            .position(|(_, id)| Some(*id) == self.places.hands.tasks.cursor);
         let to = match at {
             Some(at) => at as isize + step,
             None if step > 0 => 0,
             None => -1,
         };
         if to < 0 {
-            self.places.cursor = None;
+            self.places.hands.tasks.cursor = None;
             return false;
         }
         let to = (to as usize).min(rows.len().saturating_sub(1));
         if let Some((line, id)) = rows.get(to) {
-            self.places.cursor = Some(*id);
+            self.places.hands.tasks.cursor = Some(*id);
             // The head of a group comes into sight with its first row.
             let show = if to == 0 { 0 } else { *line };
             self.places
+                .hands
+                .tasks
                 .list
                 .scroll_to_item(show, ScrollStrategy::Nearest);
         }
@@ -554,6 +640,8 @@ impl Shell {
         let k = &e.keystroke;
         let alone = self
             .places
+            .hands
+            .tasks
             .focus
             .as_ref()
             .is_some_and(|focus| focus.is_focused(window));
@@ -563,18 +651,23 @@ impl Shell {
         if k.modifiers.platform || k.modifiers.control || k.modifiers.alt {
             return;
         }
-        let task = self.places.cursor.and_then(|id| self.places_task(id));
+        let task = self
+            .places
+            .hands
+            .tasks
+            .cursor
+            .and_then(|id| self.places_task(id));
         match (k.key.as_str(), task) {
             ("down" | "j", _) => {
                 self.move_cursor(1, cx);
             }
             ("up" | "k", _) => {
                 if !self.move_cursor(-1, cx) {
-                    self.focus_line(window, cx);
+                    self.focus_line(At::Tasks, window, cx);
                 }
             }
             ("enter" | "space" | "o", Some(task)) => self.open_row(task.id, window, cx),
-            ("n" | "/", _) => self.focus_line(window, cx),
+            ("n" | "/", _) => self.focus_line(At::Tasks, window, cx),
             _ => return,
         }
         cx.stop_propagation();

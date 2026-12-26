@@ -57,7 +57,14 @@ signs! {
     Case => "case-minimalistic",
     Clock => "clock",
     Close => "close",
+    Cloud => "cloud",
+    CloudMoon => "cloud-moon",
+    CloudSun => "cloud-sun",
     Code => "code",
+    Bold => "text-bold",
+    Italic => "text-italic",
+    Strike => "text-strike",
+    Heading => "heading",
     Comment => "chat-round-line",
     Company => "buildings-2",
     Copy => "copy",
@@ -67,8 +74,11 @@ signs! {
     Done => "clipboard-check",
     Down => "alt-arrow-down",
     Download => "download-minimalistic",
+    Drop => "drop",
     File => "file",
+    Extensions => "widget-add",
     Film => "clapperboard-play",
+    Fog => "fog",
     Folder => "folder-2",
     Forward => "arrow-right",
     Game => "gamepad",
@@ -76,6 +86,14 @@ signs! {
     Headphones => "headphones-round",
     Heart => "heart",
     Home => "home",
+    BellFull => "bell-full",
+    BookmarksFull => "bookmarks-full",
+    DownloadsFull => "downloads-full",
+    ExtensionsFull => "extensions-full",
+    HistoryFull => "history-full",
+    HomeFull => "home-full",
+    MoreFull => "more-full",
+    PasswordsFull => "passwords-full",
     Inbox => "inbox",
     Info => "info",
     Key => "key-minimalistic",
@@ -95,8 +113,10 @@ signs! {
     NeedsYou => "needs-you",
     Next => "alt-arrow-right",
     Note => "sticker-square",
+    NotesFull => "notes-full",
     Offline => "cloud-off",
     Open => "maximize",
+    Outside => "arrow-up-right",
     Page => "global",
     Palette => "palette",
     Pdf => "file-text",
@@ -111,6 +131,7 @@ signs! {
     Previous => "alt-arrow-left",
     Print => "print",
     Private => "private",
+    Rain => "rain",
     Record => "record",
     Reload => "restart",
     Rename => "pen",
@@ -118,23 +139,31 @@ signs! {
     Rocket => "rocket",
     Search => "search",
     Send => "arrow-up",
+    Server => "server",
     Settings => "settings",
     Share => "share",
     Shield => "shield",
     Shopping => "bag-4",
     Show => "eye",
     Sidebar => "panel-left",
+    Snow => "snow",
     Sound => "sound",
     SoundOff => "sound-off",
     Speak => "speak",
     Split => "columns-2",
+    Star => "star",
+    StarFull => "star-full",
     Stop => "stop",
+    Storm => "storm",
     Study => "square-academic-cap",
+    Sunrise => "sunrise",
     Table => "table",
     Bars => "bars",
     Proportions => "proportions",
     Task => "checklist-minimalistic",
+    TasksFull => "tasks-full",
     Tick => "check",
+    TimeFull => "time-full",
     Today => "sun-2",
     Trip => "airplane",
     Tune => "tune",
@@ -143,6 +172,7 @@ signs! {
     Video => "videocamera",
     Warning => "danger-triangle",
     Whole => "full-screen",
+    Wind => "wind",
     WindowFill => "window-fill",
     WindowRestore => "window-restore",
     Wrong => "danger-circle",
@@ -193,6 +223,15 @@ impl Sign {
             ink,
             cx,
         );
+    }
+
+    pub fn svg(self, size: Pixels) -> gpui::Svg {
+        let drawn = size * self.optical();
+        svg()
+            .path(self.path(drawn))
+            .size(drawn)
+            .m((size - drawn) / 2.)
+            .flex_none()
     }
 
     pub(crate) fn path(self, size: Pixels) -> SharedString {
@@ -249,12 +288,8 @@ impl Glyph {
 
 impl RenderOnce for Glyph {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let drawn = self.size * self.sign.optical();
-        svg()
-            .path(self.sign.path(drawn))
-            .size(drawn)
-            .m((self.size - drawn) / 2.)
-            .flex_none()
+        self.sign
+            .svg(self.size)
             .text_color(self.color.unwrap_or(cx.look().ink.secondary))
             .when(self.turned != 0., |el| {
                 el.with_transformation(gpui::Transformation::rotate(gpui::radians(self.turned)))

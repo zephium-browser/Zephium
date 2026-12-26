@@ -1,3 +1,4 @@
 Compare and choose
 Decide between alternatives for a particular need.
-Start with what matters here, including workspace constraints. Compare like with like on the few criteria that could change the decision. Read independent sources alongside each option's own terms in parallel. Use table cells for short, sourced facts, a chart for comparable measurements. For a numerical decision use the table's least or most pick and formulas with shared controls. Name what would reverse a judgment. Leave unknowns visible.
+Settle first what the choice hangs on for them, including what they already have and use here. Compare like with like on the few points that could turn it: the same mode, the same conditions, the same year. A maximum in one mode says nothing about another. Read each side's own technical page and someone independent.
+Give the choice at once, then what it rests on, side by side. Say what each difference means in use, not only its number. Name the case in which the other one wins. A gap in the evidence is worth a word when it could change the choice. When it comes down to costs over time, let them move the amount it depends on.

@@ -72,6 +72,9 @@ struct Resident {
     /// suspend this load or make it a candidate for eviction.
     starting: bool,
     anonymous: bool,
+    /// An extension's own page: nobody but the person looks at it, and it
+    /// stays awake for what its extension tells it.
+    own: bool,
     item: ItemId,
     visible: bool,
     picker: Arc<tokio::sync::Semaphore>,
@@ -102,6 +105,7 @@ impl Resident {
             starting: false,
             item,
             anonymous,
+            own: false,
             visible: false,
             picker: Arc::new(tokio::sync::Semaphore::new(1)),
             visibility: tokio::sync::watch::channel(false).0,
@@ -162,6 +166,8 @@ pub struct CardPages {
     pub(crate) ready: Arc<AtomicBool>,
     live: HashMap<CardId, Resident>,
     discarded: indexmap::IndexMap<CardId, (zephium_core::ids::ProfileId, ItemId)>,
+    /// Pages an extension was told of that were never open here.
+    named: HashMap<CardId, ItemId>,
     serial: u64,
     active: bool,
     applied: Option<ContentPolicyGeneration>,
@@ -230,6 +236,7 @@ impl CardPages {
             ready: Default::default(),
             live: HashMap::new(),
             discarded: Default::default(),
+            named: Default::default(),
             serial: 0,
             panels,
             active: false,
@@ -350,6 +357,13 @@ impl CardPages {
         }
         page.tools.ask(&self.engine, ask)
     }
+    pub fn may_notify(&self, origin: &PageOrigin) -> bool {
+        !(cfg!(windows) && self.private)
+            && self.permissions.borrow().as_ref().is_some_and(|catalog| {
+                catalog.decision(origin, PagePermissionKind::Notifications)
+                    != Some(RememberedPagePermission::Deny)
+            })
+    }
     pub fn engine(&self) -> Arc<WebviewEngine> {
         self.engine.clone()
     }
@@ -393,8 +407,9 @@ impl CardPages {
         ok
     }
     pub fn open(&mut self, card: CardId, url: &str, viewport: Option<Rect>) -> Option<ItemId> {
+        let own = navigation::extension_page(url).is_some();
         if !self.ready()
-            || !navigation::is_allowed_str(url)
+            || !(navigation::is_allowed_str(url) || own && !self.private && !self.anonymous(card))
             || self.live.contains_key(&card)
             || self.live.len() >= 32
         {
@@ -418,6 +433,7 @@ impl CardPages {
             .discarded
             .get(&card)
             .map(|(_, id)| *id)
+            .or_else(|| self.named.get(&card).copied())
             .unwrap_or_else(ItemId::generate);
         if !self.engine.create_view(
             item,
@@ -428,16 +444,24 @@ impl CardPages {
             return None;
         }
         self.discarded.shift_remove(&card);
-        self.attach(card, item, partition == self.public, viewport.is_some());
+        self.named.remove(&card);
+        self.attach(
+            card,
+            item,
+            partition == self.public,
+            viewport.is_some(),
+            own,
+        );
         Some(item)
     }
-    fn attach(&mut self, card: CardId, item: ItemId, anonymous: bool, starting: bool) {
+    fn attach(&mut self, card: CardId, item: ItemId, anonymous: bool, starting: bool, own: bool) {
         let zoom = if anonymous || matches!(self.partition, Partition::Ephemeral(_)) {
             Weak::new()
         } else {
             self.zoom.clone()
         };
         let mut page = Resident::new(item, anonymous, zoom, self.settings.clone());
+        page.own = own;
         page.starting = starting;
         self.live.insert(card, page);
     }
@@ -454,7 +478,7 @@ impl CardPages {
             && !self.live.contains_key(&card)
             && self.live.len() < 32;
         if ok {
-            self.attach(card, item, false, false)
+            self.attach(card, item, false, false, false)
         }
         lease.finish(ok);
         ok
@@ -471,7 +495,7 @@ impl CardPages {
         }
         p.acknowledged = true;
         p.tools.presented(self.active);
-        if self.active {
+        if self.active && !p.own {
             self.visible
                 .present(card, p.item, navigation.into_raw(), p.anonymous);
         }
@@ -491,6 +515,7 @@ impl CardPages {
             for (&card, p) in &self.live {
                 self.visible.hold(card, p.visible);
                 if p.visible
+                    && !p.own
                     && p.acknowledged
                     && let Some(nav) = p.document
                 {
@@ -537,6 +562,7 @@ impl CardPages {
             if !visible {
                 self.visible.revoke(p.item)
             } else if self.active
+                && !p.own
                 && p.acknowledged
                 && let Some(nav) = p.document
             {
@@ -565,6 +591,7 @@ impl CardPages {
                 .filter(|p| {
                     !p.visible
                         && !p.starting
+                        && !p.own
                         && !p.audible
                         && !p.capturing
                         && p.prompt.is_none()
@@ -584,7 +611,7 @@ impl CardPages {
             for card in self
                 .live
                 .iter()
-                .filter(|(_, p)| !p.visible && settings.may_sleep(&p.url))
+                .filter(|(_, p)| !p.visible && !p.own && settings.may_sleep(&p.url))
                 .map(|(&card, _)| card)
                 .collect::<Vec<_>>()
             {
@@ -596,6 +623,7 @@ impl CardPages {
         self.live.get(&card).is_some_and(|p| {
             !p.visible
                 && !p.starting
+                && !p.own
                 && self.settings.borrow().value.may_sleep(&p.url)
                 && !p.audible
                 && !p.capturing
@@ -675,6 +703,7 @@ impl CardPages {
         self.release_resting(card);
     }
     fn release_resting(&mut self, card: CardId) {
+        self.named.remove(&card);
         if let Some((profile, item)) = self.discarded.shift_remove(&card) {
             self.engine.forget_discarded_state(profile, Some(item));
         }
@@ -813,20 +842,36 @@ impl CardPages {
     pub fn active_for_extensions(&self) -> bool {
         self.active && !self.private
     }
-}
-
-#[cfg(windows)]
-impl CardPages {
-    pub(crate) fn open_options(
-        &self,
-        item: ItemId,
-        url: &url::Url,
-        bounds: zephium_core::geometry::Rect,
-    ) -> bool {
-        self.ready()
-            && self.active_for_extensions()
-            && self
-                .engine
-                .create_view(item, self.partition, url.as_str(), bounds)
+    pub(crate) fn sees_extensions(&self) -> bool {
+        !self.private
+    }
+    /// Whether the page is an extension's own.
+    pub(crate) fn own(&self, card: CardId) -> bool {
+        self.live.get(&card).is_some_and(|p| p.own)
+    }
+    pub(crate) fn in_front(&self) -> bool {
+        self.active
+    }
+    /// The page's identity while it is asleep. It keeps it when it wakes, so
+    /// an extension's tab stays the same tab.
+    pub(crate) fn rest(&mut self, card: CardId) -> ItemId {
+        self.resting(card)
+            .unwrap_or_else(|| *self.named.entry(card).or_insert_with(ItemId::generate))
+    }
+    pub(crate) fn resting(&self, card: CardId) -> Option<ItemId> {
+        self.discarded
+            .get(&card)
+            .map(|(_, id)| *id)
+            .or_else(|| self.named.get(&card).copied())
+    }
+    pub(crate) fn resting_card(&self, item: ItemId) -> Option<CardId> {
+        self.discarded
+            .iter()
+            .find(|(_, (_, id))| *id == item)
+            .map(|(card, _)| *card)
+            .or_else(|| {
+                let mut named = self.named.iter();
+                named.find(|(_, id)| **id == item).map(|(card, _)| *card)
+            })
     }
 }

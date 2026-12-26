@@ -57,6 +57,8 @@ mod http_auth;
 mod lifecycle;
 mod media;
 mod navigation;
+#[cfg(any(target_os = "macos", windows))]
+mod notices;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod page_open;
 mod page_ops;
@@ -86,6 +88,8 @@ mod store_button;
 mod style_worker;
 #[cfg(target_os = "macos")]
 mod webext;
+#[cfg(target_os = "macos")]
+pub use webext::{extension_appearance, extension_window};
 #[cfg(target_os = "macos")]
 mod webext_downloads;
 #[cfg(target_os = "windows")]
@@ -331,6 +335,8 @@ struct ObservedView {
     // Before `view`, so a running search is stopped while its view lives.
     find: Option<crate::platform::imp::FindSession>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
+    notices: Option<notices::Slot>,
+    #[cfg(any(target_os = "macos", windows))]
     store_button: store_button::StoreButtonSlot,
     #[cfg(target_os = "macos")]
     sign_in: Option<crate::platform::macos::sign_in::SignInForms>,
@@ -592,6 +598,8 @@ pub(crate) struct EngineHost {
     private_runtime: zephium_core::webview2::RuntimeGeneration,
     #[cfg(feature = "agentic-browser")]
     pub(crate) public_cards: std::collections::HashSet<ProfileId>,
+    #[cfg(all(feature = "agentic-browser", any(target_os = "macos", windows)))]
+    pub(crate) temporary_reader: page_reader::TemporaryReader,
     views: HashMap<ItemId, ObservedView>,
     // Run-owned agent pages are intentionally absent from ordinary tab,
     // session, stage, navigation-snapshot, and extension-principal maps. The

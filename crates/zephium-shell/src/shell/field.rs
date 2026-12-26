@@ -1,9 +1,13 @@
 //! The field: type an address or words, or find a card, workspace or app.
 
+mod against;
 mod draw;
 mod find;
+mod glance;
 mod local;
+pub(super) mod models;
 mod quick;
+mod sites;
 mod today;
 
 use std::collections::VecDeque;
@@ -15,8 +19,10 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use zephium_core::product::{FieldPlace, MAX_FIELD_DRAFTS};
+use zephium_ui::movement::{Opening, Spring};
 use zephium_ui::parts::Lead;
 use zephium_ui::sign::Sign;
+use zephium_ui::tokens::motion;
 
 use super::search::Mode;
 use super::{Place, SearchAsked, Shell};
@@ -41,12 +47,16 @@ pub enum Pick {
     Focus(u16),
     Go(String),
     Site(String),
+    /// What the search engine itself says about the words.
+    Engine(String),
     Copy(Box<zephium_search::Quick>),
     Search {
         url: String,
         words: String,
     },
     Card(CardId),
+    /// Puts an answer that is here beside another one.
+    Beside(CardId),
     /// A page open in another workspace.
     Away(WorkspaceId, CardId),
     Workspace(WorkspaceId),
@@ -88,6 +98,8 @@ pub struct FieldState {
     local: Option<(zephium_search::ProfileId, u64, zephium_search::Field)>,
     notes: Option<gpui::Task<()>>,
     pub(super) suggestions: Option<gpui::Task<()>>,
+    /// What the last amount of money typed here comes to.
+    pub(super) rate: Option<(String, zephium_search::InstantAnswer)>,
     pub highlight: usize,
     /// The keyboard chose the row, not the pointer.
     by_keys: bool,
@@ -103,10 +115,29 @@ pub struct FieldState {
     pub agent: Option<bool>,
     /// The suggestions put away with Escape, the words kept.
     pub folded: bool,
-    opening: draw::Extent,
-    tall: draw::Extent,
-    /// What it last opened into, drawn until it has closed.
+    /// How far the field is open, and how high.
+    opening: Opening,
+    tall: Spring,
+    /// What is under the line: how far it has come, how high it is, what it is
+    /// and how much of that is seen.
+    under: Opening,
+    under_tall: Spring,
     shows: draw::Shows,
+    came: Opening,
+    /// The window's material over a page it opens on, once there was one.
+    #[cfg(target_os = "macos")]
+    veil: Option<Option<zephium_page_surface::Veil>>,
+    #[cfg(windows)]
+    pub(super) frame: Option<zephium_page_surface::MaterialCard>,
+    /// The one site the words go to.
+    site: Option<String>,
+    /// The answer that what is found is to stand beside.
+    against: Option<CardId>,
+    pub(super) models: models::Choice,
+    /// What the question is about.
+    pub(super) attached: Vec<CardId>,
+    /// The place at a glance that the keys or the pointer are on.
+    glance: Option<usize>,
     /// Holds everything in the field, its menus too.
     within: FocusHandle,
     /// Where the words in the input were typed.
@@ -123,6 +154,7 @@ impl FieldState {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>, subs: &mut Vec<Subscription>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(""));
         subs.push(cx.subscribe_in(&input, window, Shell::field_event));
+        let models = models::Choice::new(window, cx, subs);
         Self {
             input,
             target: Target::New,
@@ -130,6 +162,7 @@ impl FieldState {
             local: None,
             notes: None,
             suggestions: None,
+            rate: None,
             highlight: 0,
             by_keys: false,
             other: None,
@@ -138,9 +171,21 @@ impl FieldState {
             mode: None,
             agent: None,
             folded: false,
-            opening: Default::default(),
-            tall: Default::default(),
-            shows: draw::Shows::Line,
+            opening: Opening::field(),
+            tall: Spring::at(0., motion::open()),
+            under: Opening::field(),
+            under_tall: Spring::at(0., motion::open()),
+            shows: draw::Shows::Nothing,
+            came: Opening::new(motion::fold(), motion::fold()).opened(),
+            #[cfg(target_os = "macos")]
+            veil: None,
+            #[cfg(windows)]
+            frame: None,
+            site: None,
+            against: None,
+            models,
+            attached: Vec::new(),
+            glance: None,
             within: cx.focus_handle(),
             at: None,
             drafts: VecDeque::new(),
@@ -171,6 +216,7 @@ impl FieldState {
     pub fn focus(&mut self, window: &mut Window, cx: &mut gpui::App) {
         // Only the open field has an editor to take the keys.
         self.open = true;
+        self.models.open = false;
         self.folded = false;
         self.input.update(cx, |s, cx| s.focus(window, cx));
     }
@@ -191,11 +237,21 @@ impl FieldState {
         self.suggestions = None;
         self.local = None;
         self.open = false;
-        self.highlight = 0;
         self.tile = None;
+        self.folded = false;
+        self.models.open = false;
+    }
+
+    /// What was chosen for one use of it. It is drawn until the field has
+    /// closed, and is gone when it opens again.
+    fn anew(&mut self) {
+        self.highlight = 0;
+        self.glance = None;
         self.mode = None;
         self.agent = None;
-        self.folded = false;
+        self.site = None;
+        self.against = None;
+        self.attached.clear();
     }
 
     /// Empties the field: the words were sent, or the person cleared them.
@@ -292,6 +348,11 @@ impl Shell {
             cx.notify();
             return;
         }
+        if let Some(at) = self.field.glance.filter(|_| self.glancing(cx))
+            && let Some(id) = self.glances().get(at).copied()
+        {
+            return self.press_glance(id, window, cx);
+        }
         let pick = self
             .field
             .rows
@@ -311,6 +372,7 @@ impl Shell {
     ) {
         match event {
             InputEvent::Change => {
+                self.site_typed(window, cx);
                 self.save_field(cx);
                 self.field.folded = false;
                 self.field.open |= self.field.focused(window, cx);
@@ -334,17 +396,7 @@ impl Shell {
             InputEvent::PressEnter { .. } => self.accept_field(window, cx),
             InputEvent::Blur => {
                 self.field.suggestions = None;
-                // One of the field's own menus may have the keyboard now. It
-                // is known once the menu has been drawn.
-                cx.notify();
-                cx.on_next_frame(window, |_, window, cx| {
-                    cx.on_next_frame(window, |this, window, cx| {
-                        if this.field.open && !this.field.within.contains_focused(window, cx) {
-                            this.field.close(window, cx);
-                            cx.notify();
-                        }
-                    });
-                });
+                self.left_field(window, cx);
             }
             InputEvent::Focus => {
                 self.field.folded = false;
@@ -408,8 +460,13 @@ impl Shell {
             let url = self
                 .page_state(id)
                 .map(|i| i.url.clone())
+                // An extension's own address says nothing to a person.
+                .filter(|url| zephium_core::navigation::extension_page(url).is_none())
                 .unwrap_or_default();
             self.recall();
+            if !self.field.open {
+                self.field.anew();
+            }
             self.field.target = Target::Page(id);
             self.field.open = true;
             self.sync_field(window, cx);
@@ -442,11 +499,35 @@ impl Shell {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         }
         self.recall();
+        if !self.field.open {
+            self.field.anew();
+        }
         self.field.target = Target::New;
         self.field.open = true;
         self.sync_field(window, cx);
         self.field.focus(window, cx);
         self.suggest(cx);
+    }
+
+    /// The field for a question about something that lies here. The words it
+    /// came from are marked: typing asks something else, Return asks them.
+    pub(super) fn ask_about(
+        &mut self,
+        card: CardId,
+        words: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.store.link.private {
+            return;
+        }
+        self.new_field(window, cx);
+        self.field.attached = vec![card];
+        self.turn_agent(true, window, cx);
+        self.write_in_field(words, window, cx);
+        self.field
+            .input
+            .update(cx, |s, cx| s.select_all(window, cx));
     }
 
     /// Puts words in the open field, as if they were typed there.
@@ -500,11 +581,21 @@ impl Shell {
     }
 
     pub(super) fn suggest(&mut self, cx: &mut Context<Self>) {
+        self.suggest_with_site(None, cx);
+    }
+
+    fn suggest_with_site(&mut self, selected: Option<&str>, cx: &mut Context<Self>) {
         let typed = self.field.text(cx);
         let words = typed.trim();
         let here = self.field.target == Target::New;
         self.field.other = None;
         let rows = match words {
+            words if self.field.against.is_some() && words.len() <= 4096 => {
+                self.offer_against(words, cx)
+            }
+            words if self.field.site.is_some() && words.len() <= 4096 => {
+                self.offer_site(words, here).unwrap_or_default()
+            }
             "" if here => self.offer_recent(),
             "" => Vec::new(),
             // The open page's own address, as the field was given it.
@@ -513,12 +604,13 @@ impl Shell {
             words if here && words.starts_with('/') && !self.store.link.private => {
                 self.commands(typed.trim_start())
             }
-            words => self
-                .direct(&typed)
-                .map_or_else(|| self.offer(words, here), |row| vec![row]),
+            _ => self.offer(&typed, here, selected),
         };
         let mut rows = rows;
-        if self.open_page_id().is_some()
+        let everywhere = self.field.site.is_none() && self.field.against.is_none();
+        if everywhere
+            && self.open_page_id().is_some()
+            && !self.agent_first()
             && (words.is_empty()
                 || words.len() >= 2
                     && "ask about this page".starts_with(&words.to_ascii_lowercase()))
@@ -535,12 +627,18 @@ impl Shell {
                 },
             );
         }
-        if !self.store.link.private {
+        if everywhere && !self.store.link.private {
             self.local_choices(words, here, &mut rows, cx);
         }
         self.field.rows = rows;
         self.field.highlight = 0;
         self.field.by_keys = true;
+        // With nothing typed, Return goes back to where the person was.
+        self.field.glance =
+            (words.is_empty() && !self.agent_first() && self.glancing(cx)).then_some(0);
+        if self.agent_first() {
+            self.read_models(cx);
+        }
         gpui::App::notify(cx, self.window_layer.entity_id());
     }
 
@@ -566,7 +664,11 @@ impl Shell {
         }
         let (at, by_keys) = (self.field.highlight, self.field.by_keys);
         let chosen = self.field.rows.get(at).map(|r| r.pick.clone());
-        self.suggest(cx);
+        let selected = match &chosen {
+            Some(Pick::Go(url)) => Some(url.as_str()),
+            _ => None,
+        };
+        self.suggest_with_site(selected, cx);
         if let Some(at) = self
             .field
             .rows
@@ -620,7 +722,21 @@ impl Shell {
 
     /// Whether the words can go to either, so there is something to switch.
     fn can_turn(&self) -> bool {
-        self.field.other.is_some()
+        self.field.target == Target::New && !self.store.link.private && self.field.site.is_none()
+    }
+
+    /// Searching, or asking the agent.
+    pub(super) fn turn_agent(&mut self, asks: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.field.suggestions = None;
+        self.field.site = None;
+        self.field.against = None;
+        self.field.agent = Some(asks);
+        self.field.focus(window, cx);
+        self.suggest(cx);
+        if !asks {
+            self.suggest_web(window, cx);
+        }
+        cx.notify();
     }
 
     /// Whether the agent is first: the switch stands on Agent.
@@ -686,6 +802,9 @@ impl Shell {
             }
             if self.place != Place::Canvas {
                 self.go_back(window, cx);
+            }
+            if self.field.against.take().is_some_and(|_| !spoken) {
+                self.search.update(cx, |l, _| l.compare_next());
             }
             self.begin_search(
                 super::search::Search {
@@ -789,7 +908,10 @@ impl Shell {
                 self.return_focus(window, cx);
             }
             (Pick::Copy(_), _) => return,
-            (Pick::Go(url) | Pick::Site(url) | Pick::Search { url, .. }, Target::Page(id)) => {
+            (
+                Pick::Go(url) | Pick::Site(url) | Pick::Engine(url) | Pick::Search { url, .. },
+                Target::Page(id),
+            ) => {
                 sent = self.pages.borrow_mut().navigate(id, &url);
                 self.return_focus(window, cx);
             }
@@ -797,6 +919,7 @@ impl Shell {
                 Pick::MorningAddress(url)
                 | Pick::Go(url)
                 | Pick::Site(url)
+                | Pick::Engine(url)
                 | Pick::Search { url, .. },
                 Target::New,
             ) => {
@@ -816,7 +939,12 @@ impl Shell {
             (Pick::Agent(words), _) => {
                 sent = false;
                 self.field.pending = Some((at, typed.clone()));
-                self.start_agent(words, None, window, cx)
+                let about = self.attached();
+                self.begin_agent(words, None, (about, true), window, cx)
+            }
+            (Pick::Beside(id), _) => {
+                self.search.update(cx, |l, cx| l.compare(id, cx));
+                self.focus_canvas(window, cx);
             }
             (Pick::Card(id), _) => {
                 if self.place == Place::Canvas
@@ -931,22 +1059,47 @@ impl Shell {
     ) {
         let n = self.field.rows.len();
         let key = e.keystroke.key.as_str();
+        if self.choosing(window, cx) {
+            return self.models_key(e, window, cx);
+        }
         // A menu of the field has its own keys.
         if !self.field.focused(window, cx) {
             return;
         }
-        if key == "tab" && self.can_turn() && !self.field.folded {
-            // Tab switches between searching and the agent.
-            self.field.suggestions = None;
-            self.field.agent = Some(!self.agent_first());
-            self.suggest(cx);
+        let words = self.field.text(cx);
+        if key == "tab" && !self.field.folded {
+            // After a site's name it goes there; else Tab turns between
+            // searching and the agent.
+            if let Some(site) = self.site_named(&words) {
+                self.field.clear(window, cx);
+                self.turn_site(Some(site), window, cx);
+            } else if self.can_turn() {
+                self.turn_agent(!self.agent_first(), window, cx);
+            }
             cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
+        if key == "backspace" && words.is_empty() && self.field.against.is_some() {
+            self.compare_no_more(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if key == "backspace" && words.is_empty() && self.field.site.is_some() {
+            self.turn_site(None, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if words.is_empty() && self.glancing(cx) && self.glance_key(key, window, cx) {
+            cx.stop_propagation();
+            window.prevent_default();
             return;
         }
         match key {
             "enter" if e.keystroke.modifiers.alt && !self.field.folded => {
-                if let Some(Pick::Go(url) | Pick::Site(url) | Pick::Search { url, .. }) =
-                    self.field.rows.get(self.field.highlight).map(|r| &r.pick)
+                if let Some(
+                    Pick::Go(url) | Pick::Site(url) | Pick::Engine(url) | Pick::Search { url, .. },
+                ) = self.field.rows.get(self.field.highlight).map(|r| &r.pick)
                     && let Some(place) = self.field_place()
                 {
                     let words = self.field.text(cx);

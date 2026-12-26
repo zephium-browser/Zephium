@@ -8,7 +8,7 @@ use zephium_ui::tokens::motion;
 
 use super::layer::AnswerLayer;
 use super::*;
-use crate::shell::search::reads::{beside, ground, ICON};
+use crate::shell::search::reads::{beside, ICON};
 
 /// Pages read at once, and kept.
 const AT_ONCE: usize = 4;
@@ -43,6 +43,15 @@ impl Looks {
     pub fn arriving(&self) -> bool {
         self.ready.values().any(|r| r.at.elapsed() < motion::open())
     }
+    /// All of it for a layer of its own. What comes next begins anew.
+    pub fn hand_over(&mut self) -> Self {
+        let mut next = Self::default();
+        next.share_reader(self);
+        std::mem::replace(self, next)
+    }
+    pub fn share_reader(&mut self, of: &Self) {
+        self.reader = of.reader.clone();
+    }
     pub fn frame(&mut self) {
         self.used.clear();
     }
@@ -63,11 +72,14 @@ impl Looks {
             self.previous
                 .leave(id, &mut self.ready, &self.used, |v| v.image.clone(), cx);
         }
-        self.used.clear();
-        self.coming.clear();
-        self.failed.clear();
-        for old in self.ready.drain() {
-            cx.drop_image(old.image, None);
+        // What was seen while the pages were read is what the answer shows.
+        if old.is_some() || next.is_none() {
+            self.used.clear();
+            self.coming.clear();
+            self.failed.clear();
+            for old in self.ready.drain() {
+                cx.drop_image(old.image, None);
+            }
         }
         if let Some(id) = next {
             self.previous.restore(id, &mut self.ready);
@@ -84,6 +96,22 @@ impl AnswerLayer {
             .chain(self.looks.previous.values().flat_map(|card| card.values()))
             .map(|r| crate::media::bytes(&r.image))
             .sum()
+    }
+
+    /// What pages look like, where nothing can read them.
+    #[cfg(test)]
+    pub(in crate::shell) fn show_looks(&mut self, looks: Vec<(String, Arc<RenderImage>)>) {
+        for (url, image) in looks {
+            let bytes = crate::media::bytes(&image);
+            let ready = Ready {
+                ground: super::parts::ground(&image),
+                image,
+                at: Instant::now(),
+            };
+            self.looks
+                .ready
+                .insert_beside(url, ready, bytes, |_| false, |_| {});
+        }
     }
 
     /// What reads the pages behind an answer.
@@ -126,7 +154,7 @@ impl AnswerLayer {
         let key = url.to_owned();
         let task = cx.spawn(async move |this, cx| {
             let found = beside(TIME, async move {
-                let picture = reader.detail(&page).await.ok()?.picture?;
+                let picture = reader.of_page(&page).await.ok()?;
                 let bytes = reader.fetch(&picture).await.ok()?.image().bytes;
                 tokio::task::spawn_blocking(move || {
                     let image = crate::media::decode(&bytes, SIDE)?;
@@ -134,7 +162,7 @@ impl AnswerLayer {
                     if size.width.0.min(size.height.0) < SMALLEST.max(ICON as i32) {
                         return None;
                     }
-                    let ground = ground(&image);
+                    let ground = super::parts::ground(&image);
                     Some((Arc::new(image), ground))
                 })
                 .await

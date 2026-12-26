@@ -9,7 +9,6 @@
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
 
-pub mod chrome_store;
 pub mod official_filters;
 
 use std::fmt;

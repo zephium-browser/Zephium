@@ -1,19 +1,50 @@
 use super::*;
-#[cfg(bundled_rule_list)]
+#[cfg(target_os = "macos")]
 #[path = "../rule_seed.rs"]
 mod rule_seed;
+const CANCEL_GRACE: Duration = Duration::from_millis(250);
+
+pub(super) async fn stop_seed(seed: Option<tokio::process::Child>) {
+    if let Some(mut child) = seed {
+        drop(child.stdin.take());
+        if !matches!(
+            tokio::time::timeout(CANCEL_GRACE, child.wait()).await,
+            Ok(Ok(_))
+        ) {
+            let _ = child.kill().await;
+        }
+    }
+}
+
 pub const PREPARE_BLOCKER: &str = "--prepare-blocker-cache";
 
+/// Optional cache hints embedded by a native release build.
+#[derive(Default)]
+pub struct BundledBlocker {
+    pub record: Option<&'static [u8]>,
+    #[cfg(target_os = "macos")]
+    pub native: Option<(&'static str, &'static str, &'static [u8])>,
+}
+
 /// Early entry point, before platform initialization or opening any database.
-pub fn prepare_blocker_cache() -> Result<()> {
+pub fn prepare_blocker_cache(bundle: BundledBlocker) -> Result<()> {
     let path = std::env::var_os("ZEPHIUM_SEED_ROOT").context("missing blocker destination")?;
     let dir = ProfileDirectory::open(path.into())?;
-    #[cfg(bundled_blocker)]
-    if let Ok(cache) = zephium_blocker::CompiledArtifactCacheConfig::new(
-        dir.path.join(blocker_service::COMPILED_CACHE_DIRECTORY),
-    ) {
-        let record = include_bytes!(concat!(env!("OUT_DIR"), "/blocker.gz"));
-        cache.seed_if_empty(flate2::read::GzDecoder::new(&record[..]));
+    zephium_blocker::watch_compile_parent();
+    policy_step!("seed_begin");
+    if let Some(record) = bundle.record
+        && let Ok(cache) = zephium_blocker::CompiledArtifactCacheConfig::new(
+            dir.path.join(blocker_service::COMPILED_CACHE_DIRECTORY),
+        )
+    {
+        let _persisted = cache.seed_if_empty(flate2::read::GzDecoder::new(record));
+        #[cfg(all(windows, feature = "measure"))]
+        if _persisted {
+            policy_step!("seed_persisted");
+        }
+    }
+    if zephium_blocker::preparation_cancelled() {
+        return Ok(());
     }
     let worker = blocker_service::start_seed_only(&dir.path)?;
     let (send, receive) = std::sync::mpsc::sync_channel(1);
@@ -32,22 +63,30 @@ pub fn prepare_blocker_cache() -> Result<()> {
                 let BlockerCompileOutcome::Compiled(rules) = outcome else {
                     return false;
                 };
+                if zephium_blocker::preparation_cancelled() {
+                    return false;
+                }
                 let ready = rules.enabled() && rules.coverage().has_blocking_entries();
-                #[cfg(bundled_rule_list)]
-                if ready {
+                #[cfg(target_os = "macos")]
+                if ready && let Some(native) = bundle.native {
                     // A miss (including a changed framework) takes the normal compiler
                     // path below. Only WebKit can admit a native list.
-                    let _ = install_list(&dir.path, &rules);
+                    let _ = install_list(&dir.path, &rules, native);
                 }
                 #[cfg(all(target_os = "macos", not(test)))]
                 let ready = ready
+                    && !zephium_blocker::preparation_cancelled()
                     && zephium_engine::prepare_rule_list(&dir.path.join("web-content"), &rules);
                 ready
             });
+    #[cfg(all(windows, feature = "measure"))]
+    if ready {
+        policy_step!("seed_compiled");
+    }
     ensure!(
         worker.shutdown_until(Instant::now() + Duration::from_secs(8))
             == BlockerShutdownOutcome::Clean
-            && ready,
+            && (ready || zephium_blocker::preparation_cancelled()),
         "blocker preparation failed"
     );
     Ok(())
@@ -62,9 +101,6 @@ pub fn compile_blocker_catalog() -> Result<()> {
     let path = std::env::var_os("ZEPHIUM_SEED_ROOT").context("missing blocker destination")?;
     let dir = ProfileDirectory::open(path.into())?;
     let mut input = Vec::new();
-    #[cfg(not(windows))]
-    std::io::stdin().take(64 << 20).read_to_end(&mut input)?;
-    #[cfg(windows)]
     {
         // Keep the pipe open after the bounded catalog. EOF then cancels
         // compilation without ever interrupting an in-progress cache rotation.
@@ -82,6 +118,9 @@ pub fn compile_blocker_catalog() -> Result<()> {
     )?;
     let rules = zephium_blocker::compile_into_cache(&input, cache).context("blocker compile")?;
     drop(input);
+    if zephium_blocker::preparation_cancelled() {
+        return Ok(());
+    }
     ensure!(rules.enabled() && rules.coverage().has_blocking_entries());
     #[cfg(target_os = "macos")]
     ensure!(zephium_engine::prepare_rule_list(
@@ -95,6 +134,9 @@ pub fn compile_blocker_catalog() -> Result<()> {
 pub(super) fn compile_elsewhere(root: PathBuf) -> zephium_blocker::CompileElsewhere {
     Arc::new(move |input: &[u8]| {
         use std::io::Write;
+        if !(1..=64 << 20).contains(&input.len()) || zephium_blocker::preparation_cancelled() {
+            return false;
+        }
         let Ok(exe) = std::env::current_exe() else {
             return false;
         };
@@ -110,38 +152,50 @@ pub(super) fn compile_elsewhere(root: PathBuf) -> zephium_blocker::CompileElsewh
         let Ok(mut child) = cmd.spawn() else {
             return false;
         };
-        #[cfg(windows)]
-        let mut pipe = child.stdin.take();
-        #[cfg(windows)]
-        let written = pipe.as_mut().is_some_and(|stdin| {
-            (1..=64 << 20).contains(&input.len())
-                && stdin.write_all(&(input.len() as u32).to_le_bytes()).is_ok()
-                && input.chunks(64 * 1024).all(|part| {
-                    !zephium_blocker::preparation_cancelled() && stdin.write_all(part).is_ok()
+        let mut deadline = Instant::now() + Duration::from_secs(120);
+        // Keep the worker able to stop a helper stalled before its first read.
+        let mut pipe = std::thread::scope(|scope| {
+            let mut pipe = child.stdin.take()?;
+            let writer = std::thread::Builder::new()
+                .spawn_scoped(scope, move || {
+                    pipe.write_all(&(input.len() as u32).to_le_bytes()).ok()?;
+                    pipe.write_all(input).ok()?;
+                    Some(pipe)
                 })
+                .ok()?;
+            while !writer.is_finished() {
+                if zephium_blocker::preparation_cancelled() || Instant::now() >= deadline {
+                    let _ = child.kill();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            writer.join().ok().flatten()
         });
+        if pipe.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return false;
+        }
         // The helper does the expensive parsing. Only lower it once all
         // input has crossed the pipe, so this worker can always raise it.
         #[cfg(windows)]
-        if written && zephium_blocker::preparing_catalog() {
+        if zephium_blocker::preparing_catalog() {
             helper_priority(&child, true);
         }
-        #[cfg(not(windows))]
-        let written = child
-            .stdin
-            .take()
-            .is_some_and(|mut stdin| stdin.write_all(input).is_ok());
-        let deadline = Instant::now() + Duration::from_secs(120);
         loop {
-            #[cfg(windows)]
-            if pipe.is_some() && (!written || zephium_blocker::preparation_cancelled()) {
+            if pipe.is_some() && zephium_blocker::preparation_cancelled() {
+                #[cfg(windows)]
                 helper_priority(&child, false);
                 pipe.take();
+                // Give a rotation its final syncs. A native compiler cannot
+                // observe the pipe once it has entered the system framework.
+                deadline = deadline.min(Instant::now() + CANCEL_GRACE);
             }
             match child.try_wait() {
-                Ok(Some(status)) => return written && status.success(),
+                Ok(Some(status)) => return pipe.is_some() && status.success(),
                 Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(50))
+                    std::thread::sleep(Duration::from_millis(20))
                 }
                 _ => {
                     let _ = child.kill();
@@ -169,26 +223,39 @@ fn helper_priority(child: &std::process::Child, background: bool) {
     let _ = unsafe { SetPriorityClass(HANDLE(child.as_raw_handle()), class) };
 }
 
-#[cfg(bundled_rule_list)]
-fn install_list(root: &Path, rules: &zephium_core::blocker::ContentRules) -> Result<()> {
+#[cfg(target_os = "macos")]
+fn install_list(
+    root: &Path,
+    rules: &zephium_core::blocker::ContentRules,
+    (build, name, bytes): (&str, &str, &[u8]),
+) -> Result<()> {
     use std::io::Read;
-    if rule_seed::framework_build().as_deref() != Some(env!("ZEPHIUM_RULE_BUILD"))
-        || rule_seed::file_name(rules).as_deref() != Some(env!("ZEPHIUM_RULE_FILE"))
+    if rule_seed::framework_build().as_deref() != Some(build)
+        || rule_seed::file_name(rules).as_deref() != Some(name)
     {
         return Ok(());
     }
     let web = ProfileDirectory::private(root.join("web-content"))?;
     let cache = ProfileDirectory::private(web.path.join("content-rules"))?;
-    let path = cache.path.join(env!("ZEPHIUM_RULE_FILE"));
+    let path = cache.path.join(name);
     if path.try_exists()? {
         return Ok(());
     }
     // Never expose a partial file to WebKit or replace a list it already owns.
     // Stage outside the store, on the same filesystem.
-    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/rule-list.gz"));
-    let mut list = flate2::read::GzDecoder::new(&bytes[..]).take(rule_seed::MAX_BYTES + 1);
+    let mut list = flate2::read::GzDecoder::new(bytes).take(rule_seed::MAX_BYTES + 1);
     let mut stage = tempfile::NamedTempFile::new_in(&web.path)?;
-    let written = std::io::copy(&mut list, &mut stage)?;
+    let mut buffer = [0; 32 * 1024];
+    let mut written = 0;
+    while !zephium_blocker::preparation_cancelled() {
+        let n = list.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        std::io::Write::write_all(&mut stage, &buffer[..n])?;
+        written += n as u64;
+    }
+    ensure!(!zephium_blocker::preparation_cancelled());
     ensure!((1..=rule_seed::MAX_BYTES).contains(&written));
     stage.as_file().sync_all()?;
     stage.persist_noclobber(path)?;

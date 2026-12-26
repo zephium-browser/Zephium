@@ -1,11 +1,10 @@
 //! Pictures and icons, decoded once and kept within byte budgets.
 
 use indexmap::IndexMap;
-use std::io::Cursor;
 use std::sync::Arc;
 
 use gpui::{App, RenderImage};
-use image::{Frame, ImageReader, Limits, RgbaImage};
+use image::{Frame, RgbaImage};
 
 use crate::model::CardId;
 
@@ -85,7 +84,15 @@ impl<K: Eq + std::hash::Hash, V, const LIMIT: usize> Cache<K, V, LIMIT> {
         self.entries.drain(..).map(|(_, (value, _))| value)
     }
 }
-pub(crate) const PICTURE_BYTES: usize = 24 << 20;
+// Divide one window's working set between the two reading surfaces,
+// full cards, page stills and the small fallback shared by both card kinds.
+// The active viewport takes precedence until the next trim.
+const WINDOW_PIXELS: usize = 64 << 20;
+pub(crate) const PICTURE_BYTES: usize = WINDOW_PIXELS / 4;
+const SMALL_BYTES: usize = 12 << 20;
+const PAGE_BYTES: usize = 4 << 20;
+const CARD_BYTES: usize = WINDOW_PIXELS - 2 * PICTURE_BYTES - SMALL_BYTES - PAGE_BYTES;
+pub(crate) const PREVIEW: u32 = 160;
 type Pictures<K, V> = Cache<K, V, PICTURE_BYTES>;
 
 /// One step back, keyed by card so two answers cannot share private pixels.
@@ -143,9 +150,13 @@ pub struct Snapshot {
 }
 
 pub fn snapshot(bytes: &[u8]) -> Option<Snapshot> {
-    let image = pixels(bytes, 960)?;
+    card_image(bytes, 960)
+}
+
+pub fn card_image(bytes: &[u8], side: u32) -> Option<Snapshot> {
+    let image = pixels(bytes, side)?;
     let side = image.width().max(image.height());
-    const SMALL: u32 = 192;
+    const SMALL: u32 = PREVIEW;
     if side <= SMALL {
         return Some(Snapshot {
             detail: None,
@@ -162,9 +173,9 @@ pub fn snapshot(bytes: &[u8]) -> Option<Snapshot> {
 
 #[derive(Default)]
 pub struct Media {
-    pictures: Cache<CardId, Arc<RenderImage>, { 32 << 20 }>,
-    snapshots: Cache<CardId, Arc<RenderImage>, { 2 << 20 }>,
-    small: Cache<CardId, Arc<RenderImage>, { 6 << 20 }>,
+    pictures: Cache<CardId, (Arc<RenderImage>, u32), CARD_BYTES>,
+    snapshots: Cache<CardId, Arc<RenderImage>, PAGE_BYTES>,
+    small: Cache<CardId, Arc<RenderImage>, SMALL_BYTES>,
     icons: Cache<CardId, Arc<RenderImage>, { 2 << 20 }>,
     sites: Cache<String, Arc<RenderImage>, { 1 << 20 }>,
 }
@@ -172,6 +183,7 @@ impl Media {
     pub fn picture(&self, id: CardId) -> Option<Arc<RenderImage>> {
         self.pictures
             .get(&id)
+            .map(|(image, _)| image)
             .or_else(|| self.snapshots.get(&id))
             .or_else(|| self.small.get(&id))
             .cloned()
@@ -180,7 +192,7 @@ impl Media {
     #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
     pub fn picture_bytes(&self) -> (usize, usize) {
         (
-            self.pictures.values().map(|p| bytes(p)).sum(),
+            self.pictures.values().map(|(p, _)| bytes(p)).sum(),
             self.snapshots
                 .values()
                 .chain(self.small.values())
@@ -222,12 +234,14 @@ impl Media {
     /// Keep the last viewport and the incoming workspace. The renderer
     /// can upload from those pixels on first paint without another read.
     pub fn leave(&mut self, keep: impl Fn(&CardId) -> bool, cx: &mut App) {
-        self.pictures.retain(&keep, |old| cx.drop_image(old, None));
+        self.pictures
+            .retain(&keep, |(old, _)| cx.drop_image(old, None));
         self.snapshots.retain(keep, |old| cx.drop_image(old, None));
         self.trim_snapshots(&[], cx);
         for image in self
             .pictures
             .values()
+            .map(|(image, _)| image)
             .chain(self.snapshots.values())
             .chain(self.small.values())
         {
@@ -240,9 +254,41 @@ impl Media {
             .or_else(|| site.and_then(|s| self.sites.get(s)))
             .cloned()
     }
+    pub fn needs_picture(&self, id: CardId, side: u32) -> bool {
+        match self.pictures.get(&id) {
+            Some((_, requested)) => *requested != side,
+            None => side > PREVIEW || self.small.get(&id).is_none(),
+        }
+    }
+
+    pub fn card_ready(&mut self, id: CardId, image: Snapshot, side: u32, cx: &mut App) {
+        let size = bytes(&image.small);
+        self.small
+            .insert(id, image.small, size, |old| cx.drop_image(old, None));
+        if let Some(detail) = image.detail {
+            let size = bytes(&detail);
+            self.pictures.insert(id, (detail, side), size, |(old, _)| {
+                cx.drop_image(old, None)
+            });
+        } else if let Some((old, _)) = self.pictures.remove(&id) {
+            cx.drop_image(old, None);
+        }
+    }
+
+    pub fn out_of_view(&mut self, id: CardId, window: &mut gpui::Window, cx: &mut App) {
+        // Only a reloadable card can let go of all its detail now.
+        if let Some((image, _)) = self.pictures.remove(&id) {
+            cx.drop_image(image, Some(window));
+        }
+        if let Some(image) = self.picture(id) {
+            cx.drop_image(image, Some(window));
+        }
+    }
+
+    #[cfg(any(test, feature = "check-app"))]
     pub fn set_picture(&mut self, id: CardId, picture: Arc<RenderImage>, cx: &mut App) {
         let size = bytes(&picture);
-        self.pictures
+        self.small
             .insert(id, picture, size, |old| cx.drop_image(old, None));
     }
     pub fn set_icon(
@@ -268,7 +314,7 @@ impl Media {
             .insert(site, icon, size, |old| cx.drop_image(old, None));
     }
     pub fn forget(&mut self, id: CardId, cx: &mut App) {
-        if let Some(old) = self.pictures.remove(&id) {
+        if let Some((old, _)) = self.pictures.remove(&id) {
             cx.drop_image(old, None);
         }
         if let Some(old) = self.snapshots.remove(&id) {
@@ -321,6 +367,25 @@ pub fn bundled_mark(site: &str) -> Option<RenderImage> {
         "claude.ai" => mark!("claude.png"),
         "open.spotify.com" => mark!("spotify.png"),
         "web.whatsapp.com" => mark!("whatsapp.png"),
+        "amazon.com" => mark!("amazon.png"),
+        "wiki.archlinux.org" => mark!("archwiki.png"),
+        "bing.com" => mark!("bing.png"),
+        "search.brave.com" => mark!("brave.png"),
+        "docs.rs" => mark!("docs-rs.png"),
+        "duckduckgo.com" => mark!("duckduckgo.png"),
+        "ebay.com" => mark!("ebay.png"),
+        "images.google.com" => mark!("google-images.png"),
+        "maps.google.com" => mark!("google-maps.png"),
+        "news.ycombinator.com" => mark!("hackernews.png"),
+        "archive.org" => mark!("internet-archive.png"),
+        "kagi.com" => mark!("kagi.png"),
+        "developer.mozilla.org" => mark!("mdn.png"),
+        "perplexity.ai" => mark!("perplexity.png"),
+        "stackoverflow.com" => mark!("stackoverflow.png"),
+        "startpage.com" => mark!("startpage.png"),
+        "translate.google.com" => mark!("translate.png"),
+        "twitch.tv" => mark!("twitch.png"),
+        "wolframalpha.com" => mark!("wolframalpha.png"),
         _ => return None,
     };
     decode(bytes, 96)
@@ -349,25 +414,30 @@ pub fn screen_page(bytes: &[u8]) -> Option<RenderImage> {
     pixels(bytes, u32::MAX).map(render)
 }
 
-fn pixels(bytes: &[u8], side: u32) -> Option<RgbaImage> {
-    if bytes.len() > 48 * 1024 * 1024 {
-        return None;
+/// A picture made small enough to be kept in what one writes, as a JPEG.
+pub fn small_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
+    const MOST: usize = 384 * 1024;
+    let mut picture = pixels(bytes, 1600)?;
+    // What was clear is paper.
+    for pixel in picture.pixels_mut() {
+        let a = u32::from(pixel[3]);
+        for c in 0..3 {
+            pixel[c] = ((u32::from(pixel[c]) * a + 255 * (255 - a)) / 255) as u8;
+        }
+        pixel[3] = 255;
     }
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(16384);
-    limits.max_image_height = Some(16384);
-    limits.max_alloc = Some(256 * 1024 * 1024);
-    reader.limits(limits);
-    let decoded = reader.decode().ok()?;
-    let rgba = if decoded.width().max(decoded.height()) > side {
-        decoded.thumbnail(side, side).into_rgba8()
-    } else {
-        decoded.into_rgba8()
-    };
-    Some(rgba)
+    let picture = image::DynamicImage::ImageRgba8(picture).into_rgb8();
+    [85, 70, 50].into_iter().find_map(|quality| {
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
+            .encode_image(&picture)
+            .ok()?;
+        (out.len() <= MOST).then_some(out)
+    })
+}
+
+pub(crate) fn pixels(bytes: &[u8], side: u32) -> Option<RgbaImage> {
+    zephium_canvas::thumbnail(bytes, side, 16384, 256 << 20)
 }
 
 /// Wraps straight RGBA pixels for painting.

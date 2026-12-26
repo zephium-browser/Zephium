@@ -79,7 +79,7 @@ fn state_for(shared: &Shared, context: &WKWebExtensionContext) -> Option<Rc<Stat
         .map(|loaded| loaded.background.clone())
 }
 
-fn view(context: &WKWebExtensionContext) -> Option<Retained<WKWebView>> {
+pub(crate) fn view(context: &WKWebExtensionContext) -> Option<Retained<WKWebView>> {
     if !context.respondsToSelector(sel!(_backgroundWebView)) {
         return None;
     }

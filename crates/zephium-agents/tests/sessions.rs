@@ -72,6 +72,7 @@ impl Fixture {
                 .into(),
             ),
             mcp: Some(ScopedMcpEndpoint {
+                work: false,
                 grant: GrantId("fixture".into()),
                 env: vec![("ZEPHIUM_GRANT".into(), "fixture".into())],
                 program: self.program.clone(),
@@ -578,17 +579,25 @@ async fn sleeping_process_releases_slot_and_resumes_native_id() {
     assert_eq!(old.seq, 1);
     tokio::time::pause();
     tokio::time::advance(bounds::IDLE + Duration::from_secs(1)).await;
-    // The idle and termination deadlines are driven by the paused clock.
-    loop {
-        if let Some(HostEvent::Session {
-            event: SessionEvent::State(State::Ready { awake: false }),
-            ..
-        }) = f.events.recv().await
-        {
-            break;
-        }
-    }
+    // The idle deadline is simulated. Socket discovery and process exit
+    // use real OS I/O, so their deadlines must advance in real time.
     tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(event) = f.events.recv().await {
+            if matches!(
+                event,
+                HostEvent::Session {
+                    event: SessionEvent::State(State::Ready { awake: false }),
+                    ..
+                }
+            ) {
+                return;
+            }
+        }
+        panic!("session ended before idle")
+    })
+    .await
+    .unwrap();
     assert!(f.host.items(&f.id, None, 100).is_empty());
     struct Archived(Item);
     impl ItemArchive for Archived {
@@ -1475,4 +1484,229 @@ async fn resume_and_fork_import_the_latest_items_in_chronological_order() {
         );
         f.host.stop(&f.id).await;
     }
+}
+
+#[tokio::test]
+async fn preview_tracks_only_this_process_and_expires_on_stop() {
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let script = format!(
+        "{}\n{}",
+        codex_init(),
+        r#"{"serve":true}
+{"read":{"/method":"turn/start"},"reply":{"turn":{"id":"turn"}}}
+{"kill_server":true}
+{"listen":true}
+{"emit":{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"native","turn":{"id":"turn","status":"completed"}}}}"#
+    );
+    let f = Fixture::new(Provider::Codex, &script);
+    f.start().await;
+    let endpoints = f.host.listeners(&f.id).unwrap();
+    let path = f.program.with_extension("address");
+    let address = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(addr) = fs::read_to_string(&path)
+                .ok()
+                .and_then(|v| v.parse::<std::net::SocketAddr>().ok())
+            {
+                break addr;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let ports = endpoints.addresses().await.unwrap();
+    assert!(ports.contains(&address));
+    assert!(!ports.contains(&other.local_addr().unwrap()));
+    f.send();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(new) = fs::read_to_string(&path)
+                .ok()
+                .and_then(|v| v.parse::<std::net::SocketAddr>().ok())
+                && new != address
+            {
+                let ports = endpoints.addresses().await.unwrap();
+                if ports.contains(&new) && !ports.contains(&address) {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    f.host.stop(&f.id).await;
+    assert!(endpoints.addresses().await.is_err());
+}
+
+#[tokio::test]
+async fn resumed_stream_reports_context_and_interrupts_without_completing() {
+    let init = CLAUDE.lines().next().unwrap();
+    let script = format!(
+        r#"{init}
+{{"read":{{"/type":"user"}}}}
+{{"emit":{{"type":"assistant","message":{{"id":"m","usage":{{"input_tokens":8,"cache_read_input_tokens":9,"output_tokens":2}},"content":[{{"type":"text","text":"Still working"}}]}}}}}}
+{{"read":{{"/request/subtype":"interrupt"}}}}
+{{"emit":{{"type":"result","subtype":"error_during_execution","modelUsage":{{"m":{{"contextWindow":1000}}}},"usage":{{"input_tokens":900,"output_tokens":90}}}}}}"#
+    );
+    let mut f = Fixture::new(Provider::Claude, &script);
+    let mut spec = f.spec();
+    spec.launch = Launch::Continue(NativeId("native".into()));
+    f.host.start(spec).await.unwrap();
+    f.send();
+    let mut usage = false;
+    loop {
+        match f.next().await {
+            SessionEvent::Item(Item {
+                body: ItemBody::Agent { .. },
+                ..
+            }) => f.host.interrupt(&f.id).unwrap(),
+            SessionEvent::Usage {
+                context_used,
+                context_window,
+                ..
+            } => usage = context_used == Some(19) && context_window == Some(1000),
+            SessionEvent::TurnEnded { outcome, .. } => {
+                assert_eq!(outcome, TurnOutcome::Interrupted);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(usage);
+    f.host.stop(&f.id).await;
+}
+
+#[tokio::test]
+async fn long_streams_survive_a_bad_line_and_keep_the_final_text() {
+    let setup = CLAUDE.lines().next().unwrap();
+    let script = format!(
+        r#"{setup}
+{{"read":{{"/type":"user"}}}}
+{{"raw":"?"}}
+{{"emit":{{"type":"stream_event","event":{{"type":"message_start","message":{{"id":"m"}}}}}}}}
+{{"emit":{{"type":"stream_event","event":{{"type":"content_block_start","index":0,"content_block":{{"type":"text"}}}}}}}}
+{{"repeat":10000,"emit":{{"type":"stream_event","event":{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"ten bytes!"}}}}}}}}
+{{"emit":{{"type":"assistant","message":{{"id":"m","content":[{{"type":"text","text":"Finished"}}]}}}}}}
+{{"emit":{{"type":"result","subtype":"success"}}}}"#
+    );
+    let other = format!(
+        r#"{}
+{{"raw":"?"}}
+{{"repeat":10000,"emit":{{"method":"item/agentMessage/delta","params":{{"threadId":"native","turnId":"turn","itemId":"reply","delta":"ten bytes!"}}}}}}
+{{"emit":{{"method":"item/completed","params":{{"threadId":"native","turnId":"turn","item":{{"id":"reply","type":"agentMessage","text":"Finished"}}}}}}}}
+{{"emit":{{"method":"turn/completed","params":{{"threadId":"native","turn":{{"id":"turn","status":"completed"}}}}}}}}"#,
+        CODEX.lines().take(8).collect::<Vec<_>>().join("\n")
+    );
+    for (provider, frames) in [(Provider::Claude, script), (Provider::Codex, other)] {
+        let mut f = Fixture::new(provider, &frames);
+        f.start().await;
+        f.send();
+        loop {
+            match f.next().await {
+                SessionEvent::TurnEnded { outcome, .. } => {
+                    assert_eq!(outcome, TurnOutcome::Completed);
+                    break;
+                }
+                SessionEvent::State(State::Failed(reason)) => panic!("{reason:?}"),
+                _ => {}
+            }
+        }
+        let items = f.host.items(&f.id, None, 4);
+        assert!(items
+            .iter()
+            .any(|i| matches!(&i.body,ItemBody::Agent{markdown} if markdown=="Finished")));
+        f.host.stop(&f.id).await;
+        assert_eq!(f.host.diagnostics(&f.id).unwrap().malformed_lines, 1);
+    }
+}
+
+#[tokio::test]
+async fn negotiated_effort_uses_the_advertised_config_id() {
+    let script = format!(
+        "{}\n{}",
+        ACP.lines().next().unwrap(),
+        r#"{"read":{"/method":"session/new"},"reply":{"sessionId":"native","configOptions":[{"type":"select","category":"thought_level","id":"depth","currentValue":"light","options":[{"value":"light","name":"Light"},{"value":"deep","name":"Deep"}]}]}}
+{"read":{"/method":"session/set_config_option","/params/configId":"depth","/params/value":"deep"},"reply":{}}
+{"read":{"/method":"session/set_config_option","/params/configId":"depth","/params/value":"light"},"reply":{"configOptions":[{"type":"select","category":"thought_level","id":"depth","currentValue":"light","options":[{"value":"light","name":"Light"}]}]}}
+{"delay_ms":2000}"#
+    );
+    let mut f = Fixture::new(
+        Provider::Acp {
+            preset_or_custom: "fixture".into(),
+        },
+        &script,
+    );
+    let mut spec = f.spec();
+    spec.effort = Some("deep".into());
+    f.host.start(spec).await.unwrap();
+    assert_eq!(
+        f.host
+            .configure(&f.id, ConfigChange::Effort("unknown".into())),
+        Err(SessionRefusal::Invalid)
+    );
+    f.host
+        .configure(&f.id, ConfigChange::Effort("light".into()))
+        .unwrap();
+    loop {
+        match f.next().await {
+            SessionEvent::Started { capabilities, .. } if capabilities.efforts == ["light"] => {
+                break
+            }
+            SessionEvent::State(State::Failed(reason)) => panic!("{reason:?}"),
+            _ => {}
+        }
+    }
+    f.host.stop(&f.id).await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn killing_the_owner_also_closes_a_live_descendant_listener() {
+    const CHILD: &str = "ZEPHIUM_OWNER_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let f = Fixture::new(
+            Provider::Codex,
+            &format!("{}\n{}", codex_init(), r#"{"serve":true,"sleep":true}"#),
+        );
+        f.start().await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut owner = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "killing_the_owner_also_closes_a_live_descendant_listener",
+        ])
+        .env(CHILD, "1")
+        .env("TMPDIR", dir.path())
+        .spawn()
+        .unwrap();
+    let opened = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            for entry in fs::read_dir(dir.path()).unwrap().flatten() {
+                if let Ok(text) = fs::read_to_string(entry.path().join("codex.address"))
+                    && let Ok(addr) = text.parse::<std::net::SocketAddr>()
+                    && addr.ip().is_loopback()
+                    && std::net::TcpListener::bind(addr).is_err()
+                {
+                    return addr;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let _ = owner.kill();
+    owner.wait().unwrap();
+    let addr = opened.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while std::net::TcpListener::bind(addr).is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
 }

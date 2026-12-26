@@ -102,6 +102,9 @@ pub struct Product {
     pub link: contract::Window,
     pub(crate) state: Arc<Frame>,
     pub(crate) placing: std::collections::HashMap<(WorkspaceId, CardId), (Ticket, Bounds)>,
+    /// Where pages lie because of the search they were opened from. The store
+    /// keeps the place they have without it.
+    pub(crate) seats: std::collections::HashMap<CardId, Bounds>,
     pub(crate) camera: Cell<Option<(WorkspaceId, Ticket, Camera)>>,
     pub(crate) requested: Cell<Option<WorkspaceId>>,
     pub(crate) previews:
@@ -125,6 +128,7 @@ impl Product {
                 state: link.current().clone(),
                 link,
                 placing: Default::default(),
+                seats: Default::default(),
                 camera: Cell::new(None),
                 requested: Cell::new(None),
                 previews: Default::default(),
@@ -150,14 +154,28 @@ impl Product {
             .contains_key(&(self.state.canvas.workspace.id, c.id))
     }
     pub(crate) fn show_placing(&mut self) {
-        if self.placing.is_empty() {
+        let view = &self.state.canvas;
+        let stored = &self.link.current().canvas;
+        let same = stored.scope == view.scope;
+        let place = |c: &Card| {
+            let moved = self.placing.get(&(view.workspace.id, c.id));
+            let seat = || self.seats.get(&c.id).copied();
+            let kept = || stored.card(c.id).filter(|_| same).map(|c| c.bounds);
+            moved.map(|(_, b)| *b).or_else(seat).or_else(kept)
+        };
+        let moves: Vec<(usize, Bounds)> = view
+            .cards
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| Some((i, place(c).filter(|to| *to != c.bounds)?)))
+            .collect();
+        if moves.is_empty() {
             return;
         }
         let view = Arc::make_mut(&mut Arc::make_mut(&mut self.state).canvas);
-        for c in Arc::make_mut(&mut view.cards) {
-            if let Some((_, bounds)) = self.placing.get(&(view.workspace.id, c.id)) {
-                Arc::make_mut(c).bounds = *bounds
-            }
+        let cards = Arc::make_mut(&mut view.cards);
+        for (i, bounds) in moves {
+            Arc::make_mut(&mut cards[i]).bounds = bounds;
         }
     }
     pub fn piece(&self, card: CardId) -> Option<&zephium_core::product::Piece> {

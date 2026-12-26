@@ -104,6 +104,47 @@ impl Product {
     pub(crate) async fn close(self) -> Result<(), Error> {
         self.writer.close().await
     }
+    pub(crate) async fn question(
+        &self,
+        scope: Scope,
+        task: ResourceId,
+    ) -> Result<Option<TaskQuestion>, Error> {
+        self.check(scope.profile)?;
+        self.writer.task_question(scope, task).await
+    }
+    pub(crate) async fn answer(
+        &self,
+        scope: Scope,
+        task: ResourceId,
+        question: ResourceId,
+        answer: PersonalAnswer,
+    ) -> Result<(), AnswerError> {
+        self.check(scope.profile).map_err(|_| AnswerError::Closed)?;
+        self.writer.answer_task(scope, task, question, answer).await
+    }
+    pub(crate) async fn work(&self, scope: Scope, read: WorkRead) -> Result<WorkView, Error> {
+        self.check(scope.profile)?;
+        self.writer.work(scope, read).await
+    }
+    pub(crate) fn assignment(&self) -> Option<ResourceId> {
+        self.writer.assignment()
+    }
+    pub(crate) fn assigned(&self, token: ResourceId) -> Self {
+        Self {
+            writer: self.writer.assigned(token),
+            ..self.clone()
+        }
+    }
+    pub(crate) async fn queue(&self) -> Result<WorkQueue, Error> {
+        self.writer.work_queue().await
+    }
+    pub(crate) async fn stopped(&self, run: ResourceId) -> Result<(), Error> {
+        self.writer.stopped(run).await
+    }
+    pub(crate) async fn report(&self, scope: Scope, action: Drive) -> Result<(), Error> {
+        self.check(scope.profile)?;
+        self.writer.report(scope, action).await.map(|_| ())
+    }
     pub(crate) fn runs<H: w::Host + Checkpoints + 'static>(
         &self,
         host: Arc<H>,
@@ -121,6 +162,59 @@ impl Product {
     }
     pub(crate) fn control(&self) -> (WorkspaceControl, mpsc::Receiver<WorkflowRequest>) {
         WorkspaceControl::new(self.id, self.writer.clone(), Profile::admit)
+    }
+    pub(crate) async fn conversations(
+        &self,
+        scope: Scope,
+    ) -> Result<
+        Vec<(
+            outside::Session,
+            zephium_agents::Provider,
+            outside::Conversation,
+        )>,
+        Error,
+    > {
+        self.check(scope.profile)?;
+        self.writer.conversations(scope).await
+    }
+    pub(crate) async fn entry(
+        &self,
+        key: outside::Session,
+        seq: u64,
+    ) -> Result<outside::Entry, Error> {
+        self.check(key.scope.profile)?;
+        self.writer.entry(key, seq).await
+    }
+    pub(crate) async fn transcript(
+        &self,
+        key: outside::Session,
+        before: Option<u64>,
+    ) -> Result<Vec<zephium_agents::Item>, Error> {
+        self.check(key.scope.profile)?;
+        self.writer.session_log(key, before).await
+    }
+    pub(crate) async fn session_results(
+        &self,
+        key: outside::Session,
+    ) -> Result<(Vec<outside::ResultItem>, Vec<String>), Error> {
+        self.check(key.scope.profile)?;
+        self.writer.session_results(key).await
+    }
+    pub(crate) async fn name_session(
+        &self,
+        key: outside::Session,
+        title: String,
+    ) -> Result<(), Error> {
+        self.check(key.scope.profile)?;
+        self.writer.name_session(key, title).await
+    }
+    pub(crate) async fn archive_session(
+        &self,
+        key: outside::Session,
+        archived: bool,
+    ) -> Result<(), Error> {
+        self.check(key.scope.profile)?;
+        self.writer.archive_session(key, archived).await
     }
     pub(crate) fn sessions(&self) -> outside::Sessions {
         outside::Sessions::new(
@@ -144,12 +238,39 @@ impl Product {
     pub(crate) async fn resume(&self) -> Result<Option<(SpaceId, WorkspaceId)>, Error> {
         self.writer.resume().await
     }
+    pub(crate) async fn forget_closed(&self, which: Forgotten) -> Result<Vec<ClosedStep>, Error> {
+        self.writer.forget_closed(which).await
+    }
+    pub(crate) async fn restore_closed(&self, steps: Vec<ClosedStep>) -> Result<(), Error> {
+        self.writer.restore_closed(steps).await
+    }
+    pub(crate) async fn position_of(&self, url: String) -> Result<Option<PagePosition>, Error> {
+        self.writer.position_of(url).await
+    }
+    pub(crate) async fn picture_wanted(&self, url: String, since: i64) -> Result<bool, Error> {
+        self.writer.picture_wanted(url, since).await
+    }
+    pub(crate) async fn keep_picture(
+        &self,
+        url: String,
+        seen: i64,
+        body: Vec<u8>,
+    ) -> Result<(), Error> {
+        self.writer.keep_picture(url, seen, body).await
+    }
+    pub(crate) async fn kept_picture(&self, url: String) -> Result<Option<Vec<u8>>, Error> {
+        self.writer.kept_picture(url).await
+    }
+    pub(crate) async fn forget_pictures(&self, urls: Vec<String>) -> Result<(), Error> {
+        self.writer.forget_pictures(urls).await
+    }
     pub(crate) async fn take_reminders(
         &self,
         day: Date,
         minute: u16,
-    ) -> Result<Option<String>, Error> {
-        self.writer.take_reminders(day, minute).await
+        heard: Option<ResourceId>,
+    ) -> Result<Reminders, Error> {
+        self.writer.take_reminders(day, minute, heard).await
     }
 
     pub(crate) async fn read(&self, scope: Scope, q: Query) -> Result<View, Error> {
@@ -240,8 +361,16 @@ impl Product {
         rev: Revision,
         change: CanvasEdit,
     ) -> Result<Operation, Error> {
+        Ok(self.edit_report(scope, rev, change).await?.operation)
+    }
+    pub(crate) async fn edit_report(
+        &self,
+        scope: Scope,
+        rev: Revision,
+        change: CanvasEdit,
+    ) -> Result<EditReport, Error> {
         self.check(scope.profile)?;
-        self.writer.edit(scope, rev, change).await
+        self.writer.edit_report(scope, rev, change).await
     }
 }
 impl Checkpoints for Product {

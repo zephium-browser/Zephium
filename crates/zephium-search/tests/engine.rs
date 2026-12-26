@@ -132,7 +132,7 @@ async fn engine_pages_distinguish_results_pictures_walls_and_empty_searches() {
 }
 
 #[tokio::test]
-async fn the_subject_keeps_its_own_links_and_independent_media() {
+async fn the_place_searched_for_stands_first_with_the_ways_into_it() {
     let found = read(
         DuckDuckGo,
         fixture!("first-layer"),
@@ -140,49 +140,10 @@ async fn the_subject_keeps_its_own_links_and_independent_media() {
     )
     .await
     .unwrap();
-    let story = Story::new(&found, &Details::default());
-    assert_eq!(
-        story.about.url.as_ref().unwrap().host_str(),
-        Some("acme.com")
-    );
-    assert!(story.about.parts.iter().any(|p| p.name == "Pricing"));
-    assert!(story.about.places.is_empty());
-    let home = story.about.url.clone().unwrap();
-    let html = br#"<nav>
-        <a href="https://x.com/acme">Follow</a>
-        <a href="https://github.com/acme">Code</a>
-        <a href="https://discord.gg/inviteCode">Chat</a>
-        <a href="https://youtube.com/@acme">Watch</a>
-        <a href="https://instagram.com/acme">Pictures</a>
-        <a href="https://linkedin.com/company/acme">Company</a>
-        <a href="/login">Log in</a>
-        <a href="/pricing">Plans</a>
-    </nav>"#;
-    let doc =
-        zephium_map::Doc::from_html(&home, html, None, zephium_map::DocLimits::SITE_PAGE).unwrap();
-    let mut story = story;
-    story.fill_page(&home, Some(&detail(&doc)));
-    let mut accounts: Vec<_> = story.about.places.iter().map(|p| p.name.as_str()).collect();
-    accounts.sort_unstable();
-    assert_eq!(
-        accounts,
-        ["Discord", "GitHub", "Instagram", "LinkedIn", "X", "YouTube"]
-    );
-    assert_eq!(
-        story
-            .about
-            .parts
-            .iter()
-            .filter(|p| p.name == "Pricing")
-            .count(),
-        1
-    );
-    assert!(story
-        .about
-        .places
-        .iter()
-        .any(|p| p.url.host_str() == Some("x.com")));
-    assert!(story.branch(Topic::Videos).is_some());
+    let sheet = Sheet::new(&found);
+    assert!(sheet.official);
+    assert_eq!(sheet.pages[0].url.host_str(), Some("acme.com"));
+    assert!(sheet.jumps.iter().any(|j| j.name == "Pricing"));
     assert!(found
         .hits()
         .iter()
@@ -204,72 +165,31 @@ async fn the_subject_keeps_its_own_links_and_independent_media() {
             .as_deref(),
         Some("The reset switch clears the saved timer.")
     );
-    assert!(Story::new(&found, &Details::default())
-        .branch(Topic::Discussions)
-        .is_some());
 }
 
 #[tokio::test]
-async fn late_prices_and_pictures_never_change_a_slot_or_start_more_reads() {
+async fn a_kept_search_comes_back_as_the_same_sheet() {
+    use zephium_core::product::{CardId, Intent};
+    let query = "rust async runtime";
     let found = read(
         Google,
         fixture!("results/google"),
-        Request::new("rust async runtime", Mode::Everything),
+        Request::new(query, Mode::Everything),
     )
     .await
     .unwrap();
-    use zephium_core::product::{CardId, Intent};
     let Intent::SearchFinished { results, .. } = found.archive(CardId::generate()).unwrap() else {
         panic!()
     };
-    let restored = Subject::restore("rust async runtime", &results).unwrap();
+    let restored = Subject::restore(query, &results).unwrap();
     assert_eq!(restored.engine(), Some(Google));
-    assert!(Story::new(&restored, &Details::default()).wants.len() <= 5);
-    let mut story = Story::new(&found, &Details::default());
-    let slots = |s: &Story| {
-        s.branches
-            .iter()
-            .flat_map(|b| {
-                b.entries
-                    .iter()
-                    .enumerate()
-                    .map(|(i, e)| (b.topic, i, e.id.clone(), e.url.clone()))
-            })
-            .collect::<Vec<_>>()
+    let titles = |s: &Subject| {
+        let sheet = Sheet::new(s);
+        let titles = sheet.pages.iter().map(|p| p.title.clone());
+        (sheet.name.clone(), titles.collect::<Vec<_>>())
     };
-    let before = slots(&story);
-    let wanted = story.wants.clone();
-    assert!(!wanted.is_empty() && wanted.len() <= 5);
-    let picture = Picture {
-        url: "https://images.example.org/cover.jpg".parse().unwrap(),
-        width: Some(640),
-        height: Some(480),
-        shape: None,
-    };
-    let price = Money {
-        amount: "12".into(),
-        currency: "USD".into(),
-    };
-    let detail = Detail {
-        picture: Some(picture),
-        price: Some(price.clone()),
-        rating: Some((46, None)),
-        ..Default::default()
-    };
-    for url in wanted.iter().rev() {
-        story.fill_page(url, Some(&detail));
-        assert_eq!(slots(&story), before);
-        assert_eq!(story.wants, wanted);
-    }
-    let entry = story
-        .branches
-        .iter()
-        .flat_map(|b| &b.entries)
-        .find(|e| e.price.is_some())
-        .unwrap();
-    assert_eq!(entry.price.as_ref(), Some(&price));
-    assert_eq!(entry.rating, Some((46, None)));
-    assert!(!entry.pictures.is_empty());
+    assert!(!titles(&found).1.is_empty());
+    assert_eq!(titles(&restored), titles(&found));
 }
 
 #[tokio::test]
@@ -340,58 +260,19 @@ async fn the_two_tabs_extend_the_original_in_order_and_a_wall_is_local() {
         }
         assert!(full.at_address("https://coast.example.org/dunes").is_some());
         assert_eq!(web.hits()[0].first.item.id, full.hits()[0].first.item.id);
-        let mut story = Story::new(&full, &Details::default());
-        assert_eq!(story.branch(Topic::Videos).unwrap().entries.len(), count);
-        assert_eq!(
-            story.branch(Topic::Pictures).unwrap().entries.len(),
-            count - 1
-        );
-        let src = &story.about.pictures[0].url;
-        assert_eq!(
-            src.path(),
-            if engine == Google {
-                "/shore.jpg"
-            } else {
-                "/iu/"
-            }
-        );
-        let clips = &story.branch(Topic::Videos).unwrap().entries;
-        if engine == DuckDuckGo {
-            assert_eq!(clips[2].title, "I Need a Holiday");
-            assert_eq!(clips[2].seconds, Some(734));
-            assert_eq!(clips[2].when.as_deref(), Some("1mo"));
-            assert_eq!(clips[2].views.as_deref(), Some("19K views"));
-            assert_eq!(clips[2].source.as_deref(), Some("YouTube"));
-        }
+        let sheet = Sheet::new(&full);
+        let clips = &sheet.clips;
+        assert_eq!(clips.len(), count);
         assert_eq!(clips[0].title, "5 Best Shore Walks");
-        assert_eq!(clips[0].seconds, Some(515));
-        assert_eq!(clips[0].source.as_deref(), Some("Coast TV"));
+        assert_eq!(clips[0].by, "Coast TV");
         assert_eq!(clips[0].when.as_deref(), Some("1 day ago"));
         assert_eq!(clips[1].title, "Dunes from above");
-        assert_eq!(
-            clips[1].seconds,
-            Some(if engine == Google { 4334 } else { 882 })
-        );
-        // A keyword in a third-party address cannot vouch for a photograph.
-        story.select_pictures(&full, &Details::default());
-        assert!(story
-            .branch(Topic::Videos)
-            .unwrap()
-            .entries
-            .iter()
-            .all(|e| e.pictures.is_empty()));
-        assert!(story
-            .branch(Topic::Pictures)
-            .unwrap()
-            .entries
-            .iter()
-            .filter(|e| e.title.starts_with("Dunes"))
-            .all(|e| e.pictures.is_empty()));
+        assert!(sheet.shots.iter().all(|s| s.name.contains("oast")));
     }
 }
 
 #[tokio::test]
-async fn the_maker_keeps_its_pages_and_the_shops_and_forums_stand_apart() {
+async fn pages_keep_the_engines_order_and_say_when_they_were_written() {
     let found = read(
         Google,
         include_str!("fixtures/camera.html"),
@@ -399,31 +280,18 @@ async fn the_maker_keeps_its_pages_and_the_shops_and_forums_stand_apart() {
     )
     .await
     .unwrap();
-    let story = Story::new(&found, &Details::default());
+    let sheet = Sheet::new(&found);
+    assert_eq!(sheet.name, "Sony a7C II");
+    let hits = found.hits().iter().map(|h| &h.first.item.id);
+    let mut rest = hits.clone();
+    // What is left out never puts another page before its turn.
+    for page in &sheet.pages[usize::from(sheet.official)..] {
+        assert!(rest.any(|id| *id == page.id), "{}", page.title);
+    }
+    let review = sheet.pages.iter().find(|p| p.when.is_some()).unwrap();
+    assert_eq!(review.when.as_deref(), Some("May 12, 2026"));
     assert_eq!(
-        story.about.url.as_ref().unwrap().host_str(),
-        Some("electronics.sony.com")
-    );
-    assert_eq!(story.about.name, "Sony a7C II");
-    assert!(story
-        .about
-        .parts
-        .iter()
-        .all(|p| p.url.path() != "/previous"));
-    assert!(story.about.parts.iter().any(|p| p.name == "Manual"));
-    assert!(story
-        .about
-        .parts
-        .iter()
-        .any(|p| p.url.host_str() == Some("en.wikipedia.org")));
-    assert_eq!(story.branch(Topic::Shops).unwrap().entries.len(), 2);
-    assert_eq!(story.branch(Topic::Discussions).unwrap().entries.len(), 2);
-    let views = &story.branch(Topic::Views).unwrap().entries;
-    assert_eq!(views.len(), 2);
-    assert_eq!(views[1].url.as_ref().unwrap().path(), "/previous");
-    assert_eq!(views[0].when.as_deref(), Some("May 12, 2026"));
-    assert_eq!(
-        views[0].text.as_deref(),
+        review.text.as_deref(),
         Some("A city full of detail in a pocket-sized camera.")
     );
 }
@@ -479,94 +347,13 @@ async fn an_official_page_does_not_inherit_its_namesakes_description() {
     )
     .await
     .unwrap();
-    let story = Story::new(&found, &Details::default());
-    assert!(story.about.official);
+    let sheet = Sheet::new(&found);
+    assert!(sheet.official);
     assert_eq!(
-        story.about.text.as_deref(),
+        sheet.pages[0].text.as_deref(),
         Some("Work together on product development.")
     );
-    assert_eq!(story.branch(Topic::Other).unwrap().entries.len(), 3);
-    assert!(story.branch(Topic::Views).is_none());
-}
-
-#[tokio::test]
-async fn a_maker_spelling_and_generation_control_the_model_and_its_prices() {
-    let found = read(
-        DuckDuckGo,
-        r#"<main>
-        <article><h2><a href="https://electronics.sony.com/camera">Sony Alpha 7C II - Full-frame interchangeable lens camera</a></h2><p>Compact and lightweight.</p></article>
-        <article><h2><a href="https://www.amazon.com/dp/camera">Sony a7C II mirrorless camera</a></h2></article>
-        <article><h2><a href="https://www.bhphotovideo.com/c/camera">Sony a7C II camera</a></h2></article>
-        <article><h2><a href="https://www.bestbuy.com/old">Sony a7C camera</a></h2></article>
-    </main>"#,
-        Request::new("sony a7c II", Mode::Everything),
-    )
-    .await
-    .unwrap();
-    let mut story = Story::new(&found, &Details::default());
-    assert!(story.about.model && story.about.official);
-    assert_eq!(
-        story.about.text.as_deref(),
-        Some("Full-frame interchangeable lens camera")
-    );
-    let image = Picture {
-        url: "https://electronics.sony.com/camera.jpg".parse().unwrap(),
-        width: Some(640),
-        height: Some(480),
-        shape: None,
-    };
-    let mut details = Details::default();
-    for (n, hit) in found.hits().iter().enumerate() {
-        let detail = Detail {
-            price: Some(Money {
-                currency: "USD".into(),
-                amount: ["900", "800", "950", "400"][n].into(),
-            }),
-            rating: Some((47, None)),
-            picture: (n == 0).then(|| image.clone()),
-            ..Default::default()
-        };
-        story.fill_page(&hit.first.item.url, Some(&detail));
-        details.insert(hit.first.item.url.clone(), Some(detail));
-    }
-    assert!(
-        story.about.facts.iter().any(|(_, v)| v == "$800 – $950"),
-        "{:?}",
-        story.about.facts
-    );
-    story.select_pictures(&found, &details);
-    assert_eq!(
-        story.about.pictures.first().map(|p| &p.url),
-        Some(&image.url)
-    );
-    let end = story.about.end.unwrap();
-    assert!(end.contains("4.7") && end.contains("electronics.sony.com"));
-    // The maker refused the read. The seller's product, not its organisation
-    // logo, can still illustrate the card. Do not mix in the older model.
-    let mut story = Story::new(&found, &Details::default());
-    let mut details = Details::default();
-    let maker = story.about.url.clone().unwrap();
-    story.fill_page(&maker, None);
-    details.insert(maker, None);
-    let shop = &found.hits()[1].first.item.url;
-    let html = br#"<title>Store</title><script type="application/ld+json">
-    [{"@type":"Organization","image":"/logo.png"},
-    {"@type":"Product","name":"Sony Alpha 7C II","image":{"url":"/camera.jpg"},
-    "offers":{"priceCurrency":"USD","price":"899"},
-    "aggregateRating":{"ratingValue":4.8,"ratingCount":30}}]</script>"#;
-    let page =
-        zephium_map::Doc::from_html(shop, html, None, zephium_map::DocLimits::SITE_PAGE).unwrap();
-    let product = detail(&page);
-    let mut wrong = product.clone();
-    wrong.title = Some("Sony a7C".into());
-    story.fill_page(shop, Some(&wrong));
-    assert!(story.about.pictures.is_empty());
-    story.fill_page(shop, Some(&product));
-    details.insert(shop.clone(), Some(product));
-    story.select_pictures(&found, &details);
-    assert_eq!(story.about.pictures[0].url.path(), "/camera.jpg");
-    assert!(story.about.facts.iter().any(|(_, v)| v == "$899"));
-    assert!(story.about.facts.iter().any(|(_, v)| v.contains("4.8")));
+    assert_eq!(sheet.pages.len(), 4);
 }
 
 #[tokio::test]
@@ -578,21 +365,9 @@ async fn localized_query_and_incomplete_snippets_do_not_become_names() {
         <article><h2><a href="https://example.org/review">Ardia and ...</a></h2>
         <p>Hier sollte eine Beschreibung angezeigt werden, diese Seite lässt dies jedoch nicht zu.</p></article>
     </main>"#, Request::new("przeglądarka Ardia", Mode::Everything)).await.unwrap();
-    let mut story = Story::new(&found, &Details::default());
-    assert_eq!(story.about.name, "Ardia");
-    assert!(story.about.official);
-    let url = &found.hits()[2].first.item.url;
-    story.fill_page(
-        url,
-        Some(&Detail {
-            title: Some("Ardia and its sidebar".into()),
-            ..Default::default()
-        }),
-    );
-    let entries = &story.branch(Topic::Views).unwrap().entries;
-    assert_eq!(entries[0].title, "owner/ardia");
-    assert_eq!(entries[1].title, "Ardia and its sidebar");
-    assert!(entries.iter().all(|e| e.text.is_none()));
+    let sheet = Sheet::new(&found);
+    assert_eq!(sheet.name, "Przeglądarka Ardia");
+    assert!(sheet.pages.iter().all(|p| p.text.is_none()));
 }
 
 #[tokio::test]
@@ -613,14 +388,15 @@ async fn only_an_unreadable_first_page_gets_a_second_chance() {
             .load(url)
         }
     }
-    for (html, tries) in [
-        ("<main>Loading</main>", 2),
-        (fixture!("search/duckduckgo-anomaly"), 1),
+    for (engine, html, tries) in [
+        (DuckDuckGo, "<main>Loading</main>", 2),
+        (DuckDuckGo, fixture!("search/duckduckgo-anomaly"), 1),
+        (Google, "<!--settled--><main>Unknown layout</main>", 1),
     ] {
         let reader = Filling(AtomicUsize::new(0), html);
         let result = HiddenPage {
             reader: &reader,
-            engine: DuckDuckGo,
+            engine,
         }
         .search(
             Request::new("example", Mode::Everything),
@@ -631,8 +407,177 @@ async fn only_an_unreadable_first_page_gets_a_second_chance() {
         assert_eq!(reader.0.load(Ordering::Relaxed), tries);
         if tries == 2 {
             assert_eq!(result.unwrap().hits().len(), 2);
+        } else if engine == Google {
+            assert!(matches!(result, Err(Error::Wall(Wall::Unreadable))));
         } else {
             assert!(matches!(result, Err(Error::Wall(Wall::Challenge))));
         }
     }
+}
+
+#[tokio::test]
+async fn session_navigation_is_neither_a_preview_nor_a_saved_address() {
+    use zephium_core::product::{CardId, Intent};
+    const HTML: &str = r#"<main>
+        <article><h2><a href="/goto?url=CAESfirst&amp;gsessionid=abc" data-result-site="Library" data-result-address="library.example › books">The complete collection of books</a></h2><p>All of them in one place.</p></article>
+        <article><h2><a href="/goto?url=CAESother" data-result-site="Library" data-result-address="library.example › editions">The complete collection of books</a></h2><p>All of them in one place.</p></article>
+        <article><h2><a href="/goto?url=CAESthird" data-result-direct="https://library.org/index">Index</a></h2></article>
+        <article><h2><a href="/goto?url=CAESpaid&amp;adurl=extra">Paid</a></h2></article>
+        <article><h2><a href="/aclk?url=CAESpaid">Advertisement</a></h2></article>
+        <article><h2><a href="/goto?url=CAESpaid" data-result-direct="https://www.googleadservices.com/aclk">Paid again</a></h2></article>
+    </main>"#;
+    let found = read(Google, HTML, Request::new("book", Mode::Everything))
+        .await
+        .unwrap();
+    assert_eq!(found.hits().len(), 3);
+    let sheet = Sheet::new(&found);
+    let coded = |p: &&zephium_search::Page| is_result_redirect(&p.url);
+    let entries: Vec<_> = sheet.pages.iter().filter(coded).collect();
+    // The other says the same words at the same place.
+    assert_eq!(entries.len(), 1);
+    let at = entries[0].at.as_ref().unwrap();
+    assert_eq!(at.as_str(), "https://library.example/");
+    let card = CardId::generate();
+    assert!(matches!(
+        found.keep(card, &[(&entries[0].id, None)]),
+        Err(Error::Refused)
+    ));
+    let Intent::SearchFinished { results, .. } = found.archive(card).unwrap() else {
+        panic!()
+    };
+    assert!(results.contains("library.org/index"));
+    assert!(!results.contains("CAES") && !results.contains("gsessionid"));
+}
+
+#[test]
+fn redirects_must_end_at_an_external_public_page() {
+    for unsafe_url in [
+        "file:///etc/hosts",
+        "https://user@example.com",
+        "https://localhost/",
+        "https://127.0.0.1/",
+        "https://www.google.com/goto?url=CAESagain",
+        "https://consent.google.com/m",
+        "https://www.google.com/aclk?url=https://example.com/",
+        "https://www.googleadservices.com/",
+        "https://example.com:8080/x",
+    ] {
+        assert!(result_destination(unsafe_url).is_none());
+    }
+    assert!(result_destination("https://www.rust-lang.org/learn#book").is_some());
+}
+
+/// A page the engine writes in a new way. Its rows are still found, and what
+/// stands on every one of them is not.
+struct Rewritten {
+    html: String,
+    noted: std::sync::Mutex<Vec<&'static str>>,
+}
+
+impl ResultsSource for Rewritten {
+    fn load(&self, url: url::Url) -> Reading<std::result::Result<ResultsPage, PageFailure>> {
+        let html = self.html.clone();
+        Box::pin(async move {
+            Ok(ResultsPage {
+                url,
+                html,
+                truncated: false,
+            })
+        })
+    }
+    fn misread(&self, what: &'static str) {
+        self.noted.lock().unwrap().push(what);
+    }
+}
+
+/// `rows` rows as the page is projected, `bad` of them without `lost`.
+fn projected(rows: usize, bad: usize, lost: &str) -> String {
+    let row = |i: usize| {
+        let gone = |what: &str| i < bad && lost == what;
+        let part = |what: &str, text: String| match gone(what) {
+            true => String::new(),
+            false => text,
+        };
+        format!(
+            r#"<article><h2><a href="/goto?url=CAES{i}x"{}{}{}>Harbour walk {i}</a></h2>{}</article>"#,
+            part("site", format!(" data-result-site=\"Shore {i}\"")),
+            part(
+                "address",
+                format!(" data-result-address=\"https://shore{i}.example.org › walk\"")
+            ),
+            if gone("page") {
+                " data-result-kind=\"video\""
+            } else {
+                ""
+            },
+            part(
+                "words",
+                format!("<p>Where path number {i} meets the water.</p>")
+            ),
+        )
+    };
+    format!("<main>{}</main>", (0..rows).map(row).collect::<String>())
+}
+
+async fn rewritten(html: String) -> (Result<Subject>, Vec<&'static str>) {
+    let reader = Rewritten {
+        html,
+        noted: Default::default(),
+    };
+    let found = HiddenPage {
+        engine: Google,
+        reader: &reader,
+    }
+    .search(
+        Request::new("harbour walk", Mode::Everything),
+        Access::Private,
+        |_| {},
+    )
+    .await;
+    (found, reader.noted.into_inner().unwrap())
+}
+
+async fn falls_back(lost: &str, note: &str) {
+    // On all of them, and on most of them.
+    for bad in [8, 5] {
+        let (found, noted) = rewritten(projected(8, bad, lost)).await;
+        assert!(
+            matches!(found, Err(Error::Wall(Wall::Unreadable))),
+            "{bad} rows without {lost}"
+        );
+        assert_eq!(noted, [note]);
+    }
+    // A few bare rows are how pages are.
+    let (found, noted) = rewritten(projected(8, 3, lost)).await;
+    assert_eq!(found.unwrap().hits().len(), 8, "{lost}");
+    assert!(noted.is_empty());
+}
+
+#[tokio::test]
+async fn a_page_read_without_its_passages_is_not_shown() {
+    falls_back("words", "Search page without passages").await;
+}
+
+#[tokio::test]
+async fn a_page_read_without_the_names_of_its_sites_is_not_shown() {
+    falls_back("site", "Search page without names").await;
+}
+
+#[tokio::test]
+async fn a_page_read_without_its_addresses_is_not_shown() {
+    falls_back("address", "Search page without addresses").await;
+}
+
+#[tokio::test]
+async fn a_page_read_without_its_list_is_not_shown() {
+    let (found, noted) = rewritten(projected(8, 8, "page")).await;
+    assert!(matches!(found, Err(Error::Wall(Wall::Unreadable))));
+    assert_eq!(noted, ["Search page without rows"]);
+}
+
+#[tokio::test]
+async fn a_page_with_two_rows_is_shown_as_it_is() {
+    let (found, noted) = rewritten(projected(2, 2, "words")).await;
+    assert_eq!(found.unwrap().hits().len(), 2);
+    assert!(noted.is_empty());
 }

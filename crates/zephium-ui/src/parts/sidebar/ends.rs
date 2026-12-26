@@ -1,14 +1,13 @@
-//! The space's name over the list, the person under it, and a workspace in
-//! the hand.
+//! The space's name over the list, and a workspace in the hand.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Context, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 
-use crate::material::{focus_ring, mix, Lit, Reach, Relief};
-use crate::parts::{Avatar, Face, Handler, Held, Name, Pointer, Touch, Typed};
+use crate::material::{focus_ring, Lit, Reach, Relief};
+use crate::parts::{Handler, Held, Name, Pointer, Touch, Typed};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{radius, size, space, text, ActiveLook, Depth};
 
@@ -35,7 +34,6 @@ impl Render for Ghost {
 #[derive(IntoElement)]
 pub(super) struct SpaceName {
     pub mark: Option<(Sign, u8)>,
-    pub narrow: bool,
     pub name: SharedString,
     pub open: bool,
     pub press: Option<Handler>,
@@ -56,16 +54,19 @@ impl RenderOnce for SpaceName {
         } else {
             0.
         };
-        let ink = mix(look.ink.tertiary, look.ink.primary, heat);
+        let ink = look.ink.primary;
         let label = SharedString::from(format!("Space: {}. Switch space", self.name));
         let el = div()
             .id(id)
             .relative()
             .flex()
             .items_center()
-            .gap(space::s2())
-            .h(size::control_s())
-            .step(text::small())
+            .gap(space::s6())
+            .h(size::control_m())
+            .px(space::s8())
+            .rounded(radius::groove())
+            .bg(look.fill.quiet.opacity(0.6 * heat))
+            .step(text::title())
             .text_color(ink)
             .whitespace_nowrap()
             .min_w_0()
@@ -79,91 +80,24 @@ impl RenderOnce for SpaceName {
                 };
                 el.child(Glyph::new(sign).size(size::icon_s()).color(tint))
             })
-            .when(!self.narrow, |el| {
-                el.child(div().min_w_0().child(Name::new(self.name)))
-            })
+            .child(div().min_w_0().child(Name::new(self.name)))
             .when(opens, |el| {
                 // Its arrows come with the pointer.
                 el.role(Role::Button).aria_label(label).child(
-                    div()
-                        .opacity(if self.narrow { 1. } else { heat })
-                        .child(Glyph::new(Sign::Unfold).size(size::icon_s()).color(ink)),
+                    div().opacity(heat).child(
+                        Glyph::new(Sign::Unfold)
+                            .size(size::icon_s())
+                            .color(look.ink.secondary),
+                    ),
                 )
             })
             .when(opens && touch.shows_focus(window), |el| {
-                el.child(focus_ring(radius::badge(), &look))
+                el.child(focus_ring(radius::groove(), &look))
             });
         if opens {
             touch.wire(el, self.press)
         } else {
             el
         }
-    }
-}
-
-/// The person whose profile this is.
-#[derive(IntoElement)]
-pub(super) struct PersonRow {
-    pub narrow: bool,
-    pub name: SharedString,
-    pub face: Face,
-    pub open: bool,
-    pub press: Option<Handler>,
-}
-
-impl RenderOnce for PersonRow {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
-        let held = Held {
-            pointer: self.open.then_some(Pointer::Over),
-            ..Held::default()
-        };
-        let id = ElementId::from("person");
-        let touch = Touch::new(&id, held, window, cx);
-        let warm = touch.warm(window, cx);
-        let tone = warm.tone(
-            gpui::transparent_black(),
-            look.fill.quiet.opacity(0.6),
-            look.fill.quiet_pressed,
-        );
-        let arrows = mix(look.ink.secondary, look.ink.primary, warm.heat);
-        let label = SharedString::from(format!("{}. Profile", self.name));
-        let el: gpui::Stateful<Div> = div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label)
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::s8())
-            .h(size::control_l())
-            .when(!self.narrow, |el| el.pl(space::s6()))
-            .when(self.narrow, |el| el.justify_center())
-            .rounded(radius::groove())
-            .bg(tone)
-            .child(Avatar::new(self.name.clone()).face(self.face))
-            .when(!self.narrow, |el| {
-                el.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .step(text::body())
-                        .text_color(look.ink.primary)
-                        .child(Name::new(self.name)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .justify_center()
-                        .w(size::control_m())
-                        .child(Glyph::new(Sign::Unfold).color(arrows)),
-                )
-            })
-            .when(touch.shows_focus(window), |el| {
-                el.child(focus_ring(radius::groove(), &look))
-            });
-        touch.wire(el, self.press)
     }
 }

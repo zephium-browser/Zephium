@@ -91,6 +91,9 @@ struct Index {
 }
 
 fn story(item: &Item) -> Option<String> {
+    if crate::is_result_redirect(&item.url) {
+        return None;
+    }
     if !matches!(item.kind, Kind::Web | Kind::News | Kind::Paper) {
         return None;
     }
@@ -122,6 +125,9 @@ pub struct Subject {
     pub(crate) entity: Option<Entity>,
     pub(crate) entity_at: usize,
     pub(crate) tiles: Vec<std::sync::Arc<PageTile>>,
+    pub(crate) stills: Vec<Still>,
+    pub(crate) answers: std::sync::Arc<[answers::Answer]>,
+    pub(crate) shown: std::sync::Arc<[Shown]>,
     hits: Vec<Hit>,
     index: Index,
     folded: bool,
@@ -141,6 +147,9 @@ impl Subject {
             entity: None,
             entity_at: 0,
             tiles: vec![],
+            stills: vec![],
+            answers: Default::default(),
+            shown: Default::default(),
             hits: vec![],
             index: Index::default(),
             folded: false,
@@ -152,6 +161,31 @@ impl Subject {
     }
     pub fn take_tiles(&mut self) -> Vec<std::sync::Arc<PageTile>> {
         std::mem::take(&mut self.tiles)
+    }
+    /// The pictures that came with the page itself.
+    pub fn take_stills(&mut self) -> Vec<Still> {
+        std::mem::take(&mut self.stills)
+    }
+    pub fn contains_action(&self, url: &url::Url) -> bool {
+        use answers::Answer;
+        self.hits()
+            .iter()
+            .flat_map(Hit::records)
+            .any(|r| r.item.url == *url)
+            || self.answers().iter().any(|answer| match answer {
+                Answer::Video(v) => v.url == *url,
+                Answer::TopStory(s) => s.url == *url,
+                Answer::Product(p) => p.offers.iter().any(|o| o.url == *url),
+                _ => false,
+            })
+    }
+
+    pub fn answers(&self) -> &[answers::Answer] {
+        &self.answers
+    }
+    /// The pictures the results page shows of what was searched for.
+    pub fn shown(&self) -> &[Shown] {
+        &self.shown
     }
     pub fn page_pictures(&self) -> impl Iterator<Item = &Url> {
         self.hits
@@ -172,6 +206,12 @@ impl Subject {
     pub fn hits(&self) -> &[Hit] {
         &self.hits
     }
+    /// It wants to know what happened, and not everything there is.
+    pub fn asks_for_news(&self) -> bool {
+        self.request.parts.is_empty()
+            && crate::sheet::asks(&self.request.query) == Some(crate::sheet::Asks::News)
+    }
+
     pub fn expected(&self) -> &[Kind] {
         &self.expected
     }
@@ -245,7 +285,7 @@ impl Subject {
         self.index.bytes = bytes;
         for mut r in records {
             r.item.clean_title();
-            r.item.text = r.item.text.filter(|t| !crate::detail::withheld(t));
+            r.item.text = r.item.text.filter(|t| !crate::words::withheld(t));
             let item = &r.item;
             let key_url = if item.kind == Kind::Image {
                 item.picture.as_ref().map_or(&item.url, |p| &p.url)
@@ -393,6 +433,9 @@ impl Subject {
                 .find(|r| r.item.id == *id)
                 .ok_or(Error::Invalid)?
                 .item;
+            if crate::is_result_redirect(&item.url) {
+                return Err(Error::Refused);
+            }
             batch.push((
                 Open::Page {
                     url: item.url.to_string(),
@@ -411,42 +454,17 @@ impl Subject {
     pub fn image_link(&self, id: &str) -> Result<Open> {
         let hit = self.find(id).ok_or(Error::Invalid)?;
         let item = &hit.first.item;
-        if item.kind != Kind::Image || item.id != id || item.picture.is_none() {
+        if crate::is_result_redirect(&item.url)
+            || item.kind != Kind::Image
+            || item.id != id
+            || item.picture.is_none()
+        {
             return Err(Error::Invalid);
         }
         Ok(Open::Page {
             url: item.url.to_string(),
             title: item.title.clone(),
         })
-    }
-
-    pub fn compare<'a>(&'a self, ids: &[&str]) -> Result<Vec<Row<'a>>> {
-        if ids.len() < 2 || ids.len() > self.hits.len() {
-            return Err(Error::Invalid);
-        }
-        let mut seen = HashSet::new();
-        let mut rows = BTreeMap::new();
-        for (column, id) in ids.iter().enumerate() {
-            let slot = *self.index.ids.get(*id).ok_or(Error::Invalid)?;
-            if !seen.insert(slot) {
-                return Err(Error::Invalid);
-            }
-            for record in self.hits[slot].records() {
-                for f in &record.item.facts {
-                    let Some(source) = &f.source else { continue };
-                    let name = normalized(&f.name);
-                    if (rows.len() + 1) * ids.len() > 65536 && !rows.contains_key(&name) {
-                        return Err(Error::Limit);
-                    }
-                    let row = rows.entry(name).or_insert_with(|| Row {
-                        name: &f.name,
-                        values: vec![None; ids.len()],
-                    });
-                    row.values[column].get_or_insert(Cell { fact: f, source });
-                }
-            }
-        }
-        Ok(rows.into_values().collect())
     }
 
     /// Session results have no persistable metadata beyond their title and URL.
@@ -456,6 +474,7 @@ impl Subject {
             .hits
             .iter()
             .flat_map(Hit::records)
+            .filter(|r| !crate::is_result_redirect(&r.item.url))
             .map(|r| match r.item.keep {
                 Keep::Always => Saved::Full(Box::new(r.clone())),
                 Keep::Session => Saved::Link {
@@ -544,16 +563,6 @@ impl Subject {
         subject.fold(true);
         Ok(subject)
     }
-}
-
-pub struct Row<'a> {
-    pub name: &'a str,
-    pub values: Vec<Option<Cell<'a>>>,
-}
-#[derive(Clone, Copy)]
-pub struct Cell<'a> {
-    pub fact: &'a Fact,
-    pub source: &'a Url,
 }
 
 #[derive(Serialize, Deserialize)]

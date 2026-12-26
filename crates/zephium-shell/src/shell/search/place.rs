@@ -1,31 +1,153 @@
-//! Puts what is known on the map: which things are shown, how high each is
-//! and where it stands. Anything that has to move glides there.
+//! Where everything of the column stands, and how it gets there: what has to
+//! move slides, and what is new comes in where it stays.
 
-use super::reads::Seen;
 use super::*;
 use gpui::App;
-use zephium_canvas::model::search::{self, Arm, Body, SearchMap, SearchPlan};
-use zephium_search::{Entry, Part};
-use zephium_ui::movement::arrival;
-use zephium_ui::parts::card::Hold;
-use zephium_ui::parts::found::{
-    Film, Line, Offer, Paper, PartRow, Product, Remark, Scale, Series, Source, Still, SubjectCard,
-    View, ViewKind,
+use url::Url;
+use zephium_canvas::model::search::{
+    self as model, Breadth, Cards, Group, Line, SheetPlace, SheetPlan,
 };
-use zephium_ui::parts::Handler;
-use zephium_ui::tokens::{motion, ActiveLook};
+use zephium_ui::movement::arrival;
+use zephium_ui::parts::found::{
+    width, Course, Mark, PageCard, Scale, Shelf, Span, Versus, VersusRow,
+};
+use zephium_ui::tokens::{motion, text, ActiveLook};
 
-/// How high a row of pictures may be, the least first.
-const ROWS: [f32; 5] = [104., 132., 168., 208., 250.];
-/// The most of one topic that is ever drawn.
-const MOST: usize = 40;
+/// How wide the page last opened from a search is beside its list, in a
+/// window with little room, and the least and most it is high.
+const PAGE: f32 = 840.;
+const PAGE_HIGH: (f32, f32) = (560., 1100.);
+/// What is seen over it: the end of what lies before.
+const OVER: f32 = 64.;
+/// One of the others, and each of them once their search is folded.
+const SEAT: Point = Point::new(112., 84.);
+const SEAT_GAP: f32 = 8.;
+/// A note has words, so it takes the place of two of them, and more under an
+/// open search.
+const NOTE: Point = Point::new(2. * SEAT.x + SEAT_GAP, 96.);
+const OPEN_NOTE: Point = Point::new(320., 168.);
+/// More than these lie on the last one.
+const SEATS: usize = 3;
+/// What the words of a folded search need beside them.
+const WORDS: f32 = 200.;
+/// How far the plain ground reaches beyond the words.
+const CLEAR: f32 = 48.;
+/// How many other times two sides met are told of.
+const MEETS: usize = 4;
+/// The line that stands for the days before.
+const EARLIER: f32 = 32.;
 
-pub(super) struct LaidArm {
-    pub topic: Topic,
-    /// Which of the branch's entries are shown.
-    pub slots: Vec<usize>,
-    pub hidden: usize,
-    pub open: bool,
+/// What stands beside the pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Beside {
+    About,
+    Offers,
+    Voices,
+    Clips,
+    Asks,
+}
+
+impl Beside {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::About => "About it",
+            Self::Offers => "Prices",
+            Self::Voices => "People say",
+            Self::Clips => "Videos",
+            Self::Asks => "People ask",
+        }
+    }
+    /// The pages it stands for, where it does.
+    pub fn pages(self, sheet: &Sheet) -> Option<&[zephium_search::Page]> {
+        match self {
+            Self::About => Some(&sheet.about_it),
+            Self::Voices => Some(&sheet.voices),
+            _ => None,
+        }
+    }
+    fn most(self) -> usize {
+        match self {
+            Self::Offers => 5,
+            Self::Voices | Self::Clips => 3,
+            Self::About | Self::Asks => 4,
+        }
+    }
+    fn all(sheet: &Sheet) -> Vec<(Self, usize)> {
+        // What others ask of a thing says nothing about it.
+        let asks = if sheet.thing { 0 } else { sheet.asks.len() };
+        [
+            (Self::About, sheet.about_it.len()),
+            (Self::Offers, sheet.offers.len()),
+            (Self::Voices, sheet.voices.len()),
+            (Self::Clips, sheet.clips.len()),
+            (Self::Asks, asks),
+        ]
+        .into_iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(kind, count)| (kind, count.min(kind.most())))
+        .collect()
+    }
+}
+
+/// What stands under the pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Below {
+    More(usize),
+    Fewer,
+    Again,
+    Engine,
+    Deeper,
+    /// It reads what was found and goes on from there.
+    Agent,
+    /// Beside another answer.
+    Compare,
+    Apart,
+    /// Written down with where it is from.
+    Note,
+    /// What can be done with this many that were chosen.
+    Together(usize),
+    Bookmark,
+    Leave,
+}
+
+impl Below {
+    fn key(self) -> &'static str {
+        match self {
+            // The same place takes them back.
+            Self::More(_) | Self::Fewer => "more",
+            Self::Again => "again",
+            Self::Engine => "engine",
+            Self::Deeper => "deeper",
+            Self::Agent => "agent",
+            Self::Compare | Self::Apart => "compare",
+            Self::Note => "note",
+            Self::Together(_) => "together",
+            Self::Bookmark => "bookmark",
+            Self::Leave => "leave",
+        }
+    }
+}
+
+/// Which pictures of a sheet get a place.
+#[derive(Default)]
+pub(super) struct Places {
+    /// By their place in the sheet.
+    pub band: Vec<usize>,
+    /// Their addresses, and the shape each is given.
+    pub order: Vec<(Url, f32)>,
+    /// How they are shaped is not known yet.
+    pub awaited: bool,
+}
+
+/// A search that is folded, as it lies in the column.
+pub(super) struct Folded {
+    /// Which of the trail.
+    pub at: usize,
+    /// The first search about the same thing, which it lies under.
+    pub follows: Option<usize>,
+    /// The other one that is told of in the same line.
+    pub twin: Option<usize>,
+    pub rect: Rect,
 }
 
 struct Glide {
@@ -33,25 +155,37 @@ struct Glide {
     from: HashMap<u64, Rect>,
 }
 
-// Persistence keys identify saved pages. Interaction identities distinguish
-// their occurrences, including the same address in several roles.
-#[derive(Hash, Eq, PartialEq)]
-enum Target {
-    Subject(Option<url::Url>),
-    Part(bool, url::Url),
-    Entry(Topic, String, Option<url::Url>),
-    More(Topic),
-    Earlier,
-    Past(usize),
-}
-
+/// Everything here is measured from the column's corner.
 #[derive(Default)]
 pub(super) struct Laid {
-    /// Around the subject, whose top left corner is the origin.
-    pub map: Arc<SearchMap>,
-    pub spots: Arc<[(Spot, u64)]>,
-    names: HashMap<(Target, usize), u64>,
-    pub arms: Vec<LaidArm>,
+    pub folded: Vec<Folded>,
+    /// The line for the days before, and how many searches it stands for.
+    pub earlier: Option<(Rect, usize)>,
+    /// The open search: its corner and what stands around that.
+    pub open: Option<(Point, SheetPlace)>,
+    pub sides: Vec<(Beside, usize)>,
+    pub below: Vec<Below>,
+    /// Two that stand beside each other, where they do.
+    pub halves: Option<super::pair::Halves>,
+    /// The pictures of the band by their place in the sheet, and after them
+    /// those that can stand in for one that does not come.
+    pub band: Vec<usize>,
+    /// The addresses of the same and the shape each place was given, so that
+    /// all of it stays as it was when more becomes known.
+    order: Vec<(Url, f32)>,
+    /// Pictures of the thing are on their way, and only they can tell how
+    /// each is shaped. Their place is kept as it will be.
+    pub awaited: bool,
+    /// Since when they are, and for which search.
+    since: Option<(u64, Instant)>,
+    /// The pictures that have a place, there or not.
+    pub kept: HashSet<Url>,
+    pub spots: Arc<[(Spot, u64, Rect)]>,
+    /// Where the cards of the searches and the pages opened from them lie.
+    seats: Vec<(CardId, Rect)>,
+    /// The page beside the list, and the result that leads to it.
+    pub main: Option<(CardId, u64)>,
+    height: f32,
     glide: Option<Glide>,
 }
 
@@ -63,643 +197,838 @@ impl Laid {
     }
 }
 
-/// A date's last word is its year.
-pub(super) fn year(when: &str) -> SharedString {
-    let last = when.rsplit(' ').next().unwrap_or_default();
-    if last.len() == 4 && last.bytes().all(|b| b.is_ascii_digit()) {
-        last.to_owned().into()
-    } else {
-        when.to_owned().into()
-    }
+/// What one of the searches is called for good, so its line can be followed
+/// from where it was.
+pub(super) fn row_key(row: &Row) -> u64 {
+    // Its card comes a moment after it.
+    key("search") ^ key(&row.search.query) ^ (row.time as u64)
 }
 
-fn height(topic: Topic, first: bool, bare: bool, e: &Entry, width: f32, cx: &App) -> f32 {
-    match topic {
-        // Without a picture the words take its room, and no more.
-        Topic::Views if first && bare => {
-            View::told(&e.title, e.text.as_deref().unwrap_or(""), width, cx)
-        }
-        Topic::Views if bare => View::bare(&e.title, e.text.is_some(), width, cx),
-        Topic::Views => {
-            let kind = if first { ViewKind::Lead } else { ViewKind::Row };
-            View::height(kind, &e.title, width, cx)
-        }
-        Topic::Discussions => Remark::height(e.text.as_deref().unwrap_or(&e.title), width, cx),
-        Topic::News | Topic::Filings => {
-            Line::height(&e.title, e.when.is_some(), e.source.is_some(), width, cx)
-        }
-        Topic::Money => Line::height(&e.title, e.when.is_some(), e.source.is_some(), width, cx),
-        Topic::Papers => Paper::height(&e.title, e.text.as_deref().unwrap_or(""), width, cx),
-        Topic::Videos if first && !bare => Film::height(width),
-        Topic::Shops | Topic::Picks | Topic::Leaders => Offer::HEIGHT,
-        Topic::Figures => Series::height(!first),
-        Topic::Videos | Topic::People | Topic::Companies | Topic::Related | Topic::Other
-            if bare =>
-        {
-            View::bare(&e.title, e.text.is_some(), width, cx)
-        }
-        Topic::Videos
-        | Topic::People
-        | Topic::Companies
-        | Topic::Related
-        | Topic::Other
-        | Topic::Products
-        | Topic::Pictures => View::height(ViewKind::Row, &e.title, width, cx),
-    }
+/// The room beside the column, where the hours stand.
+fn around() -> f32 {
+    zephium_ui::parts::found::MARGIN + model::PAD
+}
+
+/// The parts of a search that fill `room` across, with the hours beside them.
+pub(super) fn breadth(room: Point) -> Breadth {
+    let air = f32::from(zephium_ui::tokens::space::s12());
+    Breadth::of(room.x - around() - 2. * air)
+}
+
+fn within(corner: Point, r: Rect) -> Rect {
+    r.translated(corner)
 }
 
 impl SearchLayer {
-    pub(super) fn subject_key(&self) -> u64 {
-        let about = self.now.as_ref().map(|n| &n.story.about);
-        match about {
-            Some(a) => match (&a.id, &a.url) {
-                (Some(id), _) => key(id),
-                (None, Some(url)) => key(url.as_str()),
-                _ => key("subject"),
-            },
-            None => key("subject"),
+    /// How many pages stand there now.
+    fn pages_shown(&self, sheet: &Sheet) -> usize {
+        if self.now.as_ref().is_some_and(|n| n.more) {
+            sheet.pages.len()
+        } else {
+            sheet.first_pages()
         }
     }
 
-    pub(super) fn parts(&self) -> impl Iterator<Item = &Part> {
-        let about = self.now.iter().map(|n| &n.story.about);
-        about.flat_map(|a| a.parts.iter().chain(&a.places))
-    }
-
-    pub(super) fn entry(&self, arm: usize, i: usize) -> Option<&Entry> {
-        let laid = self.laid.arms.get(arm)?;
-        let branch = self.now.as_ref()?.story.branch(laid.topic)?;
-        branch.entries.get(*laid.slots.get(i)?)
-    }
-
-    /// What stands for the thing at `spot` wherever it moves to.
-    pub(super) fn spot_key(&self, spot: Spot) -> Option<u64> {
-        Some(match spot {
-            Spot::Subject => key("subject"),
-            Spot::Part(i) => key(self.parts().nth(i)?.url.as_str()),
-            Spot::Cell(arm, i) => key(&self.entry(arm, i)?.id),
-            Spot::More(arm) => key("more") ^ self.laid.arms.get(arm)?.topic as u64,
-            Spot::Past(i) => key("past") ^ i as u64,
-        })
-    }
-
-    pub(super) fn wall(&self) -> Option<&'static str> {
-        use zephium_search::Wall;
-        let State::Failed(Error::Wall(wall)) = self.now.as_ref()?.state else {
-            return None;
-        };
-        Some(match wall {
-            Wall::Challenge => "Your search engine needs to check that you’re human.",
-            Wall::Consent => "Your search engine needs your consent before showing results.",
-            Wall::LoginRequired => "Your search engine asks you to sign in.",
-            Wall::Denied => "Your search engine blocked this search.",
-            Wall::Unreadable => "Zephium couldn’t read the results. You can open them directly.",
-            Wall::NoResults => return None,
-        })
-    }
-
-    /// What the subject has to say for itself while there is nothing to see,
-    /// and what can be done about it.
-    fn state(&self) -> Option<(&'static str, bool)> {
-        let now = self.now.as_ref()?;
-        if let Some(wall) = self.wall() {
-            return Some((wall, false));
-        }
-        let found = now.subject.as_ref().map_or(0, |s| s.hits().len());
-        let says = now.story.about.text.is_some()
-            || found > 0 && self.subject().is_some_and(|s| s.engine().is_some());
-        Some(match now.state {
-            State::Queued => ("Waiting for another search to finish…", false),
-            State::Looking if !says => ("Looking…", false),
-            State::Slow if !says => (
-                "This takes longer than usual. What is here already can be opened.",
-                false,
-            ),
-            State::Failed(Error::Offline) if found == 0 => {
-                ("You’re offline. Connect and search again.", true)
-            }
-            State::Failed(Error::Invalid) if found == 0 => {
-                ("These words can’t be searched. Try fewer.", false)
-            }
-            State::Failed(_) if found == 0 => ("The search didn’t go through.", true),
-            State::Done if found == 0 => (
-                "Nothing found for these words. Try fewer, or other ones.",
-                false,
-            ),
-            _ => return None,
-        })
-    }
-
-    pub(super) fn query_only(&self) -> bool {
-        self.now.as_ref().is_some_and(|n| {
-            let about = &n.story.about;
-            n.subject.as_ref().is_some_and(|s| {
-                !s.hits().is_empty()
-                    && (s.engine().is_some() && about.url.is_none()
-                        || n.search.mode == Mode::Everything
-                            && !about.official
-                            && about.id.is_none()
-                            && about.text.is_none()
-                            && about.url.is_some()
-                            && n.story
-                                .branch(Topic::Views)
-                                .is_some_and(|b| b.entries.iter().any(|e| e.url == about.url)))
-            })
-        })
-    }
-
-    /// The subject as it is shown, at any scale.
-    pub(super) fn subject_card(
-        &self,
-        picture: Still,
-        press: Handler,
-        scale: Scale,
-        hold: Hold,
-        dark: bool,
-    ) -> Option<SubjectCard> {
-        let now = self.now.as_ref()?;
-        let about = &now.story.about;
-        let state = self.state();
-        let open = match (&state, &about.url) {
-            _ if self.wall().is_some() => Some(("Open search page".into(), press)),
-            (Some((_, true)), _) => Some(("Try again".into(), press)),
-            _ => None,
-        };
-        let found = now.subject.as_ref();
-        let end = match now.state {
-            State::Looking | State::Slow
-                if about.text.is_some() && !found.is_some_and(|s| s.engine().is_some()) =>
-            {
-                "still looking"
-            }
-            State::Failed(_) if found.is_some_and(|s| !s.hits().is_empty()) => "not complete",
-            _ => about.end.as_deref().unwrap_or_default(),
-        };
-        Some(SubjectCard {
-            name: about.name.clone().into(),
-            source: Source {
-                icon: about
-                    .url
-                    .as_ref()
-                    .and_then(|u| self.site_icon(u, about.icon.as_ref(), dark)),
-                name: about
-                    .url
-                    .as_ref()
-                    .and_then(|u| u.host_str())
-                    .map(|host| host.strip_prefix("www.").unwrap_or(host))
-                    .map(|host| match about.kind {
-                        Some(kind) if !kind.is_empty() => format!("{kind} · {host}"),
-                        _ => host.to_owned(),
-                    })
-                    .or_else(|| about.source.clone())
-                    .unwrap_or_default()
-                    .into(),
-                end: end.to_owned().into(),
-            },
-            words: about.text.clone().unwrap_or_default().into(),
-            facts: about
-                .facts
-                .iter()
-                .map(|(n, v)| (n.clone().into(), v.clone().into()))
-                .chain(
-                    self.reads
-                        .credit
-                        .iter()
-                        .filter(|_| matches!(self.subject_seen(), Seen::Ready(_)))
-                        .map(|(name, site)| ((*name).into(), site.clone().into())),
-                )
-                .collect(),
-            picture,
-            state: state.map(|(words, _)| words.into()),
-            open,
-            hold,
-            scale,
-        })
-    }
-
-    pub(super) fn subject_seen(&self) -> Seen {
+    fn below(&self) -> Vec<Below> {
         let Some(now) = &self.now else {
-            return Seen::None;
+            return Vec::new();
         };
-        let about = &now.story.about;
-        // Until the subject is known, no picture is its picture.
-        if about.url.is_none() && now.looking() {
-            return Seen::None;
+        if !self.picked.is_empty() {
+            return self.below_picked();
         }
-        self.reads
-            .look(key("subject"), about.waiting || now.media_pending)
-    }
-
-    pub(super) fn subject_picture(&self) -> Option<Arc<RenderImage>> {
-        match self.subject_seen() {
-            Seen::Ready(url) => Some(self.reads.ready(&url)?.0.clone()),
-            _ => None,
-        }
-    }
-
-    pub(super) fn entry_seen(&self, e: &Entry) -> Seen {
-        self.reads.look(key(&e.id), e.waiting)
-    }
-
-    /// Things without a price or a picture say no more than the shops do.
-    pub(super) fn worth_choosing(&self, goods: &[Entry]) -> bool {
-        goods.iter().any(|e| e.price.is_some()) || self.pictured(goods.iter())
-    }
-
-    /// Whether enough of these have a picture to keep room for one in each.
-    pub(super) fn pictured<'a>(&self, all: impl Iterator<Item = &'a Entry>) -> bool {
-        let (mut with, mut without) = (0, 0);
-        for e in all {
-            match self.entry_seen(e) {
-                Seen::None => without += 1,
-                _ => with += 1,
+        let mut out = Vec::new();
+        if let Some(sheet) = self.sheet() {
+            let hidden = sheet.pages.len() - self.pages_shown(sheet);
+            if hidden > 0 {
+                out.push(Below::More(hidden));
+            } else if now.more && sheet.pages.len() > sheet.first_pages() {
+                out.push(Below::Fewer);
             }
+        } else if matches!(now.state, State::Failed(_)) && self.wall().is_none() {
+            out.push(Below::Again);
         }
-        with > 0 && with >= without
-    }
-
-    fn ratio(&self, e: &Entry) -> f32 {
-        // The visible cut can have different proportions from the full-size original.
-        if let Seen::Ready(url) = self.entry_seen(e)
-            && self.reads.captured(&url)
-            && let Some((image, ..)) = self.reads.ready(&url)
+        if self.can_compare() {
+            out.push(Below::Compare);
+        }
+        if self.can_note() {
+            out.push(Below::Note);
+        }
+        if self.offers_agent
+            && now.state == State::Done
+            && self.card().is_some()
+            && self.sheet().is_some_and(|sheet| !sheet.pages.is_empty())
         {
-            return crate::media::aspect(image);
+            out.push(Below::Agent);
         }
-        let said = e
-            .pictures
-            .first()
-            .and_then(|p| Some(p.width? as f32 / p.height.filter(|h| *h > 0)? as f32));
-        said.or_else(|| match self.entry_seen(e) {
-            Seen::Ready(url) => Some(crate::media::aspect(self.reads.ready(&url)?.0)),
-            _ => None,
-        })
-        .unwrap_or(1.5)
+        if !now.looking() && self.engine_page().is_some() {
+            out.push(Below::Engine);
+        }
+        if self.can_deepen() {
+            out.push(Below::Deeper);
+        }
+        out
     }
 
-    /// Works out where everything stands now.
-    pub(super) fn lay(&mut self, cx: &mut Context<Self>) {
-        let Some(now) = &self.now else { return };
-        let mut before = self.here();
-        let mode = now.search.mode;
-        let subject_seen = self.subject_seen();
-        let mut arms = Vec::new();
-        let mut plans: Vec<Arm> = Vec::new();
-        let mut sides = now.sides.clone();
-        let mut ends = [0f32; 2];
-        let engine = self.subject().is_some_and(|s| s.engine().is_some());
-        let looking = now.looking() && !engine;
-        let needs = self.needs_height(cx);
-        let compact = self.query_only()
-            && !now.looking()
-            && !now.media_pending
-            && needs == 0.
-            && self.parts().next().is_none()
-            && !now
-                .story
-                .branch(Topic::Pictures)
-                .is_some_and(|b| b.entries.iter().any(|e| self.entry_seen(e) != Seen::None));
-        let column = search::column_width(compact, self.narrow);
-        // Pictures stand under what there is to read, so they wait for it.
-        let early = looking
-            && mode != Mode::Pictures
-            && !now
-                .story
-                .branches
-                .iter()
-                .any(|b| !b.topic.far() && !matches!(b.topic, Topic::Pictures | Topic::Other));
-        let viewport = self.canvas.read(cx).viewport().size;
-        let roomy = viewport.y > search::SUBJECT * 2.;
-        for branch in &now.story.branches {
-            let topic = branch.topic;
-            let sold = matches!(topic, Topic::Products | Topic::Picks | Topic::Shops);
-            // What the mode is for stands over the rest, so that waits for it.
-            let waits = match mode {
-                Mode::Shopping => looking && !sold,
-                Mode::Companies => !engine && now.story.about.waiting && topic != Topic::Leaders,
-                _ => topic == Topic::Pictures && early,
-            };
-            if waits {
-                continue;
-            }
-            let grid =
-                topic == Topic::Products || topic == Topic::Pictures && mode == Mode::Pictures;
-            // A picture that can't be had is not there at all.
-            let mut there: Vec<usize> = (0..branch.entries.len())
-                .filter(|i| {
-                    if topic != Topic::Pictures {
-                        return true;
-                    }
-                    self.entry_seen(&branch.entries[*i]) != Seen::None
-                })
-                .take(MOST)
-                .collect();
-            if there.is_empty() {
-                continue;
-            }
-            if topic == Topic::Products && !self.worth_choosing(&branch.entries) {
-                continue;
-            }
-            if sold {
-                there.sort_by_key(|i| !self.is_wanted(&branch.entries[*i]));
-            }
-            let open = now.unfolded.contains(&topic);
-            let first = match (mode, topic) {
-                (Mode::Pictures, Topic::Pictures) => 18,
-                (_, Topic::Videos) if roomy => topic.first() + 1,
-                (_, Topic::Views) if roomy && now.story.branches.len() <= 2 => topic.first() + 1,
-                _ => topic.first(),
-            };
-            // One more takes the room of the line that would hide it.
-            let shown = if topic == Topic::Other && !open {
-                0
-            } else if open || there.len() <= first + 1 {
-                there.len()
-            } else {
-                first
-            };
-            let hidden = there.len() - shown;
-            let slots: Vec<usize> = there.into_iter().take(shown).collect();
-            let entries = slots.iter().map(|i| &branch.entries[*i]);
-            let mut body = match topic {
-                Topic::Pictures => Body::Mosaic {
-                    ratios: entries.map(|e| self.ratio(e)).collect(),
-                    wish: if grid {
-                        ROWS[2]
-                    } else if roomy {
-                        ROWS[1]
-                    } else {
-                        ROWS[0]
-                    },
-                },
-                Topic::Products => Body::Tiles {
-                    across: match slots.len() {
-                        _ if self.narrow => 2,
-                        n @ 2..=3 => n,
-                        5 | 6 | 9 => 3,
-                        _ => 4,
-                    },
-                    height: Product::height(
-                        self.pictured(slots.iter().map(|i| &branch.entries[*i])),
-                        !self.narrow && slots.iter().all(|i| branch.entries[*i].short.is_some()),
-                    ),
-                    count: slots.len(),
-                },
-                Topic::Leaders if !self.narrow => Body::Tiles {
-                    across: 2,
-                    height: Offer::HEIGHT,
-                    count: slots.len(),
-                },
-                _ => Body::Rows(
-                    entries
-                        .enumerate()
-                        .map(|(i, e)| {
-                            let bare = topic != Topic::Videos && self.entry_seen(e) == Seen::None;
-                            height(topic, i == 0, bare, e, column, cx)
-                        })
-                        .collect(),
-                ),
-            };
-            // While another tab is loading, keep the space a photograph
-            // already had. Close all the gaps together when reads settle.
-            if now.media_pending
-                && let Body::Rows(rows) = &mut body
-                && let Some(i) = self.laid.arms.iter().position(|a| a.topic == topic)
-            {
-                for (height, old) in rows.iter_mut().zip(&self.laid.map.arms[i].cells) {
-                    *height = height.max(old.size.y);
-                }
-            }
-            let mut arm = Arm {
-                media: matches!(topic, Topic::Videos | Topic::Pictures),
-                far: topic.far() || mode == Mode::Shopping && topic == Topic::Views,
-                wide: grid,
-                body,
-                more: hidden > 0 || open,
-            };
-            let tall = search::arm_height(&arm);
-            if grid {
-                ends = [ends[0].max(ends[1]) + tall; 2];
-            } else if !self.narrow {
-                // Fit the gallery after the other branches. Keep the second
-                // column free for videos while their tab is on its way.
-                if topic == Topic::Pictures {
-                    arm.far = ends[1] < ends[0] && (ends[1] > 0. || !now.media_pending);
-                }
-                if engine || topic != Topic::Pictures {
-                    arm.far = *sides.entry(topic).or_insert(arm.far);
-                }
-                if mode == Mode::Everything && !now.centered.unwrap_or(false) {
-                    arm.far = false;
-                }
-                ends[usize::from(arm.far)] += tall;
-            }
-            plans.push(arm);
-            arms.push(LaidArm {
-                topic,
-                slots,
-                hidden,
-                open,
-            });
+    /// While some are chosen, only what can be done with them.
+    pub(super) fn below_picked(&self) -> Vec<Below> {
+        let mut out = vec![Below::Together(self.picked.len())];
+        if self.can_note() {
+            out.push(Below::Note);
         }
-        // A far branch is only far when something stands beside it.
-        if ends[0] == 0. && ends[1] > 0. {
-            for (arm, plan) in arms.iter().zip(&mut plans) {
-                plan.far = false;
-                sides.insert(arm.topic, false);
-            }
-            ends.swap(0, 1);
-        }
-        let still = match subject_seen {
-            Seen::None => Still::None,
-            _ => Still::Coming,
-        };
-        let idle: Handler = std::rc::Rc::new(|_, _| ());
-        let subject = if self.query_only() {
-            let step = zephium_ui::tokens::text::title();
-            let width = if compact {
-                search::QUESTION
-            } else {
-                search::SUBJECT
-            };
-            let lines = zephium_ui::parts::found::lines(&now.search.query, step, width, 3, cx);
-            f32::from(step.line) * lines as f32
-        } else {
-            self.subject_card(still, idle, Scale(1.), Hold::default(), true)
-                .map_or(1., |card| card.height(search::SUBJECT, cx))
-        };
-        let past = self.trail.len();
-        let shown = past.min(self.past_shown() + 1);
-        let centered = now.centered.unwrap_or(false);
-        let bottom = if mode == Mode::Everything && now.unfolded.is_empty() && self.room.y > 0. {
-            let columns = if !self.narrow && (centered || plans.iter().any(|a| a.far || a.wide)) {
-                2.
-            } else {
-                1.
-            };
-            let width = if compact {
-                search::QUESTION
-            } else {
-                search::SUBJECT
-            };
-            let zoom = (self.room.x / (width + columns * (column + search::GUTTER))).clamp(0.6, 1.);
-            let trail = if past > 0 { search::PAST_REACH } else { 0. };
-            Some((self.room.y / zoom - trail - 24.).max(0.))
-        } else {
-            None
-        };
-        let plan = SearchPlan {
-            bottom,
-            arriving: now.media_pending,
-            subject: if now.media_pending && !self.query_only() {
-                subject.max(self.laid.map.subject.size.y)
-            } else {
-                subject
-            },
-            compact,
-            centered,
-            local: now.story.about.parts.len(),
-            needs,
-            parts: self.parts().count(),
-            part: PartRow::HEIGHT,
-            arms: plans,
-            narrow: self.narrow,
-            past: shown,
-            listed: if self.listed && past > self.past_shown() + 1 {
-                past - self.past_shown()
-            } else {
-                0
-            },
-        };
-        let Some(map) = self.now.as_ref().and_then(|n| n.places.place(plan)) else {
+        out.extend([Below::Bookmark, Below::Leave]);
+        out
+    }
+
+    /// Its pages stand as cards around the thing.
+    pub(super) fn in_cards(&self) -> bool {
+        self.sheet().is_some_and(|sheet| sheet.thing) && !self.is_beside()
+    }
+
+    /// A page lies open beside the list.
+    pub(super) fn is_beside(&self) -> bool {
+        self.laid.main.is_some()
+    }
+
+    /// The page beside the list is laid out for its place there, and not made
+    /// smaller.
+    pub fn seated(&self) -> Option<(CardId, f32)> {
+        let (card, _) = self.laid.main?;
+        self.is_beside().then(|| (card, self.page_size().x))
+    }
+
+    /// The size of a page beside the list, so that both fill the window and
+    /// can be read.
+    fn page_size(&self) -> Point {
+        let (around, room) = (around() + model::SLIM + model::BESIDE, self.room);
+        let zoom = (room.x / (around + PAGE)).clamp(0.8, 1.);
+        let air = f32::from(zephium_ui::tokens::space::s24());
+        Point::new(
+            (room.x / zoom - around).max(PAGE_HIGH.0),
+            ((room.y - air) / zoom - OVER).clamp(PAGE_HIGH.0, PAGE_HIGH.1),
+        )
+    }
+
+    /// Pictures are what is searched for.
+    fn is_wall(&self) -> bool {
+        let now = self.now.as_ref();
+        now.is_some_and(|now| now.row.search.mode == Mode::Pictures)
+    }
+
+    /// Decides which pictures get a place: those that are there or coming.
+    fn keep_places(&mut self) {
+        let Some(sheet) = self.sheet().cloned() else {
+            self.laid.band.clear();
+            self.laid.order.clear();
+            self.laid.kept.clear();
             return;
         };
-        for (arm, place) in arms.iter_mut().zip(&map.arms) {
-            arm.hidden += arm.slots.len() - place.cells.len();
-            arm.slots.truncate(place.cells.len());
-        }
-        let changed = self.laid.map.bounds() != map.bounds() || self.laid.map.past != map.past;
+        let late = self.is_late();
+        let places = self.settle(&sheet, &self.laid.order, self.is_wall(), late);
+        let awaits = |p: &zephium_search::Picture| self.reads.awaits(&p.url);
+        let shots = sheet.shots.iter().map(|s| &s.picture);
+        let pages = sheet.pages.iter().filter_map(|p| p.picture.as_ref());
+        let clips = sheet.clips.iter().filter_map(|c| c.picture.as_ref());
+        let all = shots.chain(pages).chain(clips).filter(|p| awaits(p));
+        let kept = all.map(|p| p.url.clone()).collect();
+        self.laid.awaited = places.awaited;
+        self.laid.order = places.order;
+        self.laid.band = places.band;
+        self.laid.kept = kept;
+    }
 
-        // The looking card and the first result have different frames.
-        // Do not interpolate the result from the old camera's coordinates.
-        if engine && self.laid.arms.is_empty() && !arms.is_empty() {
-            before.remove(&key("subject"));
+    /// Pictures that say only now how they are shaped come too late. Their
+    /// place would move what is read already.
+    pub(super) fn is_late(&mut self) -> bool {
+        let Some(now) = &self.now else { return false };
+        let other = self.other_at().map(|i| row_key(&self.trail[i]));
+        let of = row_key(&now.row) ^ other.unwrap_or_default().rotate_left(3);
+        let since = self.laid.since.filter(|(there, _)| *there == of);
+        let since = since.unwrap_or_else(|| (of, Instant::now()));
+        self.laid.since = Some(since);
+        since.1.elapsed() >= zephium_ui::motion::SHAPES
+    }
+
+    /// Those that are there or coming, where they stood before.
+    pub(super) fn settle(
+        &self,
+        sheet: &Sheet,
+        stands: &[(Url, f32)],
+        is_wall: bool,
+        late: bool,
+    ) -> Places {
+        let awaits = |p: &zephium_search::Picture| self.reads.awaits(&p.url);
+        let band = (0..sheet.shots.len()).filter(|i| awaits(&sheet.shots[*i].picture));
+        let mut band: Vec<usize> = band.collect();
+        let stood = |i: &usize| {
+            let url = &sheet.shots[*i].picture.url;
+            stands.iter().position(|(u, _)| u == url)
+        };
+        let told = |i: &usize| {
+            let picture = &sheet.shots[*i].picture;
+            picture.width.is_some() || self.reads.still(&picture.url).is_some()
+        };
+        let mut awaited = false;
+        if is_wall || !sheet.thing {
+            // Each finds its place when it comes.
+        } else if band.iter().any(|i| stood(i).is_some()) {
+            // Where they stand is decided, and one that comes later is not
+            // pressed between them.
+            band.retain(|i| stood(i).is_some());
+        } else {
+            awaited = !late && !band.iter().all(told);
+            band.retain(|i| !awaited && told(i));
         }
-        self.laid.map = map;
-        if changed {
-            cx.emit(LaidOut);
-        }
-        self.laid.arms = arms;
-        self.name_spots();
-        self.laid.glide = None;
-        let after = self.here();
-        let moves = after
+        band.sort_by_key(|i| stood(i).unwrap_or(usize::MAX));
+        let shape = |i: &usize| {
+            let picture = &sheet.shots[*i].picture;
+            match (stood(i), picture.width, picture.height) {
+                (Some(at), ..) => stands[at].1,
+                (_, Some(w), Some(h)) if w > 0 && h > 0 => w as f32 / h as f32,
+                // One that is there tells it itself. An engine's own small
+                // pictures are square.
+                _ => self
+                    .reads
+                    .still(&picture.url)
+                    .map_or(1., |image| crate::media::aspect(&image)),
+            }
+        };
+        let order = band
             .iter()
-            .any(|(k, r)| before.get(k).is_some_and(|b| b != r));
-        if moves && !cx.look().reduce_motion {
+            .map(|i| (sheet.shots[*i].picture.url.clone(), shape(i)))
+            .collect();
+        Places {
+            band,
+            order,
+            awaited,
+        }
+    }
+
+    /// The picture at `url` does not come. Another one takes its place in the
+    /// band, where there is another. Its place closes only while nobody has
+    /// begun to look around.
+    pub(super) fn lacks(&mut self, url: &Url, cx: &mut Context<Self>) {
+        if self.laid.awaited {
+            return self.lay(cx);
+        }
+        if let Some(halves) = &mut self.laid.halves {
+            let mut is_seen = false;
+            for order in &mut halves.order {
+                let before = order.len();
+                order.retain(|(there, _)| there != url);
+                is_seen |= order.len() < before;
+            }
+            if is_seen {
+                self.lay(cx);
+            }
+            return;
+        }
+        let Some(sheet) = self.sheet().cloned() else {
+            return;
+        };
+        let is = |i: &usize| sheet.shots[*i].picture.url == *url;
+        let shown = self.laid.open.as_ref().map_or(0, |(_, p)| p.shots.len());
+        if let Some(at) = self.laid.band.iter().position(is) {
+            let spare = self.laid.band.len() > shown.max(at + 1);
+            if at >= shown || spare {
+                // The next one behind the row stands in.
+                let last = if at < shown { shown } else { at };
+                self.laid.band.swap(at, last);
+                self.laid.band.remove(last);
+                let (other, _) = self.laid.order.remove(last);
+                if let Some((stood, _)) = self.laid.order.get_mut(at).filter(|_| at < last) {
+                    *stood = other;
+                }
+                self.laid.kept.remove(url);
+                self.name_spots();
+                cx.notify();
+                return;
+            }
+        }
+        if self.laid.kept.contains(url) && self.now.as_ref().is_some_and(|now| !now.touched) {
+            if let Some(at) = self.laid.band.iter().position(is) {
+                if self.is_wall() {
+                    self.close(at);
+                } else {
+                    self.laid.order.remove(at);
+                }
+            }
+            self.lay(cx);
+        }
+        cx.notify();
+    }
+
+    /// The others in its row share the place of a picture that does not come,
+    /// so the row is as high and as wide as it was and nothing under it moves.
+    fn close(&mut self, at: usize) {
+        let Some((_, place)) = &self.laid.open else {
+            return;
+        };
+        let Some(lost) = place.shots.get(at).copied() else {
+            return;
+        };
+        let row = |r: &Rect| r.origin.y == lost.origin.y;
+        let ends = place.shots.iter().filter(|r| row(r)).map(|r| r.end().x);
+        if ends.fold(0., f32::max) < self.breadth.whole - 1. {
+            return;
+        }
+        let others = || (0..place.shots.len()).filter(|i| *i != at && row(&place.shots[*i]));
+        let wide: f32 = others().map(|i| place.shots[i].size.x).sum();
+        for i in others() {
+            self.laid.order[i].1 *= (wide + lost.size.x + model::NEAR) / wide;
+        }
+    }
+
+    fn plan(&self, beside: bool, cx: &App) -> SheetPlan {
+        let (one, still) = (Scale(1.), Shelf::default());
+        let Breadth {
+            whole, list, side, ..
+        } = self.breadth;
+        let mut plan = SheetPlan {
+            breadth: self.breadth,
+            name: self
+                .head(still, one)
+                .map_or(0., |head| head.height(whole, cx)),
+            foot: self
+                .laid
+                .below
+                .iter()
+                .map(|below| self.foot(*below, still, one).width(cx))
+                .collect(),
+            ..SheetPlan::default()
+        };
+        if beside {
+            plan.beside = self.page_size();
+        }
+        let Some(sheet) = self.sheet() else {
+            return plan;
+        };
+        let told = if beside { model::SLIM } else { list };
+        let known = if beside || self.breadth.is_one() {
+            told
+        } else {
+            side
+        };
+        if let Some(weather) = &sheet.weather {
+            plan.course = self.course(one).map_or(0., |_| Course::HEIGHT);
+            plan.days = Group {
+                rows: vec![Span::HEIGHT; weather.days.len()],
+            };
+            if let Some(head) = self.head(still, one).filter(|_| !beside) {
+                let marks = self.marks(one).into_iter();
+                plan.marks = marks.map(|mark| mark.width(cx)).collect();
+                plan.level = head.level() - Mark::HEIGHT / 2. - 4.;
+                plan.named = head.answered(cx).max(width(&sheet.name, text::title(), cx));
+            }
+        }
+        if let Some(others) = sheet.meets.len().checked_sub(1) {
+            plan.course = Versus::height();
+            plan.days = Group {
+                rows: vec![VersusRow::HEIGHT; others.min(MEETS)],
+            };
+        }
+        plan.facts = self.facts(one).map_or(0., |f| f.height(known, cx));
+        plan.words = self.told(one).map_or(0., |words| words.height(told, cx));
+        plan.shots = self.laid.order.iter().map(|(_, shape)| *shape).collect();
+        let large = |i: &&usize| sheet.shots.get(**i).is_some_and(|s| !s.is_small());
+        plan.large = self.laid.band.iter().take_while(large).count();
+        plan.wall = self.is_wall();
+        plan.awaited = self.laid.awaited;
+        plan.own = sheet.official;
+        let way = |j| self.way(j, still, one).width(cx);
+        plan.jumps = sheet.jumps.iter().map(way).collect();
+        let missing = sheet
+            .wants_town
+            .then(|| Self::missing(still, one).width(cx));
+        plan.jumps.extend(missing);
+        plan.all_jumps = self.now.as_ref().is_some_and(|now| now.ways);
+        plan.rest = Self::rest(8, still, one).width(cx);
+        let shown = &sheet.pages[..self.pages_shown(sheet)];
+        // Beside an open page there is only room for a list.
+        if sheet.thing && !beside {
+            let own = self.own_way(sheet, still, one);
+            let first = sheet.first_pages().saturating_sub(sheet.apart());
+            let (across, wide) = self.breadth.cards(first);
+            // The way to its own page and the one that tells what it is stand
+            // over the cards.
+            let over = usize::from(own.is_some()) + usize::from(sheet.tells);
+            let (over, cards) = shown.split_at(over.min(shown.len()));
+            let tells = |(i, page): (usize, &zephium_search::Page)| match self.tells(sheet, i) {
+                true => self.teller(page, None, still, one).height(list, cx),
+                false => 0.,
+            };
+            plan.pages = over.iter().enumerate().map(tells).collect();
+            let card = |page| self.page_card(page, None, still, one);
+            for row in cards.chunks(across) {
+                let row: Vec<PageCard> = row.iter().map(card).collect();
+                let high = PageCard::row(&row, wide, cx);
+                plan.pages.extend(row.iter().map(|_| high));
+            }
+            plan.cards = Some(Cards {
+                first,
+                own: own.map_or(0., |way| way.width(cx)),
+                tells: sheet.tells,
+            });
+            let mark = |m: Mark| m.width(cx);
+            plan.marks = self.marks(one).into_iter().map(mark).collect();
+            let icon = 60.;
+            plan.named = icon + width(&sheet.name, text::display(), cx);
+        } else {
+            let row = |(i, page): (usize, &zephium_search::Page)| {
+                let picture = self.picture(page.picture.as_ref());
+                let row = self.page_row(i, page, None, picture, still, one);
+                row.height(list, cx)
+            };
+            plan.pages = shown.iter().enumerate().map(row).collect();
+        }
+        let side = match plan.cards {
+            Some(_) => self.breadth.column(self.laid.sides.len()),
+            None => side,
+        };
+        plan.side = self
+            .laid
+            .sides
+            .iter()
+            .map(|(kind, count)| Group {
+                rows: (0..*count)
+                    .filter_map(|i| match kind {
+                        Beside::Clips => {
+                            let clip = sheet.clips.get(i)?;
+                            let picture = self.picture(clip.picture.as_ref());
+                            Some(Self::clip_row(clip, picture, still, one).height(side, cx))
+                        }
+                        Beside::Voices | Beside::About => {
+                            let row = Self::voice_row(kind.pages(sheet)?.get(i)?, still, one);
+                            Some(row.height(side, cx))
+                        }
+                        _ => Some(Self::short(sheet, *kind, i, still, one)?.height(side, cx)),
+                    })
+                    .collect(),
+            })
+            .collect();
+        plan
+    }
+
+    /// The words of the search that others lie under.
+    pub(super) fn query_of(&self, first: usize) -> Option<&str> {
+        let row = match self.trail.get(first) {
+            Some(row) => row,
+            None => &self.now.as_ref()?.row,
+        };
+        Some(&row.search.query)
+    }
+
+    /// Every search in the order it lies in, each with the first one about
+    /// the same thing. The open one is numbered after the trail.
+    fn in_order(&self) -> Vec<(usize, Option<usize>)> {
+        let open = self.trail.len();
+        let mut all: Vec<(i64, usize, &Row)> = self
+            .trail
+            .iter()
+            .enumerate()
+            .map(|(i, row)| (row.time, i, row))
+            .collect();
+        if let Some(now) = &self.now {
+            all.push((now.row.time, open, &now.row));
+        }
+        all.sort_by_key(|(time, i, _)| (*time, *i));
+        let run = |i: usize| i == open && self.now.as_ref().is_some_and(|n| n.run);
+        let mut groups: Vec<(&Row, Vec<usize>)> = Vec::new();
+        for (_, i, row) in all {
+            let kin = groups.iter_mut().find(|(first, _)| {
+                !run(i)
+                    && first.search.mode == row.search.mode
+                    && zephium_search::alike(&first.search.query, &row.search.query)
+            });
+            match kin {
+                Some((_, rows)) => rows.push(i),
+                None => groups.push((row, vec![i])),
+            }
+        }
+        groups
+            .into_iter()
+            .flat_map(|(_, rows)| {
+                let first = rows[0];
+                rows.into_iter()
+                    .map(move |i| (i, (i != first).then_some(first)))
+            })
+            .collect()
+    }
+
+    /// Lays everything out for what is known now. Whatever was there before
+    /// and stands elsewhere slides.
+    pub(super) fn lay(&mut self, cx: &mut Context<Self>) {
+        let before = self.here();
+        self.lay_from(before, cx);
+    }
+
+    pub(super) fn lay_from(&mut self, before: HashMap<u64, Rect>, cx: &mut Context<Self>) {
+        let open_at = self.trail.len();
+        let today = rows::today();
+        let width = self.breadth.whole;
+        // An answer stands alone until its pages are asked for.
+        let more = self.now.as_ref().is_some_and(|n| n.more);
+        let sheet = self.sheet().filter(|s| more || s.first_pages() > 0);
+        self.laid.sides = sheet.map_or_else(Vec::new, |sheet| Beside::all(sheet));
+        let is_both = self.both().is_some();
+        if is_both {
+            self.laid.sides.clear();
+            self.laid.band.clear();
+            self.laid.order.clear();
+            self.laid.below = self.below_both();
+        } else {
+            self.laid.halves = None;
+            self.laid.below = self.below();
+            self.keep_places();
+        }
+        let main = self
+            .now
+            .as_ref()
+            .filter(|_| !self.breadth.is_one() && !is_both)
+            .and_then(|n| {
+                let pages = || self.opened_from(&n.row).filter(|p| !p.placed);
+                let front = pages().find(|p| Some(p.card) == self.front);
+                front.or_else(|| pages().next())
+            })
+            .map(|p| (p.card, p.key));
+        self.laid.main = main;
+        let main = main.map(|(card, _)| card);
+        let mut place = match is_both {
+            true => self.lay_both(cx),
+            false => self
+                .now
+                .as_ref()
+                .map(|_| model::sheet(&self.plan(main.is_some(), cx))),
+        };
+        let open = self.now.iter().map(|now| &now.row);
+        let open = open.chain(self.other_at().and_then(|i| self.trail.get(i)));
+        let note = open.clone().find_map(|row| self.note_of(row));
+        let pages = open.flat_map(|row| self.opened_from(row));
+        let pages = pages.filter(|p| !p.placed).map(|p| p.card);
+        let others: Vec<CardId> = pages.filter(|c| Some(*c) != main).collect();
+        // The other pages lie under it, small.
+        let under = place.as_mut().map_or(Point::default(), |place| {
+            let under = match main {
+                Some(_) => Point::new(place.beside.origin.x, place.beside.end().y + 2. * SEAT_GAP),
+                None => Point::new(0., place.size.y + 2. * SEAT_GAP),
+            };
+            let high = match note {
+                Some(_) => OPEN_NOTE.y,
+                None if others.is_empty() => return under,
+                None => SEAT.y,
+            };
+            place.size.y = place.size.y.max(under.y + high);
+            under
+        });
+
+        // What was only looked at on an earlier day shares one line. What
+        // was opened then still lies there.
+        let mut order = self.in_order();
+        order.retain(|(i, _)| !self.is_told_of(*i));
+        for (i, first) in &mut order {
+            // It lies under nothing that is told of elsewhere.
+            if first.is_some_and(|first| self.is_told_of(first)) || self.twin(*i).is_some() {
+                *first = None;
+            }
+        }
+        let old = |i: usize| {
+            self.trail
+                .get(i)
+                .is_some_and(|row| row.is_before(today) && !self.has_opened(row))
+        };
+        let hidden: HashSet<usize> = order
+            .iter()
+            .filter(|(i, _)| {
+                // Nothing that something newer lies under.
+                old(*i)
+                    && order
+                        .iter()
+                        .all(|(other, first)| *first != Some(*i) || old(*other))
+            })
+            .map(|(i, _)| *i)
+            .collect();
+        let count = hidden.len();
+        let shown: Vec<(usize, Option<usize>)> = order
+            .into_iter()
+            .filter(|(i, _)| self.earlier || !hidden.contains(i))
+            .collect();
+        let mut lines = Vec::new();
+        if count > 0 {
+            lines.push(Line {
+                height: EARLIER,
+                open: false,
+                follows: false,
+            });
+        }
+        for &(i, follows) in &shown {
+            let height = if i == open_at {
+                place.as_ref().map_or(0., |p| p.size.y)
+            } else {
+                self.strip(i, follows, Scale(1.))
+                    .map_or(0., |strip| strip.height())
+            };
+            lines.push(Line {
+                height,
+                open: i == open_at,
+                follows: follows.is_some(),
+            });
+        }
+        let taken: Vec<Rect> = self
+            .taken
+            .iter()
+            .map(|r| r.translated(Point::default() - self.origin))
+            .collect();
+        let mut tops = model::stack(&lines, width, &taken).into_iter();
+        self.laid.earlier = (count > 0).then(|| {
+            let top = tops.next().unwrap_or_default();
+            (Rect::new(-model::PAD, top, 320., EARLIER), count)
+        });
+        self.laid.folded.clear();
+        self.laid.open = None;
+        self.laid.seats.clear();
+        let mut heights = lines[usize::from(count > 0)..].iter().map(|l| l.height);
+        for (i, follows) in shown {
+            let top = tops.next().unwrap_or_default();
+            let height = heights.next().unwrap_or_default();
+            if i == open_at {
+                if let Some(place) = place.clone() {
+                    self.laid.open = Some((Point::new(0., top), place));
+                }
+                continue;
+            }
+            let rect = Rect::new(-model::PAD, top, width + 2. * model::PAD, height);
+            // On the side where they lay open.
+            let left = width - self.seats_width();
+            let twin = self.twin(i);
+            let rows = || {
+                let rows = [Some(i), twin].into_iter().flatten();
+                rows.map(|i| &self.trail[i])
+            };
+            let y = top + (height - SEAT.y) / 2.;
+            let note = rows().find_map(|row| self.note_of(row));
+            let pages = rows().flat_map(|row| self.opened_from(row));
+            let pages: Vec<_> = pages.filter(|p| !p.placed).map(|p| p.card).collect();
+            // With little room and a page beside it a note has one place.
+            let most = self.seats_there();
+            let wide = if most == SEATS || pages.is_empty() {
+                2
+            } else {
+                1
+            };
+            let from = note.map_or(0, |_| wide);
+            let pages = pages.into_iter().enumerate().map(|(n, card)| {
+                let x = left + (SEAT.x + SEAT_GAP) * (from + n).min(most - 1) as f32;
+                (card, Rect::new(x, y, SEAT.x, SEAT.y))
+            });
+            let size = if wide == 2 { NOTE } else { SEAT };
+            let note = note.map(|card| (card, Rect::new(left, y, size.x, size.y)));
+            let seats: Vec<(CardId, Rect)> = note.into_iter().chain(pages).collect();
+            self.laid.seats.extend(seats);
+            self.laid.folded.push(Folded {
+                at: i,
+                follows,
+                twin,
+                rect,
+            });
+        }
+        if let Some((corner, place)) = &self.laid.open {
+            let main = main.map(|main| (main, within(*corner, place.beside)));
+            let first = note.map_or(under.x, |_| under.x + OPEN_NOTE.x + 2. * SEAT_GAP);
+            let note = note.map(|card| {
+                let at = Rect::new(under.x, under.y, OPEN_NOTE.x, OPEN_NOTE.y);
+                (card, within(*corner, at))
+            });
+            let small = others.into_iter().enumerate().map(|(n, card)| {
+                let x = first + (SEAT.x + SEAT_GAP) * n as f32;
+                (card, within(*corner, Rect::new(x, under.y, SEAT.x, SEAT.y)))
+            });
+            let seats = main.into_iter().chain(note).chain(small);
+            self.laid.seats.extend(seats);
+        }
+        self.seat_searches();
+        let at = |r: &Rect| r.end().y;
+        self.laid.height = self
+            .laid
+            .folded
+            .iter()
+            .map(|f| at(&f.rect))
+            .chain(
+                self.laid
+                    .open
+                    .iter()
+                    .map(|(corner, place)| corner.y + place.size.y),
+            )
+            .chain(self.laid.earlier.iter().map(|(r, _)| at(r)))
+            .fold(0., f32::max);
+        self.name_spots();
+        let there: HashMap<u64, Rect> = self
+            .laid
+            .spots
+            .iter()
+            .map(|(_, id, rect)| (*id, *rect))
+            .collect();
+        let moved = before
+            .iter()
+            .any(|(id, from)| there.get(id).is_some_and(|to| to != from));
+        if moved && !cx.look().reduce_motion {
             self.laid.glide = Some(Glide {
                 at: Instant::now(),
                 from: before,
             });
         }
-        let seen = Instant::now();
-        let keys: Vec<u64> = after.into_keys().collect();
-        if let Some(now) = &mut self.now {
-            now.sides = sides;
-            for key in keys {
-                now.born.entry(key).or_insert(seen);
-            }
-        }
+        cx.emit(LaidOut);
         cx.notify();
     }
 
-    pub(super) fn spots(&self) -> impl Iterator<Item = Spot> + use<> {
-        let spots = self.laid.spots.clone();
-        (0..spots.len()).map(move |i| spots[i].0)
+    /// The cards of the searches lie where their lines are.
+    fn seat_searches(&mut self) {
+        let folded = self.laid.folded.iter().flat_map(|f| {
+            let rows = [Some(f.at), f.twin].into_iter().flatten();
+            rows.map(|i| (&self.trail[i], f.rect))
+        });
+        let other = self.other_at().map(|i| &self.trail[i]);
+        let open = self.laid.open.iter().zip(&self.now);
+        let open = open.flat_map(|((corner, place), now)| {
+            let all = Rect::new(0., 0., place.size.x, place.size.y);
+            let all = within(*corner, all);
+            let rows = std::iter::once(&now.row).chain(other);
+            rows.map(move |row| (row, all))
+        });
+        let shown: Vec<(CardId, Rect)> = folded
+            .chain(open)
+            .flat_map(|(row, r)| row.cards.iter().map(move |card| (*card, r)))
+            .collect();
+        let line = self.laid.earlier.map(|(r, _)| r).into_iter();
+        let hidden = line.flat_map(|r| {
+            let cards = self.trail.iter().flat_map(|row| &row.cards);
+            let there = |card: &CardId| shown.iter().any(|(c, _)| c == card);
+            let away = cards.filter(move |c| !there(c));
+            away.map(move |c| (*c, r)).collect::<Vec<_>>()
+        });
+        let hidden: Vec<(CardId, Rect)> = hidden.collect();
+        self.laid.seats.extend(shown);
+        self.laid.seats.extend(hidden);
     }
 
-    fn target(&self, spot: Spot) -> Option<Target> {
-        let about = &self.now.as_ref()?.story.about;
-        Some(match spot {
-            Spot::Subject => Target::Subject(about.url.clone()),
-            Spot::Part(i) => Target::Part(i >= about.parts.len(), self.parts().nth(i)?.url.clone()),
-            Spot::Cell(a, i) => {
-                let entry = self.entry(a, i)?;
-                Target::Entry(self.laid.arms[a].topic, entry.id.clone(), entry.url.clone())
-            }
-            Spot::More(a) => Target::More(self.laid.arms.get(a)?.topic),
-            Spot::Past(i) => {
-                let shown = self.past_shown();
-                if self.trail.len() > shown + 1 && i == shown {
-                    Target::Earlier
-                } else {
-                    Target::Past(if i > shown { i - 1 } else { i })
-                }
-            }
-        })
-    }
-
-    fn name_spots(&mut self) {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let mut previous = std::mem::take(&mut self.laid.names);
-        let mut spots = Vec::new();
-        for spot in Self::map_spots(&self.laid.map) {
-            let Some(target) = self.target(spot) else {
-                continue;
-            };
-            let mut occurrence = (target, 0);
-            while self.laid.names.contains_key(&occurrence) {
-                occurrence.1 += 1;
-            }
-            let id = previous
-                .remove(&occurrence)
-                .unwrap_or_else(|| NEXT.fetch_add(1, Ordering::Relaxed));
-            self.laid.names.insert(occurrence, id);
-            spots.push((spot, id));
+    /// How much of the end of a folded search its pages take.
+    pub(super) fn seats_width(&self) -> f32 {
+        let most = self.seats_there();
+        let least = most as f32 * (SEAT.x + SEAT_GAP) - SEAT_GAP;
+        if most == SEATS {
+            self.breadth.side.max(least)
+        } else {
+            least
         }
-        self.laid.spots = spots.into();
     }
 
-    fn map_spots(map: &SearchMap) -> Vec<Spot> {
-        let mut out = vec![Spot::Subject];
-        out.extend((0..map.parts.len()).map(Spot::Part));
-        out.extend((0..map.past.len()).map(Spot::Past));
-        for (a, arm) in map.arms.iter().enumerate() {
-            out.extend((0..arm.cells.len()).map(|i| Spot::Cell(a, i)));
-            out.extend(arm.more.map(|_| Spot::More(a)));
-        }
-        out
+    /// How many of them stand beside each other there.
+    fn seats_there(&self) -> usize {
+        let room = self.breadth.whole - WORDS + SEAT_GAP;
+        ((room / (SEAT.x + SEAT_GAP)) as usize).clamp(2, SEATS)
     }
 
-    fn here(&self) -> HashMap<u64, Rect> {
-        self.spots()
-            .filter_map(|spot| Some((self.spot_key(spot)?, self.rect(spot)?)))
-            // Nothing comes from where nothing was.
-            .filter(|(_, rect)| rect.size.x > 0.)
-            .chain(
-                (0..self.laid.arms.len()).filter_map(|a| Some((self.head_key(a)?, self.head(a)?))),
-            )
+    /// Where the ground of the canvas is plain, so that nothing stands between
+    /// the letters.
+    pub(in crate::shell) fn clearing(&self) -> Option<Rect> {
+        let width = self.breadth.whole;
+        let margin = around();
+        let all = Rect::new(-margin, 0., margin + width + model::PAD, self.laid.height);
+        self.is_shown()
+            .then(|| self.world(all.expand(Point::new(CLEAR, CLEAR))))
+    }
+
+    /// Where each search and each page opened from one is on the canvas.
+    pub(in crate::shell) fn seats(&self) -> Vec<(CardId, Rect)> {
+        self.laid
+            .seats
+            .iter()
+            .map(|(card, r)| (*card, self.world(*r)))
             .collect()
     }
 
-    fn head_key(&self, arm: usize) -> Option<u64> {
-        Some(key("head") ^ self.laid.arms.get(arm)?.topic as u64)
+    fn name_spots(&mut self) {
+        let mut out: Vec<(Spot, u64, Rect)> = Vec::new();
+        // Two searches number what they found alike.
+        let open = self.now.as_ref().map_or(0, |now| row_key(&now.row));
+        let salted =
+            |kind: &str, id: &str| open.rotate_left(21) ^ key(kind) ^ key(id).rotate_left(7);
+        if let Some((rect, _)) = self.laid.earlier {
+            out.push((Spot::Past(self.trail.len()), key("earlier"), rect));
+        }
+        for folded in &self.laid.folded {
+            let row = &self.trail[folded.at];
+            out.push((Spot::Past(folded.at), row_key(row), folded.rect));
+        }
+        if let (Some((corner, place)), Some(_)) = (&self.laid.open, self.both()) {
+            let all = self.name_both().into_iter();
+            out.extend(all.map(|(spot, id, r)| (spot, id, within(*corner, r))));
+            for (i, (below, r)) in self.laid.below.iter().zip(&place.foot).enumerate() {
+                let id = salted("foot", below.key());
+                out.push((Spot::Foot(i), id, within(*corner, *r)));
+            }
+        } else if let (Some((corner, place)), Some(now)) = (&self.laid.open, &self.now) {
+            let here = |r: &Rect| within(*corner, *r);
+            let sheet = &now.row.sheet;
+            out.push((Spot::Name, row_key(&now.row), here(&place.name)));
+            for ((n, &i), r) in self.laid.band.iter().enumerate().zip(&place.shots) {
+                out.push((Spot::Shot(n), salted("shot", &sheet.shots[i].id), here(r)));
+            }
+            for (i, (page, r)) in sheet.pages.iter().zip(&place.pages).enumerate() {
+                out.push((Spot::Page(i), salted("page", &page.id), here(r)));
+            }
+            for (i, (jump, r)) in sheet.jumps.iter().zip(&place.jumps).enumerate() {
+                out.push((Spot::Jump(i), salted("jump", &jump.id), here(r)));
+            }
+            if let Some(r) = &place.rest {
+                out.push((Spot::Rest, salted("rest", ""), here(r)));
+            }
+            for (i, (figure, r)) in sheet.figures.iter().zip(&place.marks).enumerate() {
+                if let Some(url) = &figure.of {
+                    out.push((Spot::Mark(i), salted("mark", url.as_str()), here(r)));
+                }
+            }
+            if sheet.wants_town
+                && let Some(r) = place.jumps.last()
+            {
+                out.push((Spot::Missing, salted("missing", ""), here(r)));
+            }
+            let meets = std::iter::once(&place.course).chain(&place.days.1);
+            for (i, (_, r)) in sheet.meets.iter().zip(meets).enumerate() {
+                out.push((Spot::Meet(i), salted("meet", &i.to_string()), here(r)));
+            }
+            // One whose hours are not known has nothing more to show.
+            let days = place.days.1.iter().enumerate();
+            for (i, r) in days.filter(|(i, _)| self.has_course(*i)) {
+                out.push((Spot::Day(i), salted("day", &i.to_string()), here(r)));
+            }
+            for (g, ((kind, _), (_, rows))) in self.laid.sides.iter().zip(&place.side).enumerate() {
+                for (i, r) in rows.iter().enumerate() {
+                    let id = match kind {
+                        Beside::About => &sheet.about_it[i].id,
+                        Beside::Offers => &sheet.offers[i].id,
+                        Beside::Voices => &sheet.voices[i].id,
+                        Beside::Clips => &sheet.clips[i].id,
+                        Beside::Asks => &sheet.asks[i],
+                    };
+                    out.push((Spot::Side(g, i), salted(kind.name(), id), here(r)));
+                }
+            }
+            for (i, (below, r)) in self.laid.below.iter().zip(&place.foot).enumerate() {
+                out.push((Spot::Foot(i), salted("foot", below.key()), here(r)));
+            }
+        }
+        self.laid.spots = out.into();
     }
 
-    /// Where a heading is now.
-    pub(super) fn head(&self, arm: usize) -> Option<Rect> {
-        let to = self.laid.map.arms.get(arm)?.head;
-        Some(self.gliding(self.head_key(arm)?, to))
+    pub(super) fn here(&self) -> HashMap<u64, Rect> {
+        self.laid
+            .spots
+            .iter()
+            .map(|(_, id, rect)| (*id, self.gliding(*id, *rect)))
+            .collect()
     }
 
-    /// Where something is now, around the subject.
-    pub(super) fn rect(&self, spot: Spot) -> Option<Rect> {
-        let to = self.laid.map.rect(spot)?;
-        Some(self.gliding(self.spot_key(spot)?, to))
-    }
-
-    fn gliding(&self, key: u64, to: Rect) -> Rect {
+    /// Where something is now, from the column's corner.
+    pub(super) fn gliding(&self, key: u64, to: Rect) -> Rect {
         let Some((glide, from)) = self
             .laid
             .glide
@@ -718,6 +1047,19 @@ impl SearchLayer {
         }
     }
 
+    /// Where something is once everything lies still.
+    pub(super) fn rect(&self, spot: Spot) -> Option<Rect> {
+        let mut spots = self.laid.spots.iter();
+        spots.find(|(s, ..)| *s == spot).map(|(_, _, r)| *r)
+    }
+
+    pub(super) fn is_there(&self, spot: Spot, id: u64) -> bool {
+        self.laid
+            .spots
+            .iter()
+            .any(|(s, i, _)| (*s, *i) == (spot, id))
+    }
+
     /// Whether something still glides. Forgets where it came from once it is
     /// there.
     pub(super) fn glides(&mut self) -> bool {
@@ -730,28 +1072,26 @@ impl SearchLayer {
 
     /// The same place on the canvas.
     pub(super) fn world(&self, rect: Rect) -> Rect {
-        let origin = self.now.as_ref().map_or(Point::default(), |n| n.origin);
-        rect.translated(origin)
+        rect.translated(self.origin)
     }
 
-    /// The part of the canvas the search covers, without what came before.
+    /// The part of the canvas the column covers.
     pub fn bounds(&self) -> Option<Rect> {
-        self.now.as_ref()?;
-        Some(self.world(self.laid.map.bounds()))
+        let width = self.breadth.whole;
+        self.is_shown()
+            .then(|| self.world(Rect::new(0., 0., width, self.laid.height)))
     }
 
-    /// Every part of the canvas something of the map stands on.
+    /// Every part of the canvas a search stands on.
     pub fn taken(&self) -> Vec<Rect> {
-        if self.now.is_none() {
-            return Vec::new();
-        }
-        let map = &self.laid.map;
-        let mut all = vec![map.subject];
-        all.extend(map.needs);
-        all.extend(&map.parts);
-        all.extend(map.arms.iter().map(|a| a.bounds()));
-        all.extend(map.past.iter().map(|p| p.0));
-        all.into_iter().map(|r| self.world(r)).collect()
+        let open = self.laid.open.iter();
+        let open = open.map(|(corner, place)| {
+            let all = Rect::new(0., 0., place.size.x, place.size.y);
+            within(*corner, all.union(place.beside))
+        });
+        let folded = self.laid.folded.iter().map(|f| f.rect);
+        let all = open.chain(folded).chain(self.laid.earlier.map(|(r, _)| r));
+        all.map(|r| self.world(r)).collect()
     }
 
     /// An arrival only counts once the result has actually been drawn.
@@ -759,48 +1099,56 @@ impl SearchLayer {
         self.now.is_some() && self.card().is_none_or(|id| !self.presented.contains(&id))
     }
 
-    pub(super) fn subject_in(&self, view: Rect) -> bool {
-        self.subject_bounds()
-            .is_some_and(|r| view.overlaps(Rect::between(r.center(), r.center())))
+    pub(super) fn open_in(&self, view: Rect) -> bool {
+        self.open_bounds()
+            .is_some_and(|r| view.overlaps(Rect::new(r.origin.x, r.origin.y, 1., 1.)))
     }
 
-    pub(in crate::shell) fn subject_bounds(&self) -> Option<Rect> {
-        self.now.as_ref()?;
-        Some(self.world(self.laid.map.subject))
-    }
-
-    pub fn first_view(&self) -> Option<Rect> {
-        self.now.as_ref()?;
-        let map = &self.laid.map;
-        // A two-sided map may still be waiting for either side.
-        let width = map.bounds().size.x.max(map.subject.center().x * 2.);
-        let over = if self.trail.is_empty() {
-            0.
-        } else {
-            search::PAST_REACH
-        };
-        let height = map.bounds().end().y;
-        Some(self.world(Rect::new(0., -24. - over, width, height + 24. + over)))
-    }
-
-    /// Takes every earlier search from where it stood to where it stands now,
-    /// and what was open with them.
-    pub(super) fn fold_from(&mut self, before: Vec<Rect>, cx: &mut Context<Self>) {
-        if before.is_empty() || cx.look().reduce_motion {
-            return;
+    /// The search that is open, with the page beside it.
+    pub(in crate::shell) fn open_bounds(&self) -> Option<Rect> {
+        let (corner, place) = self.laid.open.as_ref()?;
+        let mut size = place.size;
+        if place.beside.size.y > 0. {
+            size.x = size.x.max(place.beside.end().x);
         }
-        let from = before.into_iter().enumerate();
-        self.laid.glide = Some(Glide {
-            at: Instant::now(),
-            from: from.map(|(i, r)| (key("past") ^ i as u64, r)).collect(),
-        });
+        Some(self.world(Rect::new(corner.x, corner.y, size.x, size.y)))
+    }
+
+    /// What is looked at when a search opens: all of its width, and the line
+    /// before it, so it is clear that the last search is still there. With a
+    /// page beside it, the list and the page.
+    pub fn first_view(&self) -> Option<Rect> {
+        let open = self.open_bounds()?;
+        if let Some((_, place)) = self.laid.open.as_ref().filter(|_| self.is_beside()) {
+            let top = place.beside.origin.y - OVER;
+            let width = around() + place.beside.end().x;
+            let height = place.beside.size.y + OVER;
+            let corner = open.origin + Point::new(-around(), top);
+            return Some(Rect::new(corner.x, corner.y, width, height));
+        }
+        let top = open.origin.y - self.origin.y;
+        let line = self
+            .laid
+            .folded
+            .iter()
+            .map(|f| f.rect)
+            .filter(|r| r.end().y <= top)
+            .map(|r| r.origin.y)
+            .reduce(f32::max);
+        let air = f32::from(zephium_ui::tokens::space::s12());
+        let over = Point::new(
+            around() + air,
+            line.map_or(0., |line| (top - line).min(80.)),
+        );
+        Some(Rect {
+            origin: open.origin - over,
+            size: open.size + over + Point::new(air, 0.),
+        })
     }
 
     pub fn slot_of(&self, wanted: u64) -> Option<Rect> {
-        if wanted == self.subject_key() {
-            return Some(self.world(self.laid.map.subject));
-        }
-        let spot = self.spots().find(|s| self.spot_key(*s) == Some(wanted))?;
-        Some(self.world(self.laid.map.rect(spot)?))
+        let spots = self.laid.spots.iter();
+        let mut spots = spots.filter(|(spot, ..)| self.thing(*spot).is_some_and(|t| t.0 == wanted));
+        spots.next().map(|(_, _, r)| self.world(*r))
     }
 }

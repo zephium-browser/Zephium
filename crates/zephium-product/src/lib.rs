@@ -14,6 +14,8 @@ pub mod sites;
 #[cfg(test)]
 mod tests;
 pub mod watching;
+mod work;
+pub use work::AnswerError;
 pub mod workspace;
 
 use persistence::Cache;
@@ -22,7 +24,7 @@ use std::path::PathBuf;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 pub use zephium_core::product::*;
 use zephium_core::{profiles::ProfileKind, session::PersistedProfile};
-pub use zephium_notes::paragraph;
+pub use zephium_notes::{paragraph, words};
 pub use zephium_store::CanvasEdit;
 use zephium_store::ProductStore;
 
@@ -183,6 +185,14 @@ impl Worker<'_> {
     }
 }
 
+/// The writer returns the transaction boundaries with the operation that
+/// produced them. Background saves and other windows cannot claim the sample.
+pub struct EditReport {
+    pub operation: Operation,
+    #[cfg(feature = "measure")]
+    pub timing: Option<zephium_store::WriteTiming>,
+}
+
 enum Request {
     Job(Job),
     Read(Scope, Query, oneshot::Sender<Result<View, Error>>),
@@ -190,7 +200,7 @@ enum Request {
         Scope,
         Revision,
         Box<CanvasEdit>,
-        oneshot::Sender<Result<Operation, Error>>,
+        oneshot::Sender<Result<EditReport, Error>>,
     ),
     Resume(oneshot::Sender<Result<Option<(SpaceId, WorkspaceId)>, Error>>),
     Close(oneshot::Sender<()>),
@@ -198,6 +208,7 @@ enum Request {
 
 #[derive(Clone)]
 pub struct ProductService {
+    assignment: Option<ResourceId>,
     suggest_names: bool,
     requests: mpsc::Sender<Request>,
     changes: broadcast::Sender<Operation>,
@@ -291,9 +302,21 @@ impl ProductService {
                     watches_allowed,
                     suggested: asks,
                 };
+                worker.now = jiff::Timestamp::now().as_millisecond();
+                loop {
+                    match worker.transact(true, |w| w.recover_work(true)) {
+                        Ok(true) => continue,
+                        Ok(false) => break,
+                        Err(e) => {
+                            let _ = started.send(Err(e));
+                            return;
+                        }
+                    }
+                }
                 if started.send(Ok(())).is_err() {
                     return;
                 }
+                let mut closing = Vec::new();
                 while let Some(request) = queue.blocking_recv() {
                     let now = jiff::Zoned::now();
                     let Ok(day) = now.date().to_string().parse() else {
@@ -314,24 +337,37 @@ impl ProductService {
                             let _ = reply.send(worker.transact(false, |w| w.read(scope, query)));
                         }
                         Request::Apply(scope, expected, intent, reply) => {
-                            let _ = reply.send(worker.submit_window(scope, expected, *intent));
+                            #[cfg(feature = "measure")]
+                            let _ = worker.store.take_write_timing();
+                            let result = worker.submit_window(scope, expected, *intent);
+                            let _ = reply.send(result.map(|operation| EditReport {
+                                operation,
+                                #[cfg(feature = "measure")]
+                                timing: worker.store.take_write_timing(),
+                            }));
                         }
                         Request::Resume(reply) => {
                             let _ = reply.send(worker.store.resume());
                         }
                         Request::Close(reply) => {
                             queue.close();
-                            worker.finish_attention();
-                            drop(worker);
-                            let _ = reply.send(());
-                            return;
+                            // Other senders may already have admitted work behind Close.
+                            closing.push(reply);
                         }
+                    }
+                }
+                if !closing.is_empty() {
+                    worker.finish_attention();
+                    drop(worker);
+                    for reply in closing {
+                        let _ = reply.send(());
                     }
                 }
             })
             .map_err(|_| Error::Unavailable)?;
         ready.await.map_err(|_| Error::Unavailable)??;
         Ok(Self {
+            assignment: None,
             suggest_names: false,
             requests,
             changes,
@@ -405,6 +441,16 @@ impl ProductService {
         intent: Intent,
     ) -> Result<Operation, Error> {
         let edit = match intent {
+            Intent::StartRun {
+                owner,
+                title,
+                cards,
+            } if self.assignment.is_some() => CanvasEdit::Drive(Drive::Start(
+                self.assignment.ok_or(Error::Invalid)?,
+                owner,
+                title,
+                cards,
+            )),
             Intent::RenameWorkspace(name) if self.suggest_names => CanvasEdit::SuggestName(name),
             other => CanvasEdit::Intent(other),
         };
@@ -440,8 +486,51 @@ impl ProductService {
             .await
     }
 
-    pub async fn take_reminders(&self, day: Date, minute: u16) -> Result<Option<String>, Error> {
-        self.on_worker(move |w| w.store.take_reminders(day, minute))
+    /// Forgets pages closed lately; what was taken can be put back.
+    pub async fn forget_closed(&self, which: Forgotten) -> Result<Vec<ClosedStep>, Error> {
+        self.on_worker(move |w| {
+            let (taken, changed) = w.store.forget_closed(&which)?;
+            w.changes.extend(changed);
+            Ok(taken)
+        })
+        .await
+    }
+    pub async fn restore_closed(&self, steps: Vec<ClosedStep>) -> Result<(), Error> {
+        self.on_worker(move |w| {
+            let changed = w.store.restore_closed(steps)?;
+            w.changes.extend(changed);
+            Ok(())
+        })
+        .await
+    }
+    /// Where an address was left last.
+    pub async fn position_of(&self, url: String) -> Result<Option<PagePosition>, Error> {
+        self.on_worker(move |w| w.store.position_of(&url)).await
+    }
+    pub async fn picture_wanted(&self, url: String, since: i64) -> Result<bool, Error> {
+        self.on_worker(move |w| w.store.picture_wanted(&url, since))
+            .await
+    }
+    pub async fn keep_picture(&self, url: String, seen: i64, body: Vec<u8>) -> Result<(), Error> {
+        self.on_worker(move |w| w.store.keep_picture(&url, seen, &body))
+            .await
+    }
+    pub async fn kept_picture(&self, url: String) -> Result<Option<Vec<u8>>, Error> {
+        self.on_worker(move |w| w.store.kept_picture(&url)).await
+    }
+    pub async fn forget_pictures(&self, urls: Vec<String>) -> Result<(), Error> {
+        self.on_worker(move |w| w.store.forget_pictures(&urls))
+            .await
+    }
+
+    /// What the clock has to say, after the one that was just dealt with.
+    pub async fn take_reminders(
+        &self,
+        day: Date,
+        minute: u16,
+        heard: Option<ResourceId>,
+    ) -> Result<zephium_core::product::Reminders, Error> {
+        self.on_worker(move |w| w.store.take_reminders(day, minute, heard))
             .await
     }
 
@@ -457,6 +546,15 @@ impl ProductService {
         expected: Revision,
         intent: CanvasEdit,
     ) -> Result<Operation, Error> {
+        Ok(self.edit_report(scope, expected, intent).await?.operation)
+    }
+
+    pub async fn edit_report(
+        &self,
+        scope: Scope,
+        expected: Revision,
+        intent: CanvasEdit,
+    ) -> Result<EditReport, Error> {
         let (send, recv) = oneshot::channel();
         self.send(Request::Apply(scope, expected, Box::new(intent), send))?;
         recv.await.map_err(|_| Error::Unavailable)?
@@ -496,6 +594,34 @@ impl ProductService {
 #[cfg(test)]
 mod service_tests {
     use super::*;
+    #[tokio::test]
+    async fn close_waits_for_work_already_admitted_by_another_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = PersistedProfile {
+            id: 1.into(),
+            name: "Profile".into(),
+            kind: ProfileKind::Named,
+        };
+        let product = ProductService::open(dir.path().into(), profile, None)
+            .await
+            .unwrap();
+        let (release, wait) = oneshot::channel();
+        product
+            .send(Request::Job(Box::new(move |_| {
+                wait.blocking_recv().unwrap()
+            })))
+            .unwrap();
+        let (reply, closed) = oneshot::channel();
+        product.send(Request::Close(reply)).unwrap();
+        let (reply, mut saved) = oneshot::channel();
+        product
+            .send(Request::Job(Box::new(move |_| reply.send(()).unwrap())))
+            .unwrap();
+        release.send(()).unwrap();
+        closed.await.unwrap();
+        saved.try_recv().unwrap();
+    }
+
     #[tokio::test]
     async fn profile_isolation_in_storage_replies_and_ordered_changes() {
         let dir = tempfile::tempdir().unwrap();

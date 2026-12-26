@@ -61,22 +61,43 @@ impl From<Vec<u8>> for PictureBytes {
 /// What pages report.
 #[derive(Clone, Debug)]
 pub enum PageEvent {
+    Notification {
+        card: CardId,
+        item: ItemId,
+        navigation: NavigationPresentationId,
+        serial: u64,
+        notice: Option<zephium_core::ports::engine::PageNotice>,
+    },
     ExtensionAccess(Box<zephium_core::ports::engine::WebExtensionAccessRequest>),
     ExtensionFailed,
     ExtensionOpen {
         request: zephium_core::extensions::ExtensionBrowserRequestId,
-        opener: CardId,
-        nav: NavigationPresentationId,
+        /// The extension that asked; none for a sign-in of ours.
+        by: Option<Arc<str>>,
+        opener: Option<CardId>,
         address: Arc<str>,
         active: bool,
     },
-    ExtensionPage(zephium_core::extensions::ExtensionBrowserRequestId),
-    ExtensionClosed(ItemId),
+    ExtensionShow(zephium_core::extensions::ExtensionBrowserRequestId, CardId),
+    ExtensionClose(zephium_core::extensions::ExtensionBrowserRequestId, CardId),
+    ExtensionMove(
+        zephium_core::extensions::ExtensionBrowserRequestId,
+        Vec<CardId>,
+        Option<CardId>,
+    ),
+    /// Zephium's own button on the store's page of this extension.
+    StorePressed(CardId, String),
+    /// The person pressed the shortcut an extension gave its button.
+    ExtensionShortcut(zephium_core::ids::ExtensionInstallId),
     AskAbout {
         id: CardId,
     },
     /// The key in a sign-in field was pressed.
     Passwords {
+        id: CardId,
+    },
+    /// The video's own window was asked to go back to its page.
+    MediaReturn {
         id: CardId,
     },
     /// The site's icon, decoded.
@@ -317,9 +338,6 @@ pub struct MainThread {
     pub engine: Arc<WebviewEngine>,
     pub core: CardPages,
     extensions: extensions::Actions,
-    guest: Option<ItemId>,
-    #[cfg(windows)]
-    options: HashMap<zephium_core::ids::ExtensionInstallId, Box<url::Url>>,
     search: Search,
     app_views: AppViews,
     pub covered: bool,
@@ -355,9 +373,6 @@ impl MainThread {
     ) -> Self {
         Self {
             extensions: Default::default(),
-            guest: None,
-            #[cfg(windows)]
-            options: Default::default(),
             engine: core.engine(),
             core,
             search,
@@ -394,6 +409,7 @@ impl MainThread {
             self.reset_extension_focus();
         }
         self.core.active(active || self.held);
+        self.extension_front();
     }
 
     /// Keeps the window counted as in use from now on; only the check does.
@@ -410,9 +426,9 @@ impl MainThread {
         self.pages.contains_key(&id)
     }
     pub fn owns_item(&self, item: ItemId) -> bool {
-        self.guest == Some(item)
-            || self.items.contains_key(&item)
+        self.items.contains_key(&item)
             || self.children.values().any(|c| c.item == item)
+            || self.extensions.nowhere == item
     }
     pub fn transfer(&mut self, id: CardId, to: &mut Self) -> bool {
         let Some((item, stage)) =
@@ -492,6 +508,27 @@ impl MainThread {
     pub fn holds(&self, id: CardId, stage: WindowId) -> bool {
         self.pages.get(&id).is_some_and(|p| p.stage == stage)
     }
+    /// A notification may follow a tab across workspaces within this window.
+    pub fn owns_notice(
+        &self,
+        card: CardId,
+        item: ItemId,
+        navigation: NavigationPresentationId,
+    ) -> bool {
+        self.pages.get(&card).is_some_and(|page| {
+            page.item == item
+                && page.scope.profile == self.canvas.scope.profile
+                && page.state.navigation == Some(navigation)
+        })
+    }
+
+    /// Where a live page belongs, whichever space is on screen.
+    pub fn page_location(
+        &self,
+        id: CardId,
+    ) -> Option<(zephium_core::product::Scope, Option<super::ResourceId>)> {
+        self.pages.get(&id).map(Page::location)
+    }
     pub fn media_pages(&self) -> impl Iterator<Item = (CardId, &Page)> {
         self.pages
             .iter()
@@ -557,6 +594,7 @@ impl MainThread {
         self.publish();
     }
     fn publish(&self) {
+        self.extensions.changed.set(true);
         let cards = self
             .pages
             .iter()
@@ -576,7 +614,7 @@ impl MainThread {
     }
     fn save(&self, id: CardId) {
         let Some(p) = self.pages.get(&id) else { return };
-        if zephium_core::navigation::is_allowed_str(&p.state.url) {
+        if zephium_core::product::valid_page(&p.state.url) {
             self.queue.push(
                 p.scope,
                 None,
@@ -689,6 +727,7 @@ impl MainThread {
     }
 
     pub fn close_all(&mut self) {
+        self.leave_extensions();
         self.core.stop();
         let ids: Vec<_> = self.pages.keys().copied().collect();
         for id in ids {
@@ -894,10 +933,29 @@ impl MainThread {
         let Some(item) = self.resident(id).map(|p| p.item) else {
             return false;
         };
-        if !zephium_core::navigation::is_allowed_str(url) {
+        let own = zephium_core::navigation::extension_page(url);
+        if own.is_none() && !zephium_core::navigation::is_allowed_str(url) {
             return false;
         }
         self.core.withdraw(id);
+        // A view is made for sites or for one extension, never for both.
+        if cfg!(target_os = "macos")
+            && self.resident(id).is_some_and(|p| {
+                let now = if p.url.is_empty() {
+                    &p.state.url
+                } else {
+                    &p.url
+                };
+                zephium_core::navigation::extension_page(now) != own
+            })
+        {
+            self.release(id);
+            self.stopped.remove(&id);
+            let opened = self.open(id, url, None);
+            self.publish();
+            self.refresh = true;
+            return opened;
+        }
         self.request += 1;
         self.engine
             .navigate(item, url, NavigationRequestId(self.request))
@@ -941,6 +999,24 @@ impl MainThread {
             self.core.withdraw(id);
             let _ = self.engine.reload(item);
         }
+    }
+
+    /// The cards whose page belongs to an extension that runs now.
+    pub fn wake_own(&mut self, runs: &dyn Fn(&str) -> bool) -> Vec<CardId> {
+        let own: Vec<_> = self
+            .canvas
+            .addresses
+            .iter()
+            .filter(|(_, url)| {
+                zephium_core::navigation::extension_page(url).is_some_and(|id| runs(&id))
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for id in &own {
+            self.stopped.remove(id);
+        }
+        self.publish();
+        own
     }
 
     /// A hidden window or workspace cannot wait for the page to answer.
@@ -1024,7 +1100,8 @@ impl MainThread {
         let Some(navigation) = p.presented else {
             return false;
         };
-        if !p.shown || p.url.is_empty() {
+        // An extension's page may hold what nobody else should see.
+        if !p.shown || p.url.is_empty() || self.core.own(id) {
             return false;
         }
         let tx = self.pictures.clone();
@@ -1215,6 +1292,13 @@ impl Window {
                 kind: r.kind,
             },
             #[cfg(windows)]
+            Question::Panel(crate::cards::Panel::Notifications { origin }) => Allowed {
+                origin: origin.clone(),
+                kind: zephium_core::permissions::PagePermissionRequestKind::Single(
+                    zephium_core::permissions::PagePermissionKind::Notifications,
+                ),
+            },
+            #[cfg(windows)]
             Question::Panel(crate::cards::Panel::Location { origin }) => Allowed {
                 origin: origin.clone(),
                 kind: zephium_core::permissions::PagePermissionRequestKind::Single(
@@ -1261,9 +1345,17 @@ impl Window {
             && self.issued.canvas.scope == main.canvas.scope
             && self.issued.canvas.bindings.pages.contains(&id)
     }
+    fn runs(&self, extension: &str) -> bool {
+        let extensions = &self.latest().extensions.value;
+        extensions
+            .installed
+            .iter()
+            .any(|e| e.running && e.id == extension)
+    }
     pub fn prepare_page(&self, main: &mut MainThread, id: CardId, viewport: Option<Rect>) {
         if self.owns(main, id)
             && let Some(url) = self.issued.canvas.addresses.get(&id)
+            && zephium_core::navigation::extension_page(url).is_none_or(|own| self.runs(&own))
         {
             main.open(id, url, viewport);
         }
@@ -1281,7 +1373,7 @@ impl Window {
         {
             return None;
         }
-        let page = main.resident(id)?;
+        let page = main.resident(id).filter(|_| !main.core.own(id))?;
         let navigation = page.presented?;
         if !page.shown || self.issued.pages.cards.get(&id)?.navigation != Some(navigation) {
             return None;
@@ -1327,7 +1419,7 @@ impl Window {
         {
             return None;
         }
-        let page = main.resident(id)?;
+        let page = main.resident(id).filter(|_| !main.core.own(id))?;
         let nav = page.presented?;
         if !page.shown || self.issued.pages.cards.get(&id)?.navigation != Some(nav) {
             return None;

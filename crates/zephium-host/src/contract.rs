@@ -8,6 +8,7 @@ use zephium_core::{product::*, resources::ResourceContent};
 use zephium_product::CanvasEdit;
 
 use crate::owner;
+mod library;
 mod services;
 pub use crate::settings::SettingChange;
 pub use zephium_product::workspace::SkillInfo;
@@ -17,9 +18,15 @@ pub struct Prompts {
     pub entries: Vec<crate::cards::Prompt>,
 }
 mod pages;
+#[cfg(target_os = "macos")]
+pub use zephium_webext_macos::SystemNotice;
+#[cfg(windows)]
+mod toast;
 pub(crate) use pages::AppViews;
 pub use pages::{Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes};
 pub use runs::{RunAsk, RunsView};
+#[cfg(windows)]
+pub use toast::SystemNotice;
 mod saves;
 mod worker;
 use saves::{Command, Queue};
@@ -152,7 +159,7 @@ pub struct Attention {
 
 #[derive(Clone)]
 pub struct CanvasView {
-    pub closed: Arc<[(CardId, Revision, String)]>,
+    pub closed: Arc<[zephium_core::product::ClosedPage]>,
     pub revision: Revision,
     pub scope: Scope,
     pub workspace: Workspace,
@@ -175,7 +182,6 @@ pub struct CanvasView {
     pub run_cards: Arc<IndexMap<CardId, Card>>,
     pub boards: Arc<IndexMap<CardId, ResultBoard>>,
     pub pieces: Arc<IndexMap<CardId, Piece>>,
-    pub search_places: Arc<BTreeMap<CardId, crate::cards::SearchPlaces>>,
     pub searches: Arc<BTreeMap<CardId, Arc<zephium_search::Subject>>>,
 }
 impl CanvasView {
@@ -183,7 +189,6 @@ impl CanvasView {
         Some(crate::cards::SearchView {
             card,
             subject: self.searches.get(&card)?,
-            places: self.search_places.get(&card)?.clone(),
         })
     }
     pub fn kept(&self, search: CardId) -> impl Iterator<Item = (u64, CardId)> + '_ {
@@ -226,7 +231,7 @@ impl CanvasView {
 pub enum Ask {
     Watch(crate::watching::WatchAsk),
     Set(SettingChange),
-    ResetSiteZoom(String),
+    ResetSiteZoom(zephium_core::zoom::SavedLevel),
     Site(crate::sites::SiteAsk),
     Extension(crate::extensions::ExtensionAsk),
     Download(crate::downloads::DownloadAsk),
@@ -251,6 +256,8 @@ pub enum Ask {
     },
     KeepAnswer(CardId, bool),
     KeepNote(CardId, String),
+    /// Two searches stand beside each other from now on, or no longer.
+    Compare([CardId; 2], bool),
     /// Issued cards whose full content the window currently needs.
     Visible(Vec<CardId>),
     DropText(String, Bounds),
@@ -276,6 +283,8 @@ pub enum Ask {
     Reopen(CardId, Revision),
     Remove(Vec<CardId>),
     Undo,
+    /// Takes back one closing of these cards, whatever happened since.
+    BringBack(Vec<CardId>),
     Visit(CardId, Revision),
     Reorder {
         workspace: WorkspaceId,
@@ -308,6 +317,8 @@ pub enum Outcome {
 }
 #[derive(Debug)]
 pub struct Done {
+    #[cfg(feature = "measure")]
+    pub timing: Option<zephium_store::WriteTiming>,
     pub run: Option<runs::Key>,
     pub revision: Revision,
     pub card: Option<CardId>,
@@ -397,6 +408,7 @@ impl Drop for Slot {
 }
 pub struct Window {
     export_store: std::sync::Weak<zephium_store::SqliteStore>,
+    downloaded: std::sync::Weak<crate::downloads::Library>,
     slot: u8,
     credentials: std::sync::Weak<crate::credentials::CredentialOwner>,
     passwords: owner::Line<crate::passwords::PasswordAsk>,
@@ -415,6 +427,7 @@ pub struct Window {
     pub temporary: bool,
 }
 pub struct Writer {
+    recovery: Option<Product>,
     _slot: Slot,
     queue: Queue,
     task: tokio::task::JoinHandle<bool>,
@@ -428,6 +441,29 @@ impl Drop for Writer {
     }
 }
 impl Writer {
+    /// Settle workspace edits and settings before native teardown. Position
+    /// replies still need this queue until the pages have closed.
+    pub fn save_before_close(&self) -> impl Future<Output = bool> + use<> {
+        let queue = self.queue.clone();
+        let recovery = self.recovery.clone();
+        async move {
+            let clean = queue.save().await;
+            if !clean && let Some(service) = recovery {
+                // Keep both versions. The failed edit still prevents installation.
+                for (scope, text) in queue.rejected_notes() {
+                    let copy = zephium_product::Book::Draft(Box::new(move || {
+                        zephium_core::notes::NoteCall::Create {
+                            request_id: ResourceId::generate().to_string(),
+                            markdown: text.to_string(),
+                        }
+                    }));
+                    let _ = service.book(scope, copy).await;
+                }
+            }
+            clean
+        }
+    }
+
     pub async fn finish(mut self) -> bool {
         self.queue.close();
         (&mut self.task).await.unwrap_or(false)
@@ -570,6 +606,7 @@ impl Window {
                     | Ask::Place(_)
                     | Ask::Remove(_)
                     | Ask::Undo
+                    | Ask::BringBack(_)
                     | Ask::Enter(_)
                     | Ask::Today(_)
                     | Ask::Peek(_)
@@ -588,7 +625,8 @@ impl Window {
         }
         let base = matches!(
             ask,
-            Ask::App(AppAction::Make(_) | AppAction::Keep(..) | AppAction::Reorder(..))
+            Ask::Note { note: Some(_), .. }
+                | Ask::App(AppAction::Make(_) | AppAction::Keep(..) | AppAction::Reorder(..))
                 | Ask::ReorderRows(..)
                 | Ask::RenameRow(..)
                 | Ask::ReorderRow { .. }
@@ -624,14 +662,15 @@ impl Window {
         &self,
         day: Date,
         minute: u16,
-    ) -> impl Future<Output = Option<String>> + Send + 'static + use<> {
+        heard: Option<ResourceId>,
+    ) -> impl Future<Output = Result<Reminders>> + Send + 'static + use<> {
         let service = self.service.clone();
-        let private = self.private;
+        let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
         async move {
-            if private {
-                return None;
+            if !allowed {
+                return Err(Error::Missing);
             }
-            service.take_reminders(day, minute).await.ok().flatten()
+            service.take_reminders(day, minute, heard).await
         }
     }
 
@@ -686,6 +725,64 @@ impl Window {
         async move { reply.ok_or(Error::Missing)?.await }
     }
 
+    /// Finish typing that overtook the previous write. Only that write's
+    /// receipt can authorize replacing its file. Keep conflicts as copies.
+    pub fn finish_note<F, B>(
+        &self,
+        previous: F,
+        dirty: bool,
+        body: B,
+    ) -> impl Future<Output = bool> + use<F, B>
+    where
+        B: Fn() -> String + Send + Clone + 'static,
+        F: Future<Output = Option<zephium_core::notes::NoteSummary>>,
+    {
+        use zephium_core::notes::{NoteCall, NoteResponse};
+        let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
+        let scope = self.issued.canvas.scope;
+        let service = self.service.clone();
+        async move {
+            if !allowed {
+                return false;
+            }
+            let mut base = previous.await;
+            if base.is_some() && !dirty {
+                return true;
+            }
+            let request_id = ResourceId::generate().to_string();
+            for attempt in 0..4 {
+                let prior = base.clone();
+                let request_id = request_id.clone();
+                let text = body.clone();
+                let call = zephium_product::Book::Draft(Box::new(move || {
+                    let markdown = text();
+                    match prior {
+                        Some(summary) => NoteCall::Write {
+                            request_id,
+                            id: summary.id,
+                            base_revision: summary.revision,
+                            markdown,
+                            settle: true,
+                        },
+                        None => NoteCall::Create {
+                            request_id,
+                            markdown,
+                        },
+                    }
+                }));
+                match service.book(scope, call).await {
+                    Ok(NoteResponse::Applied { .. }) => return true,
+                    Err(Error::Capacity) if attempt < 3 => {
+                        tokio::time::sleep(Duration::from_millis(50 << attempt)).await
+                    }
+                    _ if base.is_some() => base = None,
+                    _ => return false,
+                }
+            }
+            false
+        }
+    }
+
     /// Only the list for a neighbouring space. No canvas is entered or created.
     pub fn sidebar_rows(
         &self,
@@ -713,6 +810,20 @@ impl Window {
         }
     }
 
+    pub fn work(
+        &self,
+        read: WorkRead,
+    ) -> impl Future<Output = Result<WorkView>> + Send + 'static + use<> {
+        let service = self.service.clone();
+        let scope = self.issued.canvas.scope;
+        let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
+        async move {
+            if !allowed {
+                return Err(Error::Missing);
+            }
+            service.work(scope, read).await
+        }
+    }
     pub fn read(&self, q: Query) -> impl Future<Output = Result<View>> + Send + 'static + use<> {
         let service = self.service.clone();
         let c = &self.issued.canvas;

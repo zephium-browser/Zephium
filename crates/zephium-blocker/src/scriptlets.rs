@@ -13,6 +13,7 @@
 //! any other host is not admitted.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use adblock::lists::{FilterSet, ParseOptions, RuleTypes};
@@ -58,6 +59,41 @@ struct Scriptlet {
 
 /// Helpers named here are dependencies, not rule names.
 const HELPERS: &[Scriptlet] = &[
+    Scriptlet {
+        name: "zephium-guard.fn",
+        aliases: &[],
+        trusted: false,
+        dependencies: &[],
+        source: include_str!("scriptlets/guard.js"),
+    },
+    Scriptlet {
+        name: "zephium-callback.fn",
+        aliases: &[],
+        trusted: false,
+        dependencies: &["zephium-guard.fn"],
+        source: include_str!("scriptlets/callback.js"),
+    },
+    Scriptlet {
+        name: "zephium-prevent-timer.fn",
+        aliases: &[],
+        trusted: false,
+        dependencies: &["zephium-guard.fn", "zephium-callback.fn"],
+        source: include_str!("scriptlets/prevent-timer.js"),
+    },
+    Scriptlet {
+        name: "zephium-node-text.fn",
+        aliases: &[],
+        trusted: false,
+        dependencies: &["zephium-guard.fn"],
+        source: include_str!("scriptlets/node-text.js"),
+    },
+    Scriptlet {
+        name: "zephium-abort-property.fn",
+        aliases: &[],
+        trusted: false,
+        dependencies: &["zephium-guard.fn"],
+        source: include_str!("scriptlets/abort-property.js"),
+    },
     Scriptlet {
         name: "zephium-constant.fn",
         aliases: &[],
@@ -110,6 +146,92 @@ const HELPERS: &[Scriptlet] = &[
 ];
 
 const SCRIPTLETS: &[Scriptlet] = &[
+    Scriptlet {
+        name: "addEventListener-defuser.js",
+        aliases: &["aeld.js", "prevent-addEventListener.js"],
+        trusted: false,
+        dependencies: &["zephium-guard.fn", "zephium-callback.fn"],
+        source: include_str!("scriptlets/prevent-listener.js"),
+    },
+    Scriptlet {
+        name: "prevent-setTimeout.js",
+        aliases: &["nostif.js", "no-setTimeout-if.js", "setTimeout-defuser.js"],
+        trusted: false,
+        dependencies: &[
+            "zephium-guard.fn",
+            "zephium-callback.fn",
+            "zephium-prevent-timer.fn",
+        ],
+        source: include_str!("scriptlets/prevent-timeout.js"),
+    },
+    Scriptlet {
+        name: "prevent-setInterval.js",
+        aliases: &[
+            "nosiif.js",
+            "no-setInterval-if.js",
+            "setInterval-defuser.js",
+        ],
+        trusted: false,
+        dependencies: &[
+            "zephium-guard.fn",
+            "zephium-callback.fn",
+            "zephium-prevent-timer.fn",
+        ],
+        source: include_str!("scriptlets/prevent-interval.js"),
+    },
+    Scriptlet {
+        name: "prevent-window-open.js",
+        aliases: &[
+            "nowoif.js",
+            "no-window-open-if.js",
+            "window.open-defuser.js",
+        ],
+        trusted: false,
+        dependencies: &["zephium-guard.fn"],
+        source: include_str!("scriptlets/prevent-open.js"),
+    },
+    Scriptlet {
+        name: "prevent-fetch.js",
+        aliases: &["no-fetch-if.js"],
+        trusted: false,
+        dependencies: &["zephium-guard.fn"],
+        source: include_str!("scriptlets/prevent-fetch.js"),
+    },
+    Scriptlet {
+        name: "remove-node-text.js",
+        aliases: &["rmnt.js"],
+        trusted: false,
+        dependencies: &["zephium-guard.fn", "zephium-node-text.fn"],
+        source: include_str!("scriptlets/remove-node-text.js"),
+    },
+    Scriptlet {
+        name: "trusted-replace-node-text.js",
+        aliases: &["rpnt.js", "replace-node-text.js", "trusted-rpnt.js"],
+        trusted: true,
+        dependencies: &["zephium-guard.fn", "zephium-node-text.fn"],
+        source: include_str!("scriptlets/replace-node-text.js"),
+    },
+    Scriptlet {
+        name: "abort-on-property-read.js",
+        aliases: &["aopr.js"],
+        trusted: false,
+        dependencies: &["zephium-guard.fn", "zephium-abort-property.fn"],
+        source: include_str!("scriptlets/abort-read.js"),
+    },
+    Scriptlet {
+        name: "abort-on-property-write.js",
+        aliases: &["aopw.js"],
+        trusted: false,
+        dependencies: &["zephium-guard.fn", "zephium-abort-property.fn"],
+        source: include_str!("scriptlets/abort-write.js"),
+    },
+    Scriptlet {
+        name: "abort-current-script.js",
+        aliases: &["acs.js", "acis.js", "abort-current-inline-script.js"],
+        trusted: false,
+        dependencies: &["zephium-guard.fn", "zephium-abort-property.fn"],
+        source: include_str!("scriptlets/abort-script.js"),
+    },
     Scriptlet {
         name: "set-constant.js",
         aliases: &["set.js"],
@@ -243,7 +365,25 @@ fn library() -> impl Iterator<Item = (&'static Scriptlet, PermissionMask)> {
         )
 }
 
-fn resources() -> Vec<Resource> {
+// The matcher emits dependencies before every host's calls. It only needs
+// the function name from a declaration. Keep the same delimiter, aliases,
+// permissions and dependency graph, and emit the reviewed bodies once.
+// Anything outside this restricted declaration form takes the full path.
+fn declaration(text: &str) -> std::borrow::Cow<'_, str> {
+    if let Some((name, _)) = text
+        .strip_prefix("function ")
+        .and_then(|s| s.split_once('('))
+        && !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+    {
+        return format!("function {name}() {{}}\n{END}").into();
+    }
+    text.into()
+}
+
+fn resources(source: &mut String) -> Vec<Resource> {
     library()
         .map(|(scriptlet, permission)| Resource {
             name: scriptlet.name.to_owned(),
@@ -258,8 +398,14 @@ fn resources() -> Vec<Resource> {
             } else {
                 MimeType::ApplicationJavascript
             }),
-            content: base64::engine::general_purpose::STANDARD
-                .encode(function_text(scriptlet.source)),
+            content: {
+                let text = function_text(scriptlet.source);
+                if !source.is_empty() {
+                    source.push('\n');
+                }
+                source.push_str(&text);
+                base64::engine::general_purpose::STANDARD.encode(declaration(&text).as_bytes())
+            },
             dependencies: scriptlet
                 .dependencies
                 .iter()
@@ -351,6 +497,10 @@ fn split(line: &str) -> Option<(bool, &str, &str)> {
 }
 
 pub(crate) fn classify(line: &str) -> Kind {
+    classify_with_keys(line, |_| {})
+}
+
+fn classify_with_keys(line: &str, admit: impl FnOnce(Vec<String>)) -> Kind {
     let Some((exception, domains, body)) = split(line) else {
         return Kind::None;
     };
@@ -363,8 +513,10 @@ pub(crate) fn classify(line: &str) -> Kind {
     {
         return Kind::Unsupported;
     }
-    let keys = domain_keys(domains);
-    if keys.is_none() || (!exception && domains.is_empty()) {
+    let Some(keys) = domain_keys(domains) else {
+        return Kind::Unsupported;
+    };
+    if !exception && domains.is_empty() {
         return Kind::Unsupported;
     }
     let arguments = arguments(&body[..body.len() - 1]);
@@ -389,17 +541,129 @@ pub(crate) fn classify(line: &str) -> Kind {
         }
     }
     let bare = name.strip_suffix(".js").unwrap_or(name);
+    if !exception && !supported_arguments(bare, &arguments[1..]) {
+        return Kind::Unsupported;
+    }
     if !exception && bare == EDIT_INBOUND_OBJECT && !edits_an_object(&body[..body.len() - 1]) {
         return Kind::Unsupported;
     }
+    admit(keys);
     Kind::Rule {
         unknown: !exception && !known(name),
         substituted: !exception
-            && matches!(bare, "no-xhr-if" | "prevent-xhr")
+            && matches!(
+                bare,
+                "no-xhr-if" | "prevent-xhr" | "no-fetch-if" | "prevent-fetch"
+            )
             && arguments
                 .get(2)
                 .is_some_and(|directive| directive.starts_with("war:")),
     }
+}
+
+// Mirrored by guard.js after the library unquotes the arguments. New
+// hooks never run repetitions, groups or backreferences on page inputs.
+fn guarded_pattern(raw: &str) -> bool {
+    let value = raw.strip_prefix('!').unwrap_or(raw);
+    if value.len() > 1024 {
+        return false;
+    }
+    let Some((pattern, flags)) = value.strip_prefix('/').and_then(|s| s.rsplit_once('/')) else {
+        return true;
+    };
+    if !flags.bytes().all(|b| b"gims".contains(&b)) {
+        return true;
+    }
+    let mut slash = false;
+    let mut branches = 1;
+    for c in pattern.chars() {
+        if slash {
+            if c.is_ascii_digit() {
+                return false;
+            }
+            slash = false;
+        } else if c == '\\' {
+            slash = true;
+        } else if "()*+?{}".contains(c) {
+            return false;
+        } else if c == '|' {
+            branches += 1;
+        }
+    }
+    !slash && branches <= 32
+}
+
+// These scriptlets cannot run list-supplied JavaScript. Replacements
+// in executable nodes are restricted again on the page after unquoting.
+fn supported_arguments(name: &str, args: &[&str]) -> bool {
+    let replace = matches!(
+        name,
+        "rpnt" | "replace-node-text" | "trusted-rpnt" | "trusted-replace-node-text"
+    );
+    let remove = matches!(name, "rmnt" | "remove-node-text");
+    if matches!(
+        name,
+        "aeld"
+            | "prevent-addEventListener"
+            | "addEventListener-defuser"
+            | "nostif"
+            | "prevent-setTimeout"
+            | "no-setTimeout-if"
+            | "setTimeout-defuser"
+            | "nosiif"
+            | "prevent-setInterval"
+            | "no-setInterval-if"
+            | "setInterval-defuser"
+            | "acs"
+            | "acis"
+            | "abort-current-script"
+            | "abort-current-inline-script"
+            | "nowoif"
+            | "prevent-window-open"
+            | "no-window-open-if"
+            | "window.open-defuser"
+    ) || replace
+        || remove
+    {
+        if !args.iter().all(|arg| guarded_pattern(arg)) {
+            return false;
+        }
+    } else if matches!(name, "prevent-fetch" | "no-fetch-if") {
+        return args.first().is_some_and(|s| {
+            s.split_ascii_whitespace()
+                .all(|token| guarded_pattern(token.split_once(':').map_or(token, |(_, v)| v)))
+        });
+    }
+    if replace || remove {
+        let [tag, needle, ..] = args else {
+            return false;
+        };
+        if !matches!(
+            tag.to_ascii_lowercase().as_str(),
+            "script" | "style" | "#text" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+        ) || needle.is_empty()
+        {
+            return false;
+        }
+        if replace {
+            let value = args.get(2).copied().unwrap_or_default();
+            if tag.eq_ignore_ascii_case("style")
+                || tag.eq_ignore_ascii_case("script")
+                    && !(matches!(value, "true" | "false" | "null" | "")
+                        || (value.len() <= 8 && value.bytes().all(|b| b.is_ascii_digit()))
+                        || value.strip_prefix("//") == Some(*needle))
+            {
+                return false;
+            }
+        }
+        if args.contains(&"stay") {
+            return false;
+        }
+    }
+    !matches!(
+        name,
+        "nowoif" | "prevent-window-open" | "no-window-open-if" | "window.open-defuser"
+    ) || args.get(1).is_none_or(|s| s.is_empty())
 }
 
 /// Keeps in Zephium's marker rules only markers uBO's admitted edit rules
@@ -779,15 +1043,15 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
     let mut keys = BTreeSet::new();
     let mut lists: BTreeMap<ScriptletTrust, Vec<&str>> = BTreeMap::new();
     for rule in rules {
+        if crate::priority::preparation_cancelled() {
+            return Err(crate::CosmeticError::Cancelled);
+        }
         // A stored policy is admitted again, so it cannot run what compiling
         // it would have left out.
-        if !matches!(classify(&rule.line), Kind::Rule { .. }) {
+        let kind = classify_with_keys(&rule.line, |domains| keys.extend(domains));
+        if !matches!(kind, Kind::Rule { .. }) {
             return Err(crate::CosmeticError::InvalidPolicy);
         }
-        let Some((_, domains, _)) = split(&rule.line) else {
-            return Err(crate::CosmeticError::InvalidPolicy);
-        };
-        keys.extend(domain_keys(domains).ok_or(crate::CosmeticError::InvalidPolicy)?);
         lists
             .entry(rule.trust)
             .or_default()
@@ -798,6 +1062,9 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
     }
     let mut filters = FilterSet::new(false);
     for (trust, lines) in lists {
+        if crate::priority::preparation_cancelled() {
+            return Err(crate::CosmeticError::Cancelled);
+        }
         filters.add_filter_list(
             lines.join("\n"),
             ParseOptions {
@@ -808,7 +1075,8 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
         );
     }
     let mut engine = Engine::new_with_filter_set(filters);
-    engine.use_resources(resources());
+    let mut source = String::new();
+    engine.use_resources(resources(&mut source));
     // A key's entry is what adblock-rust injects on that host; an entity is
     // asked about under a suffix no rule names.
     let mut calls: BTreeMap<String, usize> = BTreeMap::new();
@@ -816,14 +1084,20 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
     let mut hosts = 0;
     // Each key's call set, by its index in `calls`; None when it has none.
     let mut found: Vec<(&String, Option<usize>)> = Vec::with_capacity(keys.len());
+    let mut url = String::from("https://");
     for key in &keys {
-        let host = match key.strip_suffix(".*") {
-            Some(name) => format!("{name}.invalid"),
-            None => key.clone(),
-        };
-        let script = engine
-            .url_cosmetic_resources(&format!("https://{host}/"))
-            .injected_script;
+        if crate::priority::preparation_cancelled() {
+            return Err(crate::CosmeticError::Cancelled);
+        }
+        url.truncate("https://".len());
+        if let Some(name) = key.strip_suffix(".*") {
+            url.push_str(name);
+            url.push_str(".invalid");
+        } else {
+            url.push_str(key);
+        }
+        url.push('/');
+        let script = engine.url_cosmetic_resources(&url).injected_script;
         // adblock-rust gathers a host's calls in a hash map; a fixed order
         // keeps the program the same for the same rules.
         let mut blocks: Vec<&str> = script
@@ -841,6 +1115,7 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
         });
         found.push((key, index));
     }
+    drop(engine);
     let with_calls: BTreeSet<&str> = found
         .iter()
         .filter(|(_, index)| index.is_some())
@@ -865,26 +1140,31 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
         };
         table.push((key_hash(key), index));
     }
-    let mut ordered: Vec<(&String, &usize)> = calls.iter().collect();
-    ordered.sort_unstable_by_key(|(_, index)| **index);
-    let library: Vec<String> = library()
-        .map(|(scriptlet, _)| function_text(scriptlet.source))
-        .collect();
-    let entries: Vec<String> = table
-        .iter()
-        .map(|(hash, index)| format!("[{hash},{index}]"))
-        .collect();
-    let runs: Vec<String> = ordered
-        .iter()
-        .map(|(invocations, _)| format!("function () {{\n{invocations}\n}}"))
-        .collect();
+    let mut ordered = vec![String::new(); calls.len()];
+    for (invocations, index) in calls {
+        ordered[index] = invocations;
+    }
+    let mut entries = String::new();
+    for (hash, index) in &table {
+        if !entries.is_empty() {
+            entries.push(',');
+        }
+        write!(entries, "[{hash},{index}]").unwrap();
+    }
+    let mut runs = String::new();
+    for invocations in &ordered {
+        if !runs.is_empty() {
+            runs.push_str(",\n");
+        }
+        write!(runs, "function () {{\n{invocations}\n}}").unwrap();
+    }
     let second = serde_json::to_string(SUFFIX_SECOND_LABELS)
         .map_err(|_| crate::CosmeticError::InvalidPolicy)?;
     let script = format!(
         "(() => {{\n{PAGE_HASH}\nconst table = new Map([{}]);\nconst host = location.hostname.replace(/\\.$/, '');\nif (host === '') {{ return; }}\nconst labels = host.split('.');\nlet entry;\nfor (let i = 0; i < labels.length && entry === undefined; i++) {{ entry = table.get(hash(labels.slice(i).join('.'))); }}\nconst second = new Set({second});\nconst suffix = (rest) => rest.length === 1 || (rest.length === 2 && second.has(rest[0]));\nfor (let i = 0; i < labels.length - 1 && entry === undefined; i++) {{ if (suffix(labels.slice(i + 1))) {{ entry = table.get(hash(labels[i] + '.*')); }} }}\nif (entry === undefined) {{ return; }}\n(function () {{\n{}\nconst runs = [{}];\nruns[entry]();\n}})();\n}})();\n",
-        entries.join(","),
-        library.join("\n"),
-        runs.join(",\n"),
+        entries,
+        source,
+        runs,
     );
     if script.len() > MAX_PROGRAM_BYTES {
         return Err(crate::CosmeticError::ResourceLimit);
@@ -892,17 +1172,11 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
     Ok(Some(Program {
         script: script.into(),
         hosts,
-        calls: ordered
-            .iter()
-            .filter(|(invocations, _)| !invocations.is_empty())
-            .count(),
+        calls: ordered.iter().filter(|calls| !calls.is_empty()).count(),
         #[cfg(test)]
         table,
         #[cfg(test)]
-        runs: ordered
-            .iter()
-            .map(|(invocations, _)| (*invocations).clone())
-            .collect(),
+        runs: ordered,
     }))
 }
 
@@ -918,6 +1192,44 @@ mod tests {
             } else {
                 ScriptletTrust::Plain
             },
+        }
+    }
+
+    #[test]
+    fn compact_resources_preserve_calls_aliases_and_permissions() {
+        use adblock::resources::{InMemoryResourceStorage, ResourceStorage};
+
+        let mut source = String::new();
+        let compact = resources(&mut source);
+        let mut full = compact.clone();
+        let mut bodies = Vec::new();
+        for (resource, (scriptlet, _)) in full.iter_mut().zip(library()) {
+            let body = function_text(scriptlet.source);
+            resource.content = base64::engine::general_purpose::STANDARD.encode(&body);
+            bodies.push(body);
+        }
+        assert_eq!(source, bodies.join("\n"));
+        let storage = |resources: Vec<Resource>| {
+            ResourceStorage::from_backend(InMemoryResourceStorage::from_resources(resources))
+        };
+        let full = storage(full);
+        let compact = storage(compact);
+        for (scriptlet, _) in library() {
+            for name in std::iter::once(scriptlet.name).chain(scriptlet.aliases.iter().copied()) {
+                let call = format!("{name}, foo.bar, 'one, two'");
+                for permission in [PermissionMask::default(), TRUSTED, ZEPHIUM] {
+                    let render = |storage: &ResourceStorage| {
+                        storage.get_scriptlet_resources([(call.as_str(), permission)])
+                    };
+                    let expected = render(&full);
+                    let actual = render(&compact);
+                    assert_eq!(
+                        actual.rsplit(END).next(),
+                        expected.rsplit(END).next(),
+                        "{name}"
+                    );
+                }
+            }
         }
     }
 
@@ -1091,6 +1403,42 @@ mod tests {
             .collect();
         rules.push(marker_rule(ScriptletTrust::Zephium));
         assert_eq!(keep_edited_markers(&mut rules), 0);
+    }
+
+    #[test]
+    fn fox_rules_are_dispatched_and_replacements_require_trust() {
+        let rules = [
+            rule(
+                "foxnews.com##+js(aeld, /load|error/, , G=null), clearTimeout(K), !)",
+                true,
+            ),
+            rule(
+                "foxnews.com##+js(nostif, , G=null), clearTimeout(K), !)",
+                true,
+            ),
+            rule("foxnews.com##+js(rmnt, script, __apNoHold)", true),
+            rule("other.example##+js(rpnt, #text, hello, bye)", false),
+            rule("trusted.example##+js(rpnt, #text, hello, bye)", true),
+        ];
+        let program = build(&rules).unwrap().unwrap();
+        let calls = calls_for(&program, "www.foxnews.com").unwrap();
+        assert!(
+            calls.contains("zephiumPreventListener")
+                && calls.contains("zephiumPreventTimeout")
+                && calls.contains("zephiumRemoveNodeText"),
+            "{calls}"
+        );
+        assert!(calls.contains("clearTimeout(K)") && calls.contains("__apNoHold"));
+        assert!(calls_for(&program, "other.example").is_none());
+        assert!(calls_for(&program, "trusted.example")
+            .unwrap()
+            .contains("zephiumReplaceNodeText"));
+        let mut control = rules.to_vec();
+        for positive in &rules[..3] {
+            control.push(rule(&positive.line.replacen("##", "#@#", 1), false));
+        }
+        let control = build(&control).unwrap().unwrap();
+        assert!(calls_for(&control, "www.foxnews.com").is_none());
     }
 
     #[test]

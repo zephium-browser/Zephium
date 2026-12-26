@@ -6,9 +6,9 @@ use gpui::{
     Styled, Window,
 };
 
-use super::{words, Cite, Scale, Trace};
+use super::{rule, words, Cite, Scale, Trace};
 use crate::parts::Typed as _;
-use crate::tokens::{radius, space, text, ActiveLook};
+use crate::tokens::{line, radius, space, text, ActiveLook};
 
 #[derive(Clone)]
 pub struct Event {
@@ -27,11 +27,8 @@ pub struct Agenda {
     pub scale: Scale,
 }
 
-/// The hours' column, and how high an hour is.
-const HOURS: f32 = 52.;
-const HOUR: f32 = 30.;
-const LOWEST: f32 = 36.;
-const HIGHEST: f32 = 72.;
+/// The hours' column.
+const HOURS: f32 = 60.;
 /// A break this long is worth saying.
 const FREE: u16 = 30;
 
@@ -53,78 +50,61 @@ impl RenderOnce for Agenda {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
+        let hair = rule(&look);
+        let step = text::reading();
         let mut until = None;
         let mut rows = Vec::new();
         for (i, event) in self.events.into_iter().enumerate() {
             let free = until.map_or(0, |until: u16| event.from.saturating_sub(until));
             until = Some(event.to);
             if free >= FREE {
+                let free = format!("{} free", lasts(free));
                 rows.push(
                     div()
                         .pl(s.at(HOURS))
-                        .py(s.of(space::s4()))
-                        .child(words(
-                            format!("{} free", lasts(free)),
-                            text::small(),
-                            1,
-                            look.ink.tertiary,
-                            s,
-                        ))
+                        .pb(s.of(space::s8()))
+                        .child(words(free, text::small(), 1, look.ink.tertiary, s))
                         .into_any_element(),
                 );
             }
             let long = event.to.saturating_sub(event.from);
-            let high = (f32::from(long) / 60. * HOUR).clamp(LOWEST, HIGHEST);
-            let lit = self.trace.is(event.source);
             let spoken = format!("{} to {}: {}", at(event.from), at(event.to), event.title);
-            let corner = s.of(radius::row());
-            let block = div()
+            // The small words stand on the line of the large ones.
+            let small = |el: gpui::Div| el.flex_none().line_height(s.of(step.line));
+            let row = div()
                 .id(("event", (self.id as usize) << 8 | i))
-                .flex_1()
-                .min_w_0()
-                .h(s.at(high))
-                .px(s.of(space::s12()))
-                .rounded(corner)
-                .bg(if lit {
-                    look.fill.quiet_on
-                } else {
-                    look.fill.quiet
-                })
                 .flex()
-                // A short one is one line; a long one begins at its top.
-                .when(high > LOWEST + 8., |el| {
-                    el.items_start().pt(s.of(space::s8()))
-                })
-                .when(high <= LOWEST + 8., |el| el.items_center())
-                .gap(s.of(space::s12()))
-                .child(words(event.title, text::label(), 2, look.ink.primary, s).flex_1())
+                .items_start()
+                .py(s.of(space::s8()))
                 .child(
-                    words(lasts(long), text::small(), 1, look.ink.tertiary, s)
+                    small(words(
+                        at(event.from),
+                        text::body(),
+                        1,
+                        look.ink.secondary,
+                        s,
+                    ))
+                    .figures()
+                    .w(s.at(HOURS)),
+                )
+                .child(words(event.title, step, 4, look.ink.primary, s).flex_1())
+                .child(
+                    small(words(lasts(long), text::small(), 1, look.ink.tertiary, s))
                         .figures()
-                        .flex_none(),
+                        .pl(s.of(space::s12())),
                 );
+            let corner = s.of(radius::mark());
             rows.push(
                 div()
-                    .flex()
-                    .child(
-                        words(at(event.from), text::small(), 1, look.ink.secondary, s)
-                            .figures()
-                            .flex_none()
-                            .w(s.at(HOURS))
-                            .pt(s.of(space::s8())),
-                    )
+                    .when(i > 0, |el| el.border_t(line::edge()).border_color(hair))
                     .child(
                         self.trace
-                            .wire(block, event.source, spoken.into(), corner, &look),
+                            .wire(row, event.source, spoken.into(), corner, &look),
                     )
                     .into_any_element(),
             );
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap(s.of(space::s4()))
-            .children(rows)
+        div().flex().flex_col().children(rows)
     }
 }
 

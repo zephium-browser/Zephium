@@ -77,6 +77,9 @@ impl EventEmitter<AnswerIntent> for Shell {}
 
 // Reserve the widest sheet. Parts may grow downwards as controls change or
 // the reader unfolds the way there.
+/// How far down an answer reaches at least, for what lies beside it.
+const BESIDE: f32 = 900.;
+
 fn clear_place(mut at: Point, mut taken: Vec<Rect>) -> Point {
     taken.retain(|r| r.end().y > at.y && r.end().x > at.x);
     taken.sort_unstable_by(|a, b| a.origin.x.total_cmp(&b.origin.x));
@@ -129,6 +132,20 @@ impl Shell {
         clear_place(at, taken)
     }
 
+    /// Where what comes of asking on is to stand: to the right of the answer,
+    /// past whatever lies there.
+    pub(in crate::shell) fn next_turn(&self, cx: &gpui::App) -> Option<Point> {
+        let from = self.answer_bounds(cx)?;
+        let at = Point::new(from.end().x + TURN, from.origin.y);
+        let search = self.search.read(cx);
+        let mut taken = search.taken();
+        taken.extend(search.bounds());
+        taken.extend(self.cards().iter().map(|c| c.bounds.rect()));
+        // Only what lies beside it is in the way.
+        taken.retain(|r| r.origin.y < at.y + from.size.y.max(BESIDE));
+        Some(clear_place(at, taken))
+    }
+
     pub(crate) fn keep_answer_clear(&mut self, cx: &mut Context<Self>) {
         if let Some((card, at)) = self.answer_layer.read(cx).place() {
             let free = self.answer_place(card, at, cx);
@@ -150,6 +167,12 @@ impl Shell {
 
     /// The run working in this workspace, or none.
     pub fn set_run(&mut self, run: Option<RunView>, window: &mut Window, cx: &mut Context<Self>) {
+        if run
+            .as_ref()
+            .is_some_and(|r| matches!(r.now, Now::NeedsPage(_)))
+        {
+            self.stop_live(cx)
+        }
         self.running = match (self.running.take(), run) {
             (_, None) => {
                 self.island.open = false;
@@ -242,12 +265,18 @@ impl Shell {
     /// Brings the answer before the person at its full size, or as near to
     /// it as its width allows. A small one stands a little over the middle.
     pub fn face_answer(&mut self, cx: &mut Context<Self>) {
+        if let Some(answer) = self.answer_bounds(cx) {
+            self.face(answer, cx);
+        }
+    }
+
+    /// The view at an answer, or at the question it will stand in place of.
+    pub(in crate::shell) fn face(&mut self, answer: Rect, cx: &mut Context<Self>) {
         const ABOVE: f32 = 0.4;
         // A longer one still grows, so it begins near the top at once.
         const MOST: f32 = 72.;
-        let Some(answer) = self.answer_bounds(cx) else {
-            return;
-        };
+        // One that stands on the canvas began as its question, and stays.
+        const OPEN: f32 = 40.;
         self.followed = None;
         let area = self.area();
         let zoom = (area.free.size.x / answer.size.x).min(1.);
@@ -256,6 +285,7 @@ impl Shell {
             (room.x - answer.size.x).max(0.) / 2.,
             match (room.y - answer.size.y).max(0.) * ABOVE {
                 above if answer.size.x <= sheet::FACT => above,
+                above if answer.size.x >= WIDE => above.min(OPEN),
                 above => above.min(MOST),
             },
         );

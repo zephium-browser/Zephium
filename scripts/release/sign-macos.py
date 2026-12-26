@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from bundle import CONFIG, EXE, PACK, ROOT, image, run, version
+from bundle import CONFIG, EXE, PACK, image, run, target_dir, update_archive, version
 
 
 def required(name):
@@ -41,7 +41,7 @@ def main():
         required(key)
     if not Path(required("APPLE_API_KEY_PATH")).is_file():
         raise SystemExit("Missing notarization API key")
-    build = ROOT / "target" / (args.target or "") / "release"
+    build = target_dir() / (args.target or "") / "release"
     app = build / "bundle/macos/Zephium.app"
     release = version()
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
@@ -59,7 +59,7 @@ def main():
         run("ditto", "-c", "-k", "--keepParent", app, archive)
         notarize(archive, app)
     update = app.with_suffix(".app.tar.gz")
-    run("/usr/bin/tar", "-czf", update, "-C", app.parent, app.name)
+    update_archive(app, update)
     run("cargo", "run", "--locked", "-j", "4", "-p", "xtask", "--",
         "sign-macos-updater", update, release)
     dmg = image(app, release)

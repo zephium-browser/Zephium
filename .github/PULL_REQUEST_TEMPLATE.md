@@ -16,7 +16,7 @@
 
 - [ ] `cargo fmt --all --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings` are clean
 - [ ] Relevant tests pass and new behavior is covered, including the deny path for anything security-sensitive
-- [ ] `pnpm --dir frame check` is clean (frontend changes)
+- [ ] `scripts/lint-ui.sh` passes for interface changes
 - [ ] Screenshots or a recording attached (visual changes)
 - [ ] Docs updated where behavior or architecture changed
 - [ ] No new telemetry, network path or heavy dependency without prior discussion

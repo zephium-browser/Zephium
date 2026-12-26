@@ -7,6 +7,7 @@ mod button;
 pub mod card;
 mod choice;
 mod coming;
+mod dial;
 mod download;
 pub mod field;
 mod find;
@@ -18,6 +19,7 @@ pub mod inline;
 pub mod island;
 mod marks;
 mod menu;
+mod month;
 mod name;
 mod notice;
 mod person;
@@ -29,31 +31,39 @@ pub mod sidebar;
 mod slide;
 mod slip;
 mod statement;
+mod tell;
 mod text_field;
+pub mod tile;
+mod todo;
+pub mod tools;
 
 pub use ask::{Ask, AskFact};
 pub use button::{Button, ButtonKind, ButtonSize, MenuButton, SplitButton};
 pub use choice::{Check, Checked, Chip, Segment, Segmented};
 pub use coming::coming;
+pub use dial::{Dial, DialMark};
 pub use download::DownloadRow;
 pub use find::FindBar;
-pub use flyout::{covers, flyouts, menu_at, panel_size, Body, Flyout, Opens};
+pub use flyout::{covers, flyouts, menu_at, menus_open, panel_size, Body, Flyout, Opens};
 pub use halt::Halt;
 pub use marks::{
     site, to_render, AppIcon, AppTile, Badge, Dot, KeyHint, Lead, Private, Progress, RunMark,
     RunState, Tone, Turning,
 };
 pub use menu::{Menu, MenuItem, Tooltip};
+pub use month::{Month, MonthDay};
 pub use name::{whole_words, Name};
 pub use notice::Notice;
 pub use person::{Avatar, Face, FaceChoice};
 pub use row::{Fold, ListRow, TabRow};
-pub use scene::{Scene, SceneCard, Swatch};
+pub use scene::{PictureTile, Scene, SceneCard, Swatch, Word};
 pub use setting::{KeyPlate, SettingRow};
 pub use slide::{Slider, Switch};
 pub use slip::{Ground, Place, Slip};
 pub use statement::Statement;
+pub use tell::TellRow;
 pub use text_field::{SearchField, TextField};
+pub use todo::{Stand, StandButton, StandMark, Weight};
 
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -299,6 +309,13 @@ impl Step {
     }
 }
 
+/// What makes all figures equally wide.
+fn tabular() -> FontFeatures {
+    static TABULAR: LazyLock<FontFeatures> =
+        LazyLock::new(|| FontFeatures::new(FontFeatureTag::new(*b"tnum").map(|tag| (tag, 1))));
+    TABULAR.clone()
+}
+
 /// Type steps on any element.
 pub trait Typed: Styled + Sized {
     fn step(self, step: Step) -> Self {
@@ -311,9 +328,7 @@ pub trait Typed: Styled + Sized {
     /// Figures that are all equally wide, so they stand under each other and
     /// a clock does not wobble.
     fn figures(self) -> Self {
-        static TABULAR: LazyLock<FontFeatures> =
-            LazyLock::new(|| FontFeatures::new(FontFeatureTag::new(*b"tnum").map(|tag| (tag, 1))));
-        self.font_features(TABULAR.clone())
+        self.font_features(tabular())
     }
 
     /// Keep a whole number of lines, with an ellipsis on the last one.

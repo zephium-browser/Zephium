@@ -73,10 +73,10 @@ colours! {
     /// are `raised`.
     Tones { well, material, raised, overlay, }
     /// Text and glyphs, strongest first.
-    Ink { primary, secondary, tertiary, faint, on_ink, }
+    Ink { primary, name, secondary, tertiary, faint, on_ink, }
     /// Fills laid over whatever is below, so a control keeps its panel's tone.
     Fills {
-        quiet, quiet_hover, quiet_pressed, quiet_on, slip,
+        quiet, quiet_hover, quiet_pressed, quiet_on, slip, card, plate,
         rest, hover, pressed, on,
         paper, groove, slab, slab_hover, slab_off, slab_on,
     }
@@ -87,6 +87,18 @@ colours! {
     /// What a person can be told by. The order is kept with each profile.
     People {
         ink, graphite, blue, slate, heather, rose, brick, clay, amber, fern, teal,
+    }
+    /// The makers of models, in the colours of their own marks.
+    Makers {
+        anthropic, google_blue, google_green, google_red, google_yellow,
+        mistral_gold, mistral_amber, mistral_orange, mistral_flame, mistral_red,
+        deepseek, groq, cerebras,
+    }
+}
+
+impl Makers {
+    pub fn marks() -> &'static Self {
+        &now().makers
     }
 }
 
@@ -167,6 +179,7 @@ pub struct Edges {
     #[serde(deserialize_with = "colour")]
     pub base_ink: Hsla,
     pub raised: EdgeStrength,
+    pub sheet: EdgeStrength,
     pub level: EdgeStrength,
     pub sunken: EdgeStrength,
     pub hover_gain: f32,
@@ -223,6 +236,8 @@ pub struct Look {
     pub main_edge: EdgeStrength,
     /// Links, and nothing else.
     pub accent: Tint,
+    /// What falls from the sky, and nothing else.
+    pub water: Tint,
     /// The ring around what the keyboard is on.
     #[serde(deserialize_with = "colour")]
     pub focus: Hsla,
@@ -238,6 +253,10 @@ pub struct Look {
     pub chosen_row: Pieces,
     #[serde(deserialize_with = "colour")]
     pub guide: Hsla,
+    #[serde(deserialize_with = "colour")]
+    pub stem: Hsla,
+    #[serde(deserialize_with = "colour")]
+    pub stem_lit: Hsla,
     #[serde(deserialize_with = "colour")]
     pub grid: Hsla,
     #[serde(deserialize_with = "colour")]
@@ -367,6 +386,12 @@ pub struct Step {
     pub weight: f32,
 }
 
+/// Keep advances stable through zoom without caching every float size.
+/// The canvas rasterizes glyphs on a separate, coarser grid.
+pub fn canvas_text_size(size: Pixels) -> Pixels {
+    (size * 32.).round() / 32.
+}
+
 /// How near the canvas is: what lies on it is drawn this many times its size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Near(pub f32);
@@ -380,7 +405,7 @@ impl Near {
     }
     pub fn step(self, step: Step) -> Step {
         Step {
-            size: (self.of(step.size) * 2.).round() / 2.,
+            size: canvas_text_size(self.of(step.size)),
             line: self.of(step.line),
             weight: step.weight,
         }
@@ -494,9 +519,18 @@ pub(crate) fn recipe() -> crate::recipe::Recipe {
 }
 
 macro_rules! adjusted {
-    (text, family, $value:expr) => {
-        $value
-    };
+    (text, family, $value:expr) => {{
+        use crate::recipe::Face;
+        let mac = cfg!(target_os = "macos");
+        match recipe().face {
+            Face::Geist => $value,
+            Face::System => ".SystemUIFont",
+            // Both systems have it.
+            Face::Serif => "Georgia",
+            Face::Mono if mac => "Menlo",
+            Face::Mono => "Consolas",
+        }
+    }};
     (text, $name:ident, $value:expr) => {{
         use crate::recipe::Type;
         let mut step = $value;
@@ -595,12 +629,15 @@ numbers! {
         icon_m: Pixels,
         icon_l: Pixels,
         mark: Pixels,
+        favicon: Pixels,
         dot: Pixels,
+        waits: Pixels,
         ring_s: Pixels,
         ring_m: Pixels,
         row: Pixels,
         table_row: Pixels,
         menu_row: Pixels,
+        menu_tall: Pixels,
         menu_pad: Pixels,
         menu_choices: Pixels,
         menu_wide: Pixels,
@@ -618,6 +655,7 @@ numbers! {
         switch_slab: Pixels,
         switch_stretch: Pixels,
         switch_h: Pixels,
+        switch_mark: Pixels,
         groove_inset: Pixels,
         track_inset: Pixels,
         segment_pad: (Pixels, Pixels),
@@ -630,6 +668,13 @@ numbers! {
         window_button: Pixels,
         window_buttons: Pixels,
         caption_button: Pixels,
+        tools: Pixels,
+        tool: Pixels,
+        tool_step: Pixels,
+        tool_icon: Pixels,
+        card: Pixels,
+        agent: Pixels,
+        corner: Pixels,
         rim: Pixels,
         app: Pixels,
         app_icon: Pixels,
@@ -643,9 +688,12 @@ numbers! {
         field_closed: Pixels,
         field_open: Pixels,
         field_bar: Pixels,
+        glance: Pixels,
+        thinking: Pixels,
         grid: Pixels,
         drag: Pixels,
         kept: Pixels,
+        creature: Pixels,
     }
     line: Lines {
         edge: Pixels,
@@ -665,12 +713,19 @@ numbers! {
         close: Duration,
         menu_open: Duration,
         menu_seen: Duration,
+        to_rest: Duration,
         menu_close: Duration,
         menu_rise: Pixels,
         menu_light: f32,
         menu_next: Duration,
         fresh: Duration,
+        takes_long: Duration,
         peek: Duration,
+        near: Duration,
+        near_page: Duration,
+        near_edge: Duration,
+        near_along: Duration,
+        card_stays: Duration,
         warm: Duration,
         cool: Duration,
         fold: Duration,
@@ -683,6 +738,8 @@ numbers! {
         words_come: f32,
         rows_from: f32,
         rows_by: f32,
+        under_from: f32,
+        under_by: f32,
         coming: Duration,
         came: Duration,
         greets: Duration,
@@ -731,6 +788,7 @@ pub struct File {
     depth: Depths,
     opacity: Opacities,
     people: People,
+    makers: Makers,
 }
 
 const CLOSEST_DOTS: Pixels = px(4.);
@@ -770,6 +828,16 @@ impl File {
         NOW.set(Some(file));
         file
     }
+}
+
+/// A colour by its place on the wheel, from 0 to 1.
+pub fn shade(hue: f32, saturation: f32, lightness: f32) -> Hsla {
+    gpui::hsla(hue.min(0.999), saturation, lightness, 1.)
+}
+
+/// Where a colour is on the wheel.
+pub fn hue_of([r, g, b]: [u8; 3]) -> f32 {
+    Hsla::from(gpui::rgb(u32::from_be_bytes([0, r, g, b]))).h
 }
 
 pub(crate) fn accent_colour(

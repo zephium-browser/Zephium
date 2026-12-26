@@ -171,7 +171,7 @@ impl RenderOnce for Grid {
                     .when(self.pick == Some(i), |el| {
                         el.child(words("Best fit", text::caption(), 1, look.ink.tertiary, s))
                     })
-                    .child(words(name.clone(), text::label(), 3, ink, s))
+                    .child((self.trace).words(name.clone(), text::label(), 3, ink, s))
             }));
         let trace = &self.trace;
         let hair = rule(&look);
@@ -218,7 +218,9 @@ impl RenderOnce for Grid {
                         words => format!("{title}: {words}").into(),
                     };
                     let said = if large {
-                        words(cell.words, text::title(), 2, look.ink.primary, s).figures()
+                        (self.trace)
+                            .words(cell.words, text::title(), 2, look.ink.primary, s)
+                            .figures()
                     } else {
                         let ink = if sum {
                             look.ink.primary
@@ -228,7 +230,7 @@ impl RenderOnce for Grid {
                         let step = text::small();
                         match cell.figure {
                             Some(at) => with_figure(cell.words, at, step, ink, &look, s),
-                            None => words(cell.words, step, 5, ink, s),
+                            None => self.trace.words(cell.words, step, 5, ink, s),
                         }
                     };
                     let el = div()

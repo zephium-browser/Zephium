@@ -1063,6 +1063,24 @@ pub(crate) fn navigation_policy(
           state.policy_refused(&url);
         });
       }
+      #[cfg(target_os = "macos")]
+      if target_is_main_frame == Some(true) {
+        let delay = &this.ivars().delay;
+        let next = if url == "about:blank" {
+          None
+        } else {
+          delay.next.take()
+        };
+        delay.pending.take();
+        if let (true, Some(defer)) = (policy_allows, next) {
+          let answer = std::rc::Rc::new(std::cell::Cell::new(Some(handler.copy())));
+          delay
+            .pending
+            .set(Some(crate::NavigationDecision(answer.clone())));
+          defer(crate::NavigationDecision(answer));
+          return;
+        }
+      }
       match policy_allows {
         true => (*handler).call((WKNavigationActionPolicy::Allow,)),
         false => (*handler).call((WKNavigationActionPolicy::Cancel,)),

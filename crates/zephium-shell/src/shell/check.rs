@@ -2,13 +2,18 @@
 //! questions with system side effects are supplied by the harness.
 use super::*;
 mod a11y;
+mod card;
+mod evening;
 mod everyday_places;
 mod front;
 mod home;
+mod import;
+mod live;
 mod look;
 #[cfg(feature = "measure")]
 mod memory;
 mod morning;
+mod outside;
 mod pages;
 mod passwords;
 mod profiles;
@@ -16,6 +21,7 @@ mod quit;
 mod resize;
 mod searches;
 mod services;
+mod stand;
 mod talk;
 mod voice;
 mod watches;
@@ -49,6 +55,7 @@ pub(super) fn locate_segment(
     views: impl gpui::IntoElement,
     target: Target,
     index: usize,
+    count: usize,
 ) -> impl gpui::IntoElement {
     use gpui::{ParentElement, Styled};
     gpui::div().relative().flex_none().child(views).child(
@@ -56,7 +63,7 @@ pub(super) fn locate_segment(
             |_, _, _| (),
             move |bounds, _, _, _| {
                 let mut at = bounds.center();
-                at.x = bounds.left() + bounds.size.width * ((index as f32 + 0.5) / 3.);
+                at.x = bounds.left() + bounds.size.width * ((index as f32 + 0.5) / count as f32);
                 target.set(Some(at));
             },
         )
@@ -88,6 +95,7 @@ pub trait Capture {
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
+    fn click_at(&self, id: CardId, x: f64, y: f64) -> Result<()>;
     /// A press as the window gets it, which also moves the keyboard. It is
     /// made by calling it, once this is let go: it may draw at once.
     fn press(&self, id: CardId, url: Option<&str>, y: f64) -> Result<Option<Press>>;
@@ -107,6 +115,54 @@ struct Held {
     id: CardId,
     navigation: NavigationPresentationId,
     pixels: Arc<gpui::RenderImage>,
+}
+
+#[derive(Clone, Copy)]
+struct PicturePointer {
+    position: gpui::Point<gpui::Pixels>,
+    pressed: bool,
+}
+
+impl PicturePointer {
+    fn movement(position: gpui::Point<gpui::Pixels>, pressed: bool) -> PlatformInput {
+        PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position,
+            pressed_button: pressed.then_some(MouseButton::Left),
+            modifiers: Default::default(),
+        })
+    }
+
+    fn place(self, w: &mut Window, cx: &mut gpui::App) {
+        w.dispatch_event(Self::movement(self.position, false), cx);
+        if self.pressed {
+            w.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: self.position,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            w.dispatch_event(Self::movement(self.position, true), cx);
+        }
+    }
+
+    fn restore(self, previous: gpui::Point<gpui::Pixels>, w: &mut Window, cx: &mut gpui::App) {
+        if self.pressed {
+            w.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: self.position,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+        }
+        w.dispatch_event(Self::movement(previous, false), cx);
+    }
 }
 
 type Opened = (gpui::AnyWindowHandle, WeakEntity<Shell>);
@@ -135,6 +191,28 @@ struct Check<'a, H> {
 
 fn without_camera() -> bool {
     cfg!(feature = "measure") && std::env::var("ZEPHIUM_CHECK_NO_CAMERA").as_deref() == Ok("1")
+}
+
+/// Where the system's own pointer is in the window. Lying still, it still sends
+/// moves when something changes under it.
+fn system_pointer(window: &Window) -> Option<(f64, f64)> {
+    #[cfg(target_os = "macos")]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let RawWindowHandle::AppKit(raw) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+        else {
+            return None;
+        };
+        // SAFETY: GPUI owns this view and its window for this main-thread call.
+        let view = unsafe { raw.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+        let at = view.window()?.mouseLocationOutsideOfEventStream();
+        Some((at.x, view.bounds().size.height - at.y))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        None
+    }
 }
 
 fn record(label: &str, passed: bool) -> bool {
@@ -229,28 +307,28 @@ impl<H: Capture> Check<'_, H> {
         Ok(record(label, true))
     }
     fn key(&mut self, key: &'static str) -> Result<()> {
-        let key = Keystroke::parse(key)?;
+        let mut key = Keystroke::parse(key)?;
         self.cx.update(|w, cx| {
-            // Windows dispatches the layout's shifted symbol for number and
-            // punctuation keys, even when Control is down.
-            #[cfg(windows)]
-            let key = cx
-                .keyboard_mapper()
-                .map_key_equivalent(key, false)
-                .inner()
-                .clone();
+            // A shortcut arrives as the keyboard in use reports it: a digit or
+            // a sign with Shift is the sign it writes, and no Shift.
+            if key.modifiers.platform || key.modifiers.control {
+                let here = places::keyboard::here(&key.key, key.modifiers.shift);
+                key.key = here.inner().key.clone();
+                key.modifiers.shift = here.inner().modifiers.shift;
+            }
             w.dispatch_keystroke(key, cx)
         })?;
         Ok(())
     }
     async fn picture(&mut self, name: &str, live: Option<CardId>) -> Result<()> {
-        self.picture_with(name, live, None).await
+        self.picture_with(name, live, None, None).await
     }
     async fn picture_with(
         &mut self,
         name: &str,
         live: Option<CardId>,
         held: Option<Held>,
+        pointer: Option<PicturePointer>,
     ) -> Result<()> {
         self.pause(400).await;
         for (theme, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
@@ -261,7 +339,10 @@ impl<H: Capture> Check<'_, H> {
             } else {
                 println!("MEASURE photo {file}");
             }
-            if let Err(why) = self.capture(&file, appearance, live, held.clone()).await {
+            if let Err(why) = self
+                .capture(&file, appearance, live, held.clone(), pointer)
+                .await
+            {
                 println!("SEEN picture {file} unavailable ({why})");
                 record(&format!("picture {file}"), false);
             }
@@ -313,6 +394,7 @@ impl<H: Capture> Check<'_, H> {
         appearance: Appearance,
         live: Option<CardId>,
         held: Option<Held>,
+        pointer: Option<PicturePointer>,
     ) -> Result<()> {
         self.update(|s, w, cx| {
             zephium_ui::theme::install(appearance, cx);
@@ -343,9 +425,16 @@ impl<H: Capture> Check<'_, H> {
         let host = self.host()?;
         let (image, tree) = self.cx.update(|w, cx| -> Result<_> {
             host.borrow_mut().freeze(frames)?;
+            let previous = w.mouse_position();
+            if let Some(pointer) = pointer {
+                pointer.place(w, cx);
+            }
             w.refresh();
             w.draw(cx).clear(cx);
             let image = w.render_to_image();
+            if let Some(pointer) = pointer {
+                pointer.restore(previous, w, cx);
+            }
             #[cfg(feature = "measure")]
             if let Ok(frame) = &image {
                 println!("MEASURE readback {}", frame.as_raw().len());
@@ -378,7 +467,10 @@ impl<H: Capture> Check<'_, H> {
                     px[3] = 255;
                 }
             }
-            let frame = resize::resize(image, 1500, height * 1500 / width);
+            // A live search is looked at as sharp as it was.
+            let sharp = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("live");
+            let wide = if sharp { width } else { 1500 };
+            let frame = resize::resize(image, wide, height * wide / width);
             // Kept even when a condition below fails, so it can be looked at.
             frame.save(path)?;
             ensure!(frame.pixels().any(|p| p != frame.get_pixel(0, 0)));
@@ -498,6 +590,42 @@ impl<H: Capture> Check<'_, H> {
                 cx,
             );
         })
+    }
+    /// Presses at the first point, goes over the others with the button down,
+    /// and lets go at the last, a frame after every step as by hand.
+    async fn drag(&mut self, way: &[gpui::Point<gpui::Pixels>]) -> Result<()> {
+        let (Some(&first), Some(&last)) = (way.first(), way.last()) else {
+            return Ok(());
+        };
+        self.before_press().await?;
+        let button = MouseButton::Left;
+        let down = PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: first,
+            click_count: 1,
+            modifiers: Default::default(),
+            first_mouse: false,
+        });
+        let moves = way[1..].iter().map(|&position| {
+            PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position,
+                pressed_button: Some(button),
+                modifiers: Default::default(),
+            })
+        });
+        let up = PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: last,
+            click_count: 1,
+            modifiers: Default::default(),
+        });
+        for event in std::iter::once(down).chain(moves).chain([up]) {
+            self.cx.update(|w, cx| {
+                w.dispatch_event(event, cx);
+            })?;
+            self.pause(80).await;
+        }
+        Ok(())
     }
     async fn sheets(&mut self, page: CardId) -> Result<()> {
         let answers = Rc::new(RefCell::new(None));
@@ -691,7 +819,7 @@ impl<H: Capture> Check<'_, H> {
                     })?
                     .context("question lost")?;
                 if refuse {
-                    self.picture_with(name, Some(page), before).await?;
+                    self.picture_with(name, Some(page), before, None).await?;
                 }
                 if !self.press(id, usize::from(refuse)).await? {
                     record("dialog button", false);
@@ -704,6 +832,22 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
     async fn browse(&mut self, press_only: bool) -> Result<()> {
+        if !press_only {
+            self.update(|s, w, cx| s.type_in_field("amazon", w, cx))?;
+            self.picture("site-name", None).await?;
+            let home = self.update(|s, _, _| {
+                matches!(s.field.rows.get(s.field.highlight).map(|r| &r.pick),
+                    Some(field::Pick::Go(url)) if url == "https://www.amazon.com/")
+            })?;
+            ensure!(record("site home selected", home));
+            self.update(|s, w, cx| s.type_in_field("coastal walk !videos", w, cx))?;
+            self.picture("video-shortcut", None).await?;
+            let shortcut = self.update(|s, _, _| {
+                matches!(s.field.rows.get(s.field.highlight).map(|r| &r.pick),
+                    Some(field::Pick::Site(url)) if url == "https://www.google.com/search?tbm=vid&q=coastal%20walk")
+            })?;
+            ensure!(record("video shortcut selected", shortcut));
+        }
         let url = self.url.clone();
         self.update(|s, w, cx| s.type_in_field(&url, w, cx))?;
         self.picture("02-field", None).await?;
@@ -849,6 +993,8 @@ impl<H: Capture> Check<'_, H> {
             s.type_in_field("Coastal walk", w, cx);
         })?;
         self.pause(150).await;
+        // The engine's own page is the last row, a note the one before it.
+        self.key("up")?;
         self.key("up")?;
         let selected = self.shell.read_with(self.cx, |s, _| {
             matches!(
@@ -948,7 +1094,7 @@ impl<H: Capture> Check<'_, H> {
         for target in [0., 1.] {
             self.update(|s, w, cx| s.command(Command::Sidebar, w, cx))?;
             self.wait("sidebar", |s| {
-                s.sidebar.value() == target && !s.sidebar.moving()
+                s.tools.kept.part() == target && !s.tools.kept.moving()
             })
             .await?;
             if target == 0. {
@@ -1039,6 +1185,41 @@ pub async fn run<H: Capture>(
         .context("no workspace")?;
     #[cfg(feature = "measure")]
     println!("MEASURE scenes");
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("import-photo") {
+        check.import_browser().await?;
+        println!("PASS journey complete");
+        return Ok(());
+    }
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("migration") {
+        use zephium_host::migration::{MigrationAsk, MigrationState};
+        ensure!(
+            check
+                .within_seconds("previous profile found", 45, |s| {
+                    s.everyday
+                        .view
+                        .as_ref()
+                        .is_some_and(|v| matches!(v.bringing.as_ref(), MigrationState::Interrupted))
+                })
+                .await?
+        );
+        check.update(|s, w, cx| {
+            s.show_start(places::StartStep::Bring, w, cx);
+        })?;
+        check.picture("migration-retry", None).await?;
+        check.update(|s, _, cx| {
+            s.browse(zephium_host::contract::Ask::Bring(MigrationAsk::Bring), cx);
+        })?;
+        ensure!(check.within_seconds("previous profile imported", 90, |s| {
+            s.starting() && s.everyday.view.as_ref().is_some_and(|v| {
+                matches!(v.bringing.as_ref(), MigrationState::Done(n)
+                    if (n.profiles, n.pages, n.bookmarks, n.visits, n.extensions_to_reinstall) == (1, 2, 2, 1, 1))
+                    && v.profiles.value.profiles.iter().any(|p| p.name == "Field notes")
+            })
+        }).await?);
+        check.picture("migration-imported", None).await?;
+        println!("PASS journey complete");
+        return Ok(());
+    }
     if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("quit") {
         let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
         ensure!(zephium_page_surface::check_fixture(profile, port));
@@ -1081,6 +1262,11 @@ pub async fn run<H: Capture>(
     scene!(start, check.picture("01-start", None))?;
     // Only these searches, read from the selected engine.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_SEARCHES") {
+        if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("live") {
+            check.live(&asked).await?;
+            println!("PASS journey complete");
+            return Ok(());
+        }
         check.searches(&asked).await?;
         println!("PASS journey complete");
         return Ok(());
@@ -1156,19 +1342,30 @@ pub async fn run<H: Capture>(
         return Ok(());
     }
     // One part alone, for work on it.
-    if let Ok(only @ ("browse" | "workflow" | "agent" | "morning" | "places")) =
-        std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
+    if let Ok(
+        only @ ("browse" | "card" | "stand" | "workflow" | "agent" | "morning" | "places" | "map"
+        | "outside" | "evening"),
+    ) = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
             "places" => check.everyday_places().await,
+            "card" => check.card().await,
+            "stand" => check.stand().await,
             "morning" => check.morning().await,
+            "evening" => check.evening().await,
+            "map" => check.map().await,
             "browse" => check.browse(false).await,
             "agent" => check.agent(port, today).await,
+            "outside" => check.outside(port).await,
             _ => check.workflow().await,
         };
         if let Err(why) = part {
             println!("SEEN {only} interrupted ({why:#})");
             record("part interrupted", false);
+            check.update(|s, w, cx| {
+                let system = system_pointer(w);
+                println!("SEEN card {}, system pointer {system:?}", s.how_card(w, cx));
+            })?;
             check.picture("part-stopped", None).await?;
         }
         println!("PASS journey complete");
@@ -1217,7 +1414,8 @@ pub async fn run<H: Capture>(
     if scene!(home, check.home()).is_err() {
         record("home interrupted", false);
     }
-    if scene!(map, check.map()).is_err() {
+    if let Err(why) = scene!(map, check.map()) {
+        println!("SEEN map interrupted ({why:#})");
         record("map interrupted", false);
     }
     if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some() {

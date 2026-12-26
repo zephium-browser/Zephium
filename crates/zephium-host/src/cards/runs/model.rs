@@ -45,6 +45,8 @@ impl Runs {
                 "low" => Some(Effort::Low),
                 "medium" => Some(Effort::Medium),
                 "high" => Some(Effort::High),
+                "xhigh" => Some(Effort::XHigh),
+                "max" => Some(Effort::Max),
                 _ => None,
             },
             _ => None,
@@ -123,7 +125,12 @@ impl Runs {
                 client: Arc::new(provider::Thinking(
                     client,
                     if role == WorkModelRole::Lead && !chosen.is_empty() {
-                        effort
+                        // As hard as it was asked to, or as it can.
+                        effort.and_then(|asked| {
+                            lead::models::efforts(row.upstream, &row.entry.model.model)
+                                .into_iter()
+                                .rfind(|can| *can as u8 <= asked as u8)
+                        })
                     } else {
                         None
                     },
@@ -132,7 +139,9 @@ impl Runs {
             })
         };
         let mut lead = resolve(WorkModelRole::Lead, defaults.lead)?;
-        if let Ok(page) = resolve(WorkModelRole::Page, defaults.page)
+        // A model they chose answers everything itself.
+        if chosen.is_empty()
+            && let Ok(page) = resolve(WorkModelRole::Page, defaults.page)
             && page.entry.id != lead.entry.id
         {
             lead.page = Some(Arc::new(page));

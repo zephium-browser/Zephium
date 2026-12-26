@@ -5,15 +5,23 @@
   if (sequence <= state.sequence) return false;
   state.sequence = sequence;
   state.action = action;
-  const active = video => video && (video.ownerDocument.pictureInPictureElement === video
-    || video.getRootNode().pictureInPictureElement === video
+  const standard = video => {
+    const current = video.ownerDocument.pictureInPictureElement;
+    if (!current || current === video) return current === video;
+    let node = video;
+    for (let depth = 0; node && depth < 32; depth++) {
+      const root = node.getRootNode();
+      const active = root.pictureInPictureElement;
+      if (active !== undefined) return active === node;
+      node = root.host;
+    }
+    return false;
+  };
+  const active = video => video && (standard(video)
     || video.webkitPresentationMode === 'picture-in-picture');
   const exit = async video => {
-    if (!active(video)) return;
-    if (video.ownerDocument.pictureInPictureElement === video
-      || video.getRootNode().pictureInPictureElement === video)
-      await video.ownerDocument.exitPictureInPicture();
-    else video.webkitSetPresentationMode('inline');
+    if (standard(video)) await video.ownerDocument.exitPictureInPicture();
+    else if (video.webkitPresentationMode === 'picture-in-picture') video.webkitSetPresentationMode('inline');
   };
   if (action !== 'leave') {
     const owned = state.owned;

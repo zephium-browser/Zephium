@@ -65,7 +65,7 @@ impl Shell {
                 languages(
                     P::Language,
                     "Interface language",
-                    "Navigation changes immediately. Untranslated text stays in English.",
+                    "Menus and main words change at once. The rest is still English.",
                 ),
             ),
             (
@@ -73,7 +73,7 @@ impl Shell {
                 languages(
                     P::PageLanguage,
                     "Preferred website languages",
-                    "New pages that check your browser language see this choice first.",
+                    "Sites that come in several languages show you this one.",
                 ),
             ),
             (
@@ -82,7 +82,7 @@ impl Shell {
                     P::Spelling,
                     "Check spelling",
                     self.is_on(P::Spelling, true),
-                    "Use system spelling on new pages. Sites can choose their own settings.",
+                    "Underlines mistakes as you write on a page.",
                     cx,
                 ),
             ),

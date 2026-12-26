@@ -12,7 +12,7 @@ use gpui_component::input::{InputEvent, InputState};
 use zephium_core::search::SearchEngine;
 use zephium_ui::material::{Lit as _, Reach, Relief};
 use zephium_ui::movement::Opening;
-use zephium_ui::parts::field::{body, tall, Field, Found, Hang, Rest, Writing};
+use zephium_ui::parts::field::{body, tall, Field, Found, Hang, Rest, Under, Writing};
 use zephium_ui::parts::{KeyHint, Lead, ListRow, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook as _};
@@ -155,6 +155,8 @@ impl Shell {
     ) {
         let here = self
             .places
+            .hands
+            .middle
             .focus
             .as_ref()
             .is_some_and(|focus| focus.is_focused(window));
@@ -270,10 +272,13 @@ impl Shell {
         let rows = if words.is_empty() { 0. } else { 1. };
         let hang = Hang {
             well,
+            whole: well,
             open,
             beside: px(0.),
+            corners: (None, None),
             over: None,
             tall: tall(size::control_l() * rows),
+            below: px(0.),
         };
         let rest = Rest {
             lead: Lead::Sign(Sign::Search),
@@ -301,7 +306,7 @@ impl Shell {
             div()
                 .absolute()
                 .inset_0()
-                .child(body(hang))
+                .child(body(hang, Under::Own))
                 .child(field)
                 .into_any_element(),
         )

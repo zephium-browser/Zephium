@@ -15,12 +15,21 @@ pub use crate::model::CardId;
 pub use zephium_host::cards::{runs, workflows};
 pub use zephium_host::cards::{Answer, Dialog, Panel, Prompt, Question, Search, Ticket};
 
+/// The canvas as far as it is seen, with its round corners.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Canvas {
+    pub at: Bounds<Pixels>,
+    /// Whether the window's buttons take its upper corners, left and right.
+    pub cut: [bool; 2],
+}
+
 /// Where a live page shows, in window pixels. `scale` shrinks the document:
 /// a page laid out `bounds.size / scale` wide is drawn into `bounds`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Live {
     pub bounds: Bounds<Pixels>,
     pub clip: Bounds<Pixels>,
+    pub within: Option<Canvas>,
     pub radius: f32,
     /// Only the corners at its foot are round: it lies under a bar.
     pub foot: bool,
@@ -40,7 +49,7 @@ use std::{cell::RefCell, rc::Rc};
 use zephium_core::geometry::Rect;
 use zephium_host::contract::Window as Link;
 pub use zephium_host::contract::{Child, MainThread, PageEvent};
-use zephium_page_surface::{PageSurface, Placement, Round, Surface, Under};
+use zephium_page_surface::{PageSurface, Placement, Round, Surface, Under, Within};
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 #[path = "host/check.rs"]
@@ -61,6 +70,11 @@ struct FocusOnShow {
 
 #[derive(Default)]
 pub struct Surfaces {
+    pub(crate) resizing: bool,
+    /// The last place of each page in front while a side of the window comes
+    /// or goes, and the room they are seen in until then.
+    pub(crate) ahead: Vec<(CardId, Bounds<Pixels>)>,
+    pub(crate) room: Bounds<Pixels>,
     peers: Vec<std::rc::Weak<RefCell<Surfaces>>>,
     window: Option<gpui::AnyWindowHandle>,
     claim: Option<CardId>,
@@ -357,6 +371,10 @@ impl Surfaces {
             .as_ref()
             .is_some_and(|m| m.borrow().resident(id).is_some_and(|p| p.item == item))
     }
+    /// Whether a page is seen somewhere within `at`.
+    pub fn lies_under(&self, at: Bounds<Pixels>) -> bool {
+        self.surfaces.values().any(|(_, s)| s.lies_under(rect(at)))
+    }
     /// The keyboard is in this page.
     pub fn has_keyboard(&self, id: CardId, window: &Window, cx: &App) -> bool {
         #[cfg(test)]
@@ -387,6 +405,12 @@ impl Surfaces {
             .as_ref()
             .is_some_and(|m| m.borrow_mut().adopt(child, id))
     }
+    /// Where the page goes once it shows this address.
+    pub fn return_to(&self, id: CardId, url: String, at: zephium_core::product::PagePosition) {
+        if let Some(main) = &self.main {
+            main.borrow_mut().return_to(id, url, at);
+        }
+    }
     pub fn navigate(&self, id: CardId, url: &str) -> bool {
         self.main
             .as_ref()
@@ -414,6 +438,30 @@ impl Surfaces {
             .as_ref()
             .is_some_and(|m| m.borrow_mut().capture(id))
     }
+    #[cfg(all(feature = "measure", target_os = "macos"))]
+    pub(crate) fn measured_renderers(&self) -> Vec<i32> {
+        self.surfaces
+            .values()
+            .filter_map(|(_, s)| s.measured_renderer())
+            .collect()
+    }
+
+    #[cfg(feature = "measure")]
+    pub(crate) fn measure_click(&self, id: CardId) -> anyhow::Result<f64> {
+        let (_, surface) = self
+            .surfaces
+            .get(&id)
+            .ok_or_else(|| anyhow::anyhow!("missing page"))?;
+        surface.measure_click()
+    }
+
+    #[cfg(all(windows, feature = "measure-overlay"))]
+    pub(crate) fn measured_surface(&self, id: CardId) -> Option<(u64, &Surface)> {
+        self.surfaces
+            .get(&id)
+            .map(|(stage, surface)| (*stage, surface))
+    }
+
     pub fn presented(&self, id: CardId) -> bool {
         let Some(main) = &self.main else {
             return self.frame.contains(&id);
@@ -654,12 +702,14 @@ impl Surfaces {
         let placement = Placement {
             bounds,
             clip: bounds,
+            within: None,
             scale: scale.into(),
             laid: None,
             radius: 0.,
             round: Round::All,
             order: 0,
             under: None,
+            room: None,
         };
         if placement.viewport().is_err() {
             return false;
@@ -684,6 +734,13 @@ impl Surfaces {
             self.focus_on_show.take_if(|r| r.card == *id);
             false
         });
+    }
+    /// Pages of an extension that waited for it to run may open now.
+    pub(crate) fn wake_own(&mut self, runs: &dyn Fn(&str) -> bool) {
+        let Some(main) = &self.main else { return };
+        for id in main.borrow_mut().wake_own(runs) {
+            self.requested.remove(&id);
+        }
     }
     pub fn cancel_requests(&mut self, wanted: &[CardId]) {
         self.requested.retain(|id| !wanted.contains(id));
@@ -773,12 +830,33 @@ impl Surfaces {
                 .laid
                 .map(|size| (f64::from(size.width), f64::from(size.height))),
             clip: rect(live.clip),
+            within: live.within.map(|canvas| Within {
+                at: rect(canvas.at),
+                radius: f64::from(f32::from(zephium_ui::tokens::radius::well())),
+                notches: canvas.cut.map(|cut| {
+                    cut.then(|| f64::from(f32::from(zephium_ui::tokens::size::field_bar())))
+                }),
+            }),
             radius: f64::from(live.radius),
             round: if live.foot { Round::Foot } else { Round::All },
             scale: f64::from(live.scale),
             order: live.order,
             under: live.under,
+            room: None,
         };
+        let ahead = self.ahead.iter().find(|(page, _)| *page == id);
+        let placement = match ahead.filter(|_| live.laid.is_none()) {
+            Some((_, last)) => {
+                // It is as high there as here.
+                let mut room = rect(self.room);
+                (room.y, room.height) = (placement.bounds.y, placement.bounds.height);
+                placement.ahead(rect(*last), room)
+            }
+            None if self.resizing => surface.during_resize(placement),
+            None => placement,
+        };
+        #[cfg(target_os = "macos")]
+        surface.drawn_by(window.current_view());
         let placed = surface.place(placement, window).and_then(|_| {
             if main.covered {
                 surface.hide()

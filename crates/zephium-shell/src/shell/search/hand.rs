@@ -1,5 +1,5 @@
-//! What can be done with a thing by pointing at it: press, look, keep, choose
-//! to compare, and carry out onto the canvas.
+//! What can be done with a thing by pointing at it: press it, keep it, and
+//! carry it out onto the canvas.
 
 use super::*;
 use gpui::prelude::FluentBuilder as _;
@@ -8,12 +8,12 @@ use gpui::{
     Render, Role, Stateful, StatefulInteractiveElement as _, Styled, Window,
 };
 use zephium_ui::parts::card::{piece, Hold};
-use zephium_ui::parts::found::{say, Pane, Scale, Still};
+use zephium_ui::parts::found::{say, Order, Pane, Scale, Still};
 use zephium_ui::parts::{Button, ButtonKind, ButtonSize};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook};
 
-/// Something carried off the map.
+/// Something carried out of a search.
 pub(super) struct Carried {
     spot: Spot,
     id: u64,
@@ -25,7 +25,7 @@ impl Carried {
     }
     /// Whether it is of the search in front.
     pub fn is_from(&self, layer: &SearchLayer) -> bool {
-        layer.laid.spots.contains(&(self.spot, self.id))
+        layer.is_there(self.spot, self.id)
     }
 }
 
@@ -36,10 +36,10 @@ struct InHand {
     picture: Option<(Still, f32)>,
 }
 
-/// The room a price takes at the end of a row.
-const PRICE: f32 = 76.;
 /// The longer side of a picture in the hand.
 const HELD: f32 = 168.;
+/// A part this wide has room for all its buttons.
+const ALL_ACTS: f32 = 148.;
 
 impl Render for InHand {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -64,7 +64,7 @@ impl Render for InHand {
         }
         held.px(space::s12())
             .py(space::s8())
-            .max_w(size::sidebar())
+            .max_w(size::card())
             .child(say(
                 self.name.clone(),
                 text::label(),
@@ -76,22 +76,16 @@ impl Render for InHand {
 }
 
 impl SearchLayer {
-    /// It leads to a page, so it can be kept. Other names are searched for.
+    /// It leads to a page, so it can be kept.
     pub(super) fn has_page(&self, spot: Spot) -> bool {
-        match spot {
-            Spot::Cell(arm, i) => self.entry(arm, i).is_some_and(|e| e.url.is_some()),
-            _ => false,
-        }
+        self.thing(spot).is_some()
     }
 
-    pub(super) fn can_compare(&self, spot: Spot) -> bool {
-        match spot {
-            Spot::Cell(arm, _) => {
-                let topic = self.laid.arms.get(arm).map(|a| a.topic);
-                !matches!(topic, None | Some(Topic::Leaders | Topic::Pictures))
-            }
-            _ => false,
-        }
+    /// Its address is known, so it can be kept or carried out as it lies here.
+    /// A coded one is only followed when the person opens it.
+    pub(super) fn is_loose(&self, spot: Spot) -> bool {
+        let thing = self.thing(spot);
+        thing.is_some_and(|(_, url, ..)| !zephium_search::is_result_redirect(url))
     }
 
     /// Where the first picture in view is in the window.
@@ -99,27 +93,22 @@ impl SearchLayer {
     pub fn a_picture(&self, cx: &gpui::App) -> Option<(Point, String)> {
         let canvas = self.canvas.read(cx);
         let (camera, view) = (canvas.camera(), canvas.viewport());
-        self.spots().find_map(|spot| {
-            self.carried_picture(spot)?;
-            let at = camera.screen(self.world(self.rect(spot)?).center(), view);
+        self.laid.spots.iter().find_map(|(spot, _, rect)| {
+            self.carried_picture(*spot)?;
+            let at = camera.screen(self.world(*rect).center(), view);
             let inside = view
                 .expand(Point::new(-60., -90.))
                 .overlaps(Rect::new(at.x, at.y, 1., 1.));
-            let Spot::Cell(arm, i) = spot else {
-                return None;
-            };
-            inside.then_some((at, self.entry(arm, i)?.url.as_ref()?.to_string()))
+            inside.then(|| Some((at, self.thing(*spot)?.1.to_string())))?
         })
     }
 
     fn carried_picture(&self, spot: Spot) -> Option<(Still, f32)> {
-        let Spot::Cell(arm, i) = spot else {
+        let Spot::Shot(i) = spot else {
             return None;
         };
-        if self.laid.arms.get(arm)?.topic != Topic::Pictures {
-            return None;
-        }
-        let still = self.seen_still(self.entry_seen(self.entry(arm, i)?));
+        let shot = self.sheet()?.shots.get(*self.laid.band.get(i)?)?;
+        let still = self.picture(Some(&shot.picture));
         let Still::Ready { image, .. } = &still else {
             return None;
         };
@@ -133,18 +122,21 @@ impl SearchLayer {
         el: Div,
         spot: Spot,
         id: u64,
-        name: &str,
+        name: SharedString,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let title: SharedString = name.to_owned().into();
         let carried = Carried { spot, id };
         let picture = self.carried_picture(spot);
         el.id(("found", id))
-            .role(match spot {
-                Spot::More(_) | Spot::Past(_) => Role::Button,
-                _ => Role::Link,
+            .role(if self.has_page(spot) {
+                Role::Link
+            } else {
+                Role::Button
             })
-            .aria_label(title.clone())
+            .aria_label(match self.pick_of(spot) {
+                Some(at) => format!("{name}, chosen as {}", at + 1).into(),
+                None => name.clone(),
+            })
             .cursor_pointer()
             // The canvas under it would start to choose cards with the same
             // press. Moving the view over it still works.
@@ -152,7 +144,6 @@ impl SearchLayer {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     if !this.canvas.read(cx).moves_by_hand() {
-                        this.pin();
                         this.focus.focus(window, cx);
                         window.prevent_default();
                         cx.stop_propagation();
@@ -167,80 +158,168 @@ impl SearchLayer {
                 }
             }))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                if !this.laid.spots.contains(&(spot, id)) {
+                // What came under the pointer meanwhile was not pressed.
+                if !this.is_there(spot, id) {
                     return;
                 }
-                let keys = e.modifiers();
-                if keys.shift || keys.secondary(cx) {
-                    this.mark(spot, cx);
+                if e.modifiers().secondary(cx) {
+                    if e.click_count() == 1 {
+                        this.pick(spot, cx);
+                    }
+                } else if e.click_count() > 1 {
+                    if this.has_page(spot) {
+                        this.choose(spot, Wish::Whole, cx);
+                    }
                 } else {
                     this.press(spot, cx);
                 }
             }))
-            .when(
-                matches!(spot, Spot::Subject | Spot::Part(_)) || self.has_page(spot),
-                |el| {
-                    el.on_drag(carried, move |_, _, _, cx| {
-                        cx.new(|_| InHand {
-                            name: title.clone(),
-                            picture: picture.clone(),
-                        })
+            .when(self.is_loose(spot), |el| {
+                el.on_drag(carried, move |_, _, _, cx| {
+                    cx.new(|_| InHand {
+                        name: name.clone(),
+                        picture: picture.clone(),
                     })
-                },
-            )
+                })
+            })
     }
 
-    /// Keeps and marks what the pointer is on, for a hand on the mouse.
-    pub(super) fn actions(&self, spot: Spot, id: u64, scale: Scale, cx: &mut Context<Self>) -> Div {
-        let button = |id, sign, name: &'static str, keys: &'static str| {
-            Button::icon(id, sign, name)
+    /// Its buttons have room on it. On a chip, a figure or a price they would
+    /// lie over what it says, or over what is next to it.
+    pub(super) fn has_hold(&self, spot: Spot, rect: Rect) -> bool {
+        let is_large = match spot {
+            Spot::Page(_) | Spot::Shot(_) => true,
+            Spot::Side(g, _) => self
+                .laid
+                .sides
+                .get(g)
+                .is_some_and(|(kind, _)| *kind != super::place::Beside::Offers),
+            _ => false,
+        };
+        let least = f32::from(size::control_s()) + 2. * f32::from(space::s4());
+        is_large && rect.size.x >= 3. * least && rect.size.y >= least && self.has_page(spot)
+    }
+
+    /// Which one it is of those that were chosen, on its corner.
+    pub(super) fn order(&self, spot: Spot, scale: Scale) -> Option<Div> {
+        let number = self.pick_of(spot)? + 1;
+        let (up, out) = match spot {
+            // A figure ends where its words do, so it stands after them.
+            Spot::Mark(_) => (0., Order::SIDE),
+            _ => (Order::SIDE / 3., Order::SIDE / 3.),
+        };
+        let order = div().absolute().top(scale.at(-up)).right(scale.at(-out));
+        Some(order.child(Order { number, scale }))
+    }
+
+    /// What can be done with all that was chosen, on one of them.
+    fn picked_actions(&self, wide: f32, cx: &mut Context<Self>) -> Div {
+        let act = |button: Button, act: fn(&mut Self, &mut Context<Self>)| {
+            let weak = cx.weak_entity();
+            let button = button.kind(ButtonKind::Usual).size(ButtonSize::Small);
+            button.on_press(move |window: &mut Window, cx: &mut gpui::App| {
+                cx.stop_propagation();
+                let _ = weak.update(cx, |this, cx| {
+                    this.focus.focus(window, cx);
+                    act(this, cx);
+                });
+            })
+        };
+        let words = match self.picked.len() {
+            1 => "Open".to_owned(),
+            n => format!("Open {n}"),
+        };
+        let open = Button::new("together", words)
+            .kind(ButtonKind::Usual)
+            .spoken("Open beside each other");
+        let note = Button::icon("note", Sign::Note, "Keep in a note").help_keys("N");
+        let mark = Button::icon("bookmark", Sign::Bookmark, "Bookmark").help_keys("B");
+        div()
+            .flex()
+            .gap(space::s4())
+            .child(act(open, |this, cx| {
+                this.open_picked(cx);
+            }))
+            .when(wide >= ALL_ACTS, |el| {
+                el.child(act(note, |this, cx| this.note(cx)))
+                    .child(act(mark, |this, cx| {
+                        this.bookmark(cx);
+                    }))
+            })
+    }
+
+    /// What else a press can do with what the pointer is on, for a hand on
+    /// the mouse: open it whole, keep it, and choose it with others.
+    pub(super) fn actions(&self, spot: Spot, id: u64, wide: f32, cx: &mut Context<Self>) -> Div {
+        let act = |name: &'static str, sign, help: &'static str, keys: &'static str, wish: Wish| {
+            let weak = cx.weak_entity();
+            Button::icon(name, sign, help)
                 .kind(ButtonKind::Usual)
                 .size(ButtonSize::Small)
                 .help_keys(keys)
+                .on_press(move |window: &mut Window, cx: &mut gpui::App| {
+                    // What lies under the button keeps its own press.
+                    cx.stop_propagation();
+                    let _ = weak.update(cx, |this, cx| {
+                        if this.is_there(spot, id) {
+                            this.focus.focus(window, cx);
+                            this.choose(spot, wish, cx);
+                        }
+                    });
+                })
         };
-        let act = |act: fn(&mut Self, Spot, &mut Context<Self>)| {
-            let weak = cx.weak_entity();
-            move |window: &mut Window, cx: &mut gpui::App| {
-                // What lies under the button keeps its own press.
+        let whole = act(
+            "whole",
+            Sign::Open,
+            "Open whole, or click twice",
+            if cfg!(windows) {
+                "Shift Enter"
+            } else {
+                "⇧↩"
+            },
+            Wish::Whole,
+        );
+        let keep = act("keep", Sign::Add, "Keep in the workspace", "K", Wish::Keep);
+        // Over a picture, or beside the name on a card. A row without one has
+        // its price or its hours up there.
+        let bare = match spot {
+            Spot::Page(i) if !self.in_cards() => {
+                let page = self.sheet().and_then(|sheet| sheet.pages.get(i));
+                page.is_some_and(|page| page.picture.is_none())
+            }
+            _ => false,
+        };
+        let place = div().absolute().right(space::s4()).map(|el| match bare {
+            true => el.bottom(space::s4()),
+            false => el.top(space::s4()),
+        });
+        if self.pick_of(spot).is_some() {
+            // The number on the corner stays free.
+            return place.mr(space::s12()).child(self.picked_actions(wide, cx));
+        }
+        let weak = cx.weak_entity();
+        let pick = Button::icon("pick", Sign::Tick, "Choose, to open several at once")
+            .kind(ButtonKind::Usual)
+            .size(ButtonSize::Small)
+            .help_keys(if cfg!(windows) {
+                "Ctrl click"
+            } else {
+                "⌘ click"
+            })
+            .on_press(move |window: &mut Window, cx: &mut gpui::App| {
                 cx.stop_propagation();
                 let _ = weak.update(cx, |this, cx| {
-                    if this.laid.spots.contains(&(spot, id)) {
+                    if this.is_there(spot, id) {
                         this.focus.focus(window, cx);
-                        act(this, spot, cx)
+                        this.pick(spot, cx);
                     }
                 });
-            }
-        };
-        let topic = match spot {
-            Spot::Cell(arm, _) => self.laid.arms.get(arm).map(|a| a.topic),
-            _ => None,
-        };
-        // What something costs stays in sight.
-        let right = match topic {
-            Some(Topic::Picks | Topic::Shops) => px(PRICE * scale.0),
-            _ => space::s4(),
-        };
-        div()
-            .absolute()
-            .top(space::s4())
-            .right(right)
+            });
+        place
             .flex()
             .gap(space::s4())
-            .when(spot == Spot::Subject || self.has_page(spot), |el| {
-                el.child(
-                    button("look-at", Sign::Open, "Look without opening", "Space")
-                        .on_press(act(|this, spot, cx| this.peek(spot, cx))),
-                )
-                .child(
-                    button("keep", Sign::Add, "Keep in the workspace", "K")
-                        .on_press(act(|this, spot, cx| this.choose(spot, true, None, cx))),
-                )
-            })
-            .when(self.can_compare(spot), |el| {
-                el.child(
-                    button("mark", Sign::Split, "Compare", "C")
-                        .on_press(act(|this, spot, cx| this.mark(spot, cx))),
-                )
-            })
+            .when(wide >= ALL_ACTS, |el| el.child(pick))
+            .child(whole)
+            .when(self.is_loose(spot), |el| el.child(keep))
     }
 }

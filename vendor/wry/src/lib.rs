@@ -2375,6 +2375,9 @@ pub(crate) struct PlatformSpecificWebViewAttributes {
   geolocation_handler: Option<
     Rc<dyn Fn(ICoreWebView2PermissionRequestedEventArgs) -> windows_core::Result<()>>,
   >,
+  notification_permission_handler: Option<
+    Rc<dyn Fn(ICoreWebView2PermissionRequestedEventArgs) -> windows_core::Result<()>>,
+  >,
   permission_decisions_saved: bool,
 }
 
@@ -2400,6 +2403,7 @@ impl Default for PlatformSpecificWebViewAttributes {
       native_resource_save_handler: None,
       native_download_handler: None,
       geolocation_handler: None,
+      notification_permission_handler: None,
       permission_decisions_saved: false,
     }
   }
@@ -2467,6 +2471,12 @@ pub trait WebViewBuilderExtWindows {
   /// decision. It must take a deferral or answer before returning. An error
   /// denies the request. Decisions on this route are never saved.
   fn with_geolocation_handler(
+    self,
+    handler: impl Fn(ICoreWebView2PermissionRequestedEventArgs) -> windows_core::Result<()> + 'static,
+  ) -> Self;
+
+  /// As with geolocation, give notification requests a single deferred owner.
+  fn with_notification_permission_handler(
     self,
     handler: impl Fn(ICoreWebView2PermissionRequestedEventArgs) -> windows_core::Result<()> + 'static,
   ) -> Self;
@@ -2650,6 +2660,14 @@ impl WebViewBuilderExtWindows for WebViewBuilder<'_> {
     handler: impl Fn(ICoreWebView2PermissionRequestedEventArgs) -> windows_core::Result<()> + 'static,
   ) -> Self {
     self.platform_specific.geolocation_handler = Some(Rc::new(handler));
+    self
+  }
+
+  fn with_notification_permission_handler(
+    mut self,
+    handler: impl Fn(ICoreWebView2PermissionRequestedEventArgs) -> windows_core::Result<()> + 'static,
+  ) -> Self {
+    self.platform_specific.notification_permission_handler = Some(Rc::new(handler));
     self
   }
 
@@ -3314,9 +3332,55 @@ impl WebViewExtDarwin for WebView {
   }
 }
 
-/// Additional methods on `WebView` that are specific to macOS.
 #[cfg(target_os = "macos")]
+type PolicyBlock = block2::RcBlock<dyn Fn(objc2_web_kit::WKNavigationActionPolicy)>;
+
+/// An outstanding WebKit policy answer. Dropping the answer cancels it.
+#[cfg(target_os = "macos")]
+pub struct NavigationDecision(std::rc::Rc<std::cell::Cell<Option<PolicyBlock>>>);
+
+#[cfg(target_os = "macos")]
+impl NavigationDecision {
+  /// Return the original admission decision to WebKit once.
+  pub fn allow(self) {
+    if let Some(answer) = self.0.take() {
+      answer.call((objc2_web_kit::WKNavigationActionPolicy::Allow,));
+    }
+  }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for NavigationDecision {
+  fn drop(&mut self) {
+    if let Some(answer) = self.0.take() {
+      answer.call((objc2_web_kit::WKNavigationActionPolicy::Cancel,));
+    }
+  }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct NavigationDelay {
+  next: std::cell::Cell<Option<Box<dyn FnOnce(NavigationDecision)>>>,
+  pending: std::cell::Cell<Option<NavigationDecision>>,
+}
+
+#[cfg(target_os = "macos")]
+impl NavigationDelay {
+  fn cancel(&self) {
+    self.next.take();
+    self.pending.take();
+  }
+}
+
+#[cfg(target_os = "macos")]
+/// Additional methods on `WebView` that are specific to macOS.
 pub trait WebViewExtMacOS {
+  /// Defer the next admitted main-frame navigation. Resolve on the main thread.
+  /// Stopping, replacing or closing the view cancels any outstanding decision.
+  fn defer_next_navigation(&self, defer: impl FnOnce(NavigationDecision) + 'static);
+  /// Cancel an outstanding or armed main-frame decision.
+  fn cancel_deferred_navigation(&self);
   /// Observes only the exact host-owned subscription rule list. Returns false
   /// if the optional private WebKit action class/getter is unavailable.
   fn set_content_block_counter(
@@ -3362,6 +3426,23 @@ pub trait WebViewExtMacOS {
 
 #[cfg(target_os = "macos")]
 impl WebViewExtMacOS for WebView {
+  fn defer_next_navigation(&self, defer: impl FnOnce(NavigationDecision) + 'static) {
+    use objc2::DefinedClass;
+    let slot = &self.webview.navigation_policy_delegate.ivars().delay;
+    slot.cancel();
+    slot.next.set(Some(Box::new(defer)));
+  }
+
+  fn cancel_deferred_navigation(&self) {
+    use objc2::DefinedClass;
+    self
+      .webview
+      .navigation_policy_delegate
+      .ivars()
+      .delay
+      .cancel();
+  }
+
   fn set_content_block_counter(
     &self,
     identifier: &str,

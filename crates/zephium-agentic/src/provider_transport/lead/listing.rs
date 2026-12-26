@@ -121,15 +121,15 @@ pub async fn check_key(target: &LeadTarget, secret: &LeadSecret) -> LeadKeyCheck
     }
 }
 
-/// A model server running on this Mac that speaks Chat Completions.
+/// A model server running on this computer that speaks Chat Completions.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LocalServer {
     /// Which server answered.
     pub kind: LocalServerKind,
     /// The base to configure, such as `http://localhost:11434/v1`.
     pub base: &'static str,
-    /// Models it serves now.
-    pub models: usize,
+    /// The names of the models it serves now, as it writes them.
+    pub models: Vec<String>,
 }
 
 /// The local model servers Zephium recognises.
@@ -170,7 +170,10 @@ pub async fn detect_local_servers() -> Vec<LocalServer> {
             body.extend_from_slice(&chunk);
         }
         let body: Value = serde_json::from_slice(&body).ok()?;
-        let models = body.get("data")?.as_array()?.len();
+        let models = body.get("data")?.as_array()?.iter();
+        let models = models
+            .filter_map(|model| Some(model.get("id")?.as_str()?.to_owned()))
+            .collect();
         Some(LocalServer {
             kind,
             base: match kind {

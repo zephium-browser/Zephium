@@ -259,7 +259,7 @@ impl CatalogStore {
         self.last_refresh_attempt_unix
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn load_previous(&self) -> Result<Option<ActivatedCatalog>, StoreError> {
         self.state
             .previous

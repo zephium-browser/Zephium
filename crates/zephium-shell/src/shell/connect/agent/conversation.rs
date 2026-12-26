@@ -51,21 +51,25 @@ impl Shell {
         if older.len() <= kept {
             return;
         }
+        // What was asked of each is what the one after it answers.
+        let asked = std::iter::once(self.connected.agent.words.clone())
+            .chain(older.iter().map(|(_, doc)| doc.request().to_owned()));
         let previous = older
-            .into_iter()
+            .iter()
+            .zip(asked)
             .skip(kept)
-            .map(|(card, doc)| self.answer_view(card, doc))
+            .map(|((card, doc), asked)| (self.answer_view(*card, doc), asked))
             .collect::<Vec<_>>();
         let icons = previous
             .iter()
-            .flat_map(|v| v.sources.iter())
+            .flat_map(|(v, _)| v.sources.iter())
             .filter(|s| s.icon.is_none())
             .filter_map(|s| s.url.as_ref().map(ToString::to_string))
             .collect();
         self.ask_icons(icons);
         self.answer_layer.update(cx, |l, cx| {
-            for doc in previous {
-                l.prepend_answer(doc, cx);
+            for (doc, asked) in previous {
+                l.prepend_answer(doc, asked.into(), cx);
             }
         });
     }
@@ -92,6 +96,10 @@ impl Shell {
                 let site = url
                     .and_then(media::site_name)
                     .unwrap_or_else(|| s.summary());
+                let site = match &s.page {
+                    Some((_, title)) => answer::spelled(&site, title),
+                    None => site.into(),
+                };
                 // The layer tunes the icon to the appearance it draws on.
                 let board = self.board.borrow();
                 let media = &board.media;
@@ -105,7 +113,7 @@ impl Shell {
                     });
                 answer::Source {
                     card,
-                    site: site.into(),
+                    site,
                     icon,
                     title: s
                         .page
@@ -116,6 +124,7 @@ impl Shell {
                     url: s.page.as_ref().map(|(u, _)| u.clone().into()),
                     picture: card.filter(|_| live).and_then(|id| media.picture(id)),
                     live,
+                    entered: s.entered,
                 }
             })
             .collect();
@@ -170,6 +179,7 @@ impl Shell {
             blocks,
             sources,
             next: None,
+            stands: answer::stands_as(doc.layout()),
         }
     }
 }

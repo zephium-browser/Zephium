@@ -7,9 +7,10 @@ use gpui::{
     Action, App, Context, Div, Global, InteractiveElement, KeyBinding, KeyBindingContextPredicate,
     NoAction, SharedString, Stateful,
 };
-use zephium_core::accelerator::{Accelerator, Platform};
 use zephium_core::commands;
 
+pub(super) use super::keyboard::shown;
+use super::keyboard::{self, written};
 use super::Panel;
 use crate::shell::{actions::*, page::PageAsk, Shell};
 
@@ -108,91 +109,19 @@ known! {
     }
 }
 
-/// The keys bound now, by command.
+/// The keys bound now, by command: as the person chose them, and as the
+/// keyboard in use writes them.
 #[derive(Default)]
-struct Bound(HashMap<&'static str, String>);
+struct Bound(HashMap<&'static str, (String, String)>);
 impl Global for Bound {}
 
-/// An accelerator as the window's keymap writes it.
-fn written(accelerator: &str) -> Option<String> {
-    let a = Accelerator::parse(accelerator, Platform::CURRENT)?;
-    let text = a.format(Platform::CURRENT);
-    // The key itself may be a plus or a minus sign, so it is cut off first.
-    let key = match text.rsplit_once('+') {
-        Some((_, key)) if !key.is_empty() => key,
-        _ => text.as_str(),
-    };
-    let mut out = String::new();
-    for (held, name) in [
-        (a.ctrl, "ctrl-"),
-        (a.alt, "alt-"),
-        (a.shift, "shift-"),
-        (a.meta, "cmd-"),
-    ] {
-        if held {
-            out.push_str(name);
-        }
-    }
-    out.push_str(&key.to_lowercase());
-    Some(out)
-}
-
-/// An accelerator as a person reads it.
-pub(super) fn shown(accelerator: &str) -> SharedString {
-    let Some(a) = Accelerator::parse(accelerator, Platform::CURRENT) else {
-        return accelerator.to_owned().into();
-    };
-    let text = a.format(Platform::CURRENT);
-    if !cfg!(target_os = "macos") {
-        return if let Some(prefix) = text.strip_suffix('+') {
-            format!("{}+", prefix.replace('+', " ")).into()
-        } else {
-            text.replace('+', " ").into()
-        };
-    }
-    let key = if text.ends_with('+') {
-        "+"
-    } else {
-        text.rsplit('+').next().unwrap_or_default()
-    };
-    let key = match key {
-        "Tab" => "⇥",
-        "Enter" => "↩",
-        "Escape" => "⎋",
-        "Backspace" => "⌫",
-        "Delete" => "⌦",
-        "Up" => "↑",
-        "Down" => "↓",
-        "Left" => "←",
-        "Right" => "→",
-        other => other,
-    };
-    let mut out = String::new();
-    for (held, sign) in [(a.ctrl, '⌃'), (a.alt, '⌥'), (a.shift, '⇧'), (a.meta, '⌘')] {
-        if held {
-            out.push(sign);
-        }
-    }
-    out.push_str(key);
-    out.into()
-}
-
-/// What was pressed, as the keymap stores it. None for keys it can't name.
-pub(super) fn pressed(k: &gpui::Keystroke) -> Option<String> {
-    let mut text = String::new();
-    let m = k.modifiers;
-    for (held, name) in [
-        (m.platform, "Cmd+"),
-        (m.control, "Ctrl+"),
-        (m.alt, "Alt+"),
-        (m.shift, "Shift+"),
-    ] {
-        if held {
-            text.push_str(name);
-        }
-    }
-    text.push_str(&k.key);
-    Accelerator::parse(&text, Platform::CURRENT).map(|a| a.format(Platform::CURRENT))
+/// What was pressed, as the keymap stores it. None for keys it can't name,
+/// or that would not be heard again under that name.
+pub(super) fn pressed(k: &gpui::Keystroke, cx: &App) -> Option<String> {
+    keyboard::pressed(k, |keys| {
+        binding(keys, Box::new(NoAction), cx)
+            .is_some_and(|b| b.match_keystrokes(std::slice::from_ref(k)) == Some(false))
+    })
 }
 
 /// Keys for the whole window. None when the window can't read them.
@@ -218,18 +147,18 @@ fn rebind(want: impl Iterator<Item = (&'static str, Option<String>)>, cx: &mut A
         let Some(known) = known(id) else {
             continue;
         };
-        let keys = accelerator.as_deref().and_then(written);
-        if bound.get(id) == keys.as_ref() {
+        let keys = accelerator.and_then(|a| Some((written(&a)?, a)));
+        if bound.get(id).map(|(_, keys)| keys) == keys.as_ref().map(|(keys, _)| keys) {
             continue;
         }
-        if let Some(old) = bound.remove(id) {
+        if let Some((_, old)) = bound.remove(id) {
             off.extend(binding(&old, Box::new(NoAction), cx));
         }
-        if let Some(keys) = keys
+        if let Some((keys, chosen)) = keys
             && let Some(binding) = binding(&keys, (known.action)(), cx)
         {
             on.push(binding);
-            bound.insert(id, keys);
+            bound.insert(id, (chosen, keys));
         }
     }
     let changed = !off.is_empty() || !on.is_empty();
@@ -240,14 +169,36 @@ fn rebind(want: impl Iterator<Item = (&'static str, Option<String>)>, cx: &mut A
     changed
 }
 
-/// The keys everyone starts with.
+/// The keys everyone starts with. They move along when another keyboard is
+/// chosen in the system.
 pub(in crate::shell) fn bind_defaults(cx: &mut App) {
+    keyboard::take(cx);
+    cx.on_keyboard_layout_change(|cx| {
+        keyboard::take(cx);
+        follow_layout(cx);
+    })
+    .detach();
     rebind(
         commands::REGISTRY
             .iter()
             .map(|c| (c.id, c.default_accelerator().map(str::to_owned))),
         cx,
     );
+}
+
+fn follow_layout(cx: &mut App) {
+    let bound = cx.default_global::<Bound>().0.iter();
+    let chosen: Vec<_> = bound
+        .map(|(id, (chosen, _))| (*id, Some(chosen.clone())))
+        .collect();
+    let changed = rebind(chosen.into_iter(), cx);
+    #[cfg(target_os = "macos")]
+    if changed {
+        crate::shell::refresh_menus(cx);
+    }
+    if changed {
+        cx.refresh_windows();
+    }
 }
 
 impl Shell {
@@ -366,22 +317,14 @@ pub(in crate::shell) fn wire(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stat
     .on_action(cx.listener(|s, _: &ReopenPage, w, cx| s.reopen(None, w, cx)))
     .on_action(cx.listener(|s, _: &NextPage, w, cx| s.step_page(true, w, cx)))
     .on_action(cx.listener(|s, _: &PreviousPage, w, cx| s.step_page(false, w, cx)))
-    .on_action(cx.listener(|s, _: &OpenNotes, _, cx| s.turn_to(Panel::Notes, cx)))
-    .on_action(cx.listener(|s, _: &OpenTasks, _, cx| s.turn_to(Panel::Tasks, cx)))
-    .on_action(cx.listener(|s, _: &OpenTime, _, cx| s.turn_to(Panel::Time, cx)))
+    .on_action(cx.listener(|s, _: &OpenNotes, w, cx| s.turn_tool(Panel::Notes, w, cx)))
+    .on_action(cx.listener(|s, _: &OpenTasks, w, cx| s.turn_tool(Panel::Tasks, w, cx)))
+    .on_action(cx.listener(|s, _: &OpenTime, w, cx| s.turn_tool(Panel::Time, w, cx)))
     .on_action(cx.listener(|s, _: &BlankNote, _, cx| {
         s.show_panel(None, cx);
         s.new_note(String::new());
     }))
-    .on_action(cx.listener(|s, _: &AskField, w, cx| {
-        if !s.store.link.private {
-            s.show_panel(None, cx);
-            s.new_field(w, cx);
-            s.field.agent = Some(true);
-            s.suggest(cx);
-            cx.notify();
-        }
-    }))
+    .on_action(cx.listener(|s, _: &AskField, w, cx| s.ask_in_field(w, cx)))
     .on_action(cx.listener(|s, _: &HardReload, _, _| {
         if let Some(id) = s.open_page_id() {
             s.pages.borrow_mut().hard_reload(id);
@@ -399,12 +342,14 @@ pub(in crate::shell) fn wire(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stat
     .on_action(cx.listener(|this, _: &OpenHistory, _, cx| this.turn_to(Panel::History, cx)))
     .on_action(cx.listener(|this, _: &OpenBookmarks, _, cx| this.turn_to(Panel::Bookmarks, cx)))
     .on_action(cx.listener(|this, _: &OpenDownloads, _, cx| this.turn_to(Panel::Downloads, cx)))
-    .on_action(cx.listener(|this, _: &About, _, cx| this.show_about(cx)))
+    .on_action(
+        cx.listener(|this, _: &About, _, cx| this.show_settings(super::SettingsGroup::About, cx)),
+    )
     .on_action(cx.listener(|this, _: &KeepPage, _, cx| this.keep_page(cx)))
     .on_action(cx.listener(|this, _: &ShowPersonMenu, _, cx| this.ask_person(cx)))
     .on_action(cx.listener(|this, _: &NewProfile, window, cx| this.new_profile(window, cx)))
     .on_action(cx.listener(|this, _: &Profiles, _, cx| {
-        this.show_settings(super::SettingsGroup::Profiles, cx)
+        this.show_settings(super::SettingsGroup::Account, cx)
     }))
     .on_action(cx.listener(|this, _: &FindWords, window, cx| this.find_words(window, cx)))
     .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_next(true, cx)))
@@ -425,6 +370,29 @@ pub(in crate::shell) fn wire(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stat
 }
 
 impl Shell {
+    /// Opens the field for the agent.
+    pub(in crate::shell) fn ask_in_field(&mut self, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.store.link.private {
+            return;
+        }
+        self.show_panel(None, cx);
+        self.new_field(w, cx);
+        self.field.agent = Some(true);
+        self.suggest(cx);
+        cx.notify();
+    }
+
+    /// Brings a tool with the keyboard in it, or leaves it when it has it.
+    fn turn_tool(&mut self, panel: Panel, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.places.open == Some(panel) {
+            self.previous_panel(cx);
+        } else if self.card_shows(panel) && self.card_writes(window, cx) {
+            self.leave_tool(window, cx);
+        } else {
+            self.bring(panel, cx);
+        }
+    }
+
     /// Goes to a place, or back from it when it is there already.
     pub(super) fn turn_to(&mut self, panel: Panel, cx: &mut Context<Self>) {
         if self.places.open == Some(panel) {
@@ -438,6 +406,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zephium_core::accelerator::{Accelerator, Platform};
 
     #[test]
     fn a_page_hands_over_the_keys_of_every_listed_command() {
@@ -445,19 +414,25 @@ mod tests {
         assert_eq!(ids, zephium_host::keymap::IN_USE);
     }
 
+    fn stroke(keys: &str) -> gpui::Keystroke {
+        gpui::Keystroke::parse(Box::leak(keys.to_owned().into_boxed_str())).expect("a keystroke")
+    }
+
     #[test]
-    fn every_listed_command_has_keys_the_window_understands() {
-        for k in KNOWN {
-            let spec = commands::get(k.id).expect(k.id);
-            if let Some(keys) = spec.default_accelerator() {
-                let written = written(keys).expect(keys);
-                let stroke = gpui::Keystroke::parse(Box::leak(written.into_boxed_str()))
-                    .expect("a keystroke");
-                let canonical = Accelerator::parse(keys, Platform::CURRENT)
-                    .map(|a| a.format(Platform::CURRENT));
-                // What is pressed is stored as the same keys.
-                assert_eq!(pressed(&stroke), canonical, "{}", k.id);
-            }
-        }
+    fn every_listed_command_has_keys_the_window_understands() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            b.update(|_, _, cx| {
+                for k in KNOWN {
+                    let spec = commands::get(k.id).expect(k.id);
+                    if let Some(keys) = spec.default_accelerator() {
+                        let written = written(keys).expect(keys);
+                        let canonical = Accelerator::parse(keys, Platform::CURRENT)
+                            .map(|a| a.format(Platform::CURRENT));
+                        // What is pressed is stored as the same keys.
+                        assert_eq!(pressed(&stroke(&written), cx), canonical, "{}", k.id);
+                    }
+                }
+            })
+        })
     }
 }

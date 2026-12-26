@@ -1288,7 +1288,36 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// outside of any window update.
     fn on_display_changed(&self, callback: Box<dyn FnMut()>);
     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
+    /// Publish the clipped controls and intervening occluders, front first.
+    #[cfg(windows)]
+    fn set_caption_regions(
+        &self,
+        _geometry: (Size<Pixels>, f32),
+        _regions: &mut dyn Iterator<Item = (Bounds<Pixels>, Option<WindowControlArea>)>,
+    ) {
+    }
+
+    /// Repaint when the system contrast palette changes.
+    #[cfg(windows)]
+    fn on_caption_changed(&self, _callback: Box<dyn FnMut()>) {}
+
+    /// Normal and highlighted system colours in high contrast.
+    #[cfg(windows)]
+    fn caption_contrast(&self) -> Option<[(Hsla, Hsla); 2]> {
+        None
+    }
+
+    /// Request the same system command as a caption click.
+    #[cfg(windows)]
+    fn invoke_caption(&self, _area: WindowControlArea) {}
+
     fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>);
+    fn on_hit_test_window_control_at(
+        &self,
+        mut callback: Box<dyn FnMut(Option<Point<Pixels>>) -> Option<WindowControlArea>>,
+    ) {
+        self.on_hit_test_window_control(Box::new(move || callback(None)));
+    }
     fn on_close(&self, callback: Box<dyn FnOnce()>);
 
     /// Adds a platform view beneath the window's rendered content, hidden

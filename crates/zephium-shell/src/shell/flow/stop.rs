@@ -2,12 +2,18 @@
 //! do and where, and the answers. Return never allows it.
 
 use gpui::Context;
-use zephium_ui::parts::{Ask, Button, ButtonKind};
+use zephium_ui::parts::{Ask, Button, ButtonKind, Check, Checked};
 
 use super::FlowIntent;
 use crate::shell::Shell;
 
 impl Shell {
+    /// The site that was ticked to be opened as them from now on.
+    pub(in crate::shell) fn always_enters(&self) -> Option<String> {
+        let site = self.flow.stop.as_ref()?.always.as_ref()?;
+        self.flow.always.then(|| site.to_string())
+    }
+
     /// The question with its answers, as the island holds it.
     pub(in crate::shell) fn stop_sheet(&self, cx: &mut Context<Self>) -> Option<Ask> {
         let serial = self.flow.serial;
@@ -51,23 +57,43 @@ impl Shell {
         if let Some(target) = &s.target {
             sheet = sheet.fact(s.kind.to(), target.clone());
         }
-        if !manual {
-            sheet = sheet.answer(button(
-                "stop-allow",
-                s.kind.allow(),
-                ButtonKind::Usual,
-                FlowIntent::AllowOnce,
-            ));
+        if let Some(site) = &s.always {
+            let name = zephium_host::product::site_name(site);
+            let shell = cx.entity().downgrade();
+            let tick = Check::new(
+                "stop-always",
+                format!("From now on, whenever I name {name}"),
+                match self.flow.always {
+                    true => Checked::Yes,
+                    false => Checked::No,
+                },
+            )
+            .on_change(move |on, _, cx| {
+                let _ = shell.update(cx, |this, cx| {
+                    this.flow.always = on && this.flow.serial == serial;
+                    cx.notify()
+                });
+            });
+            sheet = sheet.inside(tick);
         }
-        Some(sheet.answer(button(
+        // Only reading what was asked for is the likely answer. What changes
+        // something never looks like it.
+        let reads = s.kind == super::Consequence::Enter && !manual;
+        let (yes, no) = match reads {
+            true => (ButtonKind::Main, ButtonKind::Usual),
+            false => (ButtonKind::Usual, ButtonKind::Main),
+        };
+        let allow = button("stop-allow", s.kind.allow(), yes, FlowIntent::AllowOnce);
+        let refuse = button(
             "stop-self",
-            if manual {
-                "I’ve done it"
-            } else {
-                "I’ll do it"
-            },
-            ButtonKind::Main,
+            s.kind.refuse(manual),
+            no,
             FlowIntent::DoItMyself,
-        )))
+        );
+        Some(match (manual, reads) {
+            (true, _) => sheet.answer(refuse),
+            (_, true) => sheet.answer(refuse).answer(allow),
+            _ => sheet.answer(allow).answer(refuse),
+        })
     }
 }

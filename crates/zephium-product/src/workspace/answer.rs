@@ -1,11 +1,21 @@
 //! An ordered, revisable document. A formula is a short postfix program over
 //! exact decimals, without jumps, recursion or calls.
+mod days;
+mod known;
+mod layout;
 mod world;
+pub use days::{Cost, Costs, Day, Stop};
+pub use known::{Basis, Known, Place};
+pub use layout::{Layout, Shows, Stands, Thing};
 pub use world::{Appointment, Clock};
 mod sums;
 mod verdict;
+mod waits;
+pub(crate) mod written;
 use super::comparison::{around, as_written, contains_value, ends_a_range, tells};
 use super::formula::{self, ONE};
+pub use waits::{Passed, Wait};
+pub use written::{plainly, spoken, Bar, Item, Named, Row, Section, Span, Style, Words};
 
 use super::*;
 
@@ -14,6 +24,9 @@ pub(crate) use verdict::{Choice, Design};
 use zephium_core::work::{artifact::*, comparison::*, context::truncate};
 
 pub type Citation = u16;
+/// Blocks from here on are the written page; the ones before were worked
+/// out by a tool.
+pub(super) const WRITTEN: u16 = 100;
 pub use zephium_search::formula::{Formula, Op, MAX_OPS};
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -75,7 +88,7 @@ impl Input {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Fact {
     pub source: Citation,
     pub text: String,
@@ -440,6 +453,10 @@ pub enum Part {
         #[serde(deserialize_with = "whole_number")]
         value: i64,
     },
+    /// A piece of the page the lead wrote.
+    Written {
+        section: Section,
+    },
 }
 
 impl Part {
@@ -461,6 +478,7 @@ impl Part {
             Self::Shortlist { .. } | Self::Comparison { .. } => "use a table instead",
             Self::Plan { .. } => "plan needs 1 to 64 items, each a fact copied word for word",
             Self::Control { .. } => "control needs a label under 100 characters and a value its input accepts",
+            Self::Written { .. } => "a written piece names only pages that were read",
         }
     }
 }
@@ -556,6 +574,36 @@ impl Answer {
     }
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
+    }
+
+    /// What the lead wrote, in its order, after the parts it worked out.
+    /// Returns the first block that changed.
+    pub(super) fn write(&mut self, parts: Vec<Part>) -> Result<Option<u16>> {
+        let (before, shown): (Vec<_>, Vec<_>) = std::mem::take(&mut self.blocks)
+            .into_iter()
+            .partition(|b| b.id >= WRITTEN);
+        let written: Vec<_> = parts
+            .into_iter()
+            .zip(WRITTEN..)
+            .map(|(part, id)| Block { id, part })
+            .collect();
+        let changed = written
+            .iter()
+            .enumerate()
+            .find(|(i, b)| before.get(*i) != Some(b))
+            .map(|(_, b)| b.id)
+            .or_else(|| (before.len() > written.len()).then(|| written.last().map(|b| b.id))?);
+        let is = |i: usize, what: fn(&Section) -> bool| matches!(written.get(i), Some(Block { part: Part::Written { section }, .. }) if what(section));
+        // What was worked out stands under the opening that speaks of it.
+        let opening = if is(0, |s| matches!(s, Section::Title { .. })) {
+            1 + usize::from(is(1, |s| matches!(s, Section::Text { .. })))
+        } else {
+            0
+        };
+        self.blocks = written;
+        self.blocks.splice(opening..opening, shown);
+        require(self.blocks.len() <= 64)?;
+        Ok(changed)
     }
 
     /// Takes out controls that change nothing; nothing else reads them.
@@ -1299,6 +1347,7 @@ impl<'a> Context<'a> {
                 options,
                 strict_under,
             } => return self.shortlist(*control, options, *strict_under),
+            Part::Written { section } => section.check(self.sources, request)?,
             Part::Comparison { fields, options } => return self.compare(request, fields, options),
             _ => return self.world(part),
         }
@@ -1478,55 +1527,6 @@ fn listed_price(text: &str, name: &str, price: &str) -> bool {
     })
 }
 
-/// Match the price on this line or a price line directly below the
-/// listing. Never jump across another price or an adjacent option.
-pub(super) fn listing_price(text: &str, name: &str, hint: Option<&str>) -> Option<String> {
-    for (at, _) in text.match_indices(name) {
-        if text[..at].ends_with(char::is_alphanumeric) {
-            continue;
-        }
-        let start = at + name.len();
-        let tail = &text[start..text.floor_char_boundary((start + 384).min(text.len()))];
-        let mut lines = tail.lines();
-        let Some(first) = lines.next() else { continue };
-        let price = if let Some((raw, _, _)) = money::prices(first).next() {
-            let gap = first.split_once(raw)?.0;
-            if gap.contains(['|', ';']) || gap.chars().any(char::is_alphanumeric) {
-                continue;
-            }
-            raw
-        } else {
-            if first.contains(['|', ';', '$', '€', '£']) {
-                continue;
-            }
-            let Some(mut line) = lines.next() else {
-                continue;
-            };
-            if line.starts_with("Save:") && line.ends_with("%)") {
-                let Some(next) = lines.next() else { continue };
-                line = next;
-            }
-            let Some((raw, _, _)) = money::prices(line).next() else {
-                continue;
-            };
-            let description = first.split_once('[').map_or(first, |(left, _)| left);
-            let extension = description.trim().is_empty()
-                || ((hint == Some(raw) || first.contains('['))
-                    && !description.contains([':', ','])
-                    && !description.chars().any(|c| c.is_ascii_digit())
-                    && description.len() < 160);
-            if !line.trim_start().starts_with(raw) || !extension {
-                continue;
-            }
-            raw
-        };
-        if listed_price(text, name, price) {
-            return Some(price.into());
-        }
-    }
-    None
-}
-
 fn purchase_price(before: &str, after: &str) -> bool {
     let prefix = before.trim_end();
     let prefix =
@@ -1541,12 +1541,10 @@ fn purchase_price(before: &str, after: &str) -> bool {
             .any(|word| suffix.starts_with(word))
 }
 
-/// Amounts of money written in running text, with what follows a number
+/// Amounts of money written in running text, with what stands beside a number
 /// taken as its currency too.
 fn amounts(text: &str) -> Vec<(String, i128)> {
-    const AFTER: [&str; 9] = [
-        "€", "eur", "euro", "euros", "usd", "dollars", "gbp", "pounds", "pln",
-    ];
+    let text = formula::joined(text);
     let words: Vec<&str> = text
         .split(|c: char| c.is_whitespace() || matches!(c, '–' | '—' | '|' | '(' | ')' | ';'))
         .collect();
@@ -1555,14 +1553,11 @@ fn amounts(text: &str) -> Vec<(String, i128)> {
         if !word.bytes().any(|b| b.is_ascii_digit()) || word.contains('{') {
             continue;
         }
-        let marked = word.contains(['$', '€', '£', '¥']);
-        let followed = words.get(i + 1).is_some_and(|w| {
-            let w = w
-                .trim_matches(|c: char| c.is_ascii_punctuation())
-                .to_lowercase();
-            AFTER.contains(&w.as_str())
-        });
-        if marked || followed {
+        let beside = |at: Option<usize>| {
+            let word = at.and_then(|at| words.get(at));
+            word.is_some_and(|w| !w.contains(|c: char| c.is_ascii_digit()) && money::currency(w))
+        };
+        if money::currency(word) || beside(i.checked_sub(1)) || beside(i.checked_add(1)) {
             for part in word.split(['-', '/']) {
                 if let Some(n) = formula::amount(part) {
                     out.push((word.trim_matches(['.', ',', ':']).to_owned(), n));
@@ -2402,6 +2397,7 @@ pub(super) fn plain(part: &Part, output: &Output, language: &str) -> Option<Stri
             }
             out.join("\n")
         }
+        (Part::Written { section }, _) => section.plain(),
         (Part::Plan { title, items, .. }, _) => {
             let items = items.iter().map(|f| f.text.as_str());
             std::iter::once(title.as_str())

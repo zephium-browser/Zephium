@@ -1,36 +1,37 @@
 #![forbid(unsafe_code)]
 //! One search per owner. Poll sources on the host's runtime and drop the
 //! future on cancellation. Only the folded representation is for storage.
+pub mod answers;
 pub mod calculation;
 mod contract;
-mod detail;
 mod field;
 pub mod formula;
+pub mod hours;
 mod instant;
 pub use instant::{answer_at, currency_query, instant, InstantAnswer, Quick, Rates};
 mod catalog;
+mod person;
 mod pictures;
-mod places;
+mod price;
 mod sites;
 pub use catalog::{sites_starting_with, SiteMatch};
 pub use sites::{known_site, matches_site};
+mod sheet;
 mod source;
-mod story;
 mod subject;
 mod watching;
+mod words;
 pub use watching::*;
+pub use words::{asked, search_name};
 pub use zephium_map::Wall;
 
 pub use contract::*;
-pub use detail::{detail, Detail, Named, Part, MAX_PARTS};
 pub use field::*;
+pub use person::Person;
 pub use pictures::*;
-pub use places::SearchPlaces;
+pub use price::price;
+pub use sheet::*;
 pub use source::*;
-pub use story::{
-    asked, price, search_name, when, when_short, About, Branch, Details, Entry, Need, Story, Topic,
-    MAX_READS,
-};
 pub use subject::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -58,3 +59,4 @@ pub use zephium_public_fetch::page_title;
 
 #[cfg(feature = "check-pages")]
 pub mod capture;
+pub use zephium_map::results::is_result_redirect;

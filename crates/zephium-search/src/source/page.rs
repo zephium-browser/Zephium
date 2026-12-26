@@ -3,11 +3,78 @@ use std::time::Duration;
 use url::Url;
 use zephium_core::search::SearchEngine;
 pub use zephium_map::session::Failure as PageFailure;
-use zephium_map::{query::Confidence, read_query, read_results, FirstLayer, ResultsRead, Wall};
-pub use zephium_map_driver::{
-    inspect_results, IllustratedPage, PageTile, Reading, ResultsPage, ResultsSource,
+use zephium_map::{
+    query::Confidence,
+    read_query,
+    results::{read_browser_results as read_results, Row},
+    FirstLayer, ResultsRead, Wall,
 };
 use zephium_map_driver::{parse_results_page, MAX_RESULTS_SOURCE_BYTES};
+pub use zephium_map_driver::{IllustratedPage, PageTile, Reading, ResultsPage, ResultsSource};
+
+pub use zephium_map_driver::ResultsInspection;
+
+/// What the reader puts before a page that has something to show already.
+pub(crate) const FILLING: &str = "<!--filling-->";
+
+pub fn inspect_results(page: &ResultsPage, engine: SearchEngine, query: &str) -> ResultsInspection {
+    let mut inspection = zephium_map_driver::inspect_results(page, engine, query);
+    if inspection.pending
+        && engine == SearchEngine::Google
+        && !page.html.starts_with("<!--loading-->")
+        && answers::read_answers(page, query)
+            .is_ok_and(|found| found.iter().any(answers::Answer::stands_alone))
+    {
+        inspection.pending = false;
+    }
+    inspection
+}
+
+/// How far the first page of the default engine has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Come {
+    /// Its rows, with everything that belongs to them.
+    Whole,
+    /// Rows or an answer. Pictures and prices are still on the way.
+    Filling,
+    /// It is complete, and nothing on it is known here.
+    Unknown,
+    Nothing,
+}
+
+pub fn come(html: &str) -> Come {
+    if html.starts_with("<main><article>") {
+        Come::Whole
+    } else if html.starts_with("<!--settled-->") {
+        Come::Unknown
+    } else if html.starts_with(FILLING) {
+        Come::Filling
+    } else {
+        Come::Nothing
+    }
+}
+
+/// Only committed external pages can become cards. Reject other engine
+/// hops, ad targets, credentials and non-public destinations.
+pub fn result_destination(raw: &str) -> Option<Url> {
+    if raw.len() > zephium_core::navigation::MAX_URL_BYTES {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    if matches!(
+        url.host_str(),
+        Some("consent.google.com" | "accounts.google.com" | "sorry.google.com")
+    ) || !address(&url)
+        || !zephium_public_fetch::guard::public_target(&url)
+    {
+        return None;
+    }
+    let direct = zephium_map::results::result_link(SearchEngine::Google, &url)?;
+    (direct.host_str() == url.host_str()
+        && direct.path() == url.path()
+        && direct.query() == url.query())
+    .then_some(url)
+}
 
 /// Budget for optional page details and artwork from submission, leaving
 /// room for the last layout pass before the four-second mark.
@@ -22,9 +89,13 @@ impl Request {
         let kind = match self.parts.as_slice() {
             [Kind::Image] => Kind::Image,
             [Kind::Video] => Kind::Video,
+            [Kind::News] if engine == SearchEngine::Google => Kind::News,
             _ => return address(&url).then_some(url),
         };
         match engine {
+            SearchEngine::Google if kind == Kind::News => {
+                url.query_pairs_mut().append_pair("tbm", "nws");
+            }
             SearchEngine::DuckDuckGo => {
                 let tab = if kind == Kind::Image {
                     "images"
@@ -63,20 +134,23 @@ fn media_tab(engine: SearchEngine, url: &Url) -> Option<Kind> {
 /// instead of appearing in the gallery. A dedicated grid opens in full.
 pub fn tile_limit(engine: SearchEngine, url: &Url, continuation: bool) -> usize {
     match media_tab(engine, url) {
-        Some(Kind::Video) if continuation => Topic::Videos.first(),
-        Some(Kind::Image) if continuation => Topic::Pictures.first() + 1,
+        Some(Kind::Video) if continuation => 2,
+        Some(Kind::Image) if continuation => 6,
         Some(_) => 12,
         None => 0,
     }
 }
 
+struct Loaded {
+    layer: FirstLayer,
+    shown: Vec<Shown>,
+    tiles: Vec<PageTile>,
+    answers: Vec<answers::Answer>,
+}
+
 /// A continuation is only offered to the window displaying the original map.
 impl HiddenPage<'_> {
-    async fn load(
-        &self,
-        request: &Request,
-        continuation: bool,
-    ) -> Result<(FirstLayer, Vec<PageTile>)> {
+    async fn load(&self, request: &Request, continuation: bool) -> Result<Loaded> {
         let engine = self.engine;
         let url = request.engine_page(engine).ok_or(Error::Invalid)?;
         let query = request.query.clone();
@@ -84,6 +158,8 @@ impl HiddenPage<'_> {
         let (page, tiles) = tokio::time::timeout(
             if media.is_some() {
                 TAB_TIMEOUT
+            } else if engine == SearchEngine::Google {
+                Duration::from_secs(6)
             } else {
                 Duration::from_secs(21)
             },
@@ -97,14 +173,59 @@ impl HiddenPage<'_> {
             return Err(Error::Refused);
         }
         let language = request.language.clone();
-        tokio::task::spawn_blocking(move || {
-            extract(page, engine, query).map(|mut layer| {
+        let whole = request.parts.is_empty() && !continuation;
+        let news = request.parts == [Kind::News];
+        let general = engine == SearchEngine::Google && (request.parts.is_empty() || news);
+        let loaded = tokio::task::spawn_blocking(move || {
+            let answers = if general {
+                answers::read_answers(&page, &query)?
+            } else {
+                Vec::new()
+            };
+            // All it holds are the stories, which are read by now, and in its
+            // rows the marks of the papers.
+            if news {
+                let rows = extract(page, engine, query).map(|(layer, _)| layer);
+                let loaded = Loaded {
+                    layer: rows.unwrap_or_default(),
+                    shown: Vec::new(),
+                    tiles,
+                    answers,
+                };
+                return Ok((Ok(loaded), None));
+            }
+            let mut broken = None;
+            let read = extract(page, engine, query).and_then(|(layer, shown)| {
+                broken = super::health::judge(&layer).filter(|_| whole);
+                match broken {
+                    Some(_) => Err(Error::Wall(Wall::Unreadable)),
+                    None => Ok((layer, shown)),
+                }
+            });
+            let found = match read {
+                Err(Error::Wall(Wall::Unreadable))
+                    if answers.iter().any(answers::Answer::stands_alone) =>
+                {
+                    Ok(Default::default())
+                }
+                read => read,
+            };
+            let found = found.map(|(mut layer, shown)| {
                 super::languages::prefer(&mut layer, &language);
-                (layer, tiles)
-            })
-        })
-        .await
-        .map_err(|_| Error::Unavailable)?
+                Loaded {
+                    layer,
+                    shown,
+                    tiles,
+                    answers,
+                }
+            });
+            Ok((found, broken))
+        });
+        let (found, broken) = loaded.await.map_err(|_| Error::Unavailable)??;
+        if let Some(broken) = broken {
+            self.reader.misread(broken.label());
+        }
+        found
     }
 
     pub async fn media(&self, original: &Subject, kind: Kind) -> Result<Subject> {
@@ -124,7 +245,7 @@ impl HiddenPage<'_> {
         }
         let mut tab = original.request.clone();
         tab.parts = vec![kind];
-        let (layer, tiles) = self.load(&tab, true).await?;
+        let Loaded { layer, tiles, .. } = self.load(&tab, true).await?;
         Ok(MediaTab {
             request: original.request.clone(),
             engine: self.engine,
@@ -152,7 +273,7 @@ impl MediaTab {
             return Err(Error::Refused);
         }
         let mut enriched = original.clone();
-        collect(&mut enriched, self.layer, Some(self.kind), |_| {})?;
+        collect(&mut enriched, self.layer, Some(self.kind))?;
         enriched
             .tiles
             .extend(self.tiles.into_iter().map(std::sync::Arc::new));
@@ -217,17 +338,21 @@ fn failure(f: PageFailure) -> Error {
     }
 }
 
-fn extract(page: ResultsPage, engine: SearchEngine, query: String) -> Result<FirstLayer> {
+fn extract(
+    page: ResultsPage,
+    engine: SearchEngine,
+    query: String,
+) -> Result<(FirstLayer, Vec<Shown>)> {
     if page.html.len() > MAX_RESULTS_SOURCE_BYTES {
         return Err(Error::Limit);
     }
     let doc = parse_results_page(&page).map_err(|_| Error::Protocol)?;
     let words = read_query(&query).map_err(|_| Error::Invalid)?;
     match read_results(engine, page.url.host_str(), &words, &doc) {
-        ResultsRead::FirstLayer { layer } => Ok(layer),
+        ResultsRead::FirstLayer { layer } => Ok((layer, super::shown::read(engine, &doc))),
         ResultsRead::Wall {
             wall: Wall::NoResults,
-        } => Ok(FirstLayer::default()),
+        } => Ok(Default::default()),
         ResultsRead::Wall { wall } => {
             #[cfg(feature = "check-pages")]
             if wall == Wall::Unreadable {
@@ -238,12 +363,7 @@ fn extract(page: ResultsPage, engine: SearchEngine, query: String) -> Result<Fir
     }
 }
 
-fn collect(
-    subject: &mut Subject,
-    layer: FirstLayer,
-    tab: Option<Kind>,
-    mut publish: impl FnMut(&Subject),
-) -> Result<()> {
+fn collect(subject: &mut Subject, layer: FirstLayer, tab: Option<Kind>) -> Result<()> {
     let general = subject.request.parts.is_empty();
     let subject_name = subject.request.query.clone();
     let subject_videos = subject.request.accepts(Kind::Video);
@@ -261,6 +381,9 @@ fn collect(
     let mut rank = 0;
     let mut videos = layer.video;
     let mut social = layer.social;
+    let mut stills = Vec::new();
+    // A page draws the mark of a site only for the rows it has shown.
+    let mut marks: Vec<(String, Vec<u8>)> = Vec::new();
     let mut add = |url: Url,
                    title: String,
                    kind: Kind,
@@ -273,19 +396,22 @@ fn collect(
             return Ok(());
         }
         rank += 1;
-        let (mut published, text) = super::date::split(text);
+        let (mut published, mut text) = super::date::split(text);
         let mut facts = Vec::new();
+        let mut fact = |name: &str, value: String| {
+            facts.push(Fact {
+                name: name.into(),
+                value: Value::Text(value),
+                unit: None,
+                as_of: None,
+                source: None,
+            });
+        };
         let mut picture = picture;
         if kind == Kind::Video {
             for (name, value) in [("duration", brand.duration), ("views", brand.views)] {
                 if let Some(value) = value {
-                    facts.push(Fact {
-                        name: name.into(),
-                        value: Value::Text(value),
-                        unit: None,
-                        as_of: None,
-                        source: None,
-                    });
+                    fact(name, value);
                 }
             }
             published = brand.age.or(published);
@@ -302,21 +428,85 @@ fn collect(
         if kind == Kind::Image
             && let Some((w, h)) = brand.size
         {
-            facts.push(Fact {
-                name: "size".into(),
-                value: Value::Text(format!("{w} × {h}")),
-                unit: None,
-                as_of: None,
-                source: None,
+            fact("size", format!("{w} × {h}"));
+        }
+        let mut site = brand.site.filter(|s| !s.trim().is_empty());
+        if let Some(line) = &brand.beside {
+            let told = super::row::beside(brand.row, line);
+            published = told.when.or(published);
+            site = site.or(match (told.site, told.by) {
+                (Some(site), Some(by)) => Some(format!("{site} · {by}")),
+                (site, _) => site,
             });
+        }
+        if let Some(note) = &brand.note {
+            let noted = super::row::under(note);
+            if let Some((rating, votes)) = noted.rating {
+                fact("rating", rating);
+                fact("votes", votes);
+            }
+            if let Some(price) = noted.price {
+                fact("costs", price);
+            }
+            if let Some(rest) = noted.rest {
+                fact("offers", rest);
+            }
+            text = text.or(noted.answer);
+        }
+        if let Some(line) = brand.shown_address {
+            // Under some titles stands how many follow or wrote, and when.
+            published = published.or(super::row::beside(Default::default(), &line).when);
+            fact("address", line);
+        }
+        if let Some(still) = brand.still.and_then(|raw| super::Still::new(&url, &raw)) {
+            stills.push(Shown {
+                name: String::new(),
+                picture: still.url.clone(),
+                of: Some(url.clone()),
+            });
+            subject.stills.push(still);
+        }
+        // Keep captured marks with session pixels. They belong to this
+        // exact row, never to the redirect service's origin.
+        let mark = match &brand.icon {
+            zephium_map::results::ResultIcon::Source(mark) => mark
+                .path()
+                .strip_prefix(zephium_core::icon::RGBA32_MIME)
+                .and_then(|s| s.strip_prefix(";base64,"))
+                .and_then(zephium_core::icon::decode_rgba32),
+            _ => None,
+        };
+        let known = |marks: &[(String, Vec<u8>)]| {
+            let same = marks.iter().find(|(of, _)| site.as_ref() == Some(of));
+            same.map(|(_, rgba)| rgba.clone())
+        };
+        if let (Some(mark), Some(site)) = (&mark, &site)
+            && known(&marks).is_none()
+        {
+            marks.push((site.clone(), mark.clone()));
+        }
+        if matches!(kind, Kind::Web | Kind::News)
+            && is_result_redirect(&url)
+            && let Some(rgba) = mark.or_else(|| known(&marks))
+        {
+            let side = zephium_core::icon::ICON_SIDE as u32;
+            subject.tiles.push(std::sync::Arc::new(PageTile {
+                url: url.clone(),
+                width: side,
+                height: side,
+                rgba,
+            }));
         }
         let item = Item {
             id: format!("{prefix}-{rank}"),
             site: Site {
-                name: brand
-                    .site
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| url.host_str().unwrap_or_default().into()),
+                name: site.unwrap_or_else(|| {
+                    if is_result_redirect(&url) {
+                        "Web result".into()
+                    } else {
+                        url.host_str().unwrap_or_default().into()
+                    }
+                }),
                 icon: match brand.icon {
                     zephium_map::results::ResultIcon::Source(icon) if address(&icon) => {
                         Some((*icon).clone())
@@ -342,7 +532,7 @@ fn collect(
                 item,
                 evidence,
             }]) {
-                Ok(()) => publish(subject),
+                Ok(()) => (),
                 // The page is untrusted. A rejected row cannot invalidate
                 // its neighbours. All other errors still stop collection.
                 Err(Error::Protocol) => (),
@@ -370,8 +560,12 @@ fn collect(
         } else if subject_videos && let Some(i) = videos.iter().position(|v| v.url == row.url) {
             videos.remove(i);
             Kind::Video
-        } else if videos_only {
+        } else if videos_only || row.brand.row == Row::Video && subject_videos {
             Kind::Video
+        } else if row.brand.row == Row::Post {
+            Kind::Discussion
+        } else if row.brand.row == Row::Story {
+            Kind::News
         } else {
             Kind::Web
         };
@@ -447,6 +641,9 @@ fn collect(
             image.brand,
         )?;
     }
+    if !stills.is_empty() {
+        subject.shown = subject.shown.iter().cloned().chain(stills).collect();
+    }
     Ok(())
 }
 
@@ -468,11 +665,34 @@ impl Source for HiddenPage<'_> {
             .filter(|k| subject.request.accepts(*k))
             .collect();
         publish(&subject);
+        // What happened stands on a page of its own, and is there first.
+        let mut stories = Vec::new();
+        if self.engine == SearchEngine::Google && subject.asks_for_news() {
+            let mut tab = subject.request.clone();
+            tab.parts = vec![Kind::News];
+            match self.load(&tab, false).await {
+                Ok(news) => {
+                    stories = news.answers;
+                    let mut rows = Subject::new(subject.request.clone())?;
+                    // Rows that say too little still have their marks.
+                    let _ = collect(&mut rows, news.layer, None);
+                    subject.tiles = rows.take_tiles();
+                }
+                // Nobody asks twice where the engine wants to see a person.
+                Err(e @ Error::Wall(Wall::Challenge | Wall::Consent)) => return Err(e),
+                Err(_) => {}
+            }
+            if !stories.is_empty() {
+                subject.answers = stories.clone().into();
+                publish(&subject);
+            }
+        }
         // Retry only unreadable web results, never a challenge, a refusal,
         // a media tab or a page which has already published rows.
-        let (layer, tiles) = tokio::time::timeout(Duration::from_secs(21), async {
+        let loaded = tokio::time::timeout(Duration::from_secs(21), async {
             let first = self.load(&subject.request, false).await;
-            if subject.request.parts.is_empty()
+            if self.engine != SearchEngine::Google
+                && subject.request.parts.is_empty()
                 && matches!(first, Err(Error::Wall(Wall::Unreadable)))
             {
                 self.load(&subject.request, false).await
@@ -481,10 +701,29 @@ impl Source for HiddenPage<'_> {
             }
         })
         .await
-        .map_err(|_| Error::Unavailable)??;
-        subject.tiles = tiles.into_iter().map(std::sync::Arc::new).collect();
+        .map_err(|_| Error::Unavailable)
+        .flatten();
+        let Loaded {
+            layer,
+            shown,
+            tiles,
+            answers,
+        } = match loaded {
+            // The news are there, and nothing else has to be.
+            Err(_) if !stories.is_empty() => {
+                subject.expected.clear();
+                return Ok(subject);
+            }
+            loaded => loaded?,
+        };
+        subject.answers = stories.into_iter().chain(answers).collect();
+        subject.shown = shown.into();
+        let tiles = tiles.into_iter().map(std::sync::Arc::new);
+        subject.tiles.extend(tiles);
         subject.expected.clear();
-        collect(&mut subject, layer, None, publish)?;
-        Ok(subject)
+        // All of it is there at once, and nobody is shown a part.
+        let whole = collect(&mut subject, layer, None);
+        publish(&subject);
+        whole.map(|()| subject)
     }
 }

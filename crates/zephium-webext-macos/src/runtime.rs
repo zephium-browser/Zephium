@@ -85,8 +85,10 @@ pub(crate) struct Shared {
     pub(crate) cookies: crate::cookies::Watch,
     pub(crate) downloads_seen: crate::downloads::Seen,
     /// Tabs each extension opened as windows of their own, which it may close
-    /// again as windows.
+    /// again as windows. One that never opened any is absent.
     pub(crate) popouts: RefCell<HashMap<String, Vec<u64>>>,
+    /// Tabs an extension asked for that no published window shows yet.
+    pub(crate) created: crate::created::Waiting,
     pub(crate) data_interest: std::cell::Cell<zephium_core::extension_data::ExtensionDataInterest>,
     pub(crate) store: Retained<WKWebsiteDataStore>,
     pub(crate) mtm: MainThreadMarker,
@@ -100,6 +102,25 @@ impl Shared {
     pub(crate) fn log(&self, context: &WKWebExtensionContext, level: LogLevel, message: &str) {
         let id = unsafe { context.uniqueIdentifier() }.to_string();
         self.host.log(&id, level, message);
+    }
+
+    pub(crate) fn tabs_showing(&self, id: &str) -> Vec<u64> {
+        let graph = self.graph.borrow();
+        graph
+            .windows
+            .iter()
+            .flat_map(|window| window.tabs())
+            .filter(|tab| {
+                tab.webview()
+                    .and_then(|view| unsafe { view.URL() })
+                    .is_some_and(|url| {
+                        url.scheme()
+                            .is_some_and(|scheme| scheme.to_string() == SCHEME)
+                            && url.host().is_some_and(|host| host.to_string() == id)
+                    })
+            })
+            .map(|tab| tab.id())
+            .collect()
     }
 }
 
@@ -159,6 +180,7 @@ impl Runtime {
             cookies: Default::default(),
             downloads_seen: Default::default(),
             popouts: Default::default(),
+            created: Default::default(),
             data_interest: Default::default(),
             store: store.retain(),
             mtm,
@@ -208,6 +230,11 @@ impl Runtime {
             .borrow()
             .get(id)
             .map(|loaded| loaded.context.clone())
+    }
+
+    /// The hidden page an extension works in, while it is awake.
+    pub fn background_page(&self, id: &str) -> Option<Retained<objc2_web_kit::WKWebView>> {
+        crate::background::view(&*self.context(id)?)
     }
 
     pub fn loaded_ids(&self) -> Vec<String> {
@@ -549,6 +576,7 @@ impl Runtime {
                 controller.didFocusWindow(window.as_deref().map(ProtocolObject::from_ref));
             }
         }
+        crate::created::published(&self.shared);
     }
 
     /// The tab's mute and whether it is playing sound, as the browser shows
@@ -611,22 +639,7 @@ impl Runtime {
     /// Tabs showing one of an extension's own pages, which keep its process
     /// running until they close.
     pub fn tabs_showing(&self, id: &str) -> Vec<u64> {
-        let graph = self.shared.graph.borrow();
-        graph
-            .windows
-            .iter()
-            .flat_map(|window| window.tabs())
-            .filter(|tab| {
-                tab.webview()
-                    .and_then(|view| unsafe { view.URL() })
-                    .is_some_and(|url| {
-                        url.scheme()
-                            .is_some_and(|scheme| scheme.to_string() == SCHEME)
-                            && url.host().is_some_and(|host| host.to_string() == id)
-                    })
-            })
-            .map(|tab| tab.id())
-            .collect()
+        self.shared.tabs_showing(id)
     }
 
     pub fn tab_object(
@@ -844,7 +857,10 @@ fn unload(shared: &Rc<Shared>, controller: &WKWebExtensionController, id: &str) 
     crate::idle::forget(shared, id);
     crate::privacy::forget(shared, id);
     crate::notifications::forget(shared, id);
-    shared.popouts.borrow_mut().remove(id);
+    // That it opened windows stays known: it may still name one of them.
+    if let Some(owned) = shared.popouts.borrow_mut().get_mut(id) {
+        owned.clear();
+    }
     crate::api::forget(id);
     crate::cookies::refresh(shared);
     let result = unsafe { controller.unloadExtensionContext_error(&loaded.context) }.is_ok();

@@ -4,8 +4,10 @@ use super::*;
 
 use island::Voice;
 use std::{sync::Arc, time::Instant};
+use zephium_host::cards::runs as core;
 use zephium_host::voice::{Control, Conversation, Fault, Stop};
 use zephium_ui::parts::island::Spoken;
+mod live;
 mod route;
 #[cfg(windows)]
 mod windows;
@@ -17,6 +19,8 @@ pub(super) struct VoiceState {
     #[cfg(windows)]
     pub(super) windows: windows::Keys,
     job: Option<Job>,
+    live: Option<live::Active>,
+    coding: Option<Task<()>>,
     reply: Option<(u64, Arc<dyn Conversation>)>,
     keys: Option<Subscription>,
     #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
@@ -146,9 +150,18 @@ impl Shell {
             self.show_voice(Some(Voice::Finishing), cx);
         }
     }
+    pub(super) fn stop_live(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.island.voice,
+            Some(Voice::Live(..) | Voice::Disconnected(_))
+        ) {
+            self.cancel_voice(cx)
+        }
+    }
     pub(super) fn cancel_voice(&mut self, cx: &mut Context<Self>) {
         #[cfg(windows)]
         self.clear_voice_input();
+        self.voice.live = None;
         self.voice.job = None;
         self.voice.keys = None;
         self.voice.reply = None;
@@ -310,9 +323,14 @@ impl Shell {
 
     pub(super) fn awaiting_voice_answer(&self, id: u64) -> bool {
         self.voice
-            .reply
+            .live
             .as_ref()
-            .is_some_and(|(asked, _)| *asked == id)
+            .is_some_and(|l| l.answer == Some(id))
+            || self
+                .voice
+                .reply
+                .as_ref()
+                .is_some_and(|(asked, _)| *asked == id)
     }
 
     pub(super) fn speak_answer(
@@ -321,17 +339,7 @@ impl Shell {
         view: &answer::AnswerView,
         cx: &mut Context<Self>,
     ) {
-        let Some((_, voice)) = self.voice.reply.take_if(|(asked, _)| *asked == id) else {
-            return;
-        };
-        if !self
-            .store
-            .state
-            .settings
-            .value
-            .enabled(Preference::SpeakAnswers)
-            || self.voice.job.is_some()
-        {
+        if !self.awaiting_voice_answer(id) {
             return;
         }
         let Some(words) = view
@@ -340,6 +348,9 @@ impl Shell {
             .find_map(|block| match &block.part {
                 answer::Part::Text { text, .. } if !text.trim().is_empty() => {
                     Some(short_answer(text))
+                }
+                answer::Part::Written(core::Section::Text { words }) => {
+                    Some(short_answer(&core::spoken(words)))
                 }
                 _ => None,
             })
@@ -361,6 +372,26 @@ impl Shell {
             return;
         };
         if words.is_empty() {
+            return;
+        }
+        if let Some(live) = self.voice.live.as_mut().filter(|l| l.answer == Some(id)) {
+            live.answer = None;
+            if !zephium_host::voice::contains_recognized_secret(&words) {
+                live.session.announce(words)
+            }
+            return;
+        }
+        let Some((_, voice)) = self.voice.reply.take_if(|(asked, _)| *asked == id) else {
+            return;
+        };
+        if !self
+            .store
+            .state
+            .settings
+            .value
+            .enabled(Preference::SpeakAnswers)
+            || self.voice.job.is_some()
+        {
             return;
         }
         self.show_voice(Some(Voice::Says(words.clone().into(), [0.; 5])), cx);

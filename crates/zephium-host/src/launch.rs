@@ -119,11 +119,14 @@ impl Instance {
             zephium_credentials::set_identity(identifier())
                 .map_err(|_| anyhow::anyhow!("credential identity"))?;
             #[cfg(windows)]
-            crate::default_browser::windows::claim(if cfg!(debug_assertions) {
-                "Zephium2Dev"
-            } else {
-                "Zephium2"
-            });
+            {
+                crate::default_browser::windows::claim(if cfg!(debug_assertions) {
+                    "Zephium2Dev"
+                } else {
+                    "Zephium2"
+                });
+                tokio::task::spawn_blocking(crate::default_browser::windows::repair);
+            }
             (ProfileDirectory::installed()?, None)
         };
         let (send, requests) = async_channel::bounded(MAX_LAUNCHES);
@@ -286,7 +289,7 @@ async fn listen(
         send.try_send(open(inputs.to_vec()))?;
     }
     files.publish(&Discovery {
-        protocol: 1,
+        protocol: zephium_control::wire::PROTOCOL,
         endpoint: listener.endpoint().into(),
         pid: std::process::id(),
         exe: std::env::current_exe()?.canonicalize()?,
@@ -493,7 +496,7 @@ mod tests {
         launches
             .files
             .publish(&Discovery {
-                protocol: 1,
+                protocol: zephium_control::wire::PROTOCOL,
                 endpoint: old.endpoint().into(),
                 pid: std::process::id(),
                 exe: std::env::current_exe().unwrap().canonicalize().unwrap(),

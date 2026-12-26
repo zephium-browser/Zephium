@@ -144,3 +144,32 @@ impl ProductStore {
         })
     }
 }
+
+impl ProductEdit<'_> {
+    /// Scope before ranking. Site and focus totals belong to the whole profile.
+    pub fn today_by_workspace(
+        &self,
+        scope: Scope,
+        local_ms: i64,
+    ) -> std::result::Result<Vec<(String, i64)>, Error> {
+        if scope.profile != self.profile {
+            return Err(Error::Missing);
+        }
+        let hour = local_ms.div_euclid(HOUR_MS);
+        self.tx
+            .prepare_cached(
+                "SELECT CASE WHEN name='' THEN coalesce(day,'Workspace') ELSE name END, sum(spent)
+             FROM live_workspaces JOIN workspace_hours ON id=workspace
+             WHERE space_id=?1 AND hour BETWEEN ?2 AND ?3
+             GROUP BY workspace ORDER BY sum(spent) DESC,workspace LIMIT 50",
+            )
+            .map_err(error)?
+            .query_map(
+                params![scope.space.to_string(), hour.div_euclid(24) * 24, hour],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(error)?
+            .collect::<Result<Vec<_>>>()
+            .map_err(error)
+    }
+}

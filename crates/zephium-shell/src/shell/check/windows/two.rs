@@ -29,7 +29,7 @@ impl Walk<'_> {
             .await
     }
 
-    async fn two(&mut self) -> Result<()> {
+    pub(super) async fn two(&mut self) -> Result<()> {
         self.at(0).fresh().await?;
         let page = format!("{}state", self.url);
         let page = self.at(0).enter(&page).await?;
@@ -65,6 +65,72 @@ impl Walk<'_> {
             .update(|s, w, cx| s.enter_workspace(shared, w, cx))?;
         let same = |s: &Shell| s.workspace() == Some(shared) && s.cards().len() == 2;
         ensure!(self.at(1).wait("same workspace in both", same).await?);
+        #[cfg(windows)]
+        if part().as_deref() == Some("resume") {
+            self.minimise_first().await?;
+            let (note, bounds) = self.edit_shared_note()?;
+            let appearance = |s: &Shell| s.store.state.settings.value.value(Preference::Appearance);
+            let before = self.at(0).update(|s, _, _| appearance(s))?;
+            let next = if before == PreferenceValue::Text("dark".into()) {
+                "light"
+            } else {
+                "dark"
+            };
+            self.set(1, Preference::Appearance, next).await?;
+            self.at(1)
+                .update(|s, _, _| s.new_note("Coastal path".into()))?;
+            let created = |s: &Shell| {
+                s.cards()
+                    .iter()
+                    .find(|c| c.id != note && matches!(c.kind, CardKind::Note(_)))
+                    .map(|c| c.id)
+            };
+            ensure!(
+                self.at(1)
+                    .wait("new note saved", |s| created(s).is_some())
+                    .await?
+            );
+            let added = self
+                .at(1)
+                .update(|s, _, _| created(s))?
+                .context("no new note")?;
+            ensure!(
+                self.at(1)
+                    .wait("move saved", |s| s
+                        .card(note)
+                        .is_some_and(|c| c.bounds == bounds && !s.store.unsaved(c)))
+                    .await?
+            );
+            ensure!(record(
+                "minimised during edits",
+                system::iconic(self.eyes[0].handle, self.cx)?
+            ));
+            self.front(0).await?;
+            ensure!(!system::iconic(self.eyes[0].handle, self.cx)?);
+            ensure!(
+                self.at(0)
+                    .wait("moved card on return", |s| s
+                        .card(note)
+                        .is_some_and(|c| c.bounds == bounds))
+                    .await?
+            );
+            ensure!(
+                self.at(0)
+                    .wait("setting on return", |s| appearance(s)
+                        == PreferenceValue::Text(next.into()))
+                    .await?
+            );
+            ensure!(
+                self.at(0)
+                    .wait("new card on return", |s| created(s) == Some(added))
+                    .await?
+            );
+            self.reads("new note on return", 0, added, "Coastal path")
+                .await?;
+            return self
+                .reads("note on return", 0, note, "Bread and figs")
+                .await;
+        }
         self.pause(800).await;
         // Both drafts are for the same workspace and field.
         for (window, text) in [(0, "flights to Porto"), (1, "train to Graz")] {
@@ -105,6 +171,17 @@ impl Walk<'_> {
         );
 
         // An edit in one is there in the other.
+        let (note, bounds) = self.edit_shared_note()?;
+        let moved = |s: &Shell| s.card(note).is_some_and(|c| c.bounds == bounds);
+        for n in [0, 1] {
+            self.at(n).wait("moved card in both", moved).await?;
+        }
+        self.reads("note in both", 0, note, "Bread and figs")
+            .await?;
+        self.carried(page, shared).await
+    }
+
+    fn edit_shared_note(&mut self) -> Result<(CardId, Bounds)> {
         let note = self.at(1).update(|s, _, _| {
             let note = s.cards().iter().find_map(|c| match c.kind {
                 crate::model::CardKind::Note(note) => Some((c.id, note, c.bounds)),
@@ -122,14 +199,7 @@ impl Walk<'_> {
             }
             None
         })?;
-        let (note, bounds) = note.context("missing note")?;
-        let moved = |s: &Shell| s.card(note).is_some_and(|c| c.bounds == bounds);
-        for n in [0, 1] {
-            self.at(n).wait("moved card in both", moved).await?;
-        }
-        self.reads("note in both", 0, note, "Bread and figs")
-            .await?;
-        self.carried(page, shared).await
+        note.context("missing note")
     }
 
     /// What the note's card says in this window.
@@ -174,7 +244,7 @@ impl Walk<'_> {
         from: usize,
         to: usize,
     ) -> Result<()> {
-        self.front(to).await?;
+        let _covered = self.cover(from, to).await?;
         let there = self.at(to).update(|s, _, _| s.workspace())?;
         ensure!(there == Some(shared));
         ensure!(self.at(to).open(page).await?);

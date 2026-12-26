@@ -788,6 +788,11 @@ pub enum WindowControlArea {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct HitboxId(u64);
 
+impl HitboxId {
+    /// Of what takes no input. Hitboxes count up from zero.
+    pub(crate) const NOWHERE: Self = Self(u64::MAX);
+}
+
 #[cfg(any(test, feature = "test-support"))]
 impl HitboxId {
     /// A placeholder HitboxId exclusively for integration testing API's that
@@ -1068,6 +1073,7 @@ pub(crate) struct DeferredDraw {
 pub(crate) struct Frame {
     pub(crate) focus: Option<FocusId>,
     pub(crate) window_active: bool,
+    pub(crate) window_control_geometry: (Size<Pixels>, f32),
     pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
     pub(crate) accessed_element_states: Vec<(GlobalElementId, TypeId)>,
     pub(crate) mouse_listeners: Vec<Option<AnyMouseListener>>,
@@ -1131,6 +1137,7 @@ impl Frame {
         Frame {
             focus: None,
             window_active: false,
+            window_control_geometry: Default::default(),
             element_states: FxHashMap::default(),
             accessed_element_states: Vec::new(),
             mouse_listeners: Vec::new(),
@@ -2649,6 +2656,7 @@ impl Window {
                     .unwrap_or(DispatchEventResult::default())
             })
         });
+        #[cfg(not(windows))]
         platform_window.on_hit_test_window_control({
             let mut cx = cx.to_async();
             Box::new(move || {
@@ -3839,6 +3847,18 @@ impl Window {
             .set_background_appearance(background_appearance);
     }
 
+    /// Normal and highlighted system colours in high contrast.
+    #[cfg(windows)]
+    pub fn caption_contrast(&self) -> Option<[(Hsla, Hsla); 2]> {
+        self.platform_window.caption_contrast()
+    }
+
+    /// Invoke a caption control through the normal system command path.
+    #[cfg(windows)]
+    pub fn invoke_caption(&self, area: WindowControlArea) {
+        self.platform_window.invoke_caption(area);
+    }
+
     /// Mark the window as dirty at the platform level.
     pub fn set_window_edited(&mut self, edited: bool) {
         self.platform_window.set_edited(edited);
@@ -4371,6 +4391,7 @@ impl Window {
         }
         self.dirty_views.clear();
         self.next_frame.window_active = self.active.get();
+        self.next_frame.window_control_geometry = (self.viewport_size, self.scale_factor);
 
         // Register requested input handler with the platform window.
         // Use .take() instead of .pop() to preserve Vec length, so that cached
@@ -4413,6 +4434,8 @@ impl Window {
         let previous_focus_path = self.rendered_frame.focus_path();
         let previous_window_active = self.rendered_frame.window_active;
         mem::swap(&mut self.rendered_frame, &mut self.next_frame);
+        #[cfg(windows)]
+        crate::fast::composition::publish_caption(self);
         self.scene_animation_interval
             .set(self.rendered_frame.scene.animation_frame_interval());
         self.next_frame.clear();

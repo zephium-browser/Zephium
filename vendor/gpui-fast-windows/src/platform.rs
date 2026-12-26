@@ -1242,6 +1242,16 @@ impl WindowsPlatformInner {
             return false;
         }
 
+        // Let TranslateMessage and DefWindowProc open the window menu.
+        if msg.message == WM_SYSKEYDOWN
+            && msg.wParam.0 == VK_SPACE.0 as usize
+            && msg.lParam.0 & (1 << 29) != 0
+        {
+            let modifiers = current_modifiers();
+            if !modifiers.control && !modifiers.shift {
+                return false;
+            }
+        }
         self.window_from_hwnd(msg.hwnd)
             .is_some_and(|window| window.handle_keydown_msg(msg.wParam, msg.lParam) == Some(0))
     }

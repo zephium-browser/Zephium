@@ -10,10 +10,8 @@
 
 # Dark is the first design. In the dark, edges catch light.
 [dark]
-# How much of the sidebar is material and not the desktop behind it. At 1
-# the window needs nothing from the system; a system that can show a
-# blurred desktop may go lower.
-sidebar_cover = 0.8
+# Leave the system material clear. Solid and high contrast looks cover it.
+sidebar_cover = 0.0
 # How buttons and chips look: "lit" is a raised piece with a lit edge, "quiet"
 # is one soft tone.
 buttons = "lit"
@@ -23,6 +21,9 @@ sidebar_pieces = "raised"
 chosen_row = "quiet"
 # The line that ties the rows of a group together.
 guide = "white 0.07"
+# The branches of a tree, and the way along them to where you are.
+stem = "white 0.36"
+stem_lit = "white 0.6"
 # The canvas's dots.
 grid = "white 0.1"
 # The line between two cards, and the dot it ends in.
@@ -34,6 +35,8 @@ check_line = 0.4
 picture_line = 0.08
 # Links, and nothing else.
 accent = { solid = "#4d9ff5", text = "#78b7fa", wash = 0.16 }
+# What falls from the sky, and nothing else.
+water = { solid = "#4b82ad", text = "#7fb2d8", wash = 0.16 }
 # The ring of keyboard focus, and the ground of marked words.
 focus = "grey 120"
 marked = "white 0.2"
@@ -49,9 +52,12 @@ overlay = "grey 30"
 
 [dark.ink]
 primary = "white 0.93"
-secondary = "white 0.64"
+# Names that aren't chosen, on the window's material: they read over a white
+# desktop too.
+name = "white 0.8"
+secondary = "white 0.68"
 # Placeholders, counts and times: the weakest text that still reads.
-tertiary = "white 0.47"
+tertiary = "white 0.54"
 # Marks that carry no words: grid dots, guides, disabled glyphs.
 faint = "white 0.16"
 # Words on the main button and on a filled mark.
@@ -66,6 +72,10 @@ quiet_pressed = "white 0.04"
 quiet_on = "white 0.15"
 # The chosen row of a list.
 slip = "white 0.085"
+# The card beside the line of tools, on the window's material.
+card = "white 0.045"
+# The plate under the chosen tool of the line.
+plate = "white 0.085"
 # What is lit, at rest. Solid, for it lies over other things.
 rest = "grey 34"
 hover = "grey 44"
@@ -81,7 +91,7 @@ groove = "white 0.1"
 slab = "grey 62"
 slab_hover = "grey 72"
 # The same in a switch, whose groove turns from empty to ink.
-slab_off = "grey 176"
+slab_off = "grey 196"
 slab_on = "grey 26"
 
 [dark.main]
@@ -109,6 +119,7 @@ near_ink = "white 1"
 far_ink = "white 1"
 base_ink = "white 1"
 raised = { near = 0.27, far = 0.2, base = 0 }
+sheet = { near = 0.13, far = 0.03, base = 0 }
 level = { near = 0.15, far = 0.15, base = 0.045 }
 sunken = { near = 0.05, far = 0.2, base = 0 }
 # What the pointer adds.
@@ -130,17 +141,20 @@ overlay = [{ y = 4, blur = 10, spread = 0, dark = 0.3 }, { y = 20, blur = 44, sp
 # Light is its own answer, not an inversion: the near edge is the paper itself
 # at full white, and the far edge falls into shade.
 [light]
-sidebar_cover = 0.74
+sidebar_cover = 0.0
 buttons = "lit"
 sidebar_pieces = "raised"
 chosen_row = "quiet"
 guide = "black 0.08"
+stem = "black 0.28"
+stem_lit = "black 0.5"
 grid = "black 0.1"
 link = "black 0.2"
 link_end = "grey 150"
 check_line = 0.52
 picture_line = 0.08
 accent = { solid = "#1670d6", text = "#0f5fb8", wash = 0.1 }
+water = { solid = "#7fb0d6", text = "#2f6f9f", wash = 0.1 }
 focus = "grey 92"
 marked = "black 0.13"
 main_edge = { near = 0.4, far = 0, base = 0 }
@@ -153,6 +167,7 @@ overlay = "grey 254"
 
 [light.ink]
 primary = "black 0.88"
+name = "black 0.7"
 secondary = "black 0.62"
 tertiary = "black 0.56"
 faint = "black 0.16"
@@ -164,6 +179,8 @@ quiet_hover = "black 0.09"
 quiet_pressed = "black 0.13"
 quiet_on = "black 0.12"
 slip = "black 0.065"
+card = "white 0.4"
+plate = "black 0.07"
 rest = "grey 253"
 hover = "grey 255"
 pressed = "grey 238"
@@ -198,6 +215,7 @@ near_ink = "white 1"
 far_ink = "black 1"
 base_ink = "black 1"
 raised = { near = 1, far = 0.07, base = 0.03 }
+sheet = { near = 0.7, far = 0.11, base = 0 }
 level = { near = 0, far = 0.12, base = 0.09 }
 sunken = { near = 0, far = 0, base = 0.07 }
 hover_gain = 1.35
@@ -224,6 +242,22 @@ clay = "#b26a42"
 amber = "#9d7a2b"
 fern = "#4b8659"
 teal = "#37838a"
+
+# The colours of the makers' own marks. They are theirs, not ours to tune.
+[makers]
+anthropic = "#d97757"
+google_blue = "#3186ff"
+google_green = "#08b962"
+google_red = "#f94543"
+google_yellow = "#fabc12"
+mistral_gold = "#ffd700"
+mistral_amber = "#ffaf00"
+mistral_orange = "#ff8205"
+mistral_flame = "#fa500f"
+mistral_red = "#e10500"
+deepseek = "#4d6bfe"
+groq = "#f55036"
+cerebras = "#f15a29"
 
 # Seven steps of one face. No step is told apart by size alone.
 [text]
@@ -287,7 +321,11 @@ icon_m = 17
 icon_l = 20
 # The mark of a state: an agent's ring, a check's tick.
 mark = 14
+# A site's own picture in a row.
+favicon = 16
 dot = 6
+# On a tool, or at a row's end: it waits for the person.
+waits = 7
 # The ring of a button that works.
 ring_s = 9
 ring_m = 11
@@ -295,6 +333,7 @@ row = 30
 # A row of a table, which carries a picture.
 table_row = 44
 menu_row = 30
+menu_tall = 34
 # Between a menu's edge and its rows.
 menu_pad = 5
 # How wide a menu is: of a few choices, and of things to do with their keys.
@@ -302,7 +341,7 @@ menu_choices = 200
 menu_wide = 220
 # A workspace at a glance.
 peek = 296
-indent = 18
+indent = 26
 # The room at a button's end: beside an icon, then beside words, which
 # need more of it in a round end.
 pad_s = [7, 10]
@@ -318,6 +357,8 @@ key_sign = 12
 switch_w = 50
 switch_slab = 28
 switch_h = 24
+# The ring in its piece, which closes to a line as it turns on.
+switch_mark = 8
 # How much wider its piece grows under the finger.
 switch_stretch = 4
 # How far a slab stands in from its groove.
@@ -340,6 +381,17 @@ window_button = 12
 window_buttons = 68
 # One of the window's own buttons where the program draws them.
 caption_button = 46
+# The line of tools at the left edge, and a tool in it: how much of the line
+# its card reaches for, and how far it is to the next.
+tools = 56
+tool = 40
+tool_step = 46
+tool_icon = 23
+# The card a tool opens, and the one of the agent at the other side.
+card = 262
+agent = 364
+# How far the corner with the window's own buttons reaches along the top.
+corner = 124
 # The rim of material around the canvas.
 rim = 8
 # An app's tile where apps are chosen, and the icon in it.
@@ -355,6 +407,10 @@ face = 64
 field_closed = 440
 field_open = 640
 field_bar = 40
+# How high the picture of a place is among those under the field.
+glance = 82
+# The dots that say how hard a model thinks.
+thinking = 38
 grid = 24
 # How far the pointer goes before it carries a card.
 drag = 3
@@ -365,6 +421,9 @@ site = 340
 reading = 660
 # How much of the cards stays in sight however far the canvas is moved.
 kept = 120
+# A character where it is chosen: half its picture's own size, so that
+# nothing of it is lost.
+creature = 196
 
 # Lines.
 [line]
@@ -401,6 +460,8 @@ close = 200
 # How long the way takes, and how long until it is seen.
 menu_open = 230
 menu_seen = 100
+# How long a character takes back to rest.
+to_rest = 340
 # Leaving is faster than coming.
 menu_close = 110
 # How far it travels, in points.
@@ -409,10 +470,22 @@ menu_rise = 8
 menu_light = 1.1
 # For this long after one menu, the next one takes its place without coming in.
 menu_next = 160
+# What is done sooner than this needs no words for it.
+takes_long = 400
 # How long something that has just changed stays marked.
 fresh = 1100
 # How long the pointer rests on a workspace before a quick look at it opens.
 peek = 500
+# The hidden card comes for a pointer that rests on the line of tools: this
+# long, longer beside the page, where one that went too far turns back, and
+# shorter at the edge of the window, where nothing else can be meant.
+near = 70
+near_page = 260
+near_edge = 45
+# Who moves along the line for so long is looking for something on it.
+near_along = 300
+# How long the card stays once the pointer has left it.
+card_stays = 480
 # How fast a thing warms under the pointer, and how slowly it cools again.
 warm = 60
 cool = 180
@@ -435,6 +508,9 @@ words_come = 0.5
 # The part of the opening between which everything below the line comes in.
 rows_from = 0.2
 rows_by = 0.8
+# The part of the opening between which the card under the field comes in.
+under_from = 0.3
+under_by = 1
 # How slowly the light along the field runs out of way while a page is still
 # coming, and how fast it ends once the page is there.
 coming = 1800

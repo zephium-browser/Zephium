@@ -1609,7 +1609,11 @@ mod slot_tests {
         cancel_at_anonymous: bool,
         engine_robots: Option<&str>,
     ) -> Vec<String> {
-        let (mut session, effects) = Session::start(Config::default(), "acme vs other").unwrap();
+        let config = Config {
+            engine: SearchEngine::DuckDuckGo,
+            ..Config::default()
+        };
+        let (mut session, effects) = Session::start(config, "acme vs other").unwrap();
         let mut queue: VecDeque<_> = effects.into();
         let mut last: [Option<String>; 2] = [None, None];
         let mut ended = false;

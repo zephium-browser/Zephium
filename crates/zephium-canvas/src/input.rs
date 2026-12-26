@@ -67,6 +67,7 @@ impl Canvas {
         if self.opened.is_some() || self.gesture.is_some() {
             return;
         }
+        self.stalled = None;
         self.travel = None;
         self.touched = true;
         self.camera.zoom_at(at, self.viewport, factor);
@@ -79,6 +80,7 @@ impl Canvas {
         if self.opened.is_some() || self.gesture.is_some() {
             return;
         }
+        self.stalled = None;
         self.travel = None;
         self.touched = true;
         self.camera = camera;
@@ -138,8 +140,10 @@ impl Canvas {
             return;
         }
         self.cancel();
+        self.first_press = None;
         self.cards.pressed();
         self.focus.focus(window, cx);
+        self.stalled = None;
         self.travel = None;
         self.touched = true;
         let start = logical(e.position);
@@ -179,6 +183,12 @@ impl Canvas {
             button: e.button,
         });
         cx.notify();
+    }
+
+    /// Whether something chosen moves with the pointer.
+    pub fn carries(&self) -> bool {
+        let gesture = self.gesture.as_ref();
+        gesture.is_some_and(|g| g.moved && matches!(g.kind, Kind::Move(_)))
     }
 
     /// Yield an already moving selection to a drop target outside the canvas.

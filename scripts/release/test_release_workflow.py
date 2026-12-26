@@ -201,6 +201,74 @@ class NativePackagingTests(unittest.TestCase):
         ci = job((ROOT / '.github/workflows/ci.yml').read_text(), 'bundle')
         self.assertLess(ci.index('scripts/release/bundle.py'), ci.index('scripts/release/smoke.py'))
 
+    def test_release_requires_both_prepared_files_in_the_executable(self):
+        from build_shell import verify_embedded
+        with tempfile.TemporaryDirectory() as work:
+            app, cache, native = [Path(work) / name for name in ("shell", "blocker.gz", "rule-list.gz")]
+            cache.write_bytes(b"compiled")
+            native.write_bytes(b"native")
+            app.write_bytes(b"prefix-compiled-suffix")
+            with self.assertRaisesRegex(RuntimeError, "rule-list.gz"):
+                verify_embedded(app, [cache, native])
+            app.write_bytes(b"prefix-compiled-native-suffix")
+            verify_embedded(app, [cache, native])
+
+    def test_release_refuses_missing_lists_even_with_an_inherited_bundle(self):
+        from build_shell import build_shell
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as target, patch.object(subprocess, "run") as run:
+            env = {"CARGO_TARGET_DIR": target, "ZEPHIUM_BLOCKER_BUNDLE": "stale"}
+            with self.assertRaisesRegex(RuntimeError, "Missing prepared protection"):
+                build_shell(["cargo", "build", "--release", "--target", "aarch64-apple-darwin"],
+                            env=env)
+            run.assert_called_once()
+            tool = run.call_args.args[0]
+            self.assertIn("package_blocker", tool)
+            self.assertIn("--release", tool)
+            self.assertEqual(tool[tool.index("--target") + 1], "aarch64-apple-darwin")
+            self.assertNotIn("ZEPHIUM_BLOCKER_BUNDLE", run.call_args.kwargs["env"])
+
+    def test_unsigned_archive_is_separate_and_requires_a_complete_app(self):
+        import bundle
+        import tarfile
+        from unittest.mock import patch
+
+        def native_tar(tool, *args):
+            self.assertEqual(tool, '/usr/bin/tar')
+            subprocess.run(['tar', *args], cwd=bundle.ROOT, check=True, timeout=30)
+
+        with tempfile.TemporaryDirectory() as work, patch.object(bundle, 'run', native_tar):
+            # macOS reaches its temporary folder through a symbolic link.
+            root = Path(work).resolve()
+            app = root / 'macos/Zephium.app'
+            for name in ['Info.plist', 'MacOS/zephium-shell', 'MacOS/zephium-cli',
+                         'Resources/licenses/THIRD_PARTY_NOTICES.txt']:
+                file = app / 'Contents' / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b'local fixture')
+
+            shipping = app.with_suffix('.app.tar.gz')
+            shipping.write_bytes(b'release fixture')
+            output = bundle.unsigned_archive(app)
+            self.assertEqual(output, root / 'unsigned/Zephium.app.tar.gz')
+            with tarfile.open(output) as payload:
+                shell = payload.extractfile('Zephium.app/Contents/MacOS/zephium-shell')
+                self.assertEqual(shell.read(), b'local fixture')
+            caller = Path.cwd()
+            try:
+                os.chdir(root)
+                self.assertEqual(bundle.unsigned_archive(app.relative_to(root)), output)
+            finally:
+                os.chdir(caller)
+            self.assertEqual(shipping.read_bytes(), b'release fixture')
+
+            previous = output.read_bytes()
+            (app / 'Contents/MacOS/zephium-shell').write_bytes(b'')
+            with self.assertRaisesRegex(RuntimeError, 'zephium-shell'):
+                bundle.unsigned_archive(app)
+            self.assertEqual(output.read_bytes(), previous)
+
     def test_profile_identity_and_usage_keys(self):
         import bundle
         import plistlib

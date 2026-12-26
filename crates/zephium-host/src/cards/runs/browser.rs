@@ -36,18 +36,21 @@ fn fill_value(question: &str, label: &str) -> Option<String> {
         .then(|| value.to_owned())
 }
 
-fn safe(text: &str) -> bool {
+pub(super) fn safe(text: &str) -> bool {
     !text.trim().is_empty()
         && !text.contains('\0')
         && !zephium_agentic::contains_recognized_secret(text)
 }
 fn reading(text: String) -> Result<Reading> {
+    reading_within(text, MAX_CONTEXT_ITEM_BYTES)
+}
+fn reading_within(text: String, room: usize) -> Result<Reading> {
     if !safe(&text) {
         return Err(Error::Invalid);
     }
     Ok(Reading {
         detail: None,
-        text: truncate(&text, MAX_CONTEXT_ITEM_BYTES).0,
+        text: truncate(&text, room).0,
         actions: vec![],
     })
 }
@@ -113,6 +116,35 @@ impl Runs {
     }
 }
 impl Host {
+    /// Resolve a guest's value against the original field before asking.
+    pub(super) fn bind_value(&self, action: &mut Action, value: Option<String>) -> Result<()> {
+        let mut offers = self.offers.lock().map_err(|_| Error::Unavailable)?;
+        let offer = offers
+            .iter_mut()
+            .find(|o| o.token == action.token)
+            .ok_or(Error::Stale)?;
+        if offer.step.verb != Verb::Fill {
+            return if value.is_none() {
+                Ok(())
+            } else {
+                Err(Error::Invalid)
+            };
+        }
+        let value = value
+            .filter(|v| safe(v) && v.len() <= 1024)
+            .ok_or(Error::Invalid)?;
+        if !offer.page.anonymous || offer.step.value.is_some() {
+            return Err(Error::Invalid);
+        }
+        offer.step.value = Some(value);
+        let (resolved, effect) = plan(true, offer.page.item, offer.page.epoch, &offer.step)?;
+        offer.effect = effect;
+        offer.preview = resolved.resolved.label;
+        action.effect = effect;
+        action.preview.clone_from(&offer.preview);
+        Ok(())
+    }
+
     async fn page(&self, key: Key, mode: ReadMode, s: Selection, url: String) -> Result<Reading> {
         if !self.runs.allowed_site(&url) || super::super::sensitive_page(&url) {
             return Err(Error::Invalid);
@@ -120,7 +152,7 @@ impl Host {
         let url = page_url(&url);
         // Pages the run opened are brought into view one after another.
         let _turn = match mode {
-            ReadMode::Public => Some(self.web.turn().await),
+            ReadMode::Public | ReadMode::Personal => Some(self.web.turn().await),
             ReadMode::Workspace => None,
         };
         self.web.held.until_answered(s.card).await;
@@ -148,6 +180,11 @@ impl Host {
             }
             if let Some(page) = current() {
                 if mode == ReadMode::Public && !page.anonymous {
+                    return Err(Error::Invalid);
+                }
+                // Opened as the person, or not at all: the same address
+                // without their session is another page.
+                if mode == ReadMode::Personal && page.anonymous {
                     return Err(Error::Invalid);
                 }
                 if page_reader::readable(page.item)
@@ -219,7 +256,9 @@ impl Host {
                 pages::Banner::None | pages::Banner::Refused => {}
             }
         }
-        let armed = self.runs.untouched(page).await;
+        // A site opened as the person is read. Acting on it needs a page
+        // they gave the run themselves.
+        let armed = mode != ReadMode::Personal && self.runs.untouched(page).await;
         let read = self.runs.observe(page).await?;
         let mut passages = Vec::new();
         if question.is_some() {
@@ -248,7 +287,7 @@ impl Host {
         // what it offers belongs to the card as it is now read, which is the
         // revision the run records for this source.
         let changed = match mode {
-            ReadMode::Public => {
+            ReadMode::Public | ReadMode::Personal => {
                 let View::Card(Some(item)) = self
                     .runs
                     .product
@@ -282,10 +321,17 @@ impl Host {
                 direction: None,
                 value,
             };
-            let Ok((plan, effect)) = plan(page.item, page.epoch, &step) else {
-                return;
+            let (preview, effect) = if verb == Verb::Fill && step.value.is_none() {
+                let Some(p) = read.passages.iter().find(|p| Some(p.id) == target) else {
+                    return;
+                };
+                (format!("Fill “{}” with value", p.text), Effect::Local)
+            } else {
+                let Ok((plan, effect)) = plan(page.anonymous, page.item, page.epoch, &step) else {
+                    return;
+                };
+                (plan.resolved.label, effect)
             };
-            let preview = plan.resolved.label;
             if !safe(&preview) || preview.len() > 512 {
                 return;
             }
@@ -310,6 +356,15 @@ impl Host {
                 issued: Instant::now(),
             });
         };
+        if self.runs.outside && mode == ReadMode::Public {
+            for p in &read.passages {
+                if matches!(p.role, PageRole::Field(kind) if kind != page_reader::PageFieldKind::Password)
+                    && safe(&p.text)
+                {
+                    offer(Verb::Fill, Some(p.id), None);
+                }
+            }
+        }
         if let Some(question) = question {
             for p in &read.passages {
                 if !safe(&p.text) {
@@ -329,13 +384,32 @@ impl Host {
                 });
             }
         }
-        let keep = chosen(&read.passages);
+        // A page the person attached gets more room than one the run found.
+        let room = if mode == ReadMode::Workspace {
+            w::ATTACHED_PAGE
+        } else {
+            MAX_CONTEXT_ITEM_BYTES
+        };
+        let keep = chosen(&read.passages, room);
         for (passage, _) in read.passages.iter().zip(keep).filter(|(_, k)| *k) {
             if question.is_none() {
                 if !text.is_empty() {
                     text.push('\n');
                 }
                 text.push_str(&passage.text);
+                // What the page leads to is worth naming only where the
+                // person may want to go on from it.
+                if mode == ReadMode::Personal
+                    && passage.region < 2
+                    && matches!(passage.role, PageRole::Link { same_site: true })
+                    && let Some(href) = passage
+                        .href
+                        .as_deref()
+                        .filter(|h| h.len() < 512 && page_reader::public_target(h))
+                {
+                    text.push(' ');
+                    text.push_str(href);
+                }
             }
             let verb = match passage.role {
                 PageRole::Button => Verb::Click,
@@ -364,15 +438,11 @@ impl Host {
             if !selected.is_empty() {
                 selected.push('\n');
             }
-            let body = w::page_passages(
-                &passages,
-                question,
-                MAX_CONTEXT_ITEM_BYTES.saturating_sub(selected.len()),
-            );
+            let body = w::page_passages(&passages, question, room.saturating_sub(selected.len()));
             selected.push_str(&body);
             text = selected;
         }
-        let mut result = reading(text)?;
+        let mut result = reading_within(text, room)?;
         result.actions = actions;
         *self.offers.lock().map_err(|_| Error::Unavailable)? = offers;
         Ok(result)
@@ -408,7 +478,7 @@ impl Host {
             read: fresh.read,
             ..o.step.clone()
         };
-        let (plan, effect) = plan(page.item, page.epoch, &step)?;
+        let (plan, effect) = plan(page.anonymous, page.item, page.epoch, &step)?;
         if effect != o.effect || plan.resolved.label != o.preview {
             return Err(Error::Stale);
         }
@@ -521,7 +591,7 @@ impl Host {
 /// Which passages fit the evidence: the page's own content and anything
 /// with a price or figure first, then what is beside it, then links and
 /// controls, and the site's chrome last. They keep their reading order.
-fn chosen(passages: &[page_reader::PagePassage]) -> Vec<bool> {
+fn chosen(passages: &[page_reader::PagePassage], mut left: usize) -> Vec<bool> {
     let rank = |p: &page_reader::PagePassage| {
         let figure = p.text.contains(['$', '€', '£', '¥', '%'])
             || p.text.split_whitespace().count() <= 12 && p.text.contains(char::is_numeric);
@@ -538,7 +608,6 @@ fn chosen(passages: &[page_reader::PagePassage]) -> Vec<bool> {
         }
     };
     let mut keep = vec![false; passages.len()];
-    let mut left = MAX_CONTEXT_ITEM_BYTES;
     for level in 0..4 {
         for (i, p) in passages.iter().enumerate() {
             if keep[i]
@@ -578,7 +647,7 @@ impl Runs {
     fn access(&self, effect: Effect) -> crate::settings::rules::Access {
         use crate::settings::rules::Action as A;
         self.rules().action(match effect {
-            Effect::Local => A::Local,
+            Effect::Local | Effect::Enter => A::Local,
             Effect::Pay => A::Pay,
             Effect::Delete => A::Delete,
             Effect::Publish => A::Publish,
@@ -593,6 +662,9 @@ impl w::Host for Host {
     }
     fn uses_skill(&self, name: &str) -> bool {
         self.runs.rules().skill(name)
+    }
+    fn enters(&self, site: &str) -> bool {
+        matches!(self.runs.partition, Partition::Persistent(_)) && self.runs.rules().enters(site)
     }
     fn allows_page(&self, url: &str) -> bool {
         self.runs.allowed_site(url)
@@ -611,6 +683,53 @@ impl w::Host for Host {
         let visible = self.runs.visible.0.lock().ok()?;
         (visible.window.scope == Some(key.scope()))
             .then(|| visible.shown.keys().copied().take(8).collect())
+    }
+    async fn familiar_sites(&self, key: Key) -> Vec<String> {
+        use zephium_core::{ports::store::Store, preferences::Preference};
+        let allowed = || {
+            self.runs.check(key).is_ok()
+                && matches!(self.runs.partition, Partition::Persistent(_))
+                && self.uses_memory()
+                && self
+                    .runs
+                    .jobs
+                    .settings
+                    .borrow()
+                    .value
+                    .enabled(Preference::History)
+        };
+        if !allowed() {
+            return vec![];
+        }
+        let store = self.runs.store.clone();
+        let mut sites = tokio::task::spawn_blocking(move || {
+            let visits = store.history_page(key.profile, "", None, None, 128);
+            let mut once = HashSet::new();
+            let mut frequent = Vec::new();
+            for visit in visits {
+                let Ok(url) = url::Url::parse(&visit.url) else {
+                    continue;
+                };
+                let Some(host) = url.domain().filter(|_| url.scheme() == "https") else {
+                    continue;
+                };
+                let site = host.trim_start_matches("www.").to_owned();
+                if !once.insert(site.clone()) && !frequent.contains(&site) {
+                    frequent.push(site);
+                    if frequent.len() == 16 {
+                        break;
+                    }
+                }
+            }
+            frequent
+        })
+        .await
+        .unwrap_or_default();
+        if !allowed() {
+            return vec![];
+        }
+        sites.retain(|host| self.runs.allowed_site(&format!("https://{host}/")));
+        sites
     }
     fn responding(&self) {
         let _ = self.events.try_send(Update::Responding);
@@ -637,17 +756,6 @@ impl w::Host for Host {
         self.runs.check(key)?;
         Ok(found)
     }
-    async fn picture(&self, key: Key, url: String) -> Result<Vec<u8>> {
-        self.runs.check(key)?;
-        let address = url::Url::parse(&url).map_err(|_| Error::Invalid)?;
-        if !self.runs.allowed_site(address.as_str()) || !pages::public_page(&address) {
-            return Err(Error::Invalid);
-        }
-        if !self.runs.rules().unrestricted() {
-            return Err(Error::Unavailable);
-        }
-        self.web.picture(address).await
-    }
     fn present(&self, key: Key, card: CardId) -> impl Future<Output = w::Shown> + Send + 'static {
         let (runs, events) = (self.runs.clone(), self.events.clone());
         let (watched, wanted) = (self.web.watched.clone(), self.web.wanted.clone());
@@ -659,6 +767,18 @@ impl w::Host for Host {
     }
     async fn read(&self, key: Key, mode: ReadMode, s: Selection) -> Result<Reading> {
         self.offers.lock().map_err(|_| Error::Unavailable)?.clear();
+        let mut s = s;
+        if mode == ReadMode::Personal {
+            // It names itself anew while it loads.
+            if let View::Card(Some(now)) = self
+                .runs
+                .product
+                .read(key.scope(), Query::Card(s.card))
+                .await?
+            {
+                s.changed = now.changed;
+            }
+        }
         let item = self.card(key, s.card, s.changed).await?;
         let get = |q| self.runs.product.read(key.scope(), q);
         match item.kind {
@@ -671,7 +791,7 @@ impl w::Host for Host {
                 // A page the run opened is not waited for once it has died.
                 let read = tokio::select! {
                     read = read => read,
-                    _ = self.runs.visible.until_stopped(card), if mode == ReadMode::Public => {
+                    _ = self.runs.visible.until_stopped(card), if mode != ReadMode::Workspace => {
                         Err(Error::Unavailable)
                     }
                 };
@@ -702,7 +822,13 @@ impl w::Host for Host {
                             .search
                             .results(request, &mut update)
                             .await
-                            .map_err(|_| Error::Unavailable)?;
+                            .map_err(|e| match e {
+                                // Another program can only pass on why.
+                                zephium_search::Error::Wall(_) if self.runs.outside => {
+                                    Error::Consent
+                                }
+                                _ => Error::Unavailable,
+                            })?;
                         if let Some(reader) = reader {
                             self.readers
                                 .lock()
@@ -715,6 +841,11 @@ impl w::Host for Host {
                             .product
                             .submit(key.scope(), s.changed, archive)
                             .await?;
+                        if self.runs.outside
+                            && let Ok(mut found) = self.found.lock()
+                        {
+                            *found = Some(subject.clone());
+                        }
                         subject
                     }
                     _ => return Err(Error::Missing),
@@ -722,7 +853,10 @@ impl w::Host for Host {
                 let mut text = String::new();
                 for hit in subject.hits() {
                     let i = &hit.first.item;
-                    if !safe(&i.title) || !page_reader::public_target(i.url.as_str()) {
+                    if zephium_search::is_result_redirect(&i.url)
+                        || !safe(&i.title)
+                        || !page_reader::public_target(i.url.as_str())
+                    {
                         continue;
                     }
                     let mut line = format!("{} {}", i.title, i.url);
@@ -853,95 +987,6 @@ fn consume(
                     .is_ok_and(|url| url.origin().ascii_serialization() == action.target)
         })
         .ok_or(Error::Invalid)
-}
-
-pub(crate) struct Reader(pub Box<dyn Fn() -> Option<Runs> + Send + Sync>);
-
-#[async_trait::async_trait]
-impl p::connected::CardReader for Reader {
-    async fn read(
-        &self,
-        scope: Scope,
-        card: CardId,
-        changed: p::Revision,
-    ) -> std::result::Result<String, p::Error> {
-        use p::Error::{Conflict, Invalid, Missing, Unavailable};
-        let runs = (self.0)().filter(|r| r.scope == scope).ok_or(Missing)?;
-        // A connected reader loses access when its window leaves this scope,
-        // even though the profile can keep its own runs alive.
-        let authorized = || {
-            runs.current().is_ok()
-                && runs.visible.active_scope(scope)
-                && !*runs.jobs.stopping.borrow()
-        };
-        if !authorized() {
-            return Err(Conflict);
-        }
-        let View::Card(Some(item)) = runs.product.read(scope, Query::Card(card)).await? else {
-            return Err(Missing);
-        };
-        if item.changed != changed {
-            return Err(Conflict);
-        }
-        let mut text = String::new();
-        let mut append = |line: &str| {
-            if safe(line)
-                && !line.contains("://")
-                && text.len() + line.len() < MAX_CONTEXT_ITEM_BYTES
-            {
-                if !text.is_empty() {
-                    text.push('\n');
-                }
-                text.push_str(line);
-            }
-        };
-        match item.kind {
-            p::CardKind::Page(id) => {
-                let View::Page { url, .. } = runs.product.read(scope, Query::Page(id)).await?
-                else {
-                    return Err(Missing);
-                };
-                if !runs.allowed_site(&url) || super::super::sensitive_page(&url) {
-                    return Err(Invalid);
-                }
-                let url = page_url(&url);
-                let current = || runs.visible.page(scope, card, Some(changed));
-                let page = current().ok_or(Conflict)?;
-                let _lease = runs.visible.reading(page).map_err(|_| Conflict)?;
-                let valid = || {
-                    current() == Some(page)
-                        && page_reader::readable(page.item)
-                        && page_reader::matches_document(page.item, page.epoch, &url)
-                };
-                if !valid() {
-                    return Err(Conflict);
-                }
-                let read = runs.observe(page).await.map_err(|_| Unavailable)?;
-                if !valid() {
-                    return Err(Conflict);
-                }
-                for passage in read.passages {
-                    if !matches!(passage.role, PageRole::Field(_)) {
-                        append(&passage.text);
-                    }
-                }
-            }
-            p::CardKind::Answer(_) => {
-                let doc = runs.document(card).await.map_err(|_| Unavailable)?;
-                for paragraph in doc.paragraphs() {
-                    append(paragraph.trim());
-                }
-            }
-            _ => return Err(Invalid),
-        }
-        if !authorized() {
-            return Err(Conflict);
-        }
-        if !safe(&text) {
-            return Err(Invalid);
-        }
-        Ok(text)
-    }
 }
 
 #[cfg(test)]

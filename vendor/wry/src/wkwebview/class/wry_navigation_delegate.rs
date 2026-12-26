@@ -72,6 +72,8 @@ impl Drop for BlockedLoadCounter {
 
 pub struct WryNavigationDelegateIvars {
   #[cfg(target_os = "macos")]
+  pub(crate) delay: crate::NavigationDelay,
+  #[cfg(target_os = "macos")]
   pub script_dialogs: std::rc::Rc<super::super::script_dialog::ScriptDialogs>,
   pub blocked_loads: std::cell::RefCell<Option<BlockedLoadCounter>>,
   pub pending_scripts: Arc<Mutex<Option<Vec<String>>>>,
@@ -418,6 +420,8 @@ impl WryNavigationDelegate {
       .set_ivars(WryNavigationDelegateIvars {
         #[cfg(target_os = "macos")]
         script_dialogs,
+        #[cfg(target_os = "macos")]
+        delay: Default::default(),
         blocked_loads: Default::default(),
         pending_scripts,
         navigation_policy_function,

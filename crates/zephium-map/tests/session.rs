@@ -22,6 +22,7 @@ fn doc(url: &str, markup: &str) -> Doc {
 }
 fn cfg() -> Config {
     Config {
+        engine: zephium_core::search::SearchEngine::DuckDuckGo,
         session_id: 42,
         destinations: false,
         now: 100,

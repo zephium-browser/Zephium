@@ -8,18 +8,21 @@ mod formula;
 mod model;
 mod money;
 mod run;
+#[cfg(test)]
+mod shared;
 mod skills;
 use crate::*;
 pub use answer::*;
 pub use call::LeadModel;
 pub use evidence::{access_challenge, page_passages, Passage};
 pub(crate) use money::prices;
-pub use money::regional;
-pub use run::{Control, Document, Listing, Run, RunService};
+pub use money::{currency, regional};
+pub use run::{Command, Control, Document, Listing, Run, RunService, ATTACHED_PAGE, MOST_WORDS};
 use serde::{Deserialize, Serialize};
 pub use skills::{describe, SkillInfo};
 use std::future::Future;
 use tokio::sync::watch;
+use zephium_control::catalog::Reach;
 use zephium_core::work::{
     artifact::{WorkEvidenceLink, WorkEvidencePreviewV1, WorkEvidenceSourceV1},
     model::WorkModelError,
@@ -123,6 +126,10 @@ pub struct Selection {
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub words: String,
+    /// The person typed these words themselves, for this request. What was
+    /// spoken, offered by an answer, scheduled or sent by a program was not.
+    #[serde(default)]
+    pub typed: bool,
     pub selected: Vec<Selection>,
     /// The first card is the live page. Read it and the cards named with it before answering.
     #[serde(default)]
@@ -136,11 +143,26 @@ pub struct Request {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Effect {
     Local,
+    /// Read a site the person named in their own session.
+    Enter,
     Send,
     Publish,
     Pay,
     Delete,
     Irreversible,
+}
+
+impl Effect {
+    /// How far it goes, by the list that every agent shares.
+    pub fn reach(self) -> Reach {
+        match self {
+            Self::Local => Reach::Changes,
+            Self::Enter => Reach::AsThem,
+            Self::Send | Self::Publish | Self::Pay | Self::Delete | Self::Irreversible => {
+                Reach::Leaves
+            }
+        }
+    }
 }
 
 /// The host derives this from its own policy and a fresh semantic observation.
@@ -204,6 +226,9 @@ pub enum ReadMode {
     Public,
     /// Revalidate the caller's current disclosure and document before reading.
     Workspace,
+    /// A site the person named, opened by the run in their own session. Read
+    /// only while they can see it, and never acted on.
+    Personal,
 }
 
 /// A public page read for its words, whole and in reading order.
@@ -226,6 +251,11 @@ pub trait Host: Send + Sync {
     fn visible_pages(&self, _key: Key) -> Option<Vec<CardId>> {
         None
     }
+    /// Sites the person comes back to, to read first where results are equal.
+    /// They stay on this computer and are never told to a model.
+    fn familiar_sites(&self, _key: Key) -> impl Future<Output = Vec<String>> + Send {
+        async { Vec::new() }
+    }
     fn responding(&self) {}
     fn uses_memory(&self) -> bool {
         true
@@ -235,6 +265,11 @@ pub trait Host: Send + Sync {
     }
     fn allows_page(&self, _url: &str) -> bool {
         true
+    }
+    /// Whether the person once said that this site is opened as them
+    /// whenever they name it.
+    fn enters(&self, _site: &str) -> bool {
+        false
     }
     /// Profile rules can only strengthen the product's decision.
     fn restrict(
@@ -269,10 +304,6 @@ pub trait Host: Send + Sync {
         _search: Option<CardId>,
         _url: String,
     ) -> impl Future<Output = Result<Found>> + Send {
-        async { Err(Error::Unavailable) }
-    }
-    /// The bytes of a picture a page that was read names for itself.
-    fn picture(&self, _key: Key, _url: String) -> impl Future<Output = Result<Vec<u8>>> + Send {
         async { Err(Error::Unavailable) }
     }
     /// A page the run opened for the person to see: bring it into view,
@@ -353,6 +384,9 @@ pub struct Source {
     /// The picture the page names for itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     picture: Option<String>,
+    /// Read signed in as the person, so it is looked at nowhere else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub entered: bool,
     extraction: WorkArtifactId,
 }
 impl Source {
@@ -448,6 +482,12 @@ pub enum Activity {
     Writing,
     /// A page that opens only to those who accept its cookies was left.
     Declining,
+    /// A site the person named, opened as them.
+    Visited(CardId),
+    /// What was written is being held against the pages.
+    Checking,
+    /// How many places that changed.
+    Checked(u8),
 }
 
 impl Activity {
@@ -485,6 +525,10 @@ impl Activity {
             Self::Declining => "Left a page that asks to accept cookies first",
             Self::Considering => "Reviewing the sources",
             Self::Writing => "Started writing the answer",
+            Self::Visited(_) => "Opened a site as you",
+            Self::Checking => "Checking the answer against the pages",
+            Self::Checked(0) => "Checked the answer",
+            Self::Checked(_) => "Corrected the answer",
         }
     }
 }
@@ -511,4 +555,54 @@ pub enum Event {
     Learned(Learned),
     Permission(Permission),
     Step(Activity),
+}
+
+impl LeadModel {
+    /// A guest question has no implicit access to the person's pages,
+    /// workflows, history or memories. Use one answer turn with no tools.
+    pub async fn guest_answer(&self, words: String) -> Result<String> {
+        use zephium_core::work::model::{WorkModelMessage, WorkModelPart};
+        let messages = vec![WorkModelMessage::User(vec![WorkModelPart::Text(
+            words.clone(),
+        )])];
+        let request = Request {
+            words,
+            selected: vec![],
+            beside: false,
+            typed: false,
+            workspace: false,
+            workflows: vec![],
+        };
+        request.validate()?;
+        let offered = model::Offered {
+            pages: 0,
+            results: false,
+            unnamed: false,
+            memories: false,
+            acts: false,
+            last: true,
+            stronger: false,
+        };
+        let (lead, request) = model::turn(self, messages, &offered, &request);
+        let mut turn = model::start(&lead, request, || {});
+        let end = turn
+            .end
+            .join_next()
+            .await
+            .ok_or(Error::Unavailable)?
+            .map_err(|_| Error::Unavailable)??;
+        require(!end.cut && turn.calls.try_recv().is_err())?;
+        let mut text = String::new();
+        for part in end.assistant {
+            if let WorkModelPart::Text(words) = part {
+                require(text.len() + words.len() <= 32768)?;
+                text.push_str(&words);
+            }
+        }
+        if text.is_empty() {
+            text = turn.text.borrow().clone();
+        }
+        require(safe(&text, 32768))?;
+        Ok(text)
+    }
 }

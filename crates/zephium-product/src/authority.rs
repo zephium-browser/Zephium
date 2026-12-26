@@ -5,6 +5,7 @@ use crate::{
     Task, WorkspaceId, MAX_SELECTION,
 };
 use std::time::Duration;
+use zephium_control::catalog::Asks;
 use zephium_core::ids::WindowId;
 
 #[derive(Clone, Copy)]
@@ -77,7 +78,8 @@ impl WindowFacts<'_> {
                         && matches!(content, Open::Page { .. })
                 }
                 Origin::Card(id) => has(id) && matches!(content, Open::Page { .. }),
-                Origin::External | Origin::Field => matches!(content, Open::Page { .. }),
+                Origin::External => matches!(content, Open::Page { .. }),
+                Origin::Field => matches!(content, Open::Page { .. } | Open::Extension { .. }),
                 Origin::Agent(_) => false,
             },
             Intent::Move { cards, to } => {
@@ -200,7 +202,7 @@ pub fn admit(caller: Caller<'_>, ask: &Ask) -> Decision {
                 approved,
             },
         ) if owner == id => {
-            if effect == Effect::Local || approved {
+            if approved || effect.reach().asks() == Asks::Once {
                 Allowed
             } else {
                 NeedsYou(effect)

@@ -532,6 +532,12 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Keep a bounded set of glyph raster sizes during continuous zoom.
+    fn quantize_glyphs(mut self) -> Self {
+        self.text_style().quantize_glyphs = Some(true);
+        self
+    }
+
     /// Sets the text size of this element.
     ///
     /// This value cascades to its child elements.

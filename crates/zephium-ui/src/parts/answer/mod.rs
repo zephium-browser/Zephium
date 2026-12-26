@@ -13,12 +13,21 @@ mod diagram;
 mod lead;
 mod letter;
 mod listing;
+mod marked;
+mod money;
+mod offer;
 mod options;
 mod page;
 mod pair;
+mod paper;
 mod plan;
+mod prose;
 mod quote;
+mod shelf;
+mod stop;
+mod strip;
 mod table;
+mod waits;
 mod work;
 
 pub use chart::{Bar, Bars};
@@ -29,12 +38,21 @@ pub use diagram::{Diagram, Joint};
 pub use lead::{Far, Figure, Figures, Lead, Told, PAD};
 pub use letter::Letter;
 pub use listing::{Listed, Listings};
+pub use marked::Marks;
+pub use money::{Money, Share};
+pub use offer::{figure, name, Against, Offer, Offered, Plate};
 pub use options::{Choice, Options};
 pub use page::{PageFace, PageTile};
 pub use pair::{Pair, Reading};
+pub use paper::{Course, Lines, Listing as Opens, Mark, Onward, Snippet, Way};
 pub use plan::{Plan, Step as PlanStep};
+pub use prose::{Cited, Prose, Run};
 pub use quote::Quote;
+pub use shelf::{Shelf, Thing};
+pub use stop::{Led, Stop};
+pub use strip::{Shot, Strip};
 pub use table::{Grid, GridCell};
+pub use waits::{Passed, Then, Waiting};
 pub use work::{Folded, State, WorkLine};
 
 pub use super::found::Scale;
@@ -48,9 +66,10 @@ use gpui::{
     Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
 };
 
-use super::{Handler, Typed as _};
-use crate::material::{mix, Lit as _, Reach, Relief};
-use crate::tokens::{radius, space, text, Depth, Look, Step};
+pub use super::found::site_mark;
+use super::{found::lifted, Handler, Typed as _};
+use crate::material::mix;
+use crate::tokens::{radius, space, text, Look, Step};
 
 /// The place of a source in the answer, from 1.
 pub type Cite = u16;
@@ -59,6 +78,14 @@ pub type Cite = u16;
 /// and only cost.
 fn reads(step: Step, scale: Scale) -> bool {
     f32::from(scale.of(step.size)) >= 2.4
+}
+
+/// How far the letters stand over the lower end of their line, for words of
+/// two sizes that share one.
+pub fn under(step: Step) -> f32 {
+    // Half of what the letters reach up more than they reach down.
+    const MIDDLE: f32 = 0.355;
+    f32::from(step.line) / 2. - f32::from(step.size) * MIDDLE
 }
 
 /// Words at this scale, on at most `lines` lines. From far off they stay
@@ -116,15 +143,6 @@ fn wide(words: &str, step: Step, cx: &App) -> f32 {
     f32::from(line.width())
 }
 
-/// The ground of what fits best: a piece of the sheet, lifted a little.
-pub(super) fn lifted(corner: Pixels, look: &Look) -> Div {
-    div()
-        .size_full()
-        .bg(look.tone.raised)
-        .shadow(look.shadow(Depth::Control))
-        .lit(corner, look.edge(Relief::Raised, Reach::Control))
-}
-
 /// The name of a part, where its line ends.
 pub fn part_name(name: impl Into<SharedString>, look: &Look, scale: Scale) -> Div {
     words(name, text::title(), 2, look.ink.primary, scale)
@@ -139,9 +157,40 @@ pub struct Trace {
     pub lit: Option<Cite>,
     pub over: Hears<Option<Cite>>,
     pub open: Hears<Cite>,
+    /// What the person marks of its words, and who draws them again then.
+    pub marks: Marks,
+    pub marking: Rc<dyn Fn(&mut App)>,
 }
 
 impl Trace {
+    /// `words` that can be marked and taken along.
+    pub fn words(
+        &self,
+        said: impl Into<SharedString>,
+        step: Step,
+        lines: usize,
+        ink: Hsla,
+        scale: Scale,
+    ) -> Div {
+        let said = said.into();
+        if !reads(step, scale) {
+            return words(said, step, lines, ink, scale);
+        }
+        let said = gpui::StyledText::new(said);
+        let layout = said.layout().clone();
+        let (under, mine) = self.marks.under(layout.clone());
+        let over = self.marks.over(layout, mine, self.marking.clone());
+        div()
+            .relative()
+            .min_w_0()
+            .step(scale.step(step))
+            .text_color(ink)
+            .lines(lines)
+            .child(under)
+            .child(said)
+            .child(over)
+    }
+
     pub fn is(&self, source: Option<Cite>) -> bool {
         source.is_some() && self.lit == source
     }
@@ -249,44 +298,6 @@ fn sites(list: Vec<Origin>, named: bool, trace: &Trace, look: &Look, scale: Scal
                 look,
             )
         }))
-}
-
-/// A site's own mark, or the first letter of its name.
-pub fn site_mark(
-    icon: Option<Arc<RenderImage>>,
-    site: &str,
-    side: f32,
-    look: &Look,
-    scale: Scale,
-) -> Div {
-    let at = scale.at(side);
-    let corner = at * 0.24;
-    let place = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(at)
-        .rounded(corner);
-    match icon {
-        Some(icon) => place.child(gpui::img(icon).size(at).rounded(corner)),
-        None => {
-            let letter: String = site
-                .chars()
-                .find(|c| c.is_alphanumeric())
-                .map(|c| c.to_uppercase().collect())
-                .unwrap_or_default();
-            place.bg(look.fill.quiet_on).child(
-                div()
-                    .font_family(text::family())
-                    .text_size((at * 0.64 * 2.).round() / 2.)
-                    .line_height(at)
-                    .font_weight(gpui::FontWeight(text::label().weight))
-                    .text_color(look.ink.secondary)
-                    .child(letter),
-            )
-        }
-    }
 }
 
 /// A button that grows with the canvas.

@@ -148,6 +148,7 @@ async fn setup() -> (tempfile::TempDir, RunService<Fixture>, Scope, Request) {
         .unwrap();
     let request = Request {
         words: "Read my draft".into(),
+        typed: false,
         selected: vec![Selection {
             card: opened(&op).unwrap(),
             changed: op.revision,
@@ -305,6 +306,7 @@ async fn runs_are_independent_and_a_quote_never_grants_a_page() {
             .execute(Tool::WebSearch {
                 query: "Only this".into(),
                 step: None,
+                pages: None,
             })
             .await,
         Err(Error::Invalid)
@@ -693,8 +695,9 @@ async fn a_page_the_run_opened_reads_after_it_moves_but_a_chosen_card_does_not()
         }
     };
     let mut chosen = service.start(scope, request.clone()).await.unwrap();
-    assert!(chosen.state.queue.is_empty());
+    // What they attached is read at once, and only as they chose it.
     let selection = chosen.state.request.selected[0].clone();
+    assert_eq!(chosen.state.queue.len(), 1);
     moved(selection.card).await;
     assert_eq!(chosen.read(selection).await, Err(Error::Invalid));
     assert!(chosen.state.sources.is_empty());
@@ -709,6 +712,7 @@ async fn a_page_the_run_opened_reads_after_it_moves_but_a_chosen_card_does_not()
                 beside: false,
                 workspace: false,
                 workflows: vec![],
+                typed: false,
             },
         )
         .await
@@ -764,6 +768,7 @@ async fn an_address_opens_once_and_a_site_only_a_few_times() {
             scope,
             Request {
                 words: "Compare cameras".into(),
+                typed: false,
                 selected: vec![],
                 beside: false,
                 workspace: false,

@@ -418,7 +418,7 @@ fn cost_follows_the_catalog_price_and_search_fees() {
         Arc::new(LeadStaticCredential::new(
             LeadSecret::new("k".into()).unwrap(),
         )),
-        models::builtin_price(WorkModelProvider::Anthropic, "claude-opus-5-5"),
+        models::builtin_price(WorkModelProvider::Anthropic, "claude-opus-5-6"),
     );
     let decoded = Decoded {
         usage: WorkModelUsage {
@@ -460,6 +460,29 @@ fn targets_build_exact_urls_for_direct_and_cloud() {
     assert!(LeadTarget::compatible("http://example.com/v1").is_err());
     assert!(LeadTarget::compatible("http://localhost:11434/v1").is_ok());
     assert!(LeadTarget::compatible("https://user:pw@example.com/v1").is_err());
+    for here in [
+        "http://127.0.0.1:1234/v1",
+        "http://127.8.0.1/v1",
+        "http://[::1]:8080/v1",
+        "http://models.localhost/v1",
+    ] {
+        assert!(LeadTarget::compatible(here).is_ok(), "{here}");
+    }
+    for elsewhere in [
+        "http://192.168.1.2/v1",
+        "http://10.0.0.1/v1",
+        "http://0.0.0.0/v1",
+        "http://169.254.169.254/v1",
+        "http://[::ffff:127.0.0.1]/v1",
+        "http://printer.local/v1",
+        "http://localhost.example.com/v1",
+        "http://notlocalhost/v1",
+        "http://127.0.0.1.example.com/v1",
+        "http://localhost@example.com/v1",
+        "ftp://localhost/v1",
+    ] {
+        assert!(LeadTarget::compatible(elsewhere).is_err(), "{elsewhere}");
+    }
     let mut headers = HeaderMap::new();
     cloud
         .authorize(&mut headers, &LeadSecret::new("tok".into()).unwrap())
@@ -509,6 +532,44 @@ pub(super) fn http_reply(status: &str, headers: &str, body: &str) -> String {
         "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n{headers}\r\n{body}",
         body.len()
     )
+}
+
+fn local_call(base: &str) -> LeadClient {
+    LeadClient::new(
+        LeadTarget::compatible(base).unwrap(),
+        Arc::new(LeadStaticCredential::new(
+            LeadSecret::new("the-key".into()).unwrap(),
+        )),
+        None,
+    )
+}
+
+#[tokio::test]
+async fn a_server_here_cannot_send_the_key_or_the_question_elsewhere() {
+    let (elsewhere, reached) = serve(vec![http_reply("200 OK", "", "")]);
+    for status in [
+        "307 Temporary Redirect",
+        "308 Permanent Redirect",
+        "302 Found",
+    ] {
+        let there = format!("location: {elsewhere}/chat/completions\r\n");
+        let (base, seen) = serve(vec![http_reply(status, &there, "")]);
+        let answer = local_call(&base)
+            .call(request(WorkModelWire::ChatCompletions, "chat"), &|_| {})
+            .await;
+        assert!(answer.is_err(), "{status}");
+        assert_eq!(seen.lock().unwrap().len(), 1, "{status}");
+    }
+    assert!(reached.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_name_of_this_computer_is_never_looked_up() {
+    let (base, seen) = serve(vec![http_reply("400 Bad Request", "", "{}")]);
+    let named = base.replace("127.0.0.1", "nobody-knows-this-name.localhost");
+    let asked = request(WorkModelWire::ChatCompletions, "chat");
+    let _ = local_call(&named).call(asked, &|_| {}).await;
+    assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

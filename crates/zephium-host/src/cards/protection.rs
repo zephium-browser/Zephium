@@ -7,6 +7,7 @@ pub(super) struct Supply<F> {
     pub start: F,
     pub policy: tokio::sync::watch::Receiver<zephium_core::blocker::ProfileBlockerConfig>,
     pub lists: tokio::sync::watch::Sender<Arc<Option<crate::sites::Lists>>>,
+    pub notify: async_channel::Sender<Event>,
 }
 
 pub(super) async fn protect(
@@ -16,35 +17,58 @@ pub(super) async fn protect(
     engine: Arc<WebviewEngine>,
     mut changes: Option<tokio::sync::watch::Receiver<Arc<BlockerSitePreferences>>>,
     Supply {
-        seed,
+        mut seed,
         start,
         mut policy,
         lists,
+        notify,
     }: Supply<
         impl FnOnce() -> Result<(Arc<ManagedBlocker>, Arc<PreparedBlockerSites>)> + Send + 'static,
     >,
-    mut shutdown: oneshot::Receiver<()>,
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
     let id = profiles[0];
-    tokio::task::spawn_blocking({
+    policy_step!("policy_begin");
+    let restored = blocking(shutdown, {
         let engine = engine.clone();
         let dir = dir.clone();
+        let closing = shutdown.clone();
         move || {
             engine.set_popup_sites(id, store.popup_sites(id).unwrap_or_default());
+            ensure!(!*closing.borrow(), "profile closing");
             engine.set_download_sites(id, store.download_sites(id).context("download policy")?);
+            ensure!(!*closing.borrow(), "profile closing");
             if let Some(dir) = dir {
-                webext::WebExtensions::new(&dir).restore_cards(id, &engine);
+                for (install, why) in webext::WebExtensions::new(&dir).restore_cards(id, &engine) {
+                    emit(
+                        &notify,
+                        Event::Page(EngineEvent::WebExtensionSettled {
+                            profile: id,
+                            install,
+                            result: Err(why),
+                        }),
+                    );
+                }
             }
             Ok::<_, anyhow::Error>(())
         }
     })
-    .await??;
-    // A quit while the helper still compiles drops it, which ends it.
-    tokio::select! {
-        _ = &mut shutdown => return Ok(()),
-        _ = Profile::seeded(seed) => {}
+    .await;
+    if restored.is_err() {
+        seed::stop_seed(seed).await;
+        return restored;
     }
-    let (blocker, sites) = tokio::task::spawn_blocking({
+    policy_step!("sites_restored");
+    tokio::select! {
+        biased;
+        _ = stopping(shutdown) => {
+            seed::stop_seed(seed).await;
+            return Ok(());
+        }
+        _ = Profile::seeded(&mut seed) => {}
+    }
+    policy_step!("seed_joined");
+    let (blocker, sites) = blocking(shutdown, {
         let engine = engine.clone();
         move || {
             if let Some(dir) = dir {
@@ -55,20 +79,32 @@ pub(super) async fn protect(
             start()
         }
     })
-    .await??;
-    install_sites(&engine, id, sites).await?;
+    .await?;
+    policy_step!("blocker_started");
+    let mut next = Some(sites);
     // A private window shares the blocker and its one waker with the profile.
     let mut driver = Protection::new(profiles, blocker.clone(), lists, changes.is_none());
     loop {
+        if let Some(sites) = next.take()
+            && !install_sites(shutdown, |done| {
+                engine.set_blocker_site_preferences(id, sites, done)
+            })
+            .await?
+        {
+            return Ok(());
+        }
         let config = policy.borrow_and_update().config;
+        policy_step!("sites_applied");
         tokio::select! {
-            _ = &mut shutdown => return Ok(()),
+            biased;
+            _ = stopping(shutdown) => return Ok(()),
             result = driver.update(config, |id, generation, rules| {
                 engine.install_content_rules(id, generation, rules)
             }) => { result?; }
         }
         tokio::select! {
-            _ = &mut shutdown => return Ok(()),
+            biased;
+            _ = stopping(shutdown) => return Ok(()),
             Ok(()) = policy.changed() => {},
             sites = async {
                 let Some(changes) = &mut changes else { return std::future::pending().await };
@@ -77,11 +113,33 @@ pub(super) async fn protect(
             } => {
                 let sites = sites?;
                 let blocker = blocker.clone();
-                let next = tokio::task::spawn_blocking(move || blocker.prepare_site_preferences(&sites)).await?.context("site policy")?;
-                install_sites(&engine, id, next).await?;
+                next = Some(blocking(shutdown, move || blocker.prepare_site_preferences(&sites).context("site policy")).await?);
             },
             _ = driver.wait() => {}
         }
+    }
+}
+
+async fn stopping(shutdown: &mut tokio::sync::watch::Receiver<bool>) {
+    let _ = shutdown.wait_for(|v| *v).await;
+}
+
+// Abort queued work, but join anything already started before its store,
+// engine or newly published blocker can be shut down.
+async fn blocking<T: Send + 'static>(
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    ensure!(!*shutdown.borrow(), "profile closing");
+    let mut task = tokio::task::spawn_blocking(work);
+    tokio::select! {
+        biased;
+        _ = stopping(shutdown) => {
+            task.abort();
+            let _ = task.await;
+            anyhow::bail!("profile closing")
+        }
+        result = &mut task => result?,
     }
 }
 
@@ -148,7 +206,9 @@ impl Protection {
         if self.installed != Some(next) {
             self.revision += 1;
             let generation = ContentPolicyGeneration::new(self.revision).context("generation")?;
+            policy_step!("rules_requested");
             let rules = compile(self.profiles[0], generation, &self.blocker, config).await?;
+            policy_step!("rules_received");
             for id in self.profiles {
                 ensure!(install(id, generation, rules.clone()) == NativeDispatch::Scheduled);
             }
@@ -159,20 +219,23 @@ impl Protection {
 }
 
 async fn install_sites(
-    engine: &WebviewEngine,
-    id: ProfileId,
-    sites: Arc<PreparedBlockerSites>,
-) -> Result<()> {
-    let (send, recv) = oneshot::channel();
-    engine.set_blocker_site_preferences(
-        id,
-        sites,
-        BlockerSiteCompletion::new(move |ok| {
-            let _ = send.send(ok);
-        }),
-    );
-    ensure!(tokio::time::timeout(Duration::from_secs(8), recv).await??);
-    Ok(())
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+    install: impl FnOnce(BlockerSiteCompletion),
+) -> Result<bool> {
+    tokio::select! {
+        biased;
+        _ = stopping(shutdown) => Ok(false),
+        result = async {
+            let (send, recv) = oneshot::channel();
+            install(BlockerSiteCompletion::new(move |ok| {
+                let _ = send.send(ok);
+            }));
+            tokio::time::timeout(Duration::from_secs(8), recv).await
+        } => {
+            ensure!(result??);
+            Ok(true)
+        }
+    }
 }
 
 async fn compile(
@@ -202,6 +265,25 @@ async fn compile(
             && (!config.enabled || rules.coverage().has_blocking_entries())
     );
     Ok(rules)
+}
+
+#[cfg(test)]
+mod fixture;
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn quit_during_site_install_does_not_wait_for_a_native_receipt() {
+    let (stop, mut shutdown) = tokio::sync::watch::channel(false);
+    let (send, recv) = oneshot::channel();
+    let pending = tokio::spawn(async move {
+        install_sites(&mut shutdown, |done| send.send(done).ok().unwrap()).await
+    });
+    let receipt = recv.await.unwrap();
+    let start = tokio::time::Instant::now();
+    stop.send_replace(true);
+    assert!(!pending.await.unwrap().unwrap());
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    receipt.finish(true);
 }
 
 #[cfg(all(test, windows))]
@@ -244,7 +326,7 @@ mod tests {
     impl Run {
         async fn start(candidate: &str) -> Self {
             let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
-            zephium_blocker_service::stage_test_update(
+            fixture::stage(
                 root.path().join("blocker-official-v1"),
                 "||always.invalid^\n||old.invalid^",
                 candidate,

@@ -10,7 +10,7 @@ use gpui::{
 use super::{Avatar, Tone, Typed};
 use crate::material::{Lit, Reach, Relief};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{radius, size, space, text, ActiveLook, Depth};
+use crate::tokens::{radius, size, space, text, ActiveLook, Depth, Step};
 
 /// One exact thing the answer is about: "To", "anna@mail.example".
 #[derive(Clone)]
@@ -27,6 +27,7 @@ pub struct Ask {
     sign: Sign,
     /// Who it is about, in place of the sign.
     avatar: Option<Avatar>,
+    picture: Option<std::sync::Arc<gpui::RenderImage>>,
     tone: Tone,
     over: Option<SharedString>,
     asks: SharedString,
@@ -53,6 +54,7 @@ impl Ask {
             id: id.into(),
             sign,
             avatar: None,
+            picture: None,
             tone: Tone::Plain,
             over: None,
             asks: asks.into(),
@@ -72,6 +74,11 @@ impl Ask {
     /// Who it is about, seen large in place of its sign.
     pub fn avatar(mut self, avatar: Avatar) -> Self {
         self.avatar = Some(avatar);
+        self
+    }
+    /// The mark of the thing it is about, in its own shape.
+    pub fn picture(mut self, picture: std::sync::Arc<gpui::RenderImage>) -> Self {
+        self.picture = Some(picture);
         self
     }
     /// The work it comes from, over the question.
@@ -172,14 +179,17 @@ impl RenderOnce for Ask {
                         .children(self.facts.into_iter().map(|fact| {
                             div()
                                 .flex()
-                                .items_baseline()
+                                .items_start()
                                 .gap(space::s12())
                                 .py(space::s2())
                                 .child(
                                     div()
                                         .flex_none()
                                         .w(size::control_l())
-                                        .step(text::small())
+                                        .step(Step {
+                                            line: text::label().line,
+                                            ..text::small()
+                                        })
                                         .text_color(look.ink.tertiary)
                                         .child(fact.name),
                                 )
@@ -241,9 +251,13 @@ impl RenderOnce for Ask {
                 div()
                     .flex()
                     .gap(space::s12())
-                    .child(match self.avatar {
-                        Some(avatar) => avatar.into_any_element(),
-                        None => div()
+                    .child(match (self.avatar, self.picture) {
+                        (Some(avatar), _) => avatar.into_any_element(),
+                        (None, Some(picture)) => gpui::img(picture)
+                            .flex_none()
+                            .size(size::control_l())
+                            .into_any_element(),
+                        (None, None) => div()
                             .flex()
                             .flex_none()
                             .items_center()

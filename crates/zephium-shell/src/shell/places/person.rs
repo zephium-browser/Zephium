@@ -1,5 +1,5 @@
-//! The menu behind the person's name: their spaces, the places of the
-//! browser, a private window, and what is about Zephium itself.
+//! The menu behind the person's picture: who they are here, their profiles,
+//! a private window and the settings.
 
 use gpui::Context;
 use zephium_ui::parts::{Avatar, Menu, MenuItem};
@@ -10,120 +10,56 @@ use super::{act, settings::Group, Panel};
 use crate::shell::{actions::PrivateWindow, Shell};
 
 impl Shell {
-    /// What comes out of the person's row.
+    /// What comes out of the person's picture.
     pub(in crate::shell) fn person_menu(&self, cx: &Context<Self>) -> Menu {
-        let state = &self.store.state;
-        let item = |id, name, sign, command: &str| self.menu_command(id, name, sign, command);
-        let place = |panel: Panel| act(cx, move |this, _, cx| this.show_panel(Some(panel), cx));
-
         let (name, face) = self.whose();
         let head = Avatar::new(name.clone()).face(face);
         // Wide enough for its longest line with three keys beside it.
-        let menu = Menu::new("person", size::sidebar() + space::s16() * 2.);
-        let private = item(
-            "person-private",
-            "New private window",
-            Sign::Private,
-            "window.newPrivate",
-        )
-        .on_press(|window, cx| window.dispatch_action(Box::new(PrivateWindow), cx));
-        let downloads = item(
-            "person-downloads",
-            "Downloads",
-            Sign::Download,
-            "tool.downloads",
-        )
-        .on_press(place(Panel::Downloads));
+        let menu = Menu::new("person", size::menu_wide() + space::s32() * 2.);
+        let private = self
+            .menu_command(
+                "person-private",
+                "New private window",
+                Sign::Private,
+                "window.newPrivate",
+            )
+            .on_press(|window, cx| window.dispatch_action(Box::new(PrivateWindow), cx));
         // What would be kept is not offered where nothing is.
         if self.store.link.private {
             return menu
                 .head(head, name, "Forgotten when it closes")
-                .group(vec![downloads, private]);
+                .group(vec![private]);
         }
-
-        let current = state.places.space;
-        let here = state.places.spaces.iter().find(|s| s.id == current);
-        let here = here.map(|s| s.name.clone()).unwrap_or_default();
-        let about = if *here == *name {
-            crate::shell::side::person_name()
+        // A profile with a name of its own says whose it is.
+        let person = crate::shell::side::person_name();
+        let about = if *name == *person {
+            String::new()
         } else {
-            here
+            person
         };
-        let mut first = vec![MenuItem::new("person-space", "Space")
-            .sign(Sign::Canvas)
-            .opens(self.space_menu(cx))];
-        match self.profiles_menu(cx) {
-            Some(profiles) => first.push(
-                MenuItem::new("person-profile", "Profile")
-                    .sign(Sign::Person)
-                    .opens(profiles),
-            ),
-            None => first.push(self.new_profile_line(cx)),
-        }
-        let closed: Vec<_> = state
-            .canvas
-            .closed
-            .iter()
-            .enumerate()
-            .map(|(i, (id, rev, name))| {
-                let key = (*id, *rev);
-                MenuItem::new(("closed-page", i), name.clone())
-                    .on_press(act(cx, move |s, w, cx| s.reopen(Some(key), w, cx)))
-            })
-            .collect();
-        if !closed.is_empty() {
-            first.push(
-                MenuItem::new("closed", "Recently closed")
-                    .sign(Sign::Clock)
-                    .opens(Menu::new("closed-pages", size::menu_wide()).group(closed)),
-            );
-        }
-        let mut about_zephium = vec![item(
-            "person-settings",
-            "Settings",
-            Sign::Settings,
-            "browser.settings",
-        )
-        .on_press(place(Panel::Settings))];
-        // Only what can be done about updates is worth a line here.
-        if let (_, Some(action)) = self.update_words() {
-            let name = match action {
-                "Check again" => "Check for updates",
-                "Try again" => "Check for updates again",
-                other => other,
-            };
-            about_zephium.push(
+        let mut settings = vec![
+            MenuItem::new("person-account", "Account")
+                .sign(Sign::Person)
+                .on_press(act(cx, |s, _, cx| s.show_settings(Group::Account, cx))),
+            self.menu_command(
+                "person-settings",
+                "Settings",
+                Sign::Settings,
+                "browser.settings",
+            )
+            .on_press(act(cx, |s, _, cx| s.show_panel(Some(Panel::Settings), cx))),
+        ];
+        // Only a version that waits is worth a line here.
+        if let (_, Some(name @ "Quit and update")) = self.update_words() {
+            settings.push(
                 MenuItem::new("person-update", name)
                     .sign(Sign::Download)
-                    .on_press(act(cx, |this, _, cx| {
-                        this.update_pressed(cx);
-                        this.show_settings(Group::About, cx);
-                    })),
+                    .on_press(act(cx, |s, _, cx| s.update_pressed(cx))),
             );
         }
-        about_zephium.push(
-            MenuItem::new("person-about", "About Zephium")
-                .sign(Sign::Info)
-                .on_press(act(cx, |this, _, cx| this.show_about(cx))),
-        );
-        let bring = MenuItem::new("person-bring", "Bring from another browser")
-            .sign(Sign::Inbox)
-            .on_press(act(cx, |this, _, cx| this.show_bringing(cx)));
         menu.head(head, name, about)
-            .group(first)
-            .group(vec![
-                item("person-history", "History", Sign::Clock, "tool.history")
-                    .on_press(place(Panel::History)),
-                item(
-                    "person-bookmarks",
-                    "Bookmarks",
-                    Sign::Bookmark,
-                    "tool.bookmarks",
-                )
-                .on_press(place(Panel::Bookmarks)),
-                downloads,
-            ])
-            .group(vec![private, bring])
-            .group(about_zephium)
+            .group(self.profile_lines(cx))
+            .group(vec![private])
+            .group(settings)
     }
 }

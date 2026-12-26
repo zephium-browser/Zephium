@@ -6,9 +6,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
-    div, px, AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement, RenderImage, SharedString, Styled,
-    UniformListScrollHandle, Window,
+    div, px, AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement,
+    IntoElement, ParentElement, RenderImage, SharedString, Styled, Window,
 };
 pub(in crate::shell) use settings_owned::about;
 use zephium_core::tasks::Date;
@@ -18,10 +17,11 @@ use zephium_ui::tokens::{radius, size, space, ActiveLook as _};
 
 use super::Shell;
 use crate::model::{ResourceId, SpaceId, WorkspaceId};
+use hands::{At, Hand, Hands};
 
 // Only reads and receipt-backed creation may be replayed. A full writer
 // queue or a lost reply must not leave the first frame permanently empty.
-async fn load<T, F: Future<Output = Result<T, crate::model::Error>>>(
+pub(super) async fn load<T, F: Future<Output = Result<T, crate::model::Error>>>(
     weak: &gpui::WeakEntity<Shell>,
     cx: &gpui::AsyncApp,
     scope: zephium_core::product::Scope,
@@ -49,21 +49,27 @@ async fn load<T, F: Future<Output = Result<T, crate::model::Error>>>(
     }
 }
 
+pub(super) mod bell;
 mod bookmarks;
 pub(super) mod books;
 mod downloads;
 pub(super) mod everyday;
+pub(super) mod extensions;
 mod halt;
+pub(in crate::shell) mod hands;
 mod history;
 mod hours;
+pub(super) mod keyboard;
 pub(super) mod keys;
 mod lexicon;
+mod library;
 mod needs;
 mod passwords;
 pub(super) mod people;
 mod person;
-mod planner;
-mod settings;
+mod plan;
+pub(super) mod planner;
+pub(super) mod settings;
 mod settings_owned;
 mod start;
 mod start_field;
@@ -95,8 +101,8 @@ fn week_start() -> u8 {
 
 pub mod words;
 
-pub(super) use needs::DayNeed;
 pub use needs::Suggestion;
+pub(super) use needs::{Act, DayNeed, Need};
 pub use settings::Group as SettingsGroup;
 pub use start::Step as StartStep;
 pub use system::{Fact, Known, Outside};
@@ -113,6 +119,7 @@ pub enum Panel {
     History,
     Bookmarks,
     Downloads,
+    Extensions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +216,7 @@ pub enum PlaceIntent {
     /// Gives an agent's task to it now.
     Start(ResourceId, String, Option<WorkspaceId>),
     CutAccess(ResourceId),
+    LetWork(ResourceId, bool),
     Correct {
         fact: ResourceId,
         text: String,
@@ -224,29 +232,30 @@ pub enum PlaceIntent {
 type Line = (Entity<InputState>, gpui::Subscription);
 
 #[derive(Default)]
-struct Position {
-    scroll: gpui::ScrollHandle,
-    list: UniformListScrollHandle,
-    cursor: Option<ResourceId>,
-    beside: bool,
-    line: Option<Line>,
-    to_agent: bool,
-    planner: Option<Box<planner::Planner>>,
-}
-
-#[derive(Default)]
 pub struct PlacesState {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) control: crate::shell::check::Target,
+    /// Time can stand in the sidebar while the bell is open.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) answer: crate::shell::check::Target,
     scope: Option<zephium_core::product::Scope>,
     trail: Vec<Panel>,
-    positions: HashMap<Panel, Position>,
+    /// Where each place in the middle was left, on the way back to it.
+    left: HashMap<Panel, Hand>,
+    hands: Hands,
     planner: planner::Planner,
     today_badge: planner::TodayBadge,
+    sending: planner::Sending,
     books: books::Books,
     hours: hours::Hours,
-    beside: bool,
     ticks: Vec<planner::Tick>,
+    /// Tasks whose hour came and that nobody has dealt with.
+    due: Vec<zephium_core::product::Due>,
+    rung: zephium_core::product::Revision,
+    lines: bell::Lines,
+    /// The bell shows what is watched.
+    watching: bool,
+    watching_high: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
     pub(super) open: Option<Panel>,
     pub(super) today: Option<Date>,
     pub(super) tasks: TasksView,
@@ -255,57 +264,21 @@ pub struct PlacesState {
     /// When each workspace was last open, in words.
     pub(super) visits: HashMap<WorkspaceId, SharedString>,
     /// It was just opened and has not taken the keyboard yet.
-    arriving: bool,
-    focus: Option<FocusHandle>,
-    /// The line new things are written on, and what was understood.
-    line: Option<Line>,
-    written: Option<Written>,
-    to_agent: bool,
+    pub(super) arriving: Option<Panel>,
     editing: Option<(ResourceId, Entity<InputState>, gpui::Subscription)>,
-    cursor: Option<ResourceId>,
-    done_open: bool,
-    list: UniformListScrollHandle,
-    scroll: gpui::ScrollHandle,
+    pub(in crate::shell) done_open: bool,
 }
 
 impl PlacesState {
-    fn move_to(
-        &mut self,
-        panel: Option<Panel>,
-        scope: zephium_core::product::Scope,
-        cx: &Context<Shell>,
-    ) -> bool {
-        // A place occurs at most once in the return path. Never carry an
-        // editor or its input across a profile, space or workspace change.
-        if self.scope != Some(scope) {
-            if self.scope.is_some_and(|old| old.profile != scope.profile) {
-                self.books = Default::default();
-                self.hours = Default::default();
+    fn move_to(&mut self, panel: Option<Panel>, cx: &Context<Shell>) {
+        if let Some(old) = self.open {
+            if At::of(old) == At::Middle {
+                let hand = std::mem::take(&mut self.hands.middle);
+                self.hands.middle.focus = hand.focus.clone();
+                self.left.insert(old, hand);
             }
-            self.positions.clear();
-            self.trail.clear();
-            self.scope = Some(scope);
-        } else if let Some(old) = self.open {
-            if old == Panel::Notes {
-                self.books.end_folder(&mut self.line);
-            }
-            let planner = (old == Panel::Tasks).then(|| {
-                self.planner.pause();
-                Box::new(std::mem::take(&mut self.planner))
-            });
-            self.positions.insert(
-                old,
-                Position {
-                    scroll: std::mem::take(&mut self.scroll),
-                    list: std::mem::take(&mut self.list),
-                    cursor: self.cursor,
-                    beside: self.beside,
-                    line: self.line.take(),
-                    to_agent: self.to_agent,
-                    planner,
-                },
-            );
             if let Some(next) = panel {
+                // A place occurs at most once in the return path.
                 if let Some(index) = self.trail.iter().position(|p| *p == next) {
                     self.trail.truncate(index);
                 } else {
@@ -313,30 +286,42 @@ impl PlacesState {
                 }
             } else {
                 self.trail.clear();
-                self.positions.retain(|p, pos| {
-                    matches!(p, Panel::Tasks | Panel::Knows | Panel::Time)
-                        && (pos
-                            .line
-                            .as_ref()
-                            .is_some_and(|(l, _)| !l.read(cx).value().is_empty())
-                            || pos.planner.as_ref().is_some_and(|plan| plan.has_draft(cx)))
+                self.left.retain(|_, hand| {
+                    let line = hand.line.as_ref();
+                    line.is_some_and(|(line, _)| !line.read(cx).value().is_empty())
                 });
             }
         }
-        let saved = panel.and_then(|p| self.positions.remove(&p));
-        let returning = saved.is_some();
-        let position = saved.unwrap_or_default();
-        self.planner = position.planner.map(|p| *p).unwrap_or_default();
-        self.beside = position.beside;
-        self.arriving = panel.is_some();
+        if let Some(mut hand) = panel.and_then(|p| self.left.remove(&p)) {
+            hand.focus = self.hands.middle.focus.take();
+            self.hands.middle = hand;
+        }
+        self.arriving = panel;
         self.open = panel;
         self.editing = None;
-        self.cursor = position.cursor;
-        self.line = position.line;
-        self.to_agent = position.to_agent;
-        self.scroll = position.scroll;
-        self.list = position.list;
-        returning
+    }
+
+    /// Never carries an editor or its input over to another profile, and to
+    /// another workspace only the words half written in a tool.
+    pub(super) fn keep_scope(&mut self, scope: zephium_core::product::Scope) {
+        let Some(old) = self.scope.replace(scope).filter(|old| *old != scope) else {
+            return;
+        };
+        self.left.clear();
+        self.trail.clear();
+        if old.profile != scope.profile {
+            self.planner = Default::default();
+            self.books = Default::default();
+            self.hours = Default::default();
+            self.due.clear();
+            self.hands = Default::default();
+        } else if old.space != scope.space {
+            let tasks = &mut self.hands.tasks;
+            self.planner.give_line_back(&mut tasks.line);
+            self.planner = Default::default();
+            tasks.cursor = None;
+            self.hands.time.line = None;
+        }
     }
 }
 
@@ -355,6 +340,9 @@ impl Shell {
     }
 
     pub fn set_suggestions(&mut self, suggestions: Vec<Suggestion>, cx: &mut Context<Self>) {
+        if suggestions.iter().any(|s| !s.steps.is_empty()) {
+            self.find_coders(cx);
+        }
         self.places.suggestions = suggestions;
         cx.notify();
     }
@@ -380,29 +368,38 @@ impl Shell {
     /// Goes to a place, or back to what was there before.
     pub fn show_panel(&mut self, panel: Option<Panel>, cx: &mut Context<Self>) {
         if panel == self.places.open {
-            if panel == Some(Panel::Tasks) {
-                self.leave_task_view(cx);
+            if let Some(panel) = panel {
+                self.leave_view(At::of(panel), cx);
             }
             return;
         }
-        self.fold_task(cx);
-        if self.places.planner.editing() {
-            return;
+        // An open task goes with the place it was opened in.
+        if let Some(old) = self.places.open
+            && self.places.planner.is_opened(At::of(old))
+            && !self.card_shows(old)
+        {
+            self.fold_task(cx);
+            if self.places.planner.editing() {
+                return;
+            }
         }
-        if self.places.open == Some(Panel::Settings) {
-            self.leave_account();
+        match self.places.open {
+            Some(Panel::Settings) => self.leave_account(),
+            // In the card its list stands first.
+            Some(Panel::Notes) => self.places.books.list_first(true),
+            _ => {}
         }
         let scope = self.store.scope().0;
-        let places = &mut self.places;
-        places.books.watching = None;
-        let returning = places.move_to(panel, scope, cx);
-        if panel == Some(Panel::Notes) {
-            places.books.reopen(returning);
+        self.places.keep_scope(scope);
+        self.places.move_to(panel, cx);
+        self.places.books.from = None;
+        if let Some(panel) = panel {
+            self.card_gives(panel, cx);
+            self.read_line(At::of(panel), cx);
         }
-        if panel == Some(Panel::Time) {
-            places.hours.reopen(returning);
+        if panel == Some(Panel::Needs) {
+            self.quiet_bell(cx);
         }
-        self.read_line(cx);
         self.everyday_turned(panel, cx);
         cx.notify();
     }
@@ -412,22 +409,24 @@ impl Shell {
         if self.cancel_slot(window, cx) || self.everyday_escape(window, cx) {
             return;
         }
-        if self.cancel_command(cx)
-            || self.fold_task(cx)
-            || self.leave_task_view(cx)
-            || self.places.editing.take().is_some()
-        {
-            self.focus_place(window, cx);
-        } else if let Some((line, _)) = &self.places.line
+        let Some(at) = self.places.open.map(At::of) else {
+            return;
+        };
+        if at == At::Notes && self.leave_note(window, cx) {
+            return;
+        }
+        if self.step_back(at, cx) || self.places.editing.take().is_some() {
+            self.focus_at(at, window, cx);
+        } else if let Some((line, _)) = &self.places.hands.at(at).line
             && !line.read(cx).value().is_empty()
         {
             if !matches!(
                 self.places.open,
                 Some(Panel::Tasks | Panel::Knows | Panel::Time)
             ) {
-                self.clear_line(window, cx);
+                self.clear_line(at, window, cx);
             } else if line.focus_handle(cx).is_focused(window) {
-                self.focus_place(window, cx);
+                self.focus_at(at, window, cx);
             } else {
                 self.previous_panel(cx);
             }
@@ -440,12 +439,24 @@ impl Shell {
         cx.notify();
     }
 
-    fn leave_task_view(&mut self, cx: &mut Context<Self>) -> bool {
-        if std::mem::take(&mut self.places.planner.runs) {
+    /// Leaves what a tool shows over what it is, one thing at a time.
+    fn step_back(&mut self, at: At, cx: &mut Context<Self>) -> bool {
+        at == At::Tasks && self.cancel_command(cx)
+            || self.places.planner.is_opened(at) && self.fold_task(cx)
+            || self.leave_view(at, cx)
+    }
+
+    /// Agent's work among the tasks, the report among the hours.
+    fn leave_view(&mut self, at: At, cx: &mut Context<Self>) -> bool {
+        let left = match at {
+            At::Tasks => std::mem::take(&mut self.places.planner.runs),
+            At::Time => self.places.hours.leave_report(),
+            _ => false,
+        };
+        if left {
             cx.notify();
-            return true;
         }
-        self.leave_calendar(cx)
+        left
     }
 
     fn previous_panel(&mut self, cx: &mut Context<Self>) {
@@ -458,17 +469,27 @@ impl Shell {
         self.show_panel(back, cx);
     }
 
-    fn read_line(&mut self, cx: &Context<Self>) {
+    fn read_line(&mut self, at: At, cx: &Context<Self>) {
         let today = self.today();
-        self.places.written = self.places.line.as_ref().and_then(|(line, _)| {
-            let text = line.read(cx).value();
-            (!text.trim().is_empty()).then(|| self.places.planner.read(&text, today))
+        let places = &mut self.places;
+        let hand = places.hands.at_mut(at);
+        let text = hand.line.as_ref().map(|(line, _)| line.read(cx).value());
+        let text = text.filter(|text| !text.trim().is_empty());
+        hand.written = text.map(|text| match at {
+            At::Tasks => places.planner.read(&text, today),
+            _ => words::parse(&text, today, week_start(), None),
         });
     }
 
+    /// The keyboard goes to the place in the middle.
     fn focus_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = self.places.focus.get_or_insert_with(|| cx.focus_handle());
-        focus.clone().focus(window, cx);
+        let at = self.places.open.map_or(At::Middle, At::of);
+        self.focus_at(at, window, cx);
+    }
+
+    fn focus_at(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.places.hands.at_mut(at).focus(cx);
+        focus.focus(window, cx);
     }
 
     /// The day it is for the person. Until the system has said it, the day it
@@ -487,19 +508,25 @@ impl Shell {
 
     /// Writes on the open place's line, as from the keyboard.
     pub fn write_in_place(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(line) = self.places.line.as_ref().map(|l| l.0.clone()) {
-            line.update(cx, |line, cx| {
-                line.focus(window, cx);
-                line.set_value(words.to_owned(), window, cx);
-            });
-            self.places.written = Some(words::parse(words, self.today(), week_start(), None));
-            cx.notify();
-        }
+        self.write_at(self.at(), words, window, cx);
     }
 
-    /// How many things wait for the person, for the sidebar.
-    pub(super) fn waiting(&self) -> usize {
-        self.needs().len() + self.findings().len()
+    fn write_at(&mut self, at: At, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let today = self.today();
+        let hand = self.places.hands.at_mut(at);
+        let Some((line, _)) = &hand.line else {
+            return;
+        };
+        let line = line.clone();
+        hand.written = Some(words::parse(words, today, week_start(), None));
+        line.update(cx, |line, cx| {
+            line.focus(window, cx);
+            line.set_value(words.to_owned(), window, cx);
+        });
+        if at == At::Tasks {
+            self.find_as_typed(cx);
+        }
+        cx.notify();
     }
 
     /// Work that ended and has not been looked at, the newest first.
@@ -612,23 +639,69 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn task_width() -> gpui::Pixels {
-        size::menu_wide() * 2.
+    /// The page in front, where there is one.
+    fn front_page(&self) -> Option<crate::model::CardId> {
+        use zephium_core::product::CardKind;
+        let id = self.front_card()?;
+        matches!(self.card(id)?.kind, CardKind::Page(_)).then_some(id)
     }
 
-    pub fn split_panel(&mut self, cx: &mut Context<Self>) {
-        self.places.beside = !self.places.beside;
-        cx.notify()
-    }
-    pub(super) fn panel_beside(&self) -> bool {
-        self.tasks_beside()
-            || self.places.beside && matches!(self.places.open, Some(Panel::Notes | Panel::Time))
+    /// What is said now is written down.
+    fn hears(&self) -> bool {
+        use super::island::Voice;
+        matches!(
+            self.island.voice,
+            Some(Voice::Listening(_) | Voice::Finishing)
+        )
     }
 
-    pub(super) fn tasks_beside(&self) -> bool {
-        self.places.open == Some(Panel::Tasks)
-            && self.places.planner.split
-            && !self.places.planner.in_calendar()
+    pub(super) fn arrive_once(
+        &mut self,
+        panel: Panel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.places.arriving.take_if(|p| *p == panel).is_some() {
+            self.arrive(panel, window, cx);
+        }
+    }
+
+    /// The first line of a place. In the sidebar it stands beside the system's
+    /// buttons, on the line of the field.
+    fn first_line(&self, side: bool) -> gpui::Div {
+        let line = zephium_ui::parts::place::toolbar().pl(space::s8());
+        if !side {
+            return line;
+        }
+        line.min_h(size::field_bar()).ml(self.side_inset())
+    }
+
+    /// What a place shows, `side` in the width of the card.
+    pub(super) fn panel_body(
+        &mut self,
+        panel: Panel,
+        width: gpui::Pixels,
+        side: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let wide = column(width);
+        match panel {
+            _ if self.store.link.private && panel != Panel::Downloads => {
+                self.render_not_here(panel, wide, cx)
+            }
+            Panel::Needs => self.render_bell(width, side, window, cx),
+            Panel::Tasks => self.render_tasks(width, side, window, cx),
+            Panel::Notes => self.render_books(width, side, window, cx),
+            Panel::Time => self.render_hours(width, side, window, cx),
+            Panel::Knows => self.render_system(wide, window, cx),
+            Panel::Settings => self.render_settings(width - space::s24() * 2., window, cx),
+            Panel::History => self.render_history(width, window, cx),
+            Panel::Bookmarks => self.render_bookmarks(width, window, cx),
+            Panel::Downloads => self.render_downloaded(width, window, cx),
+            Panel::Extensions if side => self.extensions_beside(cx),
+            Panel::Extensions => self.render_extensions(wide, window, cx),
+        }
     }
 
     /// An open place, over the whole room of the canvas.
@@ -641,32 +714,12 @@ impl Shell {
     ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
         let panel = self.places.open?;
         let look = cx.look();
-        let split = self.panel_beside();
-        let width = if split {
-            Self::task_width().min(px(cw))
-        } else {
-            px(cw)
-        };
-        let wide = column(width);
-        if std::mem::take(&mut self.places.arriving) {
-            self.arrive(panel, window, cx);
-        }
-        let body = match panel {
-            _ if self.store.link.private && panel != Panel::Downloads => {
-                self.render_not_here(panel, wide, cx)
-            }
-            Panel::Needs => self.render_needs(wide, window, cx),
-            Panel::Tasks => self.render_tasks(width, window, cx),
-            Panel::Notes => self.render_books(width, window, cx),
-            Panel::Time => self.render_hours(width, window, cx),
-            Panel::Knows => self.render_system(wide, window, cx),
-            Panel::Settings => self.render_settings(px(cw) - space::s24() * 2., window, cx),
-            Panel::History => self.render_history(wide, window, cx),
-            Panel::Bookmarks => {
-                self.render_bookmarks(zephium_ui::parts::place::content_width(width), window, cx)
-            }
-            Panel::Downloads => self.render_downloaded(wide, window, cx),
-        };
+        let width = px(cw);
+        self.arrive_once(panel, window, cx);
+        // It is laid out once for where the window comes to rest.
+        let settled = self.settled_well().size.width;
+        let body = self.panel_body(panel, settled, false, window, cx);
+        let body = div().h_full().w(settled).child(body).into_any_element();
         // The well stays opaque even on the first frame over a page.
         let body = if self.reduce() || (panel == Panel::Notes && self.places.books.from.is_some()) {
             body
@@ -699,7 +752,6 @@ impl Shell {
             .pt(size::field_bar() + space::s32())
             .child(body);
         let el = if panel == Panel::Notes
-            && !split
             && !self.reduce()
             && let Some(start) = self.places.books.from
         {
@@ -729,32 +781,31 @@ impl Shell {
 
     /// The place takes the keyboard from what it covers.
     fn arrive(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_place(window, cx);
+        let at = At::of(panel);
+        self.focus_at(at, window, cx);
         let weak = cx.weak_entity();
         window.defer(cx, move |window, cx| {
             let _ = weak.update(cx, |this, cx| {
-                if this.places.open != Some(panel) {
+                if !this.in_sight(panel) {
                     return;
                 }
                 if let Some(id) = this.front_card() {
-                    let focus = this
-                        .places
-                        .focus
-                        .clone()
-                        .unwrap_or_else(|| this.focus.clone());
+                    let focus = this.places.hands.at_mut(at).focus(cx);
                     this.pages.borrow_mut().blur(id, &focus, window, cx);
                 }
                 if panel == Panel::Settings {
                     this.ask_system(cx);
+                    this.focus_find(window, cx);
                 }
-                if this.places.cursor.is_none()
-                    && !this.places.planner.in_calendar()
-                    && matches!(
-                        panel,
-                        Panel::Tasks | Panel::History | Panel::Bookmarks | Panel::Downloads
-                    )
-                {
-                    this.focus_line(window, cx);
+                let writes = match panel {
+                    Panel::Tasks => true,
+                    // Its list, where a note is found or begun.
+                    Panel::Notes => this.places.open != Some(panel) && this.places.books.lists(),
+                    Panel::History | Panel::Bookmarks | Panel::Downloads => true,
+                    _ => false,
+                };
+                if writes && this.places.hands.at(at).cursor.is_none() {
+                    this.focus_line(at, window, cx);
                 }
             });
         });
@@ -762,14 +813,17 @@ impl Shell {
 
     /// Something done from a place moved the keyboard away; it comes back.
     pub(super) fn stay_in_place(&mut self, cx: &mut Context<Self>) {
-        self.places.arriving = self.places.open.is_some();
+        let card = self.tools.tool.whole().filter(|p| self.card_shows(*p));
+        self.places.arriving = self.places.open.or(card);
         cx.notify();
     }
 
-    fn focus_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(line) = self.places.line.as_ref().map(|l| l.0.clone()) {
+    fn focus_line(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
+        let hand = self.places.hands.at_mut(at);
+        if let Some((line, _)) = &hand.line {
+            let line = line.clone();
+            hand.cursor = None;
             line.update(cx, |line, cx| line.focus(window, cx));
-            self.places.cursor = None;
             cx.notify();
         }
     }
@@ -778,12 +832,13 @@ impl Shell {
     /// drawn.
     fn line(
         &mut self,
+        at: At,
         placeholder: &'static str,
         enter: fn(&mut Self, bool, &mut Window, &mut Context<Self>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
-        if let Some((line, _)) = &self.places.line {
+        if let Some((line, _)) = &self.places.hands.at(at).line {
             return line.clone();
         }
         use zephium_ui::parts::inline::InputEvent;
@@ -794,30 +849,37 @@ impl Shell {
             move |this, line, e: &InputEvent, window, cx| match e {
                 _ if this
                     .places
+                    .hands
+                    .at(at)
                     .line
                     .as_ref()
                     .is_none_or(|(active, _)| active != line) => {}
                 InputEvent::Change => {
-                    this.read_line(cx);
+                    this.read_line(at, cx);
+                    if at == At::Tasks {
+                        this.find_as_typed(cx);
+                    }
                     cx.notify();
                 }
                 InputEvent::PressEnter { secondary, .. } => enter(this, *secondary, window, cx),
                 InputEvent::Focus => {
-                    this.places.cursor = None;
+                    this.places.hands.at_mut(at).cursor = None;
                     cx.notify();
                 }
                 InputEvent::Blur => cx.notify(),
             },
         );
-        self.places.line = Some((line.clone(), sub));
+        self.places.hands.at_mut(at).line = Some((line.clone(), sub));
         line
     }
 
-    fn clear_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(line) = self.places.line.as_ref().map(|l| l.0.clone()) {
+    fn clear_line(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
+        let hand = self.places.hands.at_mut(at);
+        hand.written = None;
+        if let Some((line, _)) = &hand.line {
+            let line = line.clone();
             line.update(cx, |line, cx| line.set_value("", window, cx));
         }
-        self.places.written = None;
     }
 
     /// Opens an editor over one thing's words. `enter` takes what is written.
@@ -881,9 +943,10 @@ impl Shell {
     pub(super) fn place_editor(&self, w: &Window, cx: &gpui::App) -> Option<super::voice::Editor> {
         use super::voice::Editor;
         use gpui::Focusable as _;
-        let line = self.places.line.as_ref().map(|l| &l.0);
+        let hands = self.places.hands.all();
+        let lines = hands.into_iter().filter_map(|h| Some(&h.line.as_ref()?.0));
         let editing = self.places.editing.as_ref().map(|l| &l.1);
-        for input in line.into_iter().chain(editing) {
+        for input in lines.chain(editing) {
             if input.read(cx).focus_handle(cx).is_focused(w) {
                 return Some(Editor::Line(input.clone()));
             }

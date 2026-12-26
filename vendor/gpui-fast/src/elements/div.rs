@@ -3442,13 +3442,30 @@ impl Interactivity {
                 .get_or_insert_with(Default::default)
                 .clone();
             let fast_active_redraw = crate::fast::press::ActiveRedraw::new(self, window);
+            let caption = self.is_caption_button();
+            if caption {
+                let active_state = active_state.clone();
+                let redraw = fast_active_redraw.clone();
+                window.on_mouse_event(move |event: &MouseExitEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture
+                        && event.pressed_button.is_none()
+                        && active_state.borrow().is_clicked()
+                    {
+                        *active_state.borrow_mut() = ElementClickedState::default();
+                        crate::fast::press::ActiveRedraw::redraw(&redraw, window, cx);
+                    }
+                });
+            }
 
             {
                 let active_state = active_state.clone();
                 let fast_active_redraw =
                     crate::fast::press::ActiveRedraw::clone(&fast_active_redraw);
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _cx| {
-                    if phase == DispatchPhase::Capture && active_state.borrow().is_clicked() {
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, _cx| {
+                    if phase == DispatchPhase::Capture
+                        && (!caption || event.button == MouseButton::Left)
+                        && active_state.borrow().is_clicked()
+                    {
                         *active_state.borrow_mut() = ElementClickedState::default();
                         crate::fast::press::ActiveRedraw::redraw(&fast_active_redraw, window, _cx);
                     }
@@ -3461,8 +3478,11 @@ impl Interactivity {
                     .as_ref()
                     .and_then(|group_active| GroupHitboxes::get(&group_active.group, cx));
                 let hitbox = hitbox.clone();
-                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, _cx| {
-                    if phase == DispatchPhase::Bubble && !window.default_prevented() {
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _cx| {
+                    if phase == DispatchPhase::Bubble
+                        && (!caption || event.button == MouseButton::Left)
+                        && !window.default_prevented()
+                    {
                         let group_hovered = active_group_hitbox
                             .is_some_and(|group_hitbox_id| group_hitbox_id.is_hovered(window));
                         let element_hovered = hitbox.is_hovered(window);
@@ -3481,6 +3501,14 @@ impl Interactivity {
                 });
             }
         }
+    }
+
+    fn is_caption_button(&self) -> bool {
+        cfg!(windows)
+            && matches!(
+                self.window_control,
+                Some(WindowControlArea::Min | WindowControlArea::Max | WindowControlArea::Close)
+            )
     }
 
     fn paint_keyboard_listeners(&mut self, window: &mut Window, _cx: &mut App) {
@@ -3775,6 +3803,7 @@ impl Interactivity {
 
             if let Some(active_style) = self.active_style.as_ref()
                 && clicked_state.element
+                && (!self.is_caption_button() || hitbox.is_some_and(|h| h.is_hovered(window)))
             {
                 style.refine(active_style)
             }

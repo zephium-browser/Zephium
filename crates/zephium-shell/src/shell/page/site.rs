@@ -30,6 +30,10 @@ fn origin(url: &str) -> Option<PageOrigin> {
     PageOrigin::from_url(&url::Url::parse(url).ok()?).ok()
 }
 
+fn head_high() -> Pixels {
+    size::table_row() + space::s4()
+}
+
 /// Nobody between here and the site can read the page. One of this computer
 /// never leaves it.
 pub(super) fn unread_by_others(url: &str) -> bool {
@@ -99,6 +103,9 @@ impl Shell {
     }
 
     fn site_panel(&self, url: &str, cx: &mut Context<Self>) -> (AnyElement, Pixels) {
+        if let Some(own) = zephium_core::navigation::extension_page(url) {
+            return self.own_panel(url, &own, cx);
+        }
         let look = cx.look();
         let host = crate::media::site(url).unwrap_or_else(|| url.to_owned());
         let at = origin(url);
@@ -320,36 +327,8 @@ impl Shell {
             let words = "Others on the network can read this page";
             (look.status.wait.text, words)
         };
-        let head_high = size::table_row() + space::s4();
-        let head = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::s8() + space::s2())
-            .h(head_high)
-            .px(space::s4())
-            .child(self.site_lead(url, &host).draw(look.ink.secondary, &look))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .one_line()
-                            .step(text::label())
-                            .text_color(look.ink.primary)
-                            .child(host),
-                    )
-                    .child(
-                        div()
-                            .one_line()
-                            .step(text::small())
-                            .text_color(about_ink)
-                            .child(about),
-                    ),
-            );
+        let head = self.site_head(url, host.into(), about.into(), about_ink, cx);
+        let head_high = head_high();
         let pad = space::s8();
         let high = pad * 2. + head_high + size::control_l() * rows.len() as f32;
         let high = high.min(size::control_l() * 10.);
@@ -364,6 +343,79 @@ impl Shell {
             .children(rows)
             .into_any_element();
         (panel, high)
+    }
+
+    fn site_head(
+        &self,
+        url: &str,
+        name: SharedString,
+        about: SharedString,
+        ink: gpui::Hsla,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let look = cx.look();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::s8() + space::s2())
+            .h(head_high())
+            .px(space::s4())
+            .child(self.site_lead(url, &name).draw(look.ink.secondary, &look))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .one_line()
+                            .step(text::label())
+                            .text_color(look.ink.primary)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .one_line()
+                            .step(text::small())
+                            .text_color(ink)
+                            .child(about),
+                    ),
+            )
+    }
+
+    /// An extension's own page is no site: only whose it is counts here.
+    fn own_panel(&self, url: &str, own: &str, cx: &mut Context<Self>) -> (AnyElement, Pixels) {
+        let name = self.board.borrow().site_words(own);
+        let about = "A page of this extension, not a website";
+        let ink = cx.look().ink.tertiary;
+        let head = self.site_head(url, name, about.into(), ink, cx);
+        let id = own.to_owned();
+        let manage = Button::new("own-manage", "Manage extension")
+            .size(ButtonSize::Small)
+            .on_press(self.on_shell(cx, move |this, _, cx| {
+                let added = this.added();
+                let own = added.installed.iter().find(|e| e.id == id);
+                this.show_extension(own.map(|e| e.install), cx)
+            }));
+        let pad = space::s8();
+        let line = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(size::control_l())
+            .px(space::s4())
+            .child(manage);
+        let panel = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .p(pad)
+            .child(head)
+            .child(line);
+        let high = pad * 2. + head_high() + size::control_l();
+        (panel.into_any_element(), high)
     }
 
     fn reload_front(&mut self, cx: &mut Context<Self>) {

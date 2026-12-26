@@ -3,11 +3,19 @@ set -eu
 cd "$(dirname "$0")/.."
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$PWD/target"
 jobs=${CARGO_BUILD_JOBS:-4}
-if [ "${1:-}" = watch ]; then
+features=check-app
+if [ "${1:-}" = memory ]; then
+    unset ZEPHIUM_CHECK_ONLY ZEPHIUM_MODEL_ORIGIN ZEPHIUM_SEARCH_ORIGIN ZEPHIUM_CHECK_LIVE_ONLY ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES
+    export ZEPHIUM_CHECK_MEMORY=1 ZEPHIUM_CHECK_ROOT="$PWD/target/memory"
+    features=measure,check-app
+elif [ "${1:-}" = watch ]; then
     unset ZEPHIUM_MODEL_ORIGIN ZEPHIUM_CHECK_LIVE_ONLY ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES
     export ZEPHIUM_CHECK_ONLY=watch ZEPHIUM_CHECK_ROOT="$PWD/target/w1"
     jobs=2
-elif [ "${1:-}" = services ] || [ "${1:-}" = pages ] || [ "${1:-}" = places ] || [ "${1:-}" = morning ] || [ "${1:-}" = talk ] || [ "${1:-}" = voice ]; then
+elif [ "${1:-}" = outside ]; then
+    unset ZEPHIUM_MODEL_ORIGIN ZEPHIUM_CHECK_LIVE_ONLY ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES
+    export ZEPHIUM_CHECK_ONLY=outside
+elif [ "${1:-}" = services ] || [ "${1:-}" = pages ] || [ "${1:-}" = places ] || [ "${1:-}" = morning ] || [ "${1:-}" = talk ] || [ "${1:-}" = voice ] || [ "${1:-}" = migration ] || [ "${1:-}" = import-photo ]; then
     unset ZEPHIUM_MODEL_ORIGIN ZEPHIUM_CHECK_LIVE_ONLY ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES
     export ZEPHIUM_CHECK_ONLY="$1"
     folder=q2
@@ -16,12 +24,17 @@ elif [ "${1:-}" = services ] || [ "${1:-}" = pages ] || [ "${1:-}" = places ] ||
     if [ "${1:-}" = morning ]; then folder=h5-check; fi
     if [ "$1" = places ]; then folder=g3-check; fi
     if [ "$1" = voice ]; then folder=v2; fi
+    if [ "$1" = migration ]; then folder=migration-check; fi
+    if [ "$1" = import-photo ]; then folder=import-check; fi
     export ZEPHIUM_CHECK_ROOT="${ZEPHIUM_CHECK_ROOT:-$PWD/target/$folder}"
     jobs=2
 fi
 if [ "${ZEPHIUM_CHECK_SAVE_SEARCHES:-}" = 1 ]; then jobs=2; fi
-cargo build --locked -j "$jobs" --profile app -p zephium-shell --features check-app --bin zephium-shell
-if command -v python3 >/dev/null 2>&1; then
-    exec python3 scripts/check-app.py
+if [ "${ZEPHIUM_CHECK_ONLY:-}" = outside ] || [ "${ZEPHIUM_CHECK_ONLY:-}" = evening ]; then
+    export ZEPHIUM_CHECK_ROOT="${ZEPHIUM_CHECK_ROOT:-$PWD/target/outside-check}"
+    cargo build --locked -j "$jobs" --profile app -p zephium-cli
 fi
-exec python scripts/check-app.py
+python=python3
+if ! command -v python3 >/dev/null 2>&1; then python=python; fi
+"$python" scripts/release/build_shell.py cargo build --locked -j "$jobs" --profile app -p zephium-shell --features "$features" --bin zephium-shell
+exec "$python" scripts/check-app.py

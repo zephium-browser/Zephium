@@ -23,9 +23,8 @@
 //! - input is queued in arrival order and dispatched on a later main-thread
 //!   turn; the platform gets the default result, as it did when the borrow
 //!   failed;
-//! - the window-control hit test must answer synchronously and only reads
-//!   last frame's hitboxes, so it answers `None` (client area) for that one
-//!   message; the next mouse message asks again.
+//! - Windows reads the published caption rectangles without borrowing
+//!   the app. Platforms using the hover callback get `None` while borrowed.
 
 use std::{
     cell::{Cell, RefCell},
@@ -34,8 +33,8 @@ use std::{
 };
 
 use crate::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, DispatchEventResult, PlatformInput,
-    PlatformWindow, Window, WindowControlArea,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, DispatchEventResult, Pixels, PlatformInput,
+    PlatformWindow, Point, Window, WindowControlArea,
 };
 
 thread_local! {
@@ -130,6 +129,11 @@ pub(crate) fn register(
     handle: AnyWindowHandle,
     cx: AsyncApp,
 ) {
+    #[cfg(windows)]
+    platform_window.on_caption_changed(Box::new({
+        let cx = cx.clone();
+        move || refresh_when_free(handle, cx.clone())
+    }));
     let this = Rc::new(ReentrantWindowCallbacks {
         handle,
         cx,
@@ -152,9 +156,18 @@ pub(crate) fn register(
         let this = this.clone();
         move |event| ReentrantWindowCallbacks::input(&this, event)
     }));
-    platform_window.on_hit_test_window_control(Box::new(move || {
-        ReentrantWindowCallbacks::hit_test_window_control(&this)
-    }));
+    // Native Windows reads the published map even during a nested update.
+    // The test platform also accepts direct point queries.
+    if cfg!(any(
+        not(windows),
+        test,
+        feature = "test-support",
+        feature = "bench-support"
+    )) {
+        platform_window.on_hit_test_window_control_at(Box::new(move |position| {
+            ReentrantWindowCallbacks::hit_test_window_control(&this, position)
+        }));
+    }
 }
 
 impl ReentrantWindowCallbacks {
@@ -200,16 +213,43 @@ impl ReentrantWindowCallbacks {
     }
 
     /// The `on_hit_test_window_control` callback.
-    fn hit_test_window_control(this: &Rc<Self>) -> Option<WindowControlArea> {
+    fn hit_test_window_control(
+        this: &Rc<Self>,
+        position: Option<Point<Pixels>>,
+    ) -> Option<WindowControlArea> {
         if !this.app_is_free() {
             return None;
         }
         this.update_window("hit-testing window controls", |window, _| {
+            let platform = &window.platform_window;
+            if position.is_some()
+                && window.rendered_frame.window_control_geometry
+                    != (platform.content_size(), platform.scale_factor())
+            {
+                return None;
+            }
+            #[cfg(windows)]
+            if let Some(at) = position {
+                return crate::fast::composition::with_caption_regions(
+                    &window.rendered_frame,
+                    |regions| {
+                        for (bounds, area) in regions {
+                            if bounds.contains(&at) {
+                                return area;
+                            }
+                        }
+                        None
+                    },
+                );
+            }
             window
                 .rendered_frame
                 .window_control_hitboxes
                 .iter()
-                .find(|(_, hitbox)| window.mouse_hit_test.ids.contains(&hitbox.id))
+                .find(|(_, hitbox)| match position {
+                    Some(at) => hitbox.bounds.contains(&at) && hitbox.is_hovered_at(at, window),
+                    None => window.mouse_hit_test.ids.contains(&hitbox.id),
+                })
                 .map(|(area, _)| *area)
         })
         .flatten()

@@ -29,11 +29,7 @@ impl Shell {
         if !matches!(self.card(id)?.kind, CardKind::Page(_)) {
             return None;
         }
-        let mut at = ground::well_with_width(
-            window.viewport_size(),
-            self.sidebar.target(),
-            self.side_width(),
-        );
+        let mut at = self.settled_well();
         if self.front.beside.is_some() {
             at.size.width = self.first_settled(at.size.width);
         }
@@ -42,15 +38,24 @@ impl Shell {
 
     /// Everything in the window, from the back to the front.
     fn parts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut moving = false;
+        self.follow_tools();
         let now = cx.background_executor().now();
-        for spring in [&mut self.sidebar, &mut self.dock, &mut self.top] {
+        // The sidebar and the canvas's own side are one movement.
+        let mut moving = self.tools.kept.step(now);
+        moving |= self.tools.out.step(now);
+        moving |= self.tools.aside.step(now);
+        for spring in [&mut self.dock, &mut self.top] {
             moving |= spring.step(now);
         }
         if moving {
-            let sidebar = self.side.layer.entity_id();
-            window.on_next_frame(move |_, cx| cx.notify(sidebar));
+            let side = self.side.layer.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(side));
             window.request_animation_frame();
+        }
+        self.tools.corner = self.corner(window);
+        #[cfg(windows)]
+        {
+            self.tools.fullscreen = window.is_fullscreen();
         }
         let look = cx.look();
         let whole = window.viewport_size();
@@ -59,33 +64,32 @@ impl Shell {
         let resized = std::mem::replace(&mut self.size, size) != size;
         // A narrow window gives the canvas the room; the sidebar comes back
         // when the window widens, unless the person moved it themselves.
-        let narrow = vw < NARROW;
+        let narrow = whole.width < px(NARROW) + self.asks_width();
         if narrow != self.narrow {
             self.narrow = narrow;
-            if narrow && self.sidebar.target() > 0.5 {
-                self.sidebar.set(0., self.reduce());
+            if narrow && self.keeps_card() {
+                self.keep_card(false, cx);
                 self.side_aside = true;
             } else if !narrow && self.side_aside {
-                self.sidebar.set(1., self.reduce());
+                self.keep_card(true, cx);
                 self.side_aside = false;
             }
             window.request_animation_frame();
         }
-        let one_column = self.map_narrow();
         let room = self.area().free.size;
-        if self.search.read(cx).is_narrow() != one_column || self.search.read(cx).room != room {
+        if self.search.read(cx).room != room {
             let search = self.search.clone();
-            cx.defer(move |cx| search.update(cx, |l, cx| l.set_room(one_column, room, cx)));
+            cx.defer(move |cx| search.update(cx, |l, cx| l.set_room(room, cx)));
         }
         let well = self.well();
         let (cw, ch) = (f32::from(well.size.width), f32::from(well.size.height));
-        if let Some(material) = &mut self.material {
-            material.frame(well, look.tone.material);
-        }
+        let settled_well = self.settled_well();
+        let (seen, cut) = (self.seen(), self.cut_corners());
         {
             let mut b = self.board.borrow_mut();
-            let settled = ground::well_with_width(whole, self.sidebar.target(), self.side_width());
-            b.doc_width = f32::from(settled.size.width).max(320.);
+            b.seen.at = seen;
+            b.seen.cut = [cut.0.is_some(), cut.1.is_some()];
+            b.doc_width = f32::from(settled_well.size.width).max(320.);
             b.center = well.center();
         }
         self.keep_day(resized, cx);
@@ -95,16 +99,14 @@ impl Shell {
             window.request_animation_frame();
         }
         self.follow_page(cx);
+        self.keep_aside(window, cx);
         let drawn = self.render_field(well, self.beside(), window, cx);
         self.keep_clear(cx);
         let mut overlays = Vec::new();
         let head = self.render_head(well, cx);
         let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
         let switcher = self.render_switcher(well.size.width, window, cx);
-        let placed = self.places.open.is_some() && !self.panel_beside();
-        if placed {
-            self.leave_map(cx);
-        }
+        let placed = self.places.open.is_some();
         let question = (self.top.value() > 0.99 && !placed)
             .then(|| self.render_question(cw, bar, cx))
             .flatten()
@@ -154,7 +156,25 @@ impl Shell {
                     seen: (*at + well.origin).intersect(&well),
                 })
                 .collect();
-            let changed = tiles != board.tiles;
+            let slides = self.tools.kept.moving() || self.tools.aside.moving();
+            // Elsewhere a page keeps its layout until everything lies still.
+            let ahead: Vec<_> = if slides && cfg!(target_os = "macos") {
+                let last = self.sides(settled_well.size.width.into(), ch).into_iter();
+                last.map(|(id, at)| (id, at + settled_well.origin))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let resizing = slides && ahead.is_empty()
+                || self.front.beside.as_ref().is_some_and(|b| b.held.is_some());
+            let ended = {
+                let mut pages = self.pages.borrow_mut();
+                pages.room = self.widest_well();
+                let was = std::mem::replace(&mut pages.resizing, resizing)
+                    || !std::mem::replace(&mut pages.ahead, ahead).is_empty();
+                was && !resizing && !slides
+            };
+            let changed = ended || tiles != board.tiles;
             board.tiles = tiles;
             board.beside =
                 sides
@@ -219,10 +239,6 @@ impl Shell {
                 overlays.push(b);
                 el
             });
-        let talk = self.render_talk(well.size, cx).map(|(el, b)| {
-            overlays.push(b);
-            el
-        });
         let panel = self.render_panel(cw, ch, window, cx).map(|(el, b)| {
             overlays.push(b);
             el
@@ -248,17 +264,30 @@ impl Shell {
             bottom: tokens::space::s24(),
             ..Default::default()
         }));
+        let aside = self.render_aside(whole, cx);
         self.page_overlays = overlays;
 
-        // Everything in the canvas counts from its corner.
+        // Everything in the canvas counts from its corner, and ends where a
+        // side begins.
         let place = || {
             div()
                 .absolute()
-                .left(well.left())
-                .top(well.top())
+                .left(well.left() - seen.left())
+                .top_0()
                 .w(well.size.width)
                 .h(well.size.height)
+        };
+        let within = |content: AnyElement| {
+            div()
+                .absolute()
+                .left(seen.left())
+                .top(seen.top())
+                .w(seen.size.width)
+                .h(seen.size.height)
+                .rounded(tokens::radius::well())
                 .overflow_hidden()
+                .child(content)
+                .into_any_element()
         };
         let empty = (1. - self.dock.value()).clamp(0., 1.);
         let today = self.is_today();
@@ -399,7 +428,6 @@ impl Shell {
                     .into_any_element()
             })
             .children(offers)
-            .children(talk)
             .children(panel)
             .children(stopped)
             .child(head);
@@ -417,14 +445,16 @@ impl Shell {
             .children(account);
 
         // A real window has its own corners.
-        let mut parts = vec![ground::material(whole, well, px(0.), &look).into_any_element()];
-        parts.push(content.into_any_element());
-        parts.push(ground::corners(well, &look).into_any_element());
+        let mut parts = vec![ground::material(px(0.), &look).into_any_element()];
+        parts.push(within(content.into_any_element()));
+        parts.push(ground::turning(seen).into_any_element());
         parts.push(drawn.outline.into_any_element());
         parts.push(drawn.field.into_any_element());
         parts.push(head::rim(self.chrome).into_any_element());
+        parts.push(within(over.into_any_element()));
+        parts.extend(aside);
         parts.extend(caption);
-        parts.push(over.into_any_element());
+        parts.extend(self.render_face(whole.width, cx));
         parts
     }
 }
@@ -448,55 +478,62 @@ impl Render for Shell {
         #[cfg(any(test, feature = "measure"))]
         crate::shell::bench::SHELL.with(|n| n.set(n.get() + 1));
         self.account_time(window);
-        let parts = if let Some(parts) = self.render_guest(window, cx) {
-            parts
-        } else {
-            match self.follow_screen(window, cx) {
-                Some(id) => self.render_screen(id, window, cx),
-                None => {
-                    let style = gpui::StyleRefinement::default().absolute().size_full();
-                    let mut parts = vec![
-                        self.window_layer
-                            .clone()
-                            .cached(style.clone())
-                            .into_any_element(),
-                        self.side.layer.clone().cached(style).into_any_element(),
-                    ];
-                    parts.extend(
-                        self.render_menu(window, cx)
-                            .map(IntoElement::into_any_element),
-                    );
-                    let start = self.render_start(window, cx);
-                    let watch = self.render_watch(window.viewport_size().width, cx);
-                    let starting = start.is_some() || watch.is_some();
-                    parts.extend(start.map(IntoElement::into_any_element));
-                    parts.extend(watch);
-                    let owner = cx.weak_entity();
-                    // Native pages must yield to the sidebar, menus and other overlays,
-                    // even when the canvas was reused for this frame.
-                    parts.push(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, _, _, cx| {
-                                let _ = owner.read_with(cx, |s, _| {
-                                    let mut overlays = s.page_overlays.clone();
-                                    if starting {
-                                        overlays.push(bounds);
-                                    }
-                                    overlays.extend(zephium_ui::parts::flyouts());
-                                    s.pages.borrow_mut().overlays(&overlays);
-                                });
-                            },
-                        )
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .into_any_element(),
-                    );
-                    parts
+        self.tell_extensions();
+        let access = self
+            .access_sheet(window, cx)
+            .or_else(|| self.store_sheet(window, cx));
+        let mut parts = match self.follow_screen(window, cx) {
+            Some(id) => {
+                #[cfg(windows)]
+                {
+                    self.field.frame = None;
                 }
+                self.render_screen(id, window, cx)
+            }
+            None => {
+                let style = gpui::StyleRefinement::default().absolute().size_full();
+                let mut parts = vec![
+                    self.window_layer
+                        .clone()
+                        .cached(style.clone())
+                        .into_any_element(),
+                    self.side.layer.clone().cached(style).into_any_element(),
+                ];
+                parts.extend(
+                    self.render_menu(window, cx)
+                        .map(IntoElement::into_any_element),
+                );
+                let start = self.render_start(window, cx);
+                let watch = self.render_watch(window.viewport_size().width, cx);
+                let starting = access.is_some() || start.is_some() || watch.is_some();
+                parts.extend(start.map(IntoElement::into_any_element));
+                parts.extend(watch);
+                let owner = cx.weak_entity();
+                // Native pages must yield to the sidebar, menus and other overlays,
+                // even when the canvas was reused for this frame.
+                parts.push(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, _, cx| {
+                            let _ = owner.read_with(cx, |s, _| {
+                                let mut overlays = s.page_overlays.clone();
+                                if starting {
+                                    overlays.push(bounds);
+                                }
+                                overlays.extend(zephium_ui::parts::flyouts());
+                                s.pages.borrow_mut().overlays(&overlays);
+                            });
+                        },
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .into_any_element(),
+                );
+                parts
             }
         };
+        parts.extend(access);
         let shell = div()
             .id("shell")
             .key_context("Shell")
@@ -558,12 +595,19 @@ impl Render for Shell {
                     w.toggle_fullscreen();
                 }
             }))
+            .on_action(cx.listener(|this, _: &gpui_component::input::Copy, _, cx| {
+                if !this.copy_said(cx) {
+                    cx.propagate()
+                }
+            }))
             .on_action(cx.listener(|this, _: &ShowAll, _, cx| this.zoom_keys(None, cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_keys(Some(true), cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_keys(Some(false), cx)))
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 let key = e.keystroke.key.as_str();
-                if this.switcher.is_some() && this.switch_key(e, window, cx)
+                if this.extension_key(key, cx)
+                    || this.store_key(key, cx)
+                    || this.switcher.is_some() && this.switch_key(e, window, cx)
                     || !this.outside.is_empty()
                     || this.places.open.is_none()
                         && !this.starting()
@@ -594,6 +638,16 @@ impl Render for Shell {
 }
 
 impl Shell {
+    /// Takes the words along that are marked in an answer.
+    fn copy_said(&mut self, cx: &mut Context<Self>) -> bool {
+        let beside = self.front.talk.as_ref().and_then(|t| t.marks.words());
+        let Some(words) = beside.or_else(|| self.answer_layer.read(cx).marked(cx)) else {
+            return false;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(words));
+        true
+    }
+
     /// What can be done on the canvas, or with what is chosen on it.
     pub(super) fn canvas_menu(&self, selected: &[CardId], cx: &mut Context<Self>) -> Option<Menu> {
         if self.place != Place::Canvas {
@@ -601,6 +655,12 @@ impl Shell {
         }
         let (first, many) = (selected.first().copied(), selected.len());
         let mut with = Vec::new();
+        if self.answer_layer.read(cx).marked(cx).is_some() {
+            let copy = self.item("copy", "Copy", cx, |this, _, cx| {
+                this.copy_said(cx);
+            });
+            with.push(copy.sign(Sign::Copy).keys(keys("C")));
+        }
         if many == 1
             && let Some(id) = first
         {

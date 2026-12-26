@@ -20,7 +20,8 @@ impl Request {
                 self.language = primary(&locale).to_ascii_lowercase()
             }
             if self.country.is_empty() {
-                self.country = region(&locale).unwrap_or_default().to_ascii_uppercase()
+                let region = || region(&locale).unwrap_or_default().to_ascii_uppercase();
+                self.country = crate::Person::lives_in().unwrap_or_else(region)
             }
         }
     }

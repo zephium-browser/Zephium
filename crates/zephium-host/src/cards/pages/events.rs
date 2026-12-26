@@ -69,7 +69,11 @@ impl CardPages {
                 return None;
             }
             WebExtensionAccessRemoved(removal) if removal.profile == self.partition.profile() => {
-                webext::access_removed(&self.extensions, removal.as_ref().clone());
+                webext::access_removed(
+                    &self.extensions,
+                    self.engine.clone(),
+                    removal.as_ref().clone(),
+                );
                 return None;
             }
             FindResult { id, .. }
@@ -190,6 +194,10 @@ impl CardPages {
                 }
                 p.tools.reset();
                 p.url = url.clone();
+                p.own = navigation::extension_page(url).is_some();
+                if p.own {
+                    self.visible.stopped(card);
+                }
                 p.document = None;
                 p.visit = record(url);
                 None
@@ -219,6 +227,23 @@ impl CardPages {
                 }
                 p.capturing = false;
                 p.document = Some(*navigation);
+                #[cfg(target_os = "macos")]
+                if !anonymous
+                    && !self.private
+                    && let Some(origin) = Url::parse(url)
+                        .ok()
+                        .and_then(|u| PageOrigin::from_url(&u).ok())
+                    && let Some(decision) = self.permissions.borrow().as_ref().and_then(|catalog| {
+                        catalog.decision(&origin, PagePermissionKind::Notifications)
+                    })
+                {
+                    self.engine.saved_notice_permission(
+                        id,
+                        *navigation,
+                        origin,
+                        decision == RememberedPagePermission::Allow,
+                    );
+                }
                 p.tools.document(&self.engine, navigation.into_raw(), url);
                 None
             }

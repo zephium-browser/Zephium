@@ -87,8 +87,13 @@ NOWHERE = "192.0.2.1"
 
 def reaching(port):
     """Whether this computer holds a TCP connection to that address."""
-    out = subprocess.run(["netstat", "-an", "-p", "tcp"], capture_output=True, text=True, timeout=5).stdout
-    return any(f"{NOWHERE}.{port} " in line for line in out.splitlines())
+    # The system hands some programs an empty list instead of refusing. The two
+    # tools don't share that, and the watcher's own try proves one of them.
+    for tool, sign in ((["netstat", "-an", "-p", "tcp"], "."), (["nettop", "-m", "tcp", "-n", "-L", "1"], ":")):
+        out = subprocess.run(tool, capture_output=True, text=True, timeout=5).stdout
+        if re.search(rf"{re.escape(NOWHERE + sign + str(port))}\b", out):
+            return True
+    return False
 
 
 class Watch:
@@ -96,10 +101,15 @@ class Watch:
 
     def __init__(self):
         # First that it would notice one, at a port no page asks for.
-        with socket.socket() as own:
-            own.setblocking(False)
-            own.connect_ex((NOWHERE, 81))
-            self.works = any(reaching(81) or time.sleep(0.05) for _ in range(20))
+        self.works, late = False, time.monotonic() + 10
+        while not self.works and time.monotonic() < late:
+            with socket.socket() as own:
+                own.setblocking(False)
+                begun = own.connect_ex((NOWHERE, 81))
+                self.works = any(reaching(81) or time.sleep(0.05) for _ in range(20))
+                if not self.works:
+                    ended = own.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                    print(f"SEEN the watcher's own try answered {begun}, then {ended}", flush=True)
         self.seen = self.looks = 0
         self.over = threading.Event()
         self.thread = threading.Thread(target=self.look, daemon=True)
@@ -152,7 +162,8 @@ class World:
         # Never inspect the shared system cookie jar.
         home = Path.home() / "Library"
         places = [("check", self.folder)]
-        places += [(kind, home / kind) for kind in ("WebKit", "Caches", "HTTPStorages")]
+        if sys.platform != "win32":
+            places += [(kind, home / kind) for kind in ("WebKit", "Caches", "HTTPStorages")]
         if sys.platform == "darwin":
             for name in ("DARWIN_USER_CACHE_DIR", "DARWIN_USER_TEMP_DIR"):
                 place = subprocess.check_output(["getconf", name], text=True).strip()
@@ -165,8 +176,13 @@ class World:
         retry = {} if live else self.locked.copy()
 
         def inspect(kind, file, required=False):
-            if self.mark in file.name:
+            def match():
                 found.add(kind)
+                if sys.platform == "win32":
+                    relative = str(file.relative_to(self.folder)).replace(self.mark, "[marker]")
+                    print(f"SEEN private match {relative!r}", flush=True)
+            if self.mark in file.name:
+                match()
             try:
                 if required:
                     if file.is_symlink() or any(p.is_symlink() for p in file.parents):
@@ -179,7 +195,7 @@ class World:
                     while block := stream.read(256 * 1024):
                         data = tail + block
                         if any(mark in data for mark in marks):
-                            found.add(kind)
+                            match()
                             break
                         tail = data[-overlap:]
             except FileNotFoundError:

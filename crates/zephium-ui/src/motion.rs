@@ -21,6 +21,9 @@ pub const MENU_OUT: Duration = Duration::from_millis(100);
 pub const REVEAL: Duration = Duration::from_millis(140);
 /// How long the pointer rests on a workspace before its quick look opens.
 pub const PEEK_DELAY: Duration = Duration::from_millis(500);
+/// How long the place of a row of pictures stays empty until they tell their
+/// shapes.
+pub const SHAPES: Duration = Duration::from_millis(1500);
 
 /// Stiffness and damping of a spring with unit mass.
 #[derive(Clone, Copy, Debug, PartialEq)]

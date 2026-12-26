@@ -259,6 +259,7 @@ impl Window {
                 app_views: profile.app_views.clone(),
                 temporary: profile.temporary(),
                 export_store: Arc::downgrade(&profile.store),
+                downloaded: Arc::downgrade(&profile.downloads),
                 credentials: Arc::downgrade(&profile.credentials),
                 passwords: profile.passwords.line(),
                 system: profile.system.clone(),
@@ -270,6 +271,7 @@ impl Window {
                 drafts,
             },
             Writer {
+                recovery: (!profile.private).then(|| profile.product()),
                 queue,
                 task,
                 _slot: slot,
@@ -316,6 +318,8 @@ impl Worker {
             workspace: scope.workspace,
             revision: state.revision,
             preview: None,
+            #[cfg(feature = "measure")]
+            timing: None,
         };
         let ask = if let Ask::External(target) = ask {
             use crate::launch::{read_file, Target};
@@ -563,6 +567,7 @@ impl Worker {
                     ask,
                     Ask::Reorder { .. }
                         | Ask::Undo
+                        | Ask::BringBack(_)
                         | Ask::RemoveWorkspace(_)
                         | Ask::RestoreWorkspace(_)
                         | Ask::DropInto(..)
@@ -678,6 +683,11 @@ impl Worker {
                     Ask::Edit(intent) => CanvasEdit::Intent(intent),
                     Ask::DropText(text, bounds) => CanvasEdit::DropText(text, bounds),
                     Ask::KeepNote(answer, text) => CanvasEdit::KeepNote(answer, text),
+                    Ask::Compare(cards, on) => CanvasEdit::Compare(cards, on),
+                    Ask::Note {
+                        note: Some(id),
+                        text,
+                    } => CanvasEdit::TypedNote(id, text.to_string()),
                     Ask::Note { note, text } => CanvasEdit::Note {
                         note,
                         text: text.to_string(),
@@ -693,6 +703,7 @@ impl Worker {
                     Ask::Remove(ids) if self.private => CanvasEdit::RemovePrivate(ids),
                     Ask::Remove(ids) => CanvasEdit::Remove(ids),
                     Ask::Undo => CanvasEdit::Undo,
+                    Ask::BringBack(ids) => CanvasEdit::BringBack(ids),
                     Ask::Place(moves) => CanvasEdit::Place(moves),
                     Ask::Visit(card, changed) => CanvasEdit::Visit { card, changed },
                     Ask::Media(name, bytes, center) => CanvasEdit::Media {
@@ -738,10 +749,15 @@ impl Worker {
                     CanvasEdit::App(AppAction::Show(id) | AppAction::Home(id)) => Some(*id),
                     _ => None,
                 };
-                let op = self
+                let report = self
                     .service
-                    .edit(scope, base.unwrap_or(state.revision), edit)
+                    .edit_report(scope, base.unwrap_or(state.revision), edit)
                     .await?;
+                #[cfg(feature = "measure")]
+                {
+                    done.timing = report.timing;
+                }
+                let op = report.operation;
                 *committed = true;
                 done.workspace = op.workspace.or(scope.workspace);
                 done.card = op.changes.iter().find_map(|c| {
@@ -833,6 +849,7 @@ impl Worker {
                     && retryable
                     && (matches!(error, Error::Capacity | Error::Unavailable)
                         || error == Error::Conflict
+                            && cmd.base.is_none()
                             && (cmd.ask.replaceable() || matches!(cmd.ask, Ask::External(_))))
                 {
                     if error == Error::Conflict
@@ -966,7 +983,7 @@ impl Worker {
                         continue;
                     }
                     if let Some(result)=tx.services.submit(&entry.ask) {
-                        queue.start_run();
+                        queue.start_run(&entry.ask);
                         pending.spawn(services::settle(entry,result,state.revision));
                         continue;
                     }
@@ -980,11 +997,11 @@ impl Worker {
                         // Preserve the order of answer edits while controls such as Stop
                         // remain available during model work.
                         let edit =
-                            matches!(ask, RunAsk::Adjust(..) | RunAsk::Rewrite(..)).then(|| {
+                            matches!(ask, RunAsk::Adjust(..)).then(|| {
                                 let (tx, rx) = oneshot::channel();
                                 (last_edit.replace(rx), tx)
                             });
-                        queue.start_run();
+                        queue.start_run(&entry.ask);
                         commands.spawn(async move {
                             let _turn = if let Some((before, release)) = edit {
                                 if let Some(before) = before {
@@ -1032,6 +1049,8 @@ impl Worker {
                             workspace: entry.scope.workspace,
                             revision: state.revision,
                             preview: None,
+                            #[cfg(feature = "measure")]
+                            timing: None,
                         }),
                         Err(why) => Outcome::Refused(why),
                     };

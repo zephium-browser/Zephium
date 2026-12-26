@@ -7,7 +7,6 @@ exclude = [
     "vendor/gpui-fast-apple",
     "vendor/gpui-fast-d3d11",
     "vendor/gpui-fast-windows",
-    "vendor/tauri-plugin-updater",
     "vendor/wry",
 ]
 
@@ -80,6 +79,10 @@ gpui-fast-d3d11 = { path = "vendor/gpui-fast-d3d11" }
 # Windows frame scheduling: see vendor/gpui-fast-windows/UPSTREAM.md.
 gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
 wry = { path = "vendor/wry" }
+
+# Full seed builds resolve scriptlet resources for every listed host.
+[profile.dev.package.adblock]
+opt-level = 2
 
 [profile.release]
 # Browser chrome should fail terminally on an invariant violation instead of

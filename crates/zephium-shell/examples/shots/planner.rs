@@ -105,11 +105,13 @@ pub(super) fn day(s: &mut Shell, n: u8, today: Date, cx: &mut Context<Shell>) {
                 },
                 labels: vec![],
                 heading: (n == 5).then(|| projects[0].headings[i / 3].clone()),
+                someday: false,
                 state: TaskState::Ready,
                 steps: if i == 2 { (1, 3) } else { (0, 0) },
                 agent: run.is_some(),
                 run,
                 workspace: None,
+                page: None,
             }
         })
         .collect();
@@ -133,8 +135,8 @@ pub(super) fn interact(s: &mut Shell, n: u8, today: Date, w: &mut Window, cx: &m
             context:TaskContext{owner:Owner::Person,workspace:None,cards:vec![],source:None,watch:None},
             state:TaskState::Ready,run:false,review:false,plan:Box::new(TaskPlan{duration:Some(45),priority:TaskPriority::High,steps:["Choose a cover photograph","Check captions and credits","Export a print copy"].into_iter().enumerate().map(|(i,title)|TaskStep{id:i.to_string(),title:title.into(),completed:i==0}).collect(),..Default::default()})
         }),false,0,w,cx),
-        6=>{s.plan_move(1,false,cx);s.plan_move(3,true,cx);s.task_menu(cx);}
-        7=>s.split_tasks(cx),
+        6=>{s.plan_move(1,false,cx);s.plan_move(3,true,cx);}
+        7=>s.split_panel(zephium_shell::places::Panel::Tasks, cx),
         _=>{}
     }
 }

@@ -1,7 +1,6 @@
 //! A second profile beside the first: its sign-ins, its settings, its runs.
 use super::*;
 use crate::pages::runs::replay::Scripted;
-use field::Pick;
 use zephium_host::profiles::ProfileAsk;
 
 const SIDE: &str = "sidebar.toggleCompact";
@@ -79,7 +78,7 @@ impl Walk<'_> {
         // opens, where one is made.
         self.front(0).await?;
         self.at(0).key(key!("alt-n"))?;
-        let menu = |s: &Shell| s.side.person_asked > 0;
+        let menu = |s: &Shell| s.tools.person_asked > 0;
         self.at(0).wait("menu to add a profile", menu).await?;
         self.at(0).picture("32-profile-menu", None).await?;
         self.at(0)
@@ -130,7 +129,7 @@ impl Walk<'_> {
                     }
                     .into(),
                 ),
-                replace: true,
+                replace: cfg!(windows).then_some("space.select.7"),
             }));
         })?;
         let bound = |s: &Shell| s.shortcut(SIDE).contains('7');
@@ -138,18 +137,17 @@ impl Walk<'_> {
         let other = self.at(window).update(move |s, _, _| !bound(s))?;
         observed("the other keeps its own", other, !other);
         for (n, dark, moves) in [(0, false, true), (window, true, false), (0, false, true)] {
-            self.front(n).await?;
-            self.pause(400).await;
+            let _covered = self.cover(if n == 0 { window } else { 0 }, n).await?;
             let look = self.at(n).update(|_, _, cx| cx.look().appearance)?;
             observed(
                 &format!("look of the window in front {n}"),
                 (look == Appearance::Dark) == dark,
                 look == Appearance::Dark,
             );
-            let before = self.at(n).update(|s, _, _| s.sidebar.target())?;
+            let before = self.at(n).update(|s, _, _| s.tools.kept.goal())?;
             self.at(n).key(key!("shift-7"))?;
             self.pause(200).await;
-            let after = self.at(n).update(|s, _, _| s.sidebar.target())?;
+            let after = self.at(n).update(|s, _, _| s.tools.kept.goal())?;
             observed(
                 &format!("keys of the window in front {n}"),
                 (before != after) == moves,
@@ -166,7 +164,7 @@ impl Walk<'_> {
         let words = "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?";
         self.at(0)
             .update(|s, _, _| s.connected.agent.script = Some(script.clone()))?;
-        self.at(0).submit(words, |p| matches!(p, Pick::Agent(_)))?;
+        self.at(0).ask(words)?;
         let waits = |s: &Shell| s.flow.stop.is_some();
         ensure!(self.at(0).wait("run waits for the person", waits).await?);
         ensure!(

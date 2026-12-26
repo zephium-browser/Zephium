@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use zephium_core::geometry::Rect;
 
 pub(super) const BACKGROUND: (u8, u8, u8, u8) = (26, 26, 29, 255);
-pub(super) struct PopupWindow(pub(super) HWND, HWND, RECT, Cell<bool>);
+pub(super) struct PopupWindow(pub(super) HWND, HWND, RECT, Cell<bool>, Cell<bool>);
 
 impl PopupWindow {
     pub(super) fn new(parent: HWND, anchor: Rect) -> Result<Self, String> {
@@ -66,7 +66,7 @@ impl PopupWindow {
                 None,
             )
             .map_err(|e| e.to_string())?;
-            let result = Self(hwnd, parent, anchor, Cell::new(false));
+            let result = Self(hwnd, parent, anchor, Cell::new(false), Cell::new(false));
             let corner = DWMWCP_ROUND;
             let dark = 1i32;
             let border = 0x003b_3838u32; // COLORREF, matching the dark neutral rim.
@@ -178,6 +178,26 @@ impl PopupWindow {
             )
             .ok()
         }
+    }
+
+    pub(super) fn paused(&self) -> bool {
+        self.4.get()
+    }
+
+    pub(super) fn pause(&self) {
+        self.4.set(true);
+        self.restore_owner_focus();
+        unsafe {
+            let _ = ShowWindow(self.0, SW_HIDE);
+        }
+    }
+
+    pub(super) fn resume(&self) -> bool {
+        if !self.4.replace(false) || !self.owner_active() {
+            return false;
+        }
+        self.3.set(false);
+        self.show()
     }
 
     pub(super) fn owner_active(&self) -> bool {
@@ -313,6 +333,9 @@ pub(super) fn close(hwnd: HWND, deactivated: bool) {
             .as_ref()
             .filter(|popup| popup.window.0 == hwnd)
         {
+            if deactivated && popup.window.paused() {
+                return;
+            }
             if deactivated && popup.window.cursor_on_anchor() {
                 host.windows_extensions.dismissed_action =
                     Some((popup.runtime, popup.tab, std::time::Instant::now()));

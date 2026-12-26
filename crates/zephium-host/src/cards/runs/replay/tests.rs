@@ -83,6 +83,7 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
         let request = Request {
             words: "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?"
                 .into(),
+            typed: false,
             selected: vec![],
             beside: false,
             workspace: false,
@@ -137,29 +138,55 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
             assert_eq!(history.contains(&step), check);
         }
         assert_eq!(host.1.load(Ordering::SeqCst), 1);
-        assert!(matches!(
-            run.outputs().unwrap()[&3],
-            Output::Comparison {
-                recommended: Some(1),
-                ..
-            }
-        ));
-        assert!(
-            matches!(&run.outputs().unwrap()[&1], Output::Lead { values, .. } if values == &[9, 700])
-        );
+        assert_eq!(left(&run.outputs().unwrap()), Some(LEFT));
+        let written = |run: &w::Run<_>| {
+            let blocks = run.answer().blocks().iter();
+            blocks
+                .filter(|b| matches!(b.part, w::Part::Written { .. }))
+                .count()
+        };
+        // The verdict, why, and the two bodies.
+        assert_eq!(written(&run), 3);
         run.adjust(2, 1600).await.unwrap();
-        assert!(matches!(
-            run.outputs().unwrap()[&3],
-            Output::Comparison {
-                recommended: Some(2),
-                ..
-            }
-        ));
-        assert!(matches!(&run.outputs().unwrap()[&4], Output::Chart(v) if v == &[-599, 101]));
+        assert_eq!(left(&run.outputs().unwrap()), Some(LEFT_LESS));
+        // The words stay those written for the first budget, and say so.
         assert_eq!(run.answer().written_for()[&2], 2400);
-        run.rewrite().await.unwrap();
-        assert_eq!(run.answer().written_for()[&2], 1600);
-        assert_eq!(script.calls(), if check { 11 } else { 9 });
+        // Nothing reads it again: the run was asked to act.
+        assert_eq!(script.calls(), if check { 8 } else { 6 });
+        if !check {
+            continue;
+        }
+        // Asked anew for what is set now, with the first answer beside it.
+        let canvas = product.snapshot(scope).await.unwrap().canvas.unwrap();
+        let first = canvas
+            .cards
+            .iter()
+            .find(|c| matches!(c.kind, p::CardKind::Answer(_)))
+            .unwrap();
+        let request = Request {
+            words: "The same for body budget $1,600".into(),
+            typed: false,
+            selected: vec![Selection {
+                card: first.id,
+                changed: first.changed,
+                quote: None,
+            }],
+            beside: false,
+            workspace: false,
+            workflows: vec![],
+        };
+        let mut next = service.start(scope, request).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while next.status_now() == p::TaskState::Running {
+                next.advance(&lead).await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(next.status_now(), p::TaskState::Done);
+        assert!(next.answer().blocks().iter().any(|b| matches!(&b.part,
+            w::Part::Written { section: w::Section::Title { text } } if text == ANEW)));
+        assert_eq!(script.calls(), 9);
     }
     drop(link);
     assert!(writer.finish().await);
@@ -193,6 +220,7 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
     ] {
         let request = Request {
             words: question.into(),
+            typed: false,
             beside: page.is_some(),
             selected: page.clone().into_iter().chain(previous.take()).collect(),
             workspace: false,
@@ -253,6 +281,7 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
             scope,
             Request {
                 words: "What is included?".into(),
+                typed: false,
                 beside: true,
                 selected: page.into_iter().chain(previous).collect(),
                 workspace: false,
@@ -275,7 +304,7 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
     assert_eq!(pending.status_now(), p::TaskState::Waiting);
     let stopped = pending.key();
     drop(pending);
-    assert_eq!(script.calls(), 8);
+    assert_eq!(script.calls(), 5);
     assert_eq!(host.1.load(Ordering::SeqCst), 0);
     drop(service);
     drop(product);

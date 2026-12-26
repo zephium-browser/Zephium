@@ -31,6 +31,8 @@ impl<H: Capture> Check<'_, H> {
     }
 
     pub(super) async fn services(&mut self) -> Result<()> {
+        #[cfg(windows)]
+        self.caption_buttons().await?;
         let url = format!("{}services", self.url);
         let page = self.enter(&url).await?;
         let main = self

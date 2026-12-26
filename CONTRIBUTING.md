@@ -65,6 +65,7 @@ shutdown. Use `python` on Windows.
 
 ```sh
 cargo fmt --all -- --check
+python3 -m unittest discover -s scripts -p 'test_check_*.py'
 scripts/lint-ui.sh
 cargo run --locked -p xtask -- bundle-cli
 cargo build --locked -p zephium-shell --bin zephium-shell

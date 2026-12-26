@@ -432,6 +432,8 @@ pub(crate) fn install(
             private_runtime,
             #[cfg(feature="agentic-browser")]
             public_cards:Default::default(),
+            #[cfg(all(feature = "agentic-browser", any(target_os = "macos", windows)))]
+            temporary_reader: Default::default(),
             views: HashMap::new(),
             #[cfg(all(
                 feature = "agentic-browser",

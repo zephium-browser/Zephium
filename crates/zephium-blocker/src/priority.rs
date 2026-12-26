@@ -1,42 +1,74 @@
 //! Runs list-update work below the priority of the pages being browsed.
 
-#[cfg(windows)]
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
 
-#[cfg(windows)]
 thread_local! {
-    // Scoped to the candidate, never the active profile's policy or a callback.
     static STOP: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
+    #[cfg(windows)]
+    static BACKGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn with_stop<T>(stop: Option<Arc<AtomicBool>>, work: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Arc<AtomicBool>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STOP.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(STOP.replace(stop));
+    work()
+}
+
+#[cfg(feature = "runtime")]
+pub(crate) fn current_stop() -> Option<Arc<AtomicBool>> {
+    STOP.with_borrow(Clone::clone)
 }
 
 /// Only a speculative list update may lower the helper process it starts.
 #[cfg(windows)]
 pub fn preparing_catalog() -> bool {
-    STOP.with_borrow(Option::is_some)
+    BACKGROUND.get()
 }
 
-/// Whether the current list update should abandon its rebuildable work.
+/// Whether this compile should abandon its rebuildable work.
 pub fn preparation_cancelled() -> bool {
-    #[cfg(windows)]
-    {
-        STOP.with_borrow(|stop| stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)))
-            || (PIPE.load(Ordering::Acquire) && pipe_cancelled(&std::io::stdin()))
+    if STOP.with_borrow(|stop| stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst))) {
+        return true;
     }
-    #[cfg(not(windows))]
-    false
+    PARENT_GONE.load(Ordering::Acquire)
 }
 
-#[cfg(windows)]
-static PIPE: AtomicBool = AtomicBool::new(false);
+static PARENT_GONE: AtomicBool = AtomicBool::new(false);
 
-/// In a dedicated catalog helper, the parent's input pipe stays open until
-/// the compile finishes or the parent abandons this candidate.
-#[cfg(windows)]
+/// A dedicated helper reads no more data after its framed input. EOF (or
+/// unexpected input) cancels the worker without polling on each rule.
 pub fn watch_compile_parent() {
-    PIPE.store(true, Ordering::Release);
+    // Reject a missing, closed or non-pipe handle before starting any work.
+    // After this point a single reader observes the pipe for both decoders.
+    #[cfg(windows)]
+    if pipe_cancelled(&std::io::stdin()) {
+        PARENT_GONE.store(true, Ordering::Release);
+        return;
+    }
+    watch_pipe(std::io::stdin, &PARENT_GONE);
+}
+
+fn watch_pipe<R: std::io::Read>(
+    input: impl FnOnce() -> R + Send + 'static,
+    gone: &'static AtomicBool,
+) {
+    if std::thread::Builder::new()
+        .spawn(move || {
+            let _ = input().read(&mut [0]);
+            gone.store(true, Ordering::Release);
+        })
+        .is_err()
+    {
+        gone.store(true, Ordering::Release);
+    }
 }
 
 #[cfg(windows)]
@@ -77,12 +109,11 @@ pub(crate) fn promote(worker: &std::thread::JoinHandle<()>) {
 /// shared with the profile compiles that hold first pages, so it must never
 /// stay lowered.
 pub(crate) fn in_background<T>(
-    #[cfg(windows)] stop: &Arc<AtomicBool>,
     #[cfg(windows)] lowering: &AtomicBool,
     work: impl FnOnce() -> T,
 ) -> T {
     #[cfg(windows)]
-    STOP.with_borrow_mut(|current| *current = Some(stop.clone()));
+    BACKGROUND.set(true);
     // Pair this transition with shutdown's final promotion. It must see
     // either a worker entering SetThreadPriority or one that saw stop.
     #[cfg(windows)]
@@ -172,7 +203,7 @@ impl Drop for Lowered {
             // SAFETY: the pseudo-handle names the calling thread.
             let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL) };
         }
-        STOP.with_borrow_mut(|current| *current = None);
+        BACKGROUND.set(false);
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -186,6 +217,29 @@ fn closing_the_compile_pipe_cancels_without_another_write() {
     assert!(!pipe_cancelled(&reader));
     drop(writer);
     assert!(pipe_cancelled(&reader));
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn parent_watcher_stops_on_eof_or_unexpected_input() {
+    use std::io::Write;
+    static EOF: AtomicBool = AtomicBool::new(false);
+    static EXTRA: AtomicBool = AtomicBool::new(false);
+    for (gone, extra) in [(&EOF, false), (&EXTRA, true)] {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        watch_pipe(move || reader, gone);
+        assert!(!gone.load(Ordering::Acquire));
+        if extra {
+            writer.write_all(b"!").unwrap();
+        } else {
+            drop(writer);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !gone.load(Ordering::Acquire) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

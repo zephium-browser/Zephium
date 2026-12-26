@@ -34,6 +34,11 @@ pub struct Bars {
     pub scale: Scale,
 }
 
+/// Figures stand under each other here, each as wide as the widest.
+fn evened(value: &str) -> String {
+    value.replace(|c: char| c.is_ascii_digit(), "0")
+}
+
 const ROW: f32 = 34.;
 const THICK: f32 = 10.;
 
@@ -50,8 +55,11 @@ impl RenderOnce for Bars {
             .iter()
             .map(|b| super::wide(&b.name, text::label(), cx));
         let names = names.fold(72f32, f32::max).min(220.).ceil() + 1.;
-        let values = self.bars.iter().map(|b| b.value.chars().count()).max();
-        let values = (values.unwrap_or(0) as f32 * 7.6).clamp(44., 130.);
+        let values = self
+            .bars
+            .iter()
+            .map(|b| super::wide(&evened(&b.value), text::label(), cx));
+        let values = values.fold(43f32, f32::max).min(180.).ceil() + 1.;
         let any = self.bars.iter().any(|b| b.picked);
         let trace = self.trace;
         div()

@@ -1,6 +1,6 @@
 # Product principles
 
-Zephium is a native Rust browser with a Tauri + Svelte interface. Windows and
+Zephium is a native Rust browser with a GPUI interface. Windows and
 macOS have equal support priority. Linux is not supported.
 
 ## Contribution scope

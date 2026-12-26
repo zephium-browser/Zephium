@@ -55,6 +55,7 @@ pub fn out_of_sight(doc_width: f32, window: &Window) -> Live {
     Live {
         bounds: Bounds::new(corner, size(wide, wide * NEEDED_HIGH)),
         clip: Bounds::new(corner, point),
+        within: None,
         radius: 0.,
         foot: false,
         scale: 1.,
@@ -124,8 +125,12 @@ pub struct Board {
     pub look: Look,
     /// Width a page is laid out at: the open card's width.
     pub doc_width: f32,
+    /// A page that is laid out for its own place on the canvas instead.
+    pub seated: Option<(CardId, f32)>,
     /// Centre of the canvas, in window pixels.
     pub center: gpui::Point<Pixels>,
+    /// As much of the canvas as the sidebar leaves free.
+    pub seen: crate::pages::Canvas,
     /// The card filling the view, once it has arrived.
     pub open: Option<CardId>,
     /// The destination of a page opening from the canvas, even before it enters the window.
@@ -142,6 +147,9 @@ pub struct Board {
     pub highest: Option<(CardId, f32)>,
     pub reduce_motion: bool,
     pub icons: super::icons::Icons,
+    /// Installed extensions by their id, which is also the site of their
+    /// own pages.
+    pub extensions: HashMap<String, Extension>,
     /// Cards a running workflow is using, with what it is doing there.
     pub runs: HashMap<CardId, (super::flow::RunState, gpui::SharedString)>,
     /// The page a run needs. It stays live wherever the view goes.
@@ -154,11 +162,34 @@ pub struct Board {
     pub beside: Option<Beside>,
     /// How the first of them is laid out while they are on their way.
     pub first_laid: Option<FirstLaid>,
+    /// Where words stand on the ground itself, which has no dots there.
+    pub clear: Option<Rect>,
     /// Live pages that reach beyond the canvas, from back to front.
     beyond: Vec<AnyElement>,
 }
 
+/// What a page that belongs to an extension goes by.
+pub struct Extension {
+    pub name: SharedString,
+    pub icon: Option<std::sync::Arc<gpui::RenderImage>>,
+}
+
 impl Board {
+    /// The words for a site: an extension's name, or the site itself.
+    pub fn site_words(&self, site: &str) -> SharedString {
+        match self.extensions.get(site) {
+            Some(own) => own.name.clone(),
+            None if site.len() == 32 && !site.contains('.') => "Extension".into(),
+            None => site.to_owned().into(),
+        }
+    }
+
+    /// How wide a page on the canvas is laid out before it is made smaller.
+    pub(super) fn width_of(&self, card: CardId) -> f32 {
+        let seated = self.seated.filter(|(id, _)| *id == card);
+        seated.map_or(self.doc_width, |(_, wide)| wide)
+    }
+
     /// A card in the hand uses the canvas face without attaching a live page.
     pub(super) fn lifted(
         &self,
@@ -195,7 +226,9 @@ impl Board {
             media: Media::default(),
             look,
             doc_width: 1000.,
+            seated: None,
             center: point(px(600.), px(400.)),
+            seen: crate::pages::Canvas::default(),
             open: None,
             opening: None,
             reveals: HashMap::new(),
@@ -206,6 +239,7 @@ impl Board {
             highest: None,
             reduce_motion: false,
             icons: Default::default(),
+            extensions: HashMap::new(),
             runs: HashMap::new(),
             watches: HashMap::new(),
             needed: None,
@@ -214,6 +248,7 @@ impl Board {
             tiles: Vec::new(),
             beside: None,
             first_laid: None,
+            clear: None,
             beyond: Vec::new(),
         }
     }
@@ -224,18 +259,20 @@ impl Board {
         id: CardId,
         site: Option<&str>,
     ) -> Option<std::sync::Arc<gpui::RenderImage>> {
-        let icon = self
-            .media
-            .icon(id, site)
+        let own = site.and_then(|s| self.extensions.get(s));
+        let icon = own
+            .and_then(|own| own.icon.clone())
+            .or_else(|| self.media.icon(id, site))
             .or_else(|| site.and_then(|s| self.icons.bundled(s)))?;
         Some(self.icons.tune(icon, self.look.is_dark()))
     }
 
     /// A site's icon, tuned to show on this appearance.
     pub fn site_icon(&self, site: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
-        let icon = self
-            .media
-            .site_icon(site)
+        let own = self.extensions.get(site);
+        let icon = own
+            .and_then(|own| own.icon.clone())
+            .or_else(|| self.media.site_icon(site))
             .or_else(|| self.icons.bundled(site))?;
         Some(self.icons.tune(icon, self.look.is_dark()))
     }
@@ -320,7 +357,7 @@ impl Cards for Painter {
             _ if board.reveals.contains_key(&id) => STILL_READABLE,
             _ => READABLE,
         };
-        (slot.size.x / board.doc_width >= least).then_some(slot)
+        (slot.size.x / board.width_of(id) >= least).then_some(slot)
     }
 
     fn ground(
@@ -333,9 +370,21 @@ impl Cards for Painter {
     ) -> bool {
         let look = cx.look();
         let corner = radius::well();
-        window.paint_quad(gpui::fill(area, look.tone.well).corner_radii(corner));
         let pan = point(px(origin.x), px(origin.y)) - area.origin;
+        #[cfg(feature = "measure")]
+        if super::measure::material_ground(area, pan, zoom, window, cx) {
+            return true;
+        }
+        window.paint_quad(gpui::fill(area, look.tone.well).corner_radii(corner));
         paint_dots(area, pan, zoom, window, cx);
+        if let Some(clear) = self.board.borrow().clear {
+            let at = Rect {
+                origin: clear.origin.scaled(zoom) + origin,
+                size: clear.size.scaled(zoom),
+            };
+            let at = bounds(at).intersect(&area);
+            window.paint_quad(gpui::fill(at, look.tone.well));
+        }
         true
     }
 
@@ -345,6 +394,11 @@ impl Cards for Painter {
 
     fn in_use(&self, card: Id) -> bool {
         self.board.borrow().in_use == Some(card.into())
+    }
+
+    fn interactive(&self, card: Id) -> bool {
+        let id = CardId::from(card);
+        self.live.borrow().contains_key(&id) && self.board.borrow().reveals.contains_key(&id)
     }
 
     fn pressed(&mut self) {
@@ -414,7 +468,12 @@ impl Cards for Painter {
         let spare = |p: &PagePlacement| Some(CardId::from(p.id)) != needed;
         chosen.sort_by(|a, b| {
             let order = distance(a).total_cmp(&distance(b));
-            spare(a).cmp(&spare(b)).then(order)
+            spare(a)
+                .cmp(&spare(b))
+                .then_with(|| {
+                    (Some(b.id.into()) == board.in_use).cmp(&(Some(a.id.into()) == board.in_use))
+                })
+                .then(order)
         });
         // A page nobody sees takes one of the places.
         let unseen = needed.filter(|_| {
@@ -476,7 +535,7 @@ impl Cards for Painter {
             let scale = if second {
                 1.
             } else {
-                (f32::from(at.size.width) / board.doc_width).clamp(0.05, 1.)
+                (f32::from(at.size.width) / board.width_of(id)).clamp(0.05, 1.)
             };
             if pages.start(id, at, scale) {
                 wanted.push(id);
@@ -515,7 +574,7 @@ impl Cards for Painter {
             };
             let scale = match entered {
                 Some(_) => 1.,
-                None => (p.bounds.size.x / board.doc_width).clamp(0.05, 1.),
+                None => (p.bounds.size.x / board.width_of(id)).clamp(0.05, 1.),
             };
             let high = match board.highest {
                 Some((on, high)) if on == id && entered.is_some() => high,
@@ -545,6 +604,7 @@ impl Cards for Painter {
             let place = Live {
                 bounds: slot,
                 clip,
+                within: Some(board.seen),
                 radius: entered.map_or(0., |e| e.corner),
                 foot: entered.is_some(),
                 scale,
@@ -663,7 +723,8 @@ impl Cards for Painter {
         };
         let live = |window: &mut Window, cx: &mut App| {
             let Some(layers) = self.live.borrow_mut().remove(&id) else {
-                return false;
+                // Between pages in a grid only ground shows, no picture.
+                return !board.tiles.is_empty();
             };
             for mut layer in layers {
                 layer.paint(window, cx);

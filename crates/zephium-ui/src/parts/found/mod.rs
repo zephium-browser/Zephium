@@ -5,29 +5,41 @@
 //! out before anything on it is drawn, and fills whatever place it is given.
 
 mod cable;
-mod entry;
-mod figures;
-mod goods;
-mod needs;
+mod course;
+mod facts;
+mod fit;
+mod held;
+mod order;
 mod picture;
-mod subject;
+mod sheet;
+mod spans;
+mod things;
+mod versus;
 
 pub use cable::{cables, paint_cable, Cable};
-pub use entry::{Film, Line, Past, Plate, Remark, Shelf, View, ViewKind};
-pub use figures::{Paper, Series};
-pub use goods::{Offer, Product};
-pub use needs::{Budget, Choice, Needs};
+pub use course::{Course, Moment};
+pub use facts::{Fact, Facts, Source};
+pub use fit::{fit, fit_line, fit_told};
+pub use held::{Held, HeldName};
+pub use order::Order;
 pub use picture::{ground_for, Pane, Still};
-pub use subject::{PartRow, SubjectCard};
-
-use gpui::{
-    div, px, App, Div, Hsla, IntoElement, ParentElement, Pixels, RenderImage, SharedString, Styled,
-    TextRun, WindowTextSystem,
+pub use sheet::{
+    heading, width, ClipRow, Foot, Head, PageRow, Shelf, Short, Shot, Strip, Told, MARGIN,
 };
+pub use spans::Span;
+pub use things::{Mark, PageCard, Way, Whose};
+pub use versus::{Party, Versus, VersusRow};
+
 use std::sync::Arc;
 
+use gpui::{
+    div, px, App, Div, Hsla, ParentElement, Pixels, RenderImage, SharedString, Styled, TextRun,
+    WindowTextSystem,
+};
+
 use super::Typed as _;
-use crate::tokens::{radius, space, text, Look, Step};
+use crate::material::{Lit as _, Reach, Relief};
+use crate::tokens::{text, Depth, Look, Step};
 
 /// How large the canvas is drawn. 1 is its natural size.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,7 +54,7 @@ impl Scale {
     }
     pub fn step(self, step: Step) -> Step {
         Step {
-            size: (self.of(step.size) * 2.).round() / 2.,
+            size: crate::tokens::canvas_text_size(self.of(step.size)),
             line: self.of(step.line),
             weight: step.weight,
         }
@@ -95,7 +107,12 @@ pub fn lines(words: &str, step: Step, width: f32, most: usize, cx: &App) -> usiz
     {
         return 1;
     }
-    // Shaped as it is drawn, so a line that just fits is not counted as two.
+    (shaped(words, step, width, cx).len() + 1).min(most)
+}
+
+/// Where each line of `words` after the first begins, shaped as it is drawn,
+/// so a line that just fits is not counted as two.
+fn shaped(words: &str, step: Step, width: f32, cx: &App) -> Vec<usize> {
     let run = TextRun {
         len: words.len(),
         font: step.font(),
@@ -111,78 +128,67 @@ pub fn lines(words: &str, step: Step, width: f32, most: usize, cx: &App) -> usiz
         Some(px(width)),
         None,
     );
-    let count = shaped.map_or(1, |lines| {
-        lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum()
-    });
-    count.min(most)
+    let mut out = Vec::new();
+    let mut from = 0;
+    for line in shaped.iter().flatten() {
+        if from > 0 {
+            out.push(from);
+        }
+        let runs = &line.unwrapped_layout.runs;
+        let begins = line.wrap_boundaries().iter();
+        out.extend(begins.map(|at| from + runs[at.run_ix].glyphs[at.glyph_ix].index));
+        from += line.len() + 1;
+    }
+    out
 }
 
 fn high(step: Step, lines: usize) -> f32 {
     f32::from(step.line) * lines as f32
 }
 
-/// Where something comes from, with its mark, and what else is worth a word.
-#[derive(Clone, Default)]
-pub struct Source {
-    pub icon: Option<Arc<RenderImage>>,
-    pub name: SharedString,
-    /// Such as a date.
-    pub end: SharedString,
-}
-
-impl Source {
-    fn is_empty(&self) -> bool {
-        self.name.is_empty() && self.end.is_empty()
-    }
-
-    fn draw(self, look: &Look, scale: Scale) -> Div {
-        let words = match (self.name.is_empty(), self.end.is_empty()) {
-            (false, false) => format!("{}  ·  {}", self.name, self.end).into(),
-            (true, _) => self.end,
-            (_, true) => self.name,
-        };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(scale.of(space::s6()))
-            .children(self.icon.map(|icon| mark(icon, scale)))
-            .child(say(words, text::small(), 1, look.ink.tertiary, scale).flex_1())
-    }
-}
-
-/// The side of a site's mark here.
-const MARK: f32 = 13.;
-
-fn mark(icon: Arc<RenderImage>, scale: Scale) -> impl IntoElement {
-    gpui::img(icon)
-        .flex_none()
-        .size(scale.at(MARK))
-        .rounded(scale.of(radius::mark() * 0.6))
-}
-
-/// The name over what hangs together on the map.
-pub fn heading(name: &'static str, count: Option<usize>, look: &Look, scale: Scale) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(scale.of(space::s6()))
-        .child(say(name, text::label(), 1, look.ink.secondary, scale))
-        .children(
-            count.map(|n| say(n.to_string(), text::label(), 1, look.ink.tertiary, scale).figures()),
-        )
-}
-
-/// Unfolds the rest of an arm, or folds it again.
-pub fn more(words: impl Into<SharedString>, lit: bool, look: &Look, scale: Scale) -> Div {
-    let ink = if lit {
-        look.ink.primary
-    } else {
-        look.ink.tertiary
-    };
+/// A piece that lies on the canvas, lifted a little.
+pub(crate) fn lifted(corner: Pixels, look: &Look) -> Div {
     div()
         .size_full()
+        .bg(look.tone.raised)
+        .shadow(look.shadow(Depth::Control))
+        .lit(corner, look.edge(Relief::Raised, Reach::Control))
+}
+
+/// A site's own mark, or the first letter of its name.
+pub fn site_mark(
+    icon: Option<Arc<RenderImage>>,
+    site: &str,
+    side: f32,
+    look: &Look,
+    scale: Scale,
+) -> Div {
+    let at = scale.at(side);
+    let corner = at * 0.24;
+    let place = div()
         .flex()
+        .flex_none()
         .items_center()
-        .child(say(words, text::small(), 1, ink, scale))
+        .justify_center()
+        .size(at)
+        .rounded(corner);
+    match icon {
+        Some(icon) => place.child(gpui::img(icon).size(at).rounded(corner)),
+        None => {
+            let letter: String = site
+                .chars()
+                .find(|c| c.is_alphanumeric())
+                .map(|c| c.to_uppercase().collect())
+                .unwrap_or_default();
+            place.bg(look.fill.quiet_on).child(
+                div()
+                    .font_family(text::family())
+                    .text_size((at * 0.64 * 2.).round() / 2.)
+                    .line_height(at)
+                    .font_weight(gpui::FontWeight(text::label().weight))
+                    .text_color(look.ink.secondary)
+                    .child(letter),
+            )
+        }
+    }
 }

@@ -6,6 +6,7 @@ use zephium_core::resources::{DocumentNode, NoteDocument, ResourceContent, Resou
 pub enum CanvasEdit {
     FileNote(ResourceId, String, bool),
     Planner(PlannerEdit),
+    Drive(Drive),
     Intent(Intent),
     App(AppAction),
     SidebarScroll(u32),
@@ -18,6 +19,8 @@ pub enum CanvasEdit {
     },
     KeepAnswer(CardId, bool),
     KeepNote(CardId, String),
+    /// Two searches stand beside each other, as these are from the left.
+    Compare([CardId; 2], bool),
     SuggestName(String),
     OpenAddress {
         url: String,
@@ -27,6 +30,8 @@ pub enum CanvasEdit {
     FinishSearch {
         card: CardId,
         opened: Revision,
+        /// What the search is called now that it is known what it found.
+        title: String,
         results: String,
     },
     ClaimWorkflow {
@@ -63,6 +68,7 @@ pub enum CanvasEdit {
     RemovePrivate(Vec<CardId>),
     Place(Vec<(CardId, Bounds)>),
     Undo,
+    BringBack(Vec<CardId>),
     Leave,
     Enter {
         leaving: Option<WorkspaceId>,
@@ -72,6 +78,10 @@ pub enum CanvasEdit {
         note: Option<ResourceId>,
         text: String,
     },
+    /// Direct typing in a note already open on the canvas.
+    TypedNote(ResourceId, String),
+    /// A note an agent put there, originating from that agent's card.
+    NoteBy(CardId, String),
     Reorder {
         workspace: WorkspaceId,
         to: usize,
@@ -87,7 +97,7 @@ impl CanvasEdit {
     pub(super) fn metadata(&self, scope: Scope) -> Option<String> {
         match self {
             Self::Intent(intent) => edits::metadata(scope, intent),
-            Self::FileNote(id, ..) | Self::Note { note: Some(id), .. } => {
+            Self::TypedNote(id, _) | Self::FileNote(id, ..) | Self::Note { note: Some(id), .. } => {
                 Some(format!("note:{id}"))
             }
             Self::Reorder { .. } => Some(format!("order:{}", scope.space)),
@@ -98,7 +108,11 @@ impl CanvasEdit {
     pub(super) fn conflicts(&self, db: &Connection, scope: Scope, base: Revision) -> Result<bool> {
         if matches!(
             self,
-            Self::Leave | Self::LoadRun { .. } | Self::SaveRun { .. } | Self::AnonymousPages(_)
+            Self::Drive(_)
+                | Self::Leave
+                | Self::LoadRun { .. }
+                | Self::SaveRun { .. }
+                | Self::AnonymousPages(_)
         ) {
             return Ok(false);
         }
@@ -118,6 +132,7 @@ impl CanvasEdit {
             Self::OrderSpace(..)
                 | Self::RestoreSpace(_)
                 | Self::Undo
+                | Self::BringBack(_)
                 | Self::App(_)
                 | Self::ReorderRows(..)
                 | Self::RenameRow(..)
@@ -156,7 +171,12 @@ impl CanvasEdit {
         if edits::conflicts(db, scope, base, &Intent::Enter)? {
             return Ok(true);
         }
-        match self.metadata(scope) {
+        // Typing can supersede an automatic change but never another editor.
+        let key = match self {
+            Self::TypedNote(..) => self.metadata(scope).map(|key| format!("typing:{key}")),
+            _ => self.metadata(scope),
+        };
+        match key {
             Some(key) => db
                 .prepare_cached("SELECT 1 FROM edit_revisions WHERE key=?1 AND changed>?2")?
                 .exists(params![key, base]),
@@ -167,19 +187,51 @@ impl CanvasEdit {
 
 /// A close belongs to the exact placement revision in the bounded undo log.
 /// Start with the log so a bulk close is decoded once, not once per placement.
-pub(super) fn closed(db: &Connection, w: WorkspaceId) -> Result<Vec<(CardId, Revision, String)>> {
+pub(super) fn closed(db: &Connection, w: WorkspaceId) -> Result<Vec<ClosedPage>> {
+    closed_up_to(db, w, 32)
+}
+
+pub(super) fn closed_up_to(db: &Connection, w: WorkspaceId, most: i64) -> Result<Vec<ClosedPage>> {
     db.prepare_cached(
-        "SELECT c.id,u.revision,substr(coalesce(nullif(c.title,''),nullif(p.title,''),p.url),1,256)
+        "SELECT c.id,u.revision,substr(coalesce(nullif(c.title,''),nullif(p.title,''),p.url),1,256),p.url,u.at
          FROM canvas_undo u CROSS JOIN json_each(u.step,'$.Removed') j
          CROSS JOIN placements a ON a.workspace=u.workspace AND a.card=j.value AND a.changed=u.revision
          JOIN cards c ON c.id=a.card JOIN pages p ON p.id=(c.kind ->> '$.Page')
          WHERE u.workspace=?1 AND a.removed=1 AND p.anonymous=0
-         ORDER BY u.revision DESC,j.key DESC LIMIT 32",
+         ORDER BY u.revision DESC,j.key DESC LIMIT ?2",
     )?
-    .query_map([w.to_string()], |r| {
-        Ok((parse(r.get(0)?)?, r.get(1)?, r.get(2)?))
+    .query_map(params![w.to_string(), most], |r| {
+        Ok(ClosedPage {
+            card: parse(r.get(0)?)?,
+            revision: r.get(1)?,
+            title: r.get(2)?,
+            url: r.get(3)?,
+            at: Some(r.get(4)?).filter(|at| *at > 0),
+        })
     })?
     .collect()
+}
+
+/// A removal can be undone for what is left of it.
+pub(super) fn rewrite(
+    db: &Connection,
+    w: WorkspaceId,
+    revision: Revision,
+    left: Vec<CardId>,
+) -> Result<()> {
+    let key = w.to_string();
+    if left.is_empty() {
+        db.execute(
+            "DELETE FROM canvas_undo WHERE workspace=?1 AND revision=?2",
+            params![key, revision],
+        )?;
+    } else {
+        db.execute(
+            "UPDATE canvas_undo SET step=?3 WHERE workspace=?1 AND revision=?2",
+            params![key, revision, json(&Step::Removed(left))?],
+        )?;
+    }
+    Ok(())
 }
 
 impl ProductStore {
@@ -217,19 +269,29 @@ pub(super) enum Step {
 impl Edit<'_> {
     pub(super) fn remember(&self, w: WorkspaceId, step: Step) -> Result<()> {
         self.db.execute(
-            "INSERT INTO canvas_undo VALUES(?1,?2,?3)",
+            "INSERT INTO canvas_undo(workspace,revision,step,at) VALUES(?1,?2,?3,unixepoch())",
             params![w.to_string(), self.next, json(&step)?],
         )?;
-        self.db.execute("DELETE FROM canvas_undo WHERE workspace=?1 AND revision <=
-            (SELECT revision FROM canvas_undo WHERE workspace=?1 ORDER BY revision DESC LIMIT 1 OFFSET 64)",[w.to_string()])?;
+        // A kept card can open in another workspace. Its undo belongs to
+        // the source, so expire the supporting rows by revision alone.
+        let expired = self.db.prepare_cached(
+            "DELETE FROM canvas_undo WHERE workspace=?1 AND revision <=
+            (SELECT revision FROM canvas_undo WHERE workspace=?1 ORDER BY revision DESC LIMIT 1 OFFSET 64)
+            RETURNING revision",
+        )?.query_map([w.to_string()], |row| row.get::<_, Revision>(0))?.collect::<Result<Vec<_>>>()?;
+        for revision in expired {
+            self.db
+                .execute("DELETE FROM opened_cards WHERE revision=?1", [revision])?;
+        }
         Ok(())
     }
 
-    fn undo(&mut self, w: WorkspaceId) -> Result<()> {
+    /// The last step, or the last one that is exactly `step`.
+    fn undo(&mut self, w: WorkspaceId, step: Option<String>) -> Result<()> {
         let key = w.to_string();
         let db = self.db;
-        let row:Option<(i64,Step)>=db.query_row("SELECT revision,step FROM canvas_undo WHERE workspace=?1 ORDER BY revision DESC LIMIT 1",
-            [&key], |r|Ok((r.get(0)?,decode(r.get_ref(1)?.as_str()?)?))).optional()?;
+        let row:Option<(i64,Step)>=db.query_row("SELECT revision,step FROM canvas_undo WHERE workspace=?1 AND (?2 IS NULL OR step=?2) ORDER BY revision DESC LIMIT 1",
+            params![key, step], |r|Ok((r.get(0)?,decode(r.get_ref(1)?.as_str()?)?))).optional()?;
         let Some((revision, step)) = row else {
             return Ok(());
         };
@@ -456,6 +518,7 @@ impl Edit<'_> {
                 found(db.execute("UPDATE placements SET opened=1 WHERE workspace=?1 AND card=?2 AND removed=0",params![w.to_string(),id.to_string()])?==1)?;
                 Ok(())
             }
+            CanvasEdit::Drive(action) => self.drive(action),
             CanvasEdit::Planner(action) => self.plan(action),
             CanvasEdit::App(action) => self.app(w, action),
             CanvasEdit::KeepAnswer(card, kept) => self.keep_answer(w, card, kept, true),
@@ -483,8 +546,10 @@ impl Edit<'_> {
             CanvasEdit::FinishSearch {
                 card,
                 opened,
+                title,
                 results,
             } => {
+                require(bounded(&title, 2048))?;
                 let body = zephium_core::work::desk::DeskSearchBody::new(results)
                     .map_err(|_| DbError::InvalidQuery)?;
                 let kind: CardKind = db.query_row(
@@ -507,6 +572,23 @@ impl Edit<'_> {
                         "UPDATE searches SET results=?2 WHERE results IS NULL AND id=?1",
                         params![search.to_string(), body.as_str()],
                     )? == 1,
+                )?;
+                let query: String = db.query_row(
+                    "SELECT query FROM searches WHERE id=?1",
+                    [search.to_string()],
+                    |r| r.get(0),
+                )?;
+                // What had to be asked a second time is called the same, and
+                // so is what was named after the bare words meanwhile.
+                db.execute(
+                    "UPDATE cards SET title=?2 WHERE id=?1 OR title=?3
+                    AND kind ->> '$.Search' IS NOT NULL AND id IN (
+                        SELECT card FROM placements WHERE workspace=?4 AND removed=0)",
+                    params![card.to_string(), title, query, w.to_string()],
+                )?;
+                db.execute(
+                    "UPDATE workspaces SET name=?2 WHERE id=?1 AND name=?3",
+                    params![w.to_string(), title, query],
                 )?;
                 self.refresh(card)
             }
@@ -593,7 +675,7 @@ impl Edit<'_> {
                 found(
                     closed(db, w)?
                         .iter()
-                        .any(|(card, rev, _)| (*card, *rev) == (id, revision)),
+                        .any(|page| (page.card, page.revision) == (id, revision)),
                 )?;
                 let key = w.to_string();
                 let step: Step = db.query_row(
@@ -605,17 +687,7 @@ impl Edit<'_> {
                     return Err(DbError::InvalidQuery);
                 };
                 ids.retain(|card| *card != id);
-                if ids.is_empty() {
-                    db.execute(
-                        "DELETE FROM canvas_undo WHERE workspace=?1 AND revision=?2",
-                        params![key, revision],
-                    )?;
-                } else {
-                    db.execute(
-                        "UPDATE canvas_undo SET step=?3 WHERE workspace=?1 AND revision=?2",
-                        params![key, revision, json(&Step::Removed(ids))?],
-                    )?;
-                }
+                rewrite(db, w, revision, ids)?;
                 db.execute(
                     "UPDATE placements SET opened=0 WHERE workspace=?1 AND card=?2",
                     params![key, id.to_string()],
@@ -657,7 +729,11 @@ impl Edit<'_> {
                 }
                 self.remember(w, Step::Moved(before))
             }
-            CanvasEdit::Undo => self.undo(w),
+            CanvasEdit::Undo => self.undo(w, None),
+            CanvasEdit::BringBack(ids) => {
+                let step = json(&Step::Removed(ids))?;
+                self.undo(w, Some(step))
+            }
             CanvasEdit::Leave => self.leave(w),
             CanvasEdit::Enter { sidebar, leaving } => {
                 if let Some(previous) = leaving.filter(|id| *id != w) {
@@ -741,11 +817,29 @@ impl Edit<'_> {
                 }
                 Ok(())
             }
+            CanvasEdit::TypedNote(id, text) => self.note(w, Some(id), text, None, Origin::Field),
             CanvasEdit::Note { note, text } => self.note(w, note, text, None, Origin::Field),
+            CanvasEdit::NoteBy(agent, text) => self.note(w, None, text, None, Origin::Agent(agent)),
+            // A search may have changed since it was seen: that it found more
+            // is no reason to take the two apart again.
+            CanvasEdit::Compare([from, to], on) => {
+                for card in [from, to] {
+                    let card = canvas::card(self.db, w, card)?;
+                    require(card.is_some_and(|c| matches!(c.kind, CardKind::Search(_))))?;
+                }
+                let edit = match on {
+                    true => "INSERT OR IGNORE INTO connections VALUES(?1,?2)",
+                    false => "DELETE FROM connections WHERE source=?1 AND target=?2",
+                };
+                self.db
+                    .execute(edit, params![from.to_string(), to.to_string()])?;
+                self.refresh(from)
+            }
             CanvasEdit::KeepNote(answer, text) => {
                 require(
-                    canvas::card(self.db, w, answer)?
-                        .is_some_and(|c| matches!(c.kind, CardKind::Answer(_))),
+                    canvas::card(self.db, w, answer)?.is_some_and(|c| {
+                        matches!(c.kind, CardKind::Answer(_) | CardKind::Search(_))
+                    }),
                 )?;
                 // Two presses before the first save returns keep just one note.
                 if self.db.query_row("SELECT EXISTS(SELECT 1 FROM placements p JOIN cards c ON p.card=c.id
@@ -829,6 +923,7 @@ impl Edit<'_> {
             .lines()
             .find(|line| !line.trim().is_empty())
             .unwrap_or("Note")
+            .trim_start_matches('#')
             .trim()
             .chars()
             .take(100)
@@ -1088,7 +1183,7 @@ impl ProductEdit<'_> {
         }
         if position.scroll < 0
             || !zephium_core::zoom::valid_percent(position.zoom_percent)
-            || !valid_url(url)
+            || !valid_page(url)
         {
             return Err(Error::Invalid);
         }

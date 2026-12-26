@@ -10,6 +10,7 @@ use zephium_core::product::*;
 mod canvas;
 mod edits;
 mod home;
+mod library;
 mod migrate;
 mod records;
 pub use records::{ProductEdit, RecordRows, RecordTable};
@@ -19,10 +20,22 @@ mod tasks;
 #[cfg(test)]
 mod tests;
 mod window;
+mod work;
 mod workflows;
 pub use window::CanvasEdit;
 
+/// Monotonic boundaries of one successful writer transaction.
+#[cfg(feature = "measure")]
+#[derive(Debug, Clone, Copy)]
+pub struct WriteTiming {
+    pub begin: std::time::Instant,
+    pub committing: std::time::Instant,
+    pub committed: std::time::Instant,
+}
+
 pub struct ProductStore {
+    #[cfg(feature = "measure")]
+    write_timing: Option<WriteTiming>,
     db: Connection,
     profile: ProfileId,
     media: crate::MediaStore,
@@ -115,6 +128,20 @@ impl ProductStore {
         drop(check);
         let db = filesystem::open_database(&path).map_err(error)?;
         filesystem::configure(&db).map_err(error)?;
+        #[cfg(feature = "measure")]
+        {
+            // Validate this connection once, outside the timed path. A private
+            // in-memory store takes a separate path and never reports timings.
+            let mode: String = db
+                .pragma_query_value(None, "journal_mode", |r| r.get(0))
+                .map_err(error)?;
+            let sync: i64 = db
+                .pragma_query_value(None, "synchronous", |r| r.get(0))
+                .map_err(error)?;
+            if !mode.eq_ignore_ascii_case("wal") || sync != 2 {
+                return Err(Error::Unavailable);
+            }
+        }
         crate::migrations::verify_product(&db).map_err(error)?;
         revision(&db, profile).map_err(error)?;
         Self::upgrade(db, profile, root, Some(lock), existing)
@@ -173,7 +200,7 @@ impl ProductStore {
         let version = db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .map_err(error)?;
-        if version < 68 {
+        if version < crate::migrations::LATEST {
             let backup = existing
                 .then(|| migrate::verified_copy(&db, root, profile))
                 .transpose()
@@ -192,6 +219,8 @@ impl ProductStore {
             drop(backup);
         }
         Ok(Self {
+            #[cfg(feature = "measure")]
+            write_timing: None,
             db,
             profile,
             media: crate::MediaStore::new(root.join("media")),
@@ -257,7 +286,7 @@ fn read(
                 [id.to_string()],
                 |r| {
                     let url: String = r.get(0)?;
-                    require(valid_url(&url))?;
+                    require(valid_page(&url))?;
                     Ok(View::Page {
                         url,
                         title: r.get(1)?,
@@ -389,11 +418,20 @@ impl ProductEdit<'_> {
             workspace: None,
             changes: vec![],
         };
+        let typing = matches!(intent, CanvasEdit::TypedNote(..) | CanvasEdit::FileNote(..));
         let metadata = intent.metadata(scope);
         let scroll = matches!(intent, CanvasEdit::SidebarScroll(_));
         edit.record_window_edit(intent).map_err(error)?;
+        edit.remember_work().map_err(error)?;
         // Scrolling changes the home projection but never edits the space's name.
-        if !scroll {
+        if !scroll && !edit.changes.is_empty() {
+            if typing && let Some(key) = &metadata {
+                tx.execute(
+                    "INSERT OR REPLACE INTO edit_revisions VALUES(?1,?2)",
+                    params![format!("typing:{key}"), next],
+                )
+                .map_err(error)?;
+            }
             edits::record(tx, next, metadata, &edit.changes).map_err(error)?;
         }
         let workspace = edit.workspace;

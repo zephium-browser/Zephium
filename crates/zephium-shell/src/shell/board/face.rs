@@ -31,6 +31,8 @@ fn least_line() -> Pixels {
 }
 /// The least a card measures, in heights of its name, to show one.
 const NAMED: (f32, f32) = (3.2, 2.6);
+/// The same in heights of the line with it. A smaller page is all picture.
+const BODY: f32 = 3.5;
 /// The most lines of a note that are drawn from afar.
 const LINES: usize = 6;
 
@@ -118,7 +120,9 @@ impl Plan {
     pub(super) fn at(at: Bounds<Pixels>, near: f32, open: f32, pixel: f32) -> Self {
         let at = whole(at, pixel);
         let least = size::badge();
-        let named = at.size.width > least * NAMED.0 && at.size.height > least * NAMED.1;
+        let named = at.size.width > least * NAMED.0
+            && at.size.height > least * NAMED.1
+            && at.size.height > card::head() * near * BODY;
         let rim = card::frame() * near;
         let head = if named {
             (card::head() * near).max(least)
@@ -327,6 +331,11 @@ fn note(plan: &Plan, face: &Face, look: &Look, window: &mut Window, cx: &mut App
         text::reading()
     };
     let size = plan.text(title);
+    // At overview scale even the first line can fall outside the card.
+    // Avoid measuring a title that cannot fit or painting over the next row.
+    if room < size || plan.card.top() + pad + title.line * (size / title.size) > foot {
+        return;
+    }
     let mut y = plan.card.top() + pad + title.line * (size / title.size) / 2.;
     Words {
         words: face.title.clone(),
@@ -568,7 +577,10 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
                         .text_color(look.ink.secondary)
                         .child(words.clone()),
                 )
-                .child(RunMark::new(state).size(plan.mark()))
+                .child(crate::shell::creature::works(
+                    state,
+                    plan.mark() * (size::icon_l() / size::icon_m()),
+                ))
         }));
     Some(div().id("over").size_full().child(line).into_any_element())
 }
@@ -717,7 +729,7 @@ fn task_face(
     let state = match pin.state {
         TaskState::Inbox | TaskState::Ready => "",
         TaskState::Done => "Done",
-        TaskState::Cancelled => "Removed",
+        TaskState::Cancelled => "Won’t do",
         TaskState::Running => "Working",
         TaskState::NeedsYou => "Needs you",
         TaskState::Waiting => "Waiting",

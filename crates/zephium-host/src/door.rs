@@ -79,6 +79,10 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         Ask::ReorderRow { card, after } => {
             c.outline.contains(card) && after.is_none_or(|id| c.outline.contains(&id))
         }
+        Ask::Compare(cards, _) => cards
+            .iter()
+            .all(|id| has(id) && c.searches.contains_key(id)),
+        Ask::KeepNote(id, _) if c.searches.contains_key(id) => has(id),
         Ask::KeepAnswer(id, _) | Ask::KeepNote(id, _) => c
             .run_cards
             .get(id)
@@ -132,7 +136,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
                     .any(|v| v.kind == CardKind::AgentSession(k.run))
                 && frame.attention.tasks.get(&k.run).is_some_and(|(t, _)| {
                     t.run
-                        && t.context.owner == Owner::Agent
+                        && matches!(t.context.owner, Owner::Agent | Owner::OutsideAgent(_))
                         && t.context.workspace == c.scope.workspace
                 })
         }),
@@ -174,7 +178,8 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         Ask::Position(page, ..) => c.positions.values().any(|v| v.0 == *page),
         Ask::Place(moves) => moves.len() <= MAX_SELECTION && moves.iter().all(|(id, _)| has(id)),
         Ask::Background(url) => zephium_core::navigation::is_allowed_str(url),
-        Ask::Reopen(id, rev) => c.closed.iter().any(|(card, r, _)| card == id && r == rev),
+        Ask::Reopen(id, rev) => c.closed.iter().any(|p| (p.card, p.revision) == (*id, *rev)),
+        Ask::BringBack(cards) => cards.len() <= MAX_SELECTION,
         Ask::Remove(cards) => {
             cards.len() <= MAX_SELECTION
                 && (cards.iter().all(has)
@@ -264,6 +269,7 @@ use zephium_page_assist::{
 };
 
 pub(crate) fn plan(
+    anonymous: bool,
     item: zephium_core::ids::ItemId,
     epoch: u64,
     step: &StepRequest,
@@ -275,10 +281,11 @@ pub(crate) fn plan(
         Some(id) => Some(read.reference(id).ok_or(RunError::Invalid)?),
         None => None,
     };
-    let plan = steps::plan(read.observation(), read.frame(), target, step)
+    let plan = steps::plan_for(read.observation(), read.frame(), target, step, anonymous)
         .map_err(|_| RunError::Invalid)?;
-    // A site can attach arbitrary effects even to a navigation-looking control.
+    // Only a signed-out page can offer uncommitted changes without a question.
     let effect = match plan.resolved.effect {
+        StepEffect::Read | StepEffect::Draft if anonymous => Effect::Local,
         StepEffect::Read if step.verb == Verb::Scroll => Effect::Local,
         StepEffect::Commit(Category::Communication)
             if plan
@@ -447,7 +454,7 @@ impl zephium_workflows::Actions for Native {
             direction: None,
             value: None,
         };
-        let Ok((plan, effect)) = plan(shown.item, shown.epoch, &step) else {
+        let Ok((plan, effect)) = plan(false, shown.item, shown.epoch, &step) else {
             let _ = done.send(Err(Reason::ButtonChanged.into()));
             return;
         };

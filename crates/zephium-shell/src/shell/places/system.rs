@@ -13,6 +13,7 @@ use zephium_ui::parts::{Button, ButtonKind, ButtonSize, KeyHint, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{space, text};
 
+use super::hands::At;
 use super::{act, PlaceIntent};
 use crate::model::{ResourceId, WorkspaceId};
 use crate::shell::Shell;
@@ -42,6 +43,8 @@ pub struct Outside {
     /// What it may touch, each as a short phrase.
     pub may: Vec<SharedString>,
     pub seen: SharedString,
+    /// Whether it may work or only look. None for one that Zephium started.
+    pub works: Option<bool>,
     pub cut: bool,
 }
 
@@ -80,12 +83,12 @@ impl Shell {
     }
 
     fn teach(&mut self, _: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((line, _)) = &self.places.line else {
+        let Some((line, _)) = &self.places.hands.middle.line else {
             return;
         };
         let words = line.read(cx).value().trim().to_owned();
         if !words.is_empty() {
-            self.clear_line(window, cx);
+            self.clear_line(At::Middle, window, cx);
             self.place_intent(PlaceIntent::Teach(words), window, cx);
         }
     }
@@ -97,13 +100,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let line = self.line(
+            At::Middle,
             "Tell Zephium something to remember",
             Self::teach,
             window,
             cx,
         );
         let mut compose = Compose::new(&line, "Tell Zephium something to remember");
-        if self.places.written.is_some() {
+        if self.places.hands.middle.written.is_some() {
             compose = compose.end(KeyHint("↩".into()));
         }
         let mut page = div().flex().flex_col().w(wide).mx_auto().pb(space::s32());
@@ -214,9 +218,9 @@ impl Shell {
             let detail = if host.failed() {
                 "Couldn’t start listening. Turn access off and on to try again."
             } else if on {
-                "Local agents can ask for access. Turning this off cuts their access."
+                "Each agent asks you once before it connects. While this is off, none can."
             } else {
-                "Let local agents ask for access to a space."
+                "Let agents on this computer ask to work beside you."
             };
             page = page.child(
                 FactRow::new("outside-setting", "Outside agents")
@@ -274,7 +278,7 @@ impl Shell {
                     })
             }));
         }
-        self.place_frame("system-place", cx)
+        self.place_frame(At::Middle, "system-place", cx)
             .child(
                 div()
                     .flex()
@@ -292,7 +296,7 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .track_scroll(&self.places.scroll)
+                    .track_scroll(&self.places.hands.middle.scroll)
                     .step(text::body())
                     .child(page),
             )

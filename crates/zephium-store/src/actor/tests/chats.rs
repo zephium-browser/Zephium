@@ -131,14 +131,30 @@ fn a_request_past_a_bound_never_reaches_the_actor() {
 
 #[test]
 fn a_listing_is_never_asked_for_more_than_the_cap() {
-    let (tx, rx) = mpsc::sync_channel(8);
+    let (tx, rx) = mpsc::sync_channel(1);
     let store = test_store_with_sender(tx);
-
-    assert!(store.chats(profile(), u32::MAX).is_empty());
-    assert!(matches!(
-        rx.try_recv(),
-        Ok(Cmd::Chats(_, limit, _)) if limit == MAX_CHATS as u32
-    ));
+    let rows = vec![ChatSummary {
+        id: "chat-1".into(),
+        space: "space-a".into(),
+        title: "First".into(),
+        updated_ms: 10_000,
+    }];
+    for response in [Some(rows), None] {
+        thread::scope(|scope| {
+            let listing = scope.spawn(|| store.chats(profile(), u32::MAX));
+            let Cmd::Chats(owner, limit, reply) = rx.recv_timeout(REPLY_TIMEOUT).unwrap() else {
+                panic!("expected a chat listing");
+            };
+            assert_eq!(owner, profile());
+            assert_eq!(limit, MAX_CHATS as u32);
+            match &response {
+                Some(rows) => reply.send(rows.clone()).unwrap(),
+                None => drop(reply),
+            }
+            assert_eq!(listing.join().unwrap(), response.unwrap_or_default());
+            assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        });
+    }
 }
 
 #[test]

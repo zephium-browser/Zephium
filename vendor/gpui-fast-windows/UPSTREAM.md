@@ -17,6 +17,25 @@ up only when the window was dragged or resized.
 
 ## Patch
 
+- `src/events.rs`, `src/window.rs` and `src/fast/caption_buttons.rs` hit-test
+  signed screen points against the last frame's clipped controls and
+  occluders. Reject stale sizes and scales, and skip fullscreen controls.
+  Restored resize edges take priority. Maximized clients use the target
+  monitor's work area and leave room for auto-hide on each edge.
+- Capture a mouse press until release and track touch or pen by contact id.
+  Cancel on lost capture, cancel mode, deactivation, DPI change, teardown
+  or a release nested in input dispatch. Clear pressed styling when dispatch
+  resumes. A matching release and accessibility Invoke use the same commands.
+  Tests cover scaled points, edges, cancellation, release routing and actions.
+- Keep native snap hover, caption drag and double-click. Register double
+  clicks and route client double clicks as presses. Track the system menu
+  for a right click or context request on free caption space. Leave Alt+Space
+  to Windows in `src/platform.rs`.
+- Report contrast colours and changes to the shell. Use an opaque fallback
+  if the window's Mica backdrop cannot be applied.
+- On Windows MSVC, `build.rs` links Common Controls v6 into the library
+  test executable when the host supplies its own manifest. The test imports
+  `TaskDialogIndirect` and runs without the host.
 - `src/fast/composition.rs` and `src/fast/teardown.rs` pass the foreground
   executor for the D3D11 overlay and tile cache's shared delayed release.
   `src/events.rs` consumes the single presentation retry after an overlay
@@ -46,7 +65,7 @@ up only when the window was dragged or resized.
 - In `src/direct_manipulation.rs`, a touchpad scroll ends when the fingers lift;
   what glides on arrives as `Moved`, as on macOS. It ended only with the glide,
   up to 0.8 s later.
-- Read the native caption in `get_title` in the same file. The default
+- Read the native caption in `src/window.rs` with `get_title`. The default
   implementation always returned an empty string on Windows.
 
 ## Updating

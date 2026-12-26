@@ -4,10 +4,48 @@ use zephium_agentic::lead::{
     self, LeadClient, LeadCredential, LeadSecret, LeadStaticCredential, LeadTarget,
 };
 
-const LOCAL: &str = "http://127.0.0.1:8787";
+/// The local service, or something that listens in front of it.
+fn local() -> String {
+    std::env::var("AGENT_SERVICE").unwrap_or_else(|_| "http://127.0.0.1:8787".into())
+}
 const QUESTIONS: &str = include_str!("questions.tsv");
 const NOTE: &str = "Native Rust canvas for macOS and Windows";
 struct Pages(ProductService, Vec<Source>);
+/// What all runs together have cost, in micro-USD.
+static SPENT: AtomicUsize = AtomicUsize::new(0);
+
+/// What the browser would keep of an attached page: its content and figures
+/// first, then links and controls.
+fn room(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut keep = vec![false; lines.len()];
+    let mut left = super::ATTACHED_PAGE;
+    for level in [true, false] {
+        for (i, l) in lines.iter().enumerate() {
+            let told = l.split_whitespace().count() > 6 || l.contains(char::is_numeric);
+            if told == level && l.len() < left && !l.trim().is_empty() {
+                keep[i] = true;
+                left -= l.len() + 1;
+            }
+        }
+    }
+    let kept = lines.iter().zip(keep).filter(|(_, k)| *k).map(|(l, _)| *l);
+    kept.collect::<Vec<_>>().join("\n")
+}
+
+/// The page a recording holds for an address, whatever its query.
+fn recorded<'a>(pages: &'a [Source], url: &str) -> Option<&'a Source> {
+    let bare = |u: &str| {
+        u.split(['?', '#'])
+            .next()
+            .unwrap()
+            .trim_end_matches('/')
+            .to_owned()
+    };
+    pages
+        .iter()
+        .find(|s| s.page.as_ref().is_some_and(|p| bare(&p.0) == bare(url)))
+}
 
 impl Checkpoints for Pages {
     async fn load(&self, key: Key) -> Result<Vec<u8>> {
@@ -20,10 +58,16 @@ impl Checkpoints for Pages {
 
 impl Host for Pages {
     async fn read(&self, key: Key, mode: ReadMode, selection: Selection) -> Result<Reading> {
-        let text = if mode == ReadMode::Workspace {
+        let item = card(&self.0, key.scope(), selection.card).await?;
+        let text = if let CardKind::Page(id) = item.kind {
+            let View::Page { url, .. } = self.0.read(key.scope(), Query::Page(id)).await? else {
+                return Err(Error::Missing);
+            };
+            let page = recorded(&self.1, &url).ok_or(Error::Missing)?;
+            room(&page.text)
+        } else if mode == ReadMode::Workspace {
             NOTE.to_owned()
         } else {
-            let item = card(&self.0, key.scope(), selection.card).await?;
             require(matches!(item.kind, CardKind::Search(_)) && !self.1.is_empty())?;
             self.1
                 .iter()
@@ -69,7 +113,7 @@ async fn live() -> LeadModel {
     let secret = LeadSecret::new(ResourceId::generate().to_string()).unwrap();
     let credential: Arc<dyn LeadCredential> = Arc::new(LeadStaticCredential::new(secret));
     let secret = credential.secret().await.unwrap();
-    let catalog = lead::fetch_cloud_catalog(LOCAL, &secret).await.unwrap();
+    let catalog = lead::fetch_cloud_catalog(&local(), &secret).await.unwrap();
     let defaults = catalog.defaults.unwrap_or_default();
     let resolve = |role, default: Option<String>| {
         let row = catalog
@@ -78,7 +122,7 @@ async fn live() -> LeadModel {
             .filter(|r| r.available && r.entry.roles.contains(&role) && r.entry.supports.tools)
             .max_by_key(|r| (Some(&r.entry.id) == default.as_ref(), r.entry.recommended))
             .unwrap();
-        let target = LeadTarget::cloud(LOCAL, row.upstream).unwrap();
+        let target = LeadTarget::cloud(&local(), row.upstream).unwrap();
         let client = LeadClient::new(target, credential.clone(), row.entry.price.clone())
             .with_call_limits(row.idle_timeout_ms, row.max_duration_ms);
         assert!(row.entry.price.is_some());
@@ -88,6 +132,10 @@ async fn live() -> LeadModel {
             page: None,
         }
     };
+    // The stronger model for everything, to see what it is worth.
+    if std::env::var_os("AGENT_STRONG").is_some() {
+        return resolve(WorkModelRole::Page, defaults.page);
+    }
     let mut lead = resolve(WorkModelRole::Lead, defaults.lead);
     if std::env::var_os("AGENT_PAGE").is_some() {
         lead.page = Some(Arc::new(resolve(WorkModelRole::Page, defaults.page)));
@@ -121,7 +169,13 @@ impl WorkModelClient for Meter {
                 .filter(|p| p.entry.model == request.model);
             let chosen = page.map_or(&self.lead, |p| p.as_ref());
             let started = self.began.get().unwrap().elapsed().as_millis();
-            let review = request.tools.iter().any(|t| t.name == "check_answer");
+            let review = matches!(request.messages.last(), Some(WorkModelMessage::User(p))
+                if matches!(p.last(), Some(WorkModelPart::Text(t)) if t.starts_with("Read your page once more")));
+            let limit = std::env::var("AGENT_LIMIT").map_or(400_000, |v| v.parse().unwrap());
+            if SPENT.load(Ordering::Relaxed) >= limit {
+                self.stops.lock().unwrap().push("Spent".into());
+                return Err(WorkModelError::Protocol);
+            }
             let result = chosen
                 .client
                 .call(request, &|e| {
@@ -136,13 +190,17 @@ impl WorkModelClient for Meter {
                 Ok(reply) => format!("{:?}", reply.stop),
                 Err(error) => format!("{error:?}"),
             };
-            self.stops.lock().unwrap().push(stop);
+            self.stops.lock().unwrap().push(stop.clone());
+            if result.is_err() {
+                self.calls.lock().unwrap().push(json!({"start":started,"end":self.began.get().unwrap().elapsed().as_millis(),"page":page.is_some(),"tools":[],"micros":0,"failed":stop}));
+            }
             let reply = result?;
             let micros = call::usage(&chosen.entry, reply.usage).cost_micro_usd as usize;
             if page.is_some() {
                 self.page_cost.fetch_add(micros, Ordering::Relaxed);
             }
             self.cost.fetch_add(micros, Ordering::Relaxed);
+            SPENT.fetch_add(micros, Ordering::Relaxed);
             let tools = reply
                 .assistant
                 .iter()
@@ -154,7 +212,7 @@ impl WorkModelClient for Meter {
                     }
                 })
                 .collect::<Vec<_>>();
-            self.calls.lock().unwrap().push(json!({"start":started,"end":self.began.get().unwrap().elapsed().as_millis(),"page":page.is_some(),"tools":tools,"micros":micros}));
+            self.calls.lock().unwrap().push(json!({"start":started,"end":self.began.get().unwrap().elapsed().as_millis(),"page":page.is_some(),"tools":tools,"micros":micros,"review":review.then_some(&reply.assistant)}));
             let mut used = self.tokens.lock().unwrap();
             used.0 += reply.usage.input_tokens;
             used.1 += reply.usage.output_tokens;
@@ -238,9 +296,27 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
             quote: None,
         });
     }
+    if group == "attached" {
+        for s in [sources.first(), sources.last()].into_iter().flatten() {
+            let (url, title) = s.page.clone().unwrap();
+            let content = Open::Page { title, url };
+            let origin = Origin::Field;
+            let rev = product.snapshot(scope).await.unwrap().revision;
+            let op = product
+                .submit(scope, rev, Intent::Open { origin, content })
+                .await
+                .unwrap();
+            selected.push(Selection {
+                card: super::super::opened(&op).unwrap(),
+                changed: op.revision,
+                quote: None,
+            });
+        }
+    }
     let service = RunService::new(product.clone(), Arc::new(Pages(product, sources)));
     let request = Request {
         words: words.into(),
+        typed: false,
         selected,
         beside: false,
         workspace: group == "workspace",
@@ -258,6 +334,7 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
             read_ms: None,
             dated: None,
             picture: None,
+            entered: false,
             extraction: WorkArtifactId::generate(),
         });
         run.state.earlier.sources = 1;
@@ -318,7 +395,17 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
     }
     let mut verdict_ms = None;
     let mut stream_ms = None;
-    while !plain && run.status_now() == TaskState::Running && failed.is_none() {
+    let mut allowed = vec![];
+    while !plain && failed.is_none() {
+        // The person says yes to the pages of the site they named.
+        if let Some((id, Pending::Pages(pages))) = &run.pending {
+            allowed.push(format!("{pages:?}"));
+            let id = *id;
+            run.command(Command::Decide(id, true)).await.unwrap();
+        }
+        if run.status_now() != TaskState::Running {
+            break;
+        }
         match tokio::time::timeout(Duration::from_secs(150), run.advance(lead)).await {
             Ok(Ok(events)) => {
                 if events.iter().any(|e| {
@@ -372,6 +459,7 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
         })
         .collect();
     let result = json!({
+        "model": lead.entry.id, "page_model": lead.page.as_ref().map(|p| p.entry.id.clone()),
         "calls":*meter.calls.lock().unwrap(),"page_micros":meter.page_cost.load(Ordering::Relaxed),"visible_ms":meter.visible.get(),
         "sites":run.state.sources.iter().map(|s|s.page.as_ref().map(|(url,title)|json!({"title":title,"site":url::Url::parse(url).ok().and_then(|u|u.host_str().map(str::to_string)),"picture":s.pictured()}))).collect::<Vec<_>>(),
         "plain":text,"searches":run.state.searches(),"pages":run.pages(),"micros":meter.cost.load(Ordering::Relaxed),
@@ -384,8 +472,28 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
         "plan": run.state.plan,
         "failed": failed,
         "refused": refused,
+        "allowed": allowed,
+        "talk": run.state.chat.messages,
+        "written": run.state.chat.page,
+        "steps": run.state.record.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>(),
         "blocks": blocks,
     });
+    // The same answer as the shell's pictures read it.
+    if let Some(folder) = std::env::var_os("AGENT_DRAW") {
+        let folder = std::path::PathBuf::from(folder).join(format!("{index:02}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let write = |name: &str, bytes: Vec<u8>| std::fs::write(folder.join(name), bytes).unwrap();
+        write("asked.txt", words.into());
+        write("page.md", run.state.chat.page.clone().into());
+        write(
+            "answer.json",
+            serde_json::to_vec(run.answer().blocks()).unwrap(),
+        );
+        write(
+            "pages.json",
+            serde_json::to_vec(&run.state.sources).unwrap(),
+        );
+    }
     service.product.close().await.unwrap();
     result
 }
@@ -408,37 +516,35 @@ fn answers_from_pages_that_were_read() {
         })
         .collect();
     let next = AtomicUsize::new(if holdout { 50 } else { 0 });
-    let end = if holdout {
+    let end = if holdout || !selected.is_empty() {
         QUESTIONS.lines().count()
     } else {
         50
     };
-    std::thread::scope(|s| {
-        for _ in 0..3 {
-            s.spawn(|| {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .unwrap();
-                runtime.block_on(async {
-                    let lead = live().await;
-                    loop {
-                        let index = next.fetch_add(1, Ordering::SeqCst);
-                        if index >= end {
-                            break;
-                        }
-                        if !selected.is_empty() && !selected.contains(&(index + 1)) {
-                            continue;
-                        }
-                        let file = out.join(format!("{:02}.json", index + 1));
-                        if file.exists() {
-                            continue;
-                        }
-                        let told = once(&lead, index, plain, &pages).await;
-                        std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
-                    }
-                });
-            });
+    let worker = || async {
+        let lead = live().await;
+        loop {
+            let index = next.fetch_add(1, Ordering::SeqCst);
+            if index >= end {
+                break;
+            }
+            if !selected.is_empty() && !selected.contains(&(index + 1)) {
+                continue;
+            }
+            let file = out.join(format!("{:02}.json", index + 1));
+            if file.exists() {
+                continue;
+            }
+            let told = once(&lead, index, plain, &pages).await;
+            std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
         }
-    });
+    };
+    // One runtime, as in the app. A connection belongs to the runtime that
+    // opened it, and the client is shared: with one for each worker, the
+    // first to finish hung up on the calls of the others.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async { tokio::join!(worker(), worker(), worker()) });
 }

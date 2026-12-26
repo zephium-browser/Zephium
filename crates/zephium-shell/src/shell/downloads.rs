@@ -43,6 +43,8 @@ pub struct Downloading {
     pub got: Got,
     /// Came over a connection that is not encrypted.
     pub insecure: bool,
+    /// When it was begun, in Unix seconds.
+    pub at: i64,
 }
 
 /// What the person asked of a download.
@@ -61,7 +63,7 @@ pub enum DownloadIntent {
 
 impl EventEmitter<DownloadIntent> for Shell {}
 
-fn size(bytes: u64) -> String {
+pub(super) fn size(bytes: u64) -> String {
     const MB: f64 = 1_000_000.;
     let b = bytes as f64;
     if b >= 1000. * MB {
@@ -143,13 +145,16 @@ impl Shell {
     /// The downloads, newest first.
     pub fn set_downloads(&mut self, list: Vec<Downloading>, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.downloads, list);
-        let ended = before.iter().filter(|r| r.got.comes()).find_map(|r| {
-            self.downloads
-                .iter()
-                .find(|d| d.id == r.id && d.just_ended(r))
+        let ended = before.iter().filter(|r| r.got.comes()).filter_map(|r| {
+            let mut now = self.downloads.iter();
+            now.find(|d| d.id == r.id && d.just_ended(r))
                 .map(|d| d.id.clone())
         });
-        self.downloads_moved(ended, cx);
+        let ended: Vec<_> = ended.collect();
+        for id in &ended {
+            self.came_in(id.clone(), cx);
+        }
+        self.downloads_moved(ended.into_iter().next(), cx);
     }
     pub fn show_downloads(&mut self, open: bool, cx: &mut Context<Self>) {
         self.downloads_place.open = open;
@@ -178,6 +183,13 @@ impl Shell {
     }
 
     pub(super) fn download_intent(&mut self, i: DownloadIntent, cx: &mut Context<Self>) {
+        if let DownloadIntent::Show(id)
+        | DownloadIntent::Open(id)
+        | DownloadIntent::Restart(id)
+        | DownloadIntent::Dismiss(id) = &i
+        {
+            self.got_seen(id, cx);
+        }
         if let DownloadIntent::Dismiss(id) = &i {
             self.downloads.retain(|d| &d.id != id);
             cx.notify();
@@ -204,8 +216,8 @@ impl Shell {
             || self.flow.stop.is_some();
         let (el, guess) = if self.downloads_place.open {
             (self.downloads_list(ch, cx), px(ch) / 2.)
-        } else if busy || self.sidebar.target() > 0.5 {
-            // The line stands at the sidebar's foot.
+        } else if busy || self.keeps_card() && self.shows_home() {
+            // The line stands in Home.
             return None;
         } else {
             (
@@ -213,7 +225,7 @@ impl Shell {
                 sizes::table_row(),
             )
         };
-        let width = sizes::sidebar() + space::s32();
+        let width = sizes::card() + space::s12();
         let gap = space::s12();
         let tall = self.downloads_place.height.clone();
         let height = match tall.get() {
@@ -489,6 +501,7 @@ mod tests {
             total: Some(18_000_000),
             got: Got::Coming,
             insecure: false,
+            at: 0,
         };
         assert_eq!(status(&d), "4.2 MB of 18 MB");
         d.total = None;

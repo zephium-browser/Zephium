@@ -2,6 +2,8 @@
 //! verification of the same anonymous file. Recovery never supplies authority.
 mod artifact;
 mod install;
+#[cfg(test)]
+mod local_feed;
 pub use install::{State, Updates};
 #[cfg(any(windows, test))]
 mod recovery;
@@ -9,6 +11,9 @@ mod recovery;
 use semver::Version;
 use serde_json::Value;
 use std::time::Duration;
+
+const SETTINGS: &str = include_str!("../../../packaging/release.json");
+const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 
 pub struct Pending {
     version: Version,
@@ -48,8 +53,7 @@ async fn check(
     status: &tokio::sync::watch::Sender<State>,
     #[cfg(windows)] recovery_path: std::path::PathBuf,
 ) -> Result<Option<Pending>, String> {
-    let settings: Value = serde_json::from_str(include_str!("../../../packaging/release.json"))
-        .map_err(|_| "invalid package settings")?;
+    let settings: Value = serde_json::from_str(SETTINGS).map_err(|_| "invalid package settings")?;
     let updater = &settings["plugins"]["updater"];
     let key = updater["pubkey"]
         .as_str()
@@ -76,55 +80,30 @@ async fn check(
         .await
         .map_err(|_| "release check interrupted")?
     {
-        if bytes.len().saturating_add(chunk.len()) > 256 * 1024 {
+        if bytes.len().saturating_add(chunk.len()) > MAX_MANIFEST_BYTES {
             return Err("release manifest too large".into());
         }
         bytes.extend_from_slice(&chunk);
     }
-    let manifest: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid release manifest")?;
-    let version = Version::parse(
-        manifest["version"]
-            .as_str()
-            .ok_or("missing release version")?
-            .trim_start_matches('v'),
-    )
-    .map_err(|_| "invalid release version")?;
-    if version.cmp_precedence(current).is_le() || !version.pre.is_empty() {
+    let Some(release) = select(
+        &bytes,
+        current,
+        endpoint,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )?
+    else {
         return Ok(None);
-    }
-    let os = if cfg!(windows) { "windows" } else { "darwin" };
-    let platform = &manifest["platforms"][format!("{os}-{}", std::env::consts::ARCH)];
-    let url = reqwest::Url::parse(platform["url"].as_str().ok_or("missing release asset")?)
-        .map_err(|_| "invalid release URL")?;
-    let target = if cfg!(windows) {
-        "windows-x86_64-nsis"
-    } else {
-        "darwin-aarch64-app"
     };
-    let name = if cfg!(windows) {
-        "Zephium-Windows-x64-setup.exe"
-    } else {
-        "Zephium-macOS-arm64.app.tar.gz"
-    };
-    let base = endpoint
-        .strip_suffix("latest/download/latest.json")
-        .ok_or("invalid release endpoint")?;
-    if url.as_str() != format!("{base}download/v{version}/{name}") {
-        return Err("unexpected release asset".into());
-    }
     status.send_replace(State::Available);
-    let signature = platform["signature"]
-        .as_str()
-        .ok_or("missing release signature")?
-        .to_owned();
     #[cfg(windows)]
     let cached = {
-        let manifest = manifest.clone();
+        let manifest = release.manifest.clone();
         let key = key.clone();
-        let signature = signature.clone();
+        let signature = release.signature.clone();
         tokio::task::spawn_blocking(move || {
             let bytes = recovery::load_matching(&recovery_path, &manifest).ok()??;
-            artifact::Artifact::from_bytes(&bytes, &key, &signature).ok()
+            artifact::Artifact::from_bytes(&bytes, &key, signature).ok()
         })
         .await
         .map_err(|_| "recovery interrupted")?
@@ -133,14 +112,85 @@ async fn check(
     let cached = None;
     let payload = match cached {
         Some(payload) => payload,
-        None => artifact::download(&url, key, signature).await?,
+        None => artifact::download(&release.url, key, release.signature.clone()).await?,
     };
-    if !payload.bound_to(&version, target) {
-        return Err("wrong signed release identity".into());
+    release.pending(payload).map(Some)
+}
+
+struct Release {
+    version: Version,
+    url: reqwest::Url,
+    target: &'static str,
+    signature: minisign_verify::Signature,
+    #[cfg(windows)]
+    manifest: Value,
+}
+
+impl Release {
+    fn pending(self, payload: artifact::Artifact) -> Result<Pending, String> {
+        if !payload.bound_to(&self.version, self.target) {
+            return Err("wrong signed release identity".into());
+        }
+        Ok(Pending {
+            version: self.version,
+            payload,
+            #[cfg(windows)]
+            manifest: self.manifest,
+        })
     }
-    Ok(Some(Pending {
+}
+
+fn select(
+    bytes: &[u8],
+    current: &Version,
+    endpoint: &str,
+    os: &str,
+    arch: &str,
+) -> Result<Option<Release>, String> {
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err("release manifest too large".into());
+    }
+    let manifest: Value = serde_json::from_slice(bytes).map_err(|_| "invalid release manifest")?;
+    let raw = manifest["version"]
+        .as_str()
+        .ok_or("missing release version")?;
+    let version = Version::parse(raw.strip_prefix('v').unwrap_or(raw))
+        .map_err(|_| "invalid release version")?;
+    if version.cmp_precedence(current).is_le() || !version.pre.is_empty() {
+        return Ok(None);
+    }
+    let (platform, target, name) = match (os, arch) {
+        ("windows", "x86_64") => (
+            "windows-x86_64",
+            "windows-x86_64-nsis",
+            "Zephium-Windows-x64-setup.exe",
+        ),
+        ("macos", "aarch64") => (
+            "darwin-aarch64",
+            "darwin-aarch64-app",
+            "Zephium-macOS-arm64.app.tar.gz",
+        ),
+        _ => return Err("unsupported release platform".into()),
+    };
+    let platform = &manifest["platforms"][platform];
+    let url = reqwest::Url::parse(platform["url"].as_str().ok_or("missing release asset")?)
+        .map_err(|_| "invalid release URL")?;
+    let base = endpoint
+        .strip_suffix("latest/download/latest.json")
+        .ok_or("invalid release endpoint")?;
+    if url.scheme() != "https" || url.as_str() != format!("{base}download/v{version}/{name}") {
+        return Err("unexpected release asset".into());
+    }
+    let signature = artifact::signature(
+        platform["signature"]
+            .as_str()
+            .ok_or("missing release signature")?,
+    )?;
+    Ok(Some(Release {
         version,
-        payload,
+        url,
+        target,
+        signature,
         #[cfg(windows)]
         manifest,
     }))

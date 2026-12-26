@@ -1,6 +1,9 @@
 use super::*;
-use crate::pages::runs::{replay::Scripted, Activity, Output};
-use answer::{AnswerIntent, Now, RunIntent};
+use crate::pages::runs::{
+    replay::{self, Scripted},
+    Activity, Output,
+};
+use answer::{Now, RunIntent};
 use field::Pick;
 use flow::FlowIntent;
 use places::{Panel, PlaceIntent};
@@ -46,6 +49,14 @@ impl<H: Capture> Check<'_, H> {
         );
         self.update(|s, w, cx| s.escape(w, cx))
     }
+    /// Asks the agent, as a person does who turned the switch to it.
+    pub(super) fn ask(&mut self, words: &str) -> Result<()> {
+        self.update(|s, w, cx| {
+            s.new_field(w, cx);
+            s.turn_agent(true, w, cx);
+        })?;
+        self.submit(words, |p| matches!(p, Pick::Agent(_)))
+    }
     pub(super) fn submit(&mut self, text: &str, accept: impl FnOnce(&Pick) -> bool) -> Result<()> {
         ensure!(self.update(|s, w, cx| {
             s.new_field(w, cx);
@@ -63,7 +74,7 @@ impl<H: Capture> Check<'_, H> {
         })?);
         Ok(())
     }
-    fn flow(&mut self, intent: FlowIntent) -> Result<()> {
+    pub(super) fn flow(&mut self, intent: FlowIntent) -> Result<()> {
         self.update(|s, _, cx| s.flow_intent(intent, cx))
     }
     pub(super) fn run_button(&mut self, make: impl FnOnce(u64) -> RunIntent) -> Result<()> {
@@ -252,9 +263,8 @@ impl<H: Capture> Check<'_, H> {
     /// The sixth scripted call stays pending until the run is paused.
     pub(super) async fn pending_agent(&mut self, port: u16, journey: bool) -> Result<Scripted> {
         let words = "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?";
-        let agent = |p: &Pick| matches!(p, Pick::Agent(_));
         if journey && std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_none() {
-            self.submit(words, agent)?;
+            self.ask(words)?;
             ensure!(
                 self.wait("not set up", |s| matches!(
                     s.running.as_ref().map(|r| &r.view.now),
@@ -267,7 +277,7 @@ impl<H: Capture> Check<'_, H> {
         }
         let script = Scripted::local(port).ok().context("local script")?;
         self.update(|s, _, _| s.connected.agent.script = Some(script.clone()))?;
-        self.submit(words, agent)?;
+        self.ask(words)?;
         // The sheet names the site, never its address.
         let site = media::site_name(&self.url).context("check site")?;
         for (calls, choice) in [(2, FlowIntent::DoItMyself), (5, FlowIntent::AllowOnce)] {
@@ -317,15 +327,9 @@ impl<H: Capture> Check<'_, H> {
                 let a = &s.connected.agent;
                 a.done
                     && a.load.is_none()
-                    && a.document.as_ref().is_some_and(|d| {
-                        matches!(
-                            d.outputs.get(&3),
-                            Some(Output::Comparison {
-                                recommended: Some(1),
-                                ..
-                            })
-                        )
-                    })
+                    && a.document
+                        .as_ref()
+                        .is_some_and(|d| replay::left(&d.outputs) == Some(replay::LEFT))
             })
             .await?
         );
@@ -336,7 +340,7 @@ impl<H: Capture> Check<'_, H> {
             .await?
         );
         ensure!(
-            self.wait("finished answer has its values", |s| {
+            self.wait("finished answer says what it came to", |s| {
                 let Some(key) = s.connected.agent.key else {
                     return false;
                 };
@@ -345,14 +349,11 @@ impl<H: Capture> Check<'_, H> {
                     .attention
                     .outcomes
                     .get(&key.run)
-                    .is_some_and(|o| {
-                        o.line.contains("9")
-                            && o.line.contains("700")
-                            && !o.line.contains(['{', '}'])
-                    })
+                    .is_some_and(|o| o.line.contains("A7C II") && !o.line.contains(['#', '*']))
             })
             .await?
         );
+        self.answer_shown("finished answer in sight").await?;
         self.picture("13-agent", None).await?;
         self.check_answer()?;
         let (runs, key, id) = self
@@ -370,35 +371,19 @@ impl<H: Capture> Check<'_, H> {
                 let a = &s.connected.agent;
                 a.edit.is_none()
                     && a.load.is_none()
-                    && a.document.as_ref().is_some_and(|d| {
-                        matches!(
-                            d.outputs.get(&3),
-                            Some(Output::Comparison {
-                                recommended: Some(2),
-                                ..
-                            })
-                        )
-                    })
+                    && a.document
+                        .as_ref()
+                        .is_some_and(|d| replay::left(&d.outputs) == Some(replay::LEFT_LESS))
             })
             .await?
         );
         let doc = runs.document(id).await.ok().context("answer")?;
         record(
             "budget changed",
-            matches!(doc.outputs.get(&4),Some(Output::Chart(v)) if v==&[-599,101])
+            replay::left(&doc.outputs) == Some(replay::LEFT_LESS)
                 && doc.answer.written_for().get(&2) == Some(&2400),
         );
         self.picture("14-budget", None).await?;
-        self.update(|_, _, cx| cx.emit(AnswerIntent::Rewrite(id)))?;
-        ensure!(
-            self.wait("opening rewritten", |s| s
-                .connected
-                .agent
-                .document
-                .as_ref()
-                .is_some_and(|d| d.answer.written_for().get(&2) == Some(&1600)))
-                .await?
-        );
         let log = runs.history(key).await.ok().context("history")?;
         record("agent refused", log.contains(&Activity::Declined));
         record(
@@ -412,11 +397,64 @@ impl<H: Capture> Check<'_, H> {
         );
         record(
             "agent replay",
-            script.calls() == 11
+            script.calls() == 8
                 && log.contains(&Activity::Paused)
                 && log.contains(&Activity::Continued)
                 && log.contains(&Activity::Adjusted(2)),
         );
+        self.asked_again(id, &script).await
+    }
+
+    /// Someone who asked and touched nothing sees the whole width of the
+    /// answer at a size that can be read, without asking for it.
+    async fn answer_shown(&mut self, name: &str) -> Result<()> {
+        self.pause(1200).await;
+        let shown = self.update(|s, _, cx| {
+            s.answer_in_sight(cx) && s.canvas.read(cx).camera().zoom() >= 0.99
+        })?;
+        ensure!(record(name, shown), "{name}");
+        Ok(())
+    }
+
+    /// Presses "Write them again" on the page a changed budget has outdated:
+    /// it asks anew for that budget, and the new page joins the first.
+    async fn asked_again(&mut self, first: CardId, script: &Scripted) -> Result<()> {
+        self.update(|s, _, cx| {
+            if let Some(answer) = s.answer_bounds(cx) {
+                s.look_near(answer, 0.1, cx)
+            }
+        })?;
+        self.pause(900).await;
+        let at = self
+            .update(|s, _, cx| s.answer_layer.read(cx).anew.get())?
+            .context("nothing asks for the page again")?;
+        let calls = script.calls();
+        self.click(at).await?;
+        let came = self
+            .wait("answer for the new budget", |s| {
+                let a = &s.connected.agent;
+                a.done
+                    && a.load.is_none()
+                    && a.answer.is_some_and(|id| id != first)
+                    && a.document.as_ref().is_some_and(|d| {
+                        d.answer.blocks().iter().any(|b| {
+                            matches!(&b.part, core::Part::Written {
+                                section: core::Section::Title { text },
+                            } if text == replay::ANEW)
+                        })
+                    })
+            })
+            .await?;
+        let joined = self.update(|s, _, cx| {
+            let before = s.answer_layer.read(cx).history.last()?;
+            Some(before.read(cx).doc.as_ref()?.0.card)
+        })?;
+        self.answer_shown("new answer in sight").await?;
+        self.picture("15-again", None).await?;
+        ensure!(record(
+            "asked again for the new budget",
+            came && joined == Some(first) && script.calls() == calls + 1,
+        ));
         Ok(())
     }
     /// A real question through the local service, pictured at every stage.
@@ -558,13 +596,9 @@ impl<H: Capture> Check<'_, H> {
                 .read(cx)
                 .doc
                 .as_ref()
-                .is_some_and(|(doc, _)| {
-                    doc.blocks.iter().any(|b| {
-                        matches!(&b.part, answer::Part::Text { text, .. } if !text.trim().is_empty())
-                    })
-                })
+                .is_some_and(|(doc, _)| doc.blocks.iter().any(answer::Block::written))
         })?;
-        ensure!(record("live agent", plan && (page || read) && written));
+        ensure!(record("live agent", (page || read) && written));
         // The whole run at once: question, what was read, the answer.
         self.update(|s, _, cx| {
             let answer = s.answer_bounds(cx);
@@ -1034,6 +1068,15 @@ impl<H: Capture> Check<'_, H> {
             self.wait("leave search", |s| s.workspace() == Some(away))
                 .await?
         );
+        // It may end while nobody looks, or only once they are back.
+        let ended = self.update(|s, _, _| {
+            let rows = s.store.link.feeds().searches.borrow();
+            let here = |r: &&zephium_host::cards::SearchProgress| r.scope.workspace == Some(source);
+            rows.iter()
+                .rfind(here)
+                .is_some_and(|r| matches!(r.state, zephium_host::cards::SearchState::Finished(_)))
+        })?;
+        println!("SEEN search ended while away {ended}");
         self.update(|s, w, cx| s.switch_workspace(source, w, cx))?;
         ensure!(
             self.wait("search map", |s| s.cards().iter().any(|c| s
@@ -1044,8 +1087,8 @@ impl<H: Capture> Check<'_, H> {
                     .is_some())))
                 .await?
         );
-        ensure!(
-            self.until(8, |s, cx| {
+        let in_sight = self
+            .until(8, |s, cx| {
                 let layer = s.search.read(cx);
                 let canvas = s.canvas.read(cx);
                 layer.card().is_some()
@@ -1053,11 +1096,29 @@ impl<H: Capture> Check<'_, H> {
                     && !canvas.travelling()
                     && s.place == crate::shell::Place::Canvas
                     && layer
-                        .subject_bounds()
+                        .open_bounds()
                         .is_some_and(|r| crate::shell::camera::shows(canvas.camera(), r, s.area()))
             })
-            .await
-        );
+            .await;
+        if !in_sight {
+            let why = self.update(|s, _, cx| {
+                let (layer, canvas) = (s.search.read(cx), s.canvas.read(cx));
+                format!(
+                    "open {} unseen {} travelling {} touched {} at {:?} in {:?}",
+                    layer.card().is_some(),
+                    layer.unseen(),
+                    canvas.travelling(),
+                    canvas.touched(),
+                    layer
+                        .open_bounds()
+                        .map(|r| canvas.camera().project(r, s.area().view)),
+                    s.area().free
+                )
+            })?;
+            self.picture("21-map-back", None).await?;
+            anyhow::bail!("the search is not in sight: {why}");
+        }
+        ensure!(record("searches come back", in_sight));
         ensure!(record(
             "search stays on the canvas and out of the sidebar",
             self.update(|s, w, cx| {

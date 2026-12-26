@@ -278,13 +278,26 @@ type Sender = watch::Sender<Arc<PageState>>;
 type Levels = Vec<zoom::SavedLevel>;
 pub(crate) enum ZoomChange {
     Save(String, Option<u16>),
+    Reset(zoom::SavedLevel),
     Reload,
 }
 pub(crate) type Zoom = Owner<ZoomChange, Levels>;
 pub(crate) fn levels(store: Arc<SqliteStore>, id: ProfileId) -> Zoom {
-    Owner::new(store.zoom_levels(id), move |change, _| {
-        let ZoomChange::Save(site, percent) = change else {
-            return Ok(store.zoom_levels(id));
+    Owner::new(store.zoom_levels(id), move |change, levels| {
+        let (site, percent) = match change {
+            ZoomChange::Save(site, percent) => (site, percent),
+            ZoomChange::Reset(level) => {
+                let Some(at) = levels.iter().position(|row| row == &level) else {
+                    return Err(STALE);
+                };
+                if !store.save_zoom_level(id, level.site, None, 0) {
+                    return Err("Couldn’t reset this site’s zoom.");
+                }
+                let mut kept = levels.clone();
+                kept.remove(at);
+                return Ok(kept);
+            }
+            ZoomChange::Reload => return Ok(store.zoom_levels(id)),
         };
         if !store.save_zoom_level(
             id,
@@ -446,7 +459,7 @@ impl Tools {
                     .as_mut()
                     .and_then(|levels| {
                         let latest = levels.borrow_and_update();
-                        if let Some(error) = latest.error {
+                        if let Some(error) = latest.error.filter(|error| *error != STALE) {
                             update(&tx, |state| state.error = Some(error));
                         }
                         latest
@@ -456,27 +469,11 @@ impl Tools {
                             .map(|r| r.percent)
                     })
                     .unwrap_or(default);
-                if last != Some(percent) {
-                    last = Some(percent);
+                if let Some(request) = follow_zoom(&tx, epoch, &mut last, percent) {
                     let Some(engine) = engine.upgrade() else {
                         break;
                     };
-                    let request = ZoomRequestId(serial());
-                    let apply = tx.send_if_modified(|state| {
-                        if state.epoch != epoch
-                            || state.zoom == Some(percent)
-                            || state.zoom_request.is_some_and(|(_, manual)| manual)
-                        {
-                            return false;
-                        }
-                        let state = Arc::make_mut(state);
-                        state.revision += 1;
-                        state.zoom_request = Some((request, false));
-                        true
-                    });
-                    if apply
-                        && engine.zoom(item, zoom::scale(percent), request)
-                            != NativeDispatch::Scheduled
+                    if engine.zoom(item, zoom::scale(percent), request) != NativeDispatch::Scheduled
                     {
                         update(&tx, |state| {
                             if state.zoom_request == Some((request, false)) {
@@ -724,30 +721,20 @@ impl Tools {
                 succeeded,
                 ..
             } => {
-                let Some((expected, manual)) = self.tx.borrow().zoom_request else {
-                    return;
-                };
-                if request != &expected {
-                    return;
-                }
-                update(&self.tx, |s| {
-                    s.zoom_request = None;
-                    if !succeeded {
-                        s.error = Some("Couldn’t change page zoom.")
-                    }
-                });
-                if *succeeded {
-                    self.settled(*applied_scale, manual)
+                if let Some(n) = finish_zoom(&self.tx, *request, *applied_scale, *succeeded) {
+                    self.save_zoom(n)
                 }
             }
-            ZoomGesture { scale, .. } if self.epoch != 0 => self.settled(*scale, true),
+            ZoomGesture { scale, .. } if self.epoch != 0 => {
+                let n = zoom::percent(*scale);
+                update(&self.tx, |s| s.zoom = Some(n));
+                self.save_zoom(n)
+            }
             _ => {}
         }
     }
-    fn settled(&self, scale: f64, save: bool) {
-        let n = zoom::percent(scale);
-        update(&self.tx, |s| s.zoom = Some(n));
-        if save && let (Some(site), Some(owner)) = (self.site.clone(), self.zoom.upgrade()) {
+    fn save_zoom(&self, n: u16) {
+        if let (Some(site), Some(owner)) = (self.site.clone(), self.zoom.upgrade()) {
             let level = (n != self.settings.borrow().value.zoom()).then_some(n);
             if let Err(e) = owner.ask(ZoomChange::Save(site, level)) {
                 update(&self.tx, |s| s.error = Some(e))
@@ -755,6 +742,56 @@ impl Tools {
         }
     }
 }
+
+fn follow_zoom(
+    tx: &Sender,
+    epoch: u64,
+    last: &mut Option<u16>,
+    percent: u16,
+) -> Option<ZoomRequestId> {
+    if last.replace(percent) == Some(percent) {
+        return None;
+    }
+    let request = ZoomRequestId(serial());
+    tx.send_if_modified(|state| {
+        if state.epoch != epoch
+            || state.zoom_request.is_some_and(|(_, manual)| manual)
+            || (state.zoom_request.is_none() && state.zoom == Some(percent))
+        {
+            return false;
+        }
+        let state = Arc::make_mut(state);
+        state.revision += 1;
+        state.zoom_request = Some((request, false));
+        true
+    })
+    .then_some(request)
+}
+
+fn finish_zoom(tx: &Sender, request: ZoomRequestId, scale: f64, succeeded: bool) -> Option<u16> {
+    let mut save = None;
+    tx.send_if_modified(|state| {
+        let Some((expected, manual)) = state.zoom_request else {
+            return false;
+        };
+        if request != expected {
+            return false;
+        }
+        let state = Arc::make_mut(state);
+        state.revision += 1;
+        state.zoom_request = None;
+        let percent = zoom::percent(scale);
+        state.zoom = Some(percent);
+        if succeeded {
+            save = manual.then_some(percent);
+        } else {
+            state.error = Some("Couldn’t change page zoom.");
+        }
+        true
+    });
+    save
+}
+
 fn finish(tx: &Sender, token: u64, reading: Option<Reading>) {
     tx.send_if_modified(|state| {
         if state.pending != Some(token) {
@@ -796,4 +833,46 @@ fn the_source_shows_only_what_the_site_wrote() {
         "<html><head><title>a</title><style>b{}</style></head></html>"
     );
     assert_eq!(without_ours("<p>a</p>"), "<p>a</p>");
+}
+
+#[test]
+fn reset_supersedes_an_unconfirmed_site_zoom() {
+    let (tx, _) = watch::channel(Arc::new(PageState {
+        epoch: 7,
+        zoom: Some(100),
+        ..Default::default()
+    }));
+    let mut last = None;
+    assert_eq!(follow_zoom(&tx, 7, &mut last, 100), None);
+    let first = follow_zoom(&tx, 7, &mut last, 150).unwrap();
+    assert_eq!(follow_zoom(&tx, 7, &mut last, 150), None);
+    let reset = follow_zoom(&tx, 7, &mut last, 100).unwrap();
+    assert_ne!(first, reset);
+    assert_eq!(finish_zoom(&tx, first, 1.5, true), None);
+    assert_eq!(tx.borrow().zoom, Some(100));
+    assert_eq!(tx.borrow().zoom_request, Some((reset, false)));
+    assert_eq!(finish_zoom(&tx, reset, 1.0, true), None);
+    assert_eq!(tx.borrow().zoom_request, None);
+    assert_eq!(finish_zoom(&tx, first, 1.5, false), None);
+    assert!(tx.borrow().error.is_none());
+
+    assert!(follow_zoom(&tx, 7, &mut last, 150).is_some());
+    let reset = follow_zoom(&tx, 7, &mut last, 100).unwrap();
+    assert_eq!(finish_zoom(&tx, reset, 1.5, false), None);
+    assert_eq!(tx.borrow().zoom, Some(150));
+    assert!(tx.borrow().error.is_some());
+}
+
+#[test]
+fn following_zoom_respects_navigation_and_manual_changes() {
+    let (tx, _) = watch::channel(Arc::new(PageState {
+        epoch: 8,
+        ..Default::default()
+    }));
+    assert_eq!(follow_zoom(&tx, 7, &mut None, 150), None);
+    let manual = ZoomRequestId(serial());
+    update(&tx, |s| s.zoom_request = Some((manual, true)));
+    assert_eq!(follow_zoom(&tx, 8, &mut None, 100), None);
+    assert_eq!(finish_zoom(&tx, manual, 1.25, true), Some(125));
+    assert_eq!(tx.borrow().zoom, Some(125));
 }

@@ -1,28 +1,20 @@
 # Windows Extensions QA
 
-Use ordinary non-administrator PowerShell and the isolated QA profile.
+Follow the [Windows setup](../CONTRIBUTING.md#setup). From the repository
+root, use non-administrator PowerShell to run the shell with a fresh profile.
 
 ```powershell
-# Close QA before rebuilding. Rust and Node/pnpm are required.
-powershell -NoProfile -ExecutionPolicy Bypass -File desktop\run-webext-qa.ps1 -Build -Release
-# Later launches use the existing executable:
-powershell -NoProfile -ExecutionPolicy Bypass -File desktop\run-webext-qa.ps1
+cargo run --locked --release -p zephium-shell --bin zephium-shell -- --temporary
 ```
 
-The launcher verifies **Zephium Extensions QA** and refuses a second instance.
-The binary, `revision.txt` and `build-profile.txt` live in `target\webext-qa`.
-Data stays in `%APPDATA%\app.zephium.webext-qa`; normal profiles are not imported.
-Execution policy changes only for the invoked PowerShell process.
+Each launch uses new storage. Record restart and persistence cases as untested
+unless a harness can reopen the same isolated data. Keep installed profiles
+out of these checks. If WebView2 reports a runtime-root mismatch, keep the
+startup gate intact and record the failure.
 
-For repeatable checks without changing the usual QA session, append
-`-Session memory-review-20260930`. This QA-only option uses
-`qa-sessions\session-memory-review-20260930` beneath that same isolated root.
-Close QA before changing sessions; omit `-Session` to return to the usual data.
-
-If a packaged development tool reports that a WebView2 generation escaped its
-runtime root, use ordinary PowerShell or open the verified binary in File Explorer.
-Packaged-parent AppData redirection can cause that mismatch. Keep the startup
-gate intact; do not copy, reset or delete profile data.
+The [Windows extension lab](../crates/zephium-webext-windows/README.md)
+exercises individual scenarios. Record its results separately from checks
+in the foreground browser.
 
 ## Daily-use acceptance
 
@@ -80,26 +72,18 @@ order, and leave the same page active. Allow at least two minutes to settle
 before recording. Keep the laptop plugged in, awake and unlocked with its lid
 open; temporarily extend display/sleep timeouts past the run and restore them
 afterward. Do not compile, run native labs or use QA during the capture.
-Close the popup, leave QA untouched, and use the PID printed by the launcher:
+Close the popup and leave the browser untouched during sampling.
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File desktop\measure-webext-qa.ps1 -QaProcessId 1234 -Seconds 600 -Label fixed-tabs-idle
-```
-
-Repeat with extensions disabled and the same tabs resident. Results under
-`target\webext-qa-resources` cover the QA process tree without a debugger:
-private memory, summed working sets, process count and CPU as percent of one core.
+Repeat with extensions disabled and the same tabs resident. Sample the shell
+process tree without a debugger. Record private memory, summed working sets,
+process count and CPU as a percentage of one core.
 Divide CPU by logical processor count for whole-machine percent. Working sets
 double-count shared pages; short-lived processes can undercount sampled CPU.
 Interrupted/user-active samples are observations, not controlled idle qualification.
-Check for at least 21 samples over ten minutes and no gap longer than 45 seconds. Use
-sampler `6cc490ed` or newer: earlier versions rounded fractional CPU deltas in
-Windows PowerShell or could include unrelated processes after parent PID reuse.
-Its regression check runs without querying real processes:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File desktop\measure-webext-qa.test.ps1
-```
+Check for at least 21 samples over ten minutes and no gap longer than 45 seconds.
+Verify that the sampler preserves fractional CPU deltas and excludes unrelated
+processes after parent PID reuse. The former QA sampler addressed both issues
+in revision `6cc490ed`.
 
 Record cold/warm startup and fixed simple/complex public-page loads, then repeat
 install/remove and popup open/close cycles. Allow caches and workers to settle

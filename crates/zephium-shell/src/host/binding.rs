@@ -1,5 +1,5 @@
 use super::*;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use zephium_host::contract::{
     Ask, Asked, Attention, CanvasView, Done, Frame, Outcome, PendingView, Places, Refusal, Ticket,
 };
@@ -27,7 +27,6 @@ pub(super) struct Models {
     pub(super) updates: Entity<Arc<zephium_host::updates::Status>>,
     pub(super) credentials: Entity<Arc<zephium_host::credentials::Credentials>>,
     pub(super) prompts: Entity<Arc<zephium_host::contract::Prompts>>,
-    scheduled: bool,
 }
 impl Models {
     pub(super) fn new(frame: &Frame, cx: &mut Context<Shell>) -> Self {
@@ -45,7 +44,6 @@ impl Models {
             updates: cx.new(|_| frame.updates.clone()),
             credentials: cx.new(|_| frame.credentials.clone()),
             prompts: cx.new(|_| frame.prompts.clone()),
-            scheduled: false,
         }
     }
 }
@@ -295,16 +293,11 @@ impl Shell {
         let frame = self.store.state.clone();
         self.browser_changed(&frame, window, cx);
         self.updates = Some(cx.spawn_in(window, async move |this, cx| {
+            // The watch channel coalesces bursts. Applying a projection and
+            // settling its receipts must never depend on the display link.
             while changes.changed().await.is_ok() {
                 if this
-                    .update_in(cx, |this, window, cx| {
-                        if !this.models.scheduled {
-                            this.models.scheduled = true;
-                            cx.on_next_frame(window, |this, window, cx| {
-                                this.apply_frame(window, cx)
-                            });
-                        }
-                    })
+                    .update_in(cx, |s, w, cx| s.take_answers(w, cx))
                     .is_err()
                 {
                     break;
@@ -339,13 +332,6 @@ impl Shell {
         }
         self.restore_scroll();
         self.ask_visible();
-    }
-    /// Takes what the host has answered now rather than with the next frame,
-    /// for pictures drawn without a window.
-    pub fn take_answers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.models.scheduled {
-            self.apply_frame(window, cx);
-        }
     }
     fn restore_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.store.state.canvas.front() {
@@ -424,17 +410,12 @@ impl Shell {
         None
     }
 
-    /// For pictures: a window without a screen has no next frame to take the
-    /// owners' news on.
     #[cfg(debug_assertions)]
     pub fn take_news(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.models.scheduled {
-            self.apply_frame(window, cx);
-        }
+        self.take_answers(window, cx);
     }
 
-    fn apply_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.models.scheduled = false;
+    pub fn take_answers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let old = self.store.state.clone();
         let mut ready = Vec::new();
         let frame = self.store.link.advance_with(|| {
@@ -484,19 +465,15 @@ impl Shell {
         if !Arc::ptr_eq(&old.settings, &frame.settings) {
             let before = &old.settings.value;
             let now = &frame.settings.value;
-            if before.enabled(Preference::Motion) != now.enabled(Preference::Motion) {
-                zephium_ui::theme::set_reduce_motion(now.enabled(Preference::Motion), cx);
-                self.set_look(cx.look(), cx);
+            if before.value(Preference::Tools) != now.value(Preference::Tools) {
+                self.read_pins(&now.value(Preference::Tools), cx);
             }
             if before.value(Preference::Sidebar) != now.value(Preference::Sidebar) {
-                let hidden = matches!(now.value(Preference::Sidebar), PreferenceValue::Text(mode) if mode=="hidden");
-                self.side_aside = false;
-                self.sidebar
-                    .set(if hidden { 0. } else { 1. }, self.reduce());
-                cx.notify();
+                self.follow_kept(cx);
             }
         }
-        if !self.store.placing.is_empty() && !canvas && !rollback {
+        let placed = !self.store.placing.is_empty() || !self.store.seats.is_empty();
+        if placed && !canvas && !rollback {
             Arc::make_mut(&mut self.store.state).canvas = old.canvas.clone();
         } else {
             self.store.show_placing();
@@ -645,6 +622,9 @@ impl Shell {
             self.drop_sides();
             self.board.borrow_mut().open = None;
             self.top.set(0., true);
+            if let Some(from) = old.scope.workspace {
+                self.leave_open_search(from, cx);
+            }
             self.disconnect_workspace(window, cx);
         }
         let entered = self.place.card();
@@ -694,7 +674,7 @@ impl Shell {
     pub(super) fn result_saved(
         &mut self,
         search: CardId,
-        keep: bool,
+        wish: search::Wish,
         done: Option<Done>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -704,9 +684,7 @@ impl Shell {
             && self.current_search(search)
         {
             self.link_search(cx);
-            if !keep {
-                self.open_card(id, window, cx)
-            }
+            self.show_result(id, wish, window, cx);
         }
     }
     pub(super) fn page_saved(
@@ -803,6 +781,11 @@ fn plain(question: crate::pages::Question) -> (String, ask::Question) {
         From::Panel(Panel::Location { origin }) => {
             (site(&origin), ask::Question::Access(ask::Access::Location))
         }
+        #[cfg(windows)]
+        From::Panel(Panel::Notifications { origin }) => (
+            site(&origin),
+            ask::Question::Access(ask::Access::Notifications),
+        ),
         From::Panel(Panel::Files {
             origin, multiple, ..
         }) => (

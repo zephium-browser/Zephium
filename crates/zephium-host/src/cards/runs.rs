@@ -4,8 +4,9 @@ pub(super) use owner::recover;
 pub(crate) use owner::Book;
 pub use owner::{Fate, RunAsk, RunView, RunsView};
 mod browser;
+mod guest;
 mod pages;
-pub(super) use browser::Reader;
+pub(super) use guest::Guests;
 pub use pages::public_page;
 mod model;
 #[cfg(debug_assertions)]
@@ -35,8 +36,12 @@ use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::Partition;
 use zephium_engine::{page_reader, WebviewEngine};
 pub use zephium_product::workspace::{
-    regional, Activity, Block, Cell, Control, ControlFormat, Document, Effect, Error, Event, Fetch,
-    Input, Key, Op, Output, Part, Permission, Request, Result, Selection, Source,
+    currency, regional, Activity, Block, Cell, Control, ControlFormat, Document, Effect, Error,
+    Event, Fetch, Input, Key, Op, Output, Part, Permission, Request, Result, Selection, Source,
+};
+pub use zephium_product::workspace::{
+    spoken, Cost, Costs, Day, Item, Known, Layout, Place, Row, Section, Shows, Span, Stands, Stop,
+    Style, Thing, Wait, Words, MOST_WORDS,
 };
 use zephium_product::{
     self as p,
@@ -92,6 +97,8 @@ pub enum Update {
     Show(CardId),
     Responding,
     Agent(Event),
+    /// A program from outside has asked nothing of it for a while.
+    Resting,
     Workflow(workflows::Progress),
     End(Result<p::TaskState>),
 }
@@ -130,6 +137,8 @@ impl Adjustments {
 #[derive(Clone)]
 pub struct Runs {
     scope: Scope,
+    /// The work of a program from outside, with a switch of its own.
+    outside: bool,
     visible: Presentation,
     product: Product,
     engine: Arc<WebviewEngine>,
@@ -173,6 +182,8 @@ struct Host {
     offers: Mutex<Vec<browser::Offer>>,
     deeper: std::sync::atomic::AtomicBool,
     readers: Mutex<HashMap<CardId, zephium_search::ResultReader>>,
+    /// The latest search as it came, before the canvas kept part of it.
+    found: Mutex<Option<zephium_search::Subject>>,
     selected: HashMap<CardId, Page>,
     events: mpsc::Sender<Update>,
     web: pages::Web,
@@ -204,6 +215,7 @@ impl Runs {
         }
         Some(Self {
             scope,
+            outside: false,
             visible,
             product,
             engine,
@@ -222,10 +234,12 @@ impl Runs {
         }
     }
     fn current(&self) -> Result<()> {
-        if self.scope.profile != self.partition.profile()
-            || *self.jobs.stopping.borrow()
-            || !self.jobs.enabled(true)
-        {
+        let on = if self.outside {
+            self.jobs.guests()
+        } else {
+            self.jobs.enabled(true)
+        };
+        if self.scope.profile != self.partition.profile() || *self.jobs.stopping.borrow() || !on {
             return Err(Error::Stale);
         }
         Ok(())
@@ -263,7 +277,19 @@ impl Runs {
         deeper: bool,
         held: pages::Held,
     ) -> w::RunService<Host> {
-        self.product.runs(Arc::new(Host {
+        self.product.runs(Arc::new(
+            self.host(question, events, selected, deeper, held),
+        ))
+    }
+    fn host(
+        &self,
+        question: Option<String>,
+        events: mpsc::Sender<Update>,
+        selected: HashMap<CardId, Page>,
+        deeper: bool,
+        held: pages::Held,
+    ) -> Host {
+        Host {
             question,
             runs: self.clone(),
             events,
@@ -271,8 +297,9 @@ impl Runs {
             offers: Mutex::default(),
             deeper: deeper.into(),
             readers: Mutex::default(),
+            found: Mutex::default(),
             web: pages::Web::by(self.search.routes.clone(), held),
-        }))
+        }
     }
     async fn start_request(
         &self,
@@ -397,17 +424,6 @@ impl Runs {
             return Err(Error::Stale);
         }
         self.at_rest().resume(key).await?.adjust(id, value).await
-    }
-    async fn rewrite(&self, key: Key) -> Result<()> {
-        self.check(key)?;
-        let _owner = self.claim(key.run)?;
-        let View::Task(task) = self.product.read(self.scope, Query::Task(key.run)).await? else {
-            return Err(Error::Missing);
-        };
-        if task.state != p::TaskState::Done {
-            return Err(Error::Stale);
-        }
-        self.at_rest().resume(key).await?.rewrite().await
     }
     async fn launch(
         &self,

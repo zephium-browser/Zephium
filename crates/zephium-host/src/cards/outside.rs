@@ -1,19 +1,25 @@
-//! One event owner per ordinary profile. No command, launch path or grant
+//! One event owner per profile that is not private. No command, launch path or grant
 //! comes from a page. A dropped or expired sheet always means cancel.
-use super::{emit, runs, workflows, Event, Profile, Search};
+use super::{emit, runs, workflows, Event, Profile};
 use std::{sync::Arc, time::Duration};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::{JoinHandle, JoinSet},
 };
 use zephium_agents::{self as agent, SessionEvent};
-use zephium_core::ports::engine::Partition;
 use zephium_engine::WebviewEngine;
 use zephium_product::{
     connected::WorkspaceControl,
-    outside::{Connection, Selected, Session, Sessions},
-    Error, ResourceId, Scope, Step,
+    outside::{Connection, PreviewPage, Sessions, TerminalStart},
+    CardId, Error, ResourceId, Scope, Step,
 };
+
+pub use zephium_agents as protocol;
+pub use zephium_product::outside::{
+    Attachment, Conversation, Entry, Feed, Message, Registration, ResultItem, Review, Selected,
+    Session, Settlement, TurnChanges,
+};
+pub use zephium_product::{AnswerError, PersonalAnswer, TaskQuestion};
 
 pub struct Access {
     pub change: bool,
@@ -30,6 +36,43 @@ pub struct Launch {
     pub access: Option<Access>,
 }
 
+/// A coding agent that is on this machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Coder {
+    /// As people know it.
+    pub name: String,
+    /// As a task names it.
+    pub agent: String,
+}
+impl Coder {
+    /// The one a task was given to, whether or not it is still here.
+    pub fn named(agent: &str) -> Option<Self> {
+        let provider = serde_json::from_str(agent).ok()?;
+        let name = match &provider {
+            agent::Provider::Claude => "Claude Code".into(),
+            agent::Provider::Codex => "Codex".into(),
+            agent::Provider::Acp { preset_or_custom } => {
+                let mut name = preset_or_custom.clone();
+                if let Some(first) = name.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                name
+            }
+        };
+        Some(Self {
+            name,
+            agent: agent.into(),
+        })
+    }
+    /// Looks for them on disk and starts none of them. It blocks.
+    pub fn installed() -> Vec<Self> {
+        agent::installed(&Default::default())
+            .iter()
+            .filter_map(|p| Self::named(&serde_json::to_string(p).ok()?))
+            .collect()
+    }
+}
+
 #[derive(Clone)]
 pub struct Granted {
     pub id: ResourceId,
@@ -38,21 +81,105 @@ pub struct Granted {
     pub pages: bool,
     pub change: bool,
     pub workflows: Vec<ResourceId>,
+    /// Sites it may read as the person.
+    pub sites: Vec<String>,
     client: String,
 }
+/// Refresh after command output or a page load failure. No timers run in
+/// the background. Drop the handle if the person navigates away.
+pub struct PreviewFollow {
+    owner: agent::Listeners,
+    current: std::net::SocketAddr,
+    other: Vec<std::net::SocketAddr>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PreviewState {
+    Serving(std::net::SocketAddr),
+    Waiting,
+    Choose(Vec<std::net::SocketAddr>),
+}
+
+impl PreviewFollow {
+    pub async fn refresh(&mut self) -> Result<PreviewState, Error> {
+        let rows = self
+            .owner
+            .addresses()
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        Ok(track_port(&mut self.current, &mut self.other, rows))
+    }
+}
+fn track_port(
+    current: &mut std::net::SocketAddr,
+    other: &mut Vec<std::net::SocketAddr>,
+    mut rows: Vec<std::net::SocketAddr>,
+) -> PreviewState {
+    if rows.contains(current) {
+        rows.retain(|a| a != current);
+        *other = rows;
+        return PreviewState::Serving(*current);
+    }
+    rows.retain(|a| !other.contains(a) && a.ip() == current.ip());
+    match rows.as_slice() {
+        [] => PreviewState::Waiting,
+        [next] => {
+            *current = *next;
+            PreviewState::Serving(*current)
+        }
+        _ => PreviewState::Choose(rows),
+    }
+}
+
 enum Command {
+    Terminal(Session, bool, oneshot::Sender<Result<TerminalStart, Error>>),
+    Register(Registration, oneshot::Sender<Result<(), Error>>),
+    Assigned(
+        Box<zephium_product::Dispatch>,
+        oneshot::Sender<Result<Session, Error>>,
+    ),
+    Reclaim(ResourceId, oneshot::Sender<Result<(), Error>>),
     Grants(oneshot::Sender<Vec<Granted>>),
     Cut(
         String,
         zephium_product::SpaceId,
         oneshot::Sender<Result<(), Error>>,
     ),
-    Launch(Box<Launch>, oneshot::Sender<Result<Session, Error>>),
+    OpenPreview(Session, PreviewPage, oneshot::Sender<Result<CardId, Error>>),
+    Listeners(Session, oneshot::Sender<Result<agent::Listeners, Error>>),
+    Feed(Session, oneshot::Sender<Result<Feed, Error>>),
+    Message(
+        Session,
+        Box<Message>,
+        oneshot::Sender<Result<agent::SendDisposition, Error>>,
+    ),
+    Act(Session, Action, oneshot::Sender<Result<(), Error>>),
+    Publish(
+        Session,
+        String,
+        Vec<u8>,
+        bool,
+        oneshot::Sender<Result<ResultItem, Error>>,
+    ),
+    Launch(
+        Option<Box<Message>>,
+        Box<Launch>,
+        oneshot::Sender<Result<Session, Error>>,
+    ),
     Stop(Session, oneshot::Sender<Result<(), Error>>),
+}
+
+pub enum Action {
+    Pause,
+    Configure(agent::ConfigChange),
+    Finish,
 }
 
 #[derive(Clone)]
 pub struct Outside {
+    product: crate::door::Product,
+    pub discovery: zephium_product::outside::AgentLibrary,
+
     control: WorkspaceControl,
     listener: Arc<listener::Local>,
     commands: mpsc::Sender<Command>,
@@ -60,6 +187,168 @@ pub struct Outside {
 
 mod listener;
 impl Outside {
+    /// Task or run in the current space, including work shown in Today.
+    pub async fn question(
+        &self,
+        scope: Scope,
+        task: ResourceId,
+    ) -> Result<Option<TaskQuestion>, Error> {
+        self.product.question(scope, task).await
+    }
+
+    /// Only for a person's explicit reply to the generation they saw.
+    pub async fn answer(
+        &self,
+        scope: Scope,
+        task: ResourceId,
+        question: ResourceId,
+        answer: PersonalAnswer,
+    ) -> Result<(), AnswerError> {
+        self.product.answer(scope, task, question, answer).await
+    }
+
+    pub async fn terminal(
+        &self,
+        key: Session,
+        size: agent::terminal::Size,
+        keep_after_session: bool,
+    ) -> Result<agent::terminal::Terminal, Error> {
+        self.call(|tx| Command::Terminal(key, keep_after_session, tx))
+            .await?
+            .open(size)
+            .await
+    }
+
+    pub async fn conversations(
+        &self,
+        scope: Scope,
+    ) -> Result<Vec<(Session, agent::Provider, Conversation)>, Error> {
+        self.product.conversations(scope).await
+    }
+    pub async fn entry(&self, key: Session, seq: u64) -> Result<Entry, Error> {
+        self.product.entry(key, seq).await
+    }
+    pub async fn transcript(
+        &self,
+        key: Session,
+        before: Option<u64>,
+    ) -> Result<Vec<agent::Item>, Error> {
+        self.product.transcript(key, before).await
+    }
+    pub async fn results(&self, key: Session) -> Result<(Vec<ResultItem>, Vec<String>), Error> {
+        self.product.session_results(key).await
+    }
+    pub async fn rename(&self, key: Session, title: String) -> Result<(), Error> {
+        self.product.name_session(key, title).await
+    }
+    pub async fn archive(&self, key: Session, archived: bool) -> Result<(), Error> {
+        self.product.archive_session(key, archived).await
+    }
+    async fn call<T>(
+        &self,
+        build: impl FnOnce(oneshot::Sender<Result<T, Error>>) -> Command,
+    ) -> Result<T, Error> {
+        let (tx, rx) = oneshot::channel();
+        self.commands
+            .send(build(tx))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        rx.await.map_err(|_| Error::Unavailable)?
+    }
+    /// Refresh when a process reports a new port. Never navigate without a person.
+    pub async fn previews(&self, key: Session) -> Result<Vec<std::net::SocketAddr>, Error> {
+        self.call(|tx| Command::Listeners(key, tx))
+            .await?
+            .addresses()
+            .await
+            .map_err(|_| Error::Unavailable)
+    }
+    /// The person opted into following this server. Only a sole new
+    /// listener in the same process group can replace its port.
+    pub async fn follow_preview(
+        &self,
+        key: Session,
+        current: std::net::SocketAddr,
+    ) -> Result<PreviewFollow, Error> {
+        let owner = self.call(|tx| Command::Listeners(key, tx)).await?;
+        let mut other = owner.addresses().await.map_err(|_| Error::Unavailable)?;
+        if !other.contains(&current) {
+            return Err(Error::Conflict);
+        }
+        other.retain(|a| a != &current);
+        Ok(PreviewFollow {
+            owner,
+            current,
+            other,
+        })
+    }
+    pub async fn open_preview(
+        &self,
+        key: Session,
+        address: std::net::SocketAddr,
+    ) -> Result<CardId, Error> {
+        let owner = self.call(|tx| Command::Listeners(key, tx)).await?;
+        let verified = PreviewPage::verify(owner, address).await?;
+        self.call(|tx| Command::OpenPreview(key, verified, tx))
+            .await
+    }
+    pub async fn feed(&self, key: Session) -> Result<Feed, Error> {
+        self.call(|tx| Command::Feed(key, tx)).await
+    }
+    pub async fn message(
+        &self,
+        key: Session,
+        message: Message,
+    ) -> Result<agent::SendDisposition, Error> {
+        self.call(|tx| Command::Message(key, Box::new(message), tx))
+            .await
+    }
+    pub async fn act(&self, key: Session, action: Action) -> Result<(), Error> {
+        self.call(|tx| Command::Act(key, action, tx)).await
+    }
+    /// The person chose this file via the host. Never resolve a path from tool output.
+    pub async fn publish(
+        &self,
+        key: Session,
+        name: String,
+        bytes: Vec<u8>,
+        preview: bool,
+    ) -> Result<ResultItem, Error> {
+        if bytes.len() > 16 << 20 {
+            return Err(Error::Capacity);
+        }
+        self.call(|tx| Command::Publish(key, name, bytes, preview, tx))
+            .await
+    }
+    /// Only program choices made by the person enter this profile's registry.
+    pub async fn register(&self, program: agent::AcpProgram) -> Result<(), Error> {
+        let registration = self.discovery.register(program).await?;
+        self.call(|tx| Command::Register(registration, tx)).await
+    }
+    pub async fn converse(&self, launch: Launch) -> Result<Session, Error> {
+        self.converse_with(launch, vec![]).await
+    }
+    pub async fn converse_with(
+        &self,
+        launch: Launch,
+        attachments: Vec<Attachment>,
+    ) -> Result<Session, Error> {
+        self.converse_reviewed(launch, attachments, None).await
+    }
+    pub async fn converse_reviewed(
+        &self,
+        launch: Launch,
+        attachments: Vec<Attachment>,
+        review: Option<Review>,
+    ) -> Result<Session, Error> {
+        let initial = Message {
+            attachments,
+            review,
+            ..Default::default()
+        };
+        self.call(|tx| Command::Launch(Some(Box::new(initial)), Box::new(launch), tx))
+            .await
+    }
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.control.grant_changes()
     }
@@ -68,6 +357,10 @@ impl Outside {
     }
     pub fn failed(&self) -> bool {
         self.listener.failed()
+    }
+    /// Whether another program can reach it now.
+    pub fn listening(&self) -> bool {
+        self.listener.listening()
     }
     pub async fn enable(&self, on: bool) -> Result<(), Error> {
         self.listener.enable(on).await
@@ -79,6 +372,10 @@ impl Outside {
             .await
             .map_err(|_| Error::Unavailable)?;
         rx.await.map_err(|_| Error::Unavailable)
+    }
+    /// Lets a connected program work, or only look, from now on.
+    pub async fn let_work(&self, grant: &Granted, work: bool) -> Result<(), Error> {
+        self.listener.let_work(grant, work).await
     }
     pub async fn cut(&self, grant: &Granted) -> Result<(), Error> {
         // Invalidate calls immediately, even when the session driver is busy.
@@ -93,10 +390,73 @@ impl Outside {
             .map_err(|_| Error::Unavailable)?;
         rx.await.map_err(|_| Error::Unavailable)?
     }
+    pub(super) async fn assigned(&self, job: zephium_product::Dispatch) -> Result<Session, Error> {
+        let (send, recv) = oneshot::channel();
+        self.commands
+            .send(Command::Assigned(Box::new(job), send))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        recv.await.map_err(|_| Error::Unavailable)?
+    }
+    pub(super) async fn reclaim(&self, run: ResourceId) -> Result<(), Error> {
+        let (send, recv) = oneshot::channel();
+        self.commands
+            .send(Command::Reclaim(run, send))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        recv.await.map_err(|_| Error::Unavailable)?
+    }
+    /// The person picks the folder. Speech can name an installed built-in
+    /// agent but cannot specify an executable, switch modes or grant access.
+    pub async fn start_named(
+        &self,
+        scope: Scope,
+        name: String,
+        words: String,
+        folder: std::path::PathBuf,
+    ) -> Result<ResourceId, Error> {
+        let provider = tokio::task::spawn_blocking(move || {
+            let name = name.to_ascii_lowercase();
+            let kind = name.strip_suffix(" code").unwrap_or(&name);
+            agent::installed(&Default::default()).into_iter().find(|p| {
+                !matches!(p, agent::Provider::Acp { .. })
+                    && serde_json::to_value(p)
+                        .ok()
+                        .and_then(|v| v.get("kind").map(|k| k == kind))
+                        == Some(true)
+            })
+        })
+        .await
+        .map_err(|_| Error::Unavailable)?
+        .ok_or(Error::Unavailable)?;
+        let spec = agent::StartSpec {
+            id: agent::SessionId(u128::from_be_bytes(ResourceId::generate().bytes()).into()),
+            provider,
+            folder,
+            launch: agent::Launch::New { prompt: None },
+            model: None,
+            effort: None,
+            mode: agent::ModeId("ask".into()),
+            mcp: None,
+            attachments_dir: Default::default(),
+            #[cfg(target_os = "macos")]
+            group_record: None,
+        };
+        self.converse(Launch {
+            scope,
+            spec,
+            words,
+            selected: vec![],
+            share_library: false,
+            access: None,
+        })
+        .await
+        .map(|s| s.run)
+    }
     pub async fn launch(&self, launch: Launch) -> Result<Session, Error> {
         let (send, recv) = oneshot::channel();
         self.commands
-            .send(Command::Launch(Box::new(launch), send))
+            .send(Command::Launch(None, Box::new(launch), send))
             .await
             .map_err(|_| Error::Unavailable)?;
         recv.await.map_err(|_| Error::Unavailable)?
@@ -112,21 +472,46 @@ impl Outside {
 }
 
 struct Choice {
+    native: Option<agent::Answer>,
     allow: bool,
     change: bool,
     receipt: oneshot::Sender<bool>,
 }
 pub struct Permission {
+    request: Option<agent::Request>,
+    /// The name a connecting program gave itself.
+    pub who: Option<String>,
     pub scope: Scope,
     pub run: ResourceId,
     pub detail: String,
     pub can_allow: bool,
-    pub pairing: bool,
     reply: Option<oneshot::Sender<Choice>>,
 }
 impl Permission {
+    pub fn request(&self) -> Option<&agent::Request> {
+        self.request.as_ref()
+    }
+    /// Called only by the person's sheet. A receipt means submitted. Wait for
+    /// RequestSettled before presenting an approval as delivered.
+    pub fn respond(&mut self, answer: agent::Answer) -> Option<oneshot::Receiver<bool>> {
+        let request = self.request.as_ref()?;
+        if !request.accepts(&answer) {
+            return None;
+        }
+        let (receipt, rx) = oneshot::channel();
+        self.reply
+            .take()?
+            .send(Choice {
+                native: Some(answer),
+                allow: false,
+                change: false,
+                receipt,
+            })
+            .ok()?;
+        Some(rx)
+    }
     pub fn pending(&self) -> bool {
-        self.reply.as_ref().is_none_or(|tx| !tx.is_closed())
+        self.reply.as_ref().is_some_and(|tx| !tx.is_closed())
     }
     pub fn answer(&mut self, allow: bool) -> Option<oneshot::Receiver<bool>> {
         self.choose(allow, false)
@@ -134,8 +519,9 @@ impl Permission {
     pub fn choose(&mut self, allow: bool, change: bool) -> Option<oneshot::Receiver<bool>> {
         let (receipt, rx) = oneshot::channel();
         let _ = self.reply.take()?.send(Choice {
+            native: None,
             allow: allow && self.can_allow,
-            change: change && self.pairing,
+            change: change && self.who.is_some(),
             receipt,
         });
         Some(rx)
@@ -153,18 +539,66 @@ fn reviewable(text: &str) -> bool {
         && !agent::contains_recognized_secret(text)
 }
 
+fn review(request: &agent::Request) -> Option<agent::Request> {
+    let mut request = request.clone();
+    let text = serde_json::to_string(&request).ok()?;
+    if text.len() > agent::bounds::TEXT
+        || text.contains("…(trimmed)")
+        || text.contains("zph1_")
+        || agent::contains_recognized_secret(&text)
+        || text
+            .chars()
+            .any(|c| matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+    {
+        return None;
+    }
+    match &request.kind {
+        agent::RequestKind::Command { command, .. } if command.trim().is_empty() => return None,
+        agent::RequestKind::Edit { files, diff, .. }
+            if files.is_empty() || diff.as_ref().is_none_or(String::is_empty) =>
+        {
+            return None
+        }
+        agent::RequestKind::Tool { name, .. } if name.is_empty() => return None,
+        // A URL or a form requires its own presentation and validation.
+        agent::RequestKind::Elicitation { .. } => return None,
+        _ => {}
+    }
+    request
+        .options
+        .retain(|o| o.kind != agent::OptionKind::AllowAlways);
+    Some(request)
+}
+
 fn describe(request: &agent::Request) -> (String, Option<String>) {
     use agent::RequestKind::*;
     let unsupported = || ("This request cannot be reviewed safely here.".into(), None);
     let detail = match &request.kind {
-        Command { command, cwd, .. } if !command.is_empty() => format!("Run in {cwd}\n{command}"),
+        Command {
+            command,
+            cwd,
+            reason,
+        } if !command.is_empty() => format!(
+            "Run in {cwd}\n{command}\n{}",
+            reason.as_deref().unwrap_or_default()
+        ),
         Tool { name, title, input } if !name.is_empty() => format!("Use {name}\n{title}\n{input}"),
         Edit {
             files,
             diff: Some(diff),
-            ..
-        } if !files.is_empty() && !diff.is_empty() => format!("Edit {}\n{diff}", files.join(", ")),
+            reason,
+        } if !files.is_empty() && !diff.is_empty() => format!(
+            "Edit {}\n{diff}\n{}",
+            files.join(", "),
+            reason.as_deref().unwrap_or_default()
+        ),
         Permission { summary } => summary.clone(),
+        Plan { markdown } => markdown.clone(),
+        Question { questions } => questions
+            .iter()
+            .map(|q| q.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
         _ => return unsupported(),
     };
     if !reviewable(&detail) {
@@ -201,38 +635,29 @@ impl Owner {
         profile: &Profile,
         engine: Arc<WebviewEngine>,
         visible: runs::Presentation,
-        search: Search,
-        public: Partition,
         events: async_channel::Sender<Event>,
     ) -> Self {
         let partition = profile.partition;
         let product = profile.product();
         let jobs = profile.jobs.clone();
-        let store = profile.store.clone();
-        let reader = runs::Reader(Box::new({
-            let engine = engine.clone();
-            let product = product.clone();
-            let jobs = jobs.clone();
-            let visible = visible.clone();
-            move || {
-                runs::Runs::new(
-                    visible.clone(),
-                    product.clone(),
-                    engine.clone(),
-                    jobs.clone(),
-                    partition,
-                    search.clone().anonymous(public),
-                    store.clone(),
-                )
-            }
-        }));
+        let guests = runs::Guests::new(profile.runs.clone(), visible.clone(), jobs.clone());
         let (control, mut requests) = product.control();
-        let control = control.with_reader(Arc::new(reader));
+        let control = control.with_web(guests.clone());
         let (listener, server) =
             listener::Local::mount(profile, control.clone(), visible.clone(), events.clone());
+        let _ = guests.on_site.set(Box::new({
+            let listener = Arc::downgrade(&listener);
+            move |client, site| {
+                if let Some(listener) = listener.upgrade() {
+                    listener.site_allowed(client, site)
+                }
+            }
+        }));
         let (commands, rx) = mpsc::channel(16);
+        let driver = product.sessions();
+        let discovery = driver.library();
         let sessions = tokio::spawn(pump(
-            product.sessions(),
+            driver,
             control.clone(),
             listener.clone(),
             visible.clone(),
@@ -240,6 +665,7 @@ impl Owner {
             events.clone(),
             jobs.stopping.subscribe(),
         ));
+        let owner_product = product.clone();
         let mut stop = jobs.stopping.subscribe();
         let workflows = tokio::spawn(async move {
             loop {
@@ -274,6 +700,8 @@ impl Owner {
         });
         Self {
             outside: Outside {
+                product: owner_product,
+                discovery,
                 control,
                 commands,
                 listener,
@@ -284,6 +712,7 @@ impl Owner {
         }
     }
     pub async fn join(self) -> bool {
+        self.outside.control.close().await;
         let (sessions, flows, server) = tokio::join!(self.sessions, self.workflows, self.server);
         matches!(sessions, Ok(true)) && flows.is_ok() && server.is_ok()
     }
@@ -323,10 +752,11 @@ async fn drive(
         emit(
             events,
             Event::Outside(Permission {
+                request: None,
                 scope,
                 run: pause.run,
                 detail,
-                pairing: false,
+                who: None,
                 can_allow: true,
                 reply: Some(reply),
             }),
@@ -355,6 +785,7 @@ async fn drive(
 }
 
 enum Input {
+    Stopped(Session),
     Command(Command),
     Reply(tokio::task::Id, (Option<Choice>, Option<String>)),
     Close,
@@ -372,10 +803,12 @@ async fn pump(
     let mut replies = JoinSet::new();
     let mut pending = Vec::<(Session, agent::RequestId, tokio::task::AbortHandle)>::new();
     let mut clean = true;
+    let mut stops = control.stops();
     loop {
         let input = async {
             tokio::select! {
                 _ = stop.changed() => Input::Close,
+                Ok(session) = stops.recv() => Input::Stopped(session),
                 cmd = commands.recv() => cmd.map_or(Input::Close,Input::Command),
                 Some(Ok((id,answer))) = replies.join_next_with_id(), if !replies.is_empty() => Input::Reply(id,answer),
             }
@@ -386,6 +819,15 @@ async fn pump(
                 break;
             }
             Ok(Err(Input::Close)) => break,
+            Ok(Err(Input::Stopped(key))) => {
+                let _ = sessions.stop(key).await;
+                pending.retain(|(s, _, task)| {
+                    if *s == key {
+                        task.abort();
+                    }
+                    *s != key
+                });
+            }
             Ok(Err(Input::Command(Command::Grants(tx)))) => {
                 if let Ok(grants) = control.grants() {
                     let list = sessions
@@ -403,6 +845,7 @@ async fn pump(
                                 pages,
                                 change: grant.change,
                                 workflows: grant.workflows.clone(),
+                                sites: grant.sites.clone(),
                             })
                         })
                         .chain(listener.grants())
@@ -413,7 +856,72 @@ async fn pump(
             Ok(Err(Input::Command(Command::Cut(client, space, reply)))) => {
                 let _ = reply.send(sessions.cut(&client, space));
             }
-            Ok(Err(Input::Command(Command::Launch(launch, tx)))) => {
+            Ok(Err(Input::Command(Command::Assigned(job, tx)))) => {
+                if let Err(Ok(key)) = tx.send(sessions.assigned(*job).await) {
+                    let _ = sessions.stop(key).await;
+                }
+            }
+            Ok(Err(Input::Command(Command::Reclaim(run, tx)))) => {
+                let _ = tx.send(sessions.stop_run(run).await);
+                pending.retain(|(s, _, task)| {
+                    if s.run == run {
+                        task.abort();
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+            Ok(Err(Input::Command(Command::Terminal(key, keep, tx)))) => {
+                let _ = tx.send(if visible.active_scope(key.scope) {
+                    sessions.terminal(key, keep)
+                } else {
+                    Err(Error::Invalid)
+                });
+            }
+            Ok(Err(Input::Command(Command::OpenPreview(key, page, tx)))) => {
+                let result = if visible.active_scope(key.scope) {
+                    sessions.open_preview(key, page).await
+                } else {
+                    Err(Error::Invalid)
+                };
+                let _ = tx.send(result);
+            }
+            Ok(Err(Input::Command(Command::Listeners(key, tx)))) => {
+                let _ = tx.send(sessions.listeners(key));
+            }
+            Ok(Err(Input::Command(Command::Register(program, tx)))) => {
+                let _ = tx.send(sessions.register(program));
+            }
+            Ok(Err(Input::Command(Command::Feed(key, tx)))) => {
+                let _ = tx.send(sessions.feed(key));
+            }
+            Ok(Err(Input::Command(Command::Message(key, message, tx)))) => {
+                let result = if visible.active_scope(key.scope) {
+                    sessions.message(key, *message).await
+                } else {
+                    Err(Error::Invalid)
+                };
+                let _ = tx.send(result);
+            }
+            Ok(Err(Input::Command(Command::Act(key, action, tx)))) => {
+                let result = match action {
+                    Action::Pause => sessions.pause(key),
+                    _ if !visible.active_scope(key.scope) => Err(Error::Invalid),
+                    Action::Configure(change) => sessions.configure(key, change),
+                    Action::Finish => sessions.finish(key).await,
+                };
+                let _ = tx.send(result);
+            }
+            Ok(Err(Input::Command(Command::Publish(key, name, bytes, preview, tx)))) => {
+                let result = if visible.active_scope(key.scope) {
+                    sessions.publish(key, name, bytes, preview).await
+                } else {
+                    Err(Error::Invalid)
+                };
+                let _ = tx.send(result);
+            }
+            Ok(Err(Input::Command(Command::Launch(initial, launch, tx)))) => {
                 let Launch {
                     scope,
                     spec,
@@ -441,9 +949,25 @@ async fn pump(
                 } else {
                     None
                 };
-                let result = sessions
-                    .launch(scope, spec, words, selected, share_library, access)
-                    .await;
+                let result = if let Some(initial) = initial {
+                    sessions
+                        .converse(
+                            scope,
+                            spec,
+                            Message {
+                                words,
+                                selected,
+                                ..*initial
+                            },
+                            share_library,
+                            access,
+                        )
+                        .await
+                } else {
+                    sessions
+                        .launch(scope, spec, words, selected, share_library, access)
+                        .await
+                };
                 if let Err(Ok(key)) = tx.send(result) {
                     let _ = sessions.stop(key).await;
                 }
@@ -462,19 +986,27 @@ async fn pump(
             Ok(Err(Input::Reply(id, (choice, once)))) => {
                 if let Some(index) = pending.iter().position(|(_, _, task)| task.id() == id) {
                     let (key, request, _) = pending.swap_remove(index);
-                    let allow = !*stop.borrow()
-                        && choice.as_ref().is_some_and(|c| c.allow)
+                    let proposed = choice.as_ref().and_then(|c| {
+                        c.native.clone().or_else(|| {
+                            if c.allow {
+                                once.map(agent::Answer::Option)
+                            } else {
+                                Some(agent::Answer::Cancel)
+                            }
+                        })
+                    });
+                    let valid = !*stop.borrow()
+                        && proposed.is_some()
                         && sessions.can_approve(key).await
-                        && visible.active_scope(key.scope)
-                        && once.is_some();
-                    let answer = if allow {
-                        once.map_or(agent::Answer::Cancel, agent::Answer::Option)
+                        && visible.active_scope(key.scope);
+                    let answer = if valid {
+                        proposed.unwrap_or(agent::Answer::Cancel)
                     } else {
                         agent::Answer::Cancel
                     };
                     let sent = sessions.answer(key, &request, answer).is_ok();
                     if let Some(c) = choice {
-                        let _ = c.receipt.send(sent && allow == c.allow);
+                        let _ = c.receipt.send(sent && valid);
                     }
                     if !sent {
                         let _ = sessions.stop(key).await;
@@ -495,15 +1027,19 @@ async fn pump(
                         let _ = sessions.answer(key, &request.id, agent::Answer::Cancel);
                         continue;
                     }
-                    let (detail, once) = describe(&request);
+                    let reviewed = review(&request);
+                    let (detail, once) = reviewed.as_ref().map(describe).unwrap_or_else(|| {
+                        ("This request cannot be reviewed safely here.".into(), None)
+                    });
                     let (reply, recv) = oneshot::channel();
                     emit(
                         &events,
                         Event::Outside(Permission {
+                            request: reviewed,
                             scope: key.scope,
                             run: key.run,
                             detail,
-                            pairing: false,
+                            who: None,
                             can_allow: once.is_some(),
                             reply: Some(reply),
                         }),
@@ -529,6 +1065,52 @@ async fn pump(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_will_not_switch_to_an_existing_sibling_or_guess_between_ports() {
+        let addr = |p| std::net::SocketAddr::from(([127, 0, 0, 1], p));
+        let mut current = addr(3000);
+        let mut others = vec![addr(5000)];
+        let mut update = |ports: &[u16]| {
+            track_port(
+                &mut current,
+                &mut others,
+                ports.iter().copied().map(addr).collect(),
+            )
+        };
+        assert_eq!(update(&[5000]), PreviewState::Waiting);
+        assert!(matches!(
+            update(&[5000, 3001, 3002]),
+            PreviewState::Choose(_)
+        ));
+        assert_eq!(update(&[5000, 3002]), PreviewState::Serving(addr(3002)));
+    }
+
+    #[test]
+    fn only_the_offered_session_rule_can_be_selected() {
+        let request = agent::Request {
+            id: agent::RequestId("1".into()),
+            item: None,
+            kind: agent::RequestKind::Permission {
+                summary: "Read the selected file".into(),
+            },
+            options: vec![
+                agent::RequestOption {
+                    native: "session".into(),
+                    label: "Until this session ends".into(),
+                    kind: agent::OptionKind::AllowSession,
+                },
+                agent::RequestOption {
+                    native: "always".into(),
+                    label: "Always".into(),
+                    kind: agent::OptionKind::AllowAlways,
+                },
+            ],
+        };
+        let shown = review(&request).unwrap();
+        assert!(shown.accepts(&agent::Answer::Option("session".into())));
+        assert!(!shown.accepts(&agent::Answer::Option("always".into())));
+        assert!(describe(&shown).1.is_none());
+    }
     #[test]
     fn permission_requires_a_unique_once_option_and_reviewable_input() {
         let mut request = agent::Request {

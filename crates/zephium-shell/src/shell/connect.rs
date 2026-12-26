@@ -8,6 +8,7 @@ use zephium_host::cards::outside;
 use zephium_host::product as p;
 
 pub(super) mod agent;
+mod kept;
 pub(super) mod maps;
 mod place;
 mod workflows;
@@ -18,6 +19,10 @@ pub(super) struct Connected {
     pub(super) agent: agent::Agent,
     pub(super) workflow: workflows::Workflow,
     map: maps::Map,
+    together: kept::Together,
+    /// The search that was open in each workspace when the person left it.
+    pub(super) left_open: HashMap<WorkspaceId, search::LeftOpen>,
+    pub(super) tied: maps::Tied,
 
     pub(super) outside: Option<outside::Outside>,
     pub(super) setting: Option<Task<()>>,
@@ -46,8 +51,8 @@ impl Shell {
             cx.subscribe_in(&shell, window, |s, _, i: &places::PlaceIntent, w, cx| {
                 s.handle_place(i, w, cx)
             }),
-            cx.subscribe_in(&shell, window, |s, _, i: &SearchAsked, w, cx| {
-                s.search_map(i, w, cx)
+            cx.subscribe_in(&shell, window, |s, _, i: &SearchAsked, _, cx| {
+                s.search_map(i, cx)
             }),
             cx.subscribe(&shell, |s, _, i: &DownloadProgress, cx| {
                 s.receive_downloads(&i.0, cx)
@@ -60,7 +65,9 @@ impl Shell {
         ]);
         let source = self.pages.borrow().search();
         self.draw_searches(source.is_some());
+        let private = self.store.link.private;
         self.search.update(cx, |layer, _| {
+            layer.offers_agent = !private;
             layer.offers_deeper = source.is_some_and(|s| s.offers_deeper());
         });
         let owner = &self.store.state.downloads.value;
@@ -118,7 +125,7 @@ impl Shell {
         self.project_places(cx);
         self.project_pieces(cx);
         self.restore_agent(window, cx);
-        self.restore_map(window, cx);
+        self.restore_map(cx);
         self.project_workflow(window, cx);
         if let Some(id) = self.connected.open_task
             && {
@@ -133,6 +140,15 @@ impl Shell {
             self.connected.open_task = None;
             self.open_task(id, window, cx)
         }
+    }
+    /// The programs that were let in here and may work, by the name they gave.
+    pub(super) fn programs(
+        &self,
+    ) -> impl Iterator<Item = (crate::model::ResourceId, SharedString)> + '_ {
+        let space = self.store.state.canvas.scope.space;
+        let grants = self.connected.grants.iter();
+        let may = grants.filter(move |g| g.change && g.space == space);
+        may.filter_map(|g| Some((g.id, g.label.clone()?.into())))
     }
     pub fn connect_outside(&mut self, outside: outside::Outside, cx: &mut Context<Self>) {
         let mut changed = outside.changes();
@@ -183,6 +199,7 @@ impl Shell {
             total: d.total.as_ref().and_then(|v| v.parse().ok()),
             got,
             insecure: d.insecure,
+            at: d.created_at.parse().unwrap_or_default(),
         }
     }
     fn receive_downloads(&mut self, response: &DownloadResponse, cx: &mut Context<Self>) {
@@ -198,17 +215,22 @@ impl Shell {
             _ => return,
         };
         let mut ended = None;
+        let mut came = Vec::new();
         for d in entries.iter().rev() {
             let row = Self::download_row(d);
             let at = self.downloads.partition_point(|old| old.id > row.id);
             if let Some(old) = self.downloads.get_mut(at).filter(|old| old.id == row.id) {
                 if row.just_ended(old) {
+                    came.push(row.id.clone());
                     ended = Some(row.id.clone());
                 }
                 *old = row;
             } else {
                 self.downloads.insert(at, row);
             }
+        }
+        for id in came {
+            self.came_in(id, cx);
         }
         self.downloads_moved(ended, cx);
     }
@@ -284,6 +306,8 @@ impl Shell {
                 let _ = this.update(cx, |s, cx| {
                     s.connected.replies.remove(&id);
                     match result {
+                        // The list is read by itself, and nobody waits for it.
+                        Ok(DownloadResponse::Error { .. }) if id.is_empty() => {}
                         Ok(DownloadResponse::Error { error }) => {
                             s.notice(zephium_host::downloads::message(error), cx)
                         }

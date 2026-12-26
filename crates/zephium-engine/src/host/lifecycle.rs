@@ -240,8 +240,6 @@ impl EngineHost {
             self.restore_snapshots.remove(&id);
         }
         #[cfg(target_os = "macos")]
-        self.webext.close_page(id);
-        #[cfg(target_os = "macos")]
         self.revoke_page_permission_requests_for_close(id);
         let profile = self
             .partitions
@@ -451,6 +449,8 @@ impl EngineHost {
     }
 
     fn shutdown_common(&mut self) {
+        #[cfg(all(feature = "agentic-browser", any(target_os = "macos", windows)))]
+        self.temporary_reader.clear();
         #[cfg(target_os = "macos")]
         {
             self.webext.cancel_auth_flows();

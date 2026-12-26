@@ -67,6 +67,14 @@ fn decode<T: DeserializeOwned>(body: &str) -> Result<T, Error> {
     serde_json::from_str(body).map_err(|_| Error::Invalid)
 }
 #[derive(serde::Deserialize)]
+struct SavedSession(
+    outside::Session,
+    zephium_agents::Provider,
+    Vec<String>,
+    #[serde(default)] Option<ResourceId>,
+    #[serde(default)] outside::Conversation,
+);
+#[derive(serde::Deserialize)]
 struct SavedTask(
     i64,
     Option<Check>,
@@ -80,13 +88,10 @@ impl Records {
         for (&id, s) in &self.sessions {
             rows.insert(
                 (OutsideRuns, id, 0),
-                encode((s.session, &s.provider, &s.steps))?,
+                encode((s.session, &s.provider, &s.steps, s.client, &s.conversation))?,
             );
             for (i, item) in s.results.iter().enumerate() {
                 rows.insert((AgentResults, id, i as u64), encode(item)?);
-            }
-            for (&seq, (item, _)) in &s.log {
-                rows.insert((AgentLog, id, seq), encode(item)?);
             }
         }
         for (&id, t) in &self.tasks {
@@ -127,7 +132,7 @@ impl Records {
         let mut records = Self::new(profile);
         for (&(table, id, n), body) in rows {
             match table {
-                AgentResults | AgentLog | TaskEvidence => {}
+                AgentResults | TaskEvidence => {}
                 Skills if id == 0.into() && n == records.skills.len() as u64 && n < 32 => {}
                 KnowledgeRevisions
                     if id == 0.into() && n == records.knowledge_changes.len() as u64 => {}
@@ -137,7 +142,7 @@ impl Records {
             }
             match table {
                 OutsideRuns => {
-                    let (session, provider, steps): (outside::Session, _, Vec<String>) =
+                    let SavedSession(session, provider, steps, client, conversation) =
                         decode(body)?;
                     if session.scope.profile != profile
                         || session.run != id
@@ -151,10 +156,10 @@ impl Records {
                         outside::SessionRecord {
                             session,
                             provider,
+                            client,
                             steps,
                             results: vec![],
-                            log: Default::default(),
-                            log_bytes: 0,
+                            conversation,
                         },
                     );
                 }
@@ -164,18 +169,6 @@ impl Records {
                         return Err(Error::Invalid);
                     }
                     r.results.push(decode(body)?);
-                }
-                AgentLog => {
-                    let item: zephium_agents::Item = decode(body)?;
-                    if item.seq != n
-                        || !records
-                            .sessions
-                            .get_mut(&id)
-                            .ok_or(Error::Invalid)?
-                            .record(item)
-                    {
-                        return Err(Error::Invalid);
-                    }
                 }
                 TaskDetails => {
                     let SavedTask(order, check, accepted_ms, watching) = decode(body)?;

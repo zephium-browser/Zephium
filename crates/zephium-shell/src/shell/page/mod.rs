@@ -20,6 +20,7 @@ use zephium_ui::parts::{Body, Button, ButtonSize, Menu, MenuItem, Opens, Typed a
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{motion, size, space, text, ActiveLook as _};
 
+use super::flow::FlowIntent;
 use super::Shell;
 use crate::model::{CardId, CardKind};
 
@@ -40,6 +41,8 @@ pub(super) struct Front {
     site: site::Site,
     read: reading::Read,
     pub talk: Option<talk::Talk>,
+    /// What was being written to the agent beside the page before this one.
+    draft: Option<gpui::Entity<zephium_ui::parts::inline::TextareaState>>,
     pub beside: Option<beside::Beside>,
     sides: beside::Sides,
     /// The field's way to the side it belongs to.
@@ -102,6 +105,7 @@ impl Shell {
                 beside: was.beside,
                 sides: was.sides,
                 field: was.field,
+                draft: was.talk.map(|talk| talk.input).or(was.draft),
                 ..Default::default()
             };
         }
@@ -172,7 +176,7 @@ impl Shell {
         }
     }
 
-    fn page_address(&self, id: CardId) -> Option<String> {
+    pub(super) fn page_address(&self, id: CardId) -> Option<String> {
         let shown = self.page_state(id).map(|p| p.url.clone());
         shown
             .filter(|url| !url.is_empty())
@@ -292,7 +296,8 @@ impl Shell {
             && self
                 .open_page_id()
                 .is_some_and(|id| self.store.link.sign_in_site(id).is_some());
-        let read = vec![
+        let own = self.own_page().is_some();
+        let mut read = vec![
             MenuItem::new("page-talk", "Ask about this page")
                 .sign(Sign::Agent)
                 .keys(if cfg!(target_os = "macos") {
@@ -333,7 +338,7 @@ impl Shell {
                 .on_press(ask(|| PageAsk::PictureInPicture)),
             self.beside_item(cx).keys(self.shortcut("split.choose")),
         ];
-        let keep = vec![
+        let mut keep = vec![
             item("page-link", "Copy link", Sign::Link, "page.copyLink")
                 .on_press(self.on_shell(cx, |this, _, cx| this.copy_link(cx))),
             item(
@@ -347,6 +352,20 @@ impl Shell {
                 .on_press(ask(|| PageAsk::Save)),
             item("page-print", "Print…", Sign::Print, "page.print")
                 .on_press(ask(|| PageAsk::Print)),
+        ];
+        let pointing = self.flow.grab.is_some() || self.connected.workflow.pointing;
+        let flow = |intent: FlowIntent| {
+            self.on_shell(cx, move |s, _, cx| s.flow_intent(intent.clone(), cx))
+        };
+        let take = vec![
+            MenuItem::new("page-grab", "Take a piece of this page")
+                .sign(Sign::Crop)
+                .disabled(pointing)
+                .on_press(flow(FlowIntent::Grab)),
+            MenuItem::new("page-record", "Record a workflow here")
+                .sign(Sign::Record)
+                .disabled(pointing || self.flow.recorder.is_some())
+                .on_press(flow(FlowIntent::Record)),
         ];
         let under = vec![
             item("page-inspect", "Inspector", Sign::Code, "page.devtools").on_press(self.on_shell(
@@ -371,8 +390,15 @@ impl Shell {
             item("page-source", "View source", Sign::Code, "page.viewSource")
                 .on_press(self.on_shell(cx, |this, _, cx| this.read_source(cx))),
         ];
+        if own {
+            // What is made for sites has no place on an extension's page.
+            read = read.drain(..).skip(2).collect();
+            read.drain(1..4);
+            keep.drain(..3);
+        }
         let menu = Menu::new("page-menu", size::menu_wide())
             .group(read)
+            .group(take)
             .group(keep)
             .group(under);
         let more = Opens::new(

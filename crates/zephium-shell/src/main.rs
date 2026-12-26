@@ -45,7 +45,21 @@ fn main() -> Result<()> {
         .nth(1)
         .is_some_and(|arg| arg == zephium_host::cards::PREPARE_BLOCKER)
     {
-        return zephium_host::cards::prepare_blocker_cache();
+        let bundle = zephium_host::cards::BundledBlocker {
+            #[cfg(bundled_blocker)]
+            record: Some(include_bytes!(concat!(env!("OUT_DIR"), "/blocker.gz"))),
+            #[cfg(not(bundled_blocker))]
+            record: None,
+            #[cfg(bundled_rule_list)]
+            native: Some((
+                env!("ZEPHIUM_RULE_BUILD"),
+                env!("ZEPHIUM_RULE_FILE"),
+                include_bytes!(concat!(env!("OUT_DIR"), "/rule-list.gz")),
+            )),
+            #[cfg(all(target_os = "macos", not(bundled_rule_list)))]
+            native: None,
+        };
+        return zephium_host::cards::prepare_blocker_cache(bundle);
     }
     if std::env::args_os()
         .nth(1)
@@ -112,6 +126,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let measuring = cfg!(feature = "measure") && flags().any(|a| a == "--measure");
+    let background = measuring && flags().any(|a| a == "--measure-background");
     let temporary = checking
         || measuring
         || flags()
@@ -148,7 +163,13 @@ fn main() -> Result<()> {
         println!("MEASURE directory");
         let mut profile = Profile::prepare_for_shell(dir, layout).await?;
         #[cfg(all(debug_assertions, feature = "check-app"))]
-        if checking && std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("services") {
+        if (checking
+            && matches!(
+                std::env::var("ZEPHIUM_CHECK_ONLY").as_deref(),
+                Ok("services" | "extensions")
+            ))
+            || (temporary && flags().any(|a| a == "--check-extensions"))
+        {
             anyhow::ensure!(
                 profile.temporary() && zephium_page_surface::check_extension_profile(profile.id())
             );
@@ -198,6 +219,8 @@ fn main() -> Result<()> {
         let _ = reopen.try_send(Request::Show(vec![]));
     });
     application.run(move |cx| {
+        #[cfg(windows)]
+        cx.set_app_identity(zephium_host::launch::identifier(), "Zephium");
         #[cfg(feature = "measure")]
         println!("MEASURE launched");
         gpui_component::init(cx);
@@ -214,7 +237,11 @@ fn main() -> Result<()> {
             } else {
                 initial.await.unwrap_or_default()
             };
-            let options = cx.update(|cx| windows::options(frame.as_ref(), None, &[], probe, cx));
+            let options = cx.update(|cx| {
+                let mut options = windows::options(frame.as_ref(), None, &[], probe, cx);
+                options.focus &= !background;
+                options
+            });
             let handle = cx
                 .open_window(options, move |window, cx| {
                     window.set_window_title("Zephium");
@@ -234,7 +261,7 @@ fn main() -> Result<()> {
                 eprintln!("Cannot open the window");
                 std::process::exit(1)
             };
-            if !probe {
+            if !probe && !background {
                 cx.update(|cx| cx.activate(true));
                 #[cfg(windows)]
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
@@ -355,30 +382,45 @@ impl App {
             }
             #[cfg(all(debug_assertions, feature = "check-app"))]
             zephium_shell::check::windows::opened(id, shell.downgrade(), &pages);
+            #[cfg(target_os = "macos")]
+            zephium_host::extensions::extension_appearance(cx.look().is_dark());
             let material = zephium_shell::material::Material::install(window);
-            zephium_ui::theme::set_material(material.active(), cx);
+            #[cfg(feature = "measure")]
+            let material = material.map(|value| {
+                let value = Rc::new(value);
+                if flags().any(|a| a == "--measure-background") {
+                    zephium_shell::measure::register(value.clone(), cx);
+                }
+                value
+            });
+            zephium_ui::theme::set_material(material.is_some(), cx);
+            if let Some(material) = &material {
+                material.appearance(cx.look().is_dark());
+            }
             let look = cx.look();
             shell.update(cx, |s, cx| {
                 if interrupted {
                     s.interrupted(cx);
                 }
-                s.set_material(material);
                 s.set_look(look, cx);
             });
             if let Some(outside) = core.outside() {
                 shell.update(cx, |s, cx| s.connect_outside(outside, cx));
             }
+            let front = desktop.clone();
             let visibility =
                 cx.observe_window_visibility(window, move |this, visibility, window, cx| {
                     if !this.live {
                         return;
                     }
                     let visible = visibility.is_visible();
+                    #[cfg(target_os = "macos")]
+                    if !visible {
+                        zephium_host::extensions::extension_window(window, false);
+                    }
                     this.host.borrow_mut().visibility(visible);
                     pages.borrow_mut().visibility(visible);
-                    this.host
-                        .borrow_mut()
-                        .set_active(visible && window.is_window_active());
+                    this.sync_front(&front, window, cx);
                     if visible {
                         this.shell.update(cx, |_, cx| cx.notify());
                         window.refresh()
@@ -389,16 +431,7 @@ impl App {
                 if !this.live {
                     return;
                 }
-                this.host
-                    .borrow_mut()
-                    .set_active(window.is_window_active() && window.is_visible());
-                if window.is_window_active() && window.is_visible() {
-                    active.focus(id);
-                    this.shell.update(_cx, |s, cx| {
-                        s.activated(cx);
-                        s.work_ready(window, cx)
-                    });
-                }
+                this.sync_front(&active, window, _cx);
                 #[cfg(debug_assertions)]
                 this.try_replay(window, _cx);
             });
@@ -414,6 +447,8 @@ impl App {
             });
             let close = desktop.clone();
             window.on_window_should_close(cx, move |_window, cx| {
+                #[cfg(target_os = "macos")]
+                zephium_host::extensions::extension_window(_window, false);
                 close.close(id, cx);
                 #[cfg(target_os = "macos")]
                 host::platform::hide_on_close(_window);
@@ -427,9 +462,14 @@ impl App {
             });
             // Every change of the look (appearance, system colours, reduced
             // motion or transparency) reaches the shell from here.
-            let look_sub = cx.observe_global::<zephium_ui::Look>(|this, cx| {
+            let look_sub = cx.observe_global::<zephium_ui::Look>(move |this, cx| {
                 let look = cx.look();
                 if this.shell.read(cx).look() != look {
+                    if let Some(material) = &material {
+                        material.appearance(look.is_dark());
+                    }
+                    #[cfg(target_os = "macos")]
+                    zephium_host::extensions::extension_appearance(look.is_dark());
                     this.shell.update(cx, |s, cx| s.set_look(look, cx));
                 }
             });
@@ -455,6 +495,21 @@ impl App {
                 _look: look_sub,
             }
         }))
+    }
+
+    // Becoming key and becoming visible arrive in either order.
+    fn sync_front(&mut self, desktop: &Desktop, window: &mut Window, cx: &mut Context<Self>) {
+        let front = window.is_window_active() && window.is_visible();
+        self.host.borrow_mut().set_active(front);
+        if front {
+            #[cfg(target_os = "macos")]
+            zephium_host::extensions::extension_window(window, true);
+            desktop.focus(window.window_handle());
+            self.shell.update(cx, |s, cx| {
+                s.activated(cx);
+                s.work_ready(window, cx)
+            });
+        }
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -544,6 +599,10 @@ impl App {
             self.close(cx);
             return;
         }
+        #[cfg(all(windows, feature = "measure"))]
+        if self.measure.is_none() && std::env::var_os("ZEPHIUM_MEASURE_PAIR").is_some() {
+            println!("MEASURE policy_ready");
+        }
         self.shell.update(cx, |s, cx| s.work_ready(window, cx));
         window.refresh();
         #[cfg(feature = "measure")]
@@ -619,6 +678,9 @@ impl App {
     }
 
     fn deliver(&mut self, events: Vec<PageEvent>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shell.read(cx).has_page_notices() {
+            self.shell.update(cx, |s, cx| s.prune_notices(cx));
+        }
         for e in events {
             self.shell.update(cx, |s, cx| s.page_event(e, window, cx));
         }

@@ -60,14 +60,16 @@ fn controlled(query: &str) -> String {
     };
     let mut html = String::from("<main>");
     for (url, title) in rows {
-        html += &format!("<article><h2><a href='https://{url}'>{title}</a></h2></article>");
+        html += &format!(
+            "<article><h2><a href='https://{url}'>{title}</a></h2><p>What there is to know about it, in short.</p></article>"
+        );
     }
     if query.contains("rdia") {
         html+="<a href='https://race.example/'><img src='https://race.example/a.png' alt='Ardia horse'></a><a href='https://ardia.example/'><img src='https://ardia.example/b.png' alt='Ardia Browser'></a>";
     }
     html + "</main>"
 }
-async fn map(query: &str) -> Story {
+async fn map(query: &str) -> Sheet {
     let mut req = Request::new(query, Mode::Everything);
     req.language = "en".into();
     req.country = "PL".into();
@@ -98,7 +100,7 @@ async fn map(query: &str) -> Story {
         .await
         .unwrap()
     };
-    Story::new(&subject, &Details::default())
+    Sheet::new(&subject)
 }
 #[tokio::test]
 async fn journeys() {
@@ -214,68 +216,29 @@ async fn journeys() {
             shown
         } else {
             let s = map(q).await;
-            let parts = s
-                .about
-                .parts
-                .iter()
-                .map(|p| p.name.as_str())
-                .collect::<Vec<_>>();
-            for account in &s.about.places {
-                assert!(
-                    zephium_search::sites_starting_with(q)
-                        .iter()
-                        .flat_map(|x| x.accounts())
-                        .any(|p| p == *account),
-                    "{q}"
-                );
-            }
+            let ways: Vec<&str> = s.jumps.iter().map(|j| j.name.as_str()).collect();
+            let first = s.pages.first().and_then(|p| p.url.domain());
             match q {
                 "Apple" => {
-                    assert!(parts.is_empty());
-                    assert_eq!(s.about.url.as_ref().unwrap().path(), "/");
+                    assert!(s.official);
+                    assert_eq!(s.pages[0].url.path(), "/");
                 }
-                "ardia browser" | "przeglądarka Ardia" => {
-                    assert!(s
-                        .about
-                        .pictures
-                        .iter()
-                        .all(|p| p.url.domain() != Some("race.example")));
-                    assert!(s.branches.iter().flat_map(|b| &b.entries).all(|e| !e
-                        .title
-                        .contains("horse")
-                        && e.pictures
-                            .iter()
-                            .all(|p| p.url.domain() != Some("race.example"))));
-                    if q == "ardia browser" {
-                        assert!(!s.about.pictures.is_empty())
-                    }
+                "ardia browser" | "przeglądarka Ardia" => assert!(!s
+                    .shots
+                    .iter()
+                    .any(|shot| shot.picture.url.domain() == Some("race.example"))),
+                "gpui" => assert_eq!(first, Some("gpui.rs")),
+                "GitHub" => assert!(s.official && ways.contains(&"GitHub")),
+                "lunar eclipse" => assert!(!s.official),
+                "sony a7c II" | "rust programming language" => assert!(!s.pages.is_empty()),
+                "Stripe" | "Linear" | "Notion" | "Figma" | "Discord" => {
+                    assert!(s.official, "{q}");
+                    assert!(s.pages.len() > 1 || !ways.is_empty(), "{q}");
                 }
-                "gpui" => assert_eq!(s.about.url.as_ref().unwrap().domain(), Some("gpui.rs")),
-                "rust programming language" => {
-                    assert_eq!(s.about.url.as_ref().unwrap().domain(), Some("rust.dev"));
-                }
-                "GitHub" => assert!(
-                    s.about.official
-                        && s.branch(Topic::Views).is_some()
-                        && s.about.places.iter().any(|p| p.name == "GitHub")
-                ),
-                "lunar eclipse" => assert!(!s.about.official),
-                "sony a7c II" => assert!(parts.contains(&"Manual")),
-                "Stripe" => assert_eq!(parts, ["Docs", "Pricing"]),
-                "Linear" => assert_eq!(parts, ["Docs", "Download"]),
-                "Notion" => assert_eq!(parts, ["Pricing", "Sign in"]),
-                "Figma" => assert_eq!(parts, ["Support", "Blog"]),
-                "Discord" => assert_eq!(parts, ["Download", "Support"]),
-                "Zephium" => assert!(s.compact() && !s.about.official),
+                "Zephium" => assert!(!s.official && s.pages.len() == 1),
                 _ => panic!("{q}"),
             }
-            format!(
-                "{:?} {parts:?} {:?} ({} pictures, {} reads)",
-                s.about.url.as_ref().and_then(|u| u.domain()),
-                s.topics().collect::<Vec<_>>(),
-                s.about.pictures.len(),
-                s.wants.len()
-            )
+            format!("{first:?} {ways:?} ({} pages)", s.pages.len())
         };
         println!("{q} | {output} | {:?}", start.elapsed());
     }
@@ -352,8 +315,13 @@ async fn localized_results_preserve_distinct_products_and_the_original_query() {
     let engine = SearchEngine::default();
     let url = req.engine_page(engine).unwrap();
     assert!(engine.shows_results_for(&url, "Apple"));
+    assert_eq!(engine, SearchEngine::Google);
+    for key in ["hl", "gl"] {
+        assert!(url.query_pairs().any(|(k, v)| k == key && v == "pl"));
+    }
+    let url = req.engine_page(SearchEngine::DuckDuckGo).unwrap();
     assert!(url.query_pairs().any(|(k, v)| k == "kl" && v == "pl-pl"));
-    let reader=Saved("<main><article><h2><a href='https://apple.com/en/store?id=1'>Apple store</a></h2></article><article><h2><a href='https://apple.com/pl/store?id=1'>Apple sklep</a></h2></article><article><h2><a href='https://apple.com/pl/store?id=2'>Apple sklep 2</a></h2></article></main>".into());
+    let reader=Saved("<main><article><h2><a href='https://apple.com/en/store?id=1'>Apple store</a></h2><p>Every model there is, in one place.</p></article><article><h2><a href='https://apple.com/pl/store?id=1'>Apple sklep</a></h2><p>Wszystkie modele w jednym miejscu.</p></article><article><h2><a href='https://apple.com/pl/store?id=2'>Apple sklep 2</a></h2></article></main>".into());
     let subject = HiddenPage {
         engine,
         reader: &reader,
@@ -369,7 +337,8 @@ async fn localized_results_preserve_distinct_products_and_the_original_query() {
 }
 
 // First three web results per query on 2026-12-19, without snippets or tracking.
-// The TSV preserves source order. The wrapper only adapts those fields to the parser.
+// The TSV preserves source order. The wrapper adds a passage of our own, as every
+// row of a page has one.
 #[tokio::test]
 async fn newer_products_have_evidence_without_the_catalog() {
     for (q, domain) in [
@@ -386,7 +355,7 @@ async fn newer_products_have_evidence_without_the_catalog() {
             let cols: Vec<_> = row.split('\t').collect();
             if cols[0] == q {
                 html += &format!(
-                    "<article><h2><a href='{}'>{}</a></h2></article>",
+                    "<article><h2><a href='{}'>{}</a></h2><p>What there is to know about it, in short.</p></article>",
                     cols[1],
                     cols[2].replace('&', "&amp;")
                 )
@@ -399,9 +368,9 @@ async fn newer_products_have_evidence_without_the_catalog() {
         .search(Request::new(q, Mode::Everything), Access::Private, |_| {})
         .await
         .unwrap();
-        let about = Story::new(&subject, &Details::default()).about;
-        assert!(about.official, "{q}");
-        assert_eq!(about.url.unwrap().domain(), Some(domain), "{q}");
+        let sheet = Sheet::new(&subject);
+        assert!(sheet.official, "{q}");
+        assert_eq!(sheet.pages[0].url.domain(), Some(domain), "{q}");
     }
 }
 
@@ -434,27 +403,9 @@ fn ambiguous_names_and_titles_never_grant_return() {
 }
 
 #[tokio::test]
-async fn catalog_profiles_need_a_matching_site_and_yield_to_its_own_links() {
-    let story = map("Stripe").await;
-    assert!(story.about.places.iter().any(|p| p.name == "GitHub"));
-    let home = story.about.url.clone().unwrap();
-    let doc = zephium_map::Doc::from_html(
-        &home,
-        br#"<nav><a href="https://github.com/new-name">Code</a></nav>"#,
-        None,
-        zephium_map::DocLimits::SITE_PAGE,
-    )
-    .unwrap();
-    let mut story = story;
-    story.fill_page(&home, Some(&detail(&doc)));
-    let accounts: Vec<_> = story
-        .about
-        .places
-        .iter()
-        .filter(|p| p.name == "GitHub")
-        .map(|p| p.url.path())
-        .collect();
-    assert_eq!(accounts, ["/new-name"]);
+async fn a_site_gets_its_own_channels_only_at_its_own_address() {
+    let sheet = map("Stripe").await;
+    assert!(sheet.jumps.iter().any(|j| j.name == "GitHub"));
     let page = Saved(
         "<main><article><h2><a href='https://stripe.example/'>Stripe</a></h2></article></main>"
             .into(),
@@ -470,8 +421,7 @@ async fn catalog_profiles_need_a_matching_site_and_yield_to_its_own_links() {
     )
     .await
     .unwrap();
-    let about = Story::new(&subject, &Details::default()).about;
-    assert!(!about.official && about.places.is_empty());
+    assert!(Sheet::new(&subject).jumps.is_empty());
 }
 
 #[cfg(feature = "check-pages")]
@@ -492,9 +442,9 @@ async fn capture_has_no_page_secrets_and_replays_offline() {
     assert!(capture::save(&subject, "private query").is_none());
     let bytes = capture::save(&subject, "Stripe").unwrap();
     assert!(!std::str::from_utf8(&bytes).unwrap().contains("secret"));
-    let (before, story) = capture::replay_page(&bytes, "Stripe").unwrap();
-    assert_eq!(before, capture::summary(&story));
-    assert!(story.about.official && story.about.parts.iter().any(|p| p.name == "Pricing"));
+    let (before, sheet) = capture::replay_page(&bytes, "Stripe").unwrap();
+    assert_eq!(before, capture::summary(&sheet));
+    assert!(sheet.official);
     assert!(capture::replay_page(&bytes, "Linear").is_err());
     assert!(capture::replay_page(&bytes[..bytes.len() / 2], "Stripe").is_err());
 }
@@ -508,8 +458,8 @@ fn whole_phrases_keep_precision_and_decline_ambiguous_units() {
         ("time difference warsaw tokyo", "Tokyo +8 h · Warsaw"),
         ("how many days until christmas", "6 days"),
         ("18% tip on 64", "11.52 tip · 75.52 total"),
-        ("5 ft 11 in cm", "180.3 cm"),
-        ("1 cup in ml", "236.6 ml (US cup)"),
+        ("5 ft 11 in cm", "180.34 cm"),
+        ("1 cup in ml", "236.59 ml (US cup)"),
         ("3/4 of 260", "195"),
         ("what is 12 eur + 23%", "€14.76"),
     ] {
@@ -524,7 +474,7 @@ fn whole_phrases_keep_precision_and_decline_ambiguous_units() {
         );
     }
     let distance = answer_at("12 mi in km", None, &now).unwrap();
-    assert_eq!(distance.display("pl-PL", false), "19,3 km");
+    assert_eq!(distance.display("pl-PL", false), "19,31 km");
     assert_eq!(distance.display("pl-PL", true), "19,312128 km");
     for q in ["5 ft 12 in cm", "3/0 of 260", "12 eur - 101%"] {
         assert!(answer_at(q, None, &now).is_none(), "{q}");

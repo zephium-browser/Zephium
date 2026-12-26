@@ -1,5 +1,5 @@
-//! Pages a person keeps, in folders. Everything is done in the list itself:
-//! renaming, moving, removing and taking that back.
+//! Pages a person keeps, in folders, each with its picture. Everything is done where they stand: renaming, moving,
+//! removing and taking that back.
 
 use std::rc::Rc;
 
@@ -13,14 +13,18 @@ use zephium_core::bookmarks::BookmarkNode;
 use zephium_host::bookmarks::BookmarkAsk;
 use zephium_host::contract::Ask;
 use zephium_ui::material::Lit as _;
-use zephium_ui::parts::place::{self, Empty, PlaceRow};
-use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Tone, Typed as _};
+use zephium_ui::parts::place::{self, Empty};
+use zephium_ui::parts::tile::{self, Shown, Tile};
+use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Menu, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Depth};
 
 use super::everyday::{row_editor, Run};
+use super::hands::At;
+use super::history::{more_button, page_name, with_menu};
 use super::{act, Panel};
-use crate::shell::Shell;
+use crate::shell::menu::Subject;
+use crate::shell::{Place, Shell};
 
 /// What is being carried to another place in the list.
 #[derive(Clone)]
@@ -55,8 +59,19 @@ impl Render for Carried {
 impl Shell {
     pub(in crate::shell) fn kept_pages(&self) -> std::sync::Arc<[BookmarkNode]> {
         let view = self.everyday.view.as_ref();
-        view.map(|v| v.bookmarks.value.rows.clone())
-            .unwrap_or_default()
+        let rows = view.map(|v| v.bookmarks.value.rows.clone());
+        let rows = rows.unwrap_or_default();
+        let site = self.everyday.library.site.as_ref();
+        match site.filter(|_| self.places.open == Some(Panel::Bookmarks)) {
+            Some(site) => {
+                let of = |node: &&BookmarkNode| {
+                    let host = node.url.as_deref().and_then(crate::media::site);
+                    host.is_some_and(|host| zephium_core::time::site_covers(site, &host))
+                };
+                rows.iter().filter(of).cloned().collect()
+            }
+            None => rows,
+        }
     }
 
     pub(super) fn bookmark_rows(&self) -> Vec<usize> {
@@ -69,8 +84,14 @@ impl Shell {
 
     fn open_folder(&mut self, id: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
         self.everyday.at = None;
-        self.clear_line(window, cx);
+        self.clear_line(At::Middle, window, cx);
+        self.everyday.library.site = None;
         self.everyday.asked = Some(String::new());
+        self.places
+            .hands
+            .middle
+            .list
+            .scroll_to_item(0, gpui::ScrollStrategy::Top);
         self.keep(BookmarkAsk::Folder(id), cx);
     }
 
@@ -106,6 +127,10 @@ impl Shell {
             Ask::Bookmarks(BookmarkAsk::Remove(node.id)),
             move |this, done, cx| match done {
                 Ok(()) => {
+                    let gone = this.everyday.view.as_ref();
+                    let gone = gone.map(|v| v.bookmarks.value.gone.to_vec());
+                    let forget = this.store.link.forget_pictures(gone.unwrap_or_default());
+                    cx.background_executor().spawn(forget).detach();
                     let undo: Run = Rc::new(|this: &mut Shell, _, cx| {
                         this.unsay(cx);
                         this.keep(BookmarkAsk::Restore, cx);
@@ -163,20 +188,17 @@ impl Shell {
         let Some(over) = rows.get(row).filter(|over| over.id != carried.id) else {
             return;
         };
-        let ask = if over.is_folder() {
-            BookmarkAsk::Move {
-                id: carried.id,
-                parent: Some(over.id),
-                index: u32::MAX,
-            }
+        let (parent, index) = if over.is_folder() {
+            (Some(over.id), u32::MAX)
         } else {
-            BookmarkAsk::Move {
-                id: carried.id,
-                parent: over.parent,
-                index: row as u32,
-            }
+            // It takes the place of the one it was let go on.
+            (over.parent, row as u32)
         };
-        self.keep(ask, cx);
+        self.put_bookmark(carried.id, parent, index, cx);
+    }
+
+    fn put_bookmark(&mut self, id: i64, parent: Option<i64>, index: u32, cx: &mut Context<Self>) {
+        self.keep(BookmarkAsk::Move { id, parent, index }, cx);
     }
 
     fn rename_bookmark(
@@ -266,40 +288,32 @@ impl Shell {
         if self.store.link.private {
             return self.notice("A private window keeps no bookmarks.", cx);
         }
-        let open = self.front_card().and_then(|id| {
-            let card = self.card(id)?;
-            let url = self
-                .store
-                .state
-                .pages
-                .cards
-                .get(&id)
-                .map(|p| p.url.clone())
-                .filter(|url| !url.is_empty())
-                .or_else(|| self.store.address(id).map(str::to_owned))?;
-            Some((url, card.title.clone()))
-        });
+        if self.own_page().is_some() {
+            return self.notice("An extension’s page can’t be a bookmark.", cx);
+        }
+        let open = self
+            .front_card()
+            .and_then(|id| Some((self.page_url(id)?, self.card(id)?.title.clone())));
         let Some((url, title)) = open else {
+            // What the person is on in a search is a page too.
+            if self.place == Place::Canvas && self.search.update(cx, |l, cx| l.bookmark(cx)) {
+                return;
+            }
             return self.notice("Open a page first, then bookmark it.", cx);
         };
+        let card = self.front_card();
         self.browse_then(
             Ask::Bookmarks(BookmarkAsk::Add {
                 parent: None,
                 title,
                 url,
             }),
-            |this, done, cx| match done {
+            move |this, done, cx| match done {
                 Ok(()) => {
-                    let show: Run = Rc::new(|this: &mut Shell, _, cx| {
-                        this.unsay(cx);
-                        this.show_panel(Some(Panel::Bookmarks), cx);
-                    });
-                    this.say(
-                        Sign::Bookmark,
-                        "In your bookmarks",
-                        Some(("Show", show)),
-                        cx,
-                    );
+                    if let Some(card) = card {
+                        this.pages.borrow().capture(card);
+                    }
+                    this.say_bookmarked("In your bookmarks", cx);
                 }
                 Err(words) => this.notice(words, cx),
             },
@@ -309,39 +323,32 @@ impl Shell {
 
     pub(super) fn render_bookmarks(
         &mut self,
-        wide: Pixels,
+        width: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut rows = self.kept_pages();
-        let (line, words) = self.find_line("Find a bookmark", rows.len(), window, cx);
-        if self.everyday.asked.as_deref() != Some(&words) {
+        let (line, words) = self.find_line(self.kept_pages().len(), window, cx);
+        let looked = self.looked_for(&words);
+        // A site is looked for by its name, and only what is of it is shown.
+        let site = looked.site.clone().unwrap_or_default();
+        let find = format!("{words} {site}").trim().to_owned();
+        if self.everyday.asked.as_deref() != Some(&find) {
             let first = self.everyday.asked.is_none();
-            self.everyday.asked = Some(words.clone());
+            self.everyday.asked = Some(find.clone());
             self.everyday.at = None;
-            let parent = self
-                .everyday
-                .view
-                .as_ref()
-                .and_then(|v| v.bookmarks.value.parent)
-                .filter(|_| !first);
-            self.keep(
-                if words.is_empty() {
-                    BookmarkAsk::Folder(parent)
-                } else {
-                    BookmarkAsk::Search(words.clone())
-                },
-                cx,
-            );
+            let view = self.everyday.view.as_ref();
+            let parent = view.and_then(|v| v.bookmarks.value.parent);
+            self.find_bookmarks(find.clone(), parent.filter(|_| !first), cx);
         }
+        let mut rows = self.kept_pages();
         let view = self.everyday.view.as_ref().map(|v| v.bookmarks.clone());
-        let path = view
+        let path = view.as_ref().map(|v| v.value.path.clone());
+        let path = path.unwrap_or_default();
+        let mut read = view
             .as_ref()
-            .map(|v| v.value.path.clone())
-            .unwrap_or_default();
-        let mut read = view.as_ref().is_some_and(|v| v.revision > 0);
+            .is_some_and(|v| v.revision > 0 && v.value.query == find);
         // A lone folder is no choice to make: the place opens in it.
-        if let ([only], true, true) = (&*rows, path.is_empty(), words.is_empty())
+        if let ([only], true, true) = (&*rows, path.is_empty(), find.is_empty())
             && only.is_folder()
         {
             let id = only.id;
@@ -354,21 +361,29 @@ impl Shell {
         }
         let sole = self.everyday.sole;
         let path: Vec<_> = path.iter().filter(|n| Some(n.id) != sole).collect();
-        let none = if !rows.is_empty() || !read {
+        let failed = self.everyday.library.failed;
+        let none = if !rows.is_empty() || !(read || failed) {
             None
-        } else if !words.is_empty() {
-            Some(Empty::new(
-                "No bookmark like that",
-                "Try fewer letters, or a word from the address.",
-            ))
+        } else if failed {
+            Some(
+                Empty::new("Couldn’t read your bookmarks", "Nothing is lost.").action(
+                    Button::new("read-again", "Try again").on_press(act(cx, |s, _, cx| {
+                        s.everyday.asked = None;
+                        s.everyday.library.failed = false;
+                        cx.notify();
+                    })),
+                ),
+            )
+        } else if !looked.is_empty() {
+            let how = "Try fewer letters, or a word from its address.";
+            Some(Empty::new("No bookmark like that", how).action(self.elsewhere(cx)))
         } else if !path.is_empty() {
             Some(Empty::new(
                 "An empty folder",
-                "Drag bookmarks onto it in the list, or make a folder inside.",
+                "Drag bookmarks onto it, or make a folder inside.",
             ))
         } else {
-            let keys = self.keys_of("bookmark.add");
-            let how = match keys {
+            let how = match self.keys_of("bookmark.add") {
                 Some(keys) => format!("Press {keys} on a page you want to come back to."),
                 None => "Keep a page you want to come back to.".into(),
             };
@@ -379,167 +394,256 @@ impl Shell {
                 ),
             )
         };
-        let end = div()
-            .flex()
-            .gap(space::s4())
-            .child({
-                let button = Button::new("add-address", "Add address")
-                    .sign(Sign::Link)
-                    .kind(ButtonKind::Bare)
-                    .size(ButtonSize::Small)
-                    .on_press(act(cx, |s, w, cx| s.prompt_address(false, w, cx)));
-                #[cfg(all(debug_assertions, feature = "check-app"))]
-                let button = crate::shell::check::locate(button, self.places.control.clone());
-                button
-            })
-            .child(
-                Button::new("new-folder", "New folder")
-                    .sign(Sign::Add)
-                    .kind(ButtonKind::Bare)
-                    .size(ButtonSize::Small)
-                    .on_press(act(cx, |this, window, cx| this.new_folder(window, cx))),
-            );
-        let here = path.last().map(|n| n.title.clone());
-        let title: SharedString = here.unwrap_or_else(|| "Bookmarks".into()).into();
-        let look = cx.look();
-        let crumbs = (!path.is_empty()).then(|| {
-            let mut crumbs = div().flex().items_center().gap(space::s2());
-            let mut steps = vec![(sole, SharedString::from("Bookmarks"))];
-            let above = &path[..path.len() - 1];
-            steps.extend(above.iter().map(|n| (Some(n.id), n.title.clone().into())));
-            for (n, (id, name)) in steps.into_iter().enumerate() {
-                if n > 0 {
-                    crumbs = crumbs.child(
-                        Glyph::new(Sign::Next)
-                            .size(size::icon_s())
-                            .color(look.ink.faint),
-                    );
-                }
-                crumbs = crumbs.child(
-                    Button::new(("crumb", n), name)
-                        .kind(ButtonKind::Bare)
-                        .size(ButtonSize::Small)
-                        .on_press(act(cx, move |this, window, cx| {
-                            this.open_folder(id, window, cx)
-                        })),
-                );
-            }
-            crumbs
-        });
-        let head = div()
-            .flex()
-            .flex_col()
-            .gap(space::s16())
-            .child(
-                div().flex().flex_col().children(crumbs).child(
-                    place::toolbar()
-                        .child(
-                            place::title()
-                                .flex_1()
-                                .one_line()
-                                .id("place-name")
-                                .role(gpui::Role::Heading)
-                                .aria_label(title.clone())
-                                .child(title),
-                        )
-                        .child(end),
-                ),
-            )
-            .child(line)
-            .into_any_element();
+        let icon = |id: &'static str, sign, name: &'static str| {
+            Button::icon(id, sign, name).kind(ButtonKind::Bare)
+        };
+        let add = icon("add-address", Sign::Link, "Add an address")
+            .on_press(act(cx, |s, w, cx| s.prompt_address(false, w, cx)));
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let add = crate::shell::check::locate(add, self.places.control.clone());
+        let folder = icon("new-folder", Sign::Add, "New folder")
+            .on_press(act(cx, |this, window, cx| this.new_folder(window, cx)));
+        let tools = vec![add.into_any_element(), folder.into_any_element()];
+        let mut chips = self.library_chips(&words, &looked, cx);
+        let found = rows.iter().take(40).filter_map(|n| n.url.as_deref());
+        chips.extend(self.site_offer(&looked, found, cx));
+        // Words are looked for in all of them, so no folder is named then.
+        let inside = looked.is_empty() && !path.is_empty();
+        let title = inside.then(|| self.render_crumbs(&path, cx));
+        let head = self.library_head(title, tools, line, chips, cx);
+        let below = !looked.is_empty() && !rows.is_empty();
         let count = rows.len();
+        let wide = place::content_width(width);
+        let (across, tile) = tile::across(wide);
+        self.everyday.library.across = across;
+        let lines = count.div_ceil(across);
         self.list_place(
             super::everyday::ListPlace {
                 name: "bookmarks",
                 wide,
                 head,
-                rows: count,
+                rows: lines + usize::from(below),
                 none,
             },
-            move |this, n, window, cx| match rows.get(n) {
-                Some(node) => this.bookmark_row(n, node, window, cx),
-                None => div().into_any_element(),
+            move |this, n, window, cx| {
+                let line = tile::line(tile);
+                if n == lines {
+                    return line.child(this.elsewhere(cx)).into_any_element();
+                }
+                let from = n * across;
+                let shown = (from..count.min(from + across))
+                    .map(|n| this.bookmark_tile(n, &rows[n], tile, window, cx));
+                line.children(shown.collect::<Vec<_>>()).into_any_element()
             },
             cx,
         )
     }
 
-    fn bookmark_row(
-        &mut self,
+    fn find_bookmarks(&mut self, find: String, parent: Option<i64>, cx: &mut Context<Self>) {
+        self.everyday.library.failed = false;
+        let ask = if find.is_empty() {
+            BookmarkAsk::Folder(parent)
+        } else {
+            BookmarkAsk::Search(find)
+        };
+        self.browse_then(
+            Ask::Bookmarks(ask),
+            |s, done, _| s.everyday.library.failed = done.is_err(),
+            cx,
+        );
+    }
+
+    /// The folders down to the open one. What is let go on one goes there.
+    fn render_crumbs(&self, path: &[&BookmarkNode], cx: &Context<Self>) -> AnyElement {
+        let look = cx.look();
+        let sole = self.everyday.sole;
+        let ink = look.focus;
+        let above = &path[..path.len() - 1];
+        let mut steps = vec![(sole, SharedString::from("Bookmarks"))];
+        steps.extend(above.iter().map(|n| (Some(n.id), n.title.clone().into())));
+        let title: SharedString = path[path.len() - 1].title.clone().into();
+        let mut crumbs = div().flex().min_w_0().items_center().gap(space::s2());
+        for (n, (id, name)) in steps.into_iter().enumerate() {
+            let step = Button::new(("crumb", n), name)
+                .size(ButtonSize::Small)
+                .kind(ButtonKind::Bare)
+                .on_press(act(cx, move |s, w, cx| s.open_folder(id, w, cx)));
+            crumbs = crumbs.child(
+                div()
+                    .id(("crumb-place", n))
+                    .flex_none()
+                    .rounded(radius::row())
+                    .drag_over::<Carried>(move |el, _, _, _| el.bg(ink.opacity(0.14)))
+                    .on_drop(cx.listener(move |s, carried: &Carried, _, cx| {
+                        s.put_bookmark(carried.id, id, u32::MAX, cx)
+                    }))
+                    .child(step),
+            );
+            crumbs = crumbs.child(
+                Glyph::new(Sign::Next)
+                    .size(size::icon_s())
+                    .color(look.ink.faint),
+            );
+        }
+        crumbs
+            .child(
+                div()
+                    .id("place-name")
+                    .role(gpui::Role::Heading)
+                    .aria_label(title.clone())
+                    .min_w_0()
+                    .pl(space::s4())
+                    .one_line()
+                    .step(text::heading())
+                    .text_color(look.ink.primary)
+                    .child(title),
+            )
+            .into_any_element()
+    }
+
+    /// The tools of one bookmark, wherever it stands.
+    fn bookmark_tools(&self, n: usize, node: &BookmarkNode, cx: &Context<Self>) -> [Button; 2] {
+        let id = node.id as usize;
+        [
+            more_button(("mark-more", id), Subject::Kept(node.id), cx),
+            Button::icon(("remove-mark", id), Sign::Close, "Remove")
+                .size(ButtonSize::Small)
+                .on_press(act(cx, move |this, _, cx| this.remove_bookmark(n, cx))),
+        ]
+    }
+
+    pub(in crate::shell) fn render_kept_menu(&self, id: i64, cx: &Context<Self>) -> Option<Menu> {
+        let rows = self.kept_pages();
+        let row = rows.iter().position(|n| n.id == id)?;
+        let node = rows.get(row)?.clone();
+        let mut first = Vec::new();
+        if let Some(url) = &node.url {
+            first.push(
+                self.item("mark-new", "Open as new page", cx, move |s, w, cx| {
+                    s.open_bookmark(row, true, w, cx)
+                })
+                .sign(Sign::Open),
+            );
+            first.push(self.copy_item(url.clone(), cx));
+        }
+        first.push(
+            self.item("mark-rename", "Rename", cx, move |s, w, cx| {
+                s.rename_bookmark(&node, w, cx)
+            })
+            .sign(Sign::Rename),
+        );
+        let remove = self
+            .item("mark-remove", "Remove", cx, move |s, _, cx| {
+                s.remove_bookmark(row, cx)
+            })
+            .sign(Sign::Delete);
+        Some(
+            Menu::new("mark-menu", size::menu_choices())
+                .group(first)
+                .group(vec![remove]),
+        )
+    }
+
+    /// Lets it be carried, and others be let go on it.
+    fn carries(
+        &self,
         n: usize,
         node: &BookmarkNode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        el: AnyElement,
+        cx: &Context<Self>,
     ) -> AnyElement {
-        let look = cx.look();
-        let site = node.url.as_deref().and_then(crate::media::site);
-        let name: SharedString = match (node.title.trim().is_empty(), &site) {
-            (false, _) => node.title.clone().into(),
-            (true, Some(site)) => site.clone().into(),
-            (true, None) => "Untitled".into(),
-        };
-        let here = self.everyday.at == Some(n);
-        let lead = match &node.url {
-            Some(url) => self.site_lead(url, &name).draw(look.ink.secondary, &look),
-            None => Glyph::new(Sign::Folder)
-                .size(size::icon_m())
-                .color(look.ink.secondary)
-                .into_any_element(),
-        };
-        let edit = node.clone();
-        let mut row = PlaceRow::new(("bookmark", node.id as usize), name.clone())
-            .lead(lead)
-            .cursor(here, here && window.last_input_was_keyboard())
-            .on_press(act(cx, move |this, window, cx| {
-                this.open_bookmark(n, false, window, cx)
-            }))
-            .action(
-                Button::icon(("rename-mark", node.id as usize), Sign::Rename, "Rename")
-                    .size(ButtonSize::Small)
-                    .on_press(act(cx, move |this, window, cx| {
-                        this.rename_bookmark(&edit, window, cx)
-                    })),
-            )
-            .action(
-                Button::icon(("remove-mark", node.id as usize), Sign::Delete, "Remove")
-                    .size(ButtonSize::Small)
-                    .on_press(act(cx, move |this, _, cx| this.remove_bookmark(n, cx))),
-            );
-        if let Some(site) = site {
-            if !site.eq_ignore_ascii_case(name.trim()) {
-                row = row.detail(site);
-            }
-            row = row.action(
-                Button::icon(("new-mark", n), Sign::Open, "Open as new page")
-                    .size(ButtonSize::Small)
-                    .on_press(act(cx, move |s, w, cx| s.open_bookmark(n, true, w, cx))),
-            );
-        } else if node.is_folder() {
-            row = row.end(node.children.to_string(), Tone::Plain);
-        }
-        if let Some((_, input, _)) = self.everyday.editing.as_ref().filter(|e| e.0 == node.id) {
-            return row.editor(row_editor(input, "Name")).into_any_element();
-        }
+        let (folder, ink) = (node.is_folder(), cx.look().focus);
+        let url = node.url.as_deref().unwrap_or_default();
+        let name = page_name(&node.title, url).into();
         let carried = Carried { id: node.id, name };
-        let (folder, ink) = (node.is_folder(), look.focus);
-        div()
+        let el = div()
             .id(("bookmark-place", node.id as usize))
-            .rounded(radius::groove())
+            .rounded(radius::card())
             .when(self.in_a_folder(), |el| {
                 el.on_drag(carried, |carried, _, _, cx| cx.new(|_| carried.clone()))
                     .drag_over::<Carried>(move |el, _, _, _| {
                         if folder {
                             el.bg(ink.opacity(0.14))
                         } else {
-                            el.border_t_2().border_color(ink)
+                            el.border_l_2().border_color(ink)
                         }
                     })
                     .on_drop(cx.listener(move |this, carried: &Carried, _, cx| {
                         this.drop_bookmark(carried, n, cx)
                     }))
             })
-            .child(row)
-            .into_any_element()
+            .child(el);
+        with_menu(el, Subject::Kept(node.id), cx)
+    }
+
+    fn bookmark_name(node: &BookmarkNode) -> SharedString {
+        match node.url.as_deref() {
+            None if node.title.trim().is_empty() => "Untitled".into(),
+            url => page_name(&node.title, url.unwrap_or_default()).into(),
+        }
+    }
+
+    fn bookmark_editor(&self, node: &BookmarkNode) -> Option<gpui_component::input::Input> {
+        let editing = self.everyday.editing.as_ref()?;
+        (editing.0 == node.id).then(|| row_editor(&editing.1, "Name"))
+    }
+
+    fn bookmark_tile(
+        &mut self,
+        n: usize,
+        node: &BookmarkNode,
+        wide: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = Self::bookmark_name(node);
+        let here = self.everyday.at == Some(n);
+        let about = self.menu_subject(cx) == Some(Subject::Kept(node.id));
+        let (shown, under) = match &node.url {
+            Some(url) => {
+                let site = crate::media::site(url).unwrap_or_default();
+                let picture = self.kept_picture(url, false, cx);
+                let icon = match self.site_lead(url, &name) {
+                    zephium_ui::parts::Lead::Picture(icon) => Some(icon),
+                    _ => None,
+                };
+                let name = site.clone().into();
+                let page = Shown::Page {
+                    picture,
+                    icon,
+                    name,
+                };
+                (page, SharedString::from(site))
+            }
+            None => {
+                let view = self.everyday.view.as_ref();
+                let inside = view.map(|v| v.bookmarks.value.inside.clone());
+                let inside = inside.and_then(|all| all.get(&node.id).cloned());
+                let pictures = inside.unwrap_or_default();
+                let pictures = pictures
+                    .iter()
+                    .map(|url| self.kept_picture(url, true, cx))
+                    .collect();
+                let under = match node.children {
+                    0 => "Empty".to_owned(),
+                    1 => "1 inside".to_owned(),
+                    n => format!("{n} inside"),
+                };
+                (Shown::Folder(pictures), under.into())
+            }
+        };
+        let mut tile = Tile::new(("tile", node.id as usize), wide, shown, name, under)
+            .cursor(here || about, here && window.last_input_was_keyboard())
+            .on_press(act(cx, move |this, window, cx| {
+                this.open_bookmark(n, false, window, cx)
+            }));
+        if let Some(editor) = self.bookmark_editor(node) {
+            return tile.editor(editor).into_any_element();
+        }
+        for tool in self.bookmark_tools(n, node, cx) {
+            tile = tile.action(tool);
+        }
+        self.carries(n, node, tile.into_any_element(), cx)
     }
 }
 

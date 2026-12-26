@@ -60,6 +60,35 @@ async fn text(link: &Window, id: CardId) -> Arc<str> {
     text
 }
 
+#[cfg(feature = "measure")]
+#[tokio::test]
+async fn queued_notes_return_their_own_commits_and_reads_return_none() {
+    use std::time::Instant;
+
+    let (_temp, profile, mut link, writer) = open().await;
+    let mut previous = Instant::now();
+    let requests = ["First note", "Second note"].map(|text| {
+        link.ask(Ask::Note {
+            note: None,
+            text: text.into(),
+        })
+    });
+    for request in requests {
+        let Outcome::Done(reply) = request.settled.await.unwrap() else {
+            panic!("note was refused")
+        };
+        let t = reply.timing.expect("missing disk transaction");
+        assert!(previous <= t.begin && t.begin <= t.committing);
+        assert!(t.committing <= t.committed && t.committed <= Instant::now());
+        previous = t.committed;
+    }
+    link.advance();
+    assert!(done(&mut link, Ask::Visible(vec![])).await.timing.is_none());
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+}
+
 #[tokio::test]
 async fn external_pages_and_files_leave_the_active_project_and_survive_quit() {
     let (temp, profile, mut link, writer) = open().await;
@@ -749,6 +778,48 @@ async fn kept_results_survive_navigation_and_identical_addresses() {
 }
 
 #[tokio::test]
+async fn resetting_a_site_keeps_a_newer_zoom_already_in_the_queue() {
+    use crate::page_tools::ZoomChange;
+    let (temp, profile, mut link, writer) = open().await;
+    let save = |site: &str, percent| {
+        profile
+            .zoom
+            .ask(ZoomChange::Save(site.into(), Some(percent)))
+            .unwrap()
+    };
+    save("example.test", 125).await.unwrap().unwrap();
+    let shown = link.advance().levels.value[0].clone();
+    assert_eq!(shown.percent, 125);
+
+    let newer = save("example.test", 150);
+    let queued = profile.zoom.ask(ZoomChange::Reset(shown.clone())).unwrap();
+    newer.await.unwrap().unwrap();
+    assert_eq!(queued.await.unwrap(), Err(owner::STALE));
+    assert!(matches!(
+        link.ask(Ask::ResetSiteZoom(shown)).settled.await.unwrap(),
+        Outcome::Refused(Refusal::Stale)
+    ));
+    let current = link.advance().levels.value[0].clone();
+    assert_eq!(current.percent, 150);
+    save("other.test", 175).await.unwrap().unwrap();
+    done(&mut link, Ask::ResetSiteZoom(current.clone())).await;
+    let kept = link.current().levels.value.clone();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].site, "other.test");
+    assert_eq!(kept[0].percent, 175);
+    assert!(matches!(
+        link.ask(Ask::ResetSiteZoom(current)).settled.await.unwrap(),
+        Outcome::Refused(Refusal::Stale)
+    ));
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    assert_eq!(link.current().levels.value, kept);
+    assert!(writer.finish().await && profile.close().await);
+}
+
+#[tokio::test]
 async fn settings_are_shared_between_windows_and_only_confirmed_changes_survive() {
     use zephium_core::preferences::{Preference, PreferenceValue};
     let (temp, profile, mut a, writer) = open().await;
@@ -791,7 +862,7 @@ async fn settings_are_shared_between_windows_and_only_confirmed_changes_survive(
         Ask::Set(SettingChange::Bind {
             command: "tab.new".into(),
             accelerator: Some("CmdOrCtrl+W".into()),
-            replace: false,
+            replace: None,
         }),
     ];
     if !Preference::Protection.spec().available {
@@ -1854,6 +1925,90 @@ async fn individual_reopen_preserves_the_rest_of_a_bulk_close_and_rejects_replay
 }
 
 #[tokio::test]
+async fn clearing_history_also_forgets_the_pages_closed_in_that_time() {
+    use crate::history::HistoryAsk;
+    let (dir, temp) = ProfileDirectory::throwaway().unwrap();
+    drop(dir);
+    let dir = ProfileDirectory::open(temp.path().to_owned()).unwrap();
+    let profile = Profile::prepare(dir).await.unwrap();
+    let (mut link, writer) = Window::connect(&profile).await.unwrap();
+    let page = done(&mut link, page()).await.card.unwrap();
+    done(&mut link, Ask::Remove(vec![page])).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let visit = zephium_core::ports::store::ImportedVisit {
+        url: "https://example.org/".into(),
+        title: String::new(),
+        visited_at: now,
+    };
+    let store = profile.fixture_store();
+    zephium_core::ports::store::Store::import_history(&*store, profile.id(), vec![visit]);
+    let settles = async |link: &mut Window, count: usize| {
+        for _ in 0..200 {
+            link.advance();
+            if link.current().canvas.closed.len() == count {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        false
+    };
+    let ask = async |ask| profile.history.ask(ask).unwrap().await.unwrap().unwrap();
+    // It was closed later than that.
+    let (start, end) = (now - 7200, now - 3600);
+    ask(HistoryAsk::Range { start, end }).await;
+    link.advance();
+    assert_eq!(link.current().canvas.closed.len(), 1);
+    let (start, end) = (now - 60, now + 60);
+    ask(HistoryAsk::Range { start, end }).await;
+    assert!(settles(&mut link, 0).await);
+    ask(HistoryAsk::Restore).await;
+    assert!(settles(&mut link, 1).await);
+    ask(HistoryAsk::Clear).await;
+    assert!(settles(&mut link, 0).await);
+    assert!(writer.finish().await);
+}
+
+#[tokio::test]
+async fn only_bookmarks_keep_a_picture_and_it_goes_with_the_last_of_them() {
+    use crate::bookmarks::BookmarkAsk;
+    let (_temp, profile, mut link, writer) = open().await;
+    let url = || "https://example.org/".to_owned();
+    let picture = || Some(image::RgbaImage::from_pixel(960, 700, [9; 4].into()));
+    assert!(!link.picture_bookmark(url(), picture).await);
+    let ask = async |ask| profile.bookmarks.ask(ask).unwrap().await.unwrap().unwrap();
+    let add = |parent| BookmarkAsk::Add {
+        parent,
+        title: String::new(),
+        url: url(),
+    };
+    ask(add(None)).await;
+    let row = profile.bookmarks.latest().value.rows[0].id;
+    assert!(link.picture_bookmark(url(), picture).await);
+    // Not taken again on every visit.
+    assert!(!link.picture_bookmark(url(), || panic!()).await);
+    link.forget_pictures(vec![url()]).await;
+    let kept = link.bookmark_picture(url()).await.unwrap();
+    assert_eq!(kept.dimensions(), (480, 300));
+    ask(BookmarkAsk::Remove(row)).await;
+    assert_eq!(*profile.bookmarks.latest().value.gone, [url()]);
+    link.forget_pictures(vec![url()]).await;
+    assert!(link.bookmark_picture(url()).await.is_none());
+
+    let card = done(&mut link, page()).await.card.unwrap();
+    let at = PagePosition {
+        scroll: 721,
+        zoom_percent: 100,
+    };
+    let item = link.current().canvas.positions[&card].0;
+    done(&mut link, Ask::Position(item, url(), at)).await;
+    assert_eq!(link.position_of(url()).await, Some(at));
+    assert!(writer.finish().await);
+}
+
+#[tokio::test]
 async fn a_removed_space_restores_its_order_and_workspaces_once() {
     let (_temp, _profile, mut link, writer) = open().await;
     let original = link.current().places.space;
@@ -1874,4 +2029,123 @@ async fn a_removed_space_restores_its_order_and_workspaces_once() {
     assert_eq!(link.current().places.spaces[0].id, id);
     assert!(link.current().canvas.card(card).is_some());
     assert!(writer.finish().await);
+}
+
+#[tokio::test]
+async fn a_stale_canvas_cannot_replace_a_second_windows_note() {
+    let (temp, profile, mut first, writer) = open().await;
+    let (card, id) = note(&mut first, "original").await;
+    let scope = first.current().canvas.scope;
+    let (mut second, other) = Window::restore(&profile, None, Some(scope), None)
+        .await
+        .unwrap();
+    let saved = done(&mut second, change(id, "second")).await;
+    first
+        .feeds()
+        .canvas
+        .clone()
+        .wait_for(|v| v.revision >= saved.revision)
+        .await
+        .unwrap();
+    let stale = first.ask(change(id, "first"));
+    assert!(matches!(
+        stale.settled.await,
+        Ok(Outcome::Refused(Refusal::Stale))
+    ));
+    assert!(!writer.save_before_close().await);
+    let notes = temp
+        .path()
+        .join("notes")
+        .join(profile.id().to_string())
+        .join("Notes");
+    assert!(std::fs::read_dir(notes)
+        .unwrap()
+        .flatten()
+        .any(|entry| { std::fs::read_to_string(entry.path()).is_ok_and(|s| s == "first") }));
+    assert!(!writer.finish().await);
+    assert!(other.finish().await && profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    assert_eq!(text(&link, card).await.as_ref(), "second");
+    assert!(writer.finish().await && profile.close().await);
+}
+
+#[tokio::test]
+async fn acknowledged_edits_survive_process_exit_without_a_drain() {
+    use zephium_core::preferences::{Preference, PreferenceValue};
+    const CHILD: &str = "ZEPHIUM_TEST_ABRUPT_EXIT";
+    if std::env::var_os(CHILD).is_some() {
+        let (dir, _keep) =
+            ProfileDirectory::throwaway_in(&std::env::current_dir().unwrap()).unwrap();
+        let profile = Profile::prepare(dir).await.unwrap();
+        let (_marker, _) = profile.begin_session().await.unwrap();
+        let (mut link, _writer) = Window::connect(&profile).await.unwrap();
+        let (card, id) = note(&mut link, "before").await;
+        let task = written(Owner::Person);
+        let task_id = task.id;
+        done(&mut link, Ask::Edit(Intent::SaveTask(Box::new(task)))).await;
+        let tab = done(&mut link, page()).await.card.unwrap();
+        done(
+            &mut link,
+            Ask::Set(SettingChange::Set(
+                Preference::Zoom,
+                PreferenceValue::Number(150),
+            )),
+        )
+        .await;
+        std::fs::write(
+            _keep.path().join("ids"),
+            serde_json::to_vec(&(card, task_id, tab)).unwrap(),
+        )
+        .unwrap();
+        done(&mut link, change(id, "after")).await;
+        // No destructors, checkpoints, session cleanup or writer shutdown.
+        std::process::exit(73);
+    }
+    let base = tempfile::tempdir().unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "contract::tests::acknowledged_edits_survive_process_exit_without_a_drain",
+        ])
+        .env(CHILD, "1")
+        .current_dir(base.path())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(73));
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("fixture did not exit");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let root = std::fs::read_dir(base.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let (card, task, tab): (CardId, ResourceId, CardId) =
+        serde_json::from_slice(&std::fs::read(root.join("ids")).unwrap()).unwrap();
+    let mut dir = ProfileDirectory::open(root).unwrap();
+    dir.temporary = true;
+    let profile = Profile::prepare(dir).await.unwrap();
+    let (marker, interrupted) = profile.begin_session().await.unwrap();
+    assert!(interrupted);
+    let (link, writer) = Window::connect(&profile).await.unwrap();
+    assert_eq!(&*text(&link, card).await, "after");
+    assert_eq!(link.current().settings.value.zoom(), 150);
+    assert_eq!(
+        link.current().canvas.addresses[&tab],
+        "https://example.org/"
+    );
+    assert!(
+        matches!(link.read(Query::TaskDetail(task)).await.unwrap(),View::Task(row) if row.title == "Water the plants")
+    );
+    assert!(writer.finish().await && profile.close().await && marker.finish().await);
 }

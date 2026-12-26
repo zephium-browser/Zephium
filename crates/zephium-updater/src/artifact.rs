@@ -17,13 +17,16 @@ pub(super) struct Artifact {
     signature: Signature,
 }
 
+pub(super) fn signature(encoded: &str) -> Result<Signature, String> {
+    Signature::decode(&decode(encoded)?).map_err(|_| "invalid update signature".into())
+}
+
 impl Artifact {
-    fn new(file: File, key: &str, signature: &str) -> Result<Self, String> {
+    fn new(file: File, key: &str, signature: Signature) -> Result<Self, String> {
         let mut artifact = Self {
             file,
             key: PublicKey::decode(&decode(key)?).map_err(|_| "invalid update verification key")?,
-            signature: Signature::decode(&decode(signature)?)
-                .map_err(|_| "invalid update signature")?,
+            signature,
         };
         let size = artifact.file_size()?;
         artifact
@@ -34,16 +37,26 @@ impl Artifact {
         Ok(artifact)
     }
 
+    #[cfg(test)]
+    pub(super) fn downloaded_fixture(bytes: &[u8], key: &str, signature: Signature) -> Self {
+        use std::io::Write;
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(bytes).unwrap();
+        Self::new(file, key, signature).unwrap()
+    }
+
     #[cfg(any(target_os = "windows", test))]
-    pub(super) fn from_bytes(bytes: &[u8], key: &str, signature: &str) -> Result<Self, String> {
+    pub(super) fn from_bytes(
+        bytes: &[u8],
+        key: &str,
+        signature: Signature,
+    ) -> Result<Self, String> {
         use std::io::Write;
         if bytes.is_empty() || bytes.len() as u64 > MAX_BYTES {
             return Err("update file has an invalid size".into());
         }
         let key =
             PublicKey::decode(&decode(key)?).map_err(|_| "invalid update verification key")?;
-        let signature =
-            Signature::decode(&decode(signature)?).map_err(|_| "invalid update signature")?;
         key.verify(bytes, &signature, true)
             .map_err(|_| "update signature verification failed")?;
         let mut file = tempfile::tempfile().map_err(|_| "update staging is unavailable")?;
@@ -81,6 +94,13 @@ impl Artifact {
         Ok(&mut self.file)
     }
 
+    #[cfg(any(windows, test))]
+    pub(super) fn verify_installer(&self, file: &mut File) -> Result<(), String> {
+        let size = self.file_size()?;
+        file.rewind().map_err(|_| "cannot read installer")?;
+        verify_staged(file, size, &self.key, &self.signature)
+    }
+
     fn file_size(&self) -> Result<u64, String> {
         let size = self
             .file
@@ -103,11 +123,11 @@ fn read_payload(reader: &mut impl Read, size: u64) -> Result<Vec<u8>, String> {
         .try_reserve_exact(size as usize)
         .map_err(|_| "not enough memory to install update")?;
     reader
-        .take(MAX_BYTES + 1)
+        .take(size + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "update file cannot be read")?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("update file exceeds the size limit".into());
+    if bytes.len() as u64 != size {
+        return Err("update file size changed during verification".into());
     }
     Ok(bytes)
 }
@@ -132,7 +152,7 @@ fn verify_staged(
         }
         Err(_) => return Err("update signature verification failed".into()),
     };
-    let mut bounded = reader.take(MAX_BYTES + 1);
+    let mut bounded = reader.take(size + 1);
     let mut chunk = [0_u8; 64 * 1024];
     let mut consumed = 0_u64;
     loop {
@@ -171,7 +191,7 @@ fn decode(value: &str) -> Result<String, String> {
 pub(super) async fn download(
     url: &reqwest::Url,
     key: String,
-    signature: String,
+    signature: Signature,
 ) -> Result<Artifact, String> {
     // GitHub assets redirect to its CDN. HTTPS-only also applies to redirects;
     // the embedded key, not the CDN hostname, authenticates the payload.
@@ -216,7 +236,7 @@ pub(super) async fn download(
         .await
         .map_err(|_| "update staging flush failed")?;
     let file = file.into_std().await;
-    tokio::task::spawn_blocking(move || Artifact::new(file, &key, &signature))
+    tokio::task::spawn_blocking(move || Artifact::new(file, &key, signature))
         .await
         .map_err(|_| "update verification did not complete")?
 }
@@ -240,10 +260,12 @@ mod tests {
     const LEGACY: &str = "untrusted comment: signature from minisign secret key\nRWQf6LRCGA9i59SLOFxz6NxvASXDJeRtuZykwQepbDEGt87ig1BNpWaVWuNrm73YiIiJbq71Wi+dP9eKL8OC351vwIasSSbXxwA=\ntrusted comment: timestamp:1555779966\tfile:test\nQtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfNQUaOAA==";
 
     fn fixture() -> Artifact {
-        let mut file = tempfile::tempfile().unwrap();
-        file.write_all(b"test").unwrap();
         let encode = |value: &str| base64::engine::general_purpose::STANDARD.encode(value);
-        Artifact::new(file, &encode(KEY), &encode(SIGNATURE)).unwrap()
+        Artifact::downloaded_fixture(
+            b"test",
+            &encode(KEY),
+            signature(&encode(SIGNATURE)).unwrap(),
+        )
     }
 
     #[test]
@@ -311,13 +333,38 @@ mod tests {
         ));
         assert!(verify_staged(&mut &b"test"[..], 4, &key, &signature).is_ok());
         assert!(verify_staged(&mut &b"evil"[..], 4, &key, &signature).is_err());
+        assert!(verify_staged(&mut &b"test"[..], 5, &key, &signature).is_err());
+        assert!(verify_staged(&mut &b"test"[..], 3, &key, &signature).is_err());
+    }
+
+    #[test]
+    fn installer_copy_is_checked_independently_of_the_download() {
+        let artifact = fixture();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"test").unwrap();
+        artifact.verify_installer(&mut file).unwrap();
+        file.rewind().unwrap();
+        file.write_all(b"evil").unwrap();
+        assert!(artifact.verify_installer(&mut file).is_err());
+        file.set_len(2).unwrap();
+        assert!(artifact.verify_installer(&mut file).is_err());
     }
 
     #[test]
     fn recovered_payload_must_still_match_the_embedded_key_and_signature() {
         let encode = |value: &str| base64::engine::general_purpose::STANDARD.encode(value);
-        assert!(Artifact::from_bytes(b"test", &encode(KEY), &encode(SIGNATURE)).is_ok());
-        assert!(Artifact::from_bytes(b"evil", &encode(KEY), &encode(SIGNATURE)).is_err());
+        assert!(Artifact::from_bytes(
+            b"test",
+            &encode(KEY),
+            signature(&encode(SIGNATURE)).unwrap()
+        )
+        .is_ok());
+        assert!(Artifact::from_bytes(
+            b"evil",
+            &encode(KEY),
+            signature(&encode(SIGNATURE)).unwrap()
+        )
+        .is_err());
     }
 
     #[test]

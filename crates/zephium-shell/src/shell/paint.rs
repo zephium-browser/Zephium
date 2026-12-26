@@ -47,7 +47,7 @@ pub fn line(
     };
     // Reuse GPUI's window line cache for both fitting and painting. A
     // wrapper would measure every character again at each new size.
-    let font_size = px((size_px * 2.).round() / 2.);
+    let font_size = zephium_ui::tokens::canvas_text_size(px(size_px));
     let shape = |words: SharedString| {
         let runs = [run(words.len())];
         window
@@ -76,7 +76,7 @@ pub fn line(
         }
     };
     if color.a > 0. {
-        let height = px((size_px * 1.3).round());
+        let height = px(size_px * 1.3);
         let _ = shaped.paint(origin, height, TextAlign::Left, None, window, cx);
     }
     f32::from(shaped.width)

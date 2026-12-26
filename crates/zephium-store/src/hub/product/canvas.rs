@@ -66,14 +66,15 @@ fn workspace_row(r: &Row<'_>) -> Result<Workspace> {
     let hint = r
         .get::<_, Option<String>>(8)?
         .map(|s| -> Result<_> {
-            let (kind, title, created): (CardKind, String, Option<i64>) = decode(&s)?;
+            let (kind, title, created, url): (CardKind, String, Option<i64>, Option<String>) =
+                decode(&s)?;
             if let Some(ms) = created {
                 return Ok(search_day(ms).map_or_else(
                     || "Searches".into(),
                     |day| format!("Searches, {day}").into(),
                 ));
             }
-            Ok(home::hint(kind, &title).into())
+            Ok(home::hint(kind, home::own_title(&title, url.as_deref())).into())
         })
         .transpose()?;
     let site = r
@@ -106,15 +107,20 @@ fn workspaces() -> String {
                     WHERE other.workspace=w.id AND other.removed=0
                       AND result.kind ->> '$.Search' IS NOT NULL
                       AND trim(result.title)<>trim(c.title) COLLATE NOCASE
-                ) THEN w.created_ms END)
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM placements p JOIN cards c ON c.id=p.card
+                    WHERE p.workspace=w.id AND p.removed=0 AND {0}
+                ) THEN w.created_ms END,u.url)
             FROM placements p JOIN cards c ON c.id=p.card
+            LEFT JOIN pages u ON u.id=c.kind ->> '$.Page'
             WHERE p.workspace=w.id AND p.removed=0
-            ORDER BY ({}) DESC,p.ordinal,c.id LIMIT 1
+            ORDER BY {1} DESC,({0}) DESC,p.ordinal,c.id LIMIT 1
         ) END, (SELECT u.url FROM placements p JOIN cards c ON c.id=p.card
            JOIN pages u ON u.id=c.kind ->> '$.Page'
            WHERE p.workspace=w.id AND p.removed=0 AND p.kept=1 AND u.anonymous=0
            ORDER BY p.ordinal,c.id LIMIT 1) FROM live_workspaces w",
-        home::KEPT
+        home::KEPT,
+        home::BEGAN
     )
 }
 
@@ -466,8 +472,19 @@ impl Edit<'_> {
         for (ordinal, (content, position)) in (first..).zip(batch) {
             let (kind, title) = match content {
                 Open::Batch(_) => return Err(DbError::InvalidQuery),
-                Open::Page { url, title } => {
-                    require(valid_url(&url) && text(&title, 4096))?;
+                Open::Page { .. } | Open::Extension { .. } => {
+                    let (url, title, own) = match content {
+                        Open::Extension { url, title } => {
+                            require(zephium_core::navigation::extension_page(&url).is_some())?;
+                            (url, title, true)
+                        }
+                        Open::Page { url, title } => {
+                            require(valid_url(&url))?;
+                            (url, title, false)
+                        }
+                        _ => return Err(DbError::InvalidQuery),
+                    };
+                    require(text(&title, 4096))?;
                     let id = ItemId::generate();
                     db.execute(
                         "INSERT INTO pages(id,url,title,anonymous) VALUES(?1,?2,?3,?4)",
@@ -475,7 +492,7 @@ impl Edit<'_> {
                             id.to_string(),
                             url,
                             title,
-                            matches!(
+                            !own && matches!(
                                 origin,
                                 Origin::Agent(_) | Origin::Card(_) | Origin::External
                             )
@@ -785,7 +802,7 @@ impl Edit<'_> {
                 url,
                 title,
             } => {
-                require(valid_url(&url) && text(&title, 4096))?;
+                require(valid_page(&url) && text(&title, 4096))?;
                 if let Some(app) = db
                     .query_row(
                         "SELECT app FROM app_pages WHERE view_id=?1 AND opened=1",

@@ -450,6 +450,7 @@ pub struct KeymapEntry {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum KeymapOutcome {
     Applied,
+    Stale,
     /// Already bound to `command`; nothing changed.
     Conflict {
         command: String,
@@ -498,7 +499,7 @@ pub fn keymap_bind(
     current: impl Fn() -> bool,
     id: String,
     accelerator: Option<String>,
-    replace: bool,
+    replace: Option<&str>,
 ) -> KeymapOutcome {
     if !current()
         || id.len() > MAX_COMMAND_ID_BYTES
@@ -511,9 +512,12 @@ pub fn keymap_bind(
 
     let resolved = keymap.resolved();
     let mut result = commands::validate_binding(&resolved, &id, accelerator.as_deref());
+    if replace.is_some() && result.is_ok() {
+        return KeymapOutcome::Stale;
+    }
     let mut displaced = None;
     if let Err(KeymapError::Conflict(other)) = result
-        && replace
+        && replace == Some(other)
         && commands::get(other).is_some_and(|spec| spec.customizable())
     {
         let freed: Vec<_> = resolved
@@ -552,6 +556,11 @@ pub fn keymap_bind(
                 KeymapOutcome::Unavailable
             }
         }
+        Err(KeymapError::Conflict(command))
+            if commands::get(command).is_some_and(|spec| !spec.customizable()) =>
+        {
+            KeymapOutcome::Fixed
+        }
         Err(KeymapError::Conflict(command)) => KeymapOutcome::Conflict {
             command: command.to_owned(),
         },
@@ -580,19 +589,16 @@ pub fn keymap_reset(
     keymap: &Keymap,
     current: impl Fn() -> bool,
     id: Option<String>,
-) -> bool {
-    if !current()
-        || id
-            .as_deref()
-            .is_some_and(|id| id.len() > MAX_COMMAND_ID_BYTES || commands::get(id).is_none())
-    {
-        return false;
+) -> KeymapOutcome {
+    if let Some(id) = id {
+        let default = commands::get(&id)
+            .and_then(|spec| spec.default_accelerator())
+            .map(str::to_owned);
+        return keymap_bind(store, keymap, current, id, default, None);
     }
-
-    keymap.update(store, |overrides| match &id {
-        Some(id) => {
-            overrides.remove(id);
-        }
-        None => overrides.clear(),
-    })
+    if current() && keymap.update(store, HashMap::clear) {
+        KeymapOutcome::Applied
+    } else {
+        KeymapOutcome::Unavailable
+    }
 }

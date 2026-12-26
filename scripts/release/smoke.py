@@ -11,12 +11,12 @@ import sys
 import tempfile
 import time
 
-from bundle import ROOT, EXE, version
+from bundle import EXE, target_dir, version
 
 
 @contextlib.contextmanager
 def installed():
-    build = ROOT / "target/release/bundle"
+    build = target_dir() / "release/bundle"
     if sys.platform == "darwin":
         app = build / "macos/Zephium.app"
         subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
@@ -28,7 +28,12 @@ def installed():
             directory = Path(tmp) / "Zephium 2"
             subprocess.run(f'"{setup}" /S /D={directory}', check=True, timeout=240)
             try:
-                yield directory / f"{EXE}.exe"
+                browser = directory / f"{EXE}.exe"
+                installed_file = browser.stat()
+                replay = subprocess.run(f'"{setup}" /S /UPDATE /D={directory}', timeout=240)
+                if replay.returncode == 0 or not os.path.samestat(installed_file, browser.stat()):
+                    raise RuntimeError("Setup accepted a replay of the installed version")
+                yield browser
             finally:
                 subprocess.run(f'"{directory / "uninstall.exe"}" /S _?={directory}',
                                check=True, timeout=60)
@@ -131,5 +136,12 @@ if __name__ == "__main__":
         directory.mkdir(mode=0o700)
         try:
             check_launches(browser, directory, nonce, output)
+            if not (directory / "blocker-compiled-v1/current.bin").stat().st_size:
+                raise RuntimeError("Empty protection cache after launch")
+            if sys.platform == "darwin":
+                store = directory / "web-content/content-rules"
+                if not any(p.stat().st_size for p in store.glob("ContentRuleList-app.zephium.rules.v1.*")):
+                    raise RuntimeError("Missing native protection list after launch")
+            print("PASS  Protection lists found after launch")
         finally:
             shutil.rmtree(directory)

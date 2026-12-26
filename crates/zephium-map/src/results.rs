@@ -10,6 +10,21 @@ mod destination;
 mod entity;
 pub(crate) use entity::site_profile;
 
+/// Apply the same ad and engine redirect rules to links in rich results.
+pub fn result_link(engine: SearchEngine, source: &Url) -> Option<Url> {
+    let base = engine.search("q")?;
+    let host = base.host_str()?;
+    Rules {
+        engine,
+        own: host,
+        page_host: host,
+    }
+    .destination(source)
+    .ok()
+}
+
+pub use destination::is_result_redirect;
+
 pub const MAX_RESULTS: usize = 20;
 pub const MAX_SITELINKS: usize = 8;
 pub const MAX_SOCIAL: usize = 10;
@@ -35,6 +50,20 @@ pub struct Image {
     pub destination: Url,
 }
 pub const MAX_RESULT_ICON_CHARS: usize = 16 * 1024;
+/// A small picture that came with the page itself, still encoded.
+pub const MAX_RESULT_STILL_CHARS: usize = 24 * 1024;
+
+/// What a row of a results page is, as far as the page sets it apart.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    #[default]
+    Page,
+    /// Something that was published, in a list of the newest.
+    Story,
+    Video,
+    /// What one person wrote.
+    Post,
+}
 
 #[derive(Default, Clone)]
 pub struct ResultBrand {
@@ -45,7 +74,17 @@ pub struct ResultBrand {
     pub duration: Option<String>,
     pub age: Option<String>,
     pub site: Option<String>,
+    pub shown_address: Option<String>,
+    pub(crate) direct: Option<Url>,
     pub icon: ResultIcon,
+    pub row: Row,
+    /// What stands beside its title, apart by dots: who made it, where and
+    /// when.
+    pub beside: Option<String>,
+    /// What stands under its passage: how it is rated, what it costs.
+    pub note: Option<String>,
+    /// Its own picture as a `data:` address.
+    pub still: Option<std::sync::Arc<str>>,
 }
 
 #[derive(Default, Debug, PartialEq, Eq, Clone)]
@@ -199,6 +238,7 @@ fn engine_icon(engine: SearchEngine, page: &Url, icon: &Url) -> bool {
             && icon.query().is_none()
             && icon.as_str().len() <= MAX_RESULT_ICON_CHARS
             && [
+                zephium_core::icon::RGBA32_MIME,
                 "image/png",
                 "image/jpeg",
                 "image/gif",
@@ -224,7 +264,11 @@ fn engine_icon(engine: SearchEngine, page: &Url, icon: &Url) -> bool {
     }
     match (engine, icon.host_str()) {
         (SearchEngine::Brave, Some("imgs.search.brave.com")) => true,
-        (SearchEngine::DuckDuckGo, Some("icons.duckduckgo.com")) => {
+        // Both serve the mark of a site by its name, and nothing else here.
+        (
+            SearchEngine::DuckDuckGo,
+            Some("icons.duckduckgo.com" | "external-content.duckduckgo.com"),
+        ) => {
             icon.query().is_none()
                 && icon
                     .path()
@@ -494,7 +538,7 @@ impl<'a> Page<'a> {
         let c = self.context[at];
         !c.hidden && !c.chrome && !c.widget && (!self.has_main || c.main)
     }
-    fn titles(&self, rules: &Rules) -> Vec<Title> {
+    fn titles(&self, rules: &Rules, deferred: bool) -> Vec<Title> {
         let mut titles = Vec::new();
         for (at, n) in self.nodes.iter().enumerate() {
             if n.role != Role::Link
@@ -516,7 +560,11 @@ impl<'a> Page<'a> {
                     self.ancestors(at)
                         .find(|&p| matches!(self.nodes[p].role, Role::Heading { level: _ }))
                 });
-            let destination = rules.destination(source);
+            let destination = if deferred && heading.is_some() && is_result_redirect(source) {
+                rules.session_link(source, self.brands.get(&at).and_then(|b| b.direct.as_ref()))
+            } else {
+                rules.destination(source)
+            };
             let text = if let Some(h) = heading {
                 let own = words(n);
                 let head = words(&self.nodes[h]);
@@ -588,10 +636,10 @@ impl<'a> Page<'a> {
                     }))
     }
 
-    fn primary_titles(&self, rules: &Rules) -> Vec<Title> {
+    fn primary_titles(&self, rules: &Rules, deferred: bool) -> Vec<Title> {
         let mut primary = Vec::new();
         let mut site = None;
-        for title in self.titles(rules) {
+        for title in self.titles(rules, deferred) {
             let destination_site = title.destination.as_ref().ok().and_then(SiteKey::from_url);
             if site.is_some()
                 && site == destination_site
@@ -672,6 +720,17 @@ impl<'a> Page<'a> {
             })
     }
 
+    /// The names of links that stand beside each other are no passage.
+    fn says_more_than_links(&self, at: usize, text: &str) -> bool {
+        let mut rest = text.to_owned();
+        for node in &self.nodes[at + 1..self.context[at].end] {
+            if node.role == Role::Link && !node.text.is_empty() {
+                rest = rest.replacen(&flatten(&node.text), "", 1);
+            }
+        }
+        rest.chars().filter(|c| !c.is_whitespace()).count() >= MIN_SNIPPET_CHARS / 2
+    }
+
     fn snippet(&self, title: &Title, scope: Option<usize>, end: usize) -> Option<(usize, String)> {
         let start = scope.unwrap_or(title.at);
         let end = scope
@@ -704,6 +763,7 @@ impl<'a> Page<'a> {
                 .join(" ");
             if text.chars().count() >= MIN_SNIPPET_CHARS
                 && !address_like(&text)
+                && self.says_more_than_links(i, &text)
                 && best
                     .as_ref()
                     .is_none_or(|(_, s): &(usize, String)| text.len() >= s.len())
@@ -736,6 +796,34 @@ pub fn read_results_with_stats(
     doc: &Doc,
     counts: &mut ResultStats,
 ) -> ResultsRead {
+    read(engine, own_host, query, doc, counts, false)
+}
+
+/// Only an interactive map can defer a destination until the person clicks.
+pub fn read_browser_results(
+    engine: SearchEngine,
+    own_host: Option<&str>,
+    query: &QueryRead,
+    doc: &Doc,
+) -> ResultsRead {
+    read(
+        engine,
+        own_host,
+        query,
+        doc,
+        &mut ResultStats::default(),
+        true,
+    )
+}
+
+fn read(
+    engine: SearchEngine,
+    own_host: Option<&str>,
+    query: &QueryRead,
+    doc: &Doc,
+    counts: &mut ResultStats,
+    interactive: bool,
+) -> ResultsRead {
     let own = own_host.unwrap_or_else(|| doc.page().host_str().unwrap_or_default());
     if own.len() > MAX_URL_BYTES || own.is_empty() {
         return ResultsRead::Wall {
@@ -749,7 +837,12 @@ pub fn read_results_with_stats(
         page_host: doc.page().host_str().unwrap_or_default(),
     };
     let page = Page::new(doc);
-    let titles = page.primary_titles(&rules);
+    let deferred = interactive
+        && engine == SearchEngine::Google
+        && doc.page().scheme() == "https"
+        && doc.page().host_str() == Some("www.google.com")
+        && doc.page().port().is_none();
+    let titles = page.primary_titles(&rules, deferred);
     let scopes: Vec<_> = titles
         .iter()
         .enumerate()
@@ -836,6 +929,11 @@ pub fn read_results_with_stats(
     }
     page.groups(&mut layer, &rules, first_title.unwrap_or(page.nodes.len()));
     page.enrich(&mut layer, &rules, query, &excluded, &positions);
+    for row in &mut layer.organic {
+        if is_result_redirect(&row.url) {
+            row.official = None;
+        }
+    }
     if layer.organic.is_empty() {
         if doc.body_truncated() && layer.images.is_empty() && layer.video.is_empty() {
             return ResultsRead::Wall {

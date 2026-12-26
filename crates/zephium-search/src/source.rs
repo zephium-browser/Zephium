@@ -1,12 +1,17 @@
 mod date;
+mod health;
 mod languages;
 mod page;
+mod row;
 mod server;
+pub(crate) mod shown;
 mod stream;
 
 use crate::*;
+pub use health::Broken;
 pub use page::*;
 pub use server::*;
+pub use shown::{Shown, Still};
 pub use stream::replay;
 
 /// Private authorization applies to this request and its continuations only.

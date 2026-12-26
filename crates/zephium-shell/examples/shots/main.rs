@@ -580,7 +580,7 @@ async fn prepare(
             .settings
             .ask(SettingChange::Set(
                 Preference::Sidebar,
-                PreferenceValue::Text("compact".into()),
+                PreferenceValue::Text("hidden".into()),
             ))
             .map_err(anyhow::Error::msg)?
             .await?
@@ -1159,12 +1159,14 @@ fn render(
                         card: Some(id),
                         site: "Openpedia".into(),
                         title: "Lisbon".into(),
+                        entered: false,
                         url: Some("https://wiki.example/wiki/Lisbon".into()),
                         live: true,
                         icon: None,
                         picture: None,
                     };
                     let view = answer::AnswerView {
+                        stands: None,
                         card: id,
                         asked: "Why does the lower town have such straight streets?".into(),
                         next: None,
@@ -1252,7 +1254,7 @@ fn render(
                         l.set_reader(searches::reader());
                         let failed = match search.found {
                             Ok(found) => {
-                                l.fill(None, found, Default::default(), cx);
+                                l.fill(None, found, cx);
                                 None
                             }
                             Err(error) => Some(error),
@@ -1436,6 +1438,7 @@ fn render(
                     date: day.add_days(d),
                     time: time.map(String::from),
                     minutes: Some(if i == 2 { 45 } else { 30 }),
+                    done: false,
                 })
                 .collect();
                 s.present_calendar(
@@ -1627,6 +1630,7 @@ fn render(
                                     total,
                                     got,
                                     insecure: false,
+                                    at: 0,
                                 }
                             };
                         s.set_downloads(
@@ -2092,8 +2096,8 @@ fn render(
         use zephium_ui::tokens::{size, space};
         // The first page below the app tiles, space name and Today.
         let position = point(
-            size::sidebar() / 2.,
-            size::sidebar_top() + size::control_l() + space::s12() + size::row() * 2.5,
+            size::tools() + size::card() / 2.,
+            size::rim() + size::field_bar() + size::control_l() + space::s12() + size::row() * 2.5,
         );
         let send = |cx: &mut HeadlessAppContext, event| -> anyhow::Result<()> {
             cx.update_window(any, |_, w, cx| w.dispatch_event(event, cx))?;
@@ -2122,7 +2126,7 @@ fn render(
                 &mut cx,
                 PlatformInput::Scroll(ScrollEvent {
                     position,
-                    delta: ScrollDelta::Pixels(point(-size::sidebar() * 0.56, px(0.))),
+                    delta: ScrollDelta::Pixels(point(-size::card() * 0.56, px(0.))),
                     touch_phase: TouchPhase::Started,
                     ..Default::default()
                 }),
@@ -2134,7 +2138,7 @@ fn render(
         act(&mut cx, &|s, w, cx| {
             s.show_settings(group, cx);
             if adjust && group == places::SettingsGroup::Look {
-                s.edit_theme(false, w, cx);
+                s.name_theme(w, cx);
             }
         })?;
         if adjust && group == places::SettingsGroup::Account {
@@ -2248,7 +2252,7 @@ fn settings(runtime: &tokio::runtime::Runtime, dir: &Path) -> anyhow::Result<()>
                 ("agent", G::Agent, false),
                 ("account", G::Account, false),
                 ("connections", G::Connections, false),
-                ("languages", G::Languages, false),
+                ("languages", G::General, false),
                 ("rules", G::Agent, true),
                 ("subscription", G::General, true),
             ] {
@@ -2257,7 +2261,7 @@ fn settings(runtime: &tokio::runtime::Runtime, dir: &Path) -> anyhow::Result<()>
             }
         }
         WIDTH.with(|w| w.set(900.));
-        for group in [G::Agent, G::Languages] {
+        for group in [G::Agent, G::General] {
             draw(
                 Shot::Start,
                 Some((group, false)),
@@ -2457,7 +2461,7 @@ impl Replay {
                         let mut view = prior.view(usize::MAX, &Default::default(), &self.cards);
                         view.card = 3.into();
                         l.set_answer(Some((view, self.from)), cx);
-                        l.extend_answer(cx);
+                        l.extend_answer(run.asked.clone().into(), self.from, cx);
                     }
                     l.set_choices(run.written(), Default::default());
                     if parts > 0 {
@@ -2922,6 +2926,7 @@ fn stop_view(k: u8) -> flow::StopView {
         site: site.into(),
         kind,
         target: target.map(Into::into),
+        always: None,
     }
 }
 
@@ -3057,6 +3062,7 @@ fn espresso_answer(
         ))))
     };
     answer::AnswerView {
+        stands: None,
         card: 0.into(),
         asked: s("Which espresso machine should I get for under $300?"),
         blocks,
@@ -3066,6 +3072,7 @@ fn espresso_answer(
                 site: s("shop.example · Bambino"),
                 icon: icon(),
                 title: s("Bambino"),
+                entered: false,
                 url: None,
                 live: true,
                 picture: None,
@@ -3075,6 +3082,7 @@ fn espresso_answer(
                 site: s("shop.example · Espresso machines"),
                 icon: icon(),
                 title: s("Espresso machines"),
+                entered: false,
                 url: None,
                 live: true,
                 picture: None,
@@ -3178,15 +3186,17 @@ fn tasks(trip: Option<WorkspaceId>, home: Option<WorkspaceId>, much: Much) -> pl
             Outside {
                 id: 1.into(),
                 name: s("Inbox Sorter"),
-                may: vec![s("Read this space"), s("Use browser pages")],
+                may: vec![s("Looks at this space")],
                 seen: s("Connected"),
+                works: Some(false),
                 cut: false,
             },
             Outside {
                 id: 2.into(),
                 name: s("Trip Planner"),
-                may: vec![s("Read this space"), s("Change this space")],
+                may: vec![s("Works in this space"), s("reads example.org as you")],
                 seen: s("Connected"),
+                works: Some(true),
                 cut: false,
             },
         ],
@@ -3280,6 +3290,7 @@ fn suggestions() -> Vec<places::Suggestion> {
         from: s("Read on flats.example"),
         holds: s("for “Trip to Lisbon” only"),
         watches: false,
+        steps: vec![],
     }]
 }
 

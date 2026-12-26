@@ -7,6 +7,17 @@ use zephium_core::{
 };
 
 fn before_time(db: &Connection) {
+    db.execute_batch(
+        "DROP TRIGGER end_question; DROP TABLE outside_questions; PRAGMA user_version=70;",
+    )
+    .unwrap();
+    crate::migrations::verify_product(db).unwrap();
+    db.execute_batch(
+        "DROP TABLE kept_pictures; ALTER TABLE canvas_undo DROP COLUMN at; PRAGMA user_version=69;",
+    )
+    .unwrap();
+    db.execute_batch("DROP TABLE remote_work; DROP TABLE stop_requests; DROP TABLE assignments; DROP TABLE planner_events; DROP TABLE work_limit; DROP INDEX run_time; DROP INDEX run_active; DROP INDEX run_long; DROP INDEX run_end; DROP INDEX run_place; DROP INDEX work_tasks; DROP INDEX work_days; DROP INDEX one_task_per_run; PRAGMA user_version=68;").unwrap();
+    crate::migrations::verify_product(db).unwrap();
     db.execute_batch("DROP TABLE watches; PRAGMA user_version=67;")
         .unwrap();
     crate::migrations::verify_product(db).unwrap();
@@ -773,6 +784,36 @@ fn cascading_undo_keeps_prior_deletions_and_the_replacement_day() {
         snapshot(&store, old, day()).canvas.unwrap().workspace.name,
         "Old"
     );
+}
+
+#[test]
+fn an_extension_page_opens_only_as_one_and_never_becomes_a_site() {
+    let (_dir, mut store, s) = setup();
+    let own = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/options.html";
+    let open = |content| Intent::Open {
+        content,
+        origin: Origin::Field,
+    };
+    let title = String::new;
+    let page = |url: &str| Open::Page {
+        url: url.into(),
+        title: title(),
+    };
+    let extension = |url: &str| Open::Extension {
+        url: url.into(),
+        title: title(),
+    };
+    for bad in [
+        page(own),
+        Open::Batch(vec![(page(own), None)]),
+        extension("https://example.org/"),
+        extension("chrome-extension://short/a.html"),
+        extension("chrome://settings"),
+    ] {
+        let base = snapshot(&store, s, day()).revision;
+        assert!(store.apply(s, base, day(), 1, open(bad)).is_err());
+    }
+    apply(&mut store, s, day(), open(extension(own)));
 }
 
 #[test]
@@ -1742,7 +1783,119 @@ fn different_searches_change_only_the_content_hint() {
 }
 
 #[test]
-fn outline_and_name_follow_kept_content_not_geometry_searches_or_agent_pages() {
+fn names_are_spelled_as_found_and_leave_the_site_out() {
+    let (_dir, mut store, mut s) = setup();
+    let hint = |store: &ProductStore, s| {
+        let canvas = snapshot(store, s, day()).canvas.unwrap();
+        canvas.workspace.hint.map(|hint| hint.to_string())
+    };
+    s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
+    let ask = |store: &mut ProductStore| {
+        let search = Intent::Open {
+            content: Open::Search("orchard cafe".into()),
+            origin: Origin::Field,
+        };
+        apply(store, s, day(), search)
+    };
+    // The first time the engine had a question of its own.
+    ask(&mut store);
+    assert_eq!(hint(&store, s).as_deref(), Some("orchard cafe"));
+    let op = ask(&mut store);
+    let Change::Card(_, card) = op.changes[0] else {
+        panic!()
+    };
+    let finish = CanvasEdit::FinishSearch {
+        card,
+        opened: op.revision,
+        title: "Orchard Café".into(),
+        results: r#"{"v":1}"#.into(),
+    };
+    edit(&mut store, s, finish);
+    assert_eq!(hint(&store, s).as_deref(), Some("Orchard Café"));
+    for n in 0..2 {
+        let page = Intent::Open {
+            content: Open::Page {
+                url: format!("https://orchard.example/{n}"),
+                title: format!("Page {n}"),
+            },
+            origin: Origin::Result(card, n),
+        };
+        apply(&mut store, s, day(), page);
+    }
+    let named = snapshot(&store, s, day()).canvas.unwrap();
+    assert_eq!(&*named.workspace.name, "Orchard Café");
+
+    s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
+    let page = Intent::Open {
+        content: Open::Page {
+            url: "https://www.orchard-guide.org/pears".into(),
+            title: "Pears in autumn | The Orchard Guide".into(),
+        },
+        origin: Origin::Field,
+    };
+    apply(&mut store, s, day(), page);
+    assert_eq!(hint(&store, s).as_deref(), Some("Pears in autumn"));
+}
+
+#[test]
+fn two_searches_are_kept_beside_each_other_and_noted_once() {
+    let (_dir, mut store, s) = setup();
+    let pair = [
+        search(&mut store, s, "Moor tower"),
+        search(&mut store, s, "Fenn tower"),
+    ];
+    let ties = |store: &ProductStore| {
+        let canvas = snapshot(store, s, day()).canvas.unwrap();
+        canvas.connections.clone()
+    };
+    edit(&mut store, s, CanvasEdit::Compare(pair, true));
+    edit(&mut store, s, CanvasEdit::Compare(pair, true));
+    assert_eq!(ties(&store), [(pair[0], pair[1])]);
+    // It is about both, and written down once.
+    for _ in 0..2 {
+        let words = "# Moor tower and Fenn tower\n\n30 m".to_owned();
+        edit(&mut store, s, CanvasEdit::KeepNote(pair[0], words));
+    }
+    let canvas = snapshot(&store, s, day()).canvas.unwrap();
+    let is_note = |c: &&Card| matches!(c.kind, CardKind::Note(_));
+    let notes: Vec<_> = canvas.cards.iter().filter(|c| is_note(c)).collect();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].title, "Moor tower and Fenn tower");
+    assert_eq!(notes[0].origin, Origin::Card(pair[0]));
+    edit(&mut store, s, CanvasEdit::Compare(pair, false));
+    assert!(ties(&store).is_empty());
+}
+
+#[test]
+fn a_workspace_that_began_with_a_search_is_called_what_was_asked() {
+    let (_dir, mut store, mut s) = setup();
+    s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
+    let workspace = |store: &ProductStore| snapshot(store, s, day()).canvas.unwrap().workspace;
+    search(&mut store, s, "Winter coats");
+    search(&mut store, s, "Wool or down");
+    for (title, name) in [("A shop", ""), ("Another shop", "Winter coats")] {
+        apply(
+            &mut store,
+            s,
+            day(),
+            Intent::Open {
+                content: Open::Page {
+                    url: "https://example.org/".into(),
+                    title: title.into(),
+                },
+                origin: Origin::Field,
+            },
+        );
+        let now = workspace(&store);
+        assert_eq!(now.name, name);
+        if name.is_empty() {
+            assert_eq!(now.hint.as_deref(), Some("Winter coats"));
+        }
+    }
+}
+
+#[test]
+fn outline_and_name_follow_kept_content_not_geometry_or_agent_pages() {
     let (dir, mut store, mut s) = setup();
     s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
     let open = |store: &mut ProductStore, content, origin| {
@@ -1757,8 +1910,8 @@ fn outline_and_name_follow_kept_content_not_geometry_searches_or_agent_pages() {
         url: "https://example.org/".into(),
         title: title.into(),
     };
-    search(&mut store, s, "Never a name");
     let a = open(&mut store, page("example.org"), Origin::Field);
+    search(&mut store, s, "Never a name");
     let Change::Task(run) = apply(
         &mut store,
         s,
@@ -1955,12 +2108,19 @@ fn planner_upgrades_65_and_rolls_back_whole_selections() {
     drop(store);
     let mut store = ProductStore::open(dir.path(), s.profile, None).unwrap();
     assert_eq!(planner::detail(&store.db, s.space, a.id).unwrap(), a);
-    assert_eq!(planner::reminders(&store.db, day(), 509).unwrap(), None);
-    assert_eq!(
-        planner::reminders(&store.db, day(), 520).unwrap(),
-        Some(a.title.clone())
-    );
-    assert_eq!(planner::reminders(&store.db, day(), 540).unwrap(), None);
+    let ring = |store: &ProductStore, minute, heard| {
+        let now = planner::reminders(&store.db, day(), minute, heard).unwrap();
+        let due: Vec<_> = now.due.iter().map(|d| (d.task, d.time.clone())).collect();
+        (now.say, due)
+    };
+    let half_past = vec![(a.id, "08:30".to_owned())];
+    assert_eq!(ring(&store, 509, None), (None, vec![]));
+    let said = Some(a.title.clone());
+    assert_eq!(ring(&store, 520, None), (said, half_past.clone()));
+    // Said once, and kept until the person deals with it.
+    assert_eq!(ring(&store, 540, None), (None, half_past));
+    assert_eq!(ring(&store, 541, Some(a.id)), (None, vec![]));
+    assert_eq!(ring(&store, 542, None), (None, vec![]));
     let b = personal(ResourceId::generate());
     let change = |store: &mut ProductStore, action| {
         store.edit(
@@ -2035,7 +2195,7 @@ fn planner_upgrades_65_and_rolls_back_whole_selections() {
     change(&mut store, PlannerEdit::Undo).unwrap();
     assert_eq!(list(&store, TaskList::Someday), order);
     let id = order[0];
-    assert!(list(&store, TaskList::Board).contains(&id));
+    assert!(list(&store, TaskList::All).contains(&id));
     change(
         &mut store,
         PlannerEdit::Change(vec![id], TaskChange::MoveTo(TaskState::Running)),
@@ -2055,14 +2215,34 @@ fn planner_upgrades_65_and_rolls_back_whole_selections() {
     let trash = list(&store, TaskList::Trash);
     assert_eq!(trash.len(), 2);
     assert!(trash.contains(&id) && trash.contains(&inserted.id));
-    assert!(!list(&store, TaskList::Board).contains(&id));
+    assert!(!list(&store, TaskList::All).contains(&id));
     change(
         &mut store,
         PlannerEdit::Change(vec![id], TaskChange::Restore),
     )
     .unwrap();
     assert_eq!(list(&store, TaskList::Trash), vec![inserted.id]);
+    // It comes back as it was, and giving up on it is not removing it.
+    assert_eq!(
+        planner::detail(&store.db, s.space, id).unwrap().state,
+        TaskState::Running
+    );
+    change(
+        &mut store,
+        PlannerEdit::Change(vec![id], TaskChange::MoveTo(TaskState::Cancelled)),
+    )
+    .unwrap();
+    assert_eq!(list(&store, TaskList::Done), vec![id]);
+    assert!(list(&store, TaskList::All).contains(&id));
+    change(&mut store, PlannerEdit::Undo).unwrap();
     assert_eq!(list(&store, TaskList::Someday), order);
+    // It is the end of what has no day.
+    let free = personal(ResourceId::generate());
+    change(&mut store, PlannerEdit::Add(vec![free.clone()], None)).unwrap();
+    assert_eq!(
+        list(&store, TaskList::Anytime),
+        [&[free.id], &order[..]].concat()
+    );
 }
 
 #[test]
@@ -2231,6 +2411,25 @@ fn from_66_notes_keep_their_identity_and_hours_follow_the_workspace() {
         (w.to_string(), task.to_string())
     );
     assert_eq!(report.workspaces[0].1, report.report.sites[0].spent_ms);
+    store
+        .edit_with_records(|tx| {
+            let own = tx.today_by_workspace(s, 4 * HOUR_MS)?;
+            assert_eq!(own.len(), 1);
+            assert_eq!(own[0].1, 5000);
+            let other = Scope {
+                space: SpaceId::generate(),
+                ..s
+            };
+            assert!(tx.today_by_workspace(other, 4 * HOUR_MS)?.is_empty());
+            let foreign = Scope {
+                profile: ProfileId::generate(),
+                ..s
+            };
+            assert!(tx.today_by_workspace(foreign, 4 * HOUR_MS).is_err());
+            assert!(tx.today_by_workspace(s, 24 * HOUR_MS)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
     assert!(store
         .overview(q.clone(), Some(4), 4 * HOUR_MS)
         .unwrap()
@@ -2278,12 +2477,12 @@ fn calendar_edits_keep_the_deadline_and_the_week_is_half_open() {
     .unwrap();
     edit(
         &mut store,
-        PlannerEdit::Change(vec![id], TaskChange::Duration(45)),
+        PlannerEdit::Change(vec![id], TaskChange::Duration(Some(45))),
     )
     .unwrap();
     assert!(edit(
         &mut store,
-        PlannerEdit::Change(vec![id], TaskChange::Duration(0))
+        PlannerEdit::Change(vec![id], TaskChange::Duration(Some(0)))
     )
     .is_err());
     let midnight = i64::from(day().epoch_days()) * 86_400_000;
@@ -2302,6 +2501,23 @@ fn calendar_edits_keep_the_deadline_and_the_week_is_half_open() {
     assert_eq!(agenda.tasks[0].minutes, Some(45));
     assert_eq!(agenda.tasks[0].time.as_deref(), Some("09:30"));
     assert_eq!(agenda.tasks[0].date, scheduled);
+    let at = scheduled.unwrap();
+    edit(
+        &mut store,
+        PlannerEdit::Change(vec![id], TaskChange::Span(at, "07:15".into(), 90)),
+    )
+    .unwrap();
+    edit(
+        &mut store,
+        PlannerEdit::Change(vec![id], TaskChange::Complete),
+    )
+    .unwrap();
+    // What was done stays on its day.
+    let done = &planner::calendar(&store.db, s, day()).unwrap().tasks[0];
+    assert_eq!(
+        (done.time.as_deref(), done.minutes, done.done),
+        (Some("07:15"), Some(90), true)
+    );
     assert_eq!(
         planner::detail(&store.db, s.space, id).unwrap().deadline,
         Some(day())
@@ -2310,4 +2526,175 @@ fn calendar_edits_keep_the_deadline_and_the_week_is_half_open() {
         .unwrap()
         .tasks
         .is_empty());
+}
+
+#[test]
+fn expired_undo_releases_open_history_but_keeps_the_cards() {
+    let (_dir, mut store, s) = setup();
+    let first = search(&mut store, s, "first");
+    for _ in 0..65 {
+        search(&mut store, s, "another");
+    }
+    assert_eq!(
+        store
+            .db
+            .query_row("SELECT count(*) FROM opened_cards", [], |r| r
+                .get::<_, usize>(0))
+            .unwrap(),
+        64
+    );
+    edit(&mut store, s, CanvasEdit::Undo);
+    let canvas = snapshot(&store, s, day()).canvas.unwrap();
+    assert_eq!(canvas.cards.len(), 65);
+    assert!(canvas.cards.iter().any(|c| c.id == first));
+}
+
+#[test]
+fn a_newer_product_is_refused_byte_for_byte() {
+    let (dir, store, s) = setup();
+    let path = dir.path().join(format!("product-{}.sqlite", s.profile));
+    store
+        .db
+        .execute_batch("PRAGMA journal_mode=DELETE; PRAGMA user_version=999;")
+        .unwrap();
+    drop(store);
+    let before = std::fs::read(&path).unwrap();
+    assert!(ProductStore::open(dir.path(), s.profile, None).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn full_database_rolls_back_the_note_and_can_retry_at_the_same_revision() {
+    let (_dir, mut store, s) = setup();
+    let base = revision(&store.db, s.profile).unwrap();
+    let limit = |db: &Connection, value: &str| {
+        db.query_row(&format!("PRAGMA max_page_count={value}"), [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let pages: i64 = store
+        .db
+        .query_row("PRAGMA page_count", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(limit(&store.db, &pages.to_string()), pages);
+    let save = |store: &mut ProductStore| {
+        store.edit(
+            s,
+            base,
+            day(),
+            123,
+            CanvasEdit::Note {
+                note: None,
+                text: "a".repeat(60_000),
+            },
+        )
+    };
+    assert!(matches!(save(&mut store), Err(Error::Capacity)));
+    assert_eq!(revision(&store.db, s.profile).unwrap(), base);
+    limit(&store.db, "100000");
+    save(&mut store).unwrap();
+    assert_eq!(snapshot(&store, s, day()).canvas.unwrap().cards.len(), 1);
+}
+
+#[test]
+fn work_time_keeps_both_edges_of_a_long_run_and_only_the_requested_hours() {
+    let (_dir, mut store, s) = setup();
+    let w = s.workspace.unwrap();
+    let tx = store.db.transaction().unwrap();
+    let context = json(&TaskContext {
+        workspace: Some(w),
+        owner: Owner::Agent,
+        cards: vec![],
+        source: None,
+        watch: None,
+    })
+    .unwrap();
+    let hour = 3_600_000;
+    let now = 40_000_i64 * hour;
+    let mut add=tx.prepare("INSERT INTO runs(id,title,context,state,started,finished) VALUES(?1,'Reading',?2,'done',?3,?4)").unwrap();
+    for n in 0..40_000_i64 {
+        add.execute(params![
+            ResourceId::generate().to_string(),
+            context,
+            n * hour,
+            (n + 1) * hour
+        ])
+        .unwrap();
+    }
+    let long = ResourceId::generate();
+    add.execute(params![long.to_string(), context, 0, now + hour * 48])
+        .unwrap();
+    drop(add);
+    tx.commit().unwrap();
+    let start = std::time::Instant::now();
+    for _ in 0..100 {
+        let page = store
+            .edit_with_records(|db| db.work_time(s, now, now + hour))
+            .unwrap();
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].source, Proof::Run(long));
+    }
+    eprintln!(
+        "100 one-hour reads over 40,001 runs took {:?}",
+        start.elapsed()
+    );
+    assert!(store
+        .edit_with_records(|db| db.work_time(s, now, now))
+        .is_err());
+    let other = Scope {
+        space: SpaceId::generate(),
+        ..s
+    };
+    assert!(store
+        .edit_with_records(|db| db.work_time(other, now, now + hour))
+        .unwrap()
+        .rows
+        .is_empty());
+}
+
+#[test]
+fn full_database_preserves_the_last_agent_turn_and_retry_is_atomic() {
+    let (_dir, mut store, _) = setup();
+    let run = ResourceId::generate();
+    store
+        .with_records(true, |tx| tx.save_agent_item(run, 1, "{}"))
+        .unwrap();
+    let n: i64 = store
+        .db
+        .query_row("PRAGMA page_count", [], |row| row.get(0))
+        .unwrap();
+    store
+        .db
+        .execute_batch(&format!("PRAGMA max_page_count={n}"))
+        .unwrap();
+    let append = |s: &mut ProductStore| {
+        s.with_records(true, |tx| {
+            tx.settle_agent_turn(run, 1, "true")?;
+            tx.save_agent_item(
+                run,
+                2,
+                &format!(r#"{{"detail":"{}"}}"#, "x".repeat(256 * 1024)),
+            )
+        })
+    };
+    assert!(matches!(append(&mut store), Err(Error::Capacity)));
+    store
+        .edit_with_records(|tx| {
+            assert_eq!(tx.agent_entry(run, 1)?, "{}");
+            assert_eq!(tx.agent_items(run, None, 50)?.len(), 1);
+            Ok(())
+        })
+        .unwrap();
+    store
+        .db
+        .execute_batch("PRAGMA max_page_count=100000")
+        .unwrap();
+    append(&mut store).unwrap();
+    store
+        .edit_with_records(|tx| {
+            assert_eq!(tx.agent_items(run, None, 50)?.len(), 2);
+            Ok(())
+        })
+        .unwrap();
 }
