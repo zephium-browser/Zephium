@@ -342,6 +342,9 @@ blocks script windows itself, so the host opens WebKit's
 document is an allowed origin, and while the gate is open it believes a request only
 when that is still true, reading the gate from WebKit because a native popup shares
 its opener's preferences. The per-second burst limit still applies.
+The browser accepts a new grant from the blocked pop-up card or a confirmation
+to fill passwords over HTTP only for the presented tab in a visible, focused
+window. Switching away leaves the question on its tab.
 Back, forward, and stop use native WebView operations instead of page-overridable
 JavaScript history/window calls. Native URL/history observers are mandatory on all three
 platforms. They deduplicate bounded state and close the view if an engine source escapes
@@ -352,11 +355,12 @@ callback are denied in every agent, Work, extension and privileged view. Display
 capture uses separate native paths: ordinary human OS-picker consent is not a
 camera/microphone grant, and a deny callback alone does not prove agent display
 capture containment. That boundary still requires native qualification. Ordinary
-human tabs are the only exception. On Windows, a request from the foreground tab of
-the foreground window for camera, microphone, geolocation, notifications, clipboard
-read, MIDI system-exclusive messages, sensors, local fonts or multiple automatic
-downloads goes to WebView2's own origin-labelled prompt (`PermissionResponse::Prompt`);
-file-system access, window management, autoplay and unknown kinds stay denied. Only
+human tabs are the only exception. On Windows, Zephium permits a WebView2 prompt
+only for the foreground tab in a visible, non-minimized foreground window.
+WebView2's origin-labelled prompt (`PermissionResponse::Prompt`) covers camera,
+microphone, geolocation, notifications, clipboard read, MIDI system-exclusive
+messages, sensors, local fonts and multiple automatic downloads. File-system
+access, window management, autoplay and unknown kinds stay denied. Only
 the person's answer to that prompt is saved, in the WebView2 profile of a non-private
 tab (`SetSavesInProfile(true)`); a denial the handler itself sets, including every
 background or hidden request, is never saved, and private tabs save nothing. A saved
@@ -364,22 +368,33 @@ answer then applies without the event being raised, as in Edge, so it also cover
 origin's background tabs. Agent and Work views use their own named WebView2 profiles
 (`agent-…`, `work-…`), so they never inherit a human tab's saved answers. Notifications
 a site is allowed to show use WebView2's default notification UI; Zephium does not yet
-handle `NotificationReceived`. On macOS, Zephium replaces Wry's
-permission callback with a browser-owned broker that is on by default (the
-`macos-page-permission-prompts` desktop feature). It uses WebKit's structured
+handle `NotificationReceived`.
+
+On macOS, Zephium replaces Wry's permission callback with a browser-owned broker
+enabled by default through the `macos-page-permission-prompts` desktop feature.
+It uses WebKit's structured
 security origin for camera and microphone and, for geolocation, WKUIDelegate's
 geolocation callback (public on macOS 27, the underscored spelling of the same
 selector before it; WebKit calls either only when the delegate responds to it). Agent,
 extension and privileged views do not install the broker and deny geolocation. The
 bundle declares location usage and the hardened-runtime location entitlement;
-CoreLocation still asks the person once for Zephium itself. The broker retains the
-native completion on the main thread, and binds it to the
-exact profile, item, physical view generation and committed navigation. It admits only
-the focused resident tab, loads no catalog at startup, serializes one browser-owned
-prompt, and has independent exact Shell, navigation, close/retirement, 25-second Shell
-and 30-second native timeout paths. Malformed origin data, unsupported capabilities,
-overflow, stale identities, callback panic, navigation, focus loss, window hide and
-shutdown all deny. The prompt offers Allow while visiting the site, Allow this time
+CoreLocation still asks the person once for Zephium itself.
+
+The broker retains the native completion on the main thread and binds it to the
+profile, item, physical view generation and committed navigation. It admits one
+prompt at a time from the focused tab's visible WebKit view. The Shell checks the
+displayed document's navigation token when the request arrives and when the
+person answers. Reloading the same URL changes the token. Same-document History
+API changes preserve it. At admission and before granting access, Zephium must
+be active and the owning window must be visible, key and not minimized. A modal
+prompt deliberately detaches the page, so the broker checks its home window
+when the person answers. The Shell times out after 120 seconds. An independent
+native watchdog denies outstanding requests after 125 seconds. Malformed origin
+data, unsupported capabilities, overflow, stale identities, callback panic,
+navigation to another document, focus loss, hiding the window, tab closure,
+retirement and shutdown all deny.
+
+The prompt offers Allow while visiting the site, Allow this time
 and Never allow. Only the first and last are written, per profile and origin, to the
 profile's revision-checked page-permission catalog; the catalog is loaded on demand
 for each request and a remembered Allow reaches WebKit only after the Shell re-observes
@@ -485,7 +500,10 @@ prevents a late sheet callback from settling a newer request. Navigation start,
 renderer exit, removal from the presented layout and view teardown cancel the
 panel. Settlement rechecks the view permit, committed navigation, navigation
 activity (including failed attempts), visibility and exact window attachment,
-including after native sheet dismissal. There is no persistent filesystem grant.
+including after native sheet dismissal. At each check the app must be active
+and the owner visible and not minimized. Keyboard focus can move between the
+owner and its picker. During dismissal, a gap without a key window is accepted only
+while the owner remains the main window. There is no persistent filesystem grant.
 The public pinned WKOpenPanelParameters API exposes selection modes but not
 HTML accept filters; this adapter does not invent those filters with page JS.
 Linux upload selection remains disabled; Windows selection retains the engine-owned
@@ -507,11 +525,13 @@ completion block, WebView2's deferral with Cancel set first) stays with the
 exact view; at most one waits per tab, a newer challenge cancels it, and
 navigation start, commit or failure, view close, discard, renderer exit and a
 five-minute deadline cancel it. After three wrong passwords the next challenge
-is cancelled without asking. Credentials travel once from the card to the
-engine in memory wiped on drop, are never logged, persisted or projected, and
-reach WebKit as a session-only `NSURLCredential` or WebView2's response user
-name and password; an empty username cancels so WebView2 cannot fall back to its
-own dialog.
+is cancelled without asking. Only the foreground tab in the focused window
+can send credentials. The first challenge may precede the first committed
+page. Cancellation remains available in the background. Credentials travel
+once from the card to the engine in memory wiped on drop. They are never
+logged, persisted or projected. WebKit receives a session-only `NSURLCredential`.
+WebView2 receives a username and password. An empty username cancels the
+request so WebView2 cannot fall back to its own dialog.
 
 **Certificate errors.** A refused server certificate keeps the engine's hard fail.
 The error page says whether it expired or is not valid yet, is not trusted
@@ -609,6 +629,9 @@ waiting card, and a different request while one card waits on that tab is cancel
 The wait ends after five minutes, when the page that started it navigates away or its
 view goes (switching to another tab does not end it), or when another card (a sign-in,
 an app link, a blocked pop-up, a hung page) takes the slot, which refuses the download.
+Granting a request requires the active tab in a visible, focused window.
+A first navigation may download a file before presenting a page. After a
+redirect, the decision still belongs to the site the engine names on the card.
 An Allow that arrives after the wait, or for a site blocked while the card waited, is
 taken as Not now and keeps nothing. Each card answer carries the per-tab serial of the
 request it showed, and the shell refuses one that does not match the request waiting. Block is set from Settings ▸ Privacy ▸ Site settings

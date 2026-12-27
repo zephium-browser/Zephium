@@ -54,6 +54,19 @@ impl Shell {
             .is_some_and(|win| self.item_in_scope(id, win.profile, win.space))
     }
 
+    pub(super) fn permission_tab_is_foreground(&self, id: ItemId) -> bool {
+        self.window_visible
+            && self.window_focused
+            && self.items.tab(id).is_some_and(TabState::has_view)
+            && self
+                .windows
+                .focused()
+                .is_some_and(|window| match self.active_browser_page() {
+                    None => window.active == Some(id),
+                    Some(_) => self.work_pane_shows(id),
+                })
+    }
+
     pub(super) fn pane_in_scope(&self, tree: &Pane, profile: ProfileId, space: SpaceId) -> bool {
         let tabs = tree.tabs();
         tabs.len() <= MAX_VISIBLE_PANES

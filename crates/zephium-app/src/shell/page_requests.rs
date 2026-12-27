@@ -198,6 +198,11 @@ impl Shell {
         if self.http_auth_prompt(id) != Some(request) {
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
         }
+        // A server or proxy can ask before the first document commits.
+        // Keep the challenge on its tab until the person returns to it.
+        if credentials.is_some() && !self.permission_tab_is_foreground(id) {
+            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+        }
         let _ = self.items.take_page_request(id);
         self.project_tab(id);
         match self.engine.answer_http_auth(id, request, credentials) {
@@ -218,27 +223,6 @@ impl Shell {
         if !self.item_in_focused_scope(id) {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
         }
-        // Filling opens the passwords panel over the page: only the page in
-        // front of the person may be filled, so a tab switched away from
-        // keeps its question.
-        let filling = matches!(
-            decision,
-            PageRequestDecision::Allow | PageRequestDecision::AlwaysAllow
-        ) && self.items.tab(id).is_some_and(|tab| {
-            matches!(
-                tab.page_request.as_deref(),
-                Some(PageRequest::InsecureAutofill)
-            )
-        });
-        if filling
-            && (self.active_browser_page().is_some()
-                || self
-                    .windows
-                    .focused()
-                    .is_none_or(|window| window.active != Some(id)))
-        {
-            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
-        }
         let Some((request, shown)) = self.items.tab(id).and_then(|tab| {
             Some((
                 tab.page_request.as_deref()?.clone(),
@@ -247,6 +231,18 @@ impl Shell {
         }) else {
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
         };
+        // Keep the question when the person switches away. Dismissal is
+        // still safe, but a grant must come from the tab in front.
+        if matches!(
+            decision,
+            PageRequestDecision::Allow | PageRequestDecision::AlwaysAllow
+        ) && matches!(
+            request,
+            PageRequest::Download(_) | PageRequest::InsecureAutofill | PageRequest::Popup { .. }
+        ) && !self.page_request_in_front(id, &request)
+        {
+            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+        }
         // An answer to a card that has since been replaced is not this one's.
         if shown != serial {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
@@ -329,6 +325,20 @@ impl Shell {
                 self.operation_open_url(url.to_string(), true)
             }
         }
+    }
+
+    fn page_request_in_front(&self, id: ItemId, request: &PageRequest) -> bool {
+        if !self.permission_tab_is_foreground(id)
+            || self.active_browser_page().is_some()
+            || self.presentation.pending_presentations.contains_key(&id)
+        {
+            return false;
+        }
+        // A direct download can outlive the navigation that started it
+        // without ever committing a page. Its card names the transfer's site.
+        self.presentation.presented_navigations.contains_key(&id)
+            || (matches!(request, PageRequest::Download(_))
+                && self.items.tab(id).is_some_and(|tab| tab.url.is_none()))
     }
 
     /// Keeps an Always allow for the site that asked. A download keeps its

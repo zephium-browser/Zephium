@@ -656,7 +656,7 @@ impl EngineHost {
 impl EngineHost {
     /// `None` for a window already released: a late layout for it must not
     /// build a stage in the main window instead.
-    fn parent_for(&self, window: WindowId) -> Option<&ParentHandle> {
+    pub(super) fn parent_for(&self, window: WindowId) -> Option<&ParentHandle> {
         match self.window_parents.get(&window) {
             Some(parent) => parent.as_ref(),
             None => Some(&self.parent),

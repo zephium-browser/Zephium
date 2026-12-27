@@ -303,6 +303,30 @@ pub(super) fn native_challenge(uri: &str) -> Option<AuthChallenge> {
 }
 
 impl EngineHost {
+    fn auth_window_is_foreground(&self, item: ItemId) -> bool {
+        self.stages.iter().any(|(window, stage)| {
+            if !stage.contains_item(item) || !stage.has_view(item) || !stage.wants_visible(item) {
+                return false;
+            }
+            let Some(parent) = self.parent_for(*window) else {
+                return false;
+            };
+            #[cfg(target_os = "macos")]
+            {
+                stage.window().is_some_and(|owner| {
+                    crate::platform::imp::permission_owner_is_focused(parent.0, &owner)
+                })
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let raw_window_handle::RawWindowHandle::Win32(handle) = parent.0 else {
+                    return false;
+                };
+                crate::platform::imp::permission_window_is_foreground(handle.hwnd.get())
+            }
+        })
+    }
+
     pub(crate) fn answer_http_auth(
         &mut self,
         item: ItemId,
@@ -310,6 +334,15 @@ impl EngineHost {
         credentials: Option<HttpCredentials>,
     ) {
         if let Some(view) = self.views.get(&item) {
+            // A lost foreground cancels this exact challenge without recording
+            // a password attempt. Explicit cancellations always get through.
+            let credentials = credentials.filter(|_| {
+                self.auth_window_is_foreground(item)
+                    && view.event_permit.active_token().is_some()
+                    && view
+                        .navigation
+                        .can_answer_http_auth(&view.presentation_permit)
+            });
             view.http_auth.answer(request, credentials);
         }
     }

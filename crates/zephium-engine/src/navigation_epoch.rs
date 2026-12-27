@@ -6,6 +6,8 @@
 //! identity to one non-wrapping Zephium epoch and makes `Committed` the only
 //! transition that can authorize rendered content/chrome attribution.
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -452,6 +454,24 @@ impl NavigationEpochTracker {
         (!state.revoked)
             .then(|| state.current.as_ref().map(|current| current.epoch))
             .flatten()
+    }
+
+    /// A server or proxy may challenge the first load before a document exists.
+    /// Once the page commits, wait until chrome has presented it.
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
+    pub(crate) fn can_answer_http_auth(&self, presented: &AtomicBool) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        !state.revoked
+            && state
+                .current
+                .as_ref()
+                .is_some_and(|current| match current.phase {
+                    TrackedNavigationPhase::AwaitingStart | TrackedNavigationPhase::Started => true,
+                    TrackedNavigationPhase::Committed => presented.load(Ordering::Acquire),
+                })
     }
 
     pub(crate) fn current_committed(&self) -> Option<NavigationEpoch> {
@@ -1042,6 +1062,25 @@ mod tests {
             )),
             Some(NavigationTransition::Started(requested))
         );
+    }
+
+    #[test]
+    fn sign_in_can_precede_the_first_paint_but_cannot_answer_a_hidden_commit() {
+        let tracker = NavigationEpochTracker::new();
+        let presented = AtomicBool::new(false);
+        let live = || tracker.can_answer_http_auth(&presented);
+        let url = "https://login.example/";
+        assert!(!live());
+        tracker.begin(url).unwrap();
+        assert!(live());
+        tracker.observe_navigation(&event(1, NavigationEventPhase::Started, url));
+        assert!(live());
+        tracker.observe_navigation(&event(1, NavigationEventPhase::Committed, url));
+        assert!(!live());
+        presented.store(true, Ordering::Release);
+        assert!(live());
+        tracker.revoke();
+        assert!(!live());
     }
 
     fn event(id: u64, phase: NavigationEventPhase, url: &str) -> NavigationEvent {

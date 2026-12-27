@@ -2450,12 +2450,27 @@ pub fn set_media_suspended(view: &wry::WebView, suspended: bool) {
     }
 }
 
-/// Permission UI belongs to the actual foreground browser window, rather
-/// than whichever logical tab was last selected while another app is active.
+/// A minimized window can still have WS_VISIBLE during a focus change.
 pub(crate) fn permission_window_is_foreground(hwnd: isize) -> bool {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    hwnd != 0 && unsafe { GetForegroundWindow() == HWND(hwnd as *mut std::ffi::c_void) }
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
+
+    if hwnd == 0 {
+        return false;
+    }
+    let window = HWND(hwnd as *mut std::ffi::c_void);
+    // SAFETY: Win32 validates the borrowed handle. These queries never activate the window.
+    unsafe {
+        permission_window_ready(
+            GetForegroundWindow() == window,
+            IsWindowVisible(window).as_bool(),
+            IsIconic(window).as_bool(),
+        )
+    }
+}
+
+fn permission_window_ready(foreground: bool, visible: bool, minimized: bool) -> bool {
+    foreground && visible && !minimized
 }
 
 /// WebView2's native audio bit cannot be overridden by page JavaScript. API
@@ -2751,6 +2766,20 @@ mod process_exit_tests {
         proof.record(event);
         proof.record(event);
         assert_eq!(runs.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+}
+
+#[cfg(test)]
+mod permission_window_tests {
+    use super::{permission_window_is_foreground, permission_window_ready};
+
+    #[test]
+    fn permission_prompts_require_a_visible_foreground_window() {
+        assert!(!permission_window_is_foreground(0));
+        assert!(permission_window_ready(true, true, false));
+        assert!(!permission_window_ready(false, true, false));
+        assert!(!permission_window_ready(true, false, false));
+        assert!(!permission_window_ready(true, true, true));
     }
 }
 

@@ -94,11 +94,22 @@ fn allowing_pop_ups_from_a_blocked_card_is_saved_and_reaches_the_engine() {
         id,
         url: None,
     }));
+    let request = shown_serial(&shell, id);
+    shell.handle(Command::Open);
+    let background = shell.handle_operation(Command::AnswerPageRequest {
+        id,
+        request,
+        decision: crate::PageRequestDecision::AlwaysAllow,
+    });
+    assert_eq!(background.outcome, OperationOutcome::Rejected);
+    assert!(store.popup_sites.lock().unwrap().get(&profile).is_none());
+
+    shell.handle(Command::Activate(id));
     shell.handle(Command::Operation {
         operation_id: "always".into(),
         command: Box::new(Command::AnswerPageRequest {
             id,
-            request: shown_serial(&shell, id),
+            request,
             decision: crate::PageRequestDecision::AlwaysAllow,
         }),
     });
@@ -457,6 +468,84 @@ mod downloads {
             request: shown_serial(shell, id),
             decision,
         });
+    }
+
+    #[test]
+    fn a_download_card_can_be_granted_only_when_its_tab_is_back_in_front() {
+        let store = Arc::new(FakeStore::default());
+        let (mut shell, engine, screen, _operations, _queue) = ready(store.clone());
+        let profile = shell.windows.focused().unwrap().profile;
+        let id = active_id(&screen);
+        navigate_and_commit(&mut shell, id, "https://files.example/list");
+        shell.handle(Command::Engine(EngineEvent::DownloadPermissionRequested {
+            id,
+            prompt: prompt(1, "https://files.example", false, false),
+        }));
+        let request = shown_serial(&shell, id);
+        let grant = |shell: &mut Shell| {
+            shell.handle_operation(Command::AnswerPageRequest {
+                id,
+                request,
+                decision: crate::PageRequestDecision::Allow,
+            })
+        };
+        shell.handle(Command::SetWindowFocused(false));
+        assert_eq!(grant(&mut shell).outcome, OperationOutcome::Rejected);
+        shell.handle(Command::SetWindowFocused(true));
+        shell.handle(Command::SetWindowVisible(false));
+        assert_eq!(grant(&mut shell).outcome, OperationOutcome::Rejected);
+        shell.handle(Command::SetWindowVisible(true));
+        shell.handle(Command::Open);
+        assert_eq!(grant(&mut shell).outcome, OperationOutcome::Rejected);
+        assert!(answers(&engine).is_empty());
+        assert!(store.download_sites.lock().unwrap().get(&profile).is_none());
+        assert!(matches!(
+            shown(&screen, id),
+            Some(PageRequestView::Download { .. })
+        ));
+
+        shell.handle(Command::Activate(id));
+        assert_eq!(grant(&mut shell).outcome, OperationOutcome::Applied);
+        assert_eq!(
+            answers(&engine),
+            vec![format!("download-permission {id} 1 allow")]
+        );
+    }
+
+    #[test]
+    fn a_redirected_first_download_keeps_only_the_site_named_on_the_card() {
+        let store = Arc::new(FakeStore::default());
+        let (mut shell, engine, screen, _operations, _queue) = ready(store.clone());
+        let profile = shell.windows.focused().unwrap().profile;
+        let id = active_id(&screen);
+        shell.handle(Command::Navigate {
+            id,
+            input: "https://files.example/report.pdf".into(),
+        });
+        shell.handle(Command::Engine(EngineEvent::DownloadPermissionRequested {
+            id,
+            prompt: prompt(1, "https://cdn.example", false, false),
+        }));
+        // Converting the first navigation to a download ends the navigation,
+        // but the native transfer is still waiting for the answer.
+        let request = shell.items.pending_navigation_request(id).unwrap();
+        shell.handle(Command::Engine(EngineEvent::NavigationFailed {
+            id,
+            request,
+        }));
+        assert!(shell.items.pending_navigation_request(id).is_none());
+        assert!(
+            matches!(shown(&screen, id), Some(PageRequestView::Download { site, .. }) if site == "cdn.example")
+        );
+        answer(&mut shell, id, crate::PageRequestDecision::Allow);
+        assert_eq!(
+            answers(&engine),
+            [format!("download-permission {id} 1 allow")]
+        );
+        assert_eq!(
+            store.download_sites.lock().unwrap().get(&profile).cloned(),
+            Some(vec![(origin("https://cdn.example"), true)])
+        );
     }
 
     #[test]

@@ -471,6 +471,7 @@ fn a_blocked_new_tab_can_be_opened_from_its_notice() {
     use zephium_ipc::PageRequestView;
     let (mut shell, _engine, screen) = setup();
     shell.handle(Command::Bootstrap);
+    shell.handle(Command::SetWindowFocused(true));
     let id = active_id(&screen);
     shell.handle(Command::Navigate {
         id,
@@ -500,9 +501,18 @@ fn a_blocked_new_tab_can_be_opened_from_its_notice() {
         })
     );
 
+    let request = shown_serial(&shell, id);
+    shell.handle(Command::SetWindowVisible(false));
     shell.handle(Command::AnswerPageRequest {
         id,
-        request: shown_serial(&shell, id),
+        request,
+        decision: crate::PageRequestDecision::Allow,
+    });
+    assert_eq!(last(&screen).tabs.len(), tabs_before);
+    shell.handle(Command::SetWindowVisible(true));
+    shell.handle(Command::AnswerPageRequest {
+        id,
+        request,
         decision: crate::PageRequestDecision::Allow,
     });
     assert_eq!(last(&screen).tabs.len(), tabs_before + 1);
@@ -550,6 +560,11 @@ fn a_sign_in_prompt_waits_on_its_tab_and_answers_once() {
     let (mut shell, engine, screen) = setup();
     shell.handle(Command::Bootstrap);
     let id = active_id(&screen);
+    shell.handle(Command::Navigate {
+        id,
+        input: "http://router.lan/".into(),
+    });
+    shell.handle(Command::SetWindowFocused(true));
     let shown = |screen: &Screen| {
         last(screen)
             .tabs
@@ -604,6 +619,18 @@ fn a_sign_in_prompt_waits_on_its_tab_and_answers_once() {
         credentials: credentials(),
     });
     assert!(answers(&engine).is_empty(), "a stale answer goes nowhere");
+    shell.handle(Command::SetWindowFocused(false));
+    shell.handle(Command::AnswerHttpAuth {
+        id,
+        request: 4,
+        credentials: credentials(),
+    });
+    assert!(answers(&engine).is_empty());
+    assert!(matches!(
+        shown(&screen),
+        Some(PageRequestView::HttpAuth { .. })
+    ));
+    shell.handle(Command::SetWindowFocused(true));
     shell.handle(Command::AnswerHttpAuth {
         id,
         request: 4,

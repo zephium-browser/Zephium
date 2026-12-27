@@ -143,8 +143,13 @@ impl PagePermissionPromptState {
         self.projected_in_sidebar.set(in_sidebar);
     }
 
-    fn exact(&self, profile: ProfileId, item: ItemId, request: PagePermissionRequestId) -> bool {
-        self.pending.as_ref().is_some_and(|pending| {
+    fn exact(
+        &self,
+        profile: ProfileId,
+        item: ItemId,
+        request: PagePermissionRequestId,
+    ) -> Option<&PendingPagePermission> {
+        self.pending.as_ref().filter(|pending| {
             pending.profile == profile && pending.item == item && pending.request.id == request
         })
     }
@@ -155,9 +160,7 @@ impl PagePermissionPromptState {
         item: ItemId,
         request: PagePermissionRequestId,
     ) -> Option<PendingPagePermission> {
-        if !self.exact(profile, item, request) {
-            return None;
-        }
+        self.exact(profile, item, request)?;
         self.pending.take()
     }
 
@@ -346,17 +349,19 @@ fn patch_for_decision(
 }
 
 impl Shell {
-    fn page_permission_request_is_foreground(&self, profile: ProfileId, item: ItemId) -> bool {
-        self.window_visible
-            && self.window_focused
-            && self.windows.focused().is_some_and(|window| {
-                window.profile == profile
-                    && match self.active_browser_page() {
-                        None => window.active == Some(item),
-                        Some(_) => self.work_pane_shows(item),
-                    }
-            })
-            && self.items.tab(item).is_some_and(TabState::has_view)
+    fn page_permission_request_is_foreground(
+        &self,
+        profile: ProfileId,
+        item: ItemId,
+        navigation: NavigationPresentationId,
+    ) -> bool {
+        self.permission_tab_is_foreground(item)
+            && self.windows.focused().is_some_and(|window| window.profile == profile)
+            // While a replacement waits for chrome, the last presented token
+            // still names the previous document. Neither can ask in that gap.
+            && !self.presentation.pending_presentations.contains_key(&item)
+            && self.presentation.presented_navigations.get(&item)
+                .is_some_and(|(current, _)| *current == navigation)
     }
 
     /// The prompt sits under the address field of the expanded sidebar:
@@ -413,7 +418,7 @@ impl Shell {
             || profile_kind.is_none()
             || (rememberable && self.degraded_storage_profiles.contains(&profile))
             || request_kinds(request.kind).is_empty()
-            || !self.page_permission_request_is_foreground(profile, item)
+            || !self.page_permission_request_is_foreground(profile, item, navigation)
         {
             let _ = self.settle_native_page_permission(
                 profile,
@@ -517,6 +522,26 @@ impl Shell {
         .unwrap_or(false)
     }
 
+    fn revalidate_page_permission(
+        &mut self,
+        profile: ProfileId,
+        item: ItemId,
+        request: PagePermissionRequestId,
+    ) -> bool {
+        let Some(pending) = self.page_permissions.exact(profile, item, request) else {
+            return false;
+        };
+        if std::time::Instant::now() >= pending.deadline {
+            self.on_page_permission_timeout(profile, item, request);
+            return false;
+        }
+        if !self.page_permission_request_is_foreground(profile, item, pending.navigation) {
+            self.cancel_page_permission_request(profile, item, request);
+            return false;
+        }
+        true
+    }
+
     pub(super) fn settle_page_permission_catalog_load(
         &mut self,
         profile: ProfileId,
@@ -524,20 +549,7 @@ impl Shell {
         request: PagePermissionRequestId,
         outcome: PagePermissionCatalogLoadOutcome,
     ) {
-        if !self.page_permissions.exact(profile, item, request) {
-            return;
-        }
-        if self
-            .page_permissions
-            .pending
-            .as_ref()
-            .is_some_and(|pending| std::time::Instant::now() >= pending.deadline)
-        {
-            self.on_page_permission_timeout(profile, item, request);
-            return;
-        }
-        if !self.page_permission_request_is_foreground(profile, item) {
-            self.cancel_page_permission_request(profile, item, request);
+        if !self.revalidate_page_permission(profile, item, request) {
             return;
         }
         let Some(pending) = self.page_permissions.pending.clone() else {
@@ -682,26 +694,7 @@ impl Shell {
         request: PagePermissionRequestId,
         decision: PagePermissionPromptDecision,
     ) -> Option<OperationDisposition> {
-        if !self.page_permissions.exact(profile, item, request) {
-            return Some(operation_result(
-                OperationOutcome::Rejected,
-                OperationReason::InvalidScope,
-            ));
-        }
-        let expired = self
-            .page_permissions
-            .pending
-            .as_ref()
-            .is_some_and(|pending| std::time::Instant::now() >= pending.deadline);
-        if expired {
-            self.on_page_permission_timeout(profile, item, request);
-            return Some(operation_result(
-                OperationOutcome::Rejected,
-                OperationReason::InvalidScope,
-            ));
-        }
-        if !self.page_permission_request_is_foreground(profile, item) {
-            self.cancel_page_permission_request(profile, item, request);
+        if !self.revalidate_page_permission(profile, item, request) {
             return Some(operation_result(
                 OperationOutcome::Rejected,
                 OperationReason::InvalidScope,
@@ -826,7 +819,11 @@ impl Shell {
         request: PagePermissionRequestId,
         outcome: PagePermissionCatalogMutationOutcome,
     ) {
-        if !self.page_permissions.exact(profile, item, request) {
+        if self
+            .page_permissions
+            .exact(profile, item, request)
+            .is_none()
+        {
             return;
         }
         let Some(PendingPagePermission {
@@ -906,7 +903,11 @@ impl Shell {
         item: ItemId,
         request: PagePermissionRequestId,
     ) {
-        if !self.page_permissions.exact(profile, item, request) {
+        if self
+            .page_permissions
+            .exact(profile, item, request)
+            .is_none()
+        {
             return;
         }
         let operation_id =
@@ -934,7 +935,11 @@ impl Shell {
         let Some(pending) = self.page_permissions.pending.as_ref() else {
             return;
         };
-        if self.page_permission_request_is_foreground(pending.profile, pending.item) {
+        if self.page_permission_request_is_foreground(
+            pending.profile,
+            pending.item,
+            pending.navigation,
+        ) {
             return;
         }
         self.cancel_page_permission_request(pending.profile, pending.item, pending.request.id);

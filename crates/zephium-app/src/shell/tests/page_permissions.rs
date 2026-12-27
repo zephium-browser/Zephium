@@ -923,6 +923,74 @@ fn settled(engine: &FakeEngine) -> Vec<(u64, PagePermissionRequestSettlement)> {
 }
 
 #[test]
+fn a_private_tab_can_ask_only_after_its_document_is_presented() {
+    let (mut shell, engine, chrome, screen) = setup_with_async_chrome();
+    shell.handle(Command::Bootstrap);
+    shell.handle(Command::SetWindowFocused(true));
+    let queue = CommandQueue::new();
+    shell.attach_queue(queue.clone());
+    let item = active_id(&screen);
+    let profile = shell.windows.focused().unwrap().profile;
+    make_private(&mut shell, profile);
+    navigate_and_commit(&mut shell, item, "https://media.example/call");
+    let navigation = shell.presentation.pending_presentations[&item].navigation;
+    shell.handle(Command::Engine(EngineEvent::PermissionRequested {
+        id: item,
+        profile,
+        navigation,
+        request: camera(198),
+    }));
+    assert_eq!(
+        settled(&engine),
+        [(198, PagePermissionRequestSettlement::Deny)]
+    );
+    assert!(!shell.page_permissions.has_pending());
+
+    chrome.complete_next(true);
+    shell.handle(queue.try_recv().unwrap());
+    assert_eq!(document(&shell, item), navigation);
+    ask(&mut shell, profile, item, &camera(199));
+    assert!(shell.page_permissions.is_visible());
+
+    // The old token is still on record while chrome prepares the next page.
+    shell.handle(Command::Engine(presentation_pending(
+        item,
+        NavigationPresentationId::from_raw(301),
+        "https://media.example/call",
+    )));
+    assert_eq!(document(&shell, item), navigation);
+    ask(&mut shell, profile, item, &camera(197));
+    assert!(!shell.page_permissions.has_pending());
+    assert_eq!(
+        settled(&engine).last(),
+        Some(&(197, PagePermissionRequestSettlement::Deny))
+    );
+}
+
+#[test]
+fn a_late_request_from_before_a_reload_never_opens_a_prompt_or_reads_policy() {
+    let store = Arc::new(FakeStore::default());
+    let (mut shell, engine, _screen, _queue, profile, item) = ready_shell(store.clone());
+    let previous = document(&shell, item);
+    navigate_and_commit(&mut shell, item, "https://media.example/call");
+    assert_ne!(previous, document(&shell, item));
+
+    shell.handle(Command::Engine(EngineEvent::PermissionRequested {
+        id: item,
+        profile,
+        navigation: previous,
+        request: camera(200),
+    }));
+
+    assert_eq!(
+        settled(&engine),
+        [(200, PagePermissionRequestSettlement::Deny)]
+    );
+    assert!(!shell.page_permissions.has_pending());
+    assert!(store.page_permission_load_calls.lock().unwrap().is_empty());
+}
+
+#[test]
 fn allow_this_time_covers_later_requests_from_the_same_document() {
     use PagePermissionRequestSettlement::Allow;
     let store = Arc::new(FakeStore::default());
