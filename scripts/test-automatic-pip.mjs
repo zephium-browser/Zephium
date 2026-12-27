@@ -482,3 +482,20 @@ test('fullscreen frames also exclude nested players until exit', async () => {
   assert.equal(await parent.run('leave', 3), true);
   assert.equal(nested.doc.pictureInPictureElement, nested.video);
 });
+
+test('native WebKit fullscreen in a frame stays intact without a document fullscreen element', async () => {
+  const parent = fixture();
+  const { doc, video } = fixture();
+  parent.doc.nodes = [{ localName: 'iframe', contentDocument: doc }];
+  doc.pictureInPictureEnabled = false;
+  video.webkitPresentationMode = 'fullscreen';
+  video.webkitSupportsPresentationMode = mode => mode === 'picture-in-picture';
+  video.webkitSetPresentationMode = mode => { video.webkitPresentationMode = mode; };
+
+  assert.equal(await parent.run('leave', 1), false);
+  assert.equal(video.webkitPresentationMode, 'fullscreen');
+  await parent.run('return', 2);
+  video.webkitPresentationMode = 'inline';
+  assert.equal(await parent.run('leave', 3), true);
+  assert.equal(video.webkitPresentationMode, 'picture-in-picture');
+});

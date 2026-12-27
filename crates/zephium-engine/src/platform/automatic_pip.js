@@ -63,6 +63,7 @@
     for (let i = 0; i < videos.length && i < 32; i++) {
       const video = videos[i];
       if (active(video)) return false;
+      if (video.webkitPresentationMode === 'fullscreen') continue;
       if (video.paused || video.ended || video.readyState < 2 || video.muted || video.volume === 0
         || video.disablePictureInPicture || video.videoWidth === 0 || video.videoHeight === 0) continue;
       if (!(doc.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function')
