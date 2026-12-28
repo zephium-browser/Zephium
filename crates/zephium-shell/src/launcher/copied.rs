@@ -785,7 +785,7 @@ impl Launcher {
             Stand::Shut(_) => clips.try_again(cx),
             // What is missing is the system's word.
             Stand::On => {
-                zephium_system::open_allows(zephium_system::Allows::Clipboard);
+                crate::outside::open_allows(zephium_system::Allows::Clipboard);
                 return cx.emit(Asks::Away);
             }
         };
@@ -928,7 +928,7 @@ impl Launcher {
             }
             Doing::Reveal => {
                 if let Some(path) = entry.head.lines().next() {
-                    zephium_system::reveal(path);
+                    crate::outside::reveal(path);
                     cx.emit(Asks::Away);
                 }
             }
