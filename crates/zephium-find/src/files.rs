@@ -4,12 +4,11 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::everywhere::PICKED;
 use crate::{Found, Named, Thing, What};
 
 /// So many of one name are shown by themselves.
 const ALIKE: usize = 2;
-/// So many come before the person's other things.
-const FIRST: usize = 3;
 /// The most folders that are named of where one lies.
 const NAMED: usize = 4;
 const APART: &str = " › ";
@@ -23,8 +22,9 @@ pub struct Files {
 }
 
 impl Files {
-    /// `files` have the last used first.
-    pub fn new(files: Vec<Thing>) -> Self {
+    /// `files` have the last used first. When not `all` of them were read,
+    /// nobody knows how many there are.
+    pub fn new(files: Vec<Thing>, all_read: bool) -> Self {
         let mut names: HashMap<String, Vec<Thing>> = HashMap::new();
         let mut order = Vec::new();
         for file in files {
@@ -44,13 +44,14 @@ impl Files {
             let named = &mut all.named.0;
             named.extend(same.iter().take(ALIKE).cloned());
             if same.len() > ALIKE {
-                let more = match same.len() - ALIKE {
-                    many if many > 99 => "99+".to_owned(),
-                    many => many.to_string(),
+                let more = if all_read {
+                    format!("{} more with this name", same.len() - ALIKE)
+                } else {
+                    "More with this name".to_owned()
                 };
                 let (own, worth) = (same[0].name.clone(), same[ALIKE - 1].worth);
                 let row = Thing::new(What::Files(own.clone()), own, worth - 0.01);
-                named.push(row.detail(format!("{more} more with this name")));
+                named.push(row.detail(more));
                 all.alike.insert(name, same);
             }
         }
@@ -82,55 +83,39 @@ impl Files {
         rows
     }
 
-    /// The rows with those of one name together, and what else fits after the
-    /// first few files.
+    /// The rows with those of one name together.
     pub fn put(&self, rows: Vec<Found>) -> Vec<Found> {
         let mut shown: HashMap<String, usize> = HashMap::new();
-        let (mut first, mut late) = (Vec::new(), Vec::new());
-        let mut files = 0;
         // The row for the rest goes where the last of them is.
         let (more, rows): (Vec<_>, Vec<_>) = rows
             .into_iter()
             .partition(|row| matches!(row.what, What::Files(_)));
+        let mut out = Vec::with_capacity(rows.len() + more.len());
         for mut row in rows {
-            let What::File(path) = &row.what else {
-                first.push(row);
-                continue;
-            };
-            let name = row.name.to_lowercase();
-            let many = shown.entry(name.clone()).or_default();
-            *many += 1;
-            if let Some(same) = self.alike.get(&name) {
-                if *many > ALIKE {
-                    continue;
-                }
-                // One that was opened before for these words comes from memory.
-                let is = |file: &&Thing| matches!(&file.what, What::File(own) if own == path);
-                if let Some(file) = same.iter().find(is) {
-                    row.detail.clone_from(&file.detail);
+            if let What::File(path) = &row.what {
+                let name = row.name.to_lowercase();
+                if let Some(same) = self.alike.get(&name) {
+                    let many = shown.entry(name).or_default();
+                    *many += 1;
+                    if *many > ALIKE {
+                        continue;
+                    }
+                    // One that was opened before for these words comes from
+                    // memory.
+                    let is = |file: &&Thing| matches!(&file.what, What::File(own) if own == path);
+                    if let Some(file) = same.iter().find(is) {
+                        row.detail.clone_from(&file.detail);
+                    }
                 }
             }
-            files += 1;
-            let begun = first.iter().any(|f| same_name(f, &name));
-            if files > FIRST && !begun {
-                late.push(row);
-            } else {
-                first.push(row);
-            }
+            out.push(row);
         }
         for row in more {
             let name = row.name.to_lowercase();
-            let last = |rows: &[Found]| rows.iter().rposition(|f| same_name(f, &name));
-            if let Some(at) = last(&first) {
-                first.insert(at + 1, row);
-            } else if let Some(at) = last(&late) {
-                late.insert(at + 1, row);
-            } else {
-                late.push(row);
-            }
+            let last = out.iter().rposition(|file| same_name(file, &name));
+            out.insert(last.map_or(out.len(), |at| at + 1), row);
         }
-        first.extend(late);
-        first
+        out
     }
 
     /// What of `new` can come in below `there`, where nothing may move.
@@ -161,6 +146,24 @@ impl Files {
         });
         new
     }
+}
+
+/// Zephium's own places and the person's things come before their files. Only
+/// a file that was opened before for these words keeps its place.
+pub fn last(rows: Vec<Found>) -> Vec<Found> {
+    let (mut own, mut files, mut sites) = (Vec::new(), Vec::new(), Vec::new());
+    for row in rows {
+        match row.what {
+            What::File(_) if row.score >= PICKED => own.push(row),
+            What::File(_) | What::Files(_) => files.push(row),
+            // A site they have never been to isn't theirs.
+            What::Site(_) if !files.is_empty() => sites.push(row),
+            _ => own.push(row),
+        }
+    }
+    own.extend(files);
+    own.extend(sites);
+    own
 }
 
 fn same_name(row: &Found, name: &str) -> bool {
@@ -256,7 +259,9 @@ mod tests {
         let path = |name: &str| format!("/Users/maya/Code/{name}/parts/boat-host/src/clipboard");
         let mut all: Vec<_> = projects.iter().map(|name| file(&path(name))).collect();
         all.push(file("/Users/maya/Notes/clipboard.md"));
-        let files = Files::new(all);
+        let some = Files::new(all.clone(), false);
+        assert_eq!(some.named.0[2].detail, "More with this name");
+        let files = Files::new(all, true);
         let shown = files.put(rows(&files));
         assert_eq!(
             said(&shown),
@@ -282,26 +287,28 @@ mod tests {
     }
 
     #[test]
-    fn files_leave_room_for_what_is_the_persons_own() {
+    fn files_come_after_what_is_the_persons_own() {
         let path = |n| format!("/Users/maya/Files/harbour {n}.pdf");
-        let files = Files::new((0..9).map(|n| file(&path(n))).collect());
+        let files = Files::new((0..9).map(|n| file(&path(n))).collect(), true);
         let mut all = rows(&files);
+        all[1].score = PICKED;
         for name in ["harbour, a note", "harbour, a page"] {
             all.push(Found::from(&Thing::new(What::Page(name.into()), name, 0.)));
         }
-        let shown = files.put(all);
-        assert_eq!(shown[3].name, "harbour, a note");
-        assert_eq!(shown[4].name, "harbour, a page");
+        let shown = last(files.put(all));
+        assert_eq!(shown[0].name, "harbour 1.pdf");
+        assert_eq!(shown[1].name, "harbour, a note");
+        assert_eq!(shown[2].name, "harbour, a page");
         assert_eq!(shown.len(), 11);
     }
 
     #[test]
     fn nothing_that_is_there_moves_for_files_that_come() {
         let path = |n| format!("/Users/maya/Code/{n}/map.csv");
-        let few = Files::new((0..2).map(|n| file(&path(n))).collect());
+        let few = Files::new((0..2).map(|n| file(&path(n))).collect(), true);
         let mut there = rows(&few);
         let names: Vec<_> = there.iter().map(|row| row.what.clone()).collect();
-        let more = Files::new((0..6).map(|n| file(&path(5 - n))).collect());
+        let more = Files::new((0..6).map(|n| file(&path(5 - n))).collect(), true);
         let new = more.below(&mut there, rows(&more));
         let still: Vec<_> = there.iter().map(|row| row.what.clone()).collect();
         assert_eq!(still, names);

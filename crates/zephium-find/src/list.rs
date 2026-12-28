@@ -256,6 +256,50 @@ impl Sources<'_> {
     pub(crate) fn leaning(&self, words: &str) -> Option<Leaning<'_>> {
         Some(self.habits?.leaning(&Typed::new(words).plain, self.now))
     }
+    /// A program and our own place of the same name stand under each other. The
+    /// one that is opened more is first, and the program while none is.
+    pub fn beside(&self, mut rows: Vec<Found>) -> Vec<Found> {
+        let named = self.named.iter().flat_map(|all| &all.0);
+        let called = |place: &What, name: &str| {
+            let thing = named.clone().find(|thing| thing.what == *place);
+            thing.is_some_and(|thing| thing.is_called(name))
+        };
+        let often = |row: &Found| {
+            let key = row.key.as_deref();
+            let habits = self.habits.zip(key);
+            habits.map_or(0., |(habits, key)| habits.often(key, self.now))
+        };
+        let programs: Vec<_> = rows
+            .iter()
+            .filter(|row| matches!(row.what, What::App(_)))
+            .map(|row| (row.what.clone(), row.name.clone()))
+            .collect();
+        for (program, name) in programs {
+            let place =
+                |row: &Found| matches!(row.what, What::Command(_)) && called(&row.what, &name);
+            let Some(ours) = rows.iter().position(place) else {
+                continue;
+            };
+            let Some(its) = rows.iter().position(|row| row.what == program) else {
+                continue;
+            };
+            // A word that the person gave to one of them says which.
+            let given = rows[ours.min(its)].score == f32::MAX;
+            let ours_first = if given {
+                ours < its
+            } else {
+                often(&rows[ours]) > often(&rows[its])
+            };
+            let (at, below) = (ours.min(its), ours.max(its));
+            let other = rows.remove(below);
+            rows.insert(at + 1, other);
+            if ours_first != (ours < its) {
+                rows.swap(at, at + 1);
+            }
+        }
+        rows
+    }
+
     /// Whether this command is one that is on or off.
     pub(crate) fn turns(&self, id: &str) -> bool {
         let mut all = self.named.iter().flat_map(|all| &all.0);

@@ -64,6 +64,10 @@ impl Thing {
         self.turns = turns;
         self
     }
+    /// Whether this is one of its names.
+    pub(crate) fn is_called(&self, name: &str) -> bool {
+        self.plain.contains(&fit::fold(name))
+    }
     /// How sure it is that this one is meant.
     pub(crate) fn sure(&self, typed: &Typed) -> Sure {
         let names = self.plain.iter().map(|name| fit::sure(&typed.plain, name));

@@ -259,7 +259,7 @@ impl Desktop {
         let computer = Computer::new(
             Apps::within(vec!["/System/Applications".into()]),
             Vec::new,
-            Arc::new(|_| Vec::new()),
+            Arc::new(|_| Default::default()),
         );
         let panel = Panel::unseen(Rc::new(Launch::new(self)), computer);
         follow(&panel, core, cx);

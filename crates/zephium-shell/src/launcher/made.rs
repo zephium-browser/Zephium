@@ -1006,7 +1006,7 @@ pub fn clips(desk: &std::path::Path, on: bool, cx: &mut App) -> Rc<Clips> {
     clips
 }
 
-fn made_files(words: &str) -> Vec<zephium_system::File> {
+fn made_files(words: &str) -> zephium_system::files::Read {
     let home = "/Users/maya";
     let files = [
         ("Documents/Coast/Coast tickets.pdf", false, 1),
@@ -1015,6 +1015,10 @@ fn made_files(words: &str) -> Vec<zephium_system::File> {
         ("Documents/Coast/The harbour at night.jpg", false, 300),
         ("Documents/Work/Contract Maya, signed.pdf", false, 9),
         ("Developer/pin-notes.md", false, 20),
+        ("Developer/ferry/notes", true, 1),
+        ("Documents/Work/Tasks for March.pdf", false, 2),
+        ("Documents/Coast/Calendar of the tides.pdf", false, 2),
+        ("Developer/ferry/clipboard", true, 1),
         (
             "Downloads/Annual report of the committee for the protection of historic tramways and funiculars, second revised edition with appendices.pdf",
             false,
@@ -1037,7 +1041,7 @@ fn made_files(words: &str) -> Vec<zephium_system::File> {
         let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
         words.iter().all(|w| name.contains(w.as_str()))
     };
-    files
+    let files = files
         .iter()
         .filter(|f| fits(f.0))
         .map(|(path, folder, used)| zephium_system::File {
@@ -1046,7 +1050,8 @@ fn made_files(words: &str) -> Vec<zephium_system::File> {
             folder: *folder,
             used: Some(*used),
         })
-        .collect()
+        .collect();
+    zephium_system::files::Read { files, all: true }
 }
 
 /// A computer with only what every computer of this kind has.

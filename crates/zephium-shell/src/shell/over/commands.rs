@@ -749,7 +749,7 @@ pub fn commands(here: &Here) -> Named {
         let Some(known) = KNOWN.iter().find(|k| k.id == *id) else {
             continue;
         };
-        let detail = if matches!(*id, "tool.notes" | "tool.tasks") {
+        let detail = if matches!(*id, "tool.notes" | "tool.tasks" | "tool.time") {
             // The computer has something of that name too.
             "Yours, in Zephium".to_owned()
         } else if !needs_page(id) {

@@ -217,6 +217,12 @@ impl Habits {
         }
     }
 
+    /// How often this is opened, of late more than long ago.
+    pub fn often(&self, key: &str, now: Moment) -> f32 {
+        let known = self.uses.iter().find(|u| u.key == key);
+        known.map_or(0., |u| faded(u.count, u.last, now))
+    }
+
     /// They worked this out here, and it came to that.
     pub fn worked_out(&mut self, words: &str, value: &str) {
         let words = words.trim();

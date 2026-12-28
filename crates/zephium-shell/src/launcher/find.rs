@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui::Context;
-use zephium_find::{everywhere, steady, Files, Found, Sources, Thing, What};
+use zephium_find::{everywhere, files, steady, Files, Found, Sources, Thing, What};
 use zephium_search::Quick;
 
 use super::{At, Launcher};
@@ -35,7 +35,8 @@ impl Launcher {
         } else {
             list.rows
         };
-        self.rows = self.files.put(std::mem::take(&mut self.rows));
+        let rows = files::last(self.files.put(std::mem::take(&mut self.rows)));
+        self.rows = self.sources(|s| s.beside(rows));
         let exchanged = self.exchange(cx);
         self.web = list.web;
         if !exchanged {
@@ -160,10 +161,13 @@ impl Launcher {
                 let files = cx
                     .background_executor()
                     .spawn(async move {
-                        let files = look(&ask);
+                        let zephium_system::files::Read { files, all } = look(&ask);
                         let folders = files.iter().filter(|f| f.folder);
                         let folders: HashSet<_> = folders.map(|f| f.path.clone()).collect();
-                        (Files::new(files.into_iter().map(file).collect()), folders)
+                        (
+                            Files::new(files.into_iter().map(file).collect(), all),
+                            folders,
+                        )
                     })
                     .await;
                 let next = this.update(cx, |this, cx| {

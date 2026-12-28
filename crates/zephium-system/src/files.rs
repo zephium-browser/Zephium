@@ -11,6 +11,14 @@ pub struct File {
     pub used: Option<u32>,
 }
 
+/// What was read of the index.
+#[derive(Clone, Debug, Default)]
+pub struct Read {
+    pub files: Vec<File>,
+    /// The index had no more of them.
+    pub all: bool,
+}
+
 /// The most words that are looked for.
 const WORDS: usize = 6;
 
@@ -18,7 +26,7 @@ const WORDS: usize = 6;
 /// the system, for a tenth of a second or so. `within` is one folder, or
 /// everything the person has. `many` are read, and fewer come when some are
 /// what tools keep.
-pub fn find(words: &str, within: Option<&str>, many: usize) -> Vec<File> {
+pub fn find(words: &str, within: Option<&str>, many: usize) -> Read {
     let words: Vec<String> = words
         .split_whitespace()
         .map(plain)
@@ -26,12 +34,13 @@ pub fn find(words: &str, within: Option<&str>, many: usize) -> Vec<File> {
         .take(WORDS)
         .collect();
     if words.is_empty() || words.iter().map(String::len).sum::<usize>() > 200 {
-        return Vec::new();
+        return Read::default();
     }
     let mut found = system::find(&words, within, many);
+    let all = found.len() < many;
     found.retain(|file| wanted(&file.path));
     found.sort_by_key(|file| (file.used.unwrap_or(u32::MAX), file.path.len()));
-    found
+    Read { files: found, all }
 }
 
 /// What the person typed is only ever a word to the index, never a part of
