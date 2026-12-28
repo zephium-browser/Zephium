@@ -149,20 +149,14 @@ async fn list(
     }
 }
 
-pub async fn walk(panel: launcher::Panel, rest: u64, cx: &mut AsyncApp) -> anyhow::Result<()> {
-    main_window(cx).await?;
+/// Fills one, and says what one more thing costs.
+fn full() -> anyhow::Result<(tempfile::TempDir, History)> {
     let folder = tempfile::tempdir()?;
     let picture = std::fs::read(std::env::var("ZEPHIUM_PICTURE").unwrap_or_default())?;
     let history = History::at(folder.path(), Arc::new(Own::default()));
     anyhow::ensure!(history.turn_on(), "it didn't turn on");
     let began = Instant::now();
-    let (history, many) = cx
-        .background_executor()
-        .spawn(async move {
-            let many = fill(&history, &picture);
-            (history, many)
-        })
-        .await;
+    let many = fill(&history, &picture);
     let place = folder.path().join("clipboard");
     let all = files(&place);
     let room: u64 = all.values().map(|(_, long)| long).sum();
@@ -197,10 +191,89 @@ pub async fn walk(panel: launcher::Panel, rest: u64, cx: &mut AsyncApp) -> anyho
     let began = Instant::now();
     let many = history.list().len();
     println!("the list alone: {many} in {:?}", began.elapsed());
+    Ok((folder, history))
+}
+
+fn share(history: History, cx: &mut gpui::App) {
     let board = zephium_system::Clipboard::made_up();
-    cx.update(|cx| {
-        Clips::new(board, history, Hands::none(), |_| Front::default(), cx).share(cx);
+    Clips::new(board, history, Hands::none(), |_| Front::default(), cx).share(cx);
+}
+
+/// The same without any window, for when somebody has Zephium open: the
+/// pictures are drawn, and nothing is shown.
+pub fn unseen(rest: u64) -> anyhow::Result<()> {
+    use gpui::HeadlessAppContext;
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_platform::current_text_system(),
+        Arc::new(zephium_ui::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    let panel = cx.update(super::ready);
+    let (_folder, history) = full()?;
+    cx.update(|cx| share(history, cx));
+    cx.run_until_parked();
+    // Once without the list, so that letters and shaders are there.
+    round(&panel, false, &mut cx)?;
+    println!("before: {:.1} MB", cost().0);
+    for copied in [false, true] {
+        for _ in 0..8 {
+            round(&panel, copied, &mut cx)?;
+        }
+    }
+    println!("closed: {:.1} MB", cost().0);
+    std::thread::sleep(std::time::Duration::from_secs(rest));
+    cx.run_until_parked();
+    println!("closed for {rest} s: {:.1} MB", cost().0);
+    Ok(())
+}
+
+fn round(
+    panel: &launcher::Panel,
+    copied: bool,
+    cx: &mut gpui::HeadlessAppContext,
+) -> anyhow::Result<()> {
+    let began = Instant::now();
+    cx.update(|cx| match copied {
+        true => panel.toggle_copied(cx),
+        false => panel.toggle(cx),
     });
+    // One thing after another, with every picture they lead to.
+    let (mut made, mut listed) = (None, None);
+    while cx.background_executor().tick() {
+        if panel.window().is_some() {
+            made.get_or_insert_with(|| began.elapsed());
+        }
+        if !cx.update(|cx| panel.rows(cx)).is_empty() {
+            listed.get_or_insert_with(|| began.elapsed());
+        }
+    }
+    let all = began.elapsed();
+    let window = panel
+        .window()
+        .ok_or_else(|| anyhow::anyhow!("no window came"))?;
+    cx.capture_screenshot(window)?;
+    let mut times = Vec::new();
+    for key in ["h", "a", "r", "b"] {
+        let began = Instant::now();
+        cx.update_window(window, |_, w, cx| w.dispatch_keystroke(press(key), cx))?;
+        cx.update_window(window, |_, w, cx| w.draw(cx).clear(cx))?;
+        times.push(began.elapsed());
+        cx.run_until_parked();
+    }
+    println!(
+        "{}: window {made:?}, rows {listed:?}, everything {all:?}; letters {times:?}; {:.1} MB",
+        if copied { "list" } else { "launcher" },
+        cost().0
+    );
+    cx.update(|cx| panel.toggle(cx));
+    cx.run_until_parked();
+    Ok(())
+}
+
+pub async fn walk(panel: launcher::Panel, rest: u64, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    main_window(cx).await?;
+    let (_folder, history) = cx.background_executor().spawn(async { full() }).await?;
+    cx.update(|cx| share(history, cx));
     wait(3000, cx).await;
     println!("before: {:.1} MB", cost().0);
     // Everything else is as fast as without it.

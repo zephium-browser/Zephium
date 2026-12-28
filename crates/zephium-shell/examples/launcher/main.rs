@@ -2,9 +2,10 @@
 //! somebody works on this computer: the window can't be seen, takes no
 //! keyboard and lets every press through, and no key is registered.
 //!
-//! `cargo run --profile app -p zephium-shell --features measure --example launcher -- <pages> <hidden seconds> [app] [clips]`
+//! `cargo run --profile app -p zephium-shell --features measure --example launcher -- <pages> <hidden seconds> [app] [clips] [windowless]`
 //!
-//! With `clips` it is about a clipboard history as full as it gets instead.
+//! With `clips` it is about a clipboard history as full as it gets instead,
+//! and with `windowless` that without any window.
 //!
 //! `app` has another window open before, as in Zephium itself. Without it the
 //! launcher is the first thing the process ever draws.
@@ -230,24 +231,39 @@ async fn walk(
     Ok(())
 }
 
+fn ready(cx: &mut gpui::App) -> launcher::Panel {
+    ready_with(20_000, cx)
+}
+
+fn ready_with(pages: usize, cx: &mut gpui::App) -> launcher::Panel {
+    gpui_component::init(cx);
+    zephium_ui::theme::set_material(true, cx);
+    zephium_ui::theme::install(Appearance::Dark, cx);
+    zephium_shell::bind_keys(cx);
+    let made = made::Made::new(std::path::Path::new(""), false, false).with(pages);
+    let panel = launcher::Panel::unseen(Rc::new(made), made::computer());
+    panel.ready(cx);
+    panel
+}
+
 fn main() {
     let mut asked = std::env::args().skip(1).map(|a| a.parse().unwrap_or(0));
     let (pages, rest) = (asked.next().unwrap_or(20_000), asked.next().unwrap_or(60));
     let app = std::env::args().any(|a| a == "app");
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let _guard = runtime.enter();
+    if std::env::args().any(|a| a == "windowless") {
+        if let Err(error) = full::unseen(rest) {
+            println!("FAIL {error}");
+        }
+        return;
+    }
     gpui_platform::application()
         .with_assets(zephium_ui::Assets)
         .run(move |cx| {
             #[cfg(target_os = "macos")]
             quiet();
-            gpui_component::init(cx);
-            zephium_ui::theme::set_material(true, cx);
-            zephium_ui::theme::install(Appearance::Dark, cx);
-            zephium_shell::bind_keys(cx);
-            let made = made::Made::new(std::path::Path::new(""), false, false).with(pages as usize);
-            let panel = launcher::Panel::unseen(Rc::new(made), made::computer());
-            panel.ready(cx);
+            let panel = ready_with(pages as usize, cx);
             let clips = std::env::args().any(|a| a == "clips");
             cx.spawn(async move |cx| {
                 let walked = if clips {
