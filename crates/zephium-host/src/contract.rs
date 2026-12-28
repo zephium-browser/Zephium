@@ -853,7 +853,6 @@ impl Window {
         B: Fn() -> String + Send + Clone + 'static,
         F: Future<Output = Option<zephium_core::notes::NoteSummary>>,
     {
-        use zephium_core::notes::{NoteCall, NoteResponse};
         let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
         let scope = self.issued.canvas.scope;
         let service = self.service.clone();
@@ -861,41 +860,10 @@ impl Window {
             if !allowed {
                 return false;
             }
-            let mut base = previous.await;
-            if base.is_some() && !dirty {
-                return true;
-            }
-            let request_id = ResourceId::generate().to_string();
-            for attempt in 0..4 {
-                let prior = base.clone();
-                let request_id = request_id.clone();
-                let text = body.clone();
-                let call = zephium_product::Book::Draft(Box::new(move || {
-                    let markdown = text();
-                    match prior {
-                        Some(summary) => NoteCall::Write {
-                            request_id,
-                            id: summary.id,
-                            base_revision: summary.revision,
-                            markdown,
-                            settle: true,
-                        },
-                        None => NoteCall::Create {
-                            request_id,
-                            markdown,
-                        },
-                    }
-                }));
-                match service.book(scope, call).await {
-                    Ok(NoteResponse::Applied { .. }) => return true,
-                    Err(Error::Capacity) if attempt < 3 => {
-                        tokio::time::sleep(Duration::from_millis(50 << attempt)).await
-                    }
-                    _ if base.is_some() => base = None,
-                    _ => return false,
-                }
-            }
-            false
+            let book = |call| service.book(scope, call);
+            crate::over::finish_note(book, previous, dirty, body)
+                .await
+                .is_some()
         }
     }
 

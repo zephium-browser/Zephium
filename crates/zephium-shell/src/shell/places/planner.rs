@@ -21,6 +21,7 @@ mod opened;
 pub(in crate::shell) mod who;
 
 pub(super) use calendar::{hour_from_now, now};
+pub(super) use draw::page_mark;
 use lines::{Group, Line};
 pub(in crate::shell) use menus::TaskMenu;
 pub(super) use menus::{planner_month, week_letters};

@@ -122,6 +122,23 @@ impl gpui::Render for Drag {
     }
 }
 
+/// The mark of a page's site, or that it is a page.
+pub(in crate::shell) fn page_mark(
+    picture: Option<Arc<RenderImage>>,
+    site: &str,
+    side: Pixels,
+    cx: &gpui::App,
+) -> AnyElement {
+    let look = cx.look();
+    if picture.is_none() && site.is_empty() {
+        return Glyph::new(Sign::Page)
+            .size(side)
+            .color(look.ink.tertiary)
+            .into_any_element();
+    }
+    site_mark(picture, site, f32::from(side), &look, Scale(1.)).into_any_element()
+}
+
 impl Shell {
     /// Notes where `el` stands, so a menu can open under it.
     /// The mark of a task, also while somebody else has it: only a question
@@ -176,23 +193,6 @@ impl Shell {
             face.title.clone()
         };
         (title, site, board.icon(card, host.as_deref()))
-    }
-
-    pub(in crate::shell::places) fn page_mark(
-        &self,
-        picture: Option<Arc<RenderImage>>,
-        site: &str,
-        side: Pixels,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let look = cx.look();
-        if picture.is_none() && site.is_empty() {
-            return Glyph::new(Sign::Page)
-                .size(side)
-                .color(look.ink.tertiary)
-                .into_any_element();
-        }
-        site_mark(picture, site, f32::from(side), &look, Scale(1.)).into_any_element()
     }
 
     pub(in crate::shell) fn show_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -864,7 +864,7 @@ impl Shell {
         }
         let page = t.page.map(|card| {
             let (_, site, picture) = self.page_words(card);
-            let mark = self.page_mark(picture, &site, size::ring_m(), cx);
+            let mark = page_mark(picture, &site, size::ring_m(), cx);
             div()
                 .flex()
                 .flex_none()
@@ -1453,7 +1453,7 @@ impl Shell {
         let card = plan.card.or(self.front_page())?;
         let on = plan.card.is_some();
         let (_, site, picture) = self.page_words(card);
-        let mark = self.page_mark(picture, &site, size::icon_s(), cx);
+        let mark = page_mark(picture, &site, size::icon_s(), cx);
         let name = if plan.quote.is_empty() {
             "This page"
         } else {
