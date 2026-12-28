@@ -151,6 +151,25 @@ mod native {
     }
 
     pub fn write(secret: &str) -> Option<Copy> {
+        // SAFETY: this is the calling thread's active window, if any.
+        write_owned(secret, unsafe { GetActiveWindow() })
+    }
+
+    /// During quit the owning window is hidden but still alive.
+    pub fn rescue(text: &str, window: isize) -> bool {
+        use windows::Win32::{
+            Foundation::HWND, System::Threading::GetCurrentThreadId,
+            UI::WindowsAndMessaging::GetWindowThreadProcessId,
+        };
+        let owner = HWND(window as *mut _);
+        // SAFETY: only use a handle that still belongs to this UI thread.
+        if unsafe { GetWindowThreadProcessId(owner, None) != GetCurrentThreadId() } {
+            return false;
+        }
+        write_owned(text, owner).is_some()
+    }
+
+    fn write_owned(secret: &str, owner: windows::Win32::Foundation::HWND) -> Option<Copy> {
         let mut bytes = Zeroizing::new(Vec::with_capacity((secret.len() + 1) * 2));
         for unit in secret.encode_utf16().chain([0]) {
             bytes.extend_from_slice(&unit.to_le_bytes());
@@ -158,7 +177,6 @@ mod native {
         // SAFETY: the foreground thread owns the window. Install all exclusions
         // before the text, with the clipboard held exclusively throughout.
         unsafe {
-            let owner = GetActiveWindow();
             if owner.is_invalid() {
                 return None;
             }
@@ -203,3 +221,6 @@ pub use native::{write, Copy};
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
 pub use native::check_expiry;
+
+#[cfg(windows)]
+pub use native::rescue;

@@ -2081,6 +2081,46 @@ async fn a_removed_space_restores_its_order_and_workspaces_once() {
 }
 
 #[tokio::test]
+async fn failed_rescue_returns_the_exact_edit_before_teardown() {
+    let (temp, profile, mut first, writer) = open().await;
+    let (_, id) = note(&mut first, "original").await;
+    let scope = first.current().canvas.scope;
+    let (mut second, other) = Window::restore(&profile, None, Some(scope), None)
+        .await
+        .unwrap();
+    let saved = done(&mut second, change(id, "second")).await;
+    first
+        .feeds()
+        .canvas
+        .clone()
+        .wait_for(|v| v.revision >= saved.revision)
+        .await
+        .unwrap();
+    let stale = first.ask(change(id, "first"));
+    assert!(matches!(
+        stale.settled.await,
+        Ok(Outcome::Refused(Refusal::Stale))
+    ));
+    let notes = temp
+        .path()
+        .join("notes")
+        .join(profile.id().to_string())
+        .join("Notes");
+    // Make the already indexed notebook unwritable without changing permissions.
+    let moved = notes.with_file_name("original");
+    std::fs::rename(&notes, &moved).unwrap();
+    std::fs::write(&notes, b"blocked").unwrap();
+    let result = writer.save_before_close().await;
+    assert!(!result.clean);
+    assert_eq!(result.unsaved.len(), 1);
+    assert_eq!(result.unsaved[0].to_string(), "first");
+    std::fs::remove_file(&notes).unwrap();
+    std::fs::rename(moved, notes).unwrap();
+    assert!(!writer.finish().await);
+    assert!(other.finish().await && profile.close().await);
+}
+
+#[tokio::test]
 async fn a_stale_canvas_cannot_replace_a_second_windows_note() {
     let (temp, profile, mut first, writer) = open().await;
     let (card, id) = note(&mut first, "original").await;
@@ -2101,7 +2141,8 @@ async fn a_stale_canvas_cannot_replace_a_second_windows_note() {
         stale.settled.await,
         Ok(Outcome::Refused(Refusal::Stale))
     ));
-    assert!(!writer.save_before_close().await);
+    let saved = writer.save_before_close().await;
+    assert!(!saved.clean && saved.unsaved.is_empty());
     let notes = temp
         .path()
         .join("notes")
