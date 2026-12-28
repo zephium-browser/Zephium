@@ -1,0 +1,130 @@
+// Run from the workspace root with node. No WebView or physical devices.
+// Exercise the same protected document-start hooks used by both engines.
+const assert = require('node:assert/strict')
+const script = require('node:fs').readFileSync('crates/zephium-engine/src/host/scripts.rs','utf8').split('DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"')[1].split('"#;')[0]
+new Function(script)
+const select = (a,b) => script.slice(script.indexOf(a),script.indexOf(b,script.indexOf(a)))
+class Document extends EventTarget {
+  hasFocus() {return this.focused}
+  get visibilityState(){return this.visible?'visible':'hidden'}
+}
+const document=new Document(); document.visible=true
+class MediaStreamTrack extends EventTarget {
+  constructor(kind) {super(); this.kind=kind; this.on=true;this.end=false}
+  get enabled(){return this.on}
+  set enabled(v){this.on=v}
+  get readyState(){return this.end?'ended':'live'}
+  clone(){return new MediaStreamTrack(this.kind)}
+  stop(){this.end=true}
+}
+class MediaStream {
+  constructor(list){this.list=list}
+  getTracks(){return this.list.slice()}
+  clone(){return new MediaStream(this.list.map(t=>t.clone()))}
+}
+class MediaDevices {
+  async getDisplayMedia(){return new MediaStream([new MediaStreamTrack('video')])}
+  calls = []
+  async getUserMedia(constraints) {
+    this.calls.push(constraints)
+    return new MediaStream(['audio','video'].filter(k => constraints[k]).map(k => new MediaStreamTrack(k)))
+  }
+}
+const events = new EventTarget()
+Object.assign(globalThis,{Document,document,MediaStreamTrack,MediaStream,MediaDevices})
+const setup = `
+var captureTracks=[], MAX_TRACKED=4096, uncertain=false, apply=Reflect.apply, weakDeref=WeakRef.prototype.deref, WeakReference=WeakRef, arrayPush=Array.prototype.push, originalAdd=function(...args) {
+  return EventTarget.prototype.addEventListener.apply(this === globalThis ? events : this, args)
+};
+${select('function disguise(', 'var createTreeWalker')}
+var getTracks=MediaStream.prototype.getTracks, trackReadyState=captureGetter(MediaStreamTrack.prototype,'readyState');
+${select('function liveTrack(', 'function report()')}
+${select('function pruneTracked(', 'function wrapMediaMethod(')}
+${select('function wrapMediaMethod(', "mediaHooks.push(wrapMediaMethod(MediaDevices.prototype, 'getDisplayMedia'));")}
+mediaHooks.push(wrapMediaMethod(MediaDevices.prototype, 'getDisplayMedia'));}
+`
+new Function("events", setup)(events)
+const act=globalThis.__zephium_tracks_v1__
+
+const deadline = setTimeout(() => { throw Error('A waiting request did not resume') }, 2000)
+async function exercise() {
+  const media = new MediaDevices()
+  const audio = {audio:true}
+  const camera = {video:true}
+  // A request discarded with the outgoing document must never resume.
+  media.getUserMedia(camera)
+  events.dispatchEvent(new Event('pagehide'))
+  const first = media.getUserMedia(audio)
+  act('open')
+  await Promise.resolve()
+  assert.equal(media.calls.length, 0)
+  document.focused = true
+  events.dispatchEvent(new Event('focus'))
+  const stream = await first
+  assert.deepEqual(media.calls, [audio])
+  stream.getTracks()[0].stop()
+
+  // A device switch can happen while another page has the keyboard.
+  act('hide')
+  document.visible = false
+  document.focused = false
+  const video = media.getUserMedia(camera)
+  await media.getUserMedia(audio)
+  assert.deepEqual(media.calls, [audio,audio])
+  await assert.rejects(() => media.getDisplayMedia(), {name:'NotAllowedError'})
+  document.visible = document.focused = true
+  events.dispatchEvent(new Event('focus'))
+  await Promise.resolve()
+  assert.equal(media.calls.length, 2)
+  act('open')
+  await video
+  assert.equal(await act('watch','000'),'110')
+  act('mute','microphone')
+  assert.equal(await act('watch','110'),'120')
+  const share = await media.getDisplayMedia()
+  const clone = share.clone()
+  share.getTracks()[0].stop()
+  assert.equal(await act('watch','120'),'121')
+  act('hide')
+  const combined = {audio:true, video:true}
+  await media.getUserMedia(combined) // mute and a focus change preserve grants
+  const late = media.getUserMedia(audio)
+  act('stop','all')
+  await assert.rejects(late, {name:'AbortError'})
+  assert.equal(clone.getTracks()[0].readyState,'ended')
+  assert.equal(await act('watch','121'),'000')
+
+  const before = media.calls.length
+  const waiting = media.getUserMedia(camera)
+  await Promise.resolve()
+  assert.equal(media.calls.length, before)
+  act('stop','all')
+  await assert.rejects(waiting, {name:'AbortError'})
+  const restart = media.getUserMedia(audio)
+  await Promise.resolve()
+  assert.equal(media.calls.length, before)
+  act('open')
+  await restart
+  act('hide')
+  await media.getUserMedia(audio)
+  assert.deepEqual(media.calls.slice(before), [audio, audio])
+
+  const seen = []
+  events.addEventListener('message', event => seen.push(event.data))
+  function message(data, source) {
+    const event = new Event('message')
+    Object.defineProperty(event, 'isTrusted', {value:true})
+    Object.assign(event, {data, source})
+    events.dispatchEvent(event)
+  }
+  const hint = '__zephium_display_frame_v1__'
+  message('before', {})
+  message(hint, globalThis)
+  message(hint, {})
+  message(hint, {})
+  message('after', {})
+  assert.deepEqual(seen, ['before', hint, 'after'])
+  assert.equal(await act('watch','010'), '013')
+  clearTimeout(deadline)
+}
+exercise()

@@ -63,19 +63,6 @@ impl Shell {
         self.keys_of(id).unwrap_or_default()
     }
 
-    pub fn external(&mut self, target: zephium_host::launch::Target, _cx: &mut Context<Self>) {
-        if self.store.link.sealed() && matches!(target, zephium_host::launch::Target::Page(_)) {
-            return;
-        }
-        self.then(Ask::External(target), |this, done, w, cx| {
-            if let Some(id) = done.and_then(|d| d.card) {
-                this.touch(id);
-                this.open_card(id, w, cx);
-            } else {
-                this.notice("Couldn’t open this item. Try again.", cx)
-            }
-        });
-    }
     /// The profile this window belongs to, once there is more than one.
     pub(crate) fn profile_name(&self) -> Option<String> {
         let profiles = &self.store.state.profiles.value.profiles;
@@ -196,16 +183,28 @@ impl Shell {
         let answer = match answer {
             ask::Answer::Proceed if matches!(question, ask::Question::Stuck) => To::EndProcess,
             ask::Answer::Deny if matches!(question, ask::Question::Keep { .. }) => To::Never,
-            ask::Answer::Always => {
-                let Some(asked) = self.pages.borrow_mut().always(&self.store.link, ticket) else {
+            ask::Answer::Always | ask::Answer::Never => {
+                let allow = matches!(answer, ask::Answer::Always);
+                let Some(asked) =
+                    self.pages
+                        .borrow_mut()
+                        .remember_permission(&self.store.link, ticket, allow)
+                else {
                     return Some(false);
                 };
                 self.track(
                     asked,
                     false,
-                    Some(Box::new(|s, done, _, cx| {
+                    Some(Box::new(move |s, done, _, cx| {
                         if done.is_none() {
-                            s.notice("Allowed this time. Couldn’t save the permission.", cx)
+                            s.notice(
+                                if allow {
+                                    "Allowed this time. Couldn’t save the permission."
+                                } else {
+                                    "Blocked this time. Couldn’t save the decision."
+                                },
+                                cx,
+                            )
                         }
                     })),
                 );
@@ -572,6 +571,7 @@ impl Shell {
         }
         if apply(&self.models.pages, &frame.pages, cx) {
             self.pages.borrow_mut().drawn = frame.pages.clone();
+            self.prune_stops();
             self.captures
                 .retain(|id, _| frame.pages.cards.contains_key(id));
             self.decoding
@@ -579,6 +579,7 @@ impl Shell {
             self.follow_history(&old);
             let mut board = self.board.borrow_mut();
             board.loading.clear();
+            board.devices.clear();
             board.crashed.clear();
             for (&id, page) in &frame.pages.cards {
                 if old
@@ -589,6 +590,11 @@ impl Shell {
                 {
                     board.media.forget(id, cx);
                     board.reveals.remove(&id);
+                }
+                if page.capture.is_capturing() {
+                    board
+                        .devices
+                        .insert(id, super::capture::signs(page.capture));
                 }
                 if page.loading {
                     board.loading.insert(id);
@@ -867,6 +873,15 @@ fn plain(question: crate::pages::Question) -> (String, ask::Question) {
                 .into(),
                 can_continue,
             },
+        ),
+        #[cfg(windows)]
+        From::Panel(Panel::Device { origin, camera, .. }) => (
+            site(&origin),
+            ask::Question::Access(if camera {
+                ask::Access::Camera
+            } else {
+                ask::Access::Microphone
+            }),
         ),
         #[cfg(windows)]
         From::Panel(Panel::Location { origin }) => {

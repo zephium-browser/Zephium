@@ -231,6 +231,8 @@ pub struct Button {
     help: Option<SharedString>,
     help_above: bool,
     softly: bool,
+    crossed: bool,
+    warn_on_hover: bool,
 }
 
 held!(Button);
@@ -259,6 +261,8 @@ impl Button {
             help: None,
             help_above: false,
             softly: false,
+            crossed: false,
+            warn_on_hover: false,
         }
     }
 
@@ -312,6 +316,14 @@ impl Button {
     }
     pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
         self.keys = Some(keys.into());
+        self
+    }
+    pub fn crossed(mut self, crossed: bool) -> Self {
+        self.crossed = crossed;
+        self
+    }
+    pub fn warn_on_hover(mut self) -> Self {
+        self.warn_on_hover = true;
         self
     }
     pub fn help_keys(mut self, keys: impl Into<SharedString>) -> Self {
@@ -374,6 +386,10 @@ impl RenderOnce for Button {
         let touch = Touch::new(&self.id, self.held, window, cx);
         let warm = touch.warm(window, cx);
         let mut paint = paint(self.kind, warm, self.on && !self.face, &look);
+        if self.warn_on_hover {
+            paint.words = warm.tone(paint.words, look.status.bad.text, look.status.bad.text);
+            paint.sign = warm.tone(paint.sign, look.status.bad.text, look.status.bad.text);
+        }
         let near = self.near;
         let picture = near.of(match self.face {
             true => self.size.height() - space::s2(),
@@ -449,6 +465,15 @@ impl RenderOnce for Button {
                 ),
                 (None, _) if self.image.is_some() => {
                     el.children(self.image.map(|image| gpui::img(image).size(picture)))
+                }
+                (None, Some(sign)) if self.crossed => {
+                    let side = near.of(self.size.icon());
+                    let ink = look.ink.secondary;
+                    el.child(super::row::crossed(
+                        Glyph::new(sign).size(side).color(ink),
+                        side,
+                        ink,
+                    ))
                 }
                 (None, Some(sign)) if self.makers.is_empty() => el.child(
                     Glyph::new(sign)

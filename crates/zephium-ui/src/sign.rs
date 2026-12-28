@@ -154,6 +154,7 @@ signs! {
     Star => "star",
     StarFull => "star-full",
     Stop => "stop",
+    StopFilled => "stop-filled",
     Storm => "storm",
     Study => "square-academic-cap",
     Sunrise => "sunrise",

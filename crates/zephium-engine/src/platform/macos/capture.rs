@@ -27,6 +27,7 @@ fn device(state: WKMediaCaptureState) -> CaptureDeviceState {
 pub(crate) fn sample(view: &WKWebView) -> MediaCaptureState {
     unsafe {
         MediaCaptureState {
+            screen: CaptureDeviceState::None,
             camera: device(view.cameraCaptureState()),
             microphone: device(view.microphoneCaptureState()),
         }
@@ -107,5 +108,26 @@ pub(crate) fn stop(view: &wry::WebView) {
     unsafe {
         view.setCameraCaptureState_completionHandler(WKMediaCaptureState::None, None);
         view.setMicrophoneCaptureState_completionHandler(WKMediaCaptureState::None, None);
+    }
+}
+
+pub(crate) fn mute(
+    view: &wry::WebView,
+    device: zephium_core::ports::engine::CaptureDevice,
+    muted: bool,
+) {
+    use zephium_core::ports::engine::CaptureDevice::*;
+    let page = super::native_webview(view);
+    let state = if muted {
+        WKMediaCaptureState::Muted
+    } else {
+        WKMediaCaptureState::Active
+    };
+    unsafe {
+        match device {
+            Camera => page.setCameraCaptureState_completionHandler(state, None),
+            Microphone => page.setMicrophoneCaptureState_completionHandler(state, None),
+            Screen => {}
+        }
     }
 }

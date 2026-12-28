@@ -1866,6 +1866,7 @@ impl InnerWebView {
     let clipboard = attributes.clipboard;
     let permission_handler = attributes.permission_handler.take();
     let geolocation = pl_attrs.geolocation_handler;
+    let devices = pl_attrs.device_permission_handler;
     let notifications = pl_attrs.notification_permission_handler;
     let saves_decisions = pl_attrs.permission_decisions_saved;
     unsafe {
@@ -1882,6 +1883,7 @@ impl InnerWebView {
             let deferred = match kind {
               COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => geolocation.as_ref(),
               COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => notifications.as_ref(),
+              COREWEBVIEW2_PERMISSION_KIND_CAMERA | COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => devices.as_ref(),
               _ => None,
             };
             if let Some(handler) = deferred {

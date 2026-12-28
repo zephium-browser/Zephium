@@ -457,6 +457,11 @@ impl Sidebar {
             (_, _, Some(end)) => format!("{spoken}, {end}").into(),
             _ => spoken,
         };
+        let spoken = row
+            .indicators
+            .0
+            .iter()
+            .fold(spoken, |s, (_, _, name)| format!("{s}, {name}").into());
         let mut el = TabRow::new(key.element(b"row_"), row.name.clone())
             .spoken(spoken)
             .lead(row.lead.clone())
@@ -465,6 +470,7 @@ impl Sidebar {
             .hangs(twig)
             .in_list()
             .held(held);
+        el.indicators = row.indicators.clone();
         if let Some(end) = row.end.clone() {
             el = el.end(end);
         }
@@ -474,6 +480,7 @@ impl Sidebar {
                 Mate {
                     id: key.element(b"mate"),
                     lead: row.lead.clone(),
+                    indicators: row.indicators.clone(),
                     name: row.name.clone(),
                     front: row.chosen,
                     press: press.map(|press| -> Handler {

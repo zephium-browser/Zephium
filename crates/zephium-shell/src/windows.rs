@@ -3,6 +3,7 @@ use super::*;
 
 mod clipboard;
 mod launch;
+mod links;
 pub(super) use clipboard::Kept;
 use futures_util::future::{FutureExt as _, LocalBoxFuture, Shared};
 use gpui::{AnyWindowHandle, AsyncApp, WeakEntity};
@@ -19,7 +20,9 @@ struct State {
     closing: Option<Closing>,
     requests: async_channel::Receiver<Request>,
     opening: Option<Task<()>>,
-    pending: Vec<Target>,
+    #[cfg(windows)]
+    link_ready: Rc<tokio::sync::Notify>,
+    pending: std::collections::VecDeque<links::Delivery>,
     /// What the launcher was asked for while no window was open.
     deeds: Vec<zephium_shell::launcher::Deed>,
 }
@@ -78,6 +81,7 @@ struct Session {
     retiring: Vec<Closing>,
     saves: Vec<Closing>,
     restoring: Vec<SavedWindow>,
+    last_regular: ProfileId,
     last_closed: Option<WindowRecord>,
     clean: bool,
     check: bool,
@@ -281,6 +285,7 @@ impl Desktop {
                 saves: Vec::new(),
                 restoring: saved.clone(),
                 last_closed: None,
+                last_regular: core.profile().id(),
                 clean: true,
                 check,
                 dispatcher,
@@ -291,7 +296,9 @@ impl Desktop {
             closing: None,
             requests: requests.clone(),
             opening: None,
-            pending: Vec::new(),
+            #[cfg(windows)]
+            link_ready: Default::default(),
+            pending: Default::default(),
             deeds: Vec::new(),
         })));
         desktop.share_clipboard(clipboard, cx);
@@ -468,6 +475,9 @@ impl Desktop {
             {
                 p.core.activate();
             }
+            if !link.private {
+                s.last_regular = link.profile;
+            }
             s.windows.push(link);
         }
     }
@@ -475,13 +485,9 @@ impl Desktop {
     async fn request(&self, request: Request, saved: Option<SavedWindow>, cx: &mut AsyncApp) {
         // Quit cancels this task. Keep an already acknowledged launch in
         // the desktop before the first await so the quit drain can take it.
-        let request = match request {
-            Request::Show(targets) => {
-                self.0.borrow_mut().pending.extend(targets);
-                Request::Show(Vec::new())
-            }
-            other => other,
-        };
+        let request = self.0.borrow_mut().collect_links(request);
+        let incoming = request.is_none();
+        let request = request.unwrap_or_else(|| Request::Show(vec![]));
         #[cfg(windows)]
         if self.0.borrow().shutdown.is_some() {
             return;
@@ -527,7 +533,12 @@ impl Desktop {
                 .then(|| s.last_closed.as_ref().map(|row| row.borrow().clone()))
                 .flatten()
         });
-        if let Err(error) = self.open(request, saved, origin.as_ref(), cx).await {
+        let result = if incoming {
+            self.open_links(cx).await
+        } else {
+            self.open(request, saved, origin.as_ref(), cx).await
+        };
+        if let Err(error) = result {
             let message = if error.to_string() == zephium_host::settings::PROXY_ERROR {
                 zephium_host::settings::PROXY_ERROR
             } else {
@@ -576,7 +587,9 @@ impl Desktop {
         if let Some(id) = chosen {
             let there = self.0.borrow().session.as_ref().and_then(|s| {
                 let mut windows = s.windows.iter().rev();
-                windows.find(|w| w.profile == id).map(|w| w.handle)
+                windows
+                    .find(|w| !w.private && w.profile == id)
+                    .map(|w| w.handle)
             });
             if let Some(handle) = there {
                 return handle.update(cx, |_, window, cx| {
@@ -586,7 +599,7 @@ impl Desktop {
         }
         let private = matches!(request, Request::Private(_));
         let other = matches!(request, Request::OtherProfile(_));
-        if let Request::Show(targets) = request {
+        if let Request::Show(_) = request {
             if let Some(link) = last {
                 link.handle.update(cx, |_, window, cx| {
                     front(window, cx);
@@ -594,7 +607,6 @@ impl Desktop {
                 })?;
                 return Ok(());
             }
-            self.0.borrow_mut().pending.extend(targets);
         } else if matches!(request, Request::QuitCheck) {
             if let Some(link) = last {
                 link.app.update(cx, |app, cx| {
@@ -871,8 +883,10 @@ impl Desktop {
         result?
     }
     fn deliver_pending(&self, cx: &mut gpui::App) {
-        let mut state = self.0.borrow_mut();
-        if state.pending.is_empty() && state.deeds.is_empty() {
+        let state = self.0.borrow();
+        #[cfg(windows)]
+        state.link_ready.notify_one();
+        if state.deeds.is_empty() {
             return;
         }
         let link = state
@@ -888,13 +902,6 @@ impl Desktop {
             if state.shutdown.is_none() && !link.host.borrow().core.ready() {
                 return;
             }
-            let _ = link.app.update(cx, |app, cx| {
-                app.shell.update(cx, |shell, cx| {
-                    for target in state.pending.drain(..) {
-                        shell.external(target, cx)
-                    }
-                })
-            });
             drop(state);
             self.deliver_deeds(&link, cx);
         }
@@ -1072,6 +1079,8 @@ impl Desktop {
 
     fn close(&self, id: AnyWindowHandle, cx: &mut gpui::App) {
         let mut state = self.0.borrow_mut();
+        #[cfg(windows)]
+        state.link_ready.notify_one();
         let Some(s) = state.session.as_mut() else {
             return;
         };
@@ -1328,9 +1337,7 @@ impl Desktop {
         {
             let mut state = self.0.borrow_mut();
             while let Ok(request) = state.requests.try_recv() {
-                if let Request::Show(targets) = request {
-                    state.pending.extend(targets);
-                }
+                state.collect_links(request);
             }
         }
         self.deliver_pending(cx);
@@ -1374,6 +1381,7 @@ impl Desktop {
             }
         }
         let primary = session.profiles[0].core.clone();
+        let cores = session.profiles.iter().map(|p| p.core.clone()).collect();
         let previous = (!pending.is_empty()).then(|| session.retiring.clone());
         let recording = progress.clone();
         let record = async move {
@@ -1386,7 +1394,7 @@ impl Desktop {
                 recording.enter(ShutdownStep::Pending);
                 clean &= tokio::time::timeout_at(deadline.into(), async {
                     let retired = Closing::drain_all(previous).await;
-                    save_pending(primary.profile(), pending, &mut rows).await && retired
+                    links::save_links(primary.profile(), cores, pending, &mut rows).await && retired
                 })
                 .await
                 .unwrap_or(false);
@@ -1816,7 +1824,9 @@ fn quit_keeps_the_foreground_executor_available_for_the_browser_reply() {
         closing: Some(closing),
         requests,
         opening: None,
-        pending: Vec::new(),
+        #[cfg(windows)]
+        link_ready: Default::default(),
+        pending: Default::default(),
         deeds: Vec::new(),
     })));
     let waiting = Rc::new(Cell::new(true));

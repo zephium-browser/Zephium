@@ -1022,6 +1022,7 @@ impl EngineHost {
         #[cfg(target_os = "macos")]
         let load_page_permission_pending = page_permission_pending.clone();
         let presentation_permit = Arc::new(AtomicBool::new(false));
+        let tracks = Rc::new(super::capture::Tracks::default());
         let panels = self.panels.clone().map(|handler| super::panels::Panels {
             item: id.clone(),
             permit: event_permit.clone(),
@@ -1596,8 +1597,12 @@ impl EngineHost {
                 let permission_window =
                     super::dispatch::permission_window(&permission_source).unwrap_or_default();
                 #[cfg(target_os = "windows")]
-                if matches!(kind, wry::PermissionKind::Notifications)
-                    || (card_location && matches!(kind, wry::PermissionKind::Geolocation))
+                if matches!(
+                    kind,
+                    wry::PermissionKind::Notifications
+                        | wry::PermissionKind::Camera
+                        | wry::PermissionKind::Microphone
+                ) || (card_location && matches!(kind, wry::PermissionKind::Geolocation))
                     || matches!(partition, Partition::Ephemeral(_))
                     || !permission_presentation.load(Ordering::Acquire)
                     || !crate::platform::imp::permission_window_is_foreground(permission_window)
@@ -2010,6 +2015,10 @@ impl EngineHost {
                     .with_notification_permission_handler(super::panels::notifications(
                         location.clone(),
                         notice_installed.clone(),
+                    ))
+                    .with_device_permission_handler(super::panels::device(
+                        location.clone(),
+                        tracks.clone(),
                     ))
                     .with_geolocation_handler(super::panels::location(location));
             }
@@ -2960,6 +2969,11 @@ impl EngineHost {
             // with the built-in one off, WebView2 commits a blank document.
             if unsafe { view.webview().Settings() }
                 .and_then(|settings| unsafe {
+                    super::panels::screen(
+                        &view.webview(),
+                        panels.clone().filter(|_| card_location),
+                        tracks.clone(),
+                    )?;
                     settings.SetAreDefaultContextMenusEnabled(true)?;
                     if let Some(panels) = panels {
                         super::panels::install(&view.webview(), panels)?;
@@ -3278,7 +3292,9 @@ impl EngineHost {
             let capture_permit = event_permit.clone();
             let capture_navigation = navigation.clone();
             let capture_sink = self.sink.clone();
+            let tracks = tracks.clone();
             crate::platform::macos::capture::CaptureObserver::install(&view, move |state| {
+                let state = tracks.with_screen(state);
                 if let Some(epoch) = capture_navigation.resident_media_epoch() {
                     capture_permit.emit(
                         &capture_sink,
@@ -3497,6 +3513,7 @@ impl EngineHost {
             #[cfg(target_os = "macos")]
             insecure_autofill: Cell::new(None),
             media_watch: Cell::new((0, false)),
+            tracks,
             #[cfg(target_os = "windows")]
             _favicon_observer: favicon_observer,
             #[cfg(target_os = "macos")]

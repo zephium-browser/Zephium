@@ -258,6 +258,7 @@ impl Shell {
                                 f32::from(zephium_ui::tokens::radius::well())
                             },
                             foot: !fullscreen,
+                            opened: true,
                             scale: 1.,
                             laid: None,
                             order: 1,

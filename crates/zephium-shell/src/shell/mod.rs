@@ -11,6 +11,7 @@ mod blank;
 mod board;
 mod camera;
 mod captions;
+mod capture;
 #[path = "../host/canvas.rs"]
 mod cards;
 mod companion;
@@ -27,6 +28,7 @@ mod hiding;
 pub(crate) mod icons;
 pub mod island;
 mod layers;
+mod links;
 mod menu;
 mod navigation;
 mod note;

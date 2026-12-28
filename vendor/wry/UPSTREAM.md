@@ -10,7 +10,7 @@ reviewed native security adapter under active hardening, not an unmodified copy
 of the crates.io package and not yet an externally audited production boundary.
 Its security-relevant deltas currently enforce these invariants:
 
-- Windows notification permission has an optional, exclusive deferred handler.
+- Windows camera, microphone and notification permissions have an optional, exclusive deferred handler.
   As for geolocation, the request must be scoped to this decision and errors
   deny it before the native prompt can run.
 

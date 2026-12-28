@@ -304,11 +304,139 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
   }
   function endedTrack(track) { return !liveTrack(track); }
   function closedContext(context) { return callGetter(contextState, context) === 'closed'; }
-  function observeStream(stream) {
+  // Track observations are hints, never a permission or proof of a stop.
+  // The host waits on one promise. No page can call a native message handler.
+  var openForCapture = false, frameScreen = false;
+  var usedCamera = false, usedMicrophone = false, waitingForFocus = [], captureSession = {};
+  var stopMessage = Event.prototype.stopImmediatePropagation;
+  function inFront() {
+    return openForCapture && callGetter(visible, document) === 'visible' && apply(hasFocus, document, []);
+  }
+  function wakeMedia() {
+    if (!waitingForFocus.length || !inFront()) return;
+    var waiting = waitingForFocus;
+    waitingForFocus = [];
+    for (var i = 0; i < waiting.length; i++) waiting[i]();
+  }
+  function canRepeat(constraints) {
+    return constraints && (constraints.audio || constraints.video) &&
+      (!constraints.audio || usedMicrophone) && (!constraints.video || usedCamera);
+  }
+  var sources = new WeakMap(), mutedHere = new WeakSet(), notifyTracks, wakeTracks, nextReport;
+  var TrackPromise = Promise, resolveTrack = Promise.resolve.bind(Promise);
+  var later = globalThis.setTimeout.bind(globalThis);
+  var hasFocus = Document.prototype.hasFocus;
+  var visible = captureGetter(Document.prototype, 'visibilityState');
+  function trackState() {
+    var values = {camera:0, microphone:0, screen:0};
+    pruneTracked(captureTracks, endedTrack, function(track) {
+      var key = sources.get(track);
+      if (key && values[key] !== 1) values[key] = track.enabled && !track.muted ? 1 : 2;
+    });
+    return '' + values.camera + values.microphone + (frameScreen ? 3 : values.screen);
+  }
+  function changedTrack() {
+    if (!notifyTracks || wakeTracks) return;
+    wakeTracks = later(function() {
+      wakeTracks = null;
+      if (notifyTracks) notifyTracks();
+    }, 80);
+  }
+  function rememberTrack(track, source) {
+    if (!source || sources.has(track)) return;
+    rememberTracked(captureTracks, track, endedTrack);
+    sources.set(track, source);
+    for (var event of ['ended', 'mute', 'unmute']) apply(originalAdd, track, [event, changedTrack]);
+    changedTrack();
+  }
+  if (globalThis.MediaStreamTrack && globalThis.MediaDevices) {
+    try {
+      apply(originalAdd, globalThis, ['focus', wakeMedia]);
+      apply(originalAdd, document, ['visibilitychange', wakeMedia]);
+      apply(originalAdd, globalThis, ['pagehide', function() { waitingForFocus = []; openForCapture = false; }]);
+      // A subframe can only add uncertainty. It cannot grant access, send
+      // native messages, identify a site or clear another frame's sign.
+      apply(originalAdd, globalThis, ['message', function(event) {
+        if (event.isTrusted && event.source && event.source !== globalThis &&
+            event.data === '__zephium_display_frame_v1__') {
+          apply(stopMessage, event, []);
+          if (frameScreen) return;
+          frameScreen = true;
+          changedTrack();
+        }
+      }, true]);
+      var trackProto = MediaStreamTrack.prototype;
+      var enabled = Object.getOwnPropertyDescriptor(trackProto, 'enabled');
+      var setEnabled = enabled.set;
+      var stopTrack = trackProto.stop;
+      var cloneTrack = trackProto.clone;
+      enabled.set = disguise(setEnabled, function(track, args) {
+        var result = apply(setEnabled, track, args);
+        mutedHere.delete(track);
+        if (sources.has(track)) changedTrack();
+        return result;
+      });
+      Object.defineProperty(trackProto, 'enabled', enabled);
+      trackProto.stop = disguise(stopTrack, function(track, args) {
+        var result = apply(stopTrack, track, args);
+        if (sources.has(track)) changedTrack();
+        return result;
+      });
+      trackProto.clone = disguise(cloneTrack, function(track, args) {
+        var copy = apply(cloneTrack, track, args);
+        try { rememberTrack(copy, sources.get(track)); } catch (_) { uncertain = true; }
+        return copy;
+      });
+      var cloneStream = MediaStream.prototype.clone;
+      if (cloneStream) MediaStream.prototype.clone = disguise(cloneStream, function(stream, args) {
+        var copy = apply(cloneStream, stream, args);
+        try {
+          var originals = apply(getTracks, stream, []), copies = apply(getTracks, copy, []);
+          for (var i = 0; i < originals.length; i++) rememberTrack(copies[i], sources.get(originals[i]));
+        } catch (_) { uncertain = true; }
+        return copy;
+      });
+      Object.defineProperty(globalThis, '__zephium_tracks_v1__', {value:function(action, key) {
+        if (action === 'open' || action === 'hide') { openForCapture = action === 'open'; wakeMedia(); return; }
+        if (action === 'watch') {
+          var observed = trackState();
+          if (observed !== key) return resolveTrack(observed);
+          if (!nextReport) nextReport = new TrackPromise(function(resolve) {
+            notifyTracks = function() {
+              var state = trackState();
+              if (state !== observed) { nextReport = notifyTracks = null; resolve(state); }
+            };
+          });
+          return nextReport;
+        }
+        if (action === 'stop') {
+          captureSession = {};
+          usedCamera = usedMicrophone = false;
+          var cancelled = waitingForFocus;
+          waitingForFocus = [];
+          for (var i = 0; i < cancelled.length; i++) cancelled[i]();
+        }
+        pruneTracked(captureTracks, endedTrack, function(track) {
+          if (key !== 'all' && sources.get(track) !== key) return;
+          if (action === 'stop') apply(stopTrack, track, []);
+          if (action === 'mute' && track.enabled) {
+            apply(setEnabled, track, [false]); mutedHere.add(track);
+          }
+          if (action === 'resume' && mutedHere.delete(track)) apply(setEnabled, track, [true]);
+        });
+        changedTrack();
+      }});
+    } catch (_) { uncertain = true; }
+  }
+  function observeStream(stream, display) {
     try {
       var tracks = apply(getTracks, stream, []);
       for (var i = 0; i < tracks.length; i++) {
-        rememberTracked(captureTracks, tracks[i], endedTrack);
+        if (!display) {
+          if (tracks[i].kind === 'video') usedCamera = true;
+          if (tracks[i].kind === 'audio') usedMicrophone = true;
+        }
+        rememberTrack(tracks[i], display ? 'screen' : tracks[i].kind === 'video' ? 'camera' : 'microphone');
       }
     } catch (_) { uncertain = true; }
     return stream;
@@ -318,8 +446,23 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
       if (!proto || typeof proto[name] !== 'function') return;
       var original = proto[name];
       var wrapped = disguise(original, function(self, args) {
-        var result = apply(original, self, args);
-        return Promise.resolve(result).then(observeStream);
+        var display = name === 'getDisplayMedia';
+        var session = captureSession;
+        function aborted() { return new DOMException('Capture stopped', 'AbortError'); }
+        function start() {
+          if (session !== captureSession) throw aborted();
+          return resolveTrack(apply(original, self, args)).then(function(stream) {
+            if (session === captureSession) return observeStream(stream, display);
+            // A picker or a native grant can finish after Stop.
+            var tracks = apply(getTracks, stream, []);
+            for (var i = 0; i < tracks.length; i++) apply(stopTrack, tracks[i], []);
+            throw aborted();
+          });
+        }
+        if (inFront() || (!display && canRepeat(args[0]))) return start();
+        if (display) return TrackPromise.reject(new DOMException('Page is not in front', 'NotAllowedError'));
+        if (waitingForFocus.length >= 8) return TrackPromise.reject(new DOMException('Too many requests', 'AbortError'));
+        return new TrackPromise(function(resolve) { apply(arrayPush, waitingForFocus, [resolve]); }).then(start);
       });
       proto[name] = wrapped;
       return [proto, name, wrapped];
@@ -713,7 +856,25 @@ struct ProtectedScriptSpec {
 }
 
 const PROTECTED_SCRIPT_SPECS: [ProtectedScriptSpec;
-    3 + cfg!(not(target_os = "macos")) as usize + 3 * cfg!(target_os = "windows") as usize] = [
+    4 + cfg!(not(target_os = "macos")) as usize + 3 * cfg!(target_os = "windows") as usize] = [
+    // WebKit exposes no public display permission delegate. An all-frame
+    // hook can report a successful picker but cannot verify the track lifetime.
+    ProtectedScriptSpec {
+        id: 9,
+        source: r#"(function(){
+          if (window === top || !globalThis.MediaDevices) return;
+          const proto = MediaDevices.prototype, original = proto.getDisplayMedia;
+          if (!original) return;
+          const apply = Reflect.apply;
+          proto.getDisplayMedia = new Proxy(original, {apply(fn, self, args) {
+            return apply(fn, self, args).then(stream => {
+              try { top.postMessage('__zephium_display_frame_v1__', '*'); } catch (_) {}
+              return stream;
+            });
+          }});
+        })();"#,
+        all_frames: true,
+    },
     ProtectedScriptSpec {
         id: 6,
         source: CONTENT_STYLE_JS,
@@ -1708,6 +1869,20 @@ function fixture(capabilities = true) {
                 "discard bootstrap lost required shadow-root invariant: {required}"
             );
         }
+    }
+
+    #[test]
+    fn first_capture_waits_for_focus_and_renewals_follow_the_document() {
+        let output = std::process::Command::new("node")
+            .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .arg("crates/zephium-engine/tests/capture.cjs")
+            .output()
+            .expect("Node runs the media hook tests");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]

@@ -2040,6 +2040,16 @@ impl WebviewEngine {
         attached.get()
     }
 
+    /// Only a page opened by the person may start using devices.
+    pub fn capture_surface(
+        &self,
+        id: ItemId,
+        nav: zephium_core::ports::engine::NavigationPresentationId,
+        access: Option<std::sync::Weak<()>>,
+    ) {
+        let _ = self.run_for_active_item(id, move |host| host.capture_surface(id, nav, access));
+    }
+
     /// The browser window came back in front.
     #[cfg(target_os = "windows")]
     pub fn window_foreground(&self) {
@@ -3749,20 +3759,23 @@ impl Engine for WebviewEngine {
         }
     }
 
+    fn mute_capture(
+        &self,
+        id: ItemId,
+        navigation: zephium_core::ports::engine::NavigationPresentationId,
+        device: zephium_core::ports::engine::CaptureDevice,
+        muted: bool,
+    ) -> NativeDispatch {
+        self.run_for_active_item(id, move |host| {
+            host.control_capture(id, navigation, Some((device, muted)))
+        })
+    }
     fn stop_media_capture(
         &self,
         id: ItemId,
         navigation: zephium_core::ports::engine::NavigationPresentationId,
     ) -> NativeDispatch {
-        #[cfg(target_os = "macos")]
-        {
-            self.run_for_active_item(id, move |host| host.stop_media_capture(id, navigation))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (id, navigation);
-            NativeDispatch::Unsupported
-        }
+        self.run_for_active_item(id, move |host| host.control_capture(id, navigation, None))
     }
 
     fn reload(&self, id: ItemId) -> NativeDispatch {
@@ -5739,6 +5752,7 @@ mod tests {
             EngineEvent::PermissionRequested {
                 id,
                 profile,
+                require_prompt: false,
                 navigation: zephium_core::ports::engine::NavigationPresentationId::from_raw(1),
                 request: zephium_core::permissions::PagePermissionRequest {
                     id: zephium_core::permissions::PagePermissionRequestId::new(1).unwrap(),

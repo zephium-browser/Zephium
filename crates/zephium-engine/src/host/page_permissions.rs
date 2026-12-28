@@ -42,6 +42,7 @@ struct PendingPagePermissionRequest {
     permit: EventPermit,
     navigation: NavigationEpochTracker,
     epoch: NavigationEpoch,
+    devices: u8,
     _watchdog: crate::platform::imp::ContentPolicyTimeout,
 }
 
@@ -234,23 +235,6 @@ pub(super) fn queue_navigation_revocation(
 }
 
 impl EngineHost {
-    pub(crate) fn stop_media_capture(
-        &mut self,
-        item: ItemId,
-        navigation: zephium_core::ports::engine::NavigationPresentationId,
-    ) {
-        let Some(view) = self.views.get(&item) else {
-            return;
-        };
-        if view
-            .navigation
-            .resident_media_epoch()
-            .is_none_or(|epoch| epoch.presentation_id() != navigation)
-        {
-            return;
-        }
-        crate::platform::macos::capture::stop(&view.view);
-    }
     pub(super) fn admit_page_permission_request(
         &mut self,
         profile: ProfileId,
@@ -260,8 +244,31 @@ impl EngineHost {
         epoch: NavigationEpoch,
         request: PagePermissionRequest,
     ) {
+        let devices = (u8::from(request.kind.contains(PagePermissionKind::Camera))
+            * super::capture::CAMERA)
+            | (u8::from(request.kind.contains(PagePermissionKind::Microphone))
+                * super::capture::MICROPHONE);
+        if self.views.get(&item).is_some_and(|view| {
+            view.tracks.granted(devices)
+                && view.tracks.epoch.get() == Some(epoch)
+                && view.event_permit.same_generation(&permit)
+                && view.navigation.same_generation(&navigation)
+                && view.navigation.current_committed() == Some(epoch)
+                && super::construction::committed_origin(&navigation).as_ref()
+                    == Some(&request.origin)
+        }) && self
+            .partitions
+            .get(&item)
+            .is_some_and(|p| p.profile() == profile)
+        {
+            self.resolve_native_page_permission(item, &permit, request.id, WryResponse::Allow);
+            self.refresh_page_permission_presence();
+            return;
+        }
+        let device = devices != 0;
         let live = self.views.get(&item).is_some_and(|view| {
-            self.permission_owner_is_focused(item)
+            (!device || view.tracks.allowed())
+                && self.permission_owner_is_focused(item)
                 && view.event_permit.same_generation(&permit)
                 && view.navigation.same_generation(&navigation)
                 && view.navigation.is_current(epoch)
@@ -296,6 +303,7 @@ impl EngineHost {
             permit: permit.clone(),
             navigation,
             epoch,
+            devices,
             _watchdog: watchdog,
         });
         if !inserted {
@@ -310,6 +318,10 @@ impl EngineHost {
                 id: item,
                 profile,
                 navigation: epoch.presentation_id(),
+                require_prompt: self
+                    .views
+                    .get(&item)
+                    .is_some_and(|v| v.tracks.require_prompt(devices)),
                 request,
             },
         );
@@ -341,8 +353,28 @@ impl EngineHost {
         };
         let resolved =
             self.resolve_native_page_permission(item, &pending.permit, request, response);
+        if allow
+            && resolved
+            && let Some(view) = self.views.get(&item)
+            && view.tracks.epoch.get() == Some(pending.epoch)
+        {
+            view.tracks.grant(pending.devices);
+        }
         self.refresh_page_permission_presence();
         resolved
+    }
+
+    pub(super) fn cancel_device_request(&mut self, item: ItemId) {
+        // The broker admits at most one question per item.
+        let request = self
+            .page_permissions
+            .pending
+            .values()
+            .find(|p| p.item == item && p.devices != 0)
+            .map(|p| p.request);
+        if let Some(request) = request {
+            self.timeout_page_permission_request(request);
+        }
     }
 
     fn timeout_page_permission_request(&mut self, request: PagePermissionRequestId) {

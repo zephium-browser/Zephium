@@ -88,6 +88,7 @@ pub struct SidebarRow {
     /// What it is, in a word, to tell two of the same name apart.
     pub kind: &'static str,
     pub lead: Lead,
+    pub indicators: crate::parts::Indicators,
     /// A day, a count or a time.
     pub end: Option<SharedString>,
     /// An agent that works in it, or is it.
@@ -115,6 +116,7 @@ impl SidebarRow {
             described: false,
             kind: "",
             lead,
+            indicators: Default::default(),
             end: None,
             run: None,
             chosen: false,

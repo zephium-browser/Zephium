@@ -33,12 +33,26 @@ pub struct Live {
     pub radius: f32,
     /// Only the corners at its foot are round: it lies under a bar.
     pub foot: bool,
+    /// A page opened for use, including full screen. Board previews never qualify.
+    pub opened: bool,
     pub scale: f32,
     /// Set while the page moves: how large it is laid out if it isn't yet.
     pub laid: Option<Size<Pixels>>,
     pub order: i32,
     /// Set while another page moves over it.
     pub under: Option<Under>,
+}
+
+fn capture_target(opened: bool, keyboard: bool, visible: bool) -> bool {
+    visible && (opened || keyboard)
+}
+
+#[test]
+fn only_the_live_card_with_the_keyboard_can_start_a_call() {
+    assert!(!capture_target(false, false, true));
+    assert!(capture_target(false, true, true));
+    assert!(!capture_target(false, true, false));
+    assert!(capture_target(true, false, true));
 }
 
 pub struct DownloadProgress(pub zephium_core::downloads::DownloadResponse);
@@ -253,13 +267,18 @@ impl Surfaces {
             .as_ref()
             .is_some_and(|m| m.borrow().downloads(call, done))
     }
-    pub fn always(&mut self, link: &Link, ticket: Ticket) -> Option<zephium_host::contract::Asked> {
+    pub fn remember_permission(
+        &mut self,
+        link: &Link,
+        ticket: Ticket,
+        allow: bool,
+    ) -> Option<zephium_host::contract::Asked> {
         #[cfg(all(debug_assertions, feature = "check-app"))]
         if std::env::args_os().any(|a| a == "--check-app") {
             self.answer(link, ticket, Answer::Deny);
             return None;
         }
-        link.always(&mut self.main.as_ref()?.borrow_mut(), ticket)
+        link.remember_permission(&mut self.main.as_ref()?.borrow_mut(), ticket, allow)
     }
     pub fn answer(&mut self, link: &Link, ticket: Ticket, answer: Answer) -> bool {
         let Some(main) = &self.main else { return false };
@@ -901,7 +920,12 @@ impl Surfaces {
         self.faults.remove(&id);
 
         self.starting.remove(&id);
-        main.placed_page(id, *stage);
+        let eligible = capture_target(
+            live.opened,
+            surface.has_keyboard(window, _cx),
+            !live.clip.is_empty(),
+        );
+        main.placed_page(id, *stage, eligible);
         self.frame.insert(id);
         #[cfg(all(debug_assertions, feature = "check-app"))]
         if let Some(frames) = &self.frozen {
