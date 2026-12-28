@@ -94,14 +94,12 @@ fn shipped_cosmetics_are_validated_and_round_trip_independently_of_network_rules
     assert!(search.css.contains("div[data-text-ad]") && search.css.contains(".uEierd"));
     // This subscription explicitly exempts the domain from generic hiding.
     let generic = policy.document_plan("https://example.com/").unwrap();
-    assert!(generic.generic_index.len() > 100_000);
-    assert_eq!(
-        policy
+    assert!(generic.generic);
+    assert!(
+        !policy
             .document_plan("https://howtogeek.com/")
             .unwrap()
-            .generic_index
-            .as_ref(),
-        "[]"
+            .generic
     );
 }
 
