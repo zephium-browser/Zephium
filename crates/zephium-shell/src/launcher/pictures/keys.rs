@@ -217,3 +217,116 @@ fn giving() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// Two keys are given, and used from another app.
+#[test]
+#[ignore = "draws pictures to look at"]
+fn film() -> anyhow::Result<()> {
+    const TICK: std::time::Duration = std::time::Duration::from_nanos(16_666_667);
+    let asked = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_default());
+    let (dir, desk) = (asked("ZEPHIUM_PICTURES"), asked("ZEPHIUM_DESK"));
+    anyhow::ensure!(dir.is_dir(), "ZEPHIUM_PICTURES names no directory");
+    let only = std::env::var("ZEPHIUM_LOOK").unwrap_or_default();
+    for (word, look) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        if !word.contains(only.as_str()) {
+            continue;
+        }
+        let own = dir.join(format!("{word}-keys"));
+        std::fs::create_dir(&own)?;
+        let clips = desk.clone();
+        let made = Made::new(&desk, false, false);
+        let mut shots = staged(look, &desk, made, own, "f".into(), move |cx| {
+            made::clips(&clips, true, cx);
+            zephium_ui::theme::set_caret_live(false, cx);
+            let _ = pretend(cx, vec![], |_, _| {});
+        })?;
+        let mut n = 0;
+        let mut run = |shots: &mut Shots, many: usize| -> anyhow::Result<()> {
+            // Half the frames are kept, and what rests is only copied.
+            for i in 0..many / 2 {
+                if i > 12 {
+                    let of = |n| shots.dir.join(format!("{}-{n:04}.png", shots.name));
+                    std::fs::copy(of(n - 1), of(n))?;
+                    n += 1;
+                    continue;
+                }
+                shots.cx.advance_clock(TICK * 2);
+                shots.cx.run_until_parked();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                shots
+                    .cx
+                    .update_window(shots.window, |_, w, _| w.refresh())?;
+                shots.frame()?;
+                shots.save(&format!("{n:04}"))?;
+                n += 1;
+            }
+            Ok(())
+        };
+        let none = held(false, false, false);
+        let typed =
+            |shots: &mut Shots,
+             words: &str,
+             run: &mut dyn FnMut(&mut Shots, usize) -> anyhow::Result<()>| {
+                for c in words.chars() {
+                    shots.press(&c.to_string())?;
+                    run(shots, 6)?;
+                }
+                anyhow::Ok(())
+            };
+        run(&mut shots, 40)?;
+        for (words, with, key) in [
+            ("clipb", held(true, true, false), "r"),
+            ("new task", held(true, false, true), "t"),
+        ] {
+            typed(&mut shots, words, &mut run)?;
+            run(&mut shots, 25)?;
+            shots.press("tab")?;
+            run(&mut shots, 30)?;
+            typed(&mut shots, "key", &mut run)?;
+            run(&mut shots, 15)?;
+            shots.press("enter")?;
+            run(&mut shots, 45)?;
+            shots.hold(with)?;
+            run(&mut shots, 25)?;
+            shots.strike(with, key)?;
+            run(&mut shots, 12)?;
+            shots.hold(none)?;
+            run(&mut shots, 70)?;
+            for _ in 0..3 {
+                shots.press("escape")?;
+            }
+            run(&mut shots, 20)?;
+        }
+        for (to, with, key) in [
+            (To::Copied, held(true, true, false), "r"),
+            (To::NewTask, held(true, false, true), "t"),
+        ] {
+            shots.part.set(Some(px(0.)));
+            run(&mut shots, 45)?;
+            let keys = crate::shell::places::keyboard::caps(&with, "");
+            shots.pressed.replace(keys);
+            run(&mut shots, 14)?;
+            let all = shots.table();
+            let given = all.iter().find(|own| To::of(own).as_ref() == Some(&to));
+            let given = given.map(|own| own.keys.clone()).unwrap_or_default();
+            assert!(given.to_lowercase().ends_with(key));
+            let keys = crate::shell::places::keyboard::shown_everywhere(&given);
+            shots.pressed.replace(keys);
+            let (launcher, window) = (shots.launcher.clone(), shots.window);
+            shots.cx.update_window(window, |_, w, cx| {
+                launcher.update(cx, |launcher, cx| launcher.go_to(&to, w, cx))
+            })?;
+            shots.part.set(None);
+            run(&mut shots, 22)?;
+            shots.pressed.take();
+            run(&mut shots, 60)?;
+            if to == To::NewTask {
+                typed(&mut shots, "Call the harbour tomorrow", &mut run)?;
+                run(&mut shots, 20)?;
+                shots.press("enter")?;
+                run(&mut shots, 60)?;
+            }
+        }
+    }
+    Ok(())
+}

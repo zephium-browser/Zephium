@@ -130,7 +130,7 @@ impl Launcher {
     /// What the line says while nothing is typed.
     pub(super) fn hint(&self) -> SharedString {
         if self.gives.is_some() {
-            return "Press the key for it".into();
+            return "Give it a key".into();
         }
         let Some(with) = &self.with else {
             if self.asks_first() {
