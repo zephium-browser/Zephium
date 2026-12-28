@@ -27,11 +27,21 @@ impl Shell {
             .tab(id)
             .is_some_and(|tab| tab.content == TabContent::Web && tab.has_view());
         let media = media.filter(|_| live);
+        let was_in_pip = self.media.get(id).is_some_and(|media| media.in_pip);
+        let left_pip_playing = media
+            .as_ref()
+            .is_some_and(|media| !media.in_pip && media.playing);
         let was_running = self.keeps_running(id);
         if self.media.observe(id, media, std::time::Instant::now()) {
             self.project_media_player();
         }
         self.follow_running(id, was_running);
+        // Where the platform has no return signal, PiP ending is all we hear.
+        // The PiP window close button pauses; still playing means the page's
+        // back-to-tab button, which Safari brings the tab and window forward for.
+        if was_in_pip && left_pip_playing && !self.on_screen(id) {
+            self.return_to_media(id);
+        }
     }
 
     /// The tab closed, or its page went away with its media.

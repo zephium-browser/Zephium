@@ -207,3 +207,74 @@ fn the_player_follows_its_tab_across_spaces_and_goes_to_it() {
     assert_eq!((window.space, window.active), (home, Some(item)));
     assert_eq!(player(&shell), None);
 }
+
+type RaiseLog = Arc<Mutex<usize>>;
+
+/// The same shell as [`ready`], remembering how often chrome was asked to
+/// raise the window.
+fn ready_with_raises() -> (Shell, Arc<FakeEngine>, Screen, RaiseLog) {
+    let engine = Arc::new(FakeEngine::default());
+    let screen: Screen = Arc::new(Mutex::new(ItemsState {
+        projection_revision: String::new(),
+        profile: None,
+        spaces: Vec::new(),
+        active_space_id: None,
+        nodes: Vec::new(),
+        tabs: Vec::new(),
+        active: None,
+        split_group: None,
+    }));
+    let raises: RaiseLog = Arc::new(Mutex::new(0));
+    let (sink, raise_sink) = (screen.clone(), raises.clone());
+    let mut shell = Shell::new_with_failure(
+        engine.clone(),
+        Arc::new(FakeStore::default()),
+        Arc::new(ImmediateAllowAllCompiler),
+        Box::new(|_| {}),
+        Arc::new(FakeChrome),
+        Box::new(move |projection| {
+            if matches!(projection, Projection::RaiseWindow) {
+                *raise_sink.lock().unwrap() += 1;
+            }
+            apply_projection(&mut sink.lock().unwrap(), projection);
+        }),
+    );
+    shell.handle(Command::SetWindowSize(Size::new(1200.0, 800.0)));
+    shell.handle(Command::Bootstrap);
+    let item = active_id(&screen);
+    navigate_and_commit(&mut shell, item, "https://www.music.example/");
+    (shell, engine, screen, raises)
+}
+
+#[test]
+fn leaving_picture_in_picture_while_playing_brings_its_tab_and_window_back() {
+    let (mut shell, _engine, screen, raises) = ready_with_raises();
+    let video = active_id(&screen);
+    let front = behind(&mut shell, &screen);
+    assert_eq!(active_id(&screen), front);
+
+    let mut in_pip = media("1", true);
+    in_pip.in_pip = true;
+    report(&mut shell, video, Some(in_pip));
+    assert_eq!(*raises.lock().unwrap(), 0, "a PiP report alone stays put");
+
+    // The PiP window's back-to-tab button closes PiP without pausing.
+    report(&mut shell, video, Some(media("1", true)));
+    assert_eq!(active_id(&screen), video);
+    assert_eq!(*raises.lock().unwrap(), 1);
+}
+
+#[test]
+fn leaving_picture_in_picture_after_a_pause_leaves_the_tab_alone() {
+    let (mut shell, _engine, screen, raises) = ready_with_raises();
+    let video = active_id(&screen);
+    let front = behind(&mut shell, &screen);
+
+    let mut in_pip = media("1", true);
+    in_pip.in_pip = true;
+    report(&mut shell, video, Some(in_pip));
+    // Closing the PiP window itself pauses the video.
+    report(&mut shell, video, Some(media("1", false)));
+    assert_eq!(active_id(&screen), front);
+    assert_eq!(*raises.lock().unwrap(), 0);
+}
