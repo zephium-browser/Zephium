@@ -61,7 +61,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
 /// The keys over every app as they can stand, and what is said about the
 /// clipboard. No key is taken, and the clipboard is one of its own.
 pub(super) fn everywhere(shots: &mut Shots) -> anyhow::Result<()> {
-    use crate::launcher::{made_clips, pretend, Stands};
+    use crate::launcher::{made_clips, pretend, show, Stands};
     use zephium_core::commands::{CLIPBOARD, LAUNCHER, LAUNCHER_KEYS};
     let bind = |command: &str, keys: &str| {
         Ask::Set(SettingChange::Bind {
@@ -78,6 +78,11 @@ pub(super) fn everywhere(shots: &mut Shots) -> anyhow::Result<()> {
     shots
         .bench
         .update(|s, w, cx| s.find_setting("over any app", w, cx))?;
+    shots.take("a-deaf")?;
+    shots.bench.update(|_, _, cx| {
+        let _ = pretend(cx, |_, _| {});
+        cx.notify();
+    })?;
     shots.take("a-none")?;
     shots.bench.update(|s, _, cx| {
         s.browse(bind(LAUNCHER, LAUNCHER_KEYS), cx);
@@ -90,8 +95,8 @@ pub(super) fn everywhere(shots: &mut Shots) -> anyhow::Result<()> {
     ] {
         shots.rest()?;
         shots.bench.update(|_, _, cx| {
-            pretend(LAUNCHER, stands, cx);
-            pretend(CLIPBOARD, Stands::Proven, cx);
+            show(LAUNCHER, stands, cx);
+            show(CLIPBOARD, Stands::Proven, cx);
             cx.notify();
         })?;
         shots.take(name)?;

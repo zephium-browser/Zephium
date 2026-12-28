@@ -1,6 +1,8 @@
 //! The keys that are heard over every app, owned by the UI thread: one for
 //! the launcher and one for what was copied.
+use std::any::Any;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 #[cfg(target_os = "macos")]
 use global_hotkey::hotkey::{Code, Modifiers};
@@ -11,30 +13,50 @@ use gpui::{App, Global};
 /// too, so only a press that arrives proves that it works.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stands {
+    /// Nothing in this run listens for keys.
+    Deaf,
+    /// It has none.
+    Without,
     Waiting,
     Proven,
     Refused,
 }
 
+/// A key that is ours until this is dropped.
+type Taken = Box<dyn Any>;
+/// Takes a key from the system, if it can be had.
+type Take = Box<dyn Fn(HotKey) -> Option<Taken>>;
+
 #[derive(Default)]
 struct Held {
-    current: Option<HotKey>,
-    /// Space with another key, which is taken in a way of its own.
-    #[cfg(target_os = "macos")]
-    alone: Option<zephium_system::SpaceKey>,
+    current: Option<(HotKey, Taken)>,
     refused: Option<String>,
     proven: bool,
 }
 
-#[derive(Default)]
 struct Keys {
-    manager: Option<GlobalHotKeyManager>,
+    take: Take,
     held: HashMap<&'static str, Held>,
 }
 impl Global for Keys {}
 
-impl Held {
-    fn take(&mut self, key: HotKey, manager: &GlobalHotKeyManager) -> bool {
+/// One that lies with the manager, and is given back there.
+struct Registered(HotKey, Rc<GlobalHotKeyManager>);
+impl Drop for Registered {
+    fn drop(&mut self) {
+        let _ = self.1.unregister(self.0);
+    }
+}
+
+/// How the system gives them away. It isn't asked before the first one.
+fn of_the_system() -> Take {
+    let manager = std::cell::OnceCell::new();
+    Box::new(move |key| {
+        // It also hears the presses of those it didn't take itself.
+        let manager: &Option<Rc<GlobalHotKeyManager>> =
+            manager.get_or_init(|| GlobalHotKeyManager::new().ok().map(Rc::new));
+        let manager = manager.clone()?;
+        // Space with another key is taken in a way of its own.
         #[cfg(target_os = "macos")]
         if key.key == Code::Space {
             let mods = key.mods;
@@ -44,28 +66,41 @@ impl Held {
                 mods.contains(Modifiers::ALT),
                 mods.contains(Modifiers::CONTROL),
             ];
-            self.alone = zephium_system::SpaceKey::take(held, key.id());
-            return self.alone.is_some();
+            let taken = zephium_system::SpaceKey::take(held, key.id())?;
+            return Some(Box::new(taken));
         }
-        manager.register(key).is_ok()
-    }
+        manager.register(key).ok()?;
+        Some(Box::new(Registered(key, manager)))
+    })
 }
 
 /// `open` hears which of the commands was pressed.
 pub fn install(cx: &mut App, open: impl Fn(&'static str, &mut App) + 'static) {
-    cx.set_global(Keys::default());
-    let (send, events) = async_channel::bounded(1);
+    let pressed = listen(of_the_system(), cx, open);
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
         if event.state == HotKeyState::Pressed {
-            let _ = send.try_send(event.id);
+            let _ = pressed.try_send(event.id);
         }
     }));
+}
+
+/// The same with keys that `take` gives. What is pressed is sent to it.
+fn listen(
+    take: Take,
+    cx: &mut App,
+    open: impl Fn(&'static str, &mut App) + 'static,
+) -> async_channel::Sender<u32> {
+    cx.set_global(Keys {
+        take,
+        held: HashMap::new(),
+    });
+    let (send, events) = async_channel::bounded(1);
     cx.spawn(async move |cx| {
         while let Ok(id) = events.recv().await {
             cx.update(|cx| {
                 let mut held = cx.global_mut::<Keys>().held.iter_mut();
-                let pressed = held.find(|(_, held)| held.current.is_some_and(|k| k.id() == id));
-                let Some((command, held)) = pressed else {
+                let is = |held: &Held| held.current.as_ref().is_some_and(|(k, _)| k.id() == id);
+                let Some((command, held)) = held.find(|(_, held)| is(held)) else {
                     return;
                 };
                 let command = *command;
@@ -77,20 +112,20 @@ pub fn install(cx: &mut App, open: impl Fn(&'static str, &mut App) + 'static) {
         }
     })
     .detach();
+    send
 }
 
-/// Nothing where no key is taken, as in every run that only tries things.
-pub(crate) fn stands(command: &str, cx: &App) -> Option<Stands> {
-    let held = cx.try_global::<Keys>()?.held.get(command)?;
-    if held.refused.is_some() {
-        return Some(Stands::Refused);
+pub(crate) fn stands(command: &str, cx: &App) -> Stands {
+    let Some(keys) = cx.try_global::<Keys>() else {
+        return Stands::Deaf;
+    };
+    match keys.held.get(command) {
+        Some(held) if held.refused.is_some() => Stands::Refused,
+        Some(held) if held.current.is_none() => Stands::Without,
+        Some(held) if held.proven => Stands::Proven,
+        Some(_) => Stands::Waiting,
+        None => Stands::Without,
     }
-    held.current?;
-    Some(if held.proven {
-        Stands::Proven
-    } else {
-        Stands::Waiting
-    })
 }
 
 /// Tries keys again that couldn't be had before.
@@ -103,54 +138,54 @@ pub(crate) fn again(command: &'static str, keys: &str, cx: &mut App) -> bool {
     bind(command, Some(keys), cx)
 }
 
-/// Takes these keys, or gives back the ones it had. Only ever what the person
-/// chose: nothing is taken by itself.
+/// Takes these keys, or gives back the ones it had, and says whether they are
+/// heard now. Only ever what the person chose: nothing is taken by itself.
 pub(crate) fn bind(command: &'static str, keys: Option<&str>, cx: &mut App) -> bool {
     if cx.try_global::<Keys>().is_none() {
-        return true;
+        return keys.is_none();
     }
-    let Keys { manager, held } = cx.global_mut::<Keys>();
+    let Keys { take, held } = cx.global_mut::<Keys>();
     let held = held.entry(command).or_default();
     let want = keys.and_then(|k| k.parse::<HotKey>().ok());
     if keys.is_some() && held.refused.as_deref() == keys {
-        return true;
+        return false;
     }
-    if want == held.current && keys.is_some() == want.is_some() {
+    let current = held.current.as_ref().map(|(key, _)| *key);
+    if want == current && keys.is_some() == want.is_some() {
         held.refused = None;
         return true;
     }
-    let old = held.current.take();
-    #[cfg(target_os = "macos")]
-    let old = old.filter(|_| held.alone.take().is_none());
-    if let (Some(old), Some(manager)) = (old, &manager) {
-        let _ = manager.unregister(old);
-    }
-    held.refused = None;
-    held.proven = false;
+    // The old one is given back before another is asked for.
+    *held = Held::default();
     let Some(keys) = keys else { return true };
-    if manager.is_none() {
-        *manager = GlobalHotKeyManager::new().ok();
-    }
-    if let (Some(want), Some(manager)) = (want, &manager)
-        && held.take(want, manager)
-    {
-        held.current = Some(want);
-        true
-    } else {
+    held.current = want.and_then(|want| Some((want, take(want)?)));
+    if held.current.is_none() {
         held.refused = Some(keys.to_owned());
-        false
+    }
+    held.current.is_some()
+}
+
+/// Lets a test press keys. Nothing is asked of the system for it.
+#[cfg(test)]
+pub(crate) fn pretend<Open: Fn(&'static str, &mut App) + 'static>(
+    cx: &mut App,
+    open: Open,
+) -> impl Fn(&str) + use<Open> {
+    let pressed = listen(Box::new(|_| Some(Box::new(()))), cx, open);
+    move |keys| {
+        let key: HotKey = keys.parse().unwrap();
+        pressed.try_send(key.id()).unwrap();
     }
 }
 
-/// Lets a picture show a key as it would stand. No key is taken for it.
+/// Lets a picture show a key as it would stand.
 #[cfg(test)]
-pub(crate) fn pretend(command: &'static str, stands: Stands, cx: &mut App) {
+pub(crate) fn show(command: &'static str, stands: Stands, cx: &mut App) {
+    let key: HotKey = zephium_core::commands::LAUNCHER_KEYS.parse().unwrap();
     let held = Held {
-        current: zephium_core::commands::LAUNCHER_KEYS.parse().ok(),
-        #[cfg(target_os = "macos")]
-        alone: None,
+        current: (stands != Stands::Without).then(|| (key, Box::new(()) as Taken)),
         refused: (stands == Stands::Refused).then(|| "Alt+Space".to_owned()),
         proven: stands == Stands::Proven,
     };
-    cx.default_global::<Keys>().held.insert(command, held);
+    cx.global_mut::<Keys>().held.insert(command, held);
 }

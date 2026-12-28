@@ -201,11 +201,12 @@ impl Shell {
             let customized = entry.is_some_and(|e| e.customized);
             let launcher = id == commands::LAUNCHER;
             let everywhere = launcher || id == commands::CLIPBOARD;
-            let stands = crate::launcher::stands(id, cx).filter(|_| everywhere);
+            let stands = everywhere.then(|| crate::launcher::stands(id, cx));
+            let deaf = stands == Some(Key::Deaf);
             let refused = stands == Some(Key::Refused);
             let still = clash.is_none() && !listening;
             let waits = still && stands == Some(Key::Waiting);
-            let offers = launcher && keys.is_none() && !listening;
+            let offers = launcher && !deaf && keys.is_none() && !listening;
             let control = div()
                 .flex()
                 .items_center()
@@ -297,6 +298,8 @@ impl Shell {
             } else if let (true, Some(keys)) = (waits, &keys) {
                 // Whether they get here can only be known from a press.
                 row = row.about(format!("Press {keys} to try it."));
+            } else if deaf {
+                row = row.about("This copy of Zephium doesn’t listen for keys in other apps.");
             } else if everywhere {
                 row = row.about(match keys.is_some() {
                     false => "It has no key until you choose one.",
@@ -470,6 +473,93 @@ fn a_command_that_does_nothing_here_gives_up_its_keys_unasked() -> anyhow::Resul
                 of("tab.new").as_ref() == Some(&keys) && of(&idle).is_none()
             },
         )?;
+        Ok(())
+    })
+}
+
+/// From the button in Settings to the launcher over another app. No key is
+/// asked of the system.
+#[test]
+fn a_key_chosen_in_settings_opens_the_launcher() -> anyhow::Result<()> {
+    use crate::launcher::{made_panel, pretend, stands};
+    use gpui::{point, px, MouseDownEvent, MouseUpEvent, PlatformInput};
+    crate::shell::bench::run(|b| {
+        let draw = |b: &mut crate::shell::bench::Bench| {
+            b.cx.run_until_parked();
+            b.cx.update_window(b.window, |_, w, cx| {
+                w.simulate_next_frame(cx);
+                w.refresh();
+                w.draw(cx).clear(cx);
+            })
+        };
+        // The first thing that can be pressed in the row is what it offers.
+        let press = |b: &mut crate::shell::bench::Bench| -> anyhow::Result<bool> {
+            for (y, x) in (9..30).flat_map(|y| (75..128).map(move |x| (y, x))) {
+                let position = point(px(x as f32 * 10.), px(y as f32 * 10.));
+                b.cx.update_window(b.window, |_, w, cx| {
+                    let (down, up) = (
+                        MouseDownEvent {
+                            position,
+                            click_count: 1,
+                            ..Default::default()
+                        },
+                        MouseUpEvent {
+                            position,
+                            click_count: 1,
+                            ..Default::default()
+                        },
+                    );
+                    w.dispatch_event(PlatformInput::MouseDown(down), cx);
+                    w.dispatch_event(PlatformInput::MouseUp(up), cx);
+                })?;
+                let settings = |s: &Shell| {
+                    let settings = &s.everyday.settings;
+                    (settings.key_save.is_some(), settings.listens.is_some())
+                };
+                match b.read(settings) {
+                    (false, false) => {}
+                    (took, _) => return Ok(took),
+                }
+            }
+            Ok(false)
+        };
+        b.update(|s, _, cx| s.show_settings(Group::Keys, cx))?;
+        b.settle(|_| true, |s| s.everyday.view.is_some())?;
+        draw(b)?;
+        b.update(|s, w, cx| s.find_setting("open the launcher over", w, cx))?;
+        draw(b)?;
+        // Nothing listens: it offers no key, and one that is there isn't said
+        // to work.
+        assert!(!press(b)?);
+        b.update(|s, _, cx| {
+            s.settings_escape(cx);
+            assert!(!crate::launcher::bind(
+                commands::LAUNCHER,
+                Some("Alt+Space"),
+                cx
+            ));
+            assert_eq!(stands(commands::LAUNCHER, cx), Key::Deaf);
+        })?;
+        let panel = made_panel();
+        let keys = b.cx.update(|cx| {
+            let panel = panel.clone();
+            pretend(cx, move |command, cx| {
+                assert_eq!(command, commands::LAUNCHER);
+                panel.toggle(cx);
+            })
+        });
+        draw(b)?;
+        assert!(press(b)?);
+        b.settle(|_| true, |s| s.everyday.settings.key_save.is_none())?;
+        let now = |b: &mut crate::shell::bench::Bench| {
+            b.update(|_, _, cx| stands(commands::LAUNCHER, cx))
+        };
+        assert_eq!(now(b)?, Key::Waiting);
+        assert!(panel.window().is_none());
+        keys(commands::LAUNCHER_KEYS);
+        b.cx.run_until_parked();
+        assert!(panel.window().is_some());
+        assert_eq!(now(b)?, Key::Proven);
         Ok(())
     })
 }

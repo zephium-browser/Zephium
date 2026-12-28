@@ -13,6 +13,7 @@ use zephium_core::ports::engine::PAGE_ESCAPE;
 pub(super) use super::keyboard::shown;
 use super::keyboard::{self, written};
 use super::Panel;
+use crate::launcher::Stands;
 use crate::shell::{actions::*, page::PageAsk, Command, Shell};
 
 pub(in crate::shell) struct Known {
@@ -215,9 +216,13 @@ impl Shell {
         let everywhere = [commands::LAUNCHER, commands::CLIPBOARD];
         let private = self.store.link.private;
         for command in everywhere.into_iter().filter(|_| !private) {
-            if let Some(entry) = keymap.iter().find(|e| e.id == command)
-                && !crate::launcher::bind(command, entry.accelerator.as_deref(), cx)
-            {
+            let Some(entry) = keymap.iter().find(|e| e.id == command) else {
+                continue;
+            };
+            let was = crate::launcher::stands(command, cx);
+            let heard = crate::launcher::bind(command, entry.accelerator.as_deref(), cx);
+            // Where nothing listens at all, Settings says so.
+            if !heard && was != Stands::Refused && was != Stands::Deaf {
                 self.notice(
                     "The launcher’s key belongs to another program. Settings › Shortcuts says more.",
                     cx,

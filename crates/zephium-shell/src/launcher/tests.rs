@@ -11,6 +11,14 @@ use super::pictures::made::Made;
 use super::pictures::{stage, Shots};
 use super::{Deed, *};
 
+/// One over a made-up person's things.
+pub(crate) fn made_panel() -> Panel {
+    let made = Made::new(&PathBuf::new(), false, false);
+    let apps = zephium_system::Apps::within(Vec::new());
+    let computer = Computer::new(apps, Vec::new, Arc::new(|_| Vec::new()));
+    Panel::new(Rc::new(made), computer)
+}
+
 /// The window gets its height only after a frame was drawn. In none of them
 /// the row at the bottom is cut, whatever is typed first, and it is there with
 /// the next one.

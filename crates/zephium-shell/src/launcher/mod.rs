@@ -45,14 +45,16 @@ use commands::{Change, Here};
 pub use crate::shell::over::{
     commands, due as due_today, reader, task as task_of, today, waiting, wear,
 };
-#[cfg(test)]
-pub(crate) use key::pretend;
 pub(crate) use key::{again, bind, stands};
 pub use key::{install, Stands};
+#[cfg(test)]
+pub(crate) use key::{pretend, show};
 pub use panel::Panel;
 #[cfg(test)]
 pub(crate) use pictures::made_clips;
 pub(crate) use piece::said_days;
+#[cfg(test)]
+pub(crate) use tests::made_panel;
 
 /// How long it says that something was done.
 const SAID: std::time::Duration = std::time::Duration::from_millis(900);
