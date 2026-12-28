@@ -18,16 +18,26 @@ mod blank;
 mod commands;
 mod draw;
 mod list;
+mod note;
+mod row;
 mod write;
+
+pub(crate) use list::said;
+pub(crate) use note::{piece, Desk, Keeps, Known, Note, Offer, Written};
+pub use note::{Kept, Unsaved};
+pub(crate) use row::{note_width, Draws};
+
+use commands::Forms as _;
+use note::{clean, command, literal, Document};
+use write::Writes as _;
 
 #[derive(Default)]
 pub(super) struct Books {
     items: Vec<NoteSummary>,
     trash: bool,
     mentions: Option<String>,
-    conflict: Option<NoteRecord>,
-    copy: bool,
     pub(super) watching: Option<gpui::Task<()>>,
+    hears: Option<gpui::Subscription>,
     next: Option<String>,
     search: String,
     loaded: bool,
@@ -38,14 +48,10 @@ pub(super) struct Books {
     /// The note that gets a folder of its own.
     folder: Option<String>,
     before_folder: Option<super::Line>,
-    doc: Option<Document>,
+    note: Note,
     listing: Option<gpui::Task<()>>,
     opening: Option<gpui::Task<()>>,
-    saving: Option<gpui::Task<()>>,
-    receipt: Option<Shared<BoxFuture<'static, Result<Reply, p::Error>>>>,
-    clip: Option<gpui::Task<()>>,
     action: Option<gpui::Task<()>>,
-    error: Option<&'static str>,
 }
 
 impl Books {
@@ -70,207 +76,10 @@ impl Books {
 
     /// Whether its list is what stands in a narrow room.
     pub(super) fn lists(&self) -> bool {
-        self.menu || self.doc.is_none()
+        self.menu || self.note.doc.is_none()
     }
 }
 
-struct Picture {
-    image: Option<std::sync::Arc<gpui::RenderImage>>,
-    _task: gpui::Task<()>,
-}
-// Lines that aren't written in keep their words while a neighbour is.
-struct Prose {
-    source: gpui::SharedString,
-    words: std::rc::Rc<words::Words>,
-}
-struct Document {
-    prose: std::collections::BTreeMap<usize, Prose>,
-    fences: Vec<usize>,
-    summary: NoteSummary,
-    body: Rope,
-    choice: usize,
-    choices: gpui::ScrollHandle,
-    redo: Vec<write::Step>,
-    undo: Vec<write::Step>,
-    group: Option<std::time::Instant>,
-    row: usize,
-    growing: bool,
-    checked: Option<usize>,
-    input: Option<(Entity<TextareaState>, [gpui::Subscription; 2])>,
-    writing: write::Line,
-    /// Where the caret stood before the change that comes.
-    caret: usize,
-    /// Where a selection over several lines began. It ends at the caret.
-    anchor: Option<write::Spot>,
-    /// Where the pointer went down, and whether that line was written in.
-    press: Option<(write::Spot, bool)>,
-    /// The address of the marked words, while one writes it.
-    linking: Option<(
-        Entity<zephium_ui::parts::inline::InputState>,
-        std::ops::Range<usize>,
-        gpui::Subscription,
-    )>,
-    /// Where the words of each line stand on the screen.
-    places: std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<usize, gpui::TextLayout>>>,
-    list: ListState,
-    dirty: bool,
-    images: std::collections::BTreeMap<usize, Picture>,
-}
-impl Document {
-    fn new(record: NoteRecord) -> Self {
-        let body = Rope::from_str(&record.markdown);
-        let list = ListState::new(body.lines_len(), ListAlignment::Top, Default::default());
-        Self {
-            prose: Default::default(),
-            fences: record
-                .markdown
-                .lines()
-                .enumerate()
-                .filter_map(|(i, s)| words::fence(s).then_some(i))
-                .collect(),
-            summary: record.summary,
-            body,
-            list,
-            row: 0,
-            growing: false,
-            checked: None,
-            images: Default::default(),
-            writing: Default::default(),
-            caret: 0,
-            anchor: None,
-            press: None,
-            linking: None,
-            places: Default::default(),
-            input: None,
-            choice: 0,
-            choices: Default::default(),
-            redo: vec![],
-            undo: vec![],
-            group: None,
-            dirty: false,
-        }
-    }
-    // Undo swaps the whole rope. Ordinary edits only revisit the affected lines.
-    fn restore_fences(&mut self) {
-        self.fences.clear();
-        let mut row = 0;
-        let mut prefix = 0;
-        let mut maybe = vec![];
-        for byte in self.body.chunks().flat_map(str::bytes) {
-            if byte == b'\n' {
-                row += 1;
-                prefix = 0
-            } else if byte == b'`' && prefix < 3 {
-                prefix += 1;
-                if prefix == 3 {
-                    maybe.push(row)
-                }
-            } else {
-                prefix = 3
-            }
-        }
-        maybe.retain(|&row| self.fenced(row));
-        self.fences = maybe;
-    }
-    fn fenced(&self, row: usize) -> bool {
-        let line = self.body.slice_line(row);
-        let start = line.chunks().flat_map(str::bytes).take(3);
-        start.eq(b"```".iter().copied()) && words::fence(&line.to_string())
-    }
-    fn in_code(&self, row: usize) -> bool {
-        self.fences.partition_point(|&i| i < row) % 2 == 1
-    }
-    fn change(&mut self, range: std::ops::Range<usize>, value: &str, typing: bool) -> bool {
-        if self.body.len() - range.len() + value.len() > MAX_NOTE_BYTES || value.contains('\0') {
-            return false;
-        }
-        let now = std::time::Instant::now();
-        if !typing
-            || self
-                .group
-                .is_none_or(|last| now.duration_since(last) > std::time::Duration::from_secs(1))
-        {
-            if self.undo.len() == 64 {
-                self.undo.remove(0);
-            }
-            let now = self.now(self.caret);
-            self.undo.push(now);
-        }
-        self.redo.clear();
-        self.choice = 0;
-        self.group = typing.then_some(now);
-        self.put(range, value);
-        true
-    }
-    fn now(&self, at: usize) -> write::Step {
-        write::Step {
-            body: self.body.clone(),
-            row: self.row,
-            cell: self.writing.cell.unwrap_or(0),
-            at,
-        }
-    }
-    /// Changes the text as a part of the step before.
-    fn put(&mut self, range: std::ops::Range<usize>, value: &str) {
-        let n = self.body.lines_len();
-        let edited = self.body.offset_to_point(range.start).row;
-        self.images.retain(|i, _| *i < edited);
-        self.body.remove(range.clone());
-        self.body.insert(range.start, value);
-        let count = self.body.lines_len();
-        if count != n || value.starts_with("```") || !self.fences.is_empty() {
-            let last = edited + value.matches('\n').count();
-            let old_last = last + n - count;
-            let from = self.fences.partition_point(|&i| i < edited);
-            let until = self.fences.partition_point(|&i| i <= old_last);
-            if count != n {
-                for i in &mut self.fences[until..] {
-                    *i = *i + count - n;
-                }
-            }
-            let fences: Vec<_> = (edited..=last).filter(|&i| self.fenced(i)).collect();
-            self.fences.splice(from..until, fences);
-        }
-        if count != n || value.contains('\n') {
-            self.prose.retain(|i, _| *i < edited);
-        } else {
-            self.prose.remove(&edited);
-        }
-        if count != n {
-            self.places.borrow_mut().retain(|i, _| *i < edited);
-            self.list.splice(
-                edited..edited + 1 + n.saturating_sub(count),
-                1 + count.saturating_sub(n),
-            );
-        }
-        self.dirty = true;
-    }
-    /// One step back or forth. Gives where one wrote then.
-    fn step(&mut self, back: bool, at: usize) -> Option<(usize, usize, usize)> {
-        let steps = if back { &mut self.undo } else { &mut self.redo };
-        let to = steps.pop()?;
-        let now = self.now(at);
-        if back {
-            self.redo.push(now)
-        } else {
-            self.undo.push(now)
-        }
-        self.images.clear();
-        self.prose.clear();
-        self.places.borrow_mut().clear();
-        self.body = to.body;
-        self.restore_fences();
-        self.list.reset(self.body.lines_len());
-        self.row = to.row;
-        self.group = None;
-        self.dirty = true;
-        Some((to.row, to.cell, to.at))
-    }
-}
-
-fn clean(source: &str) -> String {
-    source.replace("\r\n","\n").replace('\r',"\n").chars().filter(|c|matches!(c,'\n'|'\t')||!c.is_control()&&!matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{200b}'|'\u{feff}')).collect()
-}
 #[cfg(test)]
 impl Shell {
     pub(in crate::shell) fn write_note(
@@ -280,13 +89,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.read_note(command(text.into()), w, cx);
-    }
-}
-
-fn command(text: String) -> Call {
-    Call::Create {
-        request_id: ResourceId::generate().to_string(),
-        markdown: text,
     }
 }
 
@@ -310,11 +112,178 @@ async fn load_note(
     .await
 }
 
-/// What can be put in at the caret: its name, its kind and what is written.
-type Offer = (gpui::SharedString, &'static str, String);
+impl Desk for Shell {
+    fn note(&self) -> &Note {
+        &self.places.books.note
+    }
+    fn note_mut(&mut self) -> &mut Note {
+        &mut self.places.books.note
+    }
+    fn book(&self, call: Book) -> Kept {
+        self.store.link.book(call).boxed()
+    }
+    fn saved(&mut self, note: NoteSummary, new: bool, _: &mut Context<Self>) {
+        let b = &mut self.places.books;
+        b.loaded &= !new;
+        b.items.retain(|r| r.id != note.id);
+        let at = if note.pinned {
+            0
+        } else {
+            b.items.partition_point(|i| i.pinned)
+        };
+        if !b.trash && b.mentions.is_none() {
+            b.items.insert(at, note);
+        }
+    }
+    fn wrote(&self, cx: &mut Context<Self>) {
+        gpui::App::notify(cx, self.window_layer.entity_id());
+    }
+    fn try_again(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.list_notes(false, w, cx)
+    }
+    fn say(&mut self, words: &'static str, cx: &mut Context<Self>) {
+        self.notice(words, cx)
+    }
+    fn still(&self) -> bool {
+        self.reduce()
+    }
+    fn day(&self) -> zephium_core::tasks::Date {
+        self.today()
+    }
+    fn room(&self) -> Option<p::WorkspaceId> {
+        self.workspace()
+    }
+    fn page_name(&self, url: &str) -> Option<gpui::SharedString> {
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            return None;
+        }
+        self.cards()
+            .iter()
+            .find(|c| self.store.address(c.id) == Some(url) && !c.title.is_empty())
+            .map(|page| page.title.to_string().into())
+    }
+    fn page_url(&self, card: p::CardId) -> Option<String> {
+        self.store.address(card).map(str::to_owned)
+    }
+    fn page_at(&self, url: &str) -> Option<p::CardId> {
+        let mut cards = self.cards().iter();
+        let card = cards.find(|c| self.store.address(c.id) == Some(url));
+        card.map(|c| c.id)
+    }
+    fn known(&self, url: &str, card: Option<p::CardId>) -> Known {
+        let host = crate::media::site(url);
+        let board = self.board.borrow();
+        let face = card.and_then(|id| board.faces.get(&id));
+        Known {
+            title: face
+                .map(|face| face.title.clone())
+                .filter(|t| !t.is_empty()),
+            picture: card.and_then(|id| board.media.picture(id)),
+            watched: card.and_then(|id| board.watches.get(&id).cloned()),
+            icon: match card {
+                Some(id) => board.icon(id, host.as_deref()),
+                None => host.as_deref().and_then(|site| board.site_icon(site)),
+            },
+        }
+    }
+    fn lead(&self, url: &str, name: &str) -> zephium_ui::parts::Lead {
+        self.site_lead(url, name)
+    }
+    fn picture(&self, card: p::CardId) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        self.board.borrow().media.picture(card)
+    }
+    fn task(&self, id: ResourceId) -> Option<super::TaskState> {
+        self.places_task(id).map(|task| task.state)
+    }
+    fn tick(&mut self, id: ResourceId, done: bool, cx: &mut Context<Self>) {
+        self.tick_task(id, done, cx)
+    }
+    fn add_task(
+        &mut self,
+        task: p::Task,
+        _: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
+    ) {
+        let add = p::PlannerEdit::Add(vec![task], None);
+        self.then(
+            Ask::Planner(self.store.state.revision, add),
+            move |s, saved, _, cx| then(s, saved.is_some(), cx),
+        );
+    }
+    fn follow(&mut self, target: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = target.strip_prefix("note:") {
+            self.read_note(Call::Get { id: id.into() }, w, cx)
+        } else if let Some(id) = target
+            .strip_prefix("workspace:")
+            .and_then(p::WorkspaceId::parse)
+        {
+            if self.store.state.places.active.iter().any(|r| r.id == id) {
+                self.show_panel(None, cx);
+                self.enter_workspace(id, w, cx)
+            }
+        } else if let Some(id) = target.strip_prefix("task:").and_then(ResourceId::parse) {
+            self.open_pin(id, w, cx)
+        } else if let Some(id) = target.strip_prefix("page:").and_then(p::CardId::parse) {
+            if self.card(id).is_some() {
+                self.show_panel(None, cx);
+                self.open_card(id, w, cx)
+            }
+        } else if (target.starts_with("https://") || target.starts_with("http://"))
+            && p::valid_url(target)
+        {
+            self.open_page(target.into(), p::Origin::Field)
+        }
+    }
+    fn pieces(&self) -> Vec<Offer> {
+        let mut pieces = vec![];
+        let mut push =
+            |label: &str, kind: &'static str, id: String| pieces.push(piece(label, kind, &id));
+        for c in self
+            .cards()
+            .iter()
+            .filter(|c| matches!(c.kind, p::CardKind::Page(_) | p::CardKind::Image(_)))
+            .take(4)
+        {
+            push(
+                &c.title,
+                if matches!(c.kind, p::CardKind::Image(_)) {
+                    "image"
+                } else {
+                    "page"
+                },
+                c.id.to_string(),
+            );
+        }
+        for r in self.places.books.items.iter().take(4) {
+            push(&r.title, "note", r.id.clone());
+        }
+        for t in self.places.tasks.tasks.iter().take(4) {
+            push(&t.title, "task", t.id.to_string());
+        }
+        for r in self.store.state.places.active.iter().take(4) {
+            push(&r.name, "workspace", r.id.to_string());
+        }
+        pieces
+    }
+}
 
 impl Shell {
+    /// Something else here kept a note. The next drawing reads again what is
+    /// old by that.
+    fn note_written(&mut self, cx: &mut Context<Self>) {
+        let note = &cx.global::<Written>().0;
+        let b = &mut self.places.books;
+        let listed = b.items.iter().find(|item| item.id == note.id);
+        let whole = !b.trash && b.mentions.is_none();
+        let old = listed.map_or(whole, |item| item.revision != note.revision);
+        if old || b.note.is_older(note) {
+            b.loaded = false;
+            cx.notify();
+        }
+    }
+
     fn watch_notes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.places.books.hears = Some(cx.observe_global::<Written>(Self::note_written));
         let scope = self.store.scope().0;
         let profile = scope.profile;
         self.places.books.watching = Some(cx.spawn_in(w, async move |weak, cx| {
@@ -364,9 +333,9 @@ impl Shell {
                             return;
                         }
                         let b = &s.places.books;
-                        if b.saving.is_none()
+                        if b.note.saving.is_none()
                             && b.opening.is_none()
-                            && let Some(d) = b.doc.as_ref().filter(|d| !d.dirty)
+                            && let Some(d) = b.note.doc.as_ref().filter(|d| !d.dirty)
                         {
                             s.read_note(
                                 Call::Get {
@@ -438,7 +407,7 @@ impl Shell {
                     b.next = next;
                     if !b.trash
                         && b.mentions.is_none()
-                        && b.doc.is_none()
+                        && b.note.doc.is_none()
                         && b.opening.is_none()
                         && s.places.open == Some(Panel::Notes)
                         && let Some(note) = s.places.books.items.iter().find(|r| r.editable)
@@ -447,7 +416,7 @@ impl Shell {
                         s.read_note(Call::Get { id }, w, cx);
                     }
                 } else {
-                    b.error = Some("Couldn’t load notes");
+                    b.note.error = Some("Couldn’t load notes");
                 }
                 cx.notify()
             });
@@ -456,7 +425,11 @@ impl Shell {
     /// The note the person sees, by its number and title.
     pub(in crate::shell) fn note_in_sight(&self) -> Option<(ResourceId, String)> {
         let books = &self.places.books;
-        let doc = books.doc.as_ref().filter(|_| self.in_sight(Panel::Notes))?;
+        let doc = books
+            .note
+            .doc
+            .as_ref()
+            .filter(|_| self.in_sight(Panel::Notes))?;
         Some((books.current_note()?, doc.summary.title.clone()))
     }
     pub(crate) fn canvas_note_changed(
@@ -467,9 +440,9 @@ impl Shell {
     ) {
         let b = &self.places.books;
         if self.in_sight(Panel::Notes)
-            && b.saving.is_none()
+            && b.note.saving.is_none()
             && b.opening.is_none()
-            && let Some(d) = b.doc.as_ref().filter(|d| !d.dirty)
+            && let Some(d) = b.note.doc.as_ref().filter(|d| !d.dirty)
             && d.summary.id == id.to_string()
         {
             self.read_note(
@@ -515,7 +488,7 @@ impl Shell {
             return;
         }
         let b = &mut self.places.books;
-        if b.saving.is_some() || b.doc.as_ref().is_some_and(|d| d.dirty) {
+        if b.note.saving.is_some() || b.note.doc.as_ref().is_some_and(|d| d.dirty) {
             return self.notice("Save your changes before switching notes", cx);
         }
         b.menu = false;
@@ -538,7 +511,7 @@ impl Shell {
                     b.loaded = false;
                     return cx.notify();
                 }
-                if b.doc.as_ref().is_some_and(|d| d.dirty) || b.saving.is_some() {
+                if b.note.doc.as_ref().is_some_and(|d| d.dirty) || b.note.saving.is_some() {
                     return;
                 }
                 let record = match answer {
@@ -548,31 +521,33 @@ impl Shell {
                         markdown: created.unwrap_or_default(),
                     },
                     _ => {
-                        b.error = Some("Couldn’t open this note");
+                        b.note.error = Some("Couldn’t open this note");
                         return cx.notify();
                     }
                 };
                 if record.summary.trashed {
-                    if b.doc
+                    if b.note
+                        .doc
                         .as_ref()
                         .is_some_and(|d| d.summary.id == record.summary.id)
                     {
-                        b.doc = None;
+                        b.note.doc = None;
                     }
-                    b.error = Some("This note is in Trash.");
+                    b.note.error = Some("This note is in Trash.");
                     cx.notify();
                     return;
                 }
-                if let Some(d) = &mut b.doc
+                if let Some(d) = &mut b.note.doc
                     && d.summary.id == record.summary.id
                     && d.summary.revision == record.summary.revision
                 {
                     d.summary = record.summary;
-                    b.error = None;
+                    b.note.error = None;
                     return cx.notify();
                 }
                 let empty = record.markdown.is_empty();
                 let caret = b
+                    .note
                     .doc
                     .as_ref()
                     .filter(|d| d.summary.id == record.summary.id)
@@ -582,7 +557,7 @@ impl Shell {
                             .map(|(input, _)| (d.row, input.read(cx).cursor()))
                     })
                     .filter(|_| b.focused_editor(w, cx).is_some());
-                b.error = None;
+                b.note.error = None;
                 // To read a note doesn't move it.
                 if let Some(old) = b.items.iter_mut().find(|i| i.id == record.summary.id) {
                     *old = record.summary.clone();
@@ -594,10 +569,10 @@ impl Shell {
                     };
                     b.items.insert(at, record.summary.clone());
                 }
-                b.doc = Some(Document::new(record));
+                b.note.doc = Some(Document::new(record));
                 if seen {
                     if let Some((row, at)) = caret
-                        && let Some(d) = &b.doc
+                        && let Some(d) = &b.note.doc
                     {
                         let row = row.min(d.body.lines_len().saturating_sub(1));
                         s.paragraph(row, at, w, cx)
@@ -605,7 +580,7 @@ impl Shell {
                         s.paragraph(0, 0, w, cx)
                     } else if made {
                         // Under its name.
-                        let rows = s.places.books.doc.as_ref().map(|d| d.body.lines_len());
+                        let rows = s.places.books.note.doc.as_ref().map(|d| d.body.lines_len());
                         s.paragraph(rows.unwrap_or(1) - 1, usize::MAX, w, cx)
                     } else if from_line && s.places.books.narrow {
                         s.focus_at(At::Notes, w, cx)
@@ -616,147 +591,32 @@ impl Shell {
         }));
     }
 
-    /// A new note. It becomes a file with its first word, so one that nobody
-    /// writes in leaves nothing behind.
+    /// A new note to write in.
     fn blank_note(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let b = &mut self.places.books;
-        if b.saving.is_some() || b.doc.as_ref().is_some_and(|d| d.dirty) {
+        if b.note.saving.is_some() || b.note.doc.as_ref().is_some_and(|d| d.dirty) {
             return self.notice("Save your changes before switching notes", cx);
         }
         b.menu = false;
         b.opening = None;
-        b.copy = false;
-        b.error = None;
-        b.doc = Some(Document::new(NoteRecord {
-            summary: NoteSummary {
-                id: String::new(),
-                revision: String::new(),
-                title: String::new(),
-                preview: String::new(),
-                pinned: false,
-                trashed: false,
-                editable: true,
-                created_at: String::new(),
-                modified_at: String::new(),
-                path: String::new(),
-            },
-            markdown: String::new(),
-        }));
+        b.note.blank();
         self.paragraph(0, 0, w, cx);
     }
 
     /// If closing overtakes an in-flight save, the newer text has no safe
     /// base revision yet. Preserve it separately instead of guessing one.
     pub(in crate::shell) fn keep_unsent_note(&self) {
-        if let Some(d) = self.places.books.doc.as_ref().filter(|d| d.dirty) {
-            let body = d.body.clone();
-            drop(
-                self.store
-                    .link
-                    .book(Book::Draft(Box::new(move || command(body.to_string())))),
-            );
+        if let Some(draft) = self.places.books.note.draft() {
+            drop(self.store.link.book(draft));
         }
     }
 
     pub fn finish_note(&mut self) -> Option<BoxFuture<'static, Option<Rope>>> {
-        let b = &mut self.places.books;
-        let d = b.doc.as_mut()?;
-        if !d.dirty && b.receipt.is_none() {
-            return None;
-        }
-        // The quit drain takes over from the frame callback, including on
-        // system quit when GPUI no longer runs the normal foreground tasks.
-        b.saving.take();
-        let receipt = b.receipt.take();
-        let dirty = std::mem::take(&mut d.dirty);
-        let body = d.body.clone();
-        let base = (!b.copy && b.conflict.is_none() && !d.summary.id.is_empty())
-            .then(|| d.summary.clone());
-        let previous = async move {
-            let Some(receipt) = receipt else { return base };
-            match receipt.await {
-                Ok(Reply::Applied { summary, .. }) => Some(summary),
-                _ => None,
-            }
-        };
-        let draft = body.clone();
-        let save = self
-            .store
-            .link
-            .finish_note(previous, dirty, move || body.to_string());
+        let left = self.places.books.note.finish()?;
+        let (draft, body) = (left.body.clone(), left.body);
+        let link = &self.store.link;
+        let save = link.finish_note(left.previous, left.dirty, move || body.to_string());
         Some(async move { (!save.await).then_some(draft) }.boxed())
-    }
-
-    fn save_note(&mut self, cx: &mut Context<Self>) {
-        let b = &mut self.places.books;
-        if b.saving.is_some() || b.conflict.is_some() {
-            return;
-        }
-        let Some(d) = b.doc.as_mut().filter(|d| d.dirty) else {
-            return;
-        };
-        let body = d.body.clone();
-        let id = d.summary.id.clone();
-        let base_revision = d.summary.revision.clone();
-        let copy = b.copy || id.is_empty();
-        let write = self.store.link.book(Book::Draft(Box::new(move || {
-            let markdown = body.to_string();
-            if copy {
-                command(markdown)
-            } else {
-                Call::Write {
-                    request_id: ResourceId::generate().to_string(),
-                    id,
-                    base_revision,
-                    markdown,
-                    settle: true,
-                }
-            }
-        })));
-        let write = write.boxed().shared();
-        b.receipt = Some(write.clone());
-        d.dirty = false;
-        b.saving = Some(cx.spawn(async move |weak, cx| {
-            let answer = write.await;
-            let _ = weak.update(cx, |s, cx| {
-                let b = &mut s.places.books;
-                b.saving = None;
-                b.receipt = None;
-                let Some(d) = &mut b.doc else { return };
-                match answer {
-                    Ok(Reply::Applied { summary, .. }) => {
-                        b.error = None;
-                        b.copy = false;
-                        if copy {
-                            b.loaded = false;
-                        }
-                        d.summary = summary.clone();
-                        b.items.retain(|r| r.id != summary.id);
-                        let at = if summary.pinned {
-                            0
-                        } else {
-                            b.items.partition_point(|i| i.pinned)
-                        };
-                        if !b.trash && b.mentions.is_none() {
-                            b.items.insert(at, summary);
-                        }
-                        if d.dirty {
-                            s.save_note(cx)
-                        }
-                    }
-                    other => {
-                        d.dirty = true;
-                        b.error = Some(if let Ok(Reply::Conflict { current }) = other {
-                            b.conflict = Some(current);
-                            "This note changed elsewhere."
-                        } else {
-                            "The last changes aren’t saved yet."
-                        });
-                    }
-                }
-                cx.notify();
-            });
-        }));
     }
 
     fn book_action(&mut self, call: Book, w: &mut Window, cx: &mut Context<Self>) {
@@ -771,16 +631,17 @@ impl Shell {
                 match result {
                     Ok(Reply::Applied { summary, .. }) => {
                         if summary.trashed
-                            && s.places.books.saving.is_none()
+                            && s.places.books.note.saving.is_none()
                             && s.places
                                 .books
+                                .note
                                 .doc
                                 .as_ref()
                                 .is_some_and(|d| d.summary.id == summary.id && !d.dirty)
                         {
-                            s.places.books.doc = None;
+                            s.places.books.note.doc = None;
                             s.places.books.mentions = None;
-                        } else if let Some(d) = &mut s.places.books.doc
+                        } else if let Some(d) = &mut s.places.books.note.doc
                             && d.summary.id == summary.id
                             && d.summary.revision == summary.revision
                         {
@@ -850,7 +711,7 @@ impl Shell {
             .flatten();
         let selection = self.pages.borrow().task_selection(&self.store.link, card);
         let scope = self.store.scope().0;
-        self.places.books.clip = Some(cx.spawn_in(w, async move |weak, cx| {
+        self.places.books.note.clip = Some(cx.spawn_in(w, async move |weak, cx| {
             async fn receive(
                 recv: Option<tokio::sync::oneshot::Receiver<Option<String>>>,
             ) -> Option<String> {
@@ -920,7 +781,7 @@ impl Shell {
                 s.bring(Panel::Notes, cx);
                 s.places.arriving = None;
                 s.places.books.menu = false;
-                if let Some(d) = &mut s.places.books.doc {
+                if let Some(d) = &mut s.places.books.note.doc {
                     let at = d.body.len();
                     if !d.change(at..at, &format!("\n{body}"), false) {
                         return s.notice("This note is too long", cx);
@@ -934,309 +795,28 @@ impl Shell {
             });
         }));
     }
-    fn reference(&mut self, target: &str, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = target.strip_prefix("note:") {
-            self.read_note(Call::Get { id: id.into() }, w, cx)
-        } else if let Some(id) = target
-            .strip_prefix("workspace:")
-            .and_then(p::WorkspaceId::parse)
-        {
-            if self.store.state.places.active.iter().any(|r| r.id == id) {
-                self.show_panel(None, cx);
-                self.enter_workspace(id, w, cx)
-            }
-        } else if let Some(id) = target.strip_prefix("task:").and_then(ResourceId::parse) {
-            self.open_pin(id, w, cx)
-        } else if let Some(id) = target.strip_prefix("page:").and_then(p::CardId::parse) {
-            if self.card(id).is_some() {
-                self.show_panel(None, cx);
-                self.open_card(id, w, cx)
-            }
-        } else if (target.starts_with("https://") || target.starts_with("http://"))
-            && p::valid_url(target)
-        {
-            self.open_page(target.into(), p::Origin::Field)
-        }
-    }
-
-    fn make_check_task(&mut self, row: usize, title: String, _cx: &mut Context<Self>) {
-        let Some(d) = &self.places.books.doc else {
-            return;
-        };
-        let note = d.summary.id.clone();
-        let before = d.body.slice_line(row).to_string();
-        let id = ResourceId::generate();
-        let task = p::Task {
-            id,
-            title: title.clone(),
-            notes: String::new(),
-            due: Some(self.today()),
-            due_time: None,
-            deadline: None,
-            repeat: None,
-            project: None,
-            plan: Default::default(),
-            context: p::TaskContext {
-                owner: p::Owner::Person,
-                workspace: self.workspace(),
-                cards: vec![],
-                source: None,
-                watch: None,
-            },
-            state: p::TaskState::Ready,
-            run: false,
-            review: false,
-        };
-        self.then(
-            Ask::Planner(
-                self.store.state.revision,
-                p::PlannerEdit::Add(vec![task], None),
-            ),
-            move |s, saved, _, cx| {
-                if saved.is_some()
-                    && let Some(d) = &mut s.places.books.doc
-                    && d.summary.id == note
-                    && row < d.body.lines_len()
-                    && d.body.slice_line(row) == before.as_str()
-                {
-                    let range = d.body.line_start_offset(row)..d.body.line_end_offset(row);
-                    if d.change(
-                        range,
-                        &format!("- [ ] [{}](task:{id})", literal(&title)),
-                        false,
-                    ) {
-                        s.save_note(cx)
-                    }
-                    cx.notify();
-                }
-            },
-        );
-    }
-}
-fn literal(line: &str) -> String {
-    let mut out = String::new();
-    for c in line.chars() {
-        if c.is_ascii_punctuation() {
-            out.push('\\')
-        }
-        out.push(c)
-    }
-    out
 }
 
+/// The open note, for a run that looks whether it is the launcher's too.
+#[cfg(feature = "measure")]
 impl Shell {
-    /// A picture, a page or a line, that has no words to write in.
-    fn stands_alone(&self, row: usize) -> bool {
-        let Some(d) = &self.places.books.doc else {
-            return false;
-        };
-        if d.fence(row) {
-            return true;
-        }
-        if d.in_code(row) {
-            return false;
-        }
-        // A picture is a very long line, so only its beginning is read.
-        let line = d.body.slice_line(row);
-        let start: String = line.chars().take(4096).collect();
-        (start.starts_with("![") && start.contains("](data:image/"))
-            || start.trim_end() == "---"
-            || words::rule(&start)
-            || self.lone_page(&start).is_some()
+    pub fn note_seen(&self) -> Option<String> {
+        self.places.books.note.body()
     }
 
-    /// A copied picture goes under the line one writes on.
-    fn paste_picture(
-        &mut self,
-        item: &gpui::ClipboardItem,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let picture = item.entries().iter().find_map(|entry| match entry {
-            gpui::ClipboardEntry::Image(picture) => Some(picture.bytes.clone()),
-            _ => None,
-        });
-        let Some(bytes) = picture else { return };
-        let Some(d) = &self.places.books.doc else {
-            return;
-        };
-        let note = d.summary.id.clone();
-        let small = cx.background_executor().spawn(async move {
-            use base64::Engine as _;
-            let bytes = crate::media::small_jpeg(&bytes)?;
-            Some(base64::engine::general_purpose::STANDARD.encode(bytes))
-        });
-        self.places.books.clip = Some(cx.spawn_in(w, async move |weak, cx| {
-            let small = small.await;
-            let _ = weak.update_in(cx, |s, w, cx| {
-                let Some(data) = small else {
-                    return s.notice("Couldn’t read this picture", cx);
-                };
-                let doc = s.places.books.doc.as_mut();
-                // A new note has got its file meanwhile.
-                let Some(d) = doc.filter(|d| d.summary.id == note || note.is_empty()) else {
-                    return;
-                };
-                let row = d.row.min(d.body.lines_len() - 1);
-                let at = d.body.line_end_offset(row);
-                let bare = d.body.line_len(row) == 0;
-                let line = format!("![Picture](data:image/jpeg;base64,{data})\n");
-                let line = if bare { line } else { format!("\n{line}") };
-                if !d.change(at..at, &line, false) {
-                    return s.notice("This note has no more room for pictures", cx);
-                }
-                s.paragraph(row + 2 - usize::from(bare), 0, w, cx);
-                s.save_note(cx);
-            });
-        }));
-    }
-
-    fn step_paragraph(&mut self, back: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let at = self.caret(cx);
-        let doc = self.places.books.doc.as_mut();
-        if let Some((row, cell, at)) = doc.and_then(|d| d.step(back, at)) {
-            self.write_in(row, cell, at..at, false, w, cx);
-            self.save_note(cx);
-        }
-    }
-
-    /// What the menu at the caret offers: kinds of lines behind a slash, or
-    /// things to mention behind an @.
-    fn note_offers(&self, cx: &gpui::App) -> Option<(bool, Vec<Offer>)> {
-        let d = self.places.books.doc.as_ref()?;
-        let field = d.input.as_ref()?.0.read(cx);
-        let raw = d.writing.words.text();
-        let at = field.cursor();
-        if d.in_code(d.row) || field.is_composing() || !field.selected_range().is_empty() {
-            return None;
-        }
-        if let Some(query) = commands::slash(raw, at) {
-            let blocks = commands::matching(query).into_iter();
-            let blocks = blocks.filter(|(_, mark)| d.writing.cell.is_none() || mark.is_empty());
-            let items: Vec<_> = blocks
-                .map(|(name, mark)| (gpui::SharedString::from(name), "", mark.to_owned()))
-                .collect();
-            return (!items.is_empty()).then_some((false, items));
-        }
-        let before = raw.get(..at)?.strip_suffix('@')?;
-        if before.ends_with(|c: char| c.is_alphanumeric()) {
-            return None;
-        }
-        let items = self.pieces();
-        (!items.is_empty()).then_some((true, items))
-    }
-
-    fn slash_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some((mention, mut items)) = self.note_offers(cx) else {
-            return false;
-        };
-        let Some(d) = &mut self.places.books.doc else {
-            return false;
-        };
-        let choice = d.choice % items.len();
-        match key {
-            "enter" | "tab" => {
-                let mark = items.swap_remove(choice).2;
-                if mention {
-                    self.insert_piece(&mark, w, cx)
-                } else {
-                    self.apply_block(&mark, true, w, cx)
-                }
-            }
-            _ => {
-                let step = if key == "down" { 1 } else { items.len() - 1 };
-                d.choice = (choice + step) % items.len();
-                d.choices.scroll_to_item(d.choice);
-                cx.notify()
-            }
-        }
-        true
-    }
-
-    /// Keys that stand for a form. True where one was taken.
-    fn paragraph_key(
-        &mut self,
-        event: &gpui::KeyDownEvent,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        // Capture listeners still run when GPUI bypasses bindings for
-        // character input. Polish AltGr+Z must reach the editor as ż.
-        if cfg!(windows) && event.prefer_character_input {
-            return false;
-        }
-        let k = &event.keystroke;
-        let doc = self.places.books.doc.as_ref();
-        if doc.is_none_or(|d| d.linking.is_some()) || !k.modifiers.secondary(cx) {
-            return false;
-        }
-        use words::Face;
-        match (k.key.as_str(), k.modifiers.shift, k.modifiers.alt) {
-            ("y", false, false) | ("z", true, false) => self.step_paragraph(false, w, cx),
-            ("z", false, false) => self.step_paragraph(true, w, cx),
-            ("b", false, false) => self.toggle_face(Face::Bold, w, cx),
-            ("i", false, false) => self.toggle_face(Face::Italic, w, cx),
-            ("x", true, false) => self.toggle_face(Face::Strike, w, cx),
-            ("e" | "`", false, false) => self.toggle_face(Face::Code, w, cx),
-            ("k", false, false) => self.ask_link(w, cx),
-            _ => match commands::shortcut(k) {
-                Some(mark) => self.apply_block(mark, false, w, cx),
-                None => return false,
-            },
-        }
-        true
-    }
-
-    fn pieces(&self) -> Vec<Offer> {
-        let mut pieces = vec![];
-        let mut push = |label: &str, kind: &'static str, id: String| {
-            let title = literal(label);
-            let mark = if kind == "image" { "!" } else { "" };
-            pieces.push((
-                gpui::SharedString::from(label.to_owned()),
-                kind,
-                format!("{mark}[{title}]({kind}:{id}) "),
-            ));
-        };
-        for c in self
-            .cards()
-            .iter()
-            .filter(|c| matches!(c.kind, p::CardKind::Page(_) | p::CardKind::Image(_)))
-            .take(4)
-        {
-            push(
-                &c.title,
-                if matches!(c.kind, p::CardKind::Image(_)) {
-                    "image"
-                } else {
-                    "page"
-                },
-                c.id.to_string(),
-            );
-        }
-        for r in self.places.books.items.iter().take(4) {
-            push(&r.title, "note", r.id.clone());
-        }
-        for t in self.places.tasks.tasks.iter().take(4) {
-            push(&t.title, "task", t.id.to_string());
-        }
-        for r in self.store.state.places.active.iter().take(4) {
-            push(&r.name, "workspace", r.id.to_string());
-        }
-        pieces
-    }
-    fn insert_piece(&mut self, mark: &str, w: &mut Window, cx: &mut Context<Self>) {
-        let at = self.caret(cx);
-        let Some(d) = &mut self.places.books.doc else {
-            return;
-        };
-        d.caret = at;
-        let typed = d.writing.words.text().get(..at);
-        if typed.is_some_and(|t| t.ends_with('@')) {
-            self.insert_source(at - 1..at, mark, w, cx)
+    /// Writes at the end of the open note as somebody at its keys.
+    pub fn note_typed(&mut self, words: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let doc = self.places.books.note.doc.as_ref();
+        let last = doc.map_or(0, |d| d.body.lines_len() - 1);
+        self.paragraph(last, usize::MAX, w, cx);
+        let doc = self.places.books.note.doc.as_ref();
+        let input = doc.and_then(|d| Some(d.input.as_ref()?.0.clone()));
+        if let Some(input) = input {
+            input.update(cx, |input, cx| input.insert(words.to_owned(), w, cx));
         }
     }
 }
+
 #[cfg(feature = "measure")]
 pub(in crate::shell) fn cost() -> anyhow::Result<()> {
     use crate::shell::{bench, measure};
@@ -1253,8 +833,8 @@ pub(in crate::shell) fn cost() -> anyhow::Result<()> {
             s.read_note(command(body), w, cx);
         })?;
         b.settle(
-            |s| s.places.books.error.is_none(),
-            |s| s.places.books.doc.is_some(),
+            |s| s.places.books.note.error.is_none(),
+            |s| s.places.books.note.doc.is_some(),
         )?;
         let draw = |b: &mut bench::Bench| {
             b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))
@@ -1268,7 +848,7 @@ pub(in crate::shell) fn cost() -> anyhow::Result<()> {
             for i in 0..130 {
                 let start = std::time::Instant::now();
                 b.update(|s, w, cx| {
-                    let d = s.places.books.doc.as_ref().unwrap();
+                    let d = s.places.books.note.doc.as_ref().unwrap();
                     if typing {
                         let input = d.input.as_ref().unwrap().0.clone();
                         input.update(cx, |v, cx| v.insert("a", w, cx));
@@ -1289,14 +869,15 @@ pub(in crate::shell) fn cost() -> anyhow::Result<()> {
                 measure::stats(times)?
             );
             b.settle(
-                |s| s.places.books.error.is_none(),
-                |s| s.places.books.saving.is_none(),
+                |s| s.places.books.note.error.is_none(),
+                |s| s.places.books.note.saving.is_none(),
             )?;
         }
         anyhow::ensure!(
             b.read(|s| s
                 .places
                 .books
+                .note
                 .doc
                 .as_ref()
                 .unwrap()
@@ -1311,7 +892,7 @@ pub(in crate::shell) fn cost() -> anyhow::Result<()> {
 
 impl Books {
     pub(super) fn current_note(&self) -> Option<ResourceId> {
-        ResourceId::parse(&self.doc.as_ref()?.summary.id)
+        self.note.id()
     }
     pub(super) fn focused_editor(
         &self,
@@ -1319,7 +900,7 @@ impl Books {
         cx: &gpui::App,
     ) -> Option<crate::shell::voice::Editor> {
         use gpui::Focusable as _;
-        let input = &self.doc.as_ref()?.input.as_ref()?.0;
+        let input = &self.note.doc.as_ref()?.input.as_ref()?.0;
         input
             .read(cx)
             .focus_handle(cx)
@@ -1336,6 +917,7 @@ impl super::PlacesState {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) fn shows_text(&self, text: &str) -> bool {
         self.books
+            .note
             .doc
             .as_ref()
             .is_some_and(|d| d.input.is_some() && d.body == text)
@@ -1354,7 +936,7 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(d) = &mut self.places.books.doc {
+        if let Some(d) = &mut self.places.books.note.doc {
             let row = d.row;
             d.writing.before.clear();
             d.writing.words = Default::default();
@@ -1420,7 +1002,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.paragraph(row, 0, w, cx);
-        let doc = self.places.books.doc.as_ref();
+        let doc = self.places.books.note.doc.as_ref();
         if let Some((field, _)) = doc.and_then(|d| d.input.as_ref()) {
             let set = |f: &mut TextareaState, cx: &mut Context<TextareaState>| {
                 f.set_selected_range(range, cx)
@@ -1430,10 +1012,10 @@ impl Shell {
     }
     pub(in crate::shell) fn notes_fail(&mut self, cx: &mut Context<Self>) {
         let b = &mut self.places.books;
-        if let Some(d) = &mut b.doc {
+        if let Some(d) = &mut b.note.doc {
             d.dirty = true;
         }
-        b.error = Some("The last changes aren’t saved yet.");
+        b.note.error = Some("The last changes aren’t saved yet.");
         cx.notify()
     }
 }
@@ -1451,11 +1033,11 @@ mod tests {
                 s.read_note(command(String::new()), w, cx);
             })?;
             b.settle(
-                |s| s.places.books.error.is_none(),
-                |s| s.places.books.doc.is_some(),
+                |s| s.places.books.note.error.is_none(),
+                |s| s.places.books.note.doc.is_some(),
             )?;
             b.update(|s, w, cx| {
-                let d = s.places.books.doc.as_mut().unwrap();
+                let d = s.places.books.note.doc.as_mut().unwrap();
                 d.change(0..0, "keep", true);
                 s.paragraph(0, 4, w, cx);
                 for (keys, character, expected) in
@@ -1468,7 +1050,7 @@ mod tests {
                     };
                     s.paragraph_key(&event, w, cx);
                     assert_eq!(
-                        s.places.books.doc.as_ref().unwrap().body.to_string(),
+                        s.places.books.note.doc.as_ref().unwrap().body.to_string(),
                         expected
                     );
                 }
@@ -1497,8 +1079,8 @@ mod tests {
                 s.read_note(command(start.into()), w, cx);
             })?;
             b.settle(
-                |s| s.places.books.error.is_none(),
-                |s| s.places.books.doc.is_some(),
+                |s| s.places.books.note.error.is_none(),
+                |s| s.places.books.note.doc.is_some(),
             )?;
             b.update(|s, w, cx| s.paragraph(0, 0, w, cx))?;
             for (n, (does, body, line)) in steps.iter().enumerate() {
@@ -1518,7 +1100,7 @@ mod tests {
                 } else {
                     for c in does.chars() {
                         b.update(|s, w, cx| {
-                            let field = s.places.books.doc.as_ref().unwrap();
+                            let field = s.places.books.note.doc.as_ref().unwrap();
                             let field = field.input.as_ref().unwrap().0.clone();
                             field.update(cx, |f, cx| {
                                 f.replace_text_in_range(None, &c.to_string(), w, cx)
@@ -1528,7 +1110,7 @@ mod tests {
                     }
                 }
                 b.update(|s, _, cx| {
-                    let d = s.places.books.doc.as_ref().unwrap();
+                    let d = s.places.books.note.doc.as_ref().unwrap();
                     let field = d.input.as_ref().unwrap().0.read(cx);
                     let mut shown = field.value().to_string();
                     shown.insert(field.cursor(), '|');
@@ -1578,8 +1160,8 @@ mod tests {
                 s.read_note(command("# **one**".into()), w, cx);
             })?;
             b.settle(
-                |s| s.places.books.error.is_none(),
-                |s| s.places.books.doc.is_some(),
+                |s| s.places.books.note.error.is_none(),
+                |s| s.places.books.note.doc.is_some(),
             )?;
             b.update(|s, w, cx| s.paragraph(0, usize::MAX, w, cx))?;
             for (composed, text, body, shown) in [
@@ -1588,7 +1170,7 @@ mod tests {
                 (false, "你好", "# **one你好**", "one你好"),
             ] {
                 b.update(|s, w, cx| {
-                    let field = s.places.books.doc.as_ref().unwrap();
+                    let field = s.places.books.note.doc.as_ref().unwrap();
                     let field = field.input.as_ref().unwrap().0.clone();
                     field.update(cx, |f, cx| match composed {
                         true => f.replace_and_mark_text_in_range(None, text, None, w, cx),
@@ -1597,7 +1179,7 @@ mod tests {
                 })?;
                 b.cx.run_until_parked();
                 b.update(|s, _, cx| {
-                    let d = s.places.books.doc.as_ref().unwrap();
+                    let d = s.places.books.note.doc.as_ref().unwrap();
                     let field = d.input.as_ref().unwrap().0.read(cx);
                     assert_eq!(
                         (d.body.to_string().as_str(), field.value().as_ref()),
@@ -1722,13 +1304,13 @@ mod tests {
                 s.read_note(command(String::new()), w, cx);
             })?;
             b.settle(
-                |s| s.places.books.error.is_none(),
-                |s| s.places.books.doc.is_some(),
+                |s| s.places.books.note.error.is_none(),
+                |s| s.places.books.note.doc.is_some(),
             )?;
             press(b, "a")?;
             press(b, "b")?;
             b.update(|s, w, cx| {
-                let d = s.places.books.doc.as_mut().unwrap();
+                let d = s.places.books.note.doc.as_mut().unwrap();
                 assert_eq!(d.undo.len(), 1);
                 // Start a separate typing group without sleeping through the timeout.
                 d.group = None;
@@ -1737,7 +1319,7 @@ mod tests {
                 });
             })?;
             b.update(|s, w, cx| {
-                let d = s.places.books.doc.as_ref().unwrap();
+                let d = s.places.books.note.doc.as_ref().unwrap();
                 assert_eq!(d.body.to_string(), "ab");
                 d.input.as_ref().unwrap().0.update(cx, |field, cx| {
                     assert!(field.is_composing());
@@ -1745,7 +1327,7 @@ mod tests {
                 });
             })?;
             b.read(|s| {
-                let d = s.places.books.doc.as_ref().unwrap();
+                let d = s.places.books.note.doc.as_ref().unwrap();
                 assert_eq!(d.body.to_string(), "ab漢字");
                 assert_eq!(d.undo.len(), 2);
             });
@@ -1817,7 +1399,7 @@ mod tests {
             ] {
                 press(b, key)?;
                 b.update(|s, _, cx| {
-                    let d = s.places.books.doc.as_ref().unwrap();
+                    let d = s.places.books.note.doc.as_ref().unwrap();
                     assert_eq!(d.body.to_string(), body);
                     assert_eq!(d.input.as_ref().unwrap().0.read(cx).value().as_ref(), line);
                     assert_eq!(d.undo.len(), steps);
@@ -1857,7 +1439,7 @@ mod tests {
             b.cx.run_until_parked();
             b.cx.advance_clock(std::time::Duration::from_secs(1));
             b.settle(
-                |s| s.places.books.error.is_none(),
+                |s| s.places.books.note.error.is_none(),
                 // Beside a page the notes stand first, so none is opened.
                 |s| s.places.books.loaded && !s.places.books.items.is_empty(),
             )?;
@@ -1879,14 +1461,57 @@ mod tests {
             b.cx.run_until_parked();
             b.update(|s, w, cx| s.open_card(id, w, cx))?;
             b.settle(
-                |s| s.places.books.error.is_none(),
-                |s| s.places.books.doc.is_some(),
+                |s| s.places.books.note.error.is_none(),
+                |s| s.places.books.note.doc.is_some(),
             )?;
             assert_eq!(
-                b.read(|s| s.places.books.doc.as_ref().unwrap().body.to_string()),
+                b.read(|s| s.places.books.note.doc.as_ref().unwrap().body.to_string()),
                 "# Proof\n\ntwo"
             );
             Ok(())
+        })
+    }
+
+    /// Our own writing doesn't count as a change of the folder, so whoever has
+    /// the note open too has to be told.
+    #[test]
+    fn a_note_written_in_somewhere_else_is_read_again() -> anyhow::Result<()> {
+        use crate::shell::bench;
+        let body = |s: &Shell| {
+            let doc = s.places.books.note.doc.as_ref();
+            doc.map(|d| d.body.to_string()).unwrap_or_default()
+        };
+        bench::run(|b| {
+            b.update(|s, w, cx| {
+                s.show_panel(Some(Panel::Notes), cx);
+                s.read_note(command("# Boat\n\nrope".into()), w, cx);
+            })?;
+            b.settle(
+                |s| s.places.books.note.error.is_none(),
+                |s| s.places.books.note.doc.is_some() && s.places.books.loaded,
+            )?;
+            // As the launcher keeps it.
+            let kept = b.update(|s, _, _| {
+                let known = &s.places.books.note.doc.as_ref().unwrap().summary;
+                s.store.link.book(Book::Call(Call::Write {
+                    request_id: ResourceId::generate().to_string(),
+                    id: known.id.clone(),
+                    base_revision: known.revision.clone(),
+                    markdown: "# Boat\n\nrope and oars".into(),
+                    settle: true,
+                }))
+            })?;
+            let kept = std::rc::Rc::new(std::cell::RefCell::new(Some(kept)));
+            b.update(move |_, _, cx| {
+                cx.spawn(async move |_, cx| {
+                    let kept = kept.borrow_mut().take().unwrap();
+                    if let Ok(Reply::Applied { summary, .. }) = kept.await {
+                        cx.update(|cx| cx.set_global(Written(summary)));
+                    }
+                })
+                .detach()
+            })?;
+            b.settle(|_| true, |s| body(s).ends_with("rope and oars"))
         })
     }
 

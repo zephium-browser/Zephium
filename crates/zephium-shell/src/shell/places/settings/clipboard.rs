@@ -87,7 +87,7 @@ impl Shell {
             .when(blocked, |el| {
                 el.child(
                     Button::new("clipboard-allow", "Allow it there")
-                        .on_press(|_, _| zephium_system::open_allows(Allows::Clipboard)),
+                        .on_press(|_, _| crate::outside::open_allows(Allows::Clipboard)),
                 )
             })
             .child(switch);
@@ -197,7 +197,7 @@ impl Shell {
             } else {
                 row.control(
                     Button::new("clipboard-keys", "Allow it there")
-                        .on_press(|_, _| zephium_system::open_allows(Allows::Keys)),
+                        .on_press(|_, _| crate::outside::open_allows(Allows::Keys)),
                 )
             };
             rows.push((

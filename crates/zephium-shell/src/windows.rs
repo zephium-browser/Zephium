@@ -27,6 +27,7 @@ struct State {
     pending: std::collections::VecDeque<links::Delivery>,
     /// What the launcher was asked for while no window was open.
     deeds: Vec<zephium_shell::launcher::Deed>,
+    launcher: Option<zephium_shell::launcher::Panel>,
 }
 type Draft = zephium_ui::parts::inline::Rope;
 
@@ -333,6 +334,7 @@ impl Desktop {
             link_ready: Default::default(),
             pending: Default::default(),
             deeds: Vec::new(),
+            launcher: None,
         })));
         desktop.share_clipboard(clipboard, cx);
         // The fresh run keeps its directory and the warm run owns it. Use
@@ -1531,12 +1533,14 @@ impl Desktop {
         }
         self.begin_shutdown();
         self.collect_pending(cx);
+        let written = self.finish_launcher(cx);
         let mut state = self.0.borrow_mut();
         let pending = std::mem::take(&mut state.pending);
         let Some(session) = state.session.as_mut() else {
             return Closing::new(std::future::ready(false));
         };
         let mut saves = session.saves.clone();
+        saves.extend(written);
         let mut rows = Vec::new();
         for link in session.windows.iter().filter(|link| !link.private) {
             let (writer, row, save) = link.save(cx, None);
@@ -1596,8 +1600,10 @@ impl Desktop {
             println!("DRAIN");
         }
         self.collect_pending(cx);
+        let written = self.finish_launcher(cx);
         let mut state = self.0.borrow_mut();
         let mut session = state.session.take()?;
+        session.saves.extend(written);
         session.clean &= progress.check(settled);
         let pending = std::mem::take(&mut state.pending);
         for p in &session.profiles {
@@ -2464,6 +2470,7 @@ fn quit_keeps_the_foreground_executor_available_for_the_browser_reply() {
         link_ready: Default::default(),
         pending: Default::default(),
         deeds: Vec::new(),
+        launcher: None,
     })));
     let waiting = Rc::new(Cell::new(true));
     let views = zephium_host::cards::ViewConstruction::current();

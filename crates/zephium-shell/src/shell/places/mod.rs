@@ -51,7 +51,7 @@ pub(super) async fn load<T, F: Future<Output = Result<T, crate::model::Error>>>(
 
 pub(super) mod bell;
 mod bookmarks;
-pub(super) mod books;
+pub(crate) mod books;
 mod downloads;
 pub(super) mod everyday;
 pub(super) mod extensions;
@@ -68,7 +68,7 @@ mod passwords;
 pub(super) mod people;
 mod person;
 mod plan;
-pub(super) mod planner;
+pub(crate) mod planner;
 pub(super) mod settings;
 mod settings_owned;
 mod start;
@@ -927,14 +927,14 @@ impl Shell {
     }
 }
 
-/// Something a button does to the shell.
-fn act(
-    cx: &Context<Shell>,
-    f: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+/// Something a button does to who draws it.
+fn act<T: 'static>(
+    cx: &Context<T>,
+    f: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) -> impl Fn(&mut Window, &mut gpui::App) + 'static {
-    let shell = cx.entity().downgrade();
+    let this = cx.weak_entity();
     move |window, cx| {
-        let _ = shell.update(cx, |this, cx| f(this, window, cx));
+        let _ = this.update(cx, |this, cx| f(this, window, cx));
     }
 }
 
