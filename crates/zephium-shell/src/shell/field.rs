@@ -24,6 +24,7 @@ use zephium_ui::sign::Sign;
 use zephium_ui::tokens::motion;
 
 use super::search::Mode;
+use super::typing::Lands;
 use super::{Place, SearchAsked, Shell};
 use crate::model::{CardId, CardKind, Origin, ResourceId, WorkspaceId};
 
@@ -618,27 +619,35 @@ impl Shell {
         cx.notify();
     }
 
-    /// Writing on the canvas writes in the chosen note, else in the field.
-    pub(super) fn type_on_canvas(
+    /// A key that reached the window from the canvas. A number may answer
+    /// what a chosen session asks; else the key is free to write, and the
+    /// system's text input brings what it writes.
+    pub(super) fn canvas_key(
         &mut self,
         key: &gpui::Keystroke,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let m = key.modifiers;
-        let Some(text) = key.key_char.clone().filter(|t| {
-            !t.trim().is_empty()
-                && !t.chars().any(char::is_control)
-                && !(m.platform || m.control || m.alt || m.function)
-        }) else {
-            return false;
-        };
         if self.place != Place::Canvas || !self.canvas.read(cx).focus_handle(cx).is_focused(window)
         {
             return false;
         }
-        if self.session_key(&text, window, cx) {
+        let plain = !(key.modifiers.platform || key.modifiers.control || key.modifiers.alt);
+        if plain
+            && let Some(text) = &key.key_char
+            && self.session_answers(text, cx)
+        {
             return true;
+        }
+        self.typing.taken = false;
+        false
+    }
+
+    /// Writing on the canvas writes in what is chosen there, else in the
+    /// field.
+    pub(super) fn canvas_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Lands {
+        if let Some(said) = self.session_writing(window, cx) {
+            return Lands::Lines(said);
         }
         let chosen = self.canvas.read(cx).selection.focus.map(CardId::from);
         // Nor in a note of the workspace they are leaving.
@@ -647,17 +656,14 @@ impl Shell {
             .and_then(|id| self.notes.get(&id))
             .map(|v| v.0.clone())
         {
-            note.update(cx, |n, cx| n.write(text, window, cx));
-            return true;
+            return note.update(cx, |note, cx| note.writing(window, cx));
         }
         // Typing on the canvas starts afresh; a draft there is replaced.
         self.new_field(window, cx);
-        self.field.input.update(cx, |s, cx| {
-            s.set_value(text, window, cx);
-        });
+        let field = self.field.input.clone();
+        field.update(cx, |s, cx| s.set_value("", window, cx));
         self.save_field(cx);
-        self.suggest(cx);
-        true
+        Lands::Line(field)
     }
 
     pub(super) fn suggest(&mut self, cx: &mut Context<Self>) {

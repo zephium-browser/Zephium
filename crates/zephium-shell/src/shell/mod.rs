@@ -55,6 +55,7 @@ mod switcher;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod typing;
 mod view;
 mod watch;
 
@@ -495,6 +496,7 @@ pub struct Shell {
     downloads_place: downloads::DownloadsPlace,
     notices: notices::Notices,
     heard: heard::Heard,
+    typing: typing::Typing,
     flow_layer: Entity<flow::FlowLayer>,
     answer_layer: Entity<answer::AnswerLayer>,
     session_layer: Entity<sessions::SessionLayer>,
@@ -817,6 +819,7 @@ impl Shell {
             },
         ));
         let empty = store.state.canvas.cards.is_empty();
+        let typing = typing::Typing::new(canvas.read(cx).focus_handle(cx));
         let mut shell = Self {
             hiding: None,
             services: Default::default(),
@@ -892,6 +895,7 @@ impl Shell {
             downloads_place: Default::default(),
             notices: Default::default(),
             heard: Default::default(),
+            typing,
             flow_layer,
             answer_layer,
             session_layer,

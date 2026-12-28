@@ -22,6 +22,7 @@ use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 use super::hands::At;
 use super::{act, Panel};
 use crate::model::{Intent, Open, Origin};
+use crate::shell::typing::From;
 use crate::shell::{Place, Shell};
 
 /// Long enough to read and to reach.
@@ -514,6 +515,32 @@ impl Shell {
         }
     }
 
+    /// The start screen's trial or a list of pages, whichever stands, takes
+    /// what is typed while no line of its own has the keyboard.
+    pub(in crate::shell) fn place_takes_typing(&self) -> Option<(gpui::FocusHandle, From)> {
+        let focus = self.places.hands.middle.focus.clone()?;
+        if self.starting() {
+            return self.at_the_field().then_some((focus, From::Trial));
+        }
+        let list = matches!(
+            self.places.open,
+            Some(Panel::History | Panel::Bookmarks | Panel::Downloads)
+        );
+        (list && !self.everyday.sure).then_some((focus, From::List))
+    }
+
+    /// The search line, as the first letter typed at a list reaches it.
+    pub(in crate::shell) fn list_writing(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<InputState>> {
+        let line = self.places.hands.middle.line.as_ref()?.0.clone();
+        self.focus_line(At::Middle, window, cx);
+        self.everyday.at = None;
+        Some(line)
+    }
+
     /// The list's keys, when nothing is being written.
     pub(super) fn list_key(
         &mut self,
@@ -564,19 +591,11 @@ impl Shell {
                     _ => return,
                 }
             }
-            _ if !k.modifiers.modified() && k.key_char.is_some() => {
-                // Letters belong to the search line, wherever the cursor is.
-                if let (Some(line), Some(typed)) = (
-                    self.places.hands.middle.line.as_ref().map(|l| l.0.clone()),
-                    k.key_char.clone(),
-                ) {
-                    self.focus_line(At::Middle, window, cx);
-                    self.everyday.at = None;
-                    line.update(cx, |line, cx| {
-                        let words = format!("{}{typed}", line.value());
-                        line.set_value(words, window, cx);
-                    });
-                }
+            // Letters belong to the search line, wherever the cursor is: the
+            // system's text input brings them there.
+            _ if !(k.modifiers.platform || k.modifiers.control) => {
+                self.typing.taken = false;
+                return;
             }
             _ => return,
         }
