@@ -104,7 +104,7 @@ impl Shell {
         )
     }
 
-    pub(super) fn wear_theme(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn wear_theme(&mut self, cx: &mut Context<Self>) {
         let (book, id) = self.library();
         let large = zephium_ui::theme::platform(cx).large_text;
         if put_on(book.worn(&id, large), cx) {
