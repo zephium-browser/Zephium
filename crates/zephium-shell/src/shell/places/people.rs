@@ -257,6 +257,29 @@ impl Shell {
                 self.profile_row(n, p, view, cx),
             ));
         }
+        for (i, rule) in view.links.iter().enumerate() {
+            use zephium_host::profiles::LinkSource;
+            let Some(profile) = view.profiles.iter().find(|p| p.id == rule.profile) else {
+                continue;
+            };
+            let title = match &rule.source {
+                LinkSource::Site(site) => format!("Links to {site}"),
+                LinkSource::App { name, .. } => format!("Links from {name}"),
+            };
+            let rule = rule.clone();
+            rows.push((
+                format!("profile links {} {title}", profile.name),
+                SettingRow::new(("link-rule", i), title)
+                    .about(format!("Open in {} on this computer", profile.name))
+                    .control(Button::new(("forget-link", i), "Forget").on_press(act(
+                        cx,
+                        move |s, _, cx| {
+                            s.browse(Wish::Profiles(ProfileAsk::ForgetLink(rule.clone())), cx)
+                        },
+                    )))
+                    .into_any_element(),
+            ));
+        }
         rows
     }
 

@@ -250,7 +250,15 @@ fn main() -> Result<()> {
     let application = gpui_platform::application().with_assets(zephium_ui::Assets);
     let links = send.clone();
     application.on_open_urls(move |urls| {
-        let _ = links.try_send(zephium_host::launch::open(urls));
+        let request = zephium_host::launch::open(urls);
+        #[cfg(target_os = "macos")]
+        let request = match (request, link_sender()) {
+            (Request::Show(v), Some(app)) if !v.is_empty() => Request::FromApp(v, app),
+            (other, _) => other,
+        };
+        if links.try_send(request).is_err() {
+            eprintln!("Couldn’t accept more links.")
+        }
     });
     let reopen = send.clone();
     application.on_reopen(move |_| {
@@ -783,7 +791,35 @@ impl Render for App {
 
 gpui::actions!(application, [ShowWindow, MakeDefault, ShowLogs]);
 
+#[cfg(target_os = "macos")]
+fn link_sender() -> Option<zephium_host::profiles::LinkSource> {
+    use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
+    let event =
+        objc2_foundation::NSAppleEventManager::sharedAppleEventManager().currentAppleEvent()?;
+    // SAFETY: public NSAppleEventDescriptor selectors. AEEventID and
+    // AEKeyword are UInt32. keySenderPIDAttr is a read-only event attribute.
+    let sender: Option<objc2::rc::Retained<objc2_foundation::NSAppleEventDescriptor>> = unsafe {
+        let kind: u32 = objc2::msg_send![&*event, eventID];
+        if kind != u32::from_be_bytes(*b"GURL") {
+            return None;
+        }
+        objc2::msg_send![&*event,attributeDescriptorForKeyword:u32::from_be_bytes(*b"spid")]
+    };
+    let pid = sender?.int32Value();
+    if pid <= 0 || pid as u32 == std::process::id() {
+        return None;
+    }
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+    if app.activationPolicy() != NSApplicationActivationPolicy::Regular {
+        return None;
+    }
+    let bundle = app.bundleIdentifier()?.to_string();
+    let name = app.localizedName()?.to_string();
+    Some(zephium_host::profiles::LinkSource::App { bundle, name })
+}
+
 fn install_actions(cx: &mut gpui::App, send: async_channel::Sender<Request>, temporary: bool) {
+    Shell::install_links(send.clone(), cx);
     use gpui::MenuItem;
     use zephium_shell::actions::{
         CloseProfile, CloseWindow, NewWindow, OpenProfile, PrivateWindow, ProfileWindow,

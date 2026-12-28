@@ -85,6 +85,13 @@ pub enum Request {
     /// Closes everything this profile has open, so it can be removed.
     CloseProfile(Option<u64>, zephium_core::ids::ProfileId),
     Show(Vec<Target>),
+    FromApp(Vec<Target>, crate::profiles::LinkSource),
+    MoveLink {
+        profile: zephium_core::ids::ProfileId,
+        url: Box<url::Url>,
+        sender: Option<crate::profiles::LinkSource>,
+        opened: tokio::sync::oneshot::Sender<bool>,
+    },
     QuitCheck,
 }
 pub fn open(inputs: Vec<String>) -> Request {
@@ -786,6 +793,9 @@ mod tests {
             "javascript:alert(1)",
             "https://ipc.localhost/",
             "http://user:pass@example.org",
+            "https://user@example.org",
+            "zephium://settings",
+            &format!("https://example.org/{}", "a".repeat(MAX_URL_BYTES)),
             "file://share/doc",
             "file:///tmp/%00",
             "relative.txt",

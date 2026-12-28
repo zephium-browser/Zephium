@@ -19,6 +19,8 @@ const STAYS: Duration = Duration::from_secs(8);
 
 #[derive(Default)]
 pub(super) struct Notices {
+    pub(super) link: Option<super::links::Offer>,
+    pub(super) moving: Option<gpui::Task<()>>,
     pub(super) message: Option<(gpui::SharedString, Sign, gpui::Task<()>)>,
     pub(super) undo_space: Option<crate::model::SpaceId>,
     pub(super) undo_seen: Option<(zephium_host::product::ResourceId, String)>,
@@ -52,6 +54,7 @@ impl Shell {
             cx.background_executor().timer(STAYS).await;
             let _ = this.update(cx, |this, cx| this.quiet(cx));
         });
+        self.notices.link = None;
         self.notices.undo_space = None;
         self.notices.undo_seen = None;
         self.notices.message = Some((message, sign, leaves));
@@ -66,6 +69,7 @@ impl Shell {
     }
 
     pub(super) fn quiet(&mut self, cx: &mut Context<Self>) {
+        self.notices.link = None;
         self.notices.undo_space = None;
         self.notices.undo_seen = None;
         self.notices.message = None;
@@ -85,6 +89,12 @@ impl Shell {
             .notices
             .message
             .as_ref()
+            .filter(|_| {
+                self.notices
+                    .link
+                    .as_ref()
+                    .is_none_or(|offer| self.place.card() == Some(offer.card))
+            })
             .map(|(words, sign, _)| (words.clone(), *sign));
         if unsaved.is_none() && said.is_none() {
             return None;
@@ -121,6 +131,9 @@ impl Shell {
             }))
             .children(said.map(|(words, sign)| {
                 let notice = Notice::new("said", sign, words).width(width);
+                if let Some(offer) = &self.notices.link {
+                    return self.link_actions(notice, offer, cx);
+                }
                 if let Some(id) = self.notices.undo_space {
                     return notice.action(
                         Button::new("space-undo", "Undo")

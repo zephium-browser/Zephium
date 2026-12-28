@@ -63,19 +63,6 @@ impl Shell {
         self.keys_of(id).unwrap_or_default()
     }
 
-    pub fn external(&mut self, target: zephium_host::launch::Target, _cx: &mut Context<Self>) {
-        if self.store.link.sealed() && matches!(target, zephium_host::launch::Target::Page(_)) {
-            return;
-        }
-        self.then(Ask::External(target), |this, done, w, cx| {
-            if let Some(id) = done.and_then(|d| d.card) {
-                this.touch(id);
-                this.open_card(id, w, cx);
-            } else {
-                this.notice("Couldn’t open this item. Try again.", cx)
-            }
-        });
-    }
     /// The profile this window belongs to, once there is more than one.
     pub(crate) fn profile_name(&self) -> Option<String> {
         let profiles = &self.store.state.profiles.value.profiles;

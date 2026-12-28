@@ -1,7 +1,9 @@
 //! Only a fully closed profile can be replaced. Selection records the next
 //! profile to open, never changes an existing engine partition in place.
+mod links;
 use crate::cards::Event;
 use crate::owner::{Owner, Result, STALE};
+pub use links::{LinkRule, LinkSource};
 use std::{
     sync::{Arc, OnceLock, Weak},
     time::{Duration, Instant},
@@ -44,6 +46,8 @@ impl OpenProfiles {
 #[derive(Clone)]
 pub enum ProfileAsk {
     Refresh,
+    RememberLink(LinkSource),
+    ForgetLink(LinkRule),
     /// Profiles that were brought over, taken once by their owner.
     Publish(Arc<std::sync::Mutex<Option<crate::migration::Ready>>>),
     Create(String),
@@ -57,6 +61,8 @@ pub enum ProfileAsk {
 }
 pub struct ProfilesView {
     pub current: ProfileId,
+    pub links: Vec<LinkRule>,
+    pub links_available: bool,
     pub shared: Vec<ProfileId>,
     pub selected: ProfileId,
     pub profiles: Vec<PersistedProfile>,
@@ -106,8 +112,11 @@ fn view(
     let ProfileDeletionLoad::Loaded(pending_removal) = store.pending_profile_deletions() else {
         return Err("Couldn’t check profile cleanup.");
     };
+    let links = links::read_rules(store, &state.profiles);
     Ok(ProfilesView {
         current,
+        links_available: links.is_ok(),
+        links: links.unwrap_or_default(),
         shared: shared
             .get()
             .map(|s| s.profiles().to_vec())
@@ -137,6 +146,9 @@ fn settle(
     if target == id || before.profiles.iter().any(|p| p.id == target) {
         return Err(STALE);
     }
+    // The registry already excludes the removed profile. Retry a failed
+    // rule write with the rest of cleanup, without delaying native erasure.
+    let cleaned = before.links_available && links::write_rules(store, &before.links).is_ok();
     if !row.native_erasure_verified {
         let (engine, events) = native.get().ok_or("Finish opening this profile first.")?;
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -161,6 +173,7 @@ fn settle(
     }
     // Its passwords, and the key to them.
     if !forget(target)
+        || !cleaned
         || store.finalize_profile_deletion(target, Instant::now() + Duration::from_secs(8))
             != ProfileDeletionFinalizeOutcome::Completed
     {
@@ -212,7 +225,13 @@ pub(crate) fn new(
         let open = open.ids.lock().map_err(|_| STALE)?;
         let mut state = read(&store)?;
         if state.profiles != old.profiles
-            && !matches!(ask, ProfileAsk::Refresh | ProfileAsk::Publish(_))
+            && !matches!(
+                ask,
+                ProfileAsk::Refresh
+                    | ProfileAsk::Publish(_)
+                    | ProfileAsk::RememberLink(_)
+                    | ProfileAsk::ForgetLink(_)
+            )
         {
             return Err(STALE);
         }
@@ -252,6 +271,23 @@ pub(crate) fn new(
                 return view(&store, id, &shared).map_err(|_| crate::migration::REGISTERED);
             }
             ProfileAsk::Refresh => return view(&store, id, &shared),
+            ProfileAsk::RememberLink(source) => {
+                index(id)?;
+                links::edit(
+                    &store,
+                    rows,
+                    LinkRule {
+                        source,
+                        profile: id,
+                    },
+                    true,
+                )?;
+                return view(&store, id, &shared);
+            }
+            ProfileAsk::ForgetLink(rule) => {
+                links::edit(&store, rows, rule, false)?;
+                return view(&store, id, &shared);
+            }
             ProfileAsk::Create(value) => {
                 if rows.len() >= MAX_SESSION_PROFILES {
                     return Err("The profile list is full.");
