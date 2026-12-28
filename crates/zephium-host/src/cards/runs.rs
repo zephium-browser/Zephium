@@ -10,6 +10,7 @@ mod reply;
 pub(super) use guest::Guests;
 pub use pages::public_page;
 mod model;
+pub(crate) use model::local_service;
 #[cfg(debug_assertions)]
 pub mod replay;
 

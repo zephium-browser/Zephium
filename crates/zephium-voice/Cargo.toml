@@ -76,7 +76,7 @@ embed_plist = "=1.2.2"
 
 [dependencies]
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
-tokio-tungstenite = "0.30"
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 futures-util = { version = "0.3", features = ["sink"] }
 serde.workspace = true
 serde_json.workspace = true

@@ -18,7 +18,7 @@ path = "src/main.rs"
 measure = ["zephium-host/measure", "zephium-page-surface/measure", "zephium-ui/measure", "dep:mach2", "dep:rusqlite", "gpui/profiler", "gpui/test-support", "gpui_platform/text-system"]
 measure-overlay = ["measure", "dep:serde_json", "zephium-page-surface/measure-overlay"]
 check-app = [
-    "dep:serde", "dep:serde_json",
+    "dep:serde",
     "zephium-page-surface/check-app",
     "zephium-host/watch-check", "zephium-host/migration-check",
     "zephium-search/check-pages",
@@ -36,7 +36,7 @@ rusqlite = { workspace = true, optional = true }
 sys-locale = "=0.3.2"
 jiff = "=0.2.39"
 serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
+serde_json.workspace = true
 gpui.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
 gpui-component.workspace = true
@@ -73,7 +73,6 @@ gpui_platform = { workspace = true, features = ["windows-manifest-provided-by-ho
 windows-version = "0.1"
 
 [dev-dependencies]
-serde_json.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["headless-renderer", "text-system", "font-kit", "runtime_shaders"] }
 

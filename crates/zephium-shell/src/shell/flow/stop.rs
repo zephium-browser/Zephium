@@ -57,6 +57,12 @@ impl Shell {
         if let Some(target) = &s.target {
             sheet = sheet.fact(s.kind.to(), target.clone());
         }
+        if !waits
+            && !manual
+            && let Some(words) = self.spoken_agreement(&s)
+        {
+            sheet = sheet.fact("Say", words);
+        }
         if let Some(site) = &s.always {
             let name = zephium_host::product::site_name(site);
             let shell = cx.entity().downgrade();

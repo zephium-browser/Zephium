@@ -36,6 +36,16 @@ fn client(device: &IMMDevice) -> Result<IAudioClient2, Fault> {
     }
 }
 
+fn endpoint_id(device: &IMMDevice) -> Result<String, Fault> {
+    // SAFETY: GetId allocates a terminated string. Copy it before freeing it.
+    unsafe {
+        let id = device.GetId().map_err(fault)?;
+        let name = id.to_string();
+        CoTaskMemFree(Some(id.0.cast()));
+        name.map_err(|_| Fault::DeviceLost)
+    }
+}
+
 pub(super) fn run(link: &Arc<Link>) -> Result<(), Fault> {
     let _com = Com::enter()?;
     // SAFETY: all interfaces are created and released on this COM worker.
@@ -50,6 +60,8 @@ pub(super) fn run(link: &Arc<Link>) -> Result<(), Fault> {
         let speaker = devices
             .GetDefaultAudioEndpoint(eRender, eCommunications)
             .map_err(|_| Fault::Playback)?;
+        let chosen = (endpoint_id(&mic)?, endpoint_id(&speaker)?);
+        let mut checked = Instant::now();
         let input = client(&mic)?;
         let output = client(&speaker)?;
         let capture: IAudioCaptureClient = input.GetService().map_err(fault)?;
@@ -70,6 +82,18 @@ pub(super) fn run(link: &Arc<Link>) -> Result<(), Fault> {
         output.Start().map_err(fault)?;
         input.Start().map_err(fault)?;
         while link.active() {
+            if checked.elapsed() >= Duration::from_millis(250) {
+                checked = Instant::now();
+                let now = |flow| {
+                    devices
+                        .GetDefaultAudioEndpoint(flow, eCommunications)
+                        .map_err(fault)
+                        .and_then(|d| endpoint_id(&d))
+                };
+                if (now(eCapture)?, now(eRender)?) != chosen {
+                    return Err(Fault::DeviceLost);
+                }
+            }
             if !drain(
                 &capture,
                 |samples| encoder.push(samples, &link.input),
