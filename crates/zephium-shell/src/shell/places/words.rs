@@ -7,7 +7,8 @@ use std::ops::Range;
 use zephium_core::tasks::{Date, Repeat, RepeatFrom, RepeatUnit, TaskPriority};
 
 mod past;
-pub(in crate::shell) use past::{past, say_past, span, LocalDays};
+pub(crate) use past::past;
+pub(in crate::shell) use past::{say_past, span, LocalDays};
 
 /// A task as it was understood.
 #[derive(Clone, Debug, Default, PartialEq)]

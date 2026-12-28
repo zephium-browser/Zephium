@@ -73,6 +73,7 @@ impl Shell {
                     && !matches!(
                         k.id,
                         "launcher.toggle"
+                            | "launcher.clipboard"
                             | "tab.close"
                             | "url.focus"
                             | "tab.new"

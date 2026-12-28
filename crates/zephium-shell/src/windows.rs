@@ -1,7 +1,9 @@
 //! One launch listener, dispatcher and quit deadline across all profile windows.
 use super::*;
 
+mod clipboard;
 mod launch;
+pub(super) use clipboard::Kept;
 use futures_util::future::{FutureExt as _, LocalBoxFuture, Shared};
 use gpui::{AnyWindowHandle, AsyncApp, WeakEntity};
 use zephium_core::ids::ProfileId;
@@ -203,12 +205,14 @@ impl Desktop {
             marker,
             interrupted,
             temp,
+            clipboard,
             profile,
             product,
             writer,
             saved,
         } = start;
-        let tries = temp.is_some();
+        // A run that only checks something never takes the person's key.
+        let checks = matches!(clipboard, Kept::MadeUp);
         let (dispatcher, dispatch) = Dispatcher::new(cx);
         let (core, events) = CardHost::start(profile, window, dispatch, advisories)?;
         let core = Rc::new(core);
@@ -239,8 +243,8 @@ impl Desktop {
             pending: Vec::new(),
             deeds: Vec::new(),
         })));
-        // A run for trying things out never takes the person's key.
-        if !tries {
+        desktop.share_clipboard(clipboard, cx);
+        if !checks {
             desktop.install_launcher(&core, cx);
         }
         #[cfg(feature = "measure")]

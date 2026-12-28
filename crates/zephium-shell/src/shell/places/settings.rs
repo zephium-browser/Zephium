@@ -30,6 +30,7 @@ mod agent;
 mod auth;
 mod browser;
 mod character;
+mod clipboard;
 mod controls;
 mod destinations;
 mod general;

@@ -161,6 +161,15 @@ fn main() -> Result<()> {
         println!("PASS previous session closed");
     }
     let update_root = (!temporary && !cfg!(debug_assertions) && bundled()).then(|| root.clone());
+    let clipboard = if let Some(root) = &update_root
+        && zephium_system::signed()
+    {
+        windows::Kept::Always(root.clone())
+    } else if cfg!(debug_assertions) || checking || measuring || unseen || probe {
+        windows::Kept::MadeUp
+    } else {
+        windows::Kept::UntilQuit
+    };
     let (layout, initial) = tokio::sync::oneshot::channel();
     let fresh = temp.is_some() && !measuring;
     let startup = runtime.spawn(async move {
@@ -235,6 +244,7 @@ fn main() -> Result<()> {
             interrupted,
             profile,
             temp,
+            clipboard,
             product,
             writer,
         })
@@ -356,6 +366,7 @@ struct Startup {
     interrupted: bool,
     profile: Profile,
     temp: Option<tempfile::TempDir>,
+    clipboard: windows::Kept,
     product: Product,
     writer: Writer,
 }
@@ -538,6 +549,7 @@ impl App {
     fn sync_front(&mut self, desktop: &Desktop, window: &mut Window, cx: &mut Context<Self>) {
         let front = window.is_window_active() && window.is_visible();
         self.host.borrow_mut().set_active(front);
+        desktop.moved_front(window.window_handle(), cx);
         if front {
             #[cfg(target_os = "macos")]
             zephium_host::extensions::extension_window(window, true);

@@ -55,6 +55,7 @@ impl Shell {
         vec![
             Part::new("Protection", shield),
             Part::new("Browsing data", kept),
+            Part::new("Clipboard", self.clipboard_rows(cx)),
             Part::new("Network", self.proxy_rows(window, cx)),
         ]
     }

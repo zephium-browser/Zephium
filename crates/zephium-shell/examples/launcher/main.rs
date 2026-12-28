@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, AsyncApp, Keystroke};
-use zephium_shell::media;
+use zephium_shell::{clips, media};
 use zephium_ui::Appearance;
 
 mod launcher {

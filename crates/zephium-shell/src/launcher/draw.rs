@@ -32,6 +32,7 @@ fn sign_of(what: &What) -> Sign {
         What::Task(_) | What::NewTask(_) => Sign::Task,
         What::Workflow(_) => Sign::Play,
         What::Command(id) | What::Turn(id, _) => commands::sign(id),
+        What::Copied(_) => Sign::Copy,
         What::Search { .. } => Sign::Search,
         What::Answer(_) => Sign::Copy,
         What::Focus(_) => Sign::Clock,
@@ -53,6 +54,18 @@ fn sign_of(what: &What) -> Sign {
             Doing::Search { .. } => Sign::Search,
             Doing::Word(_) | Doing::AskWord => Sign::Star,
             Doing::Keys => Sign::Keyboard,
+            Doing::Plain => Sign::Answer,
+            Doing::Take => Sign::Copy,
+            Doing::Follow => Sign::Link,
+            Doing::Page => Sign::Page,
+            Doing::MakeNote | Doing::ToNote => Sign::Note,
+            Doing::MakeTask => Sign::Task,
+            Doing::Ask => Sign::Agent,
+            Doing::Show => Sign::Show,
+            Doing::Keep => Sign::Tick,
+            Doing::Pin(_) => Sign::Pushpin,
+            Doing::Remove => Sign::Delete,
+            Doing::Never => Sign::Shield,
         },
     }
 }
@@ -100,6 +113,16 @@ impl Launcher {
         side: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let What::Copied(id) = found.what {
+            return self.piece_mark(id, side, cx);
+        }
+        let copied = |with: &super::with::With| matches!(with.of.what, What::Copied(_));
+        if found.what == What::Do(Doing::Open) && self.with.as_ref().is_some_and(copied) {
+            return Glyph::new(Sign::Done)
+                .size(size::icon_m())
+                .color(cx.look().ink.secondary)
+                .into_any_element();
+        }
         let look = cx.look();
         let picture = match &found.what {
             What::App(_) | What::File(_) => self.icon(&found.what, cx),
@@ -150,12 +173,15 @@ impl Launcher {
         let look = cx.look();
         let about = self.with.as_ref().map(|with| with.of.clone());
         let chosen = match self.at {
-            At::Row(i) if about.is_none() => self.row(i),
+            At::Row(i) if about.is_none() && self.copied.level.is_none() => self.row(i),
             _ => None,
         };
         let named = chosen.filter(|f| {
             use What::{Answer, Focus, NewTask, Search};
-            !matches!(f.what, Answer(_) | NewTask(_) | Focus(_) | Search { .. })
+            !matches!(
+                f.what,
+                Answer(_) | NewTask(_) | Focus(_) | Search { .. } | What::Copied(_)
+            )
         });
         let rest = match named {
             // An address is typed, not its title.
@@ -183,6 +209,17 @@ impl Launcher {
             mark: self.mark(&of, size::icon_m(), cx),
             name: of.name.into(),
             press: self.press(cx, |this, window, cx| this.go_back(window, cx)),
+        });
+        let chip = chip.or_else(|| {
+            self.copied.level.as_ref()?;
+            Some(Chip {
+                mark: Glyph::new(Sign::Copy)
+                    .size(size::icon_m())
+                    .color(look.ink.secondary)
+                    .into_any_element(),
+                name: "Clipboard".into(),
+                press: self.press(cx, |this, window, cx| this.leave_copied(window, cx)),
+            })
         });
         Line::new(self.input.clone(), mark)
             .words(self.typed.clone(), rest)
@@ -302,7 +339,13 @@ impl Launcher {
                 found.detail.clone()
             })
             .lead(self.mark(found, size::control_s(), cx))
-            .when_some(self.end(i, found, cx), Hit::end)
+            .when_some(
+                match found.what {
+                    What::Copied(id) => self.piece_end(i, id, cx),
+                    _ => self.end(i, found, cx),
+                },
+                Hit::end,
+            )
             .on_press(move |w, cx| press(w, cx))
             .on_more(move |w, cx| more(w, cx))
     }
@@ -353,6 +396,11 @@ impl Launcher {
     }
 
     fn list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.rows_below(Pixels::ZERO, cx)
+    }
+
+    /// The rows, with something this high above them that stays.
+    pub(super) fn rows_below(&mut self, fixed: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let typed = self.typed.trim().to_lowercase();
         let top = self.figure(cx).or_else(|| self.first(cx));
         let skip = usize::from(top.is_some());
@@ -414,8 +462,9 @@ impl Launcher {
                     .on_children_prepainted(move |parts, _, cx| {
                         let part = |i: usize| parts.get(i).map_or(Pixels::ZERO, |p| p.size.height);
                         let above = if is_topped { part(0) } else { Pixels::ZERO };
+                        let above = above + fixed;
                         let all = parts.iter().map(|p| p.size.height).sum::<Pixels>();
-                        let all = all + space::s8();
+                        let all = all + fixed + space::s8();
                         let holds = Holds { above, all, foot };
                         let _ = drawn.update(cx, |this, cx| this.holds(holds, cx));
                     })
@@ -446,13 +495,27 @@ impl Launcher {
             end - Hit::height()
         };
         let offset = self.scroll.offset();
-        let y = (-offset.y).min(start).max(end - bounds.size.height);
+        let y = if self.with.is_some() || self.copied.level.is_some() {
+            // Nothing but rows: the first one that is seen is seen whole.
+            let (row, pad) = (Hit::height(), space::s8());
+            // A hair less than a row isn't one.
+            let least = ((end - pad - bounds.size.height) / row - 0.3).ceil() * row;
+            let start = (end - pad - row).max(Pixels::ZERO);
+            (-offset.y)
+                .min(start)
+                .max(least)
+                .min(self.scroll.max_offset().y)
+        } else {
+            (-offset.y).min(start).max(end - bounds.size.height)
+        };
         self.scroll
             .set_offset(gpui::point(offset.x, -y.max(Pixels::ZERO)));
     }
 
     fn has_foot(&self) -> bool {
-        !self.typed.trim().is_empty() || self.with.is_some()
+        self.pastes.is_none()
+            && !self.is_done()
+            && (!self.typed.trim().is_empty() || self.with.is_some() || self.copied.level.is_some())
     }
 
     pub(super) fn foot_high(&self) -> Pixels {
@@ -511,6 +574,9 @@ impl Launcher {
             };
             return Some(foot(vec![back.into_any_element()], self.told(cx), cx).into_any_element());
         }
+        if self.copied.level.is_some() {
+            return Some(self.copied_deeds(key, cx));
+        }
         let does = |deed: fn(String) -> Deed| {
             self.press(cx, move |this, window, cx| {
                 this.deed(deed(this.typed.trim().to_owned()), window, cx);
@@ -567,24 +633,86 @@ impl Launcher {
     }
 }
 
+impl Launcher {
+    /// The same for what was copied.
+    fn copied_deeds(
+        &self,
+        key: impl Fn(&str, &str) -> SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let chosen = match self.chosen().map(|found| &found.what) {
+            Some(What::Copied(id)) if self.keeps_copies(cx) => Some(*id),
+            _ => None,
+        };
+        let back = Do {
+            id: "do-back",
+            name: "Back".into(),
+            sign: Sign::Back,
+            keys: "Esc".into(),
+            press: self.press(cx, |this, window, cx| this.leave_copied(window, cx)),
+        };
+        let Some(id) = chosen else {
+            return foot(vec![back.into_any_element()], self.told(cx), cx).into_any_element();
+        };
+        let taken = self.taken().contains(&id);
+        let left = [
+            back,
+            Do {
+                id: "do-take",
+                name: if taken { "Leave out" } else { "Take several" }.into(),
+                sign: if taken { Sign::Minus } else { Sign::Add },
+                keys: key("⌘↩", "Ctrl ↩"),
+                press: self.press(cx, |this, _, cx| this.take(cx)),
+            },
+            Do {
+                id: "do-plain",
+                name: "Paste plain".into(),
+                sign: Sign::Answer,
+                keys: key("⇧↩", "Shift ↩"),
+                press: self.press(cx, move |this, window, cx| this.paste(id, true, window, cx)),
+            },
+        ];
+        let more = Do {
+            id: "do-more",
+            name: "More".into(),
+            sign: Sign::More,
+            keys: key("⇥", "Tab"),
+            press: self.press(cx, |this, window, cx| this.more(window, cx)),
+        };
+        let left = left.map(IntoElement::into_any_element).into();
+        let right = self.told(cx).unwrap_or_else(|| more.into_any_element());
+        foot(left, Some(right), cx).into_any_element()
+    }
+}
+
 impl Render for Launcher {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = cx.look().is_dark();
         if std::mem::replace(&mut self.dark, dark) != dark {
             cx.emit(Asked::Look(dark));
         }
+        // The window gets its height after this is drawn, so the row at the
+        // bottom is only there when all of it is.
+        let has_room = window.viewport_size().height >= size::launcher_line() + foot_high();
         let line = self.line(cx);
         let body = if self.is_done() {
             div().into_any_element()
+        } else if let Some(asks) = self.asks_paste(cx) {
+            asks
+        } else if self.copied.level.is_some() && self.with.is_none() {
+            self.copied_list(cx)
         } else if self.typed.trim().is_empty() && self.with.is_none() {
             self.empty(cx)
         } else {
             self.list(cx)
         };
-        sheet(cx)
-            .id("launcher")
-            .child(line)
-            .child(body)
-            .children(self.deeds(cx))
+        sheet(cx).id("launcher").child(line).child(body).children(
+            self.deeds(cx).filter(|_| has_room).map(|deeds| {
+                div()
+                    .debug_selector(|| "launcher-foot".into())
+                    .flex_none()
+                    .child(deeds)
+            }),
+        )
     }
 }

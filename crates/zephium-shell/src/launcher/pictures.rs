@@ -20,6 +20,7 @@ use crate::media;
 
 #[path = "made.rs"]
 pub(super) mod made;
+pub(crate) use made::clips as made_clips;
 use made::Made;
 
 /// A desktop with the launcher where it opens.
@@ -123,6 +124,14 @@ impl Shots {
                 key_char: Some(" ".into()),
                 ..Default::default()
             },
+            key if key.starts_with("shift-") => Keystroke {
+                key: key[6..].into(),
+                modifiers: gpui::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
             key if key.starts_with("cmd-") => Keystroke {
                 key: key[4..].into(),
                 modifiers: gpui::Modifiers {
@@ -164,6 +173,18 @@ pub(super) fn stage(
     dir: PathBuf,
     name: String,
 ) -> anyhow::Result<Shots> {
+    staged(look, desk, made, dir, name, |_| {})
+}
+
+/// The same, with what else there is when it opens.
+pub(super) fn staged(
+    look: Appearance,
+    desk: &std::path::Path,
+    made: Made,
+    dir: PathBuf,
+    name: String,
+    also: impl FnOnce(&mut App),
+) -> anyhow::Result<Shots> {
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_text_system(),
         Arc::new(zephium_ui::Assets),
@@ -173,7 +194,9 @@ pub(super) fn stage(
         gpui_component::init(cx);
         zephium_ui::theme::set_material(true, cx);
         zephium_ui::theme::install(look, cx);
+        also(cx);
     });
+    cx.run_until_parked();
     let wall = if look == Appearance::Dark {
         "sonoma"
     } else {
@@ -208,6 +231,92 @@ pub(super) fn stage(
         dir,
         name,
     })
+}
+
+/// Every state of what was copied.
+#[test]
+#[ignore = "draws pictures to look at"]
+fn copied() -> anyhow::Result<()> {
+    let asked = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_default());
+    let (dir, desk) = (asked("ZEPHIUM_PICTURES"), asked("ZEPHIUM_DESK"));
+    anyhow::ensure!(dir.is_dir(), "ZEPHIUM_PICTURES names no directory");
+    let only = std::env::var("ZEPHIUM_LOOK").unwrap_or_default();
+    for (word, look) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        if !word.contains(only.as_str()) {
+            continue;
+        }
+        let stage = |on: bool| {
+            let made = Made::new(&desk, false, false);
+            let own = desk.clone();
+            let name = format!("{word}-copied");
+            staged(look, &desk, made, dir.clone(), name, move |cx| {
+                made::clips(&own, on, cx);
+            })
+        };
+        let mut shots = stage(false)?;
+        shots.words("clipboard")?;
+        shots.press("enter")?;
+        shots.take("a-off")?;
+        let mut shots = stage(true)?;
+        shots.take("b-empty")?;
+        for key in ["up", "right"] {
+            shots.press(key)?;
+        }
+        shots.take("b-just")?;
+        shots.words("what i copied")?;
+        shots.press("enter")?;
+        shots.take("c-all")?;
+        for name in [
+            "d-secret",
+            "e-long",
+            "f-picture",
+            "g-code",
+            "h-colour",
+            "i-table",
+            "j-link",
+            "k-files",
+        ] {
+            shots.press("down")?;
+            shots.take(name)?;
+        }
+        let level = || -> anyhow::Result<Shots> {
+            let mut shots = stage(true)?;
+            shots.words("clipboard")?;
+            shots.press("enter")?;
+            Ok(shots)
+        };
+        for (name, words) in [
+            ("l-yesterday", "link from yesterday"),
+            ("m-picture", "picture"),
+            ("n-none", "zebra"),
+        ] {
+            let mut shots = level()?;
+            for c in words.chars() {
+                shots.press(&c.to_string())?;
+            }
+            shots.take(name)?;
+        }
+        let mut shots = level()?;
+        for key in ["cmd-enter", "down", "down", "cmd-enter"] {
+            shots.press(key)?;
+        }
+        shots.take("o-several")?;
+        shots.press("escape")?;
+        shots.press("up")?;
+        shots.press("tab")?;
+        shots.take("p-with")?;
+        shots.press("escape")?;
+        shots.press("enter")?;
+        shots.take("q-asks")?;
+        shots.press("left")?;
+        shots.cx.advance_clock(std::time::Duration::from_secs(1));
+        shots.press("enter")?;
+        shots.take("r-copied")?;
+        let mut shots = stage(true)?;
+        shots.words("ownership")?;
+        shots.take("s-everything")?;
+    }
+    Ok(())
 }
 
 #[test]

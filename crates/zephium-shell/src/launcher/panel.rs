@@ -89,7 +89,28 @@ impl Panel {
         if self.0.shown.borrow().is_some() {
             self.close(true, cx);
         } else {
-            self.open(cx);
+            self.open(false, cx);
+        }
+    }
+
+    /// The same with what was copied. From something else it only turns to it.
+    pub fn toggle_copied(&self, cx: &mut App) {
+        let shown = self.0.shown.borrow();
+        let there = shown.as_ref().map(|s| (s.launcher.clone(), s.window));
+        drop(shown);
+        let Some((launcher, window)) = there else {
+            return self.open(true, cx);
+        };
+        let turned = window.and_then(|window| {
+            let turned = window.update(cx, |_, window, cx| {
+                launcher
+                    .update(cx, |launcher, cx| launcher.turn_to_copied(window, cx))
+                    .ok()
+            });
+            turned.ok().flatten()
+        });
+        if turned != Some(true) {
+            self.close(true, cx);
         }
     }
 
@@ -128,7 +149,7 @@ impl Panel {
         self.0.shown.borrow().as_ref()?.window
     }
 
-    fn open(&self, cx: &mut App) {
+    fn open(&self, copied: bool, cx: &mut App) {
         let front = Front::now();
         let screen = front.screen().map(DisplayId::new);
         let this = self.clone();
@@ -148,6 +169,9 @@ impl Panel {
                 let mut launcher =
                     Launcher::new(state.around.clone(), state.computer.clone(), window, cx);
                 launcher.come(window, cx);
+                if copied {
+                    launcher.turn_to_copied(window, cx);
+                }
                 launcher
             });
             let asked = this.clone();

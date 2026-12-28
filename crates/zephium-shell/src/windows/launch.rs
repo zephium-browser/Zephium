@@ -236,6 +236,7 @@ impl Around for Launch {
             paused: sites.map_or_else(|| Arc::new([]) as _, |s| s.exceptions.clone()),
             space: self.scope.get().map(|scope| scope.space),
             page,
+            note: self.shell(cx, |shell| shell.over_note()).flatten(),
             focus,
         }
     }
@@ -308,9 +309,12 @@ impl Around for Launch {
                 shell.update(cx, |shell, cx| shell.over_focus(round, cx));
                 Task::ready(true)
             }
-            Change::Window(_) | Change::Settings(_) | Change::Computer(_) | Change::Pane(_) => {
-                return None
-            }
+            Change::Window(_)
+            | Change::Settings(_)
+            | Change::Computer(_)
+            | Change::Pane(_)
+            | Change::Copied
+            | Change::ClearCopied => return None,
         })
     }
 
@@ -505,7 +509,13 @@ impl Desktop {
     pub(super) fn install_launcher(&self, core: &CardHost, cx: &mut App) {
         let panel = Panel::new(Rc::new(Launch::new(self)), Computer::default());
         follow(&panel, core, cx);
-        zephium_shell::launcher::install(cx, move |cx| panel.toggle(cx));
+        zephium_shell::launcher::install(cx, move |command, cx| {
+            if command == zephium_core::commands::CLIPBOARD {
+                panel.toggle_copied(cx);
+            } else {
+                panel.toggle(cx);
+            }
+        });
     }
 
     /// Does it in this window, and brings the window if that is where the

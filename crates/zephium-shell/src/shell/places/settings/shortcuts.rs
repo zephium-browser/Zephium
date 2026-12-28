@@ -2,6 +2,8 @@
 
 use zephium_core::commands;
 
+use crate::launcher::Stands as Key;
+
 use super::*;
 
 /// Its keys as people write them when they look for a key: "cmd shift t".
@@ -198,7 +200,11 @@ impl Shell {
             }));
             let customized = entry.is_some_and(|e| e.customized);
             let launcher = id == commands::LAUNCHER;
-            let refused = launcher && crate::launcher::refused(cx);
+            let everywhere = launcher || id == commands::CLIPBOARD;
+            let stands = crate::launcher::stands(id, cx).filter(|_| everywhere);
+            let refused = stands == Some(Key::Refused);
+            let still = clash.is_none() && !listening;
+            let waits = still && stands == Some(Key::Waiting);
             let offers = launcher && keys.is_none() && !listening;
             let control = div()
                 .flex()
@@ -224,13 +230,27 @@ impl Shell {
                             Button::new("launcher-again", "Try again")
                                 .size(ButtonSize::Small)
                                 .on_press(act(cx, move |_, _, cx| {
-                                    crate::launcher::again(&keys, cx);
+                                    crate::launcher::again(id, &keys, cx);
                                     cx.notify();
                                 })),
                         )
                     },
                 )
-                .when(customized && clash.is_none() && !listening, |el| {
+                .when(waits, |el| {
+                    el.child(
+                        Button::new(("other-keys", n), "Choose another")
+                            .kind(ButtonKind::Bare)
+                            .size(ButtonSize::Small)
+                            .on_press(act(cx, move |this, window, cx| {
+                                this.listen_for_keys(id, window, cx)
+                            })),
+                    )
+                })
+                .when(still && stands == Some(Key::Proven), |el| {
+                    let colour = cx.look().ink.secondary;
+                    el.child(Glyph::new(Sign::Tick).size(size::icon_m()).color(colour))
+                })
+                .when(customized && still && !everywhere, |el| {
                     let default = entry.and_then(|e| e.default_accelerator.clone());
                     el.child(
                         Button::icon(("reset-keys", n), Sign::Reload, "Use the usual keys")
@@ -274,13 +294,12 @@ impl Shell {
                 ));
             } else if listening {
                 row = row.about("Escape leaves it as it is. Delete takes the keys away.");
-            } else if launcher {
+            } else if let (true, Some(keys)) = (waits, &keys) {
+                // Whether they get here can only be known from a press.
+                row = row.about(format!("Press {keys} to try it."));
+            } else if everywhere {
                 row = row.about(match keys.is_some() {
                     false => "It has no key until you choose one.",
-                    // Only there can a key be had alone.
-                    true if cfg!(target_os = "macos") => {
-                        "While Zephium runs, no other program hears these keys."
-                    }
                     true => "While Zephium runs, also with every window closed.",
                 });
             }

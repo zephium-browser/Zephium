@@ -18,6 +18,7 @@ use zephium_search::Quick;
 use zephium_system::Apps;
 use zephium_ui::parts::{ButtonKind, Lead};
 
+use crate::clips::{Clips, Front, Hands};
 use crate::launcher::commands::{Change, Here, Round};
 use crate::launcher::{Around, Computer, Deed, Question};
 use crate::media;
@@ -203,6 +204,7 @@ impl Made {
                 paused: Arc::new([]),
                 space: None,
                 page: (!bare).then(|| PAGES[2].0.to_owned()),
+                note: None,
                 focus: None,
             }),
             reader: Rc::new(Reader::new(
@@ -391,6 +393,99 @@ impl Around for Made {
         self.acts.borrow_mut().push(deed.clone());
         matches!(deed, Deed::Note(_) | Deed::With(..) | Deed::Answer(..)).then(|| Task::ready(true))
     }
+}
+
+/// What somebody copied who isn't there. It lies on a clipboard of its own and
+/// is held in memory; the one of this computer isn't touched.
+#[allow(dead_code)]
+pub fn clips(desk: &std::path::Path, on: bool, cx: &mut App) -> Rc<Clips> {
+    use zephium_host::clipboard::{Content, History, New};
+    let history = History::in_memory();
+    if on {
+        history.turn_on();
+        let picture = std::fs::read(desk.join("lisbon.png")).ok();
+        let words = |words: &str| Some(Content::Text(words.to_owned()));
+        let boots = (
+            "https://www.zalando.com/walking-boots-low",
+            "Walking boots, low",
+        );
+        let rust = (PAGES[1].0, PAGES[1].1);
+        let none = ("", "");
+        let minute = 60_000;
+        let day = 24 * 60 * minute;
+        let all = [
+            (9 * day, words("Rua do Ouro 12, 1100-063 Lisboa"), "Maps", none),
+            (4 * day, words("+351 21 884 2000"), "Mail", none),
+            (
+                2 * day,
+                Some(Content::Files(vec![
+                    "/Users/maya/Documents/Lisbon/Lisbon tickets.pdf".into(),
+                    "/Users/maya/Documents/Lisbon/Lisbon budget.numbers".into(),
+                    "/Users/maya/Documents/Lisbon/Alfama at night.jpg".into(),
+                    "/Users/maya/Documents/Lisbon/Map.pdf".into(),
+                ])),
+                "Finder",
+                none,
+            ),
+            (day, words(PAGES[2].0), "Messages", none),
+            (
+                200 * minute,
+                words("Item\tShop\tPrice\nWalking boots\tZalando\t139.95\nRain jacket\tArket\t119.00\nAdapter\tFnac\t12.99"),
+                "Numbers",
+                none,
+            ),
+            (95 * minute, words("#E4572E"), "Preview", none),
+            (
+                48 * minute,
+                words("fn main() {\n    let s1 = String::from(\"hello\");\n    let s2 = s1;\n\n    println!(\"{s2}, world!\");\n}"),
+                "Zephium",
+                rust,
+            ),
+            (31 * minute, picture.map(Content::Picture), "Preview", none),
+            (
+                6 * minute,
+                words("Ownership is a set of rules that govern how a Rust program manages memory. All programs have to manage the way they use a computer’s memory while running. Some languages have garbage collection that regularly looks for no-longer-used memory as the program runs; in other languages, the programmer must explicitly allocate and free the memory."),
+                "Zephium",
+                rust,
+            ),
+            (3 * minute, words("Vx7$kq!2Lm-made-up"), "Terminal", none),
+            (minute, words("Leather upper, size 38 to 46, 139,95 €"), "Zephium", boots),
+        ];
+        let now = jiff::Timestamp::now().as_millisecond();
+        for (ago, content, app, page) in all {
+            let Some(content) = content else { continue };
+            let small = match &content {
+                Content::Picture(bytes) => zephium_system::clipboard::small(bytes, 480),
+                _ => None,
+            };
+            let dress = match &content {
+                Content::Text(text) if text.len() > 200 => {
+                    vec![("public.html".to_owned(), text.clone().into_bytes())]
+                }
+                _ => Vec::new(),
+            };
+            let new = New {
+                content,
+                dress,
+                small,
+                app: Some((made_app(app), app.to_owned())),
+                page: (!page.0.is_empty()).then(|| (page.0.to_owned(), page.1.to_owned())),
+            };
+            let id = history.keep_at(new, now - ago);
+            if ago == 9 * day {
+                history.pin(id.unwrap_or_default(), true);
+            }
+        }
+    }
+    let board = zephium_system::Clipboard::made_up();
+    let clips = Clips::new(board, history, Hands::none(), |_| Front::default(), cx);
+    clips.share(cx);
+    if on {
+        clips
+            .copy("Leather upper, size 38 to 46, 139,95 €".into(), cx)
+            .detach();
+    }
+    clips
 }
 
 fn made_files(words: &str) -> Vec<zephium_system::File> {

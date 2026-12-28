@@ -46,9 +46,12 @@ impl Launcher {
                     _ => ButtonKind::Bare,
                 };
                 div()
-                    .rounded_full()
+                    .relative()
                     .when(self.at == At::Answer(i), |el| {
-                        el.child(zephium_ui::material::focus_ring(size::control_s(), look))
+                        el.child(zephium_ui::material::focus_ring(
+                            size::control_s() / 2.,
+                            look,
+                        ))
                     })
                     .child(
                         Button::new(("answer", i), words.clone())
@@ -286,6 +289,7 @@ impl Launcher {
     pub(super) fn empty(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let look = cx.look();
         let question = self.question(&look, cx);
+        let just = self.just(cx);
         let (tiles, places) = (self.tiles(cx), self.places(cx));
         let (dues, tries) = (self.dues(cx), self.tries(cx));
         let (drawn, foot) = (cx.weak_entity(), self.foot_high());
@@ -309,6 +313,7 @@ impl Launcher {
                 let _ = drawn.update(cx, |this, cx| this.holds(holds, cx));
             })
             .children(question)
+            .children(just)
             .children(tiles)
             .children(places)
             .children(dues)

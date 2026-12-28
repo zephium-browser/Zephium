@@ -78,12 +78,12 @@ mod system;
 mod tasks;
 
 #[cfg(target_os = "macos")]
-fn week_start() -> u8 {
+pub(crate) fn week_start() -> u8 {
     ((objc2_foundation::NSCalendar::currentCalendar().firstWeekday() + 5) % 7) as u8
 }
 
 #[cfg(windows)]
-fn week_start() -> u8 {
+pub(crate) fn week_start() -> u8 {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetLocaleInfoEx(locale: *const u16, kind: u32, data: *mut u16, count: i32) -> i32;
