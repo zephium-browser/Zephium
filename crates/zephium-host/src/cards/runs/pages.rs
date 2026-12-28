@@ -564,6 +564,8 @@ impl Runs {
             if !self.untouched(page).await {
                 return Err(Error::Stale);
             }
+            // Dropping the read also retires a press waiting on the page.
+            let (_active, cancel) = watch::channel(false);
             let pressed = self
                 .jobs
                 .actions
@@ -579,7 +581,7 @@ impl Runs {
                         issued: Instant::now(),
                         effect: Effect::Local,
                         approved: false,
-                        cancel: None,
+                        cancel,
                     },
                     &kept,
                     plan.proposal,
@@ -641,6 +643,7 @@ mod tests {
                 effect,
                 target: "https://example.org".into(),
                 preview: "Send".into(),
+                why: String::new(),
             })
         };
         // Read, but nothing is asked yet. Another read goes on.

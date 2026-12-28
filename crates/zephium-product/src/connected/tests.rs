@@ -19,8 +19,8 @@ use zephium_control::{
 #[derive(Default)]
 struct Screen {
     front: Mutex<Option<Scope>>,
-    asks: Mutex<Option<mpsc::Sender<Command>>>,
-    earlier: Mutex<Vec<mpsc::Sender<Command>>>,
+    asks: Mutex<Option<workspace::Control>>,
+    earlier: Mutex<Vec<workspace::Control>>,
     /// How the person answers the next questions.
     answers: Mutex<Vec<bool>>,
     asked: Mutex<Vec<(Effect, String)>>,
@@ -37,7 +37,7 @@ struct Screen {
 impl Screen {
     fn say(&self, command: Command) {
         let asks = self.asks.lock().unwrap().clone().unwrap();
-        asks.try_send(command).ok().unwrap();
+        asks.send(command).ok().unwrap();
     }
 }
 const TRAP: &str =
@@ -47,14 +47,8 @@ impl Web for Screen {
     fn front(&self) -> Option<Scope> {
         *self.front.lock().unwrap()
     }
-    fn begin(
-        &self,
-        _: Key,
-        _: ResourceId,
-        _: &str,
-        _: &str,
-    ) -> Result<mpsc::Receiver<Command>, Error> {
-        let (send, asks) = mpsc::channel(8);
+    fn begin(&self, _: Key, _: ResourceId, _: &str, _: &str) -> Result<workspace::Commands, Error> {
+        let (send, asks) = workspace::Control::channel();
         if let Some(previous) = self.asks.lock().unwrap().replace(send) {
             self.earlier.lock().unwrap().push(previous)
         }
@@ -698,7 +692,7 @@ async fn stop_or_replacement_while_asking_never_spends_a_yes() {
                 }
                 _ => f.registry.let_work(&grant.client, false),
             }
-            let _ = sender.try_send(Command::Decide(id, true));
+            let _ = sender.decide(id, true);
         };
         let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             tokio::join!(press, intervene)

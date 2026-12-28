@@ -1,7 +1,6 @@
 //! The way to an answer: where it stands, what was looked for, and the one
 //! line all of that folds into.
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, App, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled, Window,
@@ -18,8 +17,6 @@ pub struct State {
     pub state: RunState,
     /// What happened.
     pub now: SharedString,
-    /// What was kept, when it did not finish.
-    pub kept: SharedString,
     pub scale: Scale,
 }
 
@@ -33,15 +30,13 @@ impl RenderOnce for State {
             .gap(s.of(space::s8()))
             .min_h(s.of(size::control_m()))
             .child(RunMark::new(self.state).size(s.at(14.)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(words(self.now, text::body(), 2, look.ink.primary, s))
-                    .when(!self.kept.is_empty(), |el| {
-                        el.child(words(self.kept, text::small(), 2, look.ink.tertiary, s))
-                    }),
-            )
+            .child(div().flex_1().min_w_0().child(words(
+                self.now,
+                text::body(),
+                2,
+                look.ink.primary,
+                s,
+            )))
     }
 }
 

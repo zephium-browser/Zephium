@@ -283,7 +283,10 @@ impl<H: Capture> Check<'_, H> {
         self.ask(words)?;
         // The sheet names the site, never its address.
         let site = media::site_name(&self.url).context("check site")?;
-        for (calls, choice) in [(2, FlowIntent::DoItMyself), (5, FlowIntent::AllowOnce)] {
+        for (calls, choice) in [
+            (2, FlowIntent::DoItMyself as fn(u64) -> FlowIntent),
+            (5, FlowIntent::AllowOnce),
+        ] {
             let asks = self
                 .wait("host permission", |s| {
                     script.calls() == calls
@@ -309,7 +312,7 @@ impl<H: Capture> Check<'_, H> {
                     s.look_at(model::Rect { origin, size }, cx);
                 })?;
             }
-            self.flow(choice)?;
+            self.update(|s, _, cx| s.flow_intent(choice(s.flow_serial()), cx))?;
         }
         ensure!(
             self.wait("model waiting", |s| script.calls() == 6

@@ -942,7 +942,6 @@ mod tests {
             at: Point::new(0., 0.),
             words: "".into(),
             plan: vec![],
-            kept: "".into(),
             done: false,
         };
         let mut reads = Reads::default();

@@ -425,7 +425,7 @@ impl Shell {
             return None;
         }
         Some(Now::Failed {
-            what: format!("Reached its limit. {}.", self.stopped_words()).into(),
+            what: self.ended("Reached its limit").into(),
             remedies: vec![answer::Remedy::Continue],
         })
     }
@@ -459,26 +459,14 @@ impl Shell {
         )
     }
 
-    /// What a stopped run finished and kept, as the field says it after
-    /// its state.
-    fn stopped_words(&self) -> String {
-        let parts = self
-            .connected
-            .agent
-            .document
-            .as_ref()
-            .map_or(0, |d| d.answer.blocks().len());
-        let read = match self.pages_read() {
-            0 => "Nothing read yet".to_string(),
-            1 => "Read 1 page".to_string(),
-            n => format!("Read {n} pages"),
-        };
-        let kept = match parts {
-            0 => "nothing written yet".to_string(),
-            1 => "the first part of the answer is kept".to_string(),
-            n => format!("{n} parts of the answer are kept"),
-        };
-        format!("{read}; {kept}")
+    /// How a run ended and how far it had come. What it has stands on the
+    /// canvas.
+    fn ended(&self, how: &str) -> String {
+        match self.pages_read() {
+            0 => format!("{how} before it read a page"),
+            1 => format!("{how} after 1 page"),
+            n => format!("{how} after {n} pages"),
+        }
     }
 
     /// A page the person's own agent opened to read, which they never went to
@@ -766,6 +754,8 @@ impl Shell {
                         return flow::StopView {
                             command: "".into(),
                             step: format!("Let {by} read {site} as you?").into(),
+                            page: None,
+                            why: None,
                             site: "".into(),
                             target: None,
                             always: None,
@@ -778,6 +768,8 @@ impl Shell {
                         return flow::StopView {
                             command: "".into(),
                             step: format!("Open {site} signed in as you?").into(),
+                            page: None,
+                            why: None,
                             site: "".into(),
                             target: Some(pages.collect::<Vec<_>>().join("\n").into()),
                             always: q
@@ -794,9 +786,28 @@ impl Shell {
                         target: None,
                         always: None,
                         kind,
+                        page: q
+                            .card
+                            .and_then(|id| self.card(id))
+                            .map(|c| {
+                                zephium_core::work::desk::desk_display(
+                                    &c.title,
+                                    80,
+                                    zephium_host::voice::contains_recognized_secret,
+                                )
+                                .into()
+                            })
+                            .filter(|title: &SharedString| !title.is_empty()),
+                        why: Some(q.why.clone().into())
+                            .filter(|why: &SharedString| !why.is_empty()),
                         step: match &row.by {
-                            Some(by) => format!("{by}: {}", q.preview).into(),
-                            None => q.preview.clone().into(),
+                            Some(by) => {
+                                let mut does = q.preview.chars();
+                                let first = does.next().map(|c| c.to_lowercase().to_string());
+                                let does = first.unwrap_or_default() + does.as_str();
+                                format!("{by} wants to {does}").into()
+                            }
+                            None => format!("{}?", q.preview).into(),
                         },
                     }
                 });
@@ -829,7 +840,7 @@ impl Shell {
             } else if self.connected.agent.page.is_some() {
                 Now::Stopped("Stopped".into())
             } else {
-                Now::Stopped(self.stopped_words().into())
+                Now::Stopped(self.ended("Stopped").into())
             };
             let a = &self.connected.agent;
             if row.state == p::TaskState::Cancelled {
@@ -1096,7 +1107,6 @@ impl Shell {
                 }),
             words: agent.words.clone().into(),
             plan: row.plan.iter().cloned().map(Into::into).collect(),
-            kept: format!("{}.", self.stopped_words()).into(),
             done: agent.done,
         };
         let first = self.answer_layer.read(cx).question.is_none();
@@ -1148,7 +1158,8 @@ impl Shell {
             self.canvas.update(cx, |_, cx| cx.notify());
         }
         // What it began was taken back, and it goes on looking.
-        let withdrawn = row.live && row.document.is_none();
+        let withdrawn = row.document.is_none()
+            && (row.live || matches!(row.state, p::TaskState::Cancelled | p::TaskState::Waiting));
         let stands = self.answer_layer.read(cx).place();
         if withdrawn && stands.is_some_and(|(card, _)| Some(card) == row.answer) {
             self.take_back_answer(cx);
@@ -1269,6 +1280,22 @@ impl Shell {
                 *next = says;
             }
             view.stands = answer::stands_as(layout);
+        }
+        // Stopped before it said anything, it has begun no answer. The question
+        // stands there with what was read.
+        if !agent.live
+            && !agent.done
+            && view.stands.is_none()
+            && view
+                .blocks
+                .iter()
+                .all(|block| matches!(block.part, answer::Part::Control { .. }))
+        {
+            let place = self.answer_layer.read(cx).place();
+            if place.is_some_and(|(shown, _)| shown == card) {
+                self.take_back_answer(cx);
+            }
+            return;
         }
         // What they have not said yet is asked under the answer too.
         let asked = agent.projected.as_ref().filter(|_| agent.done);

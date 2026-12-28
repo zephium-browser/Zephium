@@ -19,7 +19,9 @@ pub use evidence::{access_challenge, page_passages, Passage};
 pub(crate) use money::prices;
 pub use money::{currency, regional};
 pub use road::{Leg, Road, Travel};
-pub use run::{Command, Control, Document, Listing, Run, RunService, ATTACHED_PAGE, MOST_WORDS};
+pub use run::{
+    Command, Commands, Control, Document, Listing, Run, RunService, ATTACHED_PAGE, MOST_WORDS,
+};
 use serde::{Deserialize, Serialize};
 pub use skills::{describe, SkillInfo};
 use std::future::Future;
@@ -214,6 +216,8 @@ pub struct Permission {
     pub effect: Effect,
     pub target: String,
     pub preview: String,
+    /// What it is for, in the agent's words. Never more than its word.
+    pub why: String,
 }
 
 pub enum Job {

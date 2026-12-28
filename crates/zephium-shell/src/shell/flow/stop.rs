@@ -46,16 +46,13 @@ impl Shell {
                 "stop-stop",
                 "Stop the run",
                 ButtonKind::Bare,
-                FlowIntent::Stop,
+                FlowIntent::Stop(serial),
             ));
         if !s.command.is_empty() {
             sheet = sheet.over(format!("{} waits for you", s.command));
         }
-        if !s.site.is_empty() {
-            sheet = sheet.fact("On", s.site.clone());
-        }
-        if let Some(target) = &s.target {
-            sheet = sheet.fact(s.kind.to(), target.clone());
+        for (name, value) in s.facts() {
+            sheet = sheet.fact(name, value);
         }
         if !waits
             && !manual
@@ -89,12 +86,17 @@ impl Shell {
             true => (ButtonKind::Main, ButtonKind::Usual),
             false => (ButtonKind::Usual, ButtonKind::Main),
         };
-        let allow = button("stop-allow", s.kind.allow(), yes, FlowIntent::AllowOnce);
+        let allow = button(
+            "stop-allow",
+            s.kind.allow(),
+            yes,
+            FlowIntent::AllowOnce(serial),
+        );
         let refuse = button(
             "stop-self",
             s.kind.refuse(manual),
             no,
-            FlowIntent::DoItMyself,
+            FlowIntent::DoItMyself(serial),
         );
         Some(match (manual, reads) {
             (true, _) => sheet.answer(refuse),

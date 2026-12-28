@@ -279,6 +279,9 @@ enum At {
     /// The way there has been started.
     Works,
     Failed,
+    /// They stopped it while it read, and while it wrote.
+    Stopped,
+    Cut,
 }
 
 fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<Shell>) {
@@ -306,7 +309,6 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
         at: Point::new(0., 0.),
         words: kept.view.asked.clone(),
         plan: vec![],
-        kept: "Kept what it read.".into(),
         done: matches!(at, At::Done | At::Works),
     };
     let doing: SharedString = match at {
@@ -320,6 +322,7 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
             what: "The connection broke off".into(),
             remedies: vec![answer::Remedy::Continue],
         },
+        At::Stopped | At::Cut => Now::Stopped("It stopped here.".into()),
         _ => Now::Working(doing.clone()),
     };
     let mut view = kept.view.clone();
@@ -327,11 +330,14 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
     if at == At::Done {
         view.road = view.road.map(|road| Arc::new(offered(&road)));
     }
-    if at == At::Writing {
+    if matches!(at, At::Writing | At::Cut) {
         view.blocks.truncate(WRITTEN);
-        view.next = Some(doing);
+        view.next = (at == At::Writing).then_some(doing);
         let there = &kept.blocks[..kept.blocks.len().min(WRITTEN)];
-        view.stands = answer::stands_as(Layout::so_far(there, &kept.pages, &kept.theirs, false));
+        view.stands = answer::stands_as(match at {
+            At::Cut => Layout::of(there, &kept.pages, &kept.theirs),
+            _ => Layout::so_far(there, &kept.pages, &kept.theirs, false),
+        });
     }
     s.answer_layer.update(cx, |l, cx| {
         l.set_answer(None, cx);
@@ -351,12 +357,14 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
             command: "".into(),
             step: "Open GitHub signed in as you?".into(),
             site: "".into(),
+            page: None,
+            why: None,
             target: Some("github.com/notifications\ngithub.com/pulls".into()),
             kind: flow::Consequence::Enter,
         }),
         cx,
     );
-    let said = matches!(at, At::Done | At::Works | At::Writing);
+    let said = matches!(at, At::Done | At::Works | At::Writing | At::Cut);
     s.show_answer(said.then_some(view), cx);
     if !said {
         // As the product does with a question's first pages.
@@ -425,7 +433,6 @@ fn comes(shots: &mut Shots, kept: &mut Kept) -> anyhow::Result<()> {
                 at: Point::new(0., 0.),
                 words,
                 plan: vec![],
-                kept: SharedString::default(),
                 done: false,
             };
             s.answer_layer
@@ -556,6 +563,8 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
             (At::Asking, "asking"),
             (At::Writing, "writing"),
             (At::Failed, "failed"),
+            (At::Stopped, "stopped"),
+            (At::Cut, "cut"),
             (At::Works, "works"),
             (At::Done, ""),
         ];

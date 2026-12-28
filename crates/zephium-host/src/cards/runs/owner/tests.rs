@@ -240,6 +240,7 @@ fn the_page_a_question_is_about_stays_live_until_it_is_answered() {
         effect: Effect::Irreversible,
         target: "https://example.org".into(),
         preview: "Compare body".into(),
+        why: "To see the body alone".into(),
     })));
     row.fold(Update::Show(first));
     assert_eq!(row.show, Some(asked), "no other page takes its place");
@@ -251,4 +252,7 @@ fn the_page_a_question_is_about_stays_live_until_it_is_answered() {
     row.fold(Update::Agent(Event::Step(used)));
     row.fold(Update::Show(first));
     assert_eq!((row.show, row.acts), (Some(first), false));
+    row.fold(Update::NeedsPage(asked, true));
+    row.fold(Update::End(Ok(TaskState::Cancelled)));
+    assert!(row.waiting.is_empty() && !row.holds() && row.show.is_none());
 }

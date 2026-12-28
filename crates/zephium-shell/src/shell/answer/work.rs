@@ -40,7 +40,6 @@ impl AnswerLayer {
         Some(State {
             state,
             now: says,
-            kept: q.kept.clone(),
             scale: sight.scale,
         })
     }

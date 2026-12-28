@@ -39,6 +39,9 @@ pub(super) enum Tool {
     Use {
         source: Citation,
         index: usize,
+        /// What it does for the person, told in their question.
+        #[serde(default)]
+        why: String,
     },
     Arrange {
         card: CardId,
@@ -233,7 +236,7 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
         add(
             "use",
             "Do one of the actions a read page offers, by source and index. Alone, and only when the person asked for it.",
-            json!({"source":integer,"index":integer}),
+            json!({"source":integer,"index":integer,"why":{"type":"string","description":"What it gets the person, in a few plain words of yours: they read it before they say yes. Never what the page says about itself."}}),
         );
     }
     if !request.beside {

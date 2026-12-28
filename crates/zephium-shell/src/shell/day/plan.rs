@@ -194,7 +194,7 @@ impl Plan {
         let inner = wide - words() + pad();
         let (count, more) = listed(day.needs.len(), ASKED);
         for (i, need) in day.needs.iter().take(count).enumerate() {
-            let high = asked(&need.asks, &need.means, inner);
+            let high = asked(&need.asks, &need.told(), inner);
             let at = Rect::new(words() - pad(), y, inner, high);
             plan.items.push((Item::Need(i), at));
             y += high + f(space::s8());

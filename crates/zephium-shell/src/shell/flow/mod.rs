@@ -286,10 +286,27 @@ pub struct StopView {
     pub step: SharedString,
     pub site: SharedString,
     pub kind: Consequence,
+    /// The page it happens on, by its own title.
+    pub page: Option<SharedString>,
+    /// What the agent wants it for, in its words.
+    pub why: Option<SharedString>,
     /// Who or what it reaches: an address, an account, a list of items.
     pub target: Option<SharedString>,
     /// The site they can say yes to once and for all, by its own name.
     pub always: Option<SharedString>,
+}
+
+impl StopView {
+    /// What the answer is about: where it happens, what for, whom it reaches.
+    pub(super) fn facts(&self) -> Vec<(&'static str, SharedString)> {
+        let on = (!self.site.is_empty()).then(|| match &self.page {
+            Some(page) => ("On", format!("{}, {page}", self.site).into()),
+            None => ("On", self.site.clone()),
+        });
+        let why = self.why.clone().map(|why| ("Why", why));
+        let target = self.target.clone().map(|target| (self.kind.to(), target));
+        [on, why, target].into_iter().flatten().collect()
+    }
 }
 
 /// What a step that waits for the person would change.
@@ -416,9 +433,9 @@ pub enum FlowIntent {
     Keep,
     CancelPointing,
     PointAgain(crate::model::CardId),
-    AllowOnce,
-    DoItMyself,
-    Stop,
+    AllowOnce(u64),
+    DoItMyself(u64),
+    Stop(u64),
 }
 
 impl EventEmitter<FlowIntent> for Shell {}
@@ -576,7 +593,7 @@ impl Shell {
         if self.flow.grab.is_some() {
             self.flow_intent(FlowIntent::CancelPointing, cx);
         } else if self.flow.stop.is_some() {
-            self.flow_intent(FlowIntent::Stop, cx);
+            self.flow_intent(FlowIntent::Stop(self.flow_serial()), cx);
         } else if self
             .flow
             .review

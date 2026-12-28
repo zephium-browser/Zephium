@@ -437,8 +437,6 @@ pub struct QuestionCard {
     pub at: Point,
     pub words: SharedString,
     pub plan: Vec<SharedString>,
-    /// What there is already, for a run that did not finish.
-    pub kept: SharedString,
     pub done: bool,
 }
 

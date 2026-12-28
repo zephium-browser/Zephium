@@ -366,7 +366,6 @@ impl AnswerLayer {
                 at,
                 words: asked.clone(),
                 plan: vec![],
-                kept: SharedString::default(),
                 done: false,
             };
             let question = self.question.replace(next);

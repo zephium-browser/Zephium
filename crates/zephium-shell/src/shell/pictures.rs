@@ -38,8 +38,10 @@ const SCENES: &[(&str, Play)] = &[
             s.stop_before(
                 Some(flow::StopView {
                     command: "".into(),
-                    step: "Research helper wants to press “Register”".into(),
-                    site: "example.org".into(),
+                    step: "Press “Notify me”?".into(),
+                    site: "x-kom.pl".into(),
+                    page: Some("Amazon Kindle Paperwhite 16GB".into()),
+                    why: Some("So you hear when the Paperwhite is back in stock".into()),
                     target: None,
                     kind: flow::Consequence::Irreversible,
                     always: None,

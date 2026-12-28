@@ -112,6 +112,15 @@ impl Need {
             leaves: None,
         }
     }
+
+    /// What an answer is about, for a card that has no lines of its own for it.
+    pub fn told(&self) -> SharedString {
+        let means = (!self.means.is_empty()).then(|| self.means.to_string());
+        let facts = self.facts.iter();
+        let facts = facts.map(|(name, value)| format!("{name}: {}", value.replace('\n', ", ")));
+        let lines: Vec<String> = means.into_iter().chain(facts).collect();
+        lines.join("\n").into()
+    }
 }
 
 /// What it belongs to, after the space it is in where that is another one.
@@ -265,27 +274,20 @@ impl Shell {
                 answers.push((
                     stop.kind.allow().into(),
                     ButtonKind::Usual,
-                    Act::Flow(FlowIntent::AllowOnce),
+                    Act::Flow(FlowIntent::AllowOnce(self.flow_serial())),
                 ));
             }
             answers.push((
                 stop.kind.refuse(manual).into(),
                 ButtonKind::Usual,
-                Act::Flow(FlowIntent::DoItMyself),
+                Act::Flow(FlowIntent::DoItMyself(self.flow_serial())),
             ));
-            let mut facts = Vec::new();
-            if !stop.site.is_empty() {
-                facts.push(("On", stop.site.clone()));
-            }
-            if let Some(target) = &stop.target {
-                facts.push((stop.kind.to(), target.clone()));
-            }
             answers.insert(
                 0,
                 (
                     "Stop the run".into(),
                     ButtonKind::Bare,
-                    Act::Flow(FlowIntent::Stop),
+                    Act::Flow(FlowIntent::Stop(self.flow_serial())),
                 ),
             );
             let about = Some(stop.command.clone()).filter(|c| !c.is_empty());
@@ -300,10 +302,14 @@ impl Shell {
                 } else {
                     stop.kind.means().into()
                 },
-                facts,
+                facts: stop.facts(),
                 answers,
                 waits: self.connected.workflow.waiting,
-                ..Need::new("stop", stop.kind.sign(), stop.step.clone())
+                ..Need::new(
+                    format!("stop-{}", self.flow_serial()),
+                    stop.kind.sign(),
+                    stop.step.clone(),
+                )
             });
         }
         for asking in &self.asking {

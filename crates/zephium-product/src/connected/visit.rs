@@ -318,13 +318,14 @@ impl WorkspaceControl {
     async fn attend(
         self,
         visit: Arc<Visit>,
-        mut asks: mpsc::Receiver<Command>,
+        mut asks: workspace::Commands,
         mut revoked: watch::Receiver<bool>,
     ) {
         let mut over = visit.over.subscribe();
         let mut rests = false;
         let state = loop {
             let ask = tokio::select! {
+                biased;
                 _ = over.wait_for(|over| *over) => return,
                 _ = revoked.wait_for(|cut| *cut) => break TaskState::Cancelled,
                 ask = asks.recv() => ask,
@@ -450,6 +451,7 @@ impl WorkspaceControl {
                 effect,
                 target,
                 preview,
+                why: String::new(),
             }),
         );
         step(Activity::Asked(card, effect));
