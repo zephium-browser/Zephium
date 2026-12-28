@@ -198,6 +198,8 @@ impl AnswerLayer {
                 .id(("view", at))
                 .role(gpui::Role::Link)
                 .aria_label(format!("Open {site}"))
+                .tab_index(0)
+                .focus_visible(|el| el.shadow(look.focus_shadow()))
                 .h(s.at((on.width * VIEW.0).min(VIEW.1)))
                 .mb(s.of(space::s4()))
                 .rounded(s.of(radius::card()))

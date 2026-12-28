@@ -236,6 +236,8 @@ impl Shell {
                 .role(gpui::Role::Button)
                 .aria_label(short.clone())
                 .aria_expanded(open)
+                .tab_index(0)
+                .focus_visible(|el| el.shadow(look.focus_shadow()))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -392,6 +394,10 @@ impl Shell {
         let mark = work::mark(&self.doer_face(&job.doer), job.at, size::icon_m(), look);
         self.standing_row(mark, job.title.clone(), job.line.clone(), look)
             .id(SharedString::from(format!("standing-job-{id}")))
+            .role(gpui::Role::Button)
+            .aria_label(format!("{}, {}", job.title, job.line))
+            .tab_index(0)
+            .focus_visible(|el| el.shadow(look.focus_shadow()))
             .on_click(cx.listener(move |s, _, w, cx| s.open_work(id, w, cx)))
             .into_any_element()
     }
@@ -413,6 +419,10 @@ impl Shell {
                     .child(when)
             }))
             .id(SharedString::from(format!("standing-task-{id}")))
+            .role(gpui::Role::Button)
+            .aria_label(task.title.clone())
+            .tab_index(0)
+            .focus_visible(|el| el.shadow(look.focus_shadow()))
             .on_click(cx.listener(move |s, _, w, cx| s.need_act(&Act::Task(id), w, cx)))
             .into_any_element()
     }

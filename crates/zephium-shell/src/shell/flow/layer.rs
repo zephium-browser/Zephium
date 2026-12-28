@@ -518,6 +518,8 @@ fn reading(
                         ))
                         .role(gpui::Role::Button)
                         .aria_label("Point again")
+                        .tab_index(0)
+                        .focus_visible(|el| el.shadow(look.focus_shadow()))
                         .flex()
                         .flex_none()
                         .items_center()

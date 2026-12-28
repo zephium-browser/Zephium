@@ -6,6 +6,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::input::{Input, InputState};
+use gpui_component::live_region::LiveRegion;
 
 use super::{Button, ButtonSize, Handler, Typed};
 use crate::material::{Lit, Reach, Relief};
@@ -90,8 +91,9 @@ impl RenderOnce for FindBar {
                         .aria_label(self.name),
                 ),
             )
+            // Read out as it changes, while the keyboard stays in the words.
             .children(self.count.map(|count| {
-                div()
+                LiveRegion::new("find-count", count)
                     .flex_none()
                     .px(space::s4())
                     .step(text::small())
@@ -100,7 +102,6 @@ impl RenderOnce for FindBar {
                     } else {
                         look.ink.tertiary
                     })
-                    .child(count)
             }))
             .child(tool("find-previous", Sign::Up, "Previous", self.previous).disabled(still))
             .child(tool("find-next", Sign::Down, "Next", self.next).disabled(still))

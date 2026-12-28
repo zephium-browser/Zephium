@@ -65,6 +65,7 @@ impl Shell {
         self.notices.link = None;
         self.notices.undo_space = None;
         self.notices.undo_seen = None;
+        self.heard.announcer.say(&message);
         self.notices.message = Some((message, sign, leaves));
         cx.notify();
     }

@@ -806,6 +806,10 @@ impl Shell {
         let open = act(cx, move |s, w, cx| s.open_work(run, w, cx));
         let line = line
             .id(SharedString::from(format!("doing-{}", t.id)))
+            .role(gpui::Role::Button)
+            .aria_label(words.clone())
+            .tab_index(0)
+            .focus_visible(|el| el.shadow(look.focus_shadow()))
             .flex()
             .items_center()
             .gap(space::s6())

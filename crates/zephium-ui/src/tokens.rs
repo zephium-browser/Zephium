@@ -315,6 +315,18 @@ impl Look {
         self.mode == Mode::Dark
     }
 
+    /// The keyboard's ring, for a shape that casts it itself. Where a child
+    /// can stand, `material::focus_ring` sets it off the shape.
+    pub fn focus_shadow(&self) -> Vec<BoxShadow> {
+        vec![BoxShadow {
+            color: self.focus,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: line::focus(),
+            inset: false,
+        }]
+    }
+
     /// An empty check has only its edge to be seen by.
     pub fn check_line(&self) -> Hsla {
         self.ink.primary.opacity(self.check_line)

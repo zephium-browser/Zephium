@@ -893,6 +893,10 @@ impl Shell {
         };
         div()
             .id(("page-in-note", row))
+            .role(gpui::Role::Link)
+            .aria_label(format!("{title}, {site}"))
+            .tab_index(0)
+            .focus_visible(|el| el.shadow(look.focus_shadow()))
             .group("page-in-note")
             .my(space::s4())
             .relative()

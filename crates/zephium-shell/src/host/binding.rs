@@ -643,6 +643,7 @@ impl Shell {
         if places || pending || attention || self.sound_changed() {
             cx.notify()
         }
+        self.hear(&old, window, cx);
         for (ticket, outcome, quiet, resume) in ready {
             self.run_settled(ticket, &outcome, window, cx);
             let done = match outcome {

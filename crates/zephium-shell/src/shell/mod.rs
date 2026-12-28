@@ -24,6 +24,7 @@ mod extension_pages;
 mod field;
 pub mod flow;
 mod head;
+mod heard;
 mod hiding;
 pub(crate) mod icons;
 pub mod island;
@@ -493,6 +494,7 @@ pub struct Shell {
     downloads: Vec<downloads::Downloading>,
     downloads_place: downloads::DownloadsPlace,
     notices: notices::Notices,
+    heard: heard::Heard,
     flow_layer: Entity<flow::FlowLayer>,
     answer_layer: Entity<answer::AnswerLayer>,
     session_layer: Entity<sessions::SessionLayer>,
@@ -889,6 +891,7 @@ impl Shell {
             downloads: Vec::new(),
             downloads_place: Default::default(),
             notices: Default::default(),
+            heard: Default::default(),
             flow_layer,
             answer_layer,
             session_layer,

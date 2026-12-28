@@ -1,6 +1,7 @@
 //! Zephium's controls. Values come in and choices go out; nothing here knows
 //! the product.
 
+mod announce;
 pub mod answer;
 mod ask;
 mod button;
@@ -41,6 +42,7 @@ pub mod tile;
 mod todo;
 pub mod tools;
 
+pub use announce::Announcer;
 pub use ask::{Ask, AskFact};
 pub use button::{Button, ButtonKind, ButtonSize, MenuButton, SplitButton};
 pub use choice::{Check, Checked, Chip, Segment, Segmented};

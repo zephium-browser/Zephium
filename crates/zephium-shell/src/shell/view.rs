@@ -708,7 +708,7 @@ impl Render for Shell {
             )
             .absolute(),
         );
-        shell.children(parts)
+        shell.children(parts).child(self.heard.announcer.region())
     }
 }
 

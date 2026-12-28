@@ -81,6 +81,22 @@ pub(super) struct ListPlace {
     pub none: Option<Empty>,
 }
 
+/// What a screen reader calls a place.
+pub(super) fn called(panel: Panel) -> &'static str {
+    match panel {
+        Panel::Needs => "Needs you",
+        Panel::Tasks => "Tasks",
+        Panel::Notes => "Notes",
+        Panel::Time => "Time",
+        Panel::Knows => "What Zephium knows",
+        Panel::Settings => "Settings",
+        Panel::History => "History",
+        Panel::Bookmarks => "Bookmarks",
+        Panel::Downloads => "Downloads",
+        Panel::Extensions => "Extensions",
+    }
+}
+
 /// What became of something asked, in the words of who was asked.
 fn told(outcome: Option<Outcome>) -> Result<(), &'static str> {
     match outcome {
@@ -674,8 +690,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let focus = self.places.hands.at_mut(at).focus(cx);
+        let name = match at {
+            At::Tasks => "Tasks",
+            At::Bell => "Needs you",
+            _ => self.places.open.map_or("Places", called),
+        };
         div()
             .id(id)
+            // Where the keyboard is, when the place itself holds it.
+            .role(gpui::Role::Region)
+            .aria_label(name)
             .key_context("Place")
             .track_focus(&focus)
             .relative()

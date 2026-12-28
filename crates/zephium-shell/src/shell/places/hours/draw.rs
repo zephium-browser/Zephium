@@ -296,6 +296,8 @@ impl Shell {
         };
         div()
             .id("time")
+            .role(gpui::Role::Region)
+            .aria_label("Time")
             .key_context("Place")
             .track_focus(&keyboard)
             .track_scroll(&self.places.hands.time.scroll)
@@ -598,6 +600,8 @@ impl Shell {
                         .when(sites && h.site.is_none(), |el| {
                             el.role(gpui::Role::Button)
                                 .aria_label(format!("{name}, {}", duration(ms)))
+                                .tab_index(0)
+                                .focus_visible(|el| el.shadow(look.focus_shadow()))
                                 .cursor_pointer()
                                 .hover(|el| el.bg(look.fill.quiet))
                                 .on_click(cx.listener(move |s, _, _, cx| {
