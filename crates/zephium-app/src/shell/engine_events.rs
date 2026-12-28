@@ -433,11 +433,12 @@ impl Shell {
             }
             EngineEvent::ExternalAppRequested {
                 id,
+                navigation,
                 url,
                 app,
                 user_gesture,
                 initiator,
-            } => self.on_external_app_requested(id, url, app, user_gesture, initiator),
+            } => self.on_external_app_requested(id, navigation, url, app, user_gesture, initiator),
             EngineEvent::HttpAuthRequested { id, prompt } => {
                 self.on_http_auth_requested(id, prompt)
             }

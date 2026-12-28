@@ -251,6 +251,7 @@ fn a_private_profile_never_reads_kept_download_or_app_link_decisions() {
     read_site_lists(&mut shell, profile);
     shell.handle(Command::Engine(EngineEvent::ExternalAppRequested {
         id,
+        navigation: shell.presentation.presented_navigations[&id].0,
         url: "zoommtg://zoom.us/join?confno=1".into(),
         app: Some("Meetings".into()),
         user_gesture: true,
@@ -669,6 +670,7 @@ mod downloads {
                 10,
                 EngineEvent::ExternalAppRequested {
                     id,
+                    navigation: shell.presentation.presented_navigations[&id].0,
                     url: "zoommtg://zoom.us/join".into(),
                     app: Some("Meetings".into()),
                     user_gesture: true,
@@ -825,6 +827,7 @@ mod app_links {
     fn ask(shell: &mut Shell, id: ItemId, url: &str, initiator: Option<&str>) {
         shell.handle(Command::Engine(EngineEvent::ExternalAppRequested {
             id,
+            navigation: shell.presentation.presented_navigations[&id].0,
             url: url.into(),
             app: Some("Meetings".into()),
             user_gesture: true,
@@ -841,6 +844,187 @@ mod app_links {
             vec![(origin("https://meet.example"), "zoommtg".to_owned())],
         );
         shell.app_link_sites.clear();
+    }
+
+    #[test]
+    fn a_saved_grant_cannot_launch_from_a_background_page() {
+        let store = Arc::new(FakeStore::default());
+        let (mut shell, engine, screen, _operations, _queue) = ready(store.clone());
+        grant_meet(&store, &mut shell);
+        let id = active_id(&screen);
+        navigate_and_commit(&mut shell, id, "https://meet.example/room");
+        let link = "zoommtg://zoom.us/join";
+        shell.handle(Command::SetWindowVisible(false));
+        ask(&mut shell, id, link, None);
+        shell.handle(Command::SetWindowVisible(true));
+        shell.handle(Command::SetWindowFocused(false));
+        ask(&mut shell, id, link, None);
+        shell.handle(Command::SetWindowFocused(true));
+        shell.handle(Command::ShowBrowserPage(Some(crate::BrowserPage::Settings)));
+        ask(&mut shell, id, link, None);
+        shell.handle(Command::ShowBrowserPage(None));
+        shell.handle(Command::Open);
+        ask(&mut shell, id, link, None);
+        assert_eq!(opened(&engine), 0);
+        shell.handle(Command::Activate(id));
+        assert_eq!(shown(&screen, id), None);
+        ask(&mut shell, id, link, None);
+        assert_eq!(opened(&engine), 1);
+    }
+
+    #[test]
+    fn a_late_app_link_cannot_use_a_new_document_at_the_same_url() {
+        let store = Arc::new(FakeStore::default());
+        let (mut shell, engine, screen, _operations, _queue) = ready(store.clone());
+        grant_meet(&store, &mut shell);
+        let id = active_id(&screen);
+        let page = "https://meet.example/room";
+        navigate_and_commit(&mut shell, id, page);
+        let first = shell.presentation.presented_navigations[&id].0;
+        present_committed(&mut shell, id, page);
+        let current = shell.presentation.presented_navigations[&id].0;
+        assert_ne!(first, current);
+        let link = "zoommtg://zoom.us/join";
+        shell.handle(Command::Engine(EngineEvent::ExternalAppRequested {
+            id,
+            navigation: first,
+            url: link.into(),
+            app: Some("Meetings".into()),
+            user_gesture: true,
+            initiator: AppLinkSource::Page,
+        }));
+        assert_eq!(opened(&engine), 0);
+        assert_eq!(shown(&screen, id), None);
+        ask(&mut shell, id, link, None);
+        assert!(engine
+            .calls()
+            .contains(&format!("open-app {id} {} {link}", current.into_raw())));
+    }
+
+    #[test]
+    fn a_saved_grant_only_skips_the_question_for_a_click() {
+        let store = Arc::new(FakeStore::default());
+        let (mut shell, engine, screen, _operations, _queue) = ready(store.clone());
+        grant_meet(&store, &mut shell);
+        let id = active_id(&screen);
+        navigate_and_commit(&mut shell, id, "https://meet.example/room");
+        let url = "zoommtg://zoom.us/join";
+        shell.handle(Command::Engine(EngineEvent::ExternalAppRequested {
+            id,
+            navigation: shell.presentation.presented_navigations[&id].0,
+            url: url.into(),
+            app: Some("Meetings".into()),
+            user_gesture: false,
+            initiator: AppLinkSource::Page,
+        }));
+        assert_eq!(opened(&engine), 0);
+        assert!(matches!(
+            shown(&screen, id),
+            Some(PageRequestView::ExternalApp { .. })
+        ));
+        shell.handle(Command::AnswerPageRequest {
+            id,
+            request: shown_serial(&shell, id),
+            decision: crate::PageRequestDecision::Allow,
+        });
+        assert_eq!(opened(&engine), 1);
+        ask(&mut shell, id, url, None);
+        assert_eq!(opened(&engine), 2);
+        assert_eq!(shown(&screen, id), None);
+    }
+
+    #[test]
+    fn a_missing_app_only_offers_dismissal_even_with_a_saved_grant() {
+        let store = Arc::new(FakeStore::default());
+        let (mut shell, engine, screen, _operations, _queue) = ready(store.clone());
+        grant_meet(&store, &mut shell);
+        let id = active_id(&screen);
+        navigate_and_commit(&mut shell, id, "https://meet.example/room");
+        shell.handle(Command::Engine(EngineEvent::ExternalAppRequested {
+            id,
+            navigation: shell.presentation.presented_navigations[&id].0,
+            url: "zoommtg://zoom.us/join".into(),
+            app: None,
+            user_gesture: true,
+            initiator: AppLinkSource::Page,
+        }));
+        assert_eq!(opened(&engine), 0);
+        assert!(matches!(
+            shown(&screen, id),
+            Some(PageRequestView::ExternalApp { app: None, .. })
+        ));
+        let request = shown_serial(&shell, id);
+        for decision in [
+            crate::PageRequestDecision::Allow,
+            crate::PageRequestDecision::AlwaysAllow,
+        ] {
+            let result = shell.handle_operation(Command::AnswerPageRequest {
+                id,
+                request,
+                decision,
+            });
+            assert_eq!(result.outcome, OperationOutcome::Rejected);
+        }
+        assert_eq!(opened(&engine), 0);
+        shell.handle(Command::AnswerPageRequest {
+            id,
+            request,
+            decision: crate::PageRequestDecision::Dismiss,
+        });
+        assert_eq!(shown(&screen, id), None);
+    }
+
+    #[test]
+    fn allowing_an_unsupported_app_link_reports_the_rejection() {
+        let store = Arc::new(FakeStore::default());
+        let (mut shell, engine, screen, _operations, _queue) = ready(store.clone());
+        let id = active_id(&screen);
+        navigate_and_commit(&mut shell, id, "https://meet.example/room");
+        ask(&mut shell, id, "zoommtg://zoom.us/join", None);
+        engine
+            .unsupported_app_links
+            .store(true, std::sync::atomic::Ordering::Release);
+        let result = shell.handle_operation(Command::AnswerPageRequest {
+            id,
+            request: shown_serial(&shell, id),
+            decision: crate::PageRequestDecision::Allow,
+        });
+        assert_eq!(result.outcome, OperationOutcome::Rejected);
+        assert_eq!(result.reason, OperationReason::NativeDispatchRejected);
+        assert!(store.app_link_sites.lock().unwrap().is_empty());
+        assert_eq!(opened(&engine), 0);
+    }
+
+    #[test]
+    fn an_app_link_must_still_be_in_front_when_answered() {
+        let store = Arc::new(FakeStore::default());
+        let (mut shell, engine, screen, _operations, _queue) = ready(store.clone());
+        let id = active_id(&screen);
+        navigate_and_commit(&mut shell, id, "https://meet.example/room");
+        ask(&mut shell, id, "zoommtg://zoom.us/join", None);
+        let request = shown_serial(&shell, id);
+        let allow = || Command::AnswerPageRequest {
+            id,
+            request,
+            decision: crate::PageRequestDecision::AlwaysAllow,
+        };
+        shell.handle(Command::Open);
+        assert_eq!(
+            shell.handle_operation(allow()).outcome,
+            OperationOutcome::Rejected
+        );
+        shell.handle(Command::Activate(id));
+        shell.handle(Command::SetWindowFocused(false));
+        assert_eq!(
+            shell.handle_operation(allow()).outcome,
+            OperationOutcome::Rejected
+        );
+        shell.handle(Command::SetWindowFocused(true));
+        assert!(store.app_link_sites.lock().unwrap().is_empty());
+        assert_eq!(opened(&engine), 0);
+        assert_eq!(shown_serial(&shell, id), request);
+        shell.handle(allow());
+        assert_eq!(opened(&engine), 1);
     }
 
     #[test]
@@ -1010,6 +1194,7 @@ mod app_links {
         navigate_and_commit(&mut shell, id, "https://meet.example/room");
         shell.handle(Command::Engine(EngineEvent::ExternalAppRequested {
             id,
+            navigation: shell.presentation.presented_navigations[&id].0,
             url: "zoommtg://zoom.us/join".into(),
             app: Some("Meetings".into()),
             user_gesture: true,

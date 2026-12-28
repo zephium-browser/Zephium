@@ -1,6 +1,7 @@
 use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::{
-    EngineEvent, FindRequest, HistoryEntries, HistoryRequestId, ZoomRequestId,
+    EngineEvent, FindRequest, HistoryEntries, HistoryRequestId, NavigationPresentationId,
+    ZoomRequestId,
 };
 
 use super::scripts::{EXTRACT_HTML_JS, MAX_HTML_CHARS, MAX_HTML_RESULT_BYTES};
@@ -29,6 +30,24 @@ fn report_find_refusal(
 #[cfg(target_os = "macos")]
 fn saveable_source(read: Option<(String, bool)>) -> Option<String> {
     read.and_then(|(html, truncated)| (!truncated).then_some(html))
+}
+
+fn handoff_app_link(
+    presentable: bool,
+    presentation: &std::sync::atomic::AtomicBool,
+    navigation: &crate::navigation_epoch::NavigationEpochTracker,
+    approved: NavigationPresentationId,
+    open: impl FnOnce() -> bool,
+) {
+    if !presentable
+        || !presentation.load(std::sync::atomic::Ordering::Acquire)
+        || !navigation.matches_live_document(approved)
+    {
+        return;
+    }
+    if !open() {
+        eprintln!("engine: no application opened an allowed link");
+    }
 }
 
 impl EngineHost {
@@ -316,6 +335,25 @@ impl EngineHost {
         report_find_refusal(accepted, request, report());
     }
 
+    pub(crate) fn open_external_app(
+        &self,
+        id: ItemId,
+        navigation: NavigationPresentationId,
+        link: &url::Url,
+    ) {
+        // The native queue can run after a navigation or a tab close.
+        let Some(view) = self.views.get(&id) else {
+            return;
+        };
+        handoff_app_link(
+            view.presentable,
+            &view.presentation_permit,
+            &view.navigation,
+            navigation,
+            || crate::platform::imp::open_external_app(view, link.as_str()),
+        );
+    }
+
     pub(crate) fn print(&self, id: ItemId) {
         if let Some(view) = self.views.get(&id) {
             let _ = view.print();
@@ -366,6 +404,52 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn queued_app_handoff_rechecks_the_presentation_and_document() {
+        use crate::navigation_epoch::NavigationEpochTracker;
+        use std::cell::Cell;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use wry::{NavigationEvent, NavigationEventPhase, NavigationId};
+
+        let tracker = NavigationEpochTracker::new();
+        let url = "https://meet.example/room";
+        let epoch = tracker.begin(url).unwrap();
+        for phase in [
+            NavigationEventPhase::Started,
+            NavigationEventPhase::Committed,
+        ] {
+            tracker.observe_navigation(&NavigationEvent {
+                id: NavigationId::from_raw(1),
+                phase,
+                url: url.into(),
+            });
+        }
+        let permit = AtomicBool::new(true);
+        let openings = Cell::new(0);
+        let handoff = |presentable| {
+            handoff_app_link(
+                presentable,
+                &permit,
+                &tracker,
+                epoch.presentation_id(),
+                || {
+                    openings.set(openings.get() + 1);
+                    true
+                },
+            );
+        };
+
+        handoff(true);
+        assert_eq!(openings.get(), 1);
+        handoff(false);
+        permit.store(false, Ordering::Release);
+        handoff(true);
+        permit.store(true, Ordering::Release);
+        assert!(tracker.mark_document_replaced(epoch));
+        handoff(true);
+        assert_eq!(openings.get(), 1);
+    }
 
     #[test]
     fn autofill_reaches_only_a_tabs_own_view() {

@@ -28,7 +28,7 @@
   "page_request_app_missing": "이 컴퓨터에 “{scheme}:” 링크를 여는 앱이 없어요.",
   "page_request_app_detail": "{site}에서 이 링크를 다른 앱으로 열려고 해요.",
   "page_request_app_detail_page": "이 페이지에서 링크를 다른 앱으로 열려고 해요.",
-  "page_request_app_always": "{site}에서 이런 링크를 항상 열도록 허용",
+  "page_request_app_always": "{site}에서 이런 링크를 클릭할 때 항상 허용",
   "page_request_popup_title": "팝업이 차단되었어요",
   "page_request_navigation_refused_title": "페이지 이동 차단됨",
   "page_request_embedded_refused_title": "삽입된 콘텐츠 차단됨",

@@ -227,6 +227,78 @@ fn only_tabs_a_person_reads_sign_in_or_get_certificate_exceptions() {
     }
 }
 
+#[test]
+fn an_unattributed_request_cannot_suppress_a_click_from_a_known_site() {
+    use zephium_core::navigation::AppLinkSource::{Page, Unknown};
+    let now = std::time::Instant::now();
+    for (gesture, source) in [(true, Unknown), (false, Page)] {
+        let last = Cell::new(None);
+        assert!(admit_app_link_request(&last, now, gesture, &source));
+        assert!(!admit_app_link_request(&last, now, gesture, &source));
+        assert!(admit_app_link_request(&last, now, true, &Page));
+        assert!(!admit_app_link_request(&last, now, true, &Page));
+        assert!(!admit_app_link_request(&last, now, false, &Unknown));
+        assert!(admit_app_link_request(
+            &last,
+            now + std::time::Duration::from_secs(1),
+            true,
+            &Page
+        ));
+    }
+}
+
+#[test]
+fn a_cancelled_webview2_click_can_ask_once_after_an_automatic_request() {
+    let source = webview2_app_link_source(None);
+    assert_eq!(source, zephium_core::navigation::AppLinkSource::Unknown);
+    let last = Cell::new(None);
+    let now = std::time::Instant::now();
+    assert!(admit_app_link_request(&last, now, false, &source));
+    assert!(admit_app_link_request(&last, now, true, &source));
+    assert!(!admit_app_link_request(&last, now, true, &source));
+    assert!(!admit_app_link_request(&last, now, false, &source));
+}
+
+#[test]
+fn a_modifier_click_can_retry_an_automatic_popup_app_link() {
+    let mut lookups = AppLinkLookups::default();
+    let document = NavigationPresentationId::from_raw(1);
+    let mut request = |admitted, clicked, modifier_click| {
+        let gesture = popup_app_link_gesture(admitted, clicked, modifier_click)?;
+        lookups
+            .admit(document, "zoommtg", gesture)
+            .then_some(gesture)
+    };
+    assert_eq!(request(false, false, true), None);
+    // Two automatic popups share a single lookup until the next real click.
+    assert_eq!(request(true, false, false), Some(false));
+    assert_eq!(request(true, false, false), None);
+    assert_eq!(request(true, false, true), Some(true));
+    assert_eq!(request(true, false, false), Some(false));
+    assert_eq!(request(true, true, false), Some(true));
+}
+
+#[test]
+fn unattended_app_lookups_reset_on_a_new_document_or_click() {
+    let mut lookups = AppLinkLookups::default();
+    let first = NavigationPresentationId::from_raw(1);
+    let next = NavigationPresentationId::from_raw(2);
+    for document in [first, next] {
+        for index in 0..MAX_UNATTENDED_APP_SCHEMES {
+            let scheme = format!("app{index}");
+            assert!(lookups.admit(document, &scheme, false));
+            assert!(!lookups.admit(document, &scheme, false));
+        }
+        assert!(!lookups.admit(document, "overflow", false));
+        assert_eq!(lookups.schemes.len(), MAX_UNATTENDED_APP_SCHEMES);
+        assert!(lookups.schemes.contains("app0"));
+    }
+    assert!(lookups.admit(next, "app0", true));
+    assert!(lookups.schemes.is_empty());
+    assert!(lookups.admit(next, "app0", false));
+    assert!(lookups.admit(next, "overflow", false));
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[test]
 fn an_app_link_from_another_site_is_heard_only_after_a_click() {

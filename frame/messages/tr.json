@@ -28,7 +28,7 @@
   "page_request_app_missing": "Bu bilgisayarda “{scheme}:” bağlantılarını açan bir uygulama yok.",
   "page_request_app_detail": "{site}, bu bağlantıyı başka bir uygulamada açmak istiyor.",
   "page_request_app_detail_page": "Bu sayfa, bir bağlantıyı başka bir uygulamada açmak istiyor.",
-  "page_request_app_always": "{site} sitesinin bu bağlantıları her zaman açmasına izin ver",
+  "page_request_app_always": "{site} sitesinde bu tür bağlantılara tıkladığımda her zaman izin ver",
   "page_request_popup_title": "Açılır pencere engellendi",
   "page_request_navigation_refused_title": "Gezinme engellendi",
   "page_request_embedded_refused_title": "Gömülü içerik engellendi",

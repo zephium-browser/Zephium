@@ -49,9 +49,29 @@ impl Shell {
             .is_some_and(|request| matches!(request, PageRequest::Unresponsive))
     }
 
+    // Both a saved grant and a reply to a card belong to the document in
+    // front. A tab can keep its card while the person looks elsewhere.
+    fn app_link_in_front(&self, id: ItemId, navigation: NavigationPresentationId) -> bool {
+        let Some((current, page)) = self.presentation.presented_navigations.get(&id) else {
+            return false;
+        };
+        let Some(tab) = self.items.tab(id) else {
+            return false;
+        };
+        self.window_visible
+            && self.window_focused
+            && self.active_browser_page().is_none()
+            && self.windows.focused().and_then(|window| window.active) == Some(id)
+            && tab.has_view()
+            && *current == navigation
+            && !self.presentation.pending_presentations.contains_key(&id)
+            && tab.url.as_ref().is_some_and(|url| url.as_str() == page)
+    }
+
     pub(super) fn on_external_app_requested(
         &mut self,
         id: ItemId,
+        navigation: NavigationPresentationId,
         url: String,
         app: Option<String>,
         user_gesture: bool,
@@ -65,7 +85,7 @@ impl Shell {
         {
             return;
         }
-        if !self.item_in_focused_scope(id) {
+        if !self.item_in_focused_scope(id) || !self.app_link_in_front(id, navigation) {
             return;
         }
         // Only a site the engine can name may open by a kept answer; one it
@@ -75,14 +95,26 @@ impl Shell {
             navigation::AppLinkSource::Frame(origin) => Some(origin),
             navigation::AppLinkSource::Unknown => None,
         };
-        if site
-            .as_ref()
-            .is_some_and(|site| self.app_link_allowed(id, site, url.scheme()))
+        // A saved answer covers clicks. Redirects still need confirmation,
+        // and a missing application only gets a dismissible notice.
+        if user_gesture
+            && app.is_some()
+            && site
+                .as_ref()
+                .is_some_and(|site| self.app_link_allowed(id, site, url.scheme()))
         {
-            let _ = self.engine.open_external_app(url.as_str());
+            let _ = self.engine.open_external_app(id, navigation, url.as_str());
             return;
         }
-        if self.replace_page_request(id, PageRequest::ExternalApp { url, app, site }) {
+        if self.replace_page_request(
+            id,
+            PageRequest::ExternalApp {
+                navigation,
+                url,
+                app,
+                site,
+            },
+        ) {
             self.project_tab(id);
         }
     }
@@ -251,6 +283,20 @@ impl Shell {
         if shown != serial {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
         }
+        if let (
+            PageRequestDecision::Allow | PageRequestDecision::AlwaysAllow,
+            PageRequest::ExternalApp {
+                navigation, app, ..
+            },
+        ) = (decision, &request)
+        {
+            if app.is_none() {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            }
+            if !self.app_link_in_front(id, *navigation) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+        }
         // A lasting answer is kept before anything opens; one that cannot be
         // kept leaves the card up to say so.
         if decision == PageRequestDecision::AlwaysAllow
@@ -313,18 +359,18 @@ impl Shell {
             | (PageRequest::Popup { url: None } | PageRequest::NavigationRefused { .. }, _) => {
                 operation_result(OperationOutcome::Applied, OperationReason::MutationApplied)
             }
-            (PageRequest::ExternalApp { url, .. }, _) => {
-                match self.engine.open_external_app(url.as_str()) {
-                    NativeDispatch::Rejected => operation_result(
-                        OperationOutcome::Rejected,
-                        OperationReason::NativeDispatchRejected,
-                    ),
-                    _ => operation_result(
-                        OperationOutcome::Applied,
-                        OperationReason::MutationApplied,
-                    ),
-                }
-            }
+            (
+                PageRequest::ExternalApp {
+                    navigation, url, ..
+                },
+                _,
+            ) => match self.engine.open_external_app(id, navigation, url.as_str()) {
+                NativeDispatch::Rejected | NativeDispatch::Unsupported => operation_result(
+                    OperationOutcome::Rejected,
+                    OperationReason::NativeDispatchRejected,
+                ),
+                _ => operation_result(OperationOutcome::Applied, OperationReason::MutationApplied),
+            },
             (PageRequest::Popup { url: Some(url) }, _) => {
                 self.operation_open_url(url.to_string(), true)
             }

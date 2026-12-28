@@ -752,7 +752,7 @@ fn tab_view(
         },
         loading: tab.loading,
         page_request: tab.page_request.as_deref().map(|request| match request {
-            zephium_core::item::PageRequest::ExternalApp { url, app, site } => {
+            zephium_core::item::PageRequest::ExternalApp { url, app, site, .. } => {
                 zephium_ipc::PageRequestView::ExternalApp {
                     site: site.as_ref().map(|site| origin_label(site.as_str())),
                     scheme: url.scheme().to_owned(),

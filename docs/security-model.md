@@ -317,12 +317,29 @@ checked again. Explicit forbidden URL-like input is rejected locally rather than
 to the configured search engine; search expansion is bounded before admission.
 Page-initiated top-level navigation uses the same allowlist. On Windows, raw subframe
 navigation also uses that allowlist, privileged subframes remain on the app origin, and
-WebView2's external-URI event is cancelled for every view. No blocked scheme is
-automatically opened through the OS shell. A link for another application, a scheme
+WebView2's external-URI event is cancelled for every view. When Wry already
+cancelled a top-level app link, Zephium reads the gesture from the cancelled
+`NavigationStarting` event. That event has no initiating origin, so a saved
+grant cannot apply. No blocked scheme is automatically opened through the OS
+shell. A link for another application, a scheme
 outside a fixed list that excludes content, script, file, share and handler schemes,
-never loads in a tab. It goes to an app-link card on the tab that names the
-application, and the host opens the application only after the person's answer. A
-page that acts by itself with no registered application is ignored. A frame from
+never loads in a tab. Zephium accepts the request only from the active tab in a
+visible, focused window while its committed document is on screen. The card names
+the application. A saved answer skips the card only when the engine reports a user
+gesture and the application is registered. Permission to open pop-ups does not
+count as a gesture. Redirects without a gesture still ask.
+With no registered application a click shows a dismissible notice and an automatic
+request is ignored. Zephium looks up at most 32 schemes automatically per
+document, once per scheme between clicks on app links. Loading a new document
+resets this limit even at the same URL. The view still throttles repeated prompts
+for one second. A click can ask immediately after an automatic request.
+
+The shell checks the requesting document again before saving an answer or opening
+the application. The native task checks the tab lifetime, presentation permit and
+document identity before handing off to the OS. Windows requires a visible
+controller and child window in the foreground window. macOS requires a visible
+view in the key window. Reloading the same URL does not transfer approval to the
+new document. A frame from
 another site (WebKit's source frame, WebView2's `InitiatingOrigin`) is heard only when
 the person clicked in it, and the card then names that frame's site rather than the
 tab's. A WebKit subframe whose site cannot be named is refused. A link whose source

@@ -351,6 +351,7 @@ fn a_link_for_another_app_waits_for_the_person() {
     use zephium_ipc::PageRequestView;
     let (mut shell, engine, screen) = setup();
     shell.handle(Command::Bootstrap);
+    shell.handle(Command::SetWindowFocused(true));
     let id = active_id(&screen);
     shell.handle(Command::Navigate {
         id,
@@ -379,6 +380,7 @@ fn a_link_for_another_app_waits_for_the_person() {
     for url in ["javascript:alert(1)", "file:///etc/passwd", "ms-msdt:/id x"] {
         shell.handle(Command::Engine(EngineEvent::ExternalAppRequested {
             id,
+            navigation: shell.presentation.presented_navigations[&id].0,
             url: url.into(),
             app: Some("Anything".into()),
             user_gesture: true,
@@ -393,6 +395,7 @@ fn a_link_for_another_app_waits_for_the_person() {
 
     shell.handle(Command::Engine(EngineEvent::ExternalAppRequested {
         id,
+        navigation: shell.presentation.presented_navigations[&id].0,
         url: "zoommtg://zoom.us/join?confno=1".into(),
         app: Some("zoom.us".into()),
         user_gesture: true,
@@ -422,6 +425,7 @@ fn a_link_for_another_app_waits_for_the_person() {
 
     shell.handle(Command::Engine(EngineEvent::ExternalAppRequested {
         id,
+        navigation: shell.presentation.presented_navigations[&id].0,
         url: "zoommtg://zoom.us/join?confno=2".into(),
         app: Some("zoom.us".into()),
         user_gesture: true,
@@ -437,6 +441,7 @@ fn a_link_for_another_app_waits_for_the_person() {
     for (app, user_gesture, shown) in [(None, false, false), (None, true, true)] {
         shell.handle(Command::Engine(EngineEvent::ExternalAppRequested {
             id,
+            navigation: shell.presentation.presented_navigations[&id].0,
             url: "slack://open".into(),
             app,
             user_gesture,
@@ -452,6 +457,7 @@ fn a_link_for_another_app_waits_for_the_person() {
 
     shell.handle(Command::Engine(EngineEvent::ExternalAppRequested {
         id,
+        navigation: shell.presentation.presented_navigations[&id].0,
         url: "slack://open".into(),
         app: Some("Slack".into()),
         user_gesture: true,

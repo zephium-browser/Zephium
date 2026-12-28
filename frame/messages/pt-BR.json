@@ -28,7 +28,7 @@
   "page_request_app_missing": "Nenhum app neste computador abre links “{scheme}:”.",
   "page_request_app_detail": "{site} quer abrir este link em outro app.",
   "page_request_app_detail_page": "Esta página quer abrir um link em outro app.",
-  "page_request_app_always": "Sempre permitir que {site} abra estes links",
+  "page_request_app_always": "Sempre permitir links deste tipo quando eu clicar neles em {site}",
   "page_request_popup_title": "Pop-up bloqueado",
   "page_request_navigation_refused_title": "Navegação bloqueada",
   "page_request_embedded_refused_title": "Conteúdo incorporado bloqueado",

@@ -1,11 +1,15 @@
 //! Hands an application link the person allowed to the app Windows has
 //! registered for its scheme.
+use crate::platform::app_links::AppLinkWindow;
 use windows::core::PCWSTR;
 use windows::Win32::UI::Shell::{
     AssocQueryStringW, ShellExecuteW, ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_IS_PROTOCOL,
     ASSOCSTR_FRIENDLYAPPNAME,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetAncestor, GetForegroundWindow, IsIconic, IsWindowVisible, GA_ROOT, SW_SHOWNORMAL,
+};
+use wry::WebViewExtWindows;
 
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
@@ -35,22 +39,39 @@ pub(crate) fn external_app_name(url: &str) -> Option<String> {
     (!name.trim().is_empty()).then_some(name)
 }
 
-pub(crate) fn open_external_app(url: &str) -> bool {
+pub(crate) fn open_external_app(view: &wry::WebView, url: &str) -> bool {
     if zephium_core::navigation::external_app_link(url).is_none() {
         return false;
     }
     let target = wide(url);
-    // SAFETY: a validated link as the file argument of a plain "open" verb;
-    // ShellExecute reports success as any value above 32.
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            windows::core::w!("open"),
-            PCWSTR(target.as_ptr()),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        )
+    // The host window and the WebView2 controller can be hidden independently.
+    let child = view.hwnd();
+    let mut visible = windows::core::BOOL::default();
+    // SAFETY: the live view owns the child HWND and controller on this UI thread.
+    let owner = unsafe {
+        let window = GetAncestor(child, GA_ROOT);
+        if window.is_invalid() || view.controller().IsVisible(&mut visible).is_err() {
+            return false;
+        }
+        AppLinkWindow {
+            view_visible: visible.as_bool(),
+            window_visible: IsWindowVisible(child).as_bool() && !IsIconic(window).as_bool(),
+            foreground: GetForegroundWindow() == window,
+        }
     };
-    result.0 as isize > 32
+    owner.open(|| {
+        // SAFETY: a validated link as the file argument of a plain "open" verb;
+        // ShellExecute reports success as any value above 32.
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                windows::core::w!("open"),
+                PCWSTR(target.as_ptr()),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            )
+        };
+        result.0 as isize > 32
+    })
 }

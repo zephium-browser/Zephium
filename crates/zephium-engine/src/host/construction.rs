@@ -33,6 +33,8 @@ use zephium_core::geometry::Rect;
 use zephium_core::ids::ItemId;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use zephium_core::ports::engine::NavigationFailureReason;
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+use zephium_core::ports::engine::NavigationPresentationId;
 use zephium_core::ports::engine::{EngineEvent, Partition, RunAt, UserScript, World};
 
 #[cfg(target_os = "macos")]
@@ -813,19 +815,15 @@ impl EngineHost {
         #[cfg(target_os = "macos")]
         let (frame_permit, frame_navigation) = (event_permit.clone(), navigation.clone());
         // A page's link for another application never loads; it becomes a
-        // request the person answers in chrome. One per second per view, so
+        // request the person answers in chrome. Limit repeated requests so
         // a page cannot flood it.
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        let page_asked = Rc::new(std::cell::RefCell::new(
-            std::collections::HashSet::<String>::new(),
-        ));
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let app_link = {
             let permit = event_permit.clone();
             let sink = self.sink.clone();
             let item = id.clone();
-            let last = Cell::new(None::<std::time::Instant>);
-            let page_asked = page_asked.clone();
+            let last = Cell::new(None);
+            let lookups = std::cell::RefCell::new(AppLinkLookups::default());
             let app_link_navigation = navigation.clone();
             Rc::new(
                 move |target: &str,
@@ -836,33 +834,37 @@ impl EngineHost {
                     let Some(link) = zephium_core::navigation::external_app_link(target) else {
                         return false;
                     };
-                    let committed = committed_origin(&app_link_navigation);
+                    let Some((epoch, page)) = app_link_navigation.committed_snapshot() else {
+                        return true;
+                    };
+                    let committed = page_origin(&page);
                     let Some(initiator) =
                         heard_app_link_source(initiator, committed.as_ref(), user_gesture)
                     else {
                         return true;
                     };
-                    // A page acting alone is heard once per kind of link until
-                    // the person follows one themselves; checked before the app
-                    // lookup so a looping script costs nothing.
-                    if user_gesture {
-                        page_asked.borrow_mut().clear();
-                    } else if !page_asked.borrow_mut().insert(link.scheme().to_owned()) {
+                    if !lookups.borrow_mut().admit(
+                        epoch.presentation_id(),
+                        link.scheme(),
+                        user_gesture,
+                    ) {
                         return true;
                     }
                     let app = crate::platform::imp::external_app_name(target);
                     if app_link_outcome(app.is_some(), user_gesture) == AppLinkOutcome::Silent {
                         return true;
                     }
-                    let now = std::time::Instant::now();
-                    if last.get().is_none_or(|old| {
-                        now.duration_since(old) >= std::time::Duration::from_secs(1)
-                    }) {
-                        last.set(Some(now));
+                    if admit_app_link_request(
+                        &last,
+                        std::time::Instant::now(),
+                        user_gesture,
+                        &initiator,
+                    ) {
                         permit.emit(
                             &sink,
                             EngineEvent::ExternalAppRequested {
                                 id: item.get(),
+                                navigation: epoch.presentation_id(),
                                 url: target.to_owned(),
                                 app,
                                 user_gesture,
@@ -1198,8 +1200,6 @@ impl EngineHost {
             raw_window_handle::RawWindowHandle::Win32(handle) => handle.hwnd.get(),
             _ => 0,
         };
-        #[cfg(target_os = "windows")]
-        let navigation_app_link = app_link.clone();
         let mut builder = builder
             .with_bounds(to_wry(bounds))
             // Construction itself may enter a native message loop. On
@@ -1241,16 +1241,8 @@ impl EngineHost {
                 zephium_core::blocker::PageActivity::shared().note_navigation();
                 let admitted = navigation_permit.allows_navigation(&target)
                     && policy_navigation.admits_target(&target);
-                // WebView2 may ask here before LaunchingExternalUriScheme; the
-                // shared one-per-second limit keeps that to one request.
-                #[cfg(target_os = "windows")]
-                if !admitted {
-                    navigation_app_link(
-                        &target,
-                        false,
-                        zephium_core::navigation::AppLinkSource::Page,
-                    );
-                }
+                // Leave external links cancelled. The Windows observer reads
+                // the gesture from the cancelled native event.
                 // WebView2 asks only about top-level loads here; WebKit asks
                 // about frames too, so focus is checked for it below, where
                 // the main frame is known.
@@ -1482,6 +1474,10 @@ impl EngineHost {
             builder = builder.with_new_window_req_handler(move |url, mut features| {
                 let url = super::popup_sites::new_window_target(url);
                 let clicked = popup_policy.clicked(features.user_initiated);
+                #[cfg(target_os = "macos")]
+                let modifier_click = features.modifier_click;
+                #[cfg(target_os = "windows")]
+                let modifier_click = false;
                 #[cfg(target_os = "windows")]
                 if permit.active_token().is_some() {
                     // Settle the hint even if admission or a reentrant host
@@ -1495,10 +1491,15 @@ impl EngineHost {
                         .as_ref()
                         .map(|(_, committed)| committed.as_str()),
                 );
-                // A new window does not say which frame asked, so no kept
-                // answer opens it.
-                if features.user_initiated
-                    && popup_app_link(&url, true, zephium_core::navigation::AppLinkSource::Unknown)
+                // A new window cannot identify the frame that asked.
+                if popup_app_link_gesture(features.user_initiated, clicked, modifier_click)
+                    .is_some_and(|gesture| {
+                        popup_app_link(
+                            &url,
+                            gesture,
+                            zephium_core::navigation::AppLinkSource::Unknown,
+                        )
+                    })
                 {
                     return wry::NewWindowResponse::Deny;
                 }
@@ -3381,6 +3382,72 @@ fn download_ask(
     }
 }
 
+/// WebKit's navigation delegate identifies a modifier-click even when the
+/// page can open popups automatically. Popup permission alone isn't a click.
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+fn popup_app_link_gesture(admitted: bool, clicked: bool, modifier_click: bool) -> Option<bool> {
+    admitted.then_some(clicked || modifier_click)
+}
+
+/// Repeated reports share the view's clock. A click can follow an automatic
+/// request, and only the native event that names a site can use a saved grant.
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum AppLinkTrigger {
+    Automatic,
+    AnonymousClick,
+    SiteClick,
+}
+
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+fn admit_app_link_request(
+    last: &Cell<Option<(std::time::Instant, AppLinkTrigger)>>,
+    now: std::time::Instant,
+    user_gesture: bool,
+    source: &zephium_core::navigation::AppLinkSource,
+) -> bool {
+    let trigger = match (user_gesture, source) {
+        (false, _) => AppLinkTrigger::Automatic,
+        (true, zephium_core::navigation::AppLinkSource::Unknown) => AppLinkTrigger::AnonymousClick,
+        (true, _) => AppLinkTrigger::SiteClick,
+    };
+    if last.get().is_some_and(|(at, previous)| {
+        trigger <= previous && now.duration_since(at) < std::time::Duration::from_secs(1)
+    }) {
+        return false;
+    }
+    last.set(Some((now, trigger)));
+    true
+}
+
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+const MAX_UNATTENDED_APP_SCHEMES: usize = 32;
+
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+#[derive(Default)]
+struct AppLinkLookups {
+    document: Option<NavigationPresentationId>,
+    schemes: std::collections::HashSet<String>,
+}
+
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+impl AppLinkLookups {
+    fn admit(
+        &mut self,
+        document: NavigationPresentationId,
+        scheme: &str,
+        user_gesture: bool,
+    ) -> bool {
+        if self.document != Some(document) || user_gesture {
+            self.document = Some(document);
+            self.schemes.clear();
+        }
+        user_gesture
+            || (self.schemes.len() < MAX_UNATTENDED_APP_SCHEMES
+                && self.schemes.insert(scheme.to_owned()))
+    }
+}
+
 /// What the shell hears about an app link's source, or None when it is not
 /// heard at all: a frame from another site, such as an ad, only when the
 /// person clicked in it. A frame of the tab's own site speaks for the tab.
@@ -3439,7 +3506,13 @@ pub(super) fn committed_origin(
 ) -> Option<zephium_core::permissions::PageOrigin> {
     navigation
         .committed_snapshot()
-        .and_then(|(_, url)| url::Url::parse(&url).ok())
+        .and_then(|(_, url)| page_origin(&url))
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn page_origin(url: &str) -> Option<zephium_core::permissions::PageOrigin> {
+    url::Url::parse(url)
+        .ok()
         .and_then(|url| zephium_core::permissions::PageOrigin::from_url(&url).ok())
 }
 
