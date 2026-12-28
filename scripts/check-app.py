@@ -411,8 +411,9 @@ PARTS = {
     "documents": (
         "small first page", "large first page", "large memory", "count", "next match",
         "zoom", "ordinary link", "only deliberate link", "rested", "returned",
-        "changed on reload", "copy", "closed without question", "question after typing",
-        "scan", "broken", "locked", "disguised file", "wrong ending", "written document stays awake", "restart first page", "restart zoom",
+        "changed on reload", "copy", "count after cut", "cut file loses no page", "cut file told on reload", "closed without question", "question after typing",
+        "scan", "broken", "locked", "scan not called broken", "locked not called broken",
+        "disguised file", "wrong ending", "written document stays awake", "restart first page", "restart zoom",
     ),
     "talk": (
         "camera ready", "open page", "margin opened", "local questions", "composer retained focus",
@@ -579,9 +580,6 @@ def report(out, log, status, samples, windows, *, camera=True):
     # an empty path. The check refuses one download, so a second line counts.
     only = os.getenv("ZEPHIUM_CHECK_ONLY")
     log = log.replace("sandbox_extension_issue_file failed for : 2 (No such file or directory)\n", "", 1)
-    # CoreGraphics writes this once about the damaged file the documents list opens.
-    if only == "documents":
-        log = log.replace('CoreGraphics PDF has logged an error. Set environment variable "CG_PDF_VERBOSE" to learn more.\n', "", 1)
     # A list that asks for a page that fails has its two lines about it, no more.
     for _ in range(log.count("\nPASS failed\n")):
         log = re.sub(r"view-create: [^\n]*navigation fail[^\n]*\n", "", log, count=2)
@@ -677,7 +675,7 @@ def report(out, log, status, samples, windows, *, camera=True):
                   + (f", at rest after the agent {samples['rest']:.1f} MiB" if "rest" in samples else ""),
                   f"Address to presented page {elapsed}",
                   *(line for line in log.splitlines() if only == "documents" and
-                    re.fullmatch(r"PDF (small|large) [0-9]+ ms|PDF (page|shell) [0-9.]+ MiB", line)),
+                    re.fullmatch(r"PDF (small|large) [0-9]+ ms|PDF (page|shell) [0-9.]+ MiB|PDF (broken|cut file told on reload) told by (us|viewer)", line)),
                   *searches,
                   *(f"Agent {run}: " + ", ".join(times) for run, times in steps.items()),
                   "## Review" if camera else ""])

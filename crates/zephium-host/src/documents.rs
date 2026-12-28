@@ -308,37 +308,6 @@ pub fn web_pdf(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|u| u.path().to_ascii_lowercase().ends_with(".pdf"))
 }
 
-/// What the viewer is given: a file it will find a document in. WebKit draws
-/// nothing at all for one it can't read, and says nothing.
-pub(crate) fn for_viewer(source: Arc<LocalPdf>) -> Result<Opened, Problem> {
-    let opened = resolve(source)?;
-    #[cfg(target_os = "macos")]
-    readable(&opened)?;
-    Ok(opened)
-}
-
-/// A locked file is the viewer's to ask about.
-#[cfg(target_os = "macos")]
-fn readable(opened: &Opened) -> Result<(), Problem> {
-    use objc2_core_foundation::CFURL;
-    use objc2_core_graphics::CGPDFDocument as Pdf;
-    use std::os::unix::fs::FileExt;
-    let found = CFURL::from_file_path(&opened.path)
-        .and_then(|url| Pdf::with_url(Some(&url)))
-        .is_some_and(|pdf| !Pdf::is_unlocked(Some(&pdf)) || Pdf::number_of_pages(Some(&pdf)) > 0);
-    if found {
-        return Ok(());
-    }
-    // One that can't be read to its end just now is not a broken one.
-    match opened
-        .file
-        .read_exact_at(&mut [0], opened.len.saturating_sub(1))
-    {
-        Ok(()) => Err(Problem::Invalid),
-        Err(_) => Err(Problem::Unreadable),
-    }
-}
-
 pub fn cover(source: Arc<LocalPdf>, side: u32) -> Option<image::RgbaImage> {
     let file = resolve(source).ok()?;
     match crate::downloads::files::draw(&file.path, side.clamp(1, 1600))? {
@@ -451,25 +420,6 @@ mod tests {
         let saved = dir.path().join("saved.pdf");
         resolve(source).unwrap().copy_to(&saved).unwrap();
         assert_eq!(std::fs::read(zone(&saved)).unwrap(), mark);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn documents_the_viewer_cannot_read_are_said_to_be_broken() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.pdf");
-        let open = |content: &[u8]| {
-            std::fs::write(&path, content).unwrap();
-            for_viewer(Arc::new(remember(path.clone()).unwrap())).map(|_| ())
-        };
-        // The system rebuilds the table this one lacks.
-        let objects = b"%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
-            2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n\
-            3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>endobj\n";
-        let mut whole = objects.to_vec();
-        whole.extend_from_slice(b"trailer<</Root 1 0 R>>\n%%EOF");
-        assert_eq!(open(&whole), Ok(()));
-        assert_eq!(open(b"%PDF-1.7\n1 0 obj\n<<"), Err(Problem::Invalid));
     }
 
     #[test]

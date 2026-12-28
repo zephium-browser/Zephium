@@ -1,5 +1,6 @@
 //! Only the generated local fixtures. Never send input to a locked document.
 use super::*;
+use zephium_host::documents::Problem;
 
 #[derive(Clone, Copy)]
 struct Ticket {
@@ -52,6 +53,12 @@ impl Ticket {
             width * (self.top + (580. - y) * self.unit),
         )
     }
+}
+
+/// Whether the page says its file can't be opened.
+fn damaged(s: &Shell, page: CardId) -> bool {
+    s.page_state(page)
+        .is_some_and(|p| p.failed && p.document_error == Some(Problem::Invalid))
 }
 
 impl<H: Capture> Check<'_, H> {
@@ -267,6 +274,9 @@ impl<H: Capture> Check<'_, H> {
         );
         self.pdf_close(copy).await?;
 
+        self.pdf_cut(root.join("Manual.PDF"), dir.0.path().join("Cut.pdf"))
+            .await?;
+
         for (name, label) in [
             ("Scan.pdf", "scan"),
             ("Broken.pdf", "broken"),
@@ -274,14 +284,22 @@ impl<H: Capture> Check<'_, H> {
             ("Wrong.pdf", "disguised file"),
         ] {
             let page = self.pdf_open(root.join(name)).await?;
-            self.wait(label, |s| {
-                if matches!(label, "broken" | "disguised file") {
-                    s.page_state(page).is_some_and(|p| p.failed)
-                } else {
-                    s.pages.borrow().presented(page)
+            let shown = |s: &Shell| s.pages.borrow().presented(page);
+            match label {
+                "broken" => self.pdf_refused(page, label).await?,
+                "disguised file" => {
+                    self.wait(label, |s| damaged(s, page)).await?;
                 }
-            })
-            .await?;
+                _ => {
+                    self.wait(label, shown).await?;
+                }
+            }
+            if matches!(label, "scan" | "locked") {
+                // Past both looks and the system's answer.
+                self.pause(4000).await;
+                let failed = self.update(|s, _, _| s.page_state(page).is_some_and(|p| p.failed))?;
+                record(&format!("{label} not called broken"), !failed);
+            }
             self.picture(&format!("documents-{}", label.replace(' ', "-")), None)
                 .await?;
             self.pdf_close(page).await?;
@@ -369,6 +387,69 @@ impl<H: Capture> Check<'_, H> {
             self.pause(450).await;
         }
         Ok(())
+    }
+
+    /// A damaged file gets our sentence. The other viewer has words of its own
+    /// for one, so there it is only noted whose are shown.
+    async fn pdf_refused(&mut self, page: CardId, label: &str) -> Result<()> {
+        if !cfg!(windows) {
+            self.within_seconds(label, 20, |s| damaged(s, page)).await?;
+            return Ok(());
+        }
+        self.wait(label, |s| {
+            damaged(s, page) || s.pages.borrow().presented(page)
+        })
+        .await?;
+        self.pause(4000).await;
+        let by = if self.update(|s, _, _| damaged(s, page))? {
+            "us"
+        } else {
+            "viewer"
+        };
+        println!("PDF {label} told by {by}");
+        Ok(())
+    }
+
+    /// The file is cut short under an open page. No page is lost over it, and
+    /// loading it again says what became of it.
+    async fn pdf_cut(&mut self, from: PathBuf, cut: PathBuf) -> Result<()> {
+        let other = self.enter(&format!("{}long", self.url)).await?;
+        let to = cut.clone();
+        tokio::task::spawn_blocking(move || std::fs::copy(from, to)).await??;
+        let page = self.pdf_open(cut.clone()).await?;
+        let _ = self.ticket(page, false).await?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&cut)?
+            .set_len(100)?;
+        // Makes the viewer draw again, down to the page it had not shown.
+        self.update(|s, w, cx| {
+            s.zoom_keys(Some(true), cx);
+            s.find_in_page("conditions", w, cx);
+        })?;
+        self.wait("count after cut", |s| {
+            matches!(s.front.tools.matches, Some((2, _)))
+        })
+        .await?;
+        self.update(|s, _, cx| s.find_next(true, cx))?;
+        self.pause(1500).await;
+        self.picture("documents-cut", None).await?;
+        let kept = self.update(|s, _, _| {
+            let crashed = s.board.borrow().crashed.clone();
+            s.pages.borrow().retains_page(other)
+                && !crashed.contains(&other)
+                // A page that stopped says so itself and offers to load again.
+                && (crashed.contains(&page) || s.pages.borrow().presented(page))
+        })?;
+        record("cut file loses no page", kept);
+        self.update(|s, w, cx| {
+            s.end_find(w, cx);
+            s.zoom_keys(None, cx);
+            s.reload_page(page, false, w, cx);
+        })?;
+        self.pdf_refused(page, "cut file told on reload").await?;
+        self.pdf_close(page).await?;
+        self.pdf_close(other).await
     }
 
     async fn pdf_second_page(&self, id: CardId) -> Result<bool> {

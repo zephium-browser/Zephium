@@ -2,6 +2,8 @@
 mod events;
 mod extensions;
 mod position;
+#[cfg(target_os = "macos")]
+mod unopenable;
 use super::{Ask, CanvasView, Intent, Queue, Window};
 use crate::cards::{CardPages, Search};
 use std::collections::{HashMap, HashSet};
@@ -104,6 +106,11 @@ pub enum PageEvent {
     /// The video's own window was asked to go back to its page.
     MediaReturn {
         id: CardId,
+    },
+    /// A document the viewer shows nothing of.
+    Unopenable {
+        id: CardId,
+        navigation: NavigationPresentationId,
     },
     /// The site's icon, decoded.
     Icon {
@@ -255,6 +262,9 @@ struct Playback {
 
 pub struct Page {
     document: Option<crate::documents::Opened>,
+    /// The look for a document that shows nothing, while one goes on.
+    #[cfg(target_os = "macos")]
+    look: Option<unopenable::Look>,
     playback: Playback,
     /// Where its icon may be, best first, while none has been drawn.
     named_icons: Vec<String>,
@@ -812,7 +822,26 @@ impl MainThread {
                     );
                 }
             }
+            #[cfg(target_os = "macos")]
+            self.look_for_nothing(page);
         }
+    }
+
+    /// Says of a document on screen that it can't be opened. True if it was
+    /// still the one looked at.
+    pub fn unopenable(&mut self, id: CardId, navigation: NavigationPresentationId) -> bool {
+        let Some(page) = self
+            .pages
+            .get_mut(&id)
+            .filter(|p| p.document.is_some() && p.presented == Some(navigation) && !p.state.failed)
+        else {
+            return false;
+        };
+        let state = Arc::make_mut(&mut page.state);
+        state.failed = true;
+        state.document_error = Some(crate::documents::Problem::Invalid);
+        self.publish();
+        true
     }
 
     pub fn seal_pages(&mut self) {
@@ -965,9 +994,8 @@ impl MainThread {
                     self.next += 1;
                     let serial = self.next;
                     let task = tokio::spawn(async move {
-                        let read = tokio::task::spawn_blocking(move || {
-                            crate::documents::for_viewer(source)
-                        });
+                        let read =
+                            tokio::task::spawn_blocking(move || crate::documents::resolve(source));
                         let result = tokio::time::timeout(std::time::Duration::from_secs(15), read)
                             .await
                             .ok()
@@ -1004,6 +1032,8 @@ impl MainThread {
                 document,
                 playback: Default::default(),
                 named_icons: vec![],
+                #[cfg(target_os = "macos")]
+                look: None,
                 app,
                 item,
                 stage,
@@ -1069,6 +1099,8 @@ impl MainThread {
                 document: None,
                 playback: Default::default(),
                 named_icons: vec![],
+                #[cfg(target_os = "macos")]
+                look: None,
                 app: None,
                 item,
                 stage,
@@ -1847,6 +1879,8 @@ fn moving_a_live_document_keeps_its_item_and_navigation_but_retires_its_stage() 
             document: None,
             playback: Default::default(),
             named_icons: vec![],
+            #[cfg(target_os = "macos")]
+            look: None,
             app: None,
             scope,
             item,

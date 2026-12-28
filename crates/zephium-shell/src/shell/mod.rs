@@ -2006,6 +2006,16 @@ impl Shell {
                     cx.notify();
                 }
             }
+            PageEvent::Unopenable { id, navigation } => {
+                let pages = self.pages.borrow();
+                if pages
+                    .main
+                    .as_ref()
+                    .is_some_and(|main| main.borrow_mut().unopenable(id, navigation))
+                {
+                    cx.notify();
+                }
+            }
             PageEvent::ExtensionAccess(r) => self.extension_access(*r, window, cx),
             PageEvent::ExtensionOpen {
                 request,

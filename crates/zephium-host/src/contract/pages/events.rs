@@ -192,6 +192,8 @@ impl MainThread {
                     }
                 }
                 if !loading && let Some(card) = self.page_of(id) {
+                    #[cfg(target_os = "macos")]
+                    self.look_for_nothing(card);
                     if !self.core.own(card) && self.document(card).is_none() {
                         let _ = self.engine.discover_favicon(id);
                     }
