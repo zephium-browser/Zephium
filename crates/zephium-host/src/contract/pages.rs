@@ -969,8 +969,9 @@ impl MainThread {
                     self.next += 1;
                     let serial = self.next;
                     let task = tokio::spawn(async move {
-                        let read =
-                            tokio::task::spawn_blocking(move || crate::documents::resolve(source));
+                        let read = tokio::task::spawn_blocking(move || {
+                            crate::documents::for_viewer(source)
+                        });
                         let result = tokio::time::timeout(std::time::Duration::from_secs(15), read)
                             .await
                             .ok()

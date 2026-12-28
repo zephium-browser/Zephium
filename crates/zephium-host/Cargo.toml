@@ -70,6 +70,8 @@ block2 = "0.6"
 libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = "0.3"
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFURL"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGPDFDocument"] }
 objc2-foundation = "0.3"
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
 
