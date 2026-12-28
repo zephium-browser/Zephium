@@ -56,7 +56,7 @@ impl Launcher {
             }
             Some(_) => Some("Nothing you copied fits."),
             None if self.notes.is_open() => Some("No notes yet. Type how the first one begins."),
-            None if self.tasks.is_open() => Some("Nothing is open. Type what is to be done."),
+            None if self.tasks.is_open() => Some("No open tasks. Type one to add it."),
             None => words.then_some("Nothing fits these words."),
         }
     }
