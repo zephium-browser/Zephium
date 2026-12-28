@@ -175,16 +175,32 @@ fn refs(
 }
 
 fn private(work: &Path) -> Result<std::process::Command> {
-    let mut cmd = command(work)?;
-    cmd.env("GIT_DIR", work.join(".git"))
-        .env("GIT_WORK_TREE", work)
-        .env("HOME", work.join(".git"));
+    let mut cmd = command(work).map_err(|e| Error::storage("open private repository", e))?;
+    // The child starts in work. Keep the repository explicit (no parent
+    // discovery) without passing Windows verbatim paths to Git's parser.
+    cmd.env("GIT_DIR", ".git")
+        .env("GIT_WORK_TREE", ".")
+        .env("HOME", ".git");
     Ok(cmd)
+}
+
+#[cfg(windows)]
+fn object_directory(objects: &Path) -> Result<&Path> {
+    // This directory is outside work. Only use the ordinary drive spelling
+    // when Windows resolves it back to the exact store we inspected.
+    let name = objects.to_str().ok_or(Error::Invalid)?;
+    let plain = Path::new(name.strip_prefix(r"\\?\").unwrap_or(name));
+    if !crate::process::local(plain) || plain.canonicalize()? != objects {
+        return Err(Error::Invalid);
+    }
+    Ok(plain)
 }
 
 // Above the fallback budget keep a shallow repository at the branch and
 // tag tips, including staged blobs. No alternate is installed in the copy.
 fn shallow(work: &Path, objects: &Path, limit: usize) -> Result<()> {
+    #[cfg(windows)]
+    let objects = object_directory(objects)?;
     let read = || -> Result<_> {
         let mut cmd = private(work)?;
         cmd.env("GIT_OBJECT_DIRECTORY", objects);
@@ -195,7 +211,8 @@ fn shallow(work: &Path, objects: &Path, limit: usize) -> Result<()> {
         &["rev-list", "--no-walk", "--all", "HEAD"],
         &[],
         8 << 20,
-    )?;
+    )
+    .map_err(|e| Error::storage("read history tips", e))?;
     let git = work.join(".git");
     fs::write(git.join("shallow"), tips)?;
     let pack = git.join("objects/pack/session.pack");
@@ -214,7 +231,8 @@ fn shallow(work: &Path, objects: &Path, limit: usize) -> Result<()> {
         b"",
         limit,
         &out,
-    )?;
+    )
+    .map_err(|e| Error::storage("pack history", e))?;
     drop(out);
     let id = run(
         private(work)?,
@@ -225,7 +243,8 @@ fn shallow(work: &Path, objects: &Path, limit: usize) -> Result<()> {
         ],
         &[],
         128,
-    )?;
+    )
+    .map_err(|e| Error::storage("index history pack", e))?;
     let id = std::str::from_utf8(&id).map_err(|_| Error::Invalid)?.trim();
     if !hex(id, 40) && !hex(id, 64) {
         return Err(Error::Invalid);
@@ -347,21 +366,27 @@ pub(super) fn prepare(
             ],
             &[],
             4096,
-        )?;
+        )
+        .map_err(|e| Error::storage("verify private history", e))?;
     }
     made.history = true;
     if made.git {
         // An unresolved index belongs to the interrupted operation. The
         // working files are preserved independently, including conflicted text.
-        if !run(private(work)?, &["ls-files", "-u", "-z"], &[], 32 << 20)?.is_empty() {
-            run(private(work)?, &["read-tree", "--reset", "HEAD"], &[], 4096)?;
+        if !run(private(work)?, &["ls-files", "-u", "-z"], &[], 32 << 20)
+            .map_err(|e| Error::storage("inspect merge stages", e))?
+            .is_empty()
+        {
+            run(private(work)?, &["read-tree", "--reset", "HEAD"], &[], 4096)
+                .map_err(|e| Error::storage("reset private index", e))?;
         }
         let names = run(
             private(work)?,
             &["ls-files", "--cached", "-z"],
             &[],
             32 << 20,
-        )?;
+        )
+        .map_err(|e| Error::storage("list tracked files", e))?;
         for name in names.split(|b| *b == 0).filter(|s| !s.is_empty()) {
             if let Ok(name) = std::str::from_utf8(name) {
                 tracked.insert(PathBuf::from(name));
@@ -373,17 +398,15 @@ pub(super) fn prepare(
 #[cfg(test)]
 pub(super) fn start(work: &Path, files: Vec<u8>) -> Result<()> {
     let execute = |args: &[&str], input: &[u8]| {
-        let mut cmd = command(work)?;
-        cmd.env("GIT_DIR", work.join(".git"))
-            .env("GIT_WORK_TREE", work)
-            .env("HOME", work.join(".git"))
-            .env("GIT_AUTHOR_NAME", "Zephium")
+        let mut cmd = private(work)?;
+        cmd.env("GIT_AUTHOR_NAME", "Zephium")
             .env("GIT_COMMITTER_NAME", "Zephium")
             .env("GIT_AUTHOR_EMAIL", "session@localhost")
             .env("GIT_COMMITTER_EMAIL", "session@localhost");
         run(cmd, args, input, 4096)
     };
-    execute(&["update-index", "--add", "-z", "--stdin"], &files)?;
+    execute(&["update-index", "--add", "-z", "--stdin"], &files)
+        .map_err(|e| Error::storage("stage initial files", e))?;
     execute(
         &[
             "commit",
@@ -394,7 +417,8 @@ pub(super) fn start(work: &Path, files: Vec<u8>) -> Result<()> {
             "Start of session",
         ],
         &[],
-    )?;
+    )
+    .map_err(|e| Error::storage("record initial history", e))?;
     Ok(())
 }
 

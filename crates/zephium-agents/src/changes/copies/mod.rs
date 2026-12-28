@@ -29,6 +29,13 @@ pub enum Error {
 }
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
+        Self::storage("filesystem", e)
+    }
+}
+impl Error {
+    fn storage(step: &'static str, e: io::Error) -> Self {
+        // The message and command diagnostics can contain paths or credentials.
+        eprintln!("session copy: {step} failed ({:?})", e.kind());
         if e.kind() == io::ErrorKind::StorageFull {
             Self::Space
         } else {
@@ -78,7 +85,8 @@ fn room(free: u64, cost: u64) -> Result<()> {
 fn write<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     use std::io::Write;
     let mut out = io::BufWriter::new(File::create_new(path)?);
-    serde_json::to_writer(&mut out, value).map_err(|_| Error::Storage)?;
+    serde_json::to_writer(&mut out, value)
+        .map_err(|e| Error::storage("write copy record", e.into()))?;
     out.flush()?;
     if out.get_ref().metadata()?.len() > 128 << 20 {
         return Err(Error::Limit);
@@ -276,7 +284,8 @@ impl Shelf {
         made.left_out = omitted.iter().take(16).cloned().collect();
         tick(made.files)?;
         room(available()?, 0)?;
-        fs::rename(temp.path().join(".git"), work.join(".git"))?;
+        fs::rename(temp.path().join(".git"), work.join(".git"))
+            .map_err(|e| Error::storage("install private repository", e))?;
         write(&temp.path().join("git"), &compare::git_baseline(&work)?)?;
         tick(made.files)?;
         room(available()?, 0)?;

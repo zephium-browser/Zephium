@@ -75,8 +75,15 @@ pub(super) fn available(path: &Path) -> Result<u64> {
     let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     let mut free = 0;
     // The string is terminated and both buffers live through the call.
-    unsafe { GetDiskFreeSpaceExW(PCWSTR(name.as_ptr()), Some(&mut free), None, None) }
-        .map_err(|_| Error::Storage)?;
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(name.as_ptr()), Some(&mut free), None, None) }.map_err(
+        |e| {
+            // GetDiskFreeSpaceExW reports a Win32 error wrapped in an HRESULT.
+            Error::storage(
+                "check free space",
+                io::Error::from_raw_os_error(e.code().0 & 0xffff),
+            )
+        },
+    )?;
     Ok(free)
 }
 
@@ -330,7 +337,7 @@ fn move_file(from: &Path, to: &Path, replace: bool) -> Result<()> {
 
 pub(super) fn publish(from: &Path, to: &Path) -> Result<()> {
     #[cfg(windows)]
-    move_file(from, to, false)?;
+    move_file(from, to, false).map_err(|e| Error::storage("publish copy", e))?;
     #[cfg(unix)]
     fs::rename(from, to)?;
     sync_dir(to.parent().ok_or(Error::Invalid)?)
