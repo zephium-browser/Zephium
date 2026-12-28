@@ -15,7 +15,7 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-pub use kind::{colour, link, of as kind_of, Kind};
+pub use kind::{colour, link, of as kind_of, secret_site, Kind};
 pub use safe::{Closed, Key, SystemVault, Vault};
 use safe::{Part, Place};
 
@@ -72,7 +72,8 @@ pub struct Entry {
     /// When it was copied last, in milliseconds since 1970.
     pub at: i64,
     pub kind: Kind,
-    /// The beginning of it. Nothing for a secret.
+    /// The beginning of it. For a secret nothing, or where it leads if it is
+    /// a link.
     pub head: String,
     /// Lines of a text, or how many files.
     pub many: u32,
@@ -380,7 +381,7 @@ impl History {
 
     fn hold(&self, mut entry: Entry, text: String, dress: Vec<Dress>, now: i64) -> Option<u64> {
         let (mut kept, _) = self.open()?;
-        entry.head = String::new();
+        entry.head = secret_site(&text).unwrap_or_default();
         entry.until = Some(now + BRIEF.as_millis() as i64);
         entry.id = kept.number();
         kept.brief
@@ -544,7 +545,10 @@ impl History {
         drop((kept, key));
         let mut entry = held.entry.clone();
         entry.until = None;
-        entry.kind = Kind::Text;
+        entry.kind = match link(held.text.trim()) {
+            Some(_) => Kind::Link,
+            None => Kind::Text,
+        };
         entry.head = head(&held.text);
         let content = Content::Text(held.text.clone());
         self.write(entry, content, held.dress.clone(), None, now())

@@ -215,6 +215,26 @@ fn old_things_go_and_pinned_ones_stay() {
     assert_eq!(history.keep(text("from pens")), None);
 }
 
+/// A link that lets somebody in is held like a secret, and says where it goes.
+#[test]
+fn a_link_with_a_secret_in_it_is_never_written() {
+    let folder = tempfile::tempdir().unwrap();
+    let history = History::at(folder.path(), Arc::new(MadeUp::default()));
+    history.turn_on();
+    let before = lies(folder.path());
+    let link = "https://www.example.com/in?token=a8Kd03LmQ2";
+    let id = history.keep(text(link)).unwrap();
+    assert_eq!(lies(folder.path()), before);
+    let list = history.list();
+    assert_eq!(
+        (list[0].kind, list[0].head.as_str()),
+        (Kind::Secret, "example.com")
+    );
+    assert!(!format!("{list:?}").contains("a8Kd"));
+    history.keep_held(id).unwrap();
+    assert_eq!(history.list()[0].kind, Kind::Link);
+}
+
 /// Some of many go, some change, and another start finds the rest in order.
 #[test]
 fn a_change_among_many_leaves_the_others() {

@@ -1,7 +1,7 @@
 //! What a copied text is, by nothing but the text. A secret is one that looks
 //! like it: a key, a token, a card's number, or one word nobody would write.
 use serde::{Deserialize, Serialize};
-use url::Url;
+use url::{form_urlencoded, Url};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
@@ -20,11 +20,10 @@ pub fn of(text: &str) -> Kind {
     let one = text.trim();
     if colour(one).is_some() {
         Kind::Colour
-    } else if link(one).is_some() {
-        // An address can carry a secret as well, but it is one to go back to.
-        Kind::Link
-    } else if is_secret(one) {
+    } else if is_secret(one) || secret_site(one).is_some() {
         Kind::Secret
+    } else if link(one).is_some() {
+        Kind::Link
     } else if is_table(text) {
         Kind::Table
     } else if is_code(text) {
@@ -36,12 +35,66 @@ pub fn of(text: &str) -> Kind {
 
 /// The address, when the text is nothing else.
 pub fn link(one: &str) -> Option<Url> {
-    if one.len() > 4096 || one.contains(char::is_whitespace) {
+    if one.len() > 4096 {
+        return None;
+    }
+    address(one).filter(|url| url.password().is_none())
+}
+
+fn address(one: &str) -> Option<Url> {
+    if one.len() > 64 << 10 || one.contains(char::is_whitespace) {
         return None;
     }
     let url = Url::parse(one).ok()?;
-    let whole = matches!(url.scheme(), "http" | "https") && url.password().is_none();
-    (whole && url.host_str().is_some()).then_some(url)
+    let whole = matches!(url.scheme(), "http" | "https") && url.host_str().is_some();
+    whole.then_some(url)
+}
+
+/// Where a link goes that lets in whoever has it: one to sign in with, or to
+/// choose a new password.
+pub fn secret_site(text: &str) -> Option<String> {
+    let url = address(text.trim())?;
+    let carries = |part: &str| {
+        form_urlencoded::parse(part.as_bytes())
+            .any(|(name, value)| is_token(&name) || opens(&name, &value))
+    };
+    // Some sites have a query of their own behind the mark.
+    let after = url.fragment().unwrap_or_default();
+    let after = after.rsplit_once('?').map_or(after, |(_, own)| own);
+    let secret = url.password().is_some()
+        || is_token(url.username())
+        || carries(url.query().unwrap_or_default())
+        || carries(after);
+    let site = url.host_str()?;
+    secret.then(|| site.strip_prefix("www.").unwrap_or(site).to_owned())
+}
+
+/// Whether what stands under this name in an address is a secret. Neither the
+/// name nor the value says it alone.
+fn opens(name: &str, value: &str) -> bool {
+    if is_token(value) {
+        return true;
+    }
+    let name = name.to_ascii_lowercase();
+    let last = name.rsplit(['_', '-', '.']).next().unwrap_or_default();
+    let long = value.chars().count();
+    let digits = value.bytes().all(|b| b.is_ascii_digit());
+    // Words and numbers as people write them, with signs between them.
+    let written = value.split(['-', '_', '.', ' ']).all(|part| {
+        let small = part.get(1..).unwrap_or_default();
+        let word = small.bytes().all(|b| b.is_ascii_lowercase())
+            || part.bytes().all(|b| b.is_ascii_uppercase());
+        (word && part.len() <= 20) || part.bytes().all(|b| b.is_ascii_digit())
+    });
+    match last {
+        "password" | "secret" => long >= 6 && (long >= 10 || !written),
+        "otp" => (4..=10).contains(&long) && digits || long >= 6 && !written,
+        "token" | "sig" | "signature" => long >= 6 && (digits || !written),
+        "code" if name == "code" && digits => (6..=10).contains(&long),
+        "code" if name != "code" => false,
+        "code" | "key" => long >= 12 && !written || is_made_word(value),
+        _ => false,
+    }
 }
 
 /// Red, green, blue and how much covers what is below, from 0 to 1.
@@ -223,6 +276,10 @@ fn is_made_word(one: &str) -> bool {
     {
         return false;
     }
+    // What a version of somebody's code is called.
+    if long == 40 && one.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return false;
+    }
     let has = |is: fn(&char) -> bool| one.chars().any(|c| is(&c));
     let small = has(char::is_ascii_lowercase);
     let large = has(char::is_ascii_uppercase);
@@ -270,6 +327,19 @@ mod tests {
             ),
             // Copied all day, and for ten minutes only.
             "1a59c90604da521dbda77f71b9f9e01c",
+            "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            "https://example.com/in?token=a8Kd03LmQ2",
+            "https://example.com/reset?user=maya&code=482913",
+            "https://example.com/reset?reset_token=550e8400-e29b-41d4-a716-446655440000",
+            "https://example.com/back?code=4%2F0AbCdEf_made-up_ghIJk",
+            "https://example.com/#access_token=mAdeUp1mAdeUp2&expires_in=3600",
+            "https://example.com/app#/reset?password=correcthorse",
+            "https://example.com/f.zip?X-Amz-Signature=0a1b2c3d4e5f60718293a4b5",
+            concat!(
+                "https://example.com/map?q=lisbon&x=AI",
+                "zaMade0Up1Made2Up3Made4"
+            ),
+            "https://maya:made-up@example.com/",
         ] {
             assert_eq!(of(secret), Kind::Secret, "{secret}");
         }
@@ -287,6 +357,16 @@ mod tests {
             ("Rua do Ouro 12, 1100-063 Lisboa", Kind::Text),
             ("2026-12-28", Kind::Text),
             ("https://example.com/a?b=c", Kind::Link),
+            ("https://example.com/a?key=", Kind::Link),
+            ("https://example.com/a?code=EN&token=", Kind::Link),
+            ("https://example.com/a?code=SUMMER2025", Kind::Link),
+            ("https://example.com/a?key=PROJ-1234", Kind::Link),
+            ("https://example.com/a?key=annual-report-2025", Kind::Link),
+            ("https://example.com/a?postal_code=1100063", Kind::Link),
+            ("https://example.com/a?password=forgot", Kind::Link),
+            ("https://example.com/a#how-to-reset-a-password", Kind::Link),
+            ("f7ecb62ab6c01b4ae37370c44a4187e9f7c8358d", Kind::Text),
+            ("550e8400-e29b-41d4-a716-446655440000", Kind::Text),
             ("#FF8800", Kind::Colour),
             ("rgb(255, 136, 0)", Kind::Colour),
             ("hsl(32deg 100% 50% / 80%)", Kind::Colour),

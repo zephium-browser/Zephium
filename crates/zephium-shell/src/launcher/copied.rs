@@ -104,7 +104,16 @@ fn line(text: &str) -> String {
     out
 }
 
-pub(super) const DOTS: &str = "••••••••••••";
+const DOTS: &str = "••••••••••••";
+
+/// A secret isn't said, but a link says where it goes.
+fn secret(entry: &Entry) -> String {
+    if entry.head.is_empty() {
+        DOTS.to_owned()
+    } else {
+        format!("Link to {}, with a secret in it", entry.head)
+    }
+}
 
 fn file(path: &str) -> &str {
     path.rsplit(['/', '\\'])
@@ -259,6 +268,9 @@ impl Launcher {
             }
             let entry: &Entry = entry;
             let mut called = kinds(entry.kind).to_vec();
+            if entry.kind == Kind::Secret && !entry.head.is_empty() {
+                called.extend(kinds(Kind::Link));
+            }
             if entry.pinned {
                 called.push("pinned");
             }
@@ -308,7 +320,7 @@ impl Launcher {
             .or_else(|| entry.app.as_ref().map(|app| app.1.clone()))
             .unwrap_or_default();
         let name = match entry.kind {
-            Kind::Secret => DOTS.to_owned(),
+            Kind::Secret => secret(entry),
             Kind::Link => self.title_of(entry).unwrap_or_else(|| {
                 let address = entry.head.trim();
                 zephium_find::pages::address(address).unwrap_or_else(|| address.to_owned())

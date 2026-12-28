@@ -17,7 +17,7 @@ use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Segment, Segmented, Type
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
 
-use super::copied::{when, DOTS};
+use super::copied::when;
 use super::high::Holds;
 use super::{At, Deed, Launcher};
 use crate::clips::Clips;
@@ -241,22 +241,23 @@ impl Launcher {
                 let more = (entry.many as usize).saturating_sub(files.len());
                 PieceLook::Files(files, more)
             }
-            Kind::Secret => {
-                match seen.filter(|(of, _)| *of == id) {
-                    Some((_, words)) => PieceLook::Code(words),
-                    None => {
-                        let left = left(entry.until.unwrap_or_default());
-                        PieceLook::Secret(
-                        format!("It looks like a secret, so it is written nowhere and gone in {left}.")
-                            .into(),
+            Kind::Secret => match seen.filter(|(of, _)| *of == id) {
+                Some((_, words)) => PieceLook::Code(words),
+                None => {
+                    let left = left(entry.until.unwrap_or_default());
+                    let what = match entry.head.as_str() {
+                        "" => "It looks like a secret".to_owned(),
+                        site => format!("A link to {site} with a secret in it"),
+                    };
+                    PieceLook::Secret(
+                        format!("{what}, so it is written nowhere and gone in {left}.").into(),
                         vec![
                             self.piece_button("piece-show", "Show", id, cx),
                             self.piece_button("piece-keep", "Keep", id, cx),
                         ],
                     )
-                    }
                 }
-            }
+            },
         };
         let from = match (&entry.page, &entry.app) {
             (Some((url, title)), _) => {
@@ -653,11 +654,7 @@ impl Launcher {
             _ => None,
         };
         let mark = self.piece_mark(entry.id, size::control_s(), cx);
-        let name = if entry.kind == Kind::Secret {
-            DOTS.to_owned()
-        } else {
-            self.name_of(&entry)
-        };
+        let name = self.name_of(&entry);
         let buttons: Vec<_> = self
             .just_does()
             .iter()
