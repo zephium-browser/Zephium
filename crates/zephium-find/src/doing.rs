@@ -41,6 +41,8 @@ pub enum Doing {
     /// The person's own short word for it; empty takes it away.
     Word(String),
     AskWord,
+    /// One of the values a setting can have, and whether it has it.
+    Choose(String, bool),
     /// The key of a command.
     Keys,
 }

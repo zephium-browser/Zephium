@@ -13,6 +13,7 @@ use zephium_search::{Action, Field, InstantAnswer, Suggestion};
 pub struct Reader {
     profile: ProfileId,
     field: Field,
+    shortcuts: ShortcutRegistry,
     engine: SearchEngine,
     /// The address of an engine the person set up.
     template: String,
@@ -42,7 +43,8 @@ impl Reader {
     ) -> Self {
         Self {
             profile,
-            field: Field::new(profile, []).with_shortcuts(shortcuts),
+            field: Field::new(profile, []).with_shortcuts(shortcuts.clone()),
+            shortcuts,
             engine,
             template,
         }
@@ -85,6 +87,16 @@ impl Reader {
             return Some(Meant::Focus(minutes));
         }
         task(words).map(Meant::Task)
+    }
+
+    /// The words as a search of the site this address is on, where it has one.
+    pub fn on_site(&self, url: &str, words: &str) -> Option<String> {
+        let url = url::Url::parse(url).ok()?;
+        let bare = |host: &str| host.strip_prefix("www.").unwrap_or(host).to_owned();
+        let host = bare(url.host_str()?);
+        let mut all = self.shortcuts.entries().iter().filter(|s| s.enabled);
+        let own = all.find(|s| bare(&s.domain) == host)?;
+        own.resolve(words).map(Into::into)
     }
 
     /// The words as a search of the whole web.
