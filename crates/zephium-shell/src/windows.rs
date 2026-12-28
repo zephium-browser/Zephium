@@ -1814,6 +1814,7 @@ fn quit_keeps_the_foreground_executor_available_for_the_browser_reply() {
         requests,
         opening: None,
         pending: Vec::new(),
+        deeds: Vec::new(),
     })));
     let waiting = Rc::new(Cell::new(true));
     let views = zephium_host::cards::ViewConstruction::current();

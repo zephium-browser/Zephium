@@ -209,7 +209,7 @@ fn native_windows_runtime_recovery() {
     let recorded = events.clone();
     super::super::dispatch::install(
         window.window_handle().unwrap().as_raw(),
-        root.join("engine"),
+        root.join("engine").into(),
         dispatch.clone(),
         UserContentGeneration::new(1).unwrap(),
         UserContent::default(),
@@ -892,7 +892,7 @@ fn native_windows_extension_window_remove_closes_only_its_tab() {
     let failed = failures.clone();
     super::super::dispatch::install(
         window.window_handle().unwrap().as_raw(),
-        root.join("engine"),
+        root.join("engine").into(),
         dispatch.clone(),
         UserContentGeneration::new(1).unwrap(),
         UserContent::default(),
