@@ -5,7 +5,7 @@ import { render } from "vitest-browser-svelte";
 import { userEvent } from "vitest/browser";
 import Lift from "../components/Lift.svelte";
 
-vi.mock("$shared/platform", () => ({ IS_WINDOWS: true, IS_MAC: false }));
+vi.mock("$shared/platform", () => ({ IS_WINDOWS: true, IS_MAC: false, IS_CHROMIUM: false }));
 
 test("the Windows lift carries painted thumbnails out of the card and back", async ({
   onTestFinished,

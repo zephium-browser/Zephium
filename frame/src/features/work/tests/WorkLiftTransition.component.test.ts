@@ -5,7 +5,7 @@ import { render } from "vitest-browser-svelte";
 import { userEvent } from "vitest/browser";
 import Lift from "../components/Lift.svelte";
 
-vi.mock("$shared/platform", () => ({ IS_WINDOWS: false, IS_MAC: true }));
+vi.mock("$shared/platform", () => ({ IS_WINDOWS: false, IS_MAC: true, IS_CHROMIUM: false }));
 
 function openCard() {
   const card = document.createElement("article");

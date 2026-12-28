@@ -2,7 +2,7 @@
   import { onMount, tick, type Snippet } from "svelte";
   import Icon from "$shared/ui/Icon";
   import { cloneForMotion, duration, easing, reducedMotion } from "$shared/lib/motion";
-  import { IS_WINDOWS } from "$shared/platform";
+  import { IS_CHROMIUM, IS_WINDOWS } from "$shared/platform";
   import { provideSiteMarks } from "$shared/ui/data/Artifact/site-marks";
   import { siteMark } from "./cards/HostGlyph.svelte";
   import { Cancel01Icon } from "../lib/icons";
@@ -102,7 +102,9 @@
     return best;
   }
 
-  const morphs = () => !IS_WINDOWS && typeof document.startViewTransition === "function";
+  // Returning a lifted card with a document transition can close the Chromium renderer.
+  const morphs = () =>
+    !IS_WINDOWS && !IS_CHROMIUM && typeof document.startViewTransition === "function";
   /** A frame a lift's box takes to sit exactly on a rect. */
   const onto = (rect: DOMRect) =>
     `translate(${rect.left - left}px, ${rect.top - top}px) scale(${rect.width / width}, ${rect.height / height})`;
