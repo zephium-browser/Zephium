@@ -1444,14 +1444,21 @@ mod tests {
         let reviewed_at = zephium_core::webkitgtk::SECURITY_FLOOR_PUBLISHED_UNIX_SECONDS;
         assert!(enforce_runtime_version((2, 52, 6), reviewed_at).is_err());
         assert!(enforce_runtime_version((2, 53, 92), reviewed_at).is_err());
-        assert_eq!(
-            enforce_runtime_version((2, 54, 1), reviewed_at),
-            Ok(RuntimeSecurityAdvisories::from_advisory(
-                RuntimeSecurityAdvisory::update_recommended(
-                    RuntimeSecurityUpdateTarget::OperatingSystem
-                ),
-            ))
-        );
+        let floor = zephium_core::webkitgtk::SECURITY_FLOOR;
+        let [major, minor, patch] = floor;
+        if patch > 0 {
+            assert!(enforce_runtime_version((major, minor, patch - 1), reviewed_at).is_err());
+        }
+        if floor < zephium_core::webkitgtk::LATEST_REVIEWED {
+            assert_eq!(
+                enforce_runtime_version(floor.into(), reviewed_at),
+                Ok(RuntimeSecurityAdvisories::from_advisory(
+                    RuntimeSecurityAdvisory::update_recommended(
+                        RuntimeSecurityUpdateTarget::OperatingSystem
+                    ),
+                ))
+            );
+        }
         assert_eq!(
             enforce_runtime_version(zephium_core::webkitgtk::LATEST_REVIEWED.into(), reviewed_at),
             Ok(RuntimeSecurityAdvisories::new())
