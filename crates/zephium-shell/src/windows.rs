@@ -17,13 +17,15 @@ struct State {
     opening: Option<Task<()>>,
     pending: Vec<Target>,
 }
+type WindowRecord = Rc<RefCell<SavedWindow>>;
+
 struct Session {
     profiles: Vec<OpenProfile>,
     windows: Vec<Link>,
     retiring: Vec<Closing>,
     saves: Vec<Closing>,
     restoring: Vec<SavedWindow>,
-    last_closed: Option<SavedWindow>,
+    last_closed: Option<WindowRecord>,
     clean: bool,
     check: bool,
     dispatcher: Dispatcher,
@@ -469,7 +471,7 @@ impl Desktop {
             let state = self.0.borrow();
             let s = state.session.as_ref()?;
             (s.windows.is_empty() && matches!(request, Request::NewWindow | Request::Show(_)))
-                .then(|| s.last_closed.clone())
+                .then(|| s.last_closed.as_ref().map(|row| row.borrow().clone()))
                 .flatten()
         });
         if let Err(error) = self.open(request, saved, origin.as_ref(), cx).await {
@@ -830,7 +832,7 @@ impl Desktop {
             // for native receipts. Keep its targets until that window can
             // actually present them, or the quit writer takes ownership.
             #[cfg(windows)]
-            if !link.host.borrow().core.ready() {
+            if state.shutdown.is_none() && !link.host.borrow().core.ready() {
                 return;
             }
             let _ = link.app.update(cx, |app, cx| {
@@ -1203,8 +1205,8 @@ impl Desktop {
             // Close admission before SW_HIDE can pump a second launch.
             // Even a peer already past READY will get CLOSING on send.
             state.requests.close();
-            zephium_host::cards::ViewConstruction::current().stop();
         }
+        zephium_host::cards::ViewConstruction::current().stop();
         if state.session.is_some() {
             Self::watch_shutdown(deadline, &progress);
         }
@@ -1298,17 +1300,42 @@ impl Desktop {
         // A quit during startup must keep the windows still waiting their turn.
         for row in session.restoring.drain(..) {
             if saved.len() < 32
-                && !saved
-                    .iter()
-                    .any(|w| w.scope.profile == row.scope.profile && w.slot == row.slot)
+                && !saved.iter().any(|w| {
+                    let w = w.borrow();
+                    w.scope.profile == row.scope.profile && w.slot == row.slot
+                })
             {
-                saved.push(row);
+                saved.push(Rc::new(RefCell::new(row)));
             }
         }
-        let record = session.profiles[0].core.profile().save_windows(saved);
+        let primary = session.profiles[0].core.clone();
+        let previous = (!pending.is_empty()).then(|| session.retiring.clone());
+        let recording = progress.clone();
+        let record = async move {
+            let mut rows: Vec<_> = saved.into_iter().map(|row| row.borrow().clone()).collect();
+            let mut clean = true;
+            if let Some(previous) = previous {
+                // No mounted regular window could receive this launch. Wait
+                // for its predecessor to release slot zero. Other slots keep
+                // their selection only in their saved window record.
+                recording.enter(ShutdownStep::Pending);
+                clean &= tokio::time::timeout_at(deadline.into(), async {
+                    let retired = Closing::drain_all(previous).await;
+                    save_pending(primary.profile(), pending, &mut rows).await && retired
+                })
+                .await
+                .unwrap_or(false);
+                recording.check(clean);
+                recording.enter(ShutdownStep::Record);
+            }
+            tokio::time::timeout_at(deadline.into(), primary.profile().save_windows(rows))
+                .await
+                .unwrap_or(Ok(false))
+                .map(|written| written && clean)
+        };
         #[cfg(target_os = "macos")]
         cx.hide();
-        let closing = Closing::new(session.shutdown(record, pending, deadline, progress));
+        let closing = Closing::new(session.shutdown(record, deadline, progress));
         state.closing = Some(closing.clone());
         Some(closing)
     }
@@ -1339,8 +1366,8 @@ impl Link {
             let _ = self.app.update(cx, |app, cx| app.event(event, window, cx));
         });
     }
-    fn save(&self, cx: &mut gpui::App) -> (Option<Writer>, Option<SavedWindow>, Closing) {
-        let (writer, saved, note) = self
+    fn save(&self, cx: &mut gpui::App) -> (Option<Writer>, Option<WindowRecord>, Closing) {
+        let (writer, saved, note, pages) = self
             .app
             .update(cx, |app, cx| {
                 #[cfg(windows)]
@@ -1349,29 +1376,50 @@ impl Link {
                 }
                 app.live = false;
                 app.host.borrow_mut().set_active(false);
-                let mut note = None;
-                let saved = app.shell.update(cx, |shell, cx| {
+                app.host.borrow_mut().seal_pages();
+                let (saved, note, pages) = app.shell.update(cx, |shell, cx| {
                     shell.save_before_quit(cx);
-                    note = shell.finish_note();
+                    let note = shell.finish_note();
+                    let pages = shell.seal_pages(cx);
                     let (slot, scope, camera, front) = shell.window_state();
                     #[cfg(all(debug_assertions, feature = "check-app"))]
                     if !self.private && zephium_shell::check::windows::asked() {
                         println!("SEEN view saved slot={slot} zoom={}", camera.zoom_milli);
                     }
-                    (!self.private).then(|| SavedWindow {
-                        slot,
-                        scope,
-                        camera,
-                        front,
-                        frame: self.frame.bounds,
-                        screen: self.frame.screen.clone(),
-                        maximized: self.frame.maximized,
-                    })
+                    let saved = (!self.private).then(|| {
+                        Rc::new(RefCell::new(SavedWindow {
+                            slot,
+                            scope,
+                            camera,
+                            front,
+                            frame: self.frame.bounds,
+                            screen: self.frame.screen.clone(),
+                            maximized: self.frame.maximized,
+                        }))
+                    });
+                    (saved, note, pages)
                 });
-                (app.writer.take(), saved, note)
+                (app.writer.take(), saved, note, Some(pages))
             })
             .unwrap_or_default();
         let mut saves = vec![Closing::saving(&writer)];
+        if let Some(pages) = pages {
+            let record = saved.clone();
+            saves.push(Closing::new(async move {
+                match pages.await {
+                    Ok(Some((scope, id))) => {
+                        if let Some(row) = record {
+                            let mut row = row.borrow_mut();
+                            row.scope = scope;
+                            row.front = Some(id);
+                        }
+                        true
+                    }
+                    Ok(None) => true,
+                    Err(_) => false,
+                }
+            }));
+        }
         if let Some(note) = note {
             saves.push(Closing::new(note));
         }
@@ -1385,18 +1433,12 @@ impl Link {
     async fn finish_with_reads(
         self,
         writer: Option<Writer>,
-        reads: Vec<tokio::sync::oneshot::Receiver<bool>>,
+        reads: impl Future<Output = ()>,
     ) -> bool {
-        let limit = tokio::time::Instant::now() + Duration::from_secs(1);
-        let _ = tokio::time::timeout_at(limit, async move {
-            for read in reads {
-                let _ = read.await;
-            }
-        })
-        .await;
+        let positions = tokio::time::timeout(Duration::from_secs(1), reads).await;
         self.host.borrow_mut().close_all();
         match writer {
-            Some(w) => w.finish().await,
+            Some(w) => w.finish().await && positions.is_ok(),
             None => false,
         }
     }
@@ -1433,11 +1475,38 @@ impl OpenProfile {
     }
 }
 
+async fn save_pending(profile: &Profile, pending: Vec<Target>, rows: &mut [SavedWindow]) -> bool {
+    let Ok((mut product, writer)) = Product::restore(profile, Some(0), None, None).await else {
+        return false;
+    };
+    let accepted = pending
+        .into_iter()
+        .map(|target| {
+            product
+                .link
+                .ask(zephium_host::contract::Ask::External(target))
+        })
+        .collect();
+    let (saved, front) = tokio::join!(
+        writer.save_before_close(),
+        product.link.finish_open(accepted, Default::default()),
+    );
+    let finished = writer.finish().await;
+    if let Ok(Some((scope, id))) = front
+        && let Some(row) = rows
+            .iter_mut()
+            .find(|r| r.scope.profile == scope.profile && r.slot == 0)
+    {
+        row.scope = scope;
+        row.front = Some(id);
+    }
+    saved && finished && front.is_ok()
+}
+
 impl Session {
     async fn shutdown(
         mut self,
-        record: tokio::task::JoinHandle<bool>,
-        pending: Vec<Target>,
+        record: impl Future<Output = std::result::Result<bool, tokio::task::JoinError>>,
         deadline: Instant,
         progress: ShutdownProgress,
     ) -> bool {
@@ -1458,20 +1527,6 @@ impl Session {
                                 .migration
                                 .ask(zephium_host::migration::MigrationAsk::Cancel),
                         );
-                    }
-                    if !pending.is_empty() {
-                        drain.enter(ShutdownStep::Pending);
-                        match Product::connect(self.profiles[0].core.profile()).await {
-                            Ok((product, writer)) => {
-                                for target in pending {
-                                    product
-                                        .link
-                                        .ask(zephium_host::contract::Ask::External(target));
-                                }
-                                clean &= writer.finish().await;
-                            }
-                            Err(_) => clean = false,
-                        }
                     }
                     drain.check(clean);
                     drain.enter(ShutdownStep::Pages);
@@ -1563,7 +1618,7 @@ impl Closing {
     }
     async fn after_saves<F: Future<Output = bool>>(
         saves: Vec<Self>,
-        record: tokio::task::JoinHandle<bool>,
+        record: impl Future<Output = std::result::Result<bool, tokio::task::JoinError>>,
         progress: ShutdownProgress,
         teardown: impl FnOnce(bool, ShutdownProgress) -> F,
     ) -> bool {
@@ -1724,6 +1779,23 @@ fn quit_keeps_the_foreground_executor_available_for_the_browser_reply() {
     app.run_until_parked();
     assert_eq!(hidden.get(), 2);
     assert!(finished.get());
+}
+
+#[tokio::test]
+async fn launch_without_a_mounted_window_is_restored_from_slot_zero() {
+    let (directory, temp) = zephium_host::ProfileDirectory::throwaway().unwrap();
+    let profile = Profile::prepare(directory).await.unwrap();
+    let page = Target::Page("https://handover.invalid/".parse().unwrap());
+    assert!(save_pending(&profile, vec![page], &mut []).await);
+    assert!(profile.close().await);
+    let directory = zephium_host::ProfileDirectory::temporary(&temp).unwrap();
+    let profile = Profile::prepare(directory).await.unwrap();
+    let (product, writer) = Product::connect(&profile).await.unwrap();
+    let front = product.link.current().canvas.front().unwrap();
+    assert_eq!(product.address(front), Some("https://handover.invalid/"));
+    assert!(writer.finish().await);
+    drop(product);
+    assert!(profile.close().await);
 }
 
 #[tokio::test]

@@ -153,6 +153,19 @@ pub(super) fn run_window(
     private: bool,
     test: impl FnOnce(&mut Bench) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        window_saved(stage, chrome, private, test)?,
+        "could not finish saves"
+    );
+    Ok(())
+}
+
+pub(super) fn window_saved(
+    stage: Stage,
+    chrome: Chrome,
+    private: bool,
+    test: impl FnOnce(&mut Bench) -> anyhow::Result<()>,
+) -> anyhow::Result<bool> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -213,8 +226,8 @@ pub(super) fn run_window(
     let closed = runtime.block_on(profile.close());
     let owner_closed = owner.is_none_or(|owner| runtime.block_on(owner.close()));
     result?;
-    anyhow::ensure!(saved && closed && owner_closed, "could not finish saves");
-    Ok(())
+    anyhow::ensure!(closed && owner_closed, "could not close profile");
+    Ok(saved)
 }
 
 use std::cell::Cell;

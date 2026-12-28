@@ -219,8 +219,9 @@ impl Shell {
             let origin = opener.map_or(Origin::Field, Origin::Card);
             (Open::Page { url, title }, origin)
         };
-        self.then(
+        self.then_page(
             Ask::Edit(Intent::Open { content, origin }),
+            front,
             move |this, done, w, cx| {
                 let card = done
                     .and_then(|d| d.card)

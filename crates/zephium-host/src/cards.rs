@@ -1675,8 +1675,8 @@ async fn cold_profile_measurement() {
     assert!(profile.close().await);
 }
 
-pub use zephium_engine::MainThreadDispatch;
 #[cfg(target_os = "macos")]
 pub use zephium_engine::{compile_piped_rules, use_rule_helper, RULE_HELPER};
 #[cfg(windows)]
-pub use zephium_engine::{release_main_thread_host, stop_previews, ViewConstruction};
+pub use zephium_engine::{release_main_thread_host, stop_previews};
+pub use zephium_engine::{MainThreadDispatch, ViewConstruction};

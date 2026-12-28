@@ -245,7 +245,7 @@ impl EngineHost {
         bounds: Rect,
         event_token: Arc<AtomicBool>,
     ) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if crate::ViewConstruction::current().stopping() {
             return;
         }
@@ -446,6 +446,10 @@ impl EngineHost {
             );
             #[cfg(not(target_os = "macos"))]
             let restored: Option<bool> = None;
+            #[cfg(any(windows, target_os = "macos"))]
+            if crate::ViewConstruction::current().stopping() {
+                return;
+            }
             if let Err(error) = match restored {
                 Some(true) => Ok(()),
                 #[cfg(target_os = "macos")]
@@ -617,6 +621,10 @@ impl EngineHost {
         event_permit: EventPermit,
         purpose: NativeViewPurpose,
     ) -> Option<ObservedView> {
+        #[cfg(any(windows, target_os = "macos"))]
+        if crate::ViewConstruction::current().stopping() {
+            return None;
+        }
         let report_failure = purpose.reports_failure();
         #[cfg(target_os = "windows")]
         let event_permit = event_permit.with_extensions(
@@ -2554,7 +2562,7 @@ impl EngineHost {
                 builder = builder.with_composition_host(host);
             }
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(any(windows, target_os = "macos"))]
         let _construction = crate::ViewConstruction::begin()?;
         #[cfg(windows)]
         if !self.construction_unproven.insert(partition.profile()) {
@@ -3386,6 +3394,10 @@ impl EngineHost {
         let scriptlet = super::scriptlets::ViewScriptlet::default();
         #[cfg(target_os = "windows")]
         self.ensure_view_scriptlets(partition.profile(), &view, &scriptlet);
+        #[cfg(any(windows, target_os = "macos"))]
+        if crate::ViewConstruction::current().stopping() {
+            return None;
+        }
         if !event_permit.allows_navigation(url) {
             // WebView construction can pump WebView2 messages. Do not perform
             // the first content load after the outer generation was retired.
@@ -3427,6 +3439,10 @@ impl EngineHost {
         );
         #[cfg(not(target_os = "macos"))]
         let restored: Option<bool> = None;
+        #[cfg(any(windows, target_os = "macos"))]
+        if crate::ViewConstruction::current().stopping() {
+            return None;
+        }
         if let Err(error) = if native_popup {
             Ok(())
         } else {
@@ -3757,11 +3773,6 @@ impl EngineHost {
 
         let api_path = crate::platform::windows::webview2_user_data_path(&path)
             .map_err(|_| WindowsProfileEnvironmentFailure::Mismatch)?;
-        let _construction =
-            crate::ViewConstruction::begin().ok_or(WindowsProfileEnvironmentFailure::Busy)?;
-        if !self.construction_unproven.insert(profile) {
-            return Err(WindowsProfileEnvironmentFailure::Busy);
-        }
         let step = Rc::new(Cell::new("environment"));
         let starting = existing_environment.is_none().then(|| {
             crate::platform::imp::StartingBrowser::new(super::profiles::profile_exit_handler(
@@ -3843,6 +3854,11 @@ impl EngineHost {
             }
         };
 
+        let _construction =
+            crate::ViewConstruction::begin().ok_or(WindowsProfileEnvironmentFailure::Busy)?;
+        if !self.construction_unproven.insert(profile) {
+            return Err(WindowsProfileEnvironmentFailure::Busy);
+        }
         let mut built = builder.build_as_child(&parent);
         #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
         {

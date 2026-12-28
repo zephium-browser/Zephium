@@ -1282,8 +1282,9 @@ impl Shell {
         if !bindings.anonymous.contains(&page) {
             return;
         }
-        self.then(
+        self.then_page(
             crate::model::Ask::Visit(page, *changed),
+            false,
             move |this, done, _, cx| {
                 if done.is_some() {
                     this.board.borrow_mut().crashed.remove(&page);
