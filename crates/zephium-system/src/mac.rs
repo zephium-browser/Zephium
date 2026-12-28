@@ -1,5 +1,7 @@
 //! macOS: the workspace, the bundles and Spotlight's index.
 
+mod power;
+
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
@@ -18,10 +20,12 @@ use objc2_core_graphics::{
     CGInterpolationQuality,
 };
 use objc2_core_services::{kMDQueryScopeHome, MDItem, MDQuery, MDQueryOptionFlags};
-use objc2_foundation::{NSArray, NSBundle, NSFileManager, NSNumber, NSString, NSURL};
+use objc2_foundation::{NSArray, NSBundle, NSFileManager, NSLocale, NSNumber, NSString, NSURL};
 use objc2_uniform_type_identifiers::{UTType, UTTypeFolder};
 
 use crate::{App, File, Picture};
+
+pub use power::{display_off, lock, sleep};
 
 pub fn places() -> Vec<PathBuf> {
     let mut places: Vec<PathBuf> = [
@@ -204,6 +208,22 @@ pub fn open(path: &str, app: bool) {
             workspace.openURL_configuration_completionHandler(&url, &how, None);
         }
     });
+}
+
+pub fn open_address(address: &str) {
+    autoreleasepool(|_| {
+        if let Some(url) = NSURL::URLWithString(&NSString::from_str(address)) {
+            NSWorkspace::sharedWorkspace().openURL(&url);
+        }
+    });
+}
+
+pub fn figures() -> (String, String) {
+    autoreleasepool(|_| {
+        let region = NSLocale::currentLocale();
+        let decimal = region.decimalSeparator().to_string();
+        (decimal, region.groupingSeparator().to_string())
+    })
 }
 
 pub fn reveal(path: &str) {

@@ -1,5 +1,5 @@
-//! What the computer itself has: its apps, its files and their icons, and
-//! the place a person comes from. It knows nothing of Zephium and draws
+//! What the computer itself has: its apps, its files and their icons, its
+//! settings and the place a person comes from. It knows nothing of Zephium and draws
 //! nothing. Everything here may wait for the system, so none of it is called
 //! where something is drawn, except where it says so.
 
@@ -7,11 +7,13 @@ mod apps;
 pub mod files;
 #[cfg(target_os = "macos")]
 mod mac;
+mod settings;
 #[cfg(target_os = "windows")]
 mod windows;
 
 pub use apps::{App, Apps};
 pub use files::File;
+pub use settings::{display_off, lock, open_pane, panes, sleep, Pane};
 
 #[cfg(target_os = "windows")]
 use self::windows as system;
@@ -68,4 +70,15 @@ pub fn hide(id: &str) {
 /// Asks an app to quit. It may still ask the person something.
 pub fn quit(id: &str) {
     system::quit(id);
+}
+
+/// The marks the person's region writes numbers with: the one before the
+/// decimals, and the one between thousands.
+pub fn figures() -> (char, char) {
+    let (decimal, group) = system::figures();
+    let decimal = decimal.chars().next().unwrap_or('.');
+    // A region that puts nothing between thousands still gets the mark that
+    // reads well beside its other one.
+    let apart = if decimal == ',' { '.' } else { ',' };
+    (decimal, group.chars().next().unwrap_or(apart))
 }

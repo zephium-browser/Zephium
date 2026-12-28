@@ -1,3 +1,4 @@
+use super::figures::{bare, marks, written};
 use super::*;
 
 fn place(name: &str, index: usize) -> String {
@@ -59,12 +60,27 @@ fn number(s: &str, full: bool) -> String {
     }
     s.to_owned()
 }
+fn cents(n: i64) -> String {
+    format!("{}.{:02}", n / 100, n % 100)
+}
+
 impl InstantAnswer {
+    /// In the person's language, with the numbers as their region writes them.
     pub fn local(&self) -> String {
-        self.display(sys_locale::get_locale().as_deref().unwrap_or("en"), false)
+        let locale = sys_locale::get_locale();
+        self.worded(locale.as_deref().unwrap_or("en"), false, marks())
     }
-    /// The window can request the underlying precision on expansion.
+    /// The window can request the underlying precision on expansion. Without
+    /// a region, the language says how numbers look.
     pub fn display(&self, locale: &str, full: bool) -> String {
+        let marks = match locale.split(['-', '_']).next() {
+            Some("de" | "es") => (',', '.'),
+            Some("pl" | "fr") => (',', '\u{a0}'),
+            _ => ('.', ','),
+        };
+        self.worded(locale, full, marks)
+    }
+    fn worded(&self, locale: &str, full: bool, marks: (char, char)) -> String {
         let lang = locale.split(['-', '_']).next().unwrap_or("en");
         let index = match lang {
             "pl" => 1,
@@ -74,9 +90,9 @@ impl InstantAnswer {
             _ => 0,
         };
         let place = |s: &str| place(s, index);
-        let decimal = |s: String| if index == 0 { s } else { s.replace('.', ",") };
+        let figure = |s: &str| written(s, marks);
         let money = |s: String, code: &str| {
-            let s = decimal(s);
+            let s = figure(&s);
             match (lang, code) {
                 ("pl", "PLN") => format!("{s} zł"),
                 ("en", "USD") => format!("${s}"),
@@ -86,7 +102,6 @@ impl InstantAnswer {
                 _ => format!("{s} {code}"),
             }
         };
-        let cents = |n: i64| format!("{}.{:02}", n / 100, n % 100);
         let date = |d: Date| match index {
             1 | 2 => d.strftime("%d.%m.%Y").to_string(),
             3 | 4 => d.strftime("%d/%m/%Y").to_string(),
@@ -118,9 +133,9 @@ impl InstantAnswer {
                         "tasse américaine",
                     ][index],
                 );
-                format!("{} {unit}", decimal(number(n, full)))
+                format!("{} {unit}", figure(&number(n, full)))
             }
-            Self::Sum(s) => decimal(s.clone()),
+            Self::Sum(s) => figure(s),
             Self::Date(d) => date(*d),
             Self::Days(n) => {
                 let unit = if n.unsigned_abs() == 1 {
@@ -128,7 +143,7 @@ impl InstantAnswer {
                 } else {
                     ["days", "dni", "Tage", "días", "jours"]
                 };
-                format!("{n} {}", unit[index])
+                format!("{} {}", figure(&n.to_string()), unit[index])
             }
             Self::Currency {
                 number,
@@ -138,9 +153,9 @@ impl InstantAnswer {
             Self::Amount { cents: n, code } => money(cents(*n), code),
             Self::Tip { tip, total } => format!(
                 "{} {} · {} {}",
-                decimal(cents(*tip)),
+                figure(&cents(*tip)),
                 ["tip", "napiwku", "Trinkgeld", "de propina", "de pourboire"][index],
-                decimal(cents(*total)),
+                figure(&cents(*total)),
                 ["total", "razem", "insgesamt", "en total", "au total"][index]
             ),
             Self::Difference { from, to, minutes } => {
@@ -204,7 +219,8 @@ impl InstantAnswer {
 }
 
 /// The short labels stay separate so the field can fit both sides of a
-/// conversion and copy just the answer.
+/// conversion and copy just the answer. A copied number has nothing
+/// between its thousands, so that it can be worked with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quick {
     pub from: Option<(String, String)>,
@@ -267,29 +283,38 @@ impl InstantAnswer {
                         } else {
                             unit.to_owned()
                         };
-                        Some(format!("{number} {label}"))
+                        Some(format!("{} {label}", written(&number, marks())))
                     })
                     .unwrap_or_else(|| input.trim().to_owned());
                 card.from = Some(("From".into(), source));
                 card.label = "To".into();
-                if let Self::Currency { as_of, .. } = self {
+                if let Self::Currency {
+                    number: amount,
+                    as_of,
+                    ..
+                } = self
+                {
                     card.label = as_of.strftime("Rate on %d %b %Y").to_string();
                     card.value = card.value.split(" · ").next().unwrap_or_default().into();
-                    card.copy.clone_from(&card.value);
+                    card.copy = bare(amount);
+                }
+                if let Self::Measure { number: n, .. } = self {
+                    card.copy = bare(&number(n, false));
                 }
             }
             Self::Date(d) => card.label = d.strftime("%A").to_string(),
-            Self::Tip { .. } => {
-                if let Some((tip, total)) = card.value.split_once(" · ") {
-                    card.from = Some((
-                        "Tip".into(),
-                        tip.split_whitespace().next().unwrap_or_default().into(),
-                    ));
-                    card.label = "Total".into();
-                    card.value = total.split_whitespace().next().unwrap_or_default().into();
-                }
+            // Not cut out of the sentence: a region may put a space inside a
+            // number.
+            Self::Tip { tip, total } => {
+                card.from = Some(("Tip".into(), written(&cents(*tip), marks())));
+                card.label = "Total".into();
+                card.value = written(&cents(*total), marks());
+                card.copy = bare(&cents(*total));
             }
-            Self::Sum(_) | Self::Days(_) | Self::Amount { .. } | Self::Difference { .. } => {}
+            Self::Sum(s) => card.copy = bare(&s.trim_start_matches("≈ ").replace('−', "-")),
+            Self::Days(n) => card.copy = n.to_string(),
+            Self::Amount { cents: n, .. } => card.copy = bare(&cents(*n)),
+            Self::Difference { .. } => {}
         }
         card
     }

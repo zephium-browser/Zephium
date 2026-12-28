@@ -3,12 +3,14 @@
 mod apps;
 mod find;
 mod icon;
+mod power;
 mod running;
 
 use std::path::PathBuf;
 
 use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, PROPERTYKEY};
+use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SDECIMAL, LOCALE_STHOUSAND};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
@@ -32,6 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub use apps::read;
 pub use find::find;
 pub use icon::{icon, icon_of_kind};
+pub use power::{display_off, lock, sleep};
 pub use running::{hide, quit, running};
 
 /// How the path of an app from the list of all apps begins.
@@ -142,6 +145,24 @@ pub fn open(path: &str, app: bool) {
     let _ = unsafe { ShellExecuteExW(&mut how) };
     // SAFETY: the list came from the shell and is not used again.
     unsafe { ILFree(list.map(|list| list.cast_const())) };
+}
+
+pub fn open_address(address: &str) {
+    open(address, false);
+}
+
+pub fn figures() -> (String, String) {
+    (of_region(LOCALE_SDECIMAL), of_region(LOCALE_STHOUSAND))
+}
+
+/// One thing the person's region says; nothing if it cannot be asked.
+fn of_region(which: u32) -> String {
+    let mut text = [0u16; 8];
+    // SAFETY: without a name it is the person's own region; the buffer says
+    // how long it is.
+    let length = unsafe { GetLocaleInfoEx(PCWSTR::null(), which, Some(&mut text)) };
+    // The length counts the closing zero.
+    String::from_utf16_lossy(&text[..usize::try_from(length - 1).unwrap_or(0)])
 }
 
 pub fn reveal(path: &str) {
