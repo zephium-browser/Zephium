@@ -33,6 +33,11 @@ describe("accelerators", () => {
     expect(
       acceleratorFrom(press({ code: "KeyK", metaKey: true, isComposing: true }), true),
     ).toBeNull();
+    // The keypad Enter is Enter, as Windows reports both (VK_RETURN) and as
+    // the keymap matcher already reads it.
+    expect(
+      acceleratorFrom(press({ code: "NumpadEnter", key: "Enter", ctrlKey: true }), false),
+    ).toBe("Ctrl+Enter");
     expect(heldModifiers(press({ metaKey: true, shiftKey: true }), true)).toEqual(["⇧", "⌘"]);
     expect(heldModifiers(press({ ctrlKey: true, altKey: true }), false)).toEqual(["Ctrl", "Alt"]);
     expect(heldModifiers(press({}), false)).toEqual([]);

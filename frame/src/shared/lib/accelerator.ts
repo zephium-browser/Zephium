@@ -155,6 +155,9 @@ export function acceleratorFrom(event: KeyboardEvent, mac: boolean): string | nu
   if (event.altKey) parts.push("Alt");
   if (event.shiftKey) parts.push("Shift");
   if (event.metaKey) parts.push(mac ? "Cmd" : "Super");
-  parts.push(event.code);
+  // The keypad Enter is Enter: Windows reports both as VK_RETURN, and the
+  // keymap matcher already reads NumpadEnter as Enter. Recording it as
+  // NumpadEnter would name a key native cannot parse.
+  parts.push(event.code === "NumpadEnter" ? "Enter" : event.code);
   return parts.join("+");
 }
