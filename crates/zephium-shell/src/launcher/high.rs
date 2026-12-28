@@ -56,6 +56,13 @@ fn high(holds: Holds) -> Pixels {
     line + body + holds.foot
 }
 
+/// What has to be seen at once: the first row and all that lies around it.
+/// With less than this it doesn't wait.
+fn least(holds: Holds) -> Pixels {
+    let row = holds.above + Hit::height() + space::s8();
+    size::launcher_line() + holds.all.min(row) + holds.foot
+}
+
 impl Launcher {
     /// Only its line is left.
     pub(super) fn fold(&mut self, cx: &mut Context<Self>) {
@@ -81,6 +88,13 @@ impl Launcher {
             return;
         }
         self.high.wants = wants;
+        if now < least(holds) {
+            self.high.waits = None;
+            self.high.now = Some(wants);
+            cx.emit(Asked::High(wants, false));
+            cx.notify();
+            return;
+        }
         self.high.waits = (wants != now).then(|| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(WAITS).await;

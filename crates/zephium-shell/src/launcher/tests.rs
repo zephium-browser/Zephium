@@ -1,5 +1,6 @@
 //! What a wrong key or an early press must never do.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -9,6 +10,73 @@ use zephium_ui::Appearance;
 use super::pictures::made::Made;
 use super::pictures::{stage, Shots};
 use super::{Deed, *};
+
+/// The window gets its height only after a frame was drawn. In none of them
+/// the row at the bottom is cut, whatever is typed first, and it is there with
+/// the next one.
+#[gpui::test]
+fn the_row_at_the_bottom_is_never_cut(cx: &mut gpui::TestAppContext) {
+    use zephium_ui::tokens::size;
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        zephium_ui::theme::install(Appearance::Dark, cx);
+    });
+    let firsts = ('a'..='z').chain('0'..='9').map(String::from);
+    for typed in firsts.chain(["zzqq".to_owned()]) {
+        let wants = Rc::new(Cell::new(None));
+        let asks = wants.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let made = Rc::new(Made::new(&PathBuf::new(), false, true));
+            // Nothing to begin with, so it is as low as it gets.
+            let apps = zephium_system::Apps::within(Vec::new());
+            let computer = Computer::new(apps, Vec::new, Arc::new(|_| Vec::new()));
+            let computer = Rc::new(computer);
+            let launcher = cx.new(|cx| {
+                let mut launcher = Launcher::new(made, computer, window, cx);
+                launcher.come(window, cx);
+                launcher
+            });
+            cx.subscribe(&launcher, move |_, _, asked: &Asked, _| {
+                if let Asked::High(high, _) = asked {
+                    asks.set(Some(*high));
+                }
+            })
+            .detach();
+            gpui_component::Root::new(launcher, window, cx)
+        });
+        let wide = size::launcher();
+        let mut high = size::launcher_line();
+        cx.simulate_resize(gpui::size(wide, high));
+        let mut settle = |frames: usize, cx: &mut gpui::VisualTestContext| {
+            let mut seen = None;
+            for frame in 0..frames {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                if let Some(foot) = cx.debug_bounds("launcher-foot") {
+                    assert!(foot.bottom() <= high, "{typed}: {foot:?} in {high:?}");
+                    seen.get_or_insert(frame);
+                }
+                if let Some(wanted) = wants.take() {
+                    high = wanted;
+                    cx.simulate_resize(gpui::size(wide, high));
+                }
+            }
+            seen
+        };
+        settle(4, cx);
+        assert!(
+            cx.update(|window, _| window.viewport_size().height) < size::launcher_line() * 2.,
+            "there is something to begin with"
+        );
+        for c in typed.chars() {
+            cx.simulate_input(&c.to_string());
+        }
+        let seen = settle(4, cx);
+        assert!(seen.is_some_and(|frame| frame <= 1), "{typed}: {seen:?}");
+    }
+}
 
 fn asked() -> anyhow::Result<(Shots, Rc<RefCell<Vec<Deed>>>)> {
     let made = Made::new(&PathBuf::new(), true, false);
