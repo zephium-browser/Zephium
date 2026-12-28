@@ -94,6 +94,8 @@ impl Shell {
 
 pub(super) struct Tick {
     scope: p::Scope,
+    base: p::Revision,
+    change: Change,
     ids: Vec<ResourceId>,
     _delay: gpui::Task<()>,
 }
@@ -1259,6 +1261,37 @@ impl Shell {
         }
     }
 
+    /// Take delayed ticks and the edits queued behind an outstanding receipt.
+    /// The window can go away before either the timer or next frame runs.
+    pub(in crate::shell) fn finish_tasks(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<(p::Revision, Edit)>> {
+        self.fold_task(cx);
+        let scope = self.store.scope().0;
+        let sending = std::mem::take(&mut self.places.sending);
+        let ticks = std::mem::take(&mut self.places.ticks);
+        if self.places.planner.editor.is_some()
+            || (!sending.waiting.is_empty() && sending.scope != Some(scope))
+            || ticks.iter().any(|tick| tick.scope != scope)
+        {
+            return None;
+        }
+        let queued = sending
+            .waiting
+            .into_iter()
+            .map(|(base, edit, _)| (base, edit));
+        let delayed = ticks
+            .into_iter()
+            .map(|tick| (tick.base, Edit::Change(tick.ids, tick.change)));
+        Some(
+            queued
+                .chain(delayed)
+                .map(|(base, edit)| (base.max(sending.last), edit))
+                .collect(),
+        )
+    }
+
     pub(in crate::shell) fn tick_task(
         &mut self,
         id: ResourceId,
@@ -1310,18 +1343,19 @@ impl Shell {
                 };
                 let tick = s.places.ticks.remove(i);
                 if s.store.scope().0 == scope {
-                    let change = if done {
-                        Change::Reopen
-                    } else {
-                        Change::Complete
-                    };
-                    s.send_plan(base, Edit::Change(tick.ids, change), None, cx);
+                    s.send_plan(tick.base, Edit::Change(tick.ids, tick.change), None, cx);
                 }
                 cx.notify();
             });
         });
         self.places.ticks.push(Tick {
             scope,
+            base,
+            change: if done {
+                Change::Reopen
+            } else {
+                Change::Complete
+            },
             ids,
             _delay: delay,
         });

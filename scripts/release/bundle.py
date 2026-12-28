@@ -43,6 +43,7 @@ def info(release, dev=False):
     name = "Zephium Two Dev" if dev else "Zephium"
     data.update(CFBundleName=name, CFBundleDisplayName=name, CFBundleExecutable=EXE,
                 CFBundleIdentifier=CONFIG["developmentIdentifier" if dev else "identifier"],
+                ZephiumControlIdentifier=CONFIG["developmentIdentifier" if dev else "storageIdentifier"],
                 CFBundlePackageType="APPL", CFBundleVersion=release.split("-")[0],
                 CFBundleShortVersionString=release, CFBundleIconFile="icon.icns",
                 NSPrincipalClass="NSApplication", NSHighResolutionCapable=True,

@@ -116,6 +116,7 @@ pub enum PageEvent {
     /// A link opened a new page from `opener`.
     Opened {
         opener: CardId,
+        foreground: bool,
         child: Child,
         url: String,
     },
@@ -341,6 +342,7 @@ struct PendingChild {
 }
 
 pub struct MainThread {
+    sealed: bool,
     pub engine: Arc<WebviewEngine>,
     pub core: CardPages,
     extensions: extensions::Actions,
@@ -380,6 +382,7 @@ impl MainThread {
         pictures: async_channel::Sender<PageEvent>,
     ) -> Self {
         Self {
+            sealed: false,
             extensions: Default::default(),
             engine: core.engine(),
             core,
@@ -440,6 +443,9 @@ impl MainThread {
             || self.extensions.nowhere == item
     }
     pub fn transfer(&mut self, id: CardId, to: &mut Self) -> bool {
+        if self.sealed || to.sealed {
+            return false;
+        }
         let Some((item, stage)) =
             Page::transfer(&mut self.pages, &mut to.pages, id, to.canvas.scope, || {
                 let current = to.current.borrow();
@@ -555,6 +561,9 @@ impl MainThread {
             .map(|(&id, p)| (id, p))
     }
     pub fn bind(&mut self, window: &Window) {
+        if self.sealed {
+            return;
+        }
         if !self.queue.changed.same_channel(&window.queue.changed) {
             return;
         }
@@ -742,6 +751,10 @@ impl MainThread {
         }
     }
 
+    pub fn seal_pages(&mut self) {
+        self.sealed = true;
+    }
+
     pub fn close_all(&mut self) {
         self.leave_extensions();
         self.core.stop();
@@ -802,6 +815,9 @@ impl MainThread {
         self.pages.get(&id).is_some_and(|p| p.foreground)
     }
     fn open(&mut self, id: CardId, url: &str, viewport: Option<Rect>) -> bool {
+        if self.sealed || crate::cards::ViewConstruction::current().stopping() {
+            return false;
+        }
         if self.pages.contains_key(&id) {
             return true;
         }

@@ -8,7 +8,9 @@ mod field;
 pub mod formula;
 pub mod hours;
 mod instant;
-pub use instant::{answer_at, currency_query, instant, InstantAnswer, Quick, Rates};
+pub use instant::{
+    answer_at, currency_query, instant, write_figures_as, InstantAnswer, Quick, Rates,
+};
 mod catalog;
 mod person;
 mod pictures;

@@ -82,6 +82,34 @@ pub(super) struct Startup {
     failed: Cell<bool>,
 }
 
+fn human_profile(
+    environment: &ICoreWebView2Environment,
+    core: &ICoreWebView2,
+    path: &Path,
+) -> windows::core::Result<ICoreWebView2Profile7> {
+    crate::platform::imp::attest_environment(environment, path)
+        .map_err(|_| windows::core::Error::from(E_ACCESSDENIED))?;
+    let profile = native::profile(core)?;
+    let mut name = PWSTR::null();
+    let mut private = windows::core::BOOL::default();
+    // SAFETY: retained profile and controller on their owning apartment.
+    unsafe { profile.ProfileName(&mut name)? };
+    let name = take_pwstr(name);
+    unsafe {
+        profile.IsInPrivateModeEnabled(&mut private)?;
+        let actual_environment = core.cast::<ICoreWebView2_2>()?.Environment()?;
+        if !crate::platform::imp::same_environment(environment, &actual_environment) {
+            return Err(E_ACCESSDENIED.into());
+        }
+    }
+    // An unnamed controller uses the default profile. WebView2 reports
+    // its API name as empty, although its storage folder is named Default.
+    if !name.is_empty() || private.as_bool() {
+        return Err(E_ACCESSDENIED.into());
+    }
+    Ok(profile)
+}
+
 impl Startup {
     pub(super) fn authenticate(
         &self,
@@ -104,30 +132,7 @@ impl Startup {
         environment: &ICoreWebView2Environment,
         core: &ICoreWebView2,
     ) -> windows::core::Result<()> {
-        crate::platform::imp::attest_environment(environment, &self.path)
-            .map_err(|_| windows::core::Error::from(E_ACCESSDENIED))?;
-        let profile = native::profile(core)?;
-        let mut name = PWSTR::null();
-        let mut private = windows::core::BOOL::default();
-        // SAFETY: retained profile and controller on their owning apartment.
-        unsafe {
-            profile.ProfileName(&mut name)?;
-            profile.IsInPrivateModeEnabled(&mut private)?;
-            let actual_environment = core.cast::<ICoreWebView2_2>()?.Environment()?;
-            if !crate::platform::imp::same_environment(environment, &actual_environment) {
-                return Err(E_ACCESSDENIED.into());
-            }
-        }
-        let name = take_pwstr(name);
-        // An unnamed controller uses the default profile. WebView2 reports
-        // its API name as empty, although its storage folder is named Default.
-        if !name.is_empty() || private.as_bool() {
-            eprintln!(
-                "extensions: unexpected native human profile {name:?} (private={})",
-                private.as_bool()
-            );
-            return Err(E_ACCESSDENIED.into());
-        }
+        let profile = human_profile(environment, core, &self.path)?;
         if let Some(expected) = self.environment.borrow().as_ref() {
             return if crate::platform::imp::same_environment(expected, environment) {
                 Ok(())
@@ -452,7 +457,7 @@ impl super::EngineHost {
             Some(super::ProfilePersistenceClass::Ephemeral) => {
                 return Err("Extensions are unavailable in private profiles.".into())
             }
-            _ => &self.profiles_root,
+            _ => self.profile_root(profile),
         };
         crate::erasure::prepare_profile_directory(root, profile).map_err(|e| e.to_string())
     }
@@ -529,6 +534,8 @@ impl super::EngineHost {
         let result = (|| {
             let native_profile = native::profile(&bridge.view.webview())
                 .map_err(|error| format!("Extension profile: {error}"))?;
+            // AddBrowserExtension replaces a matching ID, including one
+            // registered from a different folder. Never enable the old handle.
             let item = native::add(&native_profile, &load.root)
                 .map_err(|error| format!("AddBrowserExtension: {error}"))?;
             let result = (|| {

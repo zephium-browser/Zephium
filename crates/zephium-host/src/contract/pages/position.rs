@@ -1,17 +1,19 @@
 use super::*;
 use std::sync::Mutex;
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 use zephium_core::product::PagePosition;
 
 struct Entry {
     page: ItemId,
     latest: Arc<Mutex<(u64, PagePosition)>>,
-    read: Option<oneshot::Receiver<bool>>,
 }
 
 #[derive(Default)]
 pub(super) struct Positions {
     cards: HashMap<CardId, Entry>,
+    // A receiver lives through each callback, even when its entry goes
+    // away on a workspace switch. No samples or results are buffered.
+    reads: Option<watch::Sender<()>>,
     writer: Option<crate::contract::Positions>,
     /// Pages about to open that go to where they were left before.
     expected: Option<(CardId, String, PagePosition)>,
@@ -44,7 +46,6 @@ impl Positions {
         Some(self.cards.entry(id).or_insert_with(|| Entry {
             page,
             latest: Arc::new(Mutex::new((0, at))),
-            read: None,
         }))
     }
 
@@ -55,7 +56,6 @@ impl Positions {
             return Some((expected, at));
         }
         let entry = self.entry(id)?;
-        entry.read = None;
         let mut current = entry.latest.lock().ok()?;
         current.0 += 1;
         (current.1.scroll > 0 || current.1.zoom_percent != 100).then(|| (url.to_owned(), current.1))
@@ -84,8 +84,10 @@ impl Positions {
         };
         let page = entry.page;
         let url = p.url.clone();
-        let (send, read) = oneshot::channel();
-        entry.read = Some(read);
+        let read = self
+            .reads
+            .get_or_insert_with(|| watch::channel(()).0)
+            .subscribe();
         engine.read_position(
             TabPreviewTarget {
                 window: p.stage,
@@ -96,15 +98,13 @@ impl Positions {
                 timing: TabPreviewTiming::Background,
             },
             Box::new(move |value| {
-                // Leaving a workspace can drop the waiter before the native
-                // reply. The document and generation still own the write.
+                let _reading = read;
                 if let Some(position) = value
                     && let Ok(mut current) = latest.lock()
                     && generation == current.0
                 {
                     current.1 = position;
                     writer.save(page, url, position);
-                    let _ = send.send(true);
                 }
             }),
         );
@@ -127,13 +127,15 @@ impl MainThread {
         }
     }
 
-    pub fn final_positions(&mut self) -> Vec<oneshot::Receiver<bool>> {
+    pub fn final_positions(&mut self) -> impl Future<Output = ()> + use<> {
         self.save_positions();
-        self.positions
-            .cards
-            .values_mut()
-            .filter_map(|entry| entry.read.take())
-            .collect()
+        self.positions.writer = None;
+        let reads = self.positions.reads.take();
+        async move {
+            if let Some(reads) = reads {
+                reads.closed().await;
+            }
+        }
     }
 }
 

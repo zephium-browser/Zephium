@@ -292,6 +292,168 @@ async fn busy_store_retries_the_last_keystroke_on_quit() {
     assert!(writer.finish().await);
     assert!(profile.close().await);
 }
+
+#[tokio::test]
+async fn handed_over_pages_and_last_edit_survive_quit_without_another_frame() {
+    let (temp, profile, mut link, writer) = open().await;
+    let place = FieldPlace {
+        workspace: link.current().canvas.workspace.id,
+        page: None,
+    };
+    let cold = done(&mut link, page()).await.card.unwrap();
+    done(&mut link, Ask::Edit(Intent::SetOpen(cold, true))).await;
+    let handed = ["https://first.invalid/", "https://last.invalid/"]
+        .map(|url| link.ask(Ask::External(launch::Target::Page(url.parse().unwrap()))));
+    let draft = link.ask(Ask::Draft(place, "last keystroke".into()));
+    let final_page = link.finish_open(
+        handed.into_iter().chain([draft]).collect(),
+        FinalTasks::default(),
+    );
+    let (saved, selected) = tokio::join!(writer.save_before_close(), final_page);
+    let (scope, front) = selected.unwrap().unwrap();
+    assert!(saved.clean && writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+
+    let (profile, link, writer) = reopen(&temp).await;
+    let canvas = &link.current().canvas;
+    assert_eq!(canvas.scope, scope);
+    assert_eq!(canvas.front(), Some(front));
+    assert_eq!(canvas.addresses.len(), 3);
+    assert!(!canvas.bindings.anonymous.contains(&front));
+    assert_eq!(canvas.addresses[&front], "https://last.invalid/");
+    assert_eq!(canvas.addresses[&cold], "https://example.org/");
+    assert!(canvas
+        .addresses
+        .values()
+        .any(|url| url == "https://first.invalid/"));
+    assert_eq!(link.drafts, vec![(place, "last keystroke".into())]);
+    assert!(writer.finish().await && profile.close().await);
+}
+
+#[tokio::test]
+async fn a_second_windows_launch_restores_from_its_own_selection() {
+    let (temp, profile, first, first_writer) = open().await;
+    let (mut second, writer) = Window::connect(&profile).await.unwrap();
+    let launch = second.ask(Ask::External(launch::Target::Page(
+        "https://second.invalid/".parse().unwrap(),
+    )));
+    let (scope, front) = second
+        .finish_open(vec![launch], FinalTasks::default())
+        .await
+        .unwrap()
+        .unwrap();
+    let row = crate::cards::SavedWindow {
+        slot: second.slot(),
+        scope,
+        front: Some(front),
+        camera: Camera::default(),
+        frame: [18., 42., 900., 540.],
+        screen: String::new(),
+        maximized: false,
+    };
+    assert_ne!(row.slot, 0);
+    assert!(profile.save_windows(vec![row]).await.unwrap());
+    assert!(writer.finish().await && first_writer.finish().await);
+    drop(second);
+    drop(first);
+    assert!(profile.close().await);
+
+    let (profile, first, first_writer) = reopen(&temp).await;
+    let rows = Profile::saved_windows(
+        &profile.fixture_store(),
+        &profile.profiles.latest().value.profiles,
+    );
+    let [row] = rows.as_slice() else {
+        panic!("missing window")
+    };
+    assert_ne!(row.slot, first.slot());
+    let (second, writer) =
+        Window::restore(&profile, Some(row.slot), Some(row.scope), Some(row.camera))
+            .await
+            .unwrap();
+    assert_eq!(row.front, Some(front));
+    assert_eq!(
+        second.current().canvas.addresses[&front],
+        "https://second.invalid/"
+    );
+    assert!(writer.finish().await && first_writer.finish().await && profile.close().await);
+}
+
+#[tokio::test]
+async fn a_background_page_is_saved_without_replacing_the_foreground_launch() {
+    let (temp, profile, mut link, writer) = open().await;
+    let launch = link.ask(Ask::External(launch::Target::Page(
+        "https://front.invalid/".parse().unwrap(),
+    )));
+    let behind = link.ask(page()).open_in_front(false);
+    let (_, front) = link
+        .finish_open(vec![launch, behind], FinalTasks::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    let canvas = &link.current().canvas;
+    assert_eq!(canvas.front(), Some(front));
+    assert_eq!(canvas.addresses.len(), 2);
+    assert_eq!(canvas.addresses[&front], "https://front.invalid/");
+    assert!(writer.finish().await && profile.close().await);
+}
+
+#[tokio::test]
+async fn a_submission_after_handoff_is_refused_and_makes_the_close_unclean() {
+    let (temp, profile, mut link, writer) = open().await;
+    assert!(link
+        .finish_open(Vec::new(), FinalTasks::default())
+        .await
+        .unwrap()
+        .is_none());
+    assert!(writer.save_before_close().await.clean);
+    assert!(matches!(
+        link.ask(page()).settled.await,
+        Ok(Outcome::Failed(Error::Unavailable))
+    ));
+    assert!(!writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    assert!(link.current().canvas.cards.is_empty());
+    assert!(writer.finish().await && profile.close().await);
+}
+
+#[tokio::test]
+async fn a_refused_position_or_edit_after_the_save_barrier_fails_close() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let card = done(&mut link, page()).await.card.unwrap();
+    let (page, at) = link.current().canvas.positions[&card];
+    let url = link.current().canvas.addresses[&card].clone();
+    assert!(writer.save_before_close().await.clean);
+    // Reproduce a callback arriving between queue closure and the worker's
+    // final clean check. No yield until both requests have been submitted.
+    writer.queue.close();
+    let late = link.positions().save(page, url, at);
+    assert!(!writer.queue.clean());
+    let edit = link.ask(Ask::Draft(
+        FieldPlace {
+            workspace: link.current().canvas.workspace.id,
+            page: Some(card),
+        },
+        "unsaved".into(),
+    ));
+    assert!(!writer.queue.clean());
+    for request in [late, edit] {
+        assert!(matches!(
+            request.settled.await,
+            Ok(Outcome::Failed(Error::Unavailable))
+        ));
+    }
+    assert!(!writer.finish().await);
+    assert!(profile.close().await);
+}
+
 #[tokio::test]
 async fn page_position_and_place_drafts_survive_metadata_and_relaunch() {
     let (temp, profile, mut link, writer) = open().await;
@@ -2081,6 +2243,46 @@ async fn a_removed_space_restores_its_order_and_workspaces_once() {
 }
 
 #[tokio::test]
+async fn failed_rescue_returns_the_exact_edit_before_teardown() {
+    let (temp, profile, mut first, writer) = open().await;
+    let (_, id) = note(&mut first, "original").await;
+    let scope = first.current().canvas.scope;
+    let (mut second, other) = Window::restore(&profile, None, Some(scope), None)
+        .await
+        .unwrap();
+    let saved = done(&mut second, change(id, "second")).await;
+    first
+        .feeds()
+        .canvas
+        .clone()
+        .wait_for(|v| v.revision >= saved.revision)
+        .await
+        .unwrap();
+    let stale = first.ask(change(id, "first"));
+    assert!(matches!(
+        stale.settled.await,
+        Ok(Outcome::Refused(Refusal::Stale))
+    ));
+    let notes = temp
+        .path()
+        .join("notes")
+        .join(profile.id().to_string())
+        .join("Notes");
+    // Make the already indexed notebook unwritable without changing permissions.
+    let moved = notes.with_file_name("original");
+    std::fs::rename(&notes, &moved).unwrap();
+    std::fs::write(&notes, b"blocked").unwrap();
+    let result = writer.save_before_close().await;
+    assert!(!result.clean);
+    assert_eq!(result.unsaved.len(), 1);
+    assert_eq!(result.unsaved[0].to_string(), "first");
+    std::fs::remove_file(&notes).unwrap();
+    std::fs::rename(moved, notes).unwrap();
+    assert!(!writer.finish().await);
+    assert!(other.finish().await && profile.close().await);
+}
+
+#[tokio::test]
 async fn a_stale_canvas_cannot_replace_a_second_windows_note() {
     let (temp, profile, mut first, writer) = open().await;
     let (card, id) = note(&mut first, "original").await;
@@ -2101,7 +2303,8 @@ async fn a_stale_canvas_cannot_replace_a_second_windows_note() {
         stale.settled.await,
         Ok(Outcome::Refused(Refusal::Stale))
     ));
-    assert!(!writer.save_before_close().await);
+    let saved = writer.save_before_close().await;
+    assert!(!saved.clean && saved.unsaved.is_empty());
     let notes = temp
         .path()
         .join("notes")

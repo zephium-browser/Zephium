@@ -1,0 +1,15 @@
+[package]
+name = "zephium-find"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+jiff = { version = "=0.2.39", default-features = false, features = ["std", "tz-system"] }
+serde.workspace = true
+serde_json.workspace = true
+unicode-normalization = "0.1"
+url.workspace = true
+zephium-core.workspace = true
+zephium-search.workspace = true

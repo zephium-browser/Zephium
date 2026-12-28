@@ -487,6 +487,9 @@ impl Shell {
             .min_by_key(|(_, end)| *end)?;
         Some(format!("{} min on {site}", (end - now + 59999) / 60000))
     }
+    pub(in crate::shell) fn focus_runs(&self) -> bool {
+        self.places.hours.running.is_some()
+    }
     pub(in crate::shell) fn focus_paused(&self) -> bool {
         self.places
             .hours

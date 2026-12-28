@@ -225,11 +225,12 @@ impl EngineHost {
             return;
         };
         let mut remaining_constructions = 8;
-        let metadata = crate::erasure::prepare_profile_directory(&self.profiles_root, profile)
-            .ok()
-            .and_then(|path| {
-                crate::platform::windows::work_seed_metadata::WorkSeedMetadata::open(&path).ok()
-            });
+        let metadata =
+            crate::erasure::prepare_profile_directory(self.profile_root(profile), profile)
+                .ok()
+                .and_then(|path| {
+                    crate::platform::windows::work_seed_metadata::WorkSeedMetadata::open(&path).ok()
+                });
         let Some(metadata) = metadata else {
             return;
         };

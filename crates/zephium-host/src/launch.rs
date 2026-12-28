@@ -1,5 +1,6 @@
 //! Single-instance admission. A separate endpoint from the agent protocol.
 //! No command-line switches or page commands cross this channel.
+pub mod legacy;
 use crate::ProfileDirectory;
 use anyhow::{ensure, Context, Result};
 use async_channel::Sender;
@@ -17,6 +18,16 @@ use zephium_core::navigation::{external_target, MAX_EXTERNAL_TARGETS, MAX_URL_BY
 static VERSION: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 pub(crate) fn version() -> Option<&'static str> {
     VERSION.get().copied()
+}
+
+/// The OS registration follows the installed app. Control, credentials and
+/// profile directories stay in the 2.0 namespace, including on rollback.
+pub fn bundle_identifier() -> &'static str {
+    if cfg!(debug_assertions) {
+        Identity::DEV.identifier()
+    } else {
+        "app.zephium"
+    }
 }
 
 pub fn identifier() -> &'static str {
@@ -123,7 +134,7 @@ impl Instance {
                 crate::default_browser::windows::claim(if cfg!(debug_assertions) {
                     "Zephium2Dev"
                 } else {
-                    "Zephium2"
+                    "Zephium"
                 });
                 tokio::task::spawn_blocking(crate::default_browser::windows::repair);
             }
@@ -344,6 +355,9 @@ async fn listen(
         app_version: version.to_owned(),
         profiles: vec![],
     })?;
+    // listen is entered on the UI thread, but the listener runs on a
+    // worker. Capture the UI gate before spawning, never the worker's TLS.
+    let views = zephium_engine::ViewConstruction::current();
     Ok(Some(tokio::spawn(async move {
         let mut waiting = Vec::new();
         loop {
@@ -374,7 +388,12 @@ async fn listen(
                 };
                 // QuitCheck only requests a quit. The desktop may still be
                 // waiting for an answer or for the first policy receipts.
-                match send.try_send(request) {
+                let sent = if matches!(request, Request::QuitCheck) {
+                    views.accept_quit(|| send.try_send(request))
+                } else {
+                    send.try_send(request)
+                };
+                match sent {
                     Ok(()) => {
                         stream.write_u8(ACCEPTED).await?;
                         stream.flush().await?;
@@ -496,6 +515,30 @@ mod tests {
             .unwrap()
             .is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn accepting_quit_seals_native_creation_before_the_ui_picks_up_the_launch() {
+        let launches = Launches::new("quit-admission");
+        let (send, requests) = async_channel::bounded(2);
+        let views = zephium_engine::ViewConstruction::current();
+        let owner = listen(
+            launches.id.clone(),
+            launches.files.clone(),
+            "test",
+            send,
+            true,
+            Some(&["https://last.invalid/".into()]),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!views.stopping());
+        launches.quit_check().await;
+        assert!(views.stopping());
+        assert!(matches!(requests.try_recv(), Ok(Request::Show(items)) if items.len() == 1));
+        assert!(matches!(requests.try_recv(), Ok(Request::QuitCheck)));
+        owner.abort();
     }
 
     async fn handover(case: &str, addresses: &[&'static str]) {
@@ -717,10 +760,14 @@ mod tests {
         launches.quit_check().await;
     }
     #[test]
-    fn bundle_and_storage_use_the_same_isolated_identities() {
+    fn stable_bundle_continues_one_but_storage_and_credentials_stay_isolated() {
         let settings: serde_json::Value =
             serde_json::from_str(include_str!("../../../packaging/release.json")).unwrap();
-        assert_eq!(settings["identifier"], Identity::STABLE.identifier());
+        assert_eq!(
+            settings["identifier"],
+            zephium_credentials::RELEASE_IDENTITY
+        );
+        assert_eq!(settings["storageIdentifier"], Identity::STABLE.identifier());
         assert_eq!(
             settings["developmentIdentifier"],
             Identity::DEV.identifier()

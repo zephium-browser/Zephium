@@ -3,7 +3,7 @@
 mod admission;
 mod books;
 mod hours;
-pub use books::{Book, NoteWatch};
+pub use books::{index_import, Book, NoteWatch};
 pub use hours::Clock;
 pub mod authority;
 pub mod connected;
@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 pub use zephium_core::product::*;
 use zephium_core::{profiles::ProfileKind, session::PersistedProfile};
-pub use zephium_notes::{paragraph, words};
+pub use zephium_notes::{paragraph, valid_note_path, words};
 pub use zephium_store::CanvasEdit;
 use zephium_store::ProductStore;
 

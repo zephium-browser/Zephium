@@ -950,6 +950,7 @@ impl EngineHost {
         ) {
             return;
         }
+        completion.stores.get_or_init(|| self.shared_stores.clone());
         self.forget_discarded_state(profile, None);
         #[cfg(all(
             feature = "agentic-browser",
@@ -1127,7 +1128,7 @@ impl EngineHost {
             browser_process_exit_proof,
             process_provenance_valid,
             vec![
-                self.profiles_root.clone(),
+                self.profile_root(profile).clone(),
                 self.private_runtime.root().to_owned(),
             ],
             profile,
@@ -1590,4 +1591,14 @@ pub(super) fn withdraw_private_browser(
 #[cfg(target_os = "windows")]
 pub(super) fn bootstrap_starts_browser(existing_environment: bool, browser_running: bool) -> bool {
     !existing_environment || !browser_running
+}
+
+#[cfg(windows)]
+impl EngineHost {
+    pub(super) fn profile_root(&self, profile: ProfileId) -> &std::path::PathBuf {
+        self.shared_stores
+            .get()
+            .and_then(|stores| stores.root(profile))
+            .unwrap_or(&self.profiles_root)
+    }
 }

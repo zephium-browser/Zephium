@@ -18,6 +18,7 @@ pub mod ground;
 mod halt;
 pub mod inline;
 pub mod island;
+pub mod launcher;
 mod marks;
 mod menu;
 mod month;

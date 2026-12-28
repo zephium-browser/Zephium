@@ -70,7 +70,7 @@ impl<H: Capture> Check<'_, H> {
                 return false;
             };
             let open = |url: &String| {
-                let known = view.memory.value.at(url);
+                let known = view.memory.value.pages.at(url);
                 known.is_some_and(|page| !page.open.is_empty())
             };
             !urls.iter().any(open)

@@ -418,7 +418,7 @@ impl Shell {
         (panel.into_any_element(), high)
     }
 
-    fn reload_front(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn reload_front(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.open_page_id() {
             self.pages.borrow_mut().reload(id);
         }

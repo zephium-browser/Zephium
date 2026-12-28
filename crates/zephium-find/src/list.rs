@@ -1,0 +1,362 @@
+//! One list of everything that fits, the likely thing first.
+
+use zephium_core::item::title_without_site;
+use zephium_core::product::{CardId, ResourceId, WorkspaceId};
+use zephium_search::Quick;
+
+use crate::doing::Doing;
+use crate::fit::{Sure, Typed};
+use crate::habits::{Habits, Leaning, Moment};
+use crate::pages::{self, Known, Memory};
+use crate::{Named, Thing};
+
+/// What a row does. Which window does it, and how, is for whoever shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum What {
+    /// An app of this computer, by the name the system knows it by.
+    App(String),
+    /// A file or folder, by its path.
+    File(String),
+    /// A page that isn't open.
+    Page(String),
+    Card(WorkspaceId, CardId),
+    /// A page kept as an app of its own.
+    Own(ResourceId),
+    Workspace(WorkspaceId),
+    Note(ResourceId),
+    Task(ResourceId),
+    Workflow(ResourceId),
+    Command(&'static str),
+    /// A command that is on or off, put the way the words say.
+    Turn(&'static str, bool),
+    /// What is done with the thing that was chosen before.
+    Do(Doing),
+    /// A site everyone knows, or one searched by its key.
+    Site(String),
+    Search {
+        url: String,
+        words: String,
+    },
+    Answer(Box<Quick>),
+    Focus(u16),
+    NewTask(String),
+}
+
+impl What {
+    /// What it is remembered by.
+    pub fn key(&self) -> Option<String> {
+        Some(match self {
+            Self::App(id) => format!("app:{id}"),
+            Self::File(path) => format!("file:{path}"),
+            Self::Page(url) | Self::Site(url) => format!("page:{}", pages::address(url)?),
+            Self::Own(id) => format!("own:{id}"),
+            Self::Workspace(id) => format!("room:{id}"),
+            Self::Note(id) => format!("note:{id}"),
+            Self::Workflow(id) => format!("flow:{id}"),
+            Self::Command(id) | Self::Turn(id, _) => format!("do:{id}"),
+            Self::Card(..)
+            | Self::Do(_)
+            | Self::Task(_)
+            | Self::Search { .. }
+            | Self::Answer(_)
+            | Self::Focus(_)
+            | Self::NewTask(_) => return None,
+        })
+    }
+    pub(crate) fn is_key(&self, key: &str) -> bool {
+        let Some((kind, rest)) = key.split_once(':') else {
+            return false;
+        };
+        match (kind, self) {
+            ("app", Self::App(id)) | ("file", Self::File(id)) => id == rest,
+            ("do", Self::Command(id)) => *id == rest,
+            ("room" | "note" | "flow" | "own", _) => self.key().as_deref() == Some(key),
+            _ => false,
+        }
+    }
+    /// What a person means when they type its name, rather than a search
+    /// with the same words.
+    pub(crate) fn is_place(&self) -> bool {
+        matches!(
+            self,
+            Self::App(_) | Self::Card(..) | Self::Own(_) | Self::Workspace(_) | Self::Command(_)
+        )
+    }
+    fn tag(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::App(_) | Self::Own(_) => "App",
+            Self::Card(..) => "Open",
+            Self::Workspace(_) => "Workspace",
+            Self::Note(_) => "Note",
+            Self::Task(_) => "Task",
+            Self::Workflow(_) => "Workflow",
+            Self::Command(_) | Self::Turn(..) => "Command",
+            Self::File(_) => "File",
+            _ => return None,
+        })
+    }
+}
+
+/// One row of what was found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub what: What,
+    pub name: String,
+    pub detail: String,
+    /// How the person knows it.
+    pub tag: Option<String>,
+    /// The page's address, for its site's picture.
+    pub url: Option<String>,
+    pub key: Option<String>,
+    pub score: f32,
+    /// Its address begins with what was typed.
+    pub goes: bool,
+    /// Return may go there before the web is searched.
+    pub leads: bool,
+}
+
+/// Its title, without the name of its site behind it: that stands beside it.
+fn title<'a>(page: Known<'a>) -> &'a str {
+    let host = page.address.split(['/', '?', ':']).next();
+    title_without_site(page.title, host.unwrap_or_default())
+}
+
+/// A thing by itself, without words that led to it.
+impl From<&Thing> for Found {
+    fn from(thing: &Thing) -> Self {
+        Self {
+            what: thing.what.clone(),
+            name: thing.name.clone(),
+            detail: thing.detail.clone(),
+            tag: None,
+            url: None,
+            key: thing.what.key(),
+            score: 0.,
+            goes: false,
+            leads: true,
+        }
+    }
+}
+
+/// Everything there is to look through.
+pub struct Sources<'a> {
+    pub memory: Option<&'a Memory>,
+    pub named: &'a [&'a Named],
+    pub habits: Option<&'a Habits>,
+    pub now: Moment,
+    /// The workspace that is shown and the page in front, where there is one.
+    pub here: Option<WorkspaceId>,
+    pub front: Option<CardId>,
+    pub room: &'a dyn Fn(WorkspaceId) -> Option<String>,
+}
+
+impl Sources<'_> {
+    /// A page however it is known; nothing for the one it is typed over.
+    fn page(&self, page: Known<'_>, score: f32, goes: bool) -> Option<Found> {
+        if self
+            .front
+            .is_some_and(|id| page.open.iter().any(|(_, card)| *card == id))
+        {
+            return None;
+        }
+        let here = page.open.iter().find(|(room, _)| Some(*room) == self.here);
+        let away = || {
+            page.open.iter().find_map(|(room, card)| {
+                let name = (self.room)(*room)?;
+                let tag = if name.is_empty() {
+                    "Open".to_owned()
+                } else {
+                    format!("Open in {name}")
+                };
+                Some((What::Card(*room, *card), tag))
+            })
+        };
+        let (what, tag) = if let Some((room, card)) = here {
+            (What::Card(*room, *card), "Open".to_owned())
+        } else if let Some(there) = away() {
+            there
+        } else if let Some(app) = page.app {
+            (What::Own(app), "App".into())
+        } else {
+            let tag = if page.kept { "Bookmark" } else { "History" };
+            (What::Page(page.url.to_owned()), tag.into())
+        };
+        Some(Found {
+            goes,
+            leads: goes || what.is_place() && score >= 82.,
+            what,
+            name: title(page).to_owned(),
+            detail: page.address.to_owned(),
+            tag: Some(tag),
+            url: Some(page.url.to_owned()),
+            key: Some(format!("page:{}", page.address)),
+            score,
+        })
+    }
+
+    fn thing(&self, thing: &Thing, score: f32, leads: bool) -> Found {
+        Found {
+            what: thing.what.clone(),
+            name: thing.name.clone(),
+            detail: thing.detail.clone(),
+            tag: thing.what.tag().map(Into::into),
+            url: None,
+            key: thing.what.key(),
+            score,
+            goes: false,
+            leads,
+        }
+    }
+
+    /// A thing remembered from before, if it is still there.
+    fn remembered(&self, key: &str, score: f32) -> Option<Found> {
+        if let Some(address) = key.strip_prefix("page:") {
+            let page = self.memory?.read_as(address)?;
+            return self.page(page, score, true);
+        }
+        let mut named = self.named.iter();
+        if let Some(thing) = named.find_map(|all| all.at(key)) {
+            return Some(self.thing(thing, score, true));
+        }
+        let path = key.strip_prefix("file:")?;
+        let name = path.rsplit(['/', '\\']).next()?;
+        let thing = Thing::new(What::File(path.to_owned()), name, 0.);
+        Some(self.thing(&thing.detail(folder(path)), score, true))
+    }
+
+    /// The page at this address, as it would be found.
+    pub fn place(&self, url: &str) -> Option<Found> {
+        self.page(self.memory?.at(url)?, 0., true)
+    }
+
+    /// What is likely wanted at this hour.
+    pub fn likely(&self, many: usize) -> Vec<Found> {
+        let habits = self.habits.into_iter();
+        habits
+            .flat_map(|h| h.likely(self.now))
+            .filter_map(|key| self.remembered(key, 0.))
+            .take(many)
+            .collect()
+    }
+
+    pub(crate) fn leaning(&self, words: &str) -> Option<Leaning<'_>> {
+        Some(self.habits?.leaning(&Typed::new(words).plain, self.now))
+    }
+    /// Whether this command is one that is on or off.
+    pub(crate) fn turns(&self, id: &str) -> bool {
+        let mut all = self.named.iter().flat_map(|all| &all.0);
+        all.any(|thing| thing.turns && matches!(thing.what, What::Command(own) if own == id))
+    }
+
+    /// What the person gave this very word to.
+    pub(crate) fn given(&self, words: &str) -> Option<Found> {
+        let given = self.habits?.given_to(words)?;
+        let mut found = self.remembered(&given.key, 0.).or_else(|| {
+            // Its page may be gone from history: the word still says where.
+            let address = given.key.strip_prefix("page:")?;
+            Some(Found {
+                url: Some(format!("https://{address}")),
+                detail: address.to_owned(),
+                key: Some(given.key.clone()),
+                leads: true,
+                ..Found::from(&Thing::new(
+                    What::Page(format!("https://{address}")),
+                    given.name.clone(),
+                    0.,
+                ))
+            })
+        })?;
+        (found.goes, found.leads) = (false, true);
+        Some(found)
+    }
+
+    /// The person's own things that fit the words, best first.
+    pub fn own(&self, words: &str, many: usize) -> Vec<Found> {
+        self.ranked(words, many, |thing, fit, _| fit + thing.worth, |_, _| {})
+    }
+
+    /// `worth` weighs a thing by how it fits and how sure that is;
+    /// `known` weighs a page again.
+    pub(crate) fn ranked(
+        &self,
+        words: &str,
+        many: usize,
+        worth: impl Fn(&Thing, f32, Sure) -> f32,
+        known: impl Fn(&mut Found, &Typed),
+    ) -> Vec<Found> {
+        let typed = Typed::new(words);
+        if typed.is_empty() || many == 0 {
+            return Vec::new();
+        }
+        let leaning = self.habits.map(|h| h.leaning(&typed.plain, self.now));
+        let leans = |key: Option<&str>| -> f32 {
+            leaning.as_ref().zip(key).map_or(0., |(l, key)| l.of(key))
+        };
+        let mut found: Vec<Found> = Vec::new();
+        let mut near = Vec::new();
+        for thing in self.named.iter().flat_map(|all| &all.0) {
+            let Some(fit) = thing.fits(&typed) else {
+                if thing.what.is_place() && thing.nearly(&typed) {
+                    near.push(thing);
+                }
+                continue;
+            };
+            // Keys are only made for what can still be shown.
+            let key = leaning.is_some().then(|| thing.what.key()).flatten();
+            let learned = leans(key.as_deref());
+            let sure = thing.sure(&typed);
+            let score = worth(thing, fit, sure) + learned;
+            let place = thing.what.is_place();
+            let leads =
+                learned >= 40. || sure > Sure::No || if place { fit >= 60. } else { fit >= 82. };
+            let at = found.partition_point(|f| f.score >= score);
+            if at < many {
+                found.insert(at, self.thing(thing, score, leads));
+                found.truncate(many);
+            }
+        }
+        if found.is_empty() {
+            found.extend(
+                near.iter()
+                    .take(3)
+                    .map(|t| self.thing(t, 50. + t.worth, true)),
+            );
+        }
+        if let Some(memory) = self.memory {
+            for hit in memory.find(words, many + 2) {
+                let Some(mut page) = self.page(hit.page, hit.score, hit.goes) else {
+                    continue;
+                };
+                let learned = leans(page.key.as_deref());
+                known(&mut page, &typed);
+                page.score += learned;
+                page.leads |= learned >= 40.;
+                found.push(page);
+            }
+        }
+        for key in leaning.iter().flat_map(|l| &l.meant) {
+            if !found.iter().any(|f| f.key.as_deref() == Some(*key))
+                && let Some(meant) = self.remembered(key, 70. + leans(Some(key)))
+            {
+                found.push(meant);
+            }
+        }
+        found.sort_by(|a, b| b.score.total_cmp(&a.score));
+        found.truncate(many);
+        found
+    }
+}
+
+/// Where a file lies, as people say it.
+pub fn folder(path: &str) -> String {
+    let parts: Vec<_> = path.split(['/', '\\']).collect();
+    let end = parts.len().saturating_sub(1);
+    // Neither the disk nor the person's own folder says anything.
+    let home = match parts.as_slice() {
+        ["", "Users" | "home", _, ..] | [_, "Users", _, ..] => 3,
+        _ => 1,
+    };
+    let within = parts.get(home.min(end)..end).unwrap_or_default();
+    let from = within.len().saturating_sub(3);
+    within[from..].join(" › ")
+}

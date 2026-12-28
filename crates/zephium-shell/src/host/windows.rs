@@ -15,7 +15,7 @@ pub fn enforce_runtime_security_floor() -> Result<RuntimeSecurityAdvisories, Str
         .map_err(|_| "WebView2 runtime not supported".into())
 }
 
-fn hwnd(window: &gpui::Window) -> anyhow::Result<isize> {
+pub fn hwnd(window: &gpui::Window) -> anyhow::Result<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)?.as_raw() else {
         anyhow::bail!("missing window")
@@ -66,4 +66,23 @@ pub fn runtime_required() {
     unsafe {
         MessageBoxW(0, text.as_ptr(), title.as_ptr(), 0x10);
     }
+}
+
+pub fn rescue_question(message: &str, discard: bool) -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(hwnd: isize, text: *const u16, title: *const u16, flags: u32) -> i32;
+    }
+    let question = if discard {
+        "Keep trying? Choose No to discard the text."
+    } else {
+        "Copy the text to the clipboard?"
+    };
+    let text: Vec<_> = format!("{message}\n\n{question}\0")
+        .encode_utf16()
+        .collect();
+    let title: Vec<_> = "Zephium couldn’t save your note\0".encode_utf16().collect();
+    // SAFETY: both strings live through the modal call. MB_YESNO |
+    // MB_ICONWARNING | MB_SETFOREGROUND. Only an explicit No discards.
+    unsafe { MessageBoxW(0, text.as_ptr(), title.as_ptr(), 0x10034) != 7 }
 }

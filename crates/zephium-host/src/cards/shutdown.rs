@@ -34,6 +34,7 @@ pub enum ShutdownStep {
     Temporary,
     Release,
     Listener,
+    Recovery,
 }
 
 impl ShutdownStep {
@@ -63,6 +64,7 @@ impl ShutdownStep {
         Self::Temporary,
         Self::Release,
         Self::Listener,
+        Self::Recovery,
     ];
 
     pub fn label(self) -> &'static str {
@@ -92,6 +94,7 @@ impl ShutdownStep {
             Self::Temporary => "temporary",
             Self::Release => "release",
             Self::Listener => "listener",
+            Self::Recovery => "copying unsaved text",
         }
     }
 }

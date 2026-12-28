@@ -10,9 +10,11 @@ use jiff::{
 };
 use regex::Regex;
 use std::sync::LazyLock;
+mod figures;
 mod phrases;
 mod rates;
 mod wording;
+pub use figures::write_figures_as;
 pub use rates::Rates;
 pub use wording::Quick;
 

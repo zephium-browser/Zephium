@@ -24,13 +24,14 @@ mod field;
 pub mod flow;
 mod head;
 mod hiding;
-mod icons;
+pub(crate) mod icons;
 pub mod island;
 mod layers;
 mod menu;
 mod navigation;
 mod note;
 mod notices;
+pub(crate) mod over;
 mod page;
 mod page_notices;
 mod paint;
@@ -1453,7 +1454,7 @@ impl Shell {
     // Cards ---------------------------------------------------------------------
 
     fn open_page(&self, url: String, origin: Origin) {
-        self.then(
+        self.then_page(
             m::Ask::Edit(Intent::Open {
                 content: Open::Page {
                     url,
@@ -1461,6 +1462,7 @@ impl Shell {
                 },
                 origin,
             }),
+            origin == Origin::Field || self.place != Place::Canvas,
             move |this, d, w, cx| this.page_saved(origin, None, d, w, cx),
         );
     }
@@ -1476,6 +1478,9 @@ impl Shell {
 
     /// Opens what a card holds: pages and pictures fill the view, notes take the keyboard.
     fn open_card(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.link.sealed() {
+            return;
+        }
         self.show_panel(None, cx);
         let product = &self.store;
         if product.state.canvas.bindings.anonymous.contains(&id)
@@ -1493,6 +1498,9 @@ impl Shell {
 
     // The canvas keeps its camera. An app has no rectangle to travel to.
     pub fn show_page(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.link.sealed() {
+            return;
+        }
         if !self
             .card(id)
             .is_some_and(|c| matches!(c.kind, CardKind::Page(_)))
@@ -1602,7 +1610,8 @@ impl Shell {
                     // Both sides are known at the end of the command. Queue the
                     // view before the canvas takes its first step.
                     cx.defer_in(window, move |s, w, cx| {
-                        if s.place == Place::Opening(id)
+                        if !s.store.link.sealed()
+                            && s.place == Place::Opening(id)
                             && w.is_visible()
                             && let Some((_, at)) = s.opening_page(w)
                         {
@@ -1676,6 +1685,9 @@ impl Shell {
     }
 
     fn arrived(&mut self, entered: Option<CardId>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.link.sealed() {
+            return;
+        }
         match entered {
             Some(id) => {
                 let opening = self.place == Place::Opening(id);
@@ -1907,13 +1919,29 @@ impl Shell {
     pub fn capture_host(&self) -> std::rc::Weak<RefCell<Surfaces>> {
         Rc::downgrade(&self.pages)
     }
-    pub(crate) fn prepare_pages(&self, wanted: &[CardId], w: &mut Window, cx: &mut gpui::App) {
-        let mut pages = self.pages.borrow_mut();
-        if self.canvas.read(cx).manipulating() {
-            pages.cancel_requests(wanted);
-        } else {
-            pages.prepare(&self.store.link, wanted, w, cx);
+    pub(crate) fn prepare_pages(
+        &self,
+        mut wanted: Vec<CardId>,
+        w: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        if self.store.link.sealed() {
+            return;
         }
+        let mut pages = self.pages.borrow_mut();
+        // An external launch is anonymous until Visit commits. A preview
+        // in that partition would be torn down again on the very next bind.
+        if self.canvas.read(cx).manipulating() {
+            pages.cancel_requests(&wanted);
+            return;
+        }
+        for waiting in self.waiting_edits.borrow().iter() {
+            if let Some(id) = waiting.asked.visiting() {
+                wanted.retain(|candidate| *candidate != id);
+                pages.cancel_requests(&[id]);
+            }
+        }
+        pages.prepare(&self.store.link, &wanted, w, cx);
     }
     pub(crate) fn give_keyboard(&self, w: &mut Window, cx: &mut gpui::App) {
         let front = self.open_page_id().filter(|id| {
@@ -1945,6 +1973,9 @@ impl Shell {
     }
     /// Receives what pages report.
     pub fn page_event(&mut self, event: PageEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.link.sealed() {
+            return;
+        }
         match event {
             PageEvent::ExtensionAccess(r) => self.extension_access(*r, window, cx),
             PageEvent::ExtensionOpen {
@@ -2035,8 +2066,13 @@ impl Shell {
                 self.decoding.insert(id, task);
                 return;
             }
-            PageEvent::Opened { opener, child, url } => {
-                self.adopt(opener, child, url, window, cx);
+            PageEvent::Opened {
+                opener,
+                child,
+                url,
+                foreground,
+            } => {
+                self.adopt(opener, child, url, foreground);
             }
             PageEvent::Closed { id } => self.remove(vec![id], window, cx),
             PageEvent::SiteIcon { url, icon } => {
@@ -2090,14 +2126,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn adopt(
-        &mut self,
-        opener: CardId,
-        child: Child,
-        url: String,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
+    fn adopt(&mut self, opener: CardId, child: Child, url: String, foreground: bool) {
         let origin = if self.card(opener).is_some() {
             Origin::Card(opener)
         } else {
@@ -2108,7 +2137,7 @@ impl Shell {
         } else {
             url
         };
-        self.then(
+        self.then_page(
             m::Ask::Edit(Intent::Open {
                 content: Open::Page {
                     url: page,
@@ -2116,6 +2145,7 @@ impl Shell {
                 },
                 origin,
             }),
+            foreground,
             move |this, d, w, cx| this.page_saved(origin, Some(child), d, w, cx),
         );
     }
@@ -2123,6 +2153,9 @@ impl Shell {
     // Commands ------------------------------------------------------------------
 
     pub fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.link.sealed() {
+            return;
+        }
         match command {
             Command::Field => self.edit_field(window, cx),
             Command::New => self.new_field(window, cx),

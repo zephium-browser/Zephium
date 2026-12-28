@@ -189,7 +189,7 @@ impl Prepared {
                     "--verify",
                     "--strict",
                     "--deep",
-                    "-R=identifier \"app.zephium.two\" and anchor apple generic",
+                    "-R=identifier \"app.zephium\" and anchor apple generic",
                 ])
                 .arg(candidate),
             limit,
