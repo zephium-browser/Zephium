@@ -269,6 +269,19 @@ fn old_things_go_and_pinned_ones_stay() {
     assert_eq!(history.keep(text("from pens")), None);
 }
 
+/// Whatever the rules say, also those that an older version wrote.
+#[test]
+fn nothing_is_kept_from_an_app_for_passwords() {
+    let history = History::passing();
+    history.turn_on();
+    let app = "com.apple.Passwords";
+    history.never_from((app.to_owned(), "Passwords".to_owned()), false);
+    assert!(
+        !history.takes_from(Some(app)) && !history.takes_from(Some("com.apple.KeychainAccess"))
+    );
+    assert!(history.takes_from(Some("com.example.pens")));
+}
+
 /// A link that lets somebody in is held like a secret, and says where it goes.
 #[test]
 fn a_link_with_a_secret_in_it_is_never_written() {

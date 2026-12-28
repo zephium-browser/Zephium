@@ -1,7 +1,7 @@
 //! What of the clipboard is kept: whether, how long, how much, from which apps
 //! never.
 
-use zephium_host::clipboard::{Stand, ALWAYS, DAYS, ROOMS};
+use zephium_host::clipboard::{is_for_passwords, Stand, ALWAYS, DAYS, ROOMS};
 use zephium_system::clipboard::May;
 use zephium_system::Allows;
 
@@ -36,10 +36,10 @@ impl Shell {
                 "macOS doesn’t let Zephium read what you copy, so nothing is kept.".into()
             }
             _ if clips.is_passing() => {
-                "Kept encrypted on this computer until you quit Zephium, and pictures are found by their words. Never what an app marks as secret or what you copy in a private window.".into()
+                "Kept encrypted on this computer until you quit Zephium, and pictures are found by their words. Never what an app marks as secret, what comes from the system’s password apps or what you copy in a private window.".into()
             }
             _ => {
-                "Kept encrypted on this computer only, and pictures are found by their words. Never what an app marks as secret or what you copy in a private window.".into()
+                "Kept encrypted on this computer only, and pictures are found by their words. Never what an app marks as secret, what comes from the system’s password apps or what you copy in a private window.".into()
             }
         };
         let switch = Switch::new("clipboard-switch", "Keep what you copy", on).on_change({
@@ -205,7 +205,9 @@ impl Shell {
                 row.into_any_element(),
             ));
         }
-        for (n, (app, name)) in rules.never.iter().enumerate() {
+        // Those for passwords can’t be allowed, so there is nothing to choose.
+        let never = rules.never.iter().filter(|(id, _)| !is_for_passwords(id));
+        for (n, (app, name)) in never.enumerate() {
             let (id, called) = (app.clone(), name.clone());
             let row = SettingRow::new(("clipboard-never", n), format!("Never from {name}"))
                 .control(

@@ -42,11 +42,16 @@ const RULES: &str = "clipboard.json";
 const FOLDER: &str = "clipboard";
 /// Where the copies of the program keep theirs that throw it away.
 const PASSING: &str = "zephium-clipboard";
-/// The system's own two apps for passwords.
+/// The system's own two apps for passwords. Nobody can allow them.
 const NEVER: [(&str, &str); 2] = [
     ("com.apple.Passwords", "Passwords"),
     ("com.apple.keychainaccess", "Keychain Access"),
 ];
+
+/// Whether this app is for passwords, whatever the rules say.
+pub fn is_for_passwords(app: &str) -> bool {
+    NEVER.iter().any(|(id, _)| id.eq_ignore_ascii_case(app))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Content {
@@ -152,7 +157,8 @@ pub struct Rules {
     pub days: u16,
     /// Megabytes.
     pub room: u32,
-    /// Apps nothing is kept from, by their identifier and name.
+    /// Apps nothing is kept from, by their identifier and name, besides those
+    /// for passwords.
     pub never: Vec<(String, String)>,
     /// The person was asked whether Zephium may paste for them.
     pub asked_to_paste: bool,
@@ -160,12 +166,11 @@ pub struct Rules {
 
 impl Default for Rules {
     fn default() -> Self {
-        let never = NEVER.map(|(id, name)| (id.to_owned(), name.to_owned()));
         Self {
             on: false,
             days: DAYS[2],
             room: ROOMS[1],
-            never: never.to_vec(),
+            never: Vec::new(),
             asked_to_paste: false,
         }
     }
@@ -437,10 +442,12 @@ impl History {
         let said = held(&self.said);
         said.0 == Stand::On
             && app.is_none_or(|app| {
-                said.1
-                    .never
-                    .iter()
-                    .all(|(id, _)| !id.eq_ignore_ascii_case(app))
+                !is_for_passwords(app)
+                    && said
+                        .1
+                        .never
+                        .iter()
+                        .all(|(id, _)| !id.eq_ignore_ascii_case(app))
             })
     }
 
