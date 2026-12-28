@@ -19,6 +19,8 @@ use crate::movement::{Arrival, Shown};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{motion, opacity, radius, size, space, text, ActiveLook, Depth};
 
+pub(crate) mod width;
+
 /// One line of a menu.
 #[derive(IntoElement)]
 pub struct MenuItem {
@@ -250,16 +252,7 @@ impl RenderOnce for MenuItem {
                     .w(size::icon_m())
                     .child(lead)
             }))
-            .child(
-                div()
-                    // The name is whole before what stands at the end.
-                    .map(|el| match self.end {
-                        Some(_) => el.flex_none().max_w(gpui::relative(0.7)),
-                        None => el.min_w_0(),
-                    })
-                    .one_line()
-                    .child(self.name),
-            )
+            .child(div().min_w_0().one_line().child(self.name))
             .child(div().flex_1().min_w(space::s16()))
             .children(self.end.map(|end| {
                 div()
@@ -345,6 +338,7 @@ type Lines = (Option<(SharedString, Option<Lead>)>, Vec<MenuItem>);
 pub struct Menu {
     id: ElementId,
     width: Pixels,
+    measured: Option<Pixels>,
     /// Whose menu it is.
     head: Option<Box<(Avatar, SharedString, SharedString)>>,
     groups: Vec<Lines>,
@@ -373,6 +367,7 @@ impl Menu {
         Self {
             id: id.into(),
             width,
+            measured: None,
             head: None,
             groups: Vec::new(),
             tall: false,
@@ -485,10 +480,10 @@ impl Menu {
         self
     }
     /// How wide and high it comes out in `window`.
-    pub(super) fn size(&self, window: &Window) -> (Pixels, Pixels) {
+    pub(super) fn size(&mut self, window: &mut Window) -> (Pixels, Pixels) {
         // A long one scrolls inside the window.
         let most = window.viewport_size().height - space::s8() * 2.;
-        (self.width, self.height().min(most))
+        (self.fitted_width(window), self.height().min(most))
     }
     pub(super) fn tells(mut self, places: Places) -> Self {
         self.tells = Some(places);
@@ -555,7 +550,7 @@ impl Menu {
 }
 
 impl RenderOnce for Menu {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let (wide, high) = self.size(window);
         let whole = area(wide, high);

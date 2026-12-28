@@ -27,11 +27,13 @@ use windows_numerics::Matrix3x2;
 
 mod accessibility;
 mod drag;
+mod find_focus;
 mod input;
 mod material;
 mod overlay;
 mod pdf;
 mod pointer;
+pub use find_focus::FindFocus;
 pub use material::{MaterialCard, MaterialLayer};
 pub use overlay::EdgeSlide;
 pub(super) use pdf::PdfWatch;
@@ -404,6 +406,7 @@ impl Page {
                 let Some(page) = weak.upgrade() else { return };
                 if page.live().is_none()
                     || !page.keyboard.get()
+                    || FindFocus::held(page.hwnd)
                     || unsafe { GetForegroundWindow() } != page.hwnd
                 {
                     return;
@@ -442,12 +445,22 @@ impl Page {
 
     /// Gives the page the keyboard because the person asked for it.
     fn enter(
-        &self,
+        self: &Rc<Self>,
         binding: &Binding,
         reason: COREWEBVIEW2_MOVE_FOCUS_REASON,
     ) -> windows_core::Result<()> {
+        // A real press or keyboard traversal wins even before the next draw
+        // reports the editor's blur.
+        let held = FindFocus::held(self.hwnd);
+        FindFocus::release(self.hwnd);
         self.returning.set(None);
-        unsafe { binding.controller.MoveFocus(reason) }
+        unsafe { binding.controller.MoveFocus(reason)? };
+        // A search already had the page report its keyboard, which was not
+        // followed while Find held it. The page does not report it again.
+        if held && self.keyboard.get() {
+            self.sync_focus(None);
+        }
+        Ok(())
     }
 
     /// A page can be given the keyboard before it is on screen, and loses it

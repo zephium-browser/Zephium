@@ -2513,9 +2513,10 @@ async fn documents_reopen_large_pages_in_one_profile_and_failed_relink_preserves
     assert_eq!(canvas.addresses[&id], "about:blank");
     assert_eq!(canvas.positions[&id].1.zoom_percent, 150);
     let source = canvas.documents[&id].clone();
-    #[cfg(unix)]
-    let path = path.canonicalize().unwrap();
-    assert_eq!(source.path, path);
+    // The long form of it, also where the temporary folder has a short name.
+    let real = path.canonicalize().unwrap();
+    let real = real.to_str().unwrap().trim_start_matches(r"\\?\");
+    assert_eq!(source.path.to_str(), Some(real));
     assert!(!format!("{source:?}").contains("Manual"));
     assert_eq!(
         crate::documents::resolve(source).unwrap().len,

@@ -121,6 +121,7 @@ impl Runs {
                 return Err(WorkModelError::Protocol.into());
             }
             let mut client = LeadClient::new(target, credential.clone(), row.entry.price.clone())
+                .through(self.search.routes.proxy())
                 .with_call_limits(row.idle_timeout_ms, row.max_duration_ms);
             if let Some(max) = row.max_request_bytes {
                 client = client.with_request_limit(max)

@@ -862,6 +862,7 @@ impl AgentProviderTransport {
             config.read_timeout,
         )?;
         let builder = Client::builder()
+            .proxy(zephium_public_fetch::app_proxy())
             .https_only(endpoints.https_only)
             .redirect(Policy::none())
             .referer(false)

@@ -16,9 +16,9 @@ use gpui_component::input::InputState;
 use super::{flyouts, menu_at, Body, Flyout, Opens};
 use crate::maker::Maker;
 use crate::parts::field::models::{Model, ModelButton, Models, Presses, Shelf};
-use crate::parts::{Button, ButtonSize, Menu, MenuItem, TabRow};
+use crate::parts::{Button, ButtonSize, KeyHint, Menu, MenuItem, TabRow, Typed as _};
 use crate::sign::Sign;
-use crate::tokens::{motion, size};
+use crate::tokens::{motion, size, space, text};
 
 const WIDE: f32 = 200.;
 const INSIDE: f32 = 160.;
@@ -29,6 +29,7 @@ const RIGHT: MouseButton = MouseButton::Right;
 struct Told {
     picked: Rc<RefCell<Vec<String>>>,
     open: Rc<Cell<bool>>,
+    extra: Option<fn() -> MenuItem>,
 }
 
 impl Told {
@@ -41,6 +42,9 @@ impl Told {
 
     fn menu(&self, lines: usize, inside: bool) -> Menu {
         let mut items: Vec<_> = (0..lines).map(|i| self.item(format!("line {i}"))).collect();
+        if let Some(extra) = self.extra {
+            items.push(extra());
+        }
         if inside {
             let inner = Menu::new("inner", px(INSIDE))
                 .group(vec![self.item("inner 0"), self.item("inner 1")]);
@@ -404,6 +408,141 @@ fn a_menu_at_the_window_s_end_opens_away_from_it(cx: &mut TestAppContext) {
     release(cx, at, RIGHT);
     assert!(told.open.get());
     assert_eq!(told.picked(), Vec::<String>::new());
+}
+
+struct PageActions {
+    flyout: Entity<Flyout>,
+    name: &'static str,
+    natural: Rc<Cell<Pixels>>,
+}
+
+impl Render for PageActions {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let keys = "Ctrl Shift Alt B";
+        let item = MenuItem::new("bookmark", self.name)
+            .sign(Sign::Bookmark)
+            .keys(keys);
+        let menu = Menu::new("actions", size::menu_wide())
+            .group(vec![MenuItem::new("back", "Back"), item]);
+        let menu = menu_at(&self.flyout, menu, window, cx);
+
+        // Let layout give the untruncated name and real key caps all the
+        // space they want, independently of the menu's measurement.
+        let natural = self.natural.clone();
+        let reference = div()
+            .relative()
+            .flex()
+            .flex_none()
+            .step(text::body())
+            .whitespace_nowrap()
+            .child(self.name)
+            .child(KeyHint(keys.into()))
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| natural.set(bounds.size.width),
+                    |_, _, _, _| (),
+                )
+                .absolute()
+                .size_full(),
+            );
+        div().size_full().flex().child(reference).children(menu)
+    }
+}
+
+#[test]
+fn a_page_action_fits_and_opens_to_the_left_at_each_scale() {
+    let mut app = TestAppContext::build_with_text_system(
+        gpui::TestDispatcher::new(0),
+        None,
+        gpui_platform::current_text_system(),
+    );
+    app.update(|cx| crate::typeface::load(cx).unwrap());
+    let natural = Rc::new(Cell::new(px(0.)));
+    let (view, cx) = app.add_window_view(|window, cx| {
+        let at = window.viewport_size().width - size::menu_wide() - space::s16();
+        let flyout = cx.new(|cx| Flyout::new(cx));
+        flyout.update(cx, |f, cx| f.open_at(point(at, long(100.)), window, cx));
+        PageActions {
+            flyout,
+            name: "Bookmark this page",
+            natural: natural.clone(),
+        }
+    });
+    let original = crate::tokens::recipe();
+    for scale in [1., 1.25, 1.5] {
+        cx.simulate_scale_factor_change(scale);
+        let mut previous = px(0.);
+        for text in [crate::recipe::Type::Regular, crate::recipe::Type::Large] {
+            crate::tokens::set_recipe(crate::recipe::Recipe { text, ..original });
+            settle(cx);
+            let bounds = flyouts()[0];
+            // Two panel insets, two row insets and three gaps between
+            // the icon, name, minimum spacer and keys.
+            let (needed, width) = cx.update(|w, _| {
+                assert_eq!(w.scale_factor(), scale);
+                let needed = natural.get()
+                    + w.pixel_snap(size::menu_pad()) * 2.
+                    + w.pixel_snap(space::s8()) * 5.
+                    + w.pixel_snap(size::icon_m())
+                    + w.pixel_snap(space::s16());
+                (w.pixel_snap(needed), w.viewport_size().width)
+            });
+            assert!(needed > size::menu_wide() && needed < size::menu_max());
+            assert_eq!(bounds.size.width, needed, "{scale} {text:?}");
+            // The positioner rounds its final offset to a logical pixel.
+            let pointer = width - size::menu_wide() - space::s16();
+            assert!((bounds.right() - pointer).abs() < px(1.));
+            assert!(bounds.size.width > previous);
+            previous = bounds.size.width;
+        }
+    }
+    crate::tokens::set_recipe(original);
+
+    // Change the rows in place, keeping the same flyout and item ids.
+    view.update(cx, |view, cx| {
+        view.name = "OK";
+        cx.notify();
+    });
+    settle(cx);
+    assert_eq!(flyouts()[0].size.width, size::menu_wide());
+    view.update(cx, |view, cx| {
+        view.name = "Dodaj tę stronę do zakładek i zachowaj ją do przeczytania później";
+        cx.notify();
+    });
+    settle(cx);
+    assert_eq!(flyouts()[0].size.width, size::menu_max());
+    let room = area(long(180.), long(400.));
+    cx.simulate_resize(room);
+    settle(cx);
+    let narrow = flyouts()[0];
+    assert_eq!(narrow.size.width, room.width - space::s8() * 2.);
+    assert!(narrow.left() >= px(0.) && narrow.right() <= room.width);
+}
+
+#[gpui::test]
+fn a_button_menu_makes_room_for_the_value_and_submenu_arrow(cx: &mut TestAppContext) {
+    let told = Told {
+        extra: Some(|| {
+            MenuItem::new("folder", "Move to folder")
+                .end("Project documents")
+                .submenu()
+        }),
+        ..Told::default()
+    };
+    let at = (600., 40.);
+    let cx = opener(
+        cx,
+        &told,
+        Set {
+            at,
+            anchor: Anchor::TopRight,
+            ..Set::default()
+        },
+    );
+    click(cx, on(at));
+    let menu = flyouts()[0];
+    assert!(menu.size.width > px(WIDE));
+    assert!(menu.left() < px(at.0) && menu.right() >= px(at.0));
 }
 
 fn key(cx: &mut VisualTestContext, name: &'static str, held: bool) {

@@ -46,6 +46,11 @@ paint order decides what covers a page on both platforms.
 - `Window::is_key_repeat` reports a held key during action dispatch and
   restores the outer value after nested dispatch. The Windows voice shortcut
   uses it to ignore repeats.
+- `AsyncWindowContext` updates an entity in the window its task was spawned in
+  (`src/app/async_context.rs`). Upstream took the entity's current window, the
+  last one that drew anything read from it. A panel that showed something of
+  another window became that window's place for its tasks, and left them
+  without one when it closed.
 - With `profiler`, `Window::atlas_texture_bytes` reports the distinct backend
   texture bytes referenced by resident images and cached glyphs for memory checks.
 - `Window::paint_composition_cutout(surface, hitbox)` (`src/fast/composition.rs`)

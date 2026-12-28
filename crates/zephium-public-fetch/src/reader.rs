@@ -225,7 +225,9 @@ impl PublicReader {
 
 struct SessionClient {
     client: reqwest::Client,
-    generation: u64,
+    /// The route's generation and the proxy sign-ins'.
+    key: (u64, u64),
+    hop: Route,
 }
 
 struct MapBudget {
@@ -350,9 +352,10 @@ fn build_client(inner: &Inner, route: &Route) -> Result<reqwest::Client, ReadRef
         .connector_layer(ConnectTiming);
     let builder = match route {
         Route::Direct => builder.dns_resolver(inner.policy.resolver(&inner.resolver_slots)),
-        Route::Http { host, .. } => {
+        Route::Http { host, .. } | Route::Socks { host, .. } => {
             let proxy = route
                 .proxy_url()
+                .and_then(|url| crate::sign_in::signed(&url))
                 .and_then(|url| reqwest::Proxy::all(url).ok())
                 .ok_or(ReadRefusal::ProxyUnsupported)?;
             builder.proxy(proxy).dns_resolver(Arc::new(ProxyOnly {
@@ -360,7 +363,7 @@ fn build_client(inner: &Inner, route: &Route) -> Result<reqwest::Client, ReadRef
                 slots: inner.resolver_slots.clone(),
             }))
         }
-        Route::Unsupported => return Err(ReadRefusal::ProxyUnsupported),
+        Route::System(_) | Route::Unsupported => return Err(ReadRefusal::ProxyUnsupported),
     };
     builder.build().map_err(|_| ReadRefusal::Transport)
 }
@@ -515,23 +518,30 @@ impl ReadSession {
         Ok(next)
     }
 
-    fn client(&self, generation: u64, route: &Route) -> Result<reqwest::Client, ReadRefusal> {
-        if self.direct_only.is_some() && *route != Route::Direct {
+    fn client(
+        &self,
+        generation: u64,
+        admitted: &Route,
+        hop: &Route,
+    ) -> Result<reqwest::Client, ReadRefusal> {
+        if self.direct_only.is_some() && *admitted != Route::Direct {
             return Err(ReadRefusal::ProxyUnsupported);
         }
         let inner = &self.reader.inner;
+        let key = (generation, crate::sign_in::revision());
         let mut slot = self.client.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(current) = slot
             .as_ref()
-            .filter(|current| current.generation == generation)
+            .filter(|current| current.key == key && current.hop == *hop)
         {
             return Ok(current.client.clone());
         }
         *slot = None;
-        let client = build_client(inner, route)?;
+        let client = build_client(inner, hop)?;
         *slot = Some(SessionClient {
             client: client.clone(),
-            generation,
+            key,
+            hop: hop.clone(),
         });
         Ok(client)
     }
@@ -719,7 +729,6 @@ impl ReadSession {
         }
 
         let (generation, route) = admission;
-        let client = self.client(generation, &route)?;
         let ceiling = match request.expect {
             Expect::Raster => limits.max_decoded_bytes.min(MAX_RASTER_BYTES),
             _ => limits.max_decoded_bytes,
@@ -746,6 +755,8 @@ impl ReadSession {
             {
                 return Err(ReadRefusal::TooLarge(SizeLimit::Wire));
             }
+            let hop = inner.routes.hop(&current, &route).await;
+            let client = self.client(generation, &route, &hop)?;
             inner.pacing.admit(&current, false).await?;
             probe.first_byte();
             let outgoing = client

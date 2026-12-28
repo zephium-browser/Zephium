@@ -739,6 +739,8 @@ impl App {
         window.refresh();
         #[cfg(feature = "measure")]
         self.measure(window, cx);
+        #[cfg(windows)]
+        Desktop::launcher_after_ready(window, cx);
         #[cfg(debug_assertions)]
         self.try_replay(window, cx);
     }

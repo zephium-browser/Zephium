@@ -7,6 +7,7 @@ use gpui::{
     IntoElement, ParentElement, Pixels, SharedString, Styled, Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
+use zephium_core::geometry::Rect;
 use zephium_ui::parts::FindBar;
 use zephium_ui::tokens::{size, space};
 
@@ -15,6 +16,8 @@ use crate::shell::Shell;
 
 pub(in crate::shell) struct Find {
     input: Entity<InputState>,
+    #[cfg(windows)]
+    keyboard: Option<zephium_page_surface::FindFocus>,
     /// What was looked for last.
     asked: String,
     _typed: Subscription,
@@ -30,13 +33,25 @@ impl Shell {
         self.follow_page(cx);
         if self.front.find.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in this page"));
-            let typed = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| match e {
-                InputEvent::Change => this.find_typed(cx),
-                InputEvent::PressEnter { shift, .. } => this.find_next(!shift, cx),
-                _ => {}
-            });
+            let typed =
+                cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _w, cx| match e {
+                    InputEvent::Change => this.find_typed(cx),
+                    InputEvent::PressEnter { shift, .. } => this.find_next(!shift, cx),
+                    #[cfg(windows)]
+                    InputEvent::Focus => this.keep_find_focus(_w, cx),
+                    #[cfg(windows)]
+                    InputEvent::Blur => {
+                        if let Some(find) = &mut this.front.find {
+                            find.keyboard = None;
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    _ => {}
+                });
             self.front.find = Some(Find {
                 input,
+                #[cfg(windows)]
+                keyboard: None,
                 asked: String::new(),
                 _typed: typed,
             });
@@ -47,7 +62,37 @@ impl Shell {
                 input.focus(window, cx);
             });
         }
+        #[cfg(windows)]
+        self.keep_find_focus(window, cx);
         cx.notify();
+    }
+
+    #[cfg(windows)]
+    fn keep_find_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.front.find else {
+            return;
+        };
+        if let Some(keyboard) = &find.keyboard {
+            keyboard.resume();
+            return;
+        }
+        match zephium_page_surface::FindFocus::hold(window) {
+            Ok(keyboard) => find.keyboard = keyboard,
+            Err(_) => {
+                self.front.find = None;
+                self.ask_page(PageAsk::EndFind, cx);
+                self.notice("Couldn’t keep the keyboard in Find. Try again.", cx);
+            }
+        }
+    }
+
+    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn editing_find(&self, words: &str, w: &Window, cx: &gpui::App) -> bool {
+        use gpui::Focusable as _;
+        self.front.find.as_ref().is_some_and(|find| {
+            let input = find.input.read(cx);
+            input.focus_handle(cx).is_focused(w) && input.value() == words
+        })
     }
 
     /// Other words are looked for at once; the same ones only when asked.
@@ -96,10 +141,7 @@ impl Shell {
         let find = self.front.find.as_ref()?;
         let typed = !find.input.read(cx).value().is_empty();
         let wide = size::find().min(room.size.width - space::s12() * 2.);
-        let at = Bounds::new(
-            point(room.right() - wide - space::s12(), room.top() + space::s8()),
-            gpui::size(wide, FindBar::height()),
-        );
+        let at = aside(room, wide, self.front.tools.found.filter(|_| typed));
         let mut bar = FindBar::new(
             &find.input,
             "Find in this page",
@@ -128,6 +170,47 @@ impl Shell {
             .into_any_element();
         Some((el, at))
     }
+}
+
+/// At the right, or at the left while the present one lies under it there.
+fn aside(room: Bounds<Pixels>, wide: Pixels, found: Option<Rect>) -> Bounds<Pixels> {
+    let size = gpui::size(wide, FindBar::height());
+    let top = room.top() + space::s8();
+    let right = Bounds::new(point(room.right() - wide - space::s12(), top), size);
+    let covers = found.is_some_and(|part| {
+        let of = |part: f64, all: Pixels| all * part as f32;
+        let found = Bounds::new(
+            point(
+                room.left() + of(part.x, room.size.width),
+                room.top() + of(part.y, room.size.height),
+            ),
+            gpui::size(
+                of(part.width, room.size.width),
+                of(part.height, room.size.height),
+            ),
+        );
+        found.intersects(&right.dilate(space::s4()))
+    });
+    if covers {
+        Bounds::new(point(room.left() + space::s12(), top), size)
+    } else {
+        right
+    }
+}
+
+#[test]
+fn the_bar_makes_way_for_what_it_found() {
+    let wide = size::find();
+    let room = Bounds::new(
+        point(space::s12(), space::s8()),
+        gpui::size(wide * 3., wide * 2.),
+    );
+    let at = |x, y| aside(room, wide, Some(Rect::new(x, y, 0.05, 0.02)));
+    let right = aside(room, wide, None);
+    assert_eq!(at(0.5, 0.02), right);
+    assert_eq!(at(0.8, 0.5), right);
+    let left = at(0.8, 0.02);
+    assert!(left.left() < right.left() && left.top() == right.top());
 }
 
 #[cfg(debug_assertions)]

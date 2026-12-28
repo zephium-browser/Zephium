@@ -228,7 +228,7 @@ pub(crate) trait Draws: Desk {
                 .into_any_element();
         }
         if !code && let Some(cells) = words::cells(&source) {
-            return self.table_row(row, &source, &cells, cx);
+            return self.table_row(row, &source, &cells, w, cx);
         }
         if code {
             let step = text::reading();
@@ -249,7 +249,7 @@ pub(crate) trait Draws: Desk {
                 active,
             };
             return line
-                .child(self.words_of(place, &words, cx))
+                .child(self.words_of(place, &words, w, cx))
                 .into_any_element();
         }
         let step = crate::shell::note::note_step(&source);
@@ -321,7 +321,7 @@ pub(crate) trait Draws: Desk {
             step,
             active,
         };
-        let text = self.words_of(place, &words, cx);
+        let text = self.words_of(place, &words, w, cx);
         let text = div().flex_1().min_w_0().child(text);
         let row_of = || {
             div()
@@ -535,6 +535,7 @@ pub(crate) trait Draws: Desk {
         row: usize,
         source: &str,
         cells: &[std::ops::Range<usize>],
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = cx.look();
@@ -584,7 +585,7 @@ pub(crate) trait Draws: Desk {
                     .pr(space::s12())
                     .step(step)
                     .when(head, |el| el.text_color(look.ink.secondary))
-                    .child(self.words_of(place, &words, cx)),
+                    .child(self.words_of(place, &words, w, cx)),
             );
         }
         line.into_any_element()
@@ -622,7 +623,13 @@ pub(crate) trait Draws: Desk {
     }
 
     /// The words of a line or a cell, to read or to write in.
-    fn words_of(&self, place: Place, words: &words::Words, cx: &mut Context<Self>) -> AnyElement {
+    fn words_of(
+        &self,
+        place: Place,
+        words: &words::Words,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Place {
             row,
             cell,
@@ -630,7 +637,7 @@ pub(crate) trait Draws: Desk {
             active,
         } = place;
         if active {
-            return self.writing(row, step, cx);
+            return self.writing(row, step, w, cx);
         }
         let look = cx.look();
         let mut faces = self.faces(words, cx);
@@ -722,6 +729,7 @@ pub(crate) trait Draws: Desk {
         &self,
         row: usize,
         step: zephium_ui::tokens::Step,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = cx.look();
@@ -866,10 +874,15 @@ pub(crate) trait Draws: Desk {
             return line.into_any_element();
         };
         let choice = d.choice % items.len();
+        let wide = zephium_ui::parts::Menu::choice_width(
+            "pieces",
+            items.iter().map(|(name, kind, _)| (name, !kind.is_empty())),
+            w,
+        );
         let mut choices = div()
             .id("pieces")
             .track_scroll(&d.choices)
-            .w(size::menu_wide())
+            .w(wide)
             .max_h(size::menu_row() * 7.5)
             .overflow_y_scroll();
         for (i, (name, kind, mark)) in items.into_iter().enumerate() {

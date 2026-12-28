@@ -2593,7 +2593,10 @@ impl EngineHost {
                     #[cfg(target_os = "macos")]
                     load_replay.abandon();
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
+                    let mut declined = false;
+                    #[cfg(any(target_os = "macos", target_os = "windows"))]
                     if let Some(broker) = load_http_auth.upgrade() {
+                        declined = broker.take_declined() && cfg!(target_os = "macos");
                         broker.navigation_failed();
                     }
                     if let Some((_, url)) = load_navigation.committed_snapshot() {
@@ -2608,7 +2611,24 @@ impl EngineHost {
                         load_permit.emit(&on_load, EngineEvent::NavigationFailed { id, request });
                     }
                     let replaced = replaced_navigation.take() == Some(event.id);
-                    let ending = if event.phase == wry::NavigationEventPhase::Cancelled {
+                    // WebKit stops a load whose sign-in was turned down
+                    // without saying why; the page says it, as on Windows.
+                    #[cfg(any(target_os = "macos", target_os = "windows"))]
+                    if declined {
+                        load_permit.emit(
+                            &on_load,
+                            EngineEvent::NavigationFailureReported {
+                                id,
+                                reason: NavigationFailureReason::SignIn,
+                                url: None,
+                                replaced_page: false,
+                            },
+                        );
+                    }
+                    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                    let declined = false;
+                    let ending = if event.phase == wry::NavigationEventPhase::Cancelled && !declined
+                    {
                         super::navigation::FailedNavigationEnd::Cancelled
                     } else if replaced {
                         super::navigation::FailedNavigationEnd::PageReplaced
@@ -3010,10 +3030,11 @@ impl EngineHost {
                 return None;
             }
             let auth_broker = Rc::downgrade(&http_auth);
+            let profile = partition.profile();
             if let Err(error) = security_policy.route_basic_authentication(move |uri, responder| {
                 if let (Some(broker), Some(challenge)) = (
                     auth_broker.upgrade(),
-                    super::http_auth::native_challenge(uri),
+                    super::http_auth::native_challenge(uri, profile),
                 ) {
                     broker.challenge(challenge, None, responder);
                 }

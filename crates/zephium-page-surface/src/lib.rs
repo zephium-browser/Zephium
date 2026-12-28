@@ -30,7 +30,7 @@ pub use platform::Tap;
 #[cfg(target_os = "macos")]
 pub use platform::Veil;
 #[cfg(windows)]
-pub use platform::{EdgeSlide, MaterialCard, MaterialLayer};
+pub use platform::{EdgeSlide, FindFocus, MaterialCard, MaterialLayer};
 #[cfg(feature = "reveal")]
 pub use reveal::{Presented, Reveal};
 #[cfg(all(windows, debug_assertions, feature = "check-app"))]

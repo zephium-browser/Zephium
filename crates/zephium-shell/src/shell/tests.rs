@@ -360,10 +360,110 @@ fn a_search_goes_on_once_the_engine_was_answered() -> anyhow::Result<()> {
             let answered = s.answered_engine(results).expect("it was answered");
             s.ask_again(&answered, cx);
             assert!(s.search.read(cx).is_shown());
+            // The page they went to instead asks nothing.
+            leave(s, Some(asked()), cx);
+            for (page, asks) in [
+                ("https://consent.google.com/ml?q=rust+language", true),
+                ("https://www.google.com/sorry/index", true),
+                ("https://example.com/", false),
+                ("https://google.com.example/", false),
+            ] {
+                assert_eq!(s.asks_first(page), asks, "{page}");
+            }
             // Once is enough.
             leave(s, None, cx);
             assert!(s.answered_engine(results).is_none());
         })
+    })
+}
+
+/// The launcher draws what the window under it shows. This window hears what
+/// the workspace answers in its own window all the same, and goes on hearing
+/// it when the other one has closed.
+#[test]
+fn a_window_that_looks_at_this_one_takes_nothing_from_it() -> anyhow::Result<()> {
+    use gpui::{IntoElement, Render};
+    struct Looks(Entity<Shell>);
+    impl Render for Looks {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let _ = self.0.read(cx).over_front();
+            gpui::Empty
+        }
+    }
+    run(|b| {
+        pages(b)?;
+        let shell = b.shell.clone();
+        let side = zephium_ui::tokens::size::find();
+        let size = gpui::size(side, side);
+        let other: gpui::AnyWindowHandle =
+            b.cx.open_window(size, |_, cx| cx.new(|_| Looks(shell)))?
+                .into();
+        b.cx.update_window(other, |_, w, cx| w.draw(cx).clear(cx))?;
+        let heard = std::rc::Rc::new(std::cell::Cell::new(None));
+        let hears = heard.clone();
+        b.update(|_, w, cx| {
+            cx.spawn_in(w, async move |this, cx| {
+                hears.set(this.update_in(cx, |_, w, _| w.window_handle()).ok());
+            })
+            .detach();
+        })?;
+        b.cx.run_until_parked();
+        assert_eq!(heard.get(), Some(b.window));
+        b.cx.update_window(other, |_, w, _| w.remove_window())?;
+        b.update(|s, _, _| s.open_page("https://c.example/".into(), Origin::Field))?;
+        b.settle(
+            |_| true,
+            |s| s.cards().len() == 3 && s.waiting_edits.borrow().is_empty(),
+        )
+    })
+}
+
+/// The address key takes all that is in the field, also what was left there,
+/// and takes it again when it is pressed again.
+#[test]
+fn the_address_key_selects_what_is_left_in_the_field() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        for page in [true, false] {
+            b.update(|s, w, cx| {
+                if page {
+                    s.show_page(first, w, cx);
+                } else {
+                    s.leave_card(true, w, cx);
+                }
+                s.command(Command::Field, w, cx);
+                s.write_in_field("left here", w, cx);
+                s.field.close(w, cx);
+                for _ in 0..2 {
+                    s.command(Command::Field, w, cx);
+                    s.field.input.update(cx, |input, cx| {
+                        assert_eq!(input.value().as_ref(), "left here", "page {page}");
+                        assert_eq!(input.selected_range(), 0..9, "page {page}");
+                        input.set_selected_range_with_direction(4..4, false, cx);
+                    });
+                }
+            })?;
+        }
+        Ok(())
+    })
+}
+
+/// A document's card holds only its file, so an address typed over it opens
+/// beside it. Nothing that was asked for ends without a word.
+#[test]
+fn an_address_the_open_page_refuses_opens_a_page_of_its_own() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.show_page(first, w, cx);
+            s.command(Command::Field, w, cx);
+            // No page is behind a stand-in, so it takes no address.
+            s.pick(field::Pick::Go("https://c.example/".into()), w, cx);
+        })?;
+        b.settle(
+            |_| true,
+            |s| s.cards().len() == 3 && s.waiting_edits.borrow().is_empty(),
+        )
     })
 }
 
@@ -3339,9 +3439,10 @@ fn documents_dropped_on_the_board_keep_their_center_and_private_binding_on_quit(
         })?;
         tokio::runtime::Handle::current().block_on(saving).unwrap();
         let frame = b.read(|s| s.store.link.latest());
-        #[cfg(unix)]
-        let path = path.canonicalize()?;
-        assert_eq!(frame.canvas.documents[&id].path, path);
+        // The long form of it, also where the temporary folder has a short name.
+        let real = path.canonicalize()?;
+        let real = real.to_str().unwrap().trim_start_matches(r"\\?\");
+        assert_eq!(frame.canvas.documents[&id].path.to_str(), Some(real));
         assert!(frame.canvas.bindings.anonymous.contains(&id));
         assert_eq!(frame.canvas.addresses[&id], "about:blank");
         Ok(())

@@ -307,6 +307,11 @@ impl CardPages {
                 )
             }
             (Question::SignIn(r), Answer::SignIn(credentials)) => {
+                // Our own requests pass the proxy with what was typed for it,
+                // never out of a private window.
+                if r.proxy && matches!(self.partition, Partition::Persistent(_)) {
+                    zephium_public_fetch::remember_proxy_sign_in(&r.host, credentials.clone());
+                }
                 self.engine
                     .answer_http_auth(item, r.request, Some(credentials))
             }

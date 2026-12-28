@@ -237,8 +237,11 @@ fn private_links_stay_available_without_sending_or_saving_words() {
 /// The computer's own things, kept from one time the launcher is open to the
 /// next. A run for trying things out brings its own.
 pub struct Computer {
-    /// Away while it looks for apps that came or went.
+    /// Away during a read. On Windows even locating the folders waits for
+    /// the first background read.
     apps: RefCell<Option<Apps>>,
+    #[cfg(windows)]
+    reading: RefCell<Option<futures_util::future::WeakShared<Task<bool>>>>,
     installed: RefCell<Arc<[zephium_system::App]>>,
     named: RefCell<Arc<Named>>,
     /// The icons of what is offered first, so it opens with them.
@@ -256,8 +259,14 @@ pub type Look = Arc<dyn Fn(&str) -> zephium_system::files::Read + Send + Sync>;
 
 impl Computer {
     pub fn new(apps: Apps, running: fn() -> Vec<String>, look: Look) -> Self {
+        Self::with_apps(Some(apps), running, look)
+    }
+
+    fn with_apps(apps: Option<Apps>, running: fn() -> Vec<String>, look: Look) -> Self {
         Self {
-            apps: RefCell::new(Some(apps)),
+            apps: RefCell::new(apps),
+            #[cfg(windows)]
+            reading: RefCell::default(),
             installed: RefCell::default(),
             named: RefCell::default(),
             icons: RefCell::default(),
@@ -270,16 +279,26 @@ impl Computer {
 
     /// Looks for apps that came or went, and says when there are any.
     fn read_again(self: &Rc<Self>, cx: &mut App) -> Task<bool> {
-        let Some(mut apps) = self.apps.take() else {
+        #[cfg(windows)]
+        if let Some(read) = self.reading.borrow().as_ref().and_then(|r| r.upgrade()) {
+            // Opening during warm-up must also get the first set of rows.
+            return cx.spawn(async move |_| read.await);
+        }
+        let apps = self.apps.take();
+        #[cfg(not(windows))]
+        if apps.is_none() {
             return Task::ready(false);
-        };
+        }
         let read = cx.background_spawn(async move {
+            let mut apps = apps.unwrap_or_default();
             let named = apps.refresh().then(|| named(&apps));
             (apps, named)
         });
         let this = self.clone();
-        cx.spawn(async move |_| {
+        let finish = cx.spawn(async move |_| {
             let (apps, named) = read.await;
+            #[cfg(windows)]
+            this.reading.take();
             this.installed.replace(apps.all().clone());
             this.apps.replace(Some(apps));
             let new = named.is_some();
@@ -287,14 +306,24 @@ impl Computer {
                 this.named.replace(Arc::new(named));
             }
             new
-        })
+        });
+        #[cfg(windows)]
+        {
+            use futures_util::FutureExt as _;
+            let read = finish.shared();
+            self.reading.replace(read.downgrade());
+            cx.spawn(async move |_| read.await)
+        }
+        #[cfg(not(windows))]
+        finish
     }
 }
 
 impl Default for Computer {
     fn default() -> Self {
         let look = |words: &str| zephium_system::files::find(words, None, FILES);
-        Self::new(Apps::default(), zephium_system::running, Arc::new(look))
+        let apps = (!cfg!(windows)).then(Apps::default);
+        Self::with_apps(apps, zephium_system::running, Arc::new(look))
     }
 }
 

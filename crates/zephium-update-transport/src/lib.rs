@@ -28,6 +28,21 @@ use thiserror::Error;
 use tough::{Transport, TransportError, TransportErrorKind, TransportStream};
 use url::Url;
 
+static PROXY: std::sync::OnceLock<reqwest::Proxy> = std::sync::OnceLock::new();
+
+/// The app sets the way every repository request leaves this computer.
+pub fn use_proxy(proxy: reqwest::Proxy) {
+    let _ = PROXY.set(proxy);
+}
+
+fn client_builder() -> reqwest::ClientBuilder {
+    let builder = Client::builder();
+    match PROXY.get() {
+        Some(proxy) => builder.proxy(proxy.clone()),
+        None => builder,
+    }
+}
+
 /// Untrusted conditional HTTP result. A cache hit is not a signature check
 /// and does not extend signed metadata expiry or policy freshness.
 #[derive(Debug, Eq, PartialEq)]
@@ -167,7 +182,7 @@ impl FixedOriginTransport {
         if user_agent.is_empty() {
             return Err(FixedOriginTransportConfigError::InvalidUserAgent);
         }
-        let client = Client::builder()
+        let client = client_builder()
             .https_only(true)
             .redirect(Policy::none())
             .timeout(request_timeout)

@@ -337,8 +337,11 @@ impl Desktop {
             launcher: None,
         })));
         desktop.share_clipboard(clipboard, cx);
-        if keys {
-            desktop.install_launcher(&core, cx);
+        // The fresh run keeps its directory and the warm run owns it. Use
+        // the measurement flag for both, without taking personal shortcuts.
+        let measure = cfg!(all(windows, feature = "measure")) && flags().any(|a| a == "--measure");
+        if keys || measure {
+            desktop.install_launcher(&core, window.window_handle(), keys, cx);
         }
         #[cfg(feature = "measure")]
         if walking() {

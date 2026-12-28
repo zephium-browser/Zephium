@@ -60,6 +60,7 @@ mod motion_curve;
 mod navigation_epoch;
 pub use document::{Document, PdfInput};
 mod network;
+pub use network::recognise_system_proxy;
 #[cfg(any(target_os = "windows", test))]
 mod replay_witness;
 #[cfg(any(target_os = "windows", test))]

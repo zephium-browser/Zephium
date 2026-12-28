@@ -534,7 +534,7 @@ impl Shell {
             .filter(|_| page)
             .and_then(|i| zephium_core::navigation::extension_page(&i.url));
         // The engine wanted something first, and this is why its page is here.
-        let waits = self.waits_on(id);
+        let waits = self.waits_on(id) && info.is_some_and(|i| self.asks_first(&i.url));
         let (words, detail) = match address {
             _ if own.is_some() => (board.site_words(&own.unwrap_or_default()).to_string(), None),
             Some(address) => {

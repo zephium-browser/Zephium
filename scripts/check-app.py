@@ -675,7 +675,7 @@ def report(out, log, status, samples, windows, *, camera=True):
                   + (f", at rest after the agent {samples['rest']:.1f} MiB" if "rest" in samples else ""),
                   f"Address to presented page {elapsed}",
                   *(line for line in log.splitlines() if only == "documents" and
-                    re.fullmatch(r"PDF (small|large) [0-9]+ ms|PDF (page|shell) [0-9.]+ MiB|PDF (broken|cut file told on reload) told by (us|viewer)", line)),
+                    re.fullmatch(r"PDF (small|large) [0-9]+ ms|PDF (page|shell) [0-9.]+( to [0-9.]+)? MiB|PDF (broken|cut file told on reload) told by (us|viewer)", line)),
                   *searches,
                   *(f"Agent {run}: " + ", ".join(times) for run, times in steps.items()),
                   "## Review" if camera else ""])
@@ -751,7 +751,7 @@ def main():
 def documents(binary, out):
     import runpy
     from check_documents import Documents
-    walk = Documents(memory)
+    walk = Documents()
     class DocumentSite(Site):
         def do_GET(self):
             if self.path == "/forbidden":

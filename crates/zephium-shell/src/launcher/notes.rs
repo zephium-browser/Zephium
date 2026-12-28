@@ -21,7 +21,7 @@ use zephium_ui::parts::Lead;
 use zephium_ui::tokens::space;
 
 use super::{At, Deed, Kept, Launcher, Was};
-use crate::shell::places::books::{piece, said, Desk, Draws as _, Keeps as _, Known, Note};
+use crate::shell::places::books::{piece, said, Desk, Draws as _, Keeps as _, Known, Note, Offer};
 use crate::shell::places::TaskState;
 
 /// Whoever comes back so soon goes on where they wrote.
@@ -878,7 +878,7 @@ impl Desk for Launcher {
             self.deed(Deed::Go(what), window, cx);
         }
     }
-    fn pieces(&self) -> Vec<(String, &'static str, String)> {
+    fn pieces(&self) -> Vec<Offer> {
         let mind = self.around.mind();
         let named = |kind: &'static str, id: fn(&What) -> Option<String>| {
             let things = mind.named.0.iter();

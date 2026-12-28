@@ -13,6 +13,8 @@ mod manifest;
 mod official;
 #[cfg(feature = "official-https")]
 mod official_store;
+#[cfg(feature = "official-https")]
+pub use zephium_update_transport::use_proxy;
 mod types;
 
 #[cfg(any(feature = "tuf", feature = "official-https"))]

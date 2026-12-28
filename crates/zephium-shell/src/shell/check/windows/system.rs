@@ -160,6 +160,28 @@ pub(in crate::shell::check) fn foreground(
 }
 
 #[cfg(windows)]
+pub(super) fn find_letter(handle: AnyWindowHandle, cx: &mut AsyncApp, ch: char) -> Result<()> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetFocus() -> isize;
+        fn GetForegroundWindow() -> isize;
+        fn PostMessageW(hwnd: isize, message: u32, wparam: usize, lparam: isize) -> i32;
+    }
+    let (hwnd, _) = native(handle, cx)?;
+    // SAFETY: send WM_CHAR only to the actual focused window of this check.
+    // A changed target fails here, before any text could reach a page.
+    unsafe {
+        let focus = GetFocus();
+        ensure!(
+            focus == hwnd && GetForegroundWindow() == hwnd,
+            "Find lost native focus"
+        );
+        ensure!(ch.is_ascii_alphabetic() && PostMessageW(focus, 0x0102, ch as usize, 1) != 0);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 pub(super) fn check_foreground(
     handle: AnyWindowHandle,
     cx: &mut AsyncApp,

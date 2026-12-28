@@ -375,7 +375,13 @@ impl CardPages {
                 p.permission_revision = catalog.as_ref().map(|c| c.revision());
                 Some(Question::Permission(request.clone()))
             }
-            HttpAuthRequested { prompt, .. } => Some(Question::SignIn(prompt.clone())),
+            HttpAuthRequested { prompt, .. } => {
+                // A refused password is not sent again by anything of ours.
+                if prompt.proxy && prompt.retry {
+                    zephium_public_fetch::forget_proxy_sign_in(&prompt.host);
+                }
+                Some(Question::SignIn(prompt.clone()))
+            }
             DownloadPermissionRequested { prompt, .. } => Some(Question::Download(prompt.clone())),
             HttpAuthEnded { request, .. } if matches!(&p.prompt,Some((_,_,Question::SignIn(q))) if q.request==*request) =>
             {

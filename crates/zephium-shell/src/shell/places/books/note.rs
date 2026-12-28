@@ -79,7 +79,7 @@ pub(crate) trait Desk: Sized + 'static {
     /// Goes where a link in the note leads.
     fn follow(&mut self, target: &str, w: &mut Window, cx: &mut Context<Self>);
     /// What can be mentioned: its name, its kind and its number.
-    fn pieces(&self) -> Vec<(String, &'static str, String)>;
+    fn pieces(&self) -> Vec<Offer>;
 }
 
 pub(super) struct Picture {
@@ -516,11 +516,11 @@ pub(crate) fn piece(label: &str, kind: &'static str, id: &str) -> Offer {
     let title = literal(label);
     let mark = if kind == "image" { "!" } else { "" };
     let source = format!("{mark}[{title}]({kind}:{id}) ");
-    (label.to_owned(), kind, source)
+    (SharedString::from(label.to_owned()), kind, source)
 }
 
 /// What can be put in at the caret: its name, its kind and what is written.
-pub(crate) type Offer = (String, &'static str, String);
+pub(crate) type Offer = (SharedString, &'static str, String);
 
 /// Keeping the note, and what goes into it besides words.
 pub(crate) trait Keeps: Desk {
@@ -733,7 +733,7 @@ pub(crate) trait Keeps: Desk {
             let blocks = commands::matching(query).into_iter();
             let blocks = blocks.filter(|(_, mark)| d.writing.cell.is_none() || mark.is_empty());
             let items: Vec<_> = blocks
-                .map(|(name, mark)| (name.to_owned(), "", mark.to_owned()))
+                .map(|(name, mark)| (SharedString::from(name), "", mark.to_owned()))
                 .collect();
             return (!items.is_empty()).then_some((false, items));
         }

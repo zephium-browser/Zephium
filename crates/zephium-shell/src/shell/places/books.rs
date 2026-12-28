@@ -23,7 +23,7 @@ mod row;
 mod write;
 
 pub(crate) use list::said;
-pub(crate) use note::{piece, Desk, Keeps, Known, Note};
+pub(crate) use note::{piece, Desk, Keeps, Known, Note, Offer};
 pub use note::{Kept, Unsaved};
 pub(crate) use row::{note_width, Draws};
 
@@ -233,7 +233,7 @@ impl Desk for Shell {
             self.open_page(target.into(), p::Origin::Field)
         }
     }
-    fn pieces(&self) -> Vec<(String, &'static str, String)> {
+    fn pieces(&self) -> Vec<Offer> {
         let mut pieces = vec![];
         let mut push =
             |label: &str, kind: &'static str, id: String| pieces.push(piece(label, kind, &id));
