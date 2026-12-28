@@ -34,11 +34,16 @@ pub(super) struct With {
     asks: Option<Asks>,
     /// What led here.
     was: Option<Was>,
+    /// The files with one name, when it is about one of them.
+    over: Option<Box<With>>,
 }
 
 impl With {
     pub fn led(self) -> Option<Was> {
-        self.was
+        match self.over {
+            Some(over) => over.led(),
+            None => self.was,
+        }
     }
 }
 
@@ -68,15 +73,37 @@ impl Launcher {
         }
     }
 
+    /// The name, when the list is about all files with one.
+    pub(super) fn files_of(&self) -> Option<&str> {
+        match &self.with.as_ref()?.of.what {
+            What::Files(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The words that led to what is chosen. Those that tell files with one
+    /// name apart are not for finding one.
+    pub(super) fn led_by(&self) -> &str {
+        let was = self.with.as_ref().and_then(|with| with.was.as_ref());
+        let was = was.filter(|_| self.files_of().is_some());
+        was.map_or(&self.typed, |was| &was.typed).trim()
+    }
+
     /// The list is about the chosen thing now.
-    pub(super) fn about(&mut self, of: Found, window: &mut Window, cx: &mut Context<Self>) {
-        if self.with.is_some() || !self.has_more(&of) {
+    pub(super) fn about(&mut self, mut of: Found, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.files_of().map(str::to_owned);
+        if self.with.is_some() && name.is_none() || !self.has_more(&of) {
             return;
         }
+        if let Some(name) = name {
+            of.detail = std::mem::replace(&mut of.name, name);
+        }
+        let was = Some(self.was());
         self.with = Some(With {
             of,
             asks: None,
-            was: Some(self.was()),
+            was,
+            over: self.with.take().map(Box::new),
         });
         self.stop_looking();
         self.write("", window, cx);
@@ -90,7 +117,7 @@ impl Launcher {
             self.write("", window, cx);
         } else {
             let was = with.was.take();
-            self.with = None;
+            self.with = with.over.take().map(|over| *over);
             if let Some(was) = was {
                 self.be_again(was, window, cx);
             }
@@ -129,6 +156,7 @@ impl Launcher {
             (Some(Asks::Task), _) => "What is to be done",
             (Some(Asks::Word), _) => "Your own short word for it",
             (_, What::Note(_)) => "Type to add, or choose",
+            (_, What::Files(_)) => "Type a folder it is in, or choose",
             (_, What::Workspace(_)) => "Type to find something in it, or choose",
             (_, What::Task(_)) => "Type a day, or choose",
             (_, What::Command(id) | What::Turn(id, _))
@@ -172,6 +200,9 @@ impl Launcher {
     }
 
     pub(super) fn all(&self, of: &Found, words: &str) -> Vec<Found> {
+        if let What::Files(name) = &of.what {
+            return self.files.of(name, words);
+        }
         if let What::Command(id) | What::Turn(id, _) = of.what {
             let choices = commands::choices(id, &self.here);
             if !choices.is_empty() {
@@ -262,6 +293,7 @@ impl Launcher {
             },
             What::Do(_) => "",
             What::Copied(_) => "Paste",
+            What::Files(_) => "Show",
             _ => "Open",
         }
     }

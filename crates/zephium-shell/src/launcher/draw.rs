@@ -27,7 +27,7 @@ use crate::shell::over::commands::{self, Stand};
 fn sign_of(what: &What) -> Sign {
     match what {
         What::App(_) => Sign::Monitor,
-        What::File(_) => Sign::File,
+        What::File(_) | What::Files(_) => Sign::File,
         What::Page(_) | What::Card(..) | What::Own(_) | What::Site(_) => Sign::Page,
         What::Workspace(_) => Sign::Canvas,
         What::Note(_) | What::NewNote(_) => Sign::Note,
@@ -154,6 +154,10 @@ impl Launcher {
         let look = cx.look();
         let picture = match &found.what {
             What::App(_) | What::File(_) => self.icon(&found.what, cx),
+            What::Files(name) => {
+                let one = self.files.of(name, "").into_iter().next();
+                one.and_then(|one| self.icon(&one.what, cx))
+            }
             _ => None,
         };
         if let Some(picture) = picture {
@@ -639,7 +643,9 @@ impl Launcher {
                 keys: "Esc".into(),
                 press: self.press(cx, |this, window, cx| this.go_back(window, cx)),
             };
-            return foot(vec![back.into_any_element()], self.told(cx), cx);
+            let more = || self.files_of().and_then(|_| self.more_deed(cx));
+            let right = self.told(cx).or_else(more);
+            return foot(vec![back.into_any_element()], right, cx);
         }
         if self.copied.level.is_some() {
             return self.copied_deeds(cx);

@@ -1021,6 +1021,17 @@ fn made_files(words: &str) -> Vec<zephium_system::File> {
             40,
         ),
     ];
+    let copies = [
+        "ferry",
+        "ferry-2",
+        "ferry-old",
+        "ferry-try",
+        "harbour",
+        "coast",
+    ];
+    let copies = copies.map(|name| format!("Developer/{name}/parts/boat-host/src/timetable"));
+    let copies = copies.iter().map(|path| (path.as_str(), true, 2));
+    let files: Vec<_> = files.into_iter().chain(copies).collect();
     let words: Vec<_> = words.split_whitespace().map(str::to_lowercase).collect();
     let fits = |path: &str| {
         let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();

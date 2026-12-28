@@ -16,7 +16,8 @@ const WORDS: usize = 6;
 
 /// Files whose name has all of the words, the last opened first. It waits for
 /// the system, for a tenth of a second or so. `within` is one folder, or
-/// everything the person has.
+/// everything the person has. `many` are read, and fewer come when some are
+/// what tools keep.
 pub fn find(words: &str, within: Option<&str>, many: usize) -> Vec<File> {
     let words: Vec<String> = words
         .split_whitespace()
@@ -27,10 +28,9 @@ pub fn find(words: &str, within: Option<&str>, many: usize) -> Vec<File> {
     if words.is_empty() || words.iter().map(String::len).sum::<usize>() > 200 {
         return Vec::new();
     }
-    let mut found = system::find(&words, within, many * 4);
+    let mut found = system::find(&words, within, many);
     found.retain(|file| wanted(&file.path));
     found.sort_by_key(|file| (file.used.unwrap_or(u32::MAX), file.path.len()));
-    found.truncate(many);
     found
 }
 

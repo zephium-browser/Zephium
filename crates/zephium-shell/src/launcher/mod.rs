@@ -41,7 +41,7 @@ use zephium_core::product::{CardId, ProfileId, ResourceId, Task as Todo, TaskCha
 use zephium_find::doing::Doing;
 use zephium_find::everywhere::APP;
 use zephium_find::words::Reader;
-use zephium_find::{habits::Moment, Found, Named, Sources, Thing, What};
+use zephium_find::{habits::Moment, Files, Found, Named, Sources, Thing, What};
 use zephium_host::memory::Mind;
 use zephium_host::product::Book;
 use zephium_host::spot::Spot;
@@ -74,7 +74,7 @@ const SAID: std::time::Duration = std::time::Duration::from_millis(900);
 /// The most that is offered before anything is typed.
 const LIKELY: usize = 5;
 /// How many files are remembered between two letters.
-const FILES: usize = 40;
+const FILES: usize = 160;
 
 /// What the launcher has around it: the person's own things, and what does
 /// with them as it is asked.
@@ -380,7 +380,7 @@ pub struct Launcher {
     pastes: Option<copied::Pastes>,
     /// The part of history that was just cleared, by its command.
     cleared: Option<&'static str>,
-    files: Named,
+    files: Files,
     folders: HashSet<String>,
     looking: Option<Task<()>>,
     /// The words files are being looked for with, and the ones to go on with.
@@ -463,7 +463,7 @@ impl Launcher {
             still: zephium_ui::tokens::ActiveLook::look(&**cx).reduce_motion,
             pastes: None,
             cleared: None,
-            files: Named::default(),
+            files: Files::default(),
             folders: HashSet::new(),
             looking: None,
             looks_for: None,
@@ -487,7 +487,7 @@ impl Launcher {
         self.write("", window, cx);
         self.input.update(cx, |input, cx| input.focus(window, cx));
         self.running = (self.computer.running)();
-        self.files = Named::default();
+        self.files = Files::default();
         self.around.refresh(cx);
         self.look_around(cx);
         self.read_copied(cx);
@@ -589,7 +589,7 @@ impl Launcher {
         } else if self.talk.is_some() {
             // The words are the next question.
         } else if self.typed.trim().is_empty() {
-            self.files = Named::default();
+            self.files = Files::default();
             self.offer(cx);
         } else {
             self.find(cx);
@@ -689,7 +689,7 @@ impl Launcher {
         let apps = self.computer.named.borrow().clone();
         ask(&Sources {
             memory: Some(&mind.pages),
-            named: &[&apps, &self.commands, &mind.named, &self.files],
+            named: &[&apps, &self.commands, &mind.named, &self.files.named],
             habits: Some(&mind.habits),
             now: Moment::now(),
             here: None,
@@ -807,6 +807,7 @@ impl Launcher {
                 return;
             }
             What::Copied(id) => return self.paste(id, false, window, cx),
+            What::Files(_) => return self.about(found, window, cx),
             What::Task(id) => return self.tick_task(id, !self.is_ticked(id), cx),
             What::Run(_) => return self.open_talk(&found, window, cx),
             What::NewNote(words) => return self.begin_note(&words, window, cx),
@@ -819,7 +820,7 @@ impl Launcher {
             _ => found.key.clone(),
         };
         if let Some(key) = key {
-            self.around.learn(self.typed.trim(), key);
+            self.around.learn(self.led_by(), key);
         }
         match found.what {
             // The app is asked first: on Windows only the program in front

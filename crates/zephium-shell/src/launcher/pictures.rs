@@ -631,6 +631,18 @@ fn few() -> anyhow::Result<()> {
             }
             shots.take(name)?;
         }
+        shots.words("timetable")?;
+        shots.take("p-alike")?;
+        for (name, keys) in [
+            ("p-alike-all", &["down", "down", "enter"][..]),
+            ("p-alike-typed", &["o", "l", "d"]),
+            ("p-alike-one", &["tab"]),
+        ] {
+            for key in keys {
+                shots.press(key)?;
+            }
+            shots.take(name)?;
+        }
         for (name, words) in [
             ("m-within", ""),
             ("n-within-typed", "har"),

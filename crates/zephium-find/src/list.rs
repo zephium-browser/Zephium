@@ -17,6 +17,8 @@ pub enum What {
     App(String),
     /// A file or folder, by its path.
     File(String),
+    /// All files with this name.
+    Files(String),
     /// Something that was copied, by its number.
     Copied(u64),
     /// A page that isn't open.
@@ -63,6 +65,7 @@ impl What {
             Self::Command(id) | Self::Turn(id, _) => format!("do:{id}"),
             Self::Card(..)
             | Self::Copied(_)
+            | Self::Files(_)
             | Self::Do(_)
             | Self::Task(_)
             | Self::Search { .. }
@@ -421,14 +424,6 @@ impl Sources<'_> {
 
 /// Where a file lies, as people say it.
 pub fn folder(path: &str) -> String {
-    let parts: Vec<_> = path.split(['/', '\\']).collect();
-    let end = parts.len().saturating_sub(1);
-    // Neither the disk nor the person's own folder says anything.
-    let home = match parts.as_slice() {
-        ["", "Users" | "home", _, ..] | [_, "Users", _, ..] => 3,
-        _ => 1,
-    };
-    let within = parts.get(home.min(end)..end).unwrap_or_default();
-    let from = within.len().saturating_sub(3);
-    within[from..].join(" › ")
+    let within = crate::files::within(path);
+    within[within.len().saturating_sub(3)..].join(" › ")
 }
