@@ -42,6 +42,8 @@ pub enum What {
     Answer(Box<Quick>),
     Focus(u16),
     NewTask(String),
+    /// Words that were typed before, to type them again.
+    Again(String),
 }
 
 impl What {
@@ -63,6 +65,7 @@ impl What {
             | Self::Search { .. }
             | Self::Answer(_)
             | Self::Focus(_)
+            | Self::Again(_)
             | Self::NewTask(_) => return None,
         })
     }
@@ -273,19 +276,57 @@ impl Sources<'_> {
         Some(found)
     }
 
-    /// The person's own things that fit the words, best first.
-    pub fn own(&self, words: &str, many: usize) -> Vec<Found> {
-        self.ranked(words, many, |thing, fit, _| fit + thing.worth, |_, _| {})
+    /// What is in this workspace. Without words the last used comes first.
+    pub fn within(&self, room: WorkspaceId, words: &str, many: usize) -> Vec<Found> {
+        if words.trim().is_empty() {
+            let pages = self.memory.into_iter().flat_map(|m| m.within(room));
+            let pages = pages.filter_map(|page| self.page(page, 0., false));
+            let named = self.named.iter().flat_map(|all| &all.0);
+            let named = named.filter(|thing| thing.room == Some(room));
+            let named = named.map(|thing| self.thing(thing, 0., true));
+            return pages.chain(named).take(many).collect();
+        }
+        let here = |row: &Found| match row.what {
+            What::Card(at, _) => at == room,
+            _ => true,
+        };
+        let mut rows = self.ranked(
+            words,
+            many * 4,
+            |thing, fit, _| (thing.room == Some(room)).then_some(fit + thing.worth),
+            |page, _| here(page),
+        );
+        // What was picked for these words may be from anywhere.
+        rows.retain(|row| match &row.what {
+            What::Card(..) => here(row),
+            what => {
+                let mut named = self.named.iter().flat_map(|all| &all.0);
+                named.any(|thing| thing.room == Some(room) && thing.what == *what)
+            }
+        });
+        rows.truncate(many);
+        rows
     }
 
-    /// `worth` weighs a thing by how it fits and how sure that is;
-    /// `known` weighs a page again.
+    /// The person's own things that fit the words, best first.
+    pub fn own(&self, words: &str, many: usize) -> Vec<Found> {
+        self.ranked(
+            words,
+            many,
+            |thing, fit, _| Some(fit + thing.worth),
+            |_, _| true,
+        )
+    }
+
+    /// `worth` weighs a thing by how it fits and how sure that is; `known`
+    /// weighs a page again. Both may say that it isn't meant, which only counts
+    /// while nobody picked it for these words.
     pub(crate) fn ranked(
         &self,
         words: &str,
         many: usize,
-        worth: impl Fn(&Thing, f32, Sure) -> f32,
-        known: impl Fn(&mut Found, &Typed),
+        worth: impl Fn(&Thing, f32, Sure) -> Option<f32>,
+        known: impl Fn(&mut Found, &Typed) -> bool,
     ) -> Vec<Found> {
         let typed = Typed::new(words);
         if typed.is_empty() || many == 0 {
@@ -307,16 +348,20 @@ impl Sources<'_> {
                 }
                 continue;
             };
+            // Keys are only made for what can still be shown.
+            let key = leaning.is_some().then(|| thing.what.key()).flatten();
+            let learned = leans(key.as_deref());
+            let sure = thing.sure(&typed);
+            let score = match worth(thing, fit, sure) {
+                Some(worth) => worth + learned,
+                None if learned > 0. => fit + thing.worth + learned,
+                None => continue,
+            };
             if fit < fit::BEGINS {
                 inside.push(&thing.what);
             } else {
                 begins = true;
             }
-            // Keys are only made for what can still be shown.
-            let key = leaning.is_some().then(|| thing.what.key()).flatten();
-            let learned = leans(key.as_deref());
-            let sure = thing.sure(&typed);
-            let score = worth(thing, fit, sure) + learned;
             let place = thing.what.is_place();
             let leads =
                 learned >= 40. || sure > Sure::No || if place { fit >= 60. } else { fit >= 82. };
@@ -326,24 +371,27 @@ impl Sources<'_> {
                 found.truncate(many);
             }
         }
-        if found.is_empty() {
-            found.extend(
-                near.iter()
-                    .take(3)
-                    .map(|t| self.thing(t, 50. + t.worth, true)),
-            );
-        }
         if let Some(memory) = self.memory {
             for hit in memory.find(words, many + 2) {
                 let Some(mut page) = self.page(hit.page, hit.score, hit.goes) else {
                     continue;
                 };
                 let learned = leans(page.key.as_deref());
-                known(&mut page, &typed);
+                if !known(&mut page, &typed) && learned <= 0. {
+                    continue;
+                }
                 page.score += learned;
                 page.leads |= learned >= 40.;
                 found.push(page);
             }
+        }
+        // It is read as a slip only when nothing has the words as they are.
+        if found.is_empty() {
+            found.extend(
+                near.iter()
+                    .take(3)
+                    .map(|t| self.thing(t, 50. + t.worth, true)),
+            );
         }
         // Nobody means them while something begins with the words.
         if begins

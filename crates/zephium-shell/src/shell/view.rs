@@ -105,6 +105,7 @@ impl Shell {
             window.request_animation_frame();
         }
         self.follow_page(cx);
+        self.find_spot();
         self.keep_aside(window, cx);
         let drawn = self.render_field(well, self.beside(), window, cx);
         self.keep_clear(cx);

@@ -2,6 +2,7 @@
 use crate::{
     owner::{Feed, Owner, Result, STALE},
     settings::Settings,
+    spot::Spot,
 };
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -26,6 +27,12 @@ pub enum PageAsk {
     Passage {
         quote: String,
         scroll: bool,
+        epoch: u64,
+    },
+    /// Goes to words that stood in this page before and marks them, once
+    /// they are there; says nothing when they aren't.
+    Spot {
+        spot: Spot,
         epoch: u64,
     },
     Find {
@@ -57,6 +64,8 @@ pub struct PageState {
         zephium_core::certificates::CertificateProblem,
     )>,
     pub matches: Option<(u32, Option<u32>)>,
+    /// Where the present one is seen, in parts of the page's view.
+    pub found: Option<zephium_core::geometry::Rect>,
     pub zoom: Option<u16>,
     pub in_picture: Option<bool>,
     pub reading: Option<Reading>,
@@ -158,6 +167,33 @@ async fn read_about(
         }
         sleep(delay).await;
         delay = (delay * 2).min(Duration::from_millis(400));
+    }
+}
+
+// A page may build itself after it has loaded: ask a few times, waiting
+// longer each time. The caller bounds it and ends it with the document.
+async fn seek(engine: Weak<WebviewEngine>, id: ItemId, epoch: u64, spot: Spot) {
+    use tokio::time::{sleep, Duration};
+    let words = [spot.before, spot.text, spot.after];
+    let mut delay = Duration::from_millis(100);
+    loop {
+        if page_reader::committed_epoch(id).is_some_and(|e| e != epoch) {
+            return;
+        }
+        if page_reader::readable(id) {
+            let Some(engine) = engine.upgrade() else {
+                return;
+            };
+            let (send, found) = tokio::sync::oneshot::channel();
+            engine.page_mark_spot(id, epoch, words.clone(), move |found| {
+                let _ = send.send(found);
+            });
+            if !matches!(found.await, Ok(false)) {
+                return;
+            }
+        }
+        sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(1));
     }
 }
 
@@ -349,6 +385,7 @@ pub(crate) struct Tools {
     zoom: Weak<Zoom>,
     settings: Feed<Settings>,
     about: Option<tokio::task::JoinHandle<()>>,
+    seek: Option<tokio::task::JoinHandle<()>>,
     follow: Option<tokio::task::JoinHandle<()>>,
     timeout: Option<tokio::task::JoinHandle<()>>,
 }
@@ -368,6 +405,7 @@ impl Tools {
             zoom,
             settings,
             about: None,
+            seek: None,
             follow: None,
             timeout: None,
         }
@@ -410,6 +448,7 @@ impl Tools {
         if let Some(task) = self.about.take() {
             task.abort();
         }
+        self.end_seek();
         if let Some(task) = self.follow.take() {
             task.abort()
         }
@@ -434,6 +473,9 @@ impl Tools {
         if !presented && let Some(task) = self.about.take() {
             task.abort();
         }
+        if !presented {
+            self.end_seek();
+        }
         update(&self.tx, |state| {
             state.presented = presented;
             state.about_id = None;
@@ -443,6 +485,12 @@ impl Tools {
                 state.about = None;
             }
         });
+    }
+
+    fn end_seek(&mut self) {
+        if let Some(task) = self.seek.take() {
+            task.abort();
+        }
     }
 
     pub(crate) fn document(&mut self, engine: &Arc<WebviewEngine>, epoch: u64, url: &str) {
@@ -572,6 +620,7 @@ impl Tools {
                 if self.epoch != epoch {
                     return Err(STALE);
                 }
+                self.end_seek();
                 let tx = self.tx.clone();
                 let token = serial();
                 update(&tx, |s| {
@@ -601,6 +650,17 @@ impl Tools {
                     });
                 });
             }
+            PageAsk::Spot { spot, epoch } => {
+                if self.epoch != epoch {
+                    return Err(STALE);
+                }
+                self.end_seek();
+                let engine = Arc::downgrade(engine);
+                self.seek = Some(tokio::spawn(async move {
+                    let most = std::time::Duration::from_secs(8);
+                    let _ = tokio::time::timeout(most, seek(engine, id, epoch, spot)).await;
+                }));
+            }
             PageAsk::Find { query, forward } if !query.is_empty() && query.len() <= 1024 => {
                 scheduled(engine.find(
                     id,
@@ -611,14 +671,16 @@ impl Tools {
                 ))?;
                 update(&self.tx, |s| {
                     s.query = query;
-                    s.matches = None
+                    s.matches = None;
+                    s.found = None
                 });
             }
             PageAsk::EndFind => {
                 scheduled(engine.find(id, None))?;
                 update(&self.tx, |s| {
                     s.query.clear();
-                    s.matches = None
+                    s.matches = None;
+                    s.found = None
                 });
             }
             PageAsk::Zoom(_) | PageAsk::ZoomStep(_) | PageAsk::ResetZoom => {
@@ -726,10 +788,12 @@ impl Tools {
                 query,
                 matches,
                 active,
+                at,
                 ..
-            } if self.tx.borrow().query == *query => {
-                update(&self.tx, |s| s.matches = Some((*matches, *active)))
-            }
+            } if self.tx.borrow().query == *query => update(&self.tx, |s| {
+                s.matches = Some((*matches, *active));
+                s.found = *at
+            }),
             MediaChanged { media, .. } => update(&self.tx, |s| {
                 s.in_picture = media.as_ref().map(|m| m.in_pip)
             }),

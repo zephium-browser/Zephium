@@ -1,12 +1,13 @@
-//! What of the clipboard is kept: whether, how long, from which apps never.
+//! What of the clipboard is kept: whether, how long, how much, from which apps
+//! never.
 
-use zephium_host::clipboard::{Stand, DAYS};
+use zephium_host::clipboard::{is_for_passwords, Stand, ALWAYS, DAYS, ROOMS};
 use zephium_system::clipboard::May;
 use zephium_system::Allows;
 
 use super::*;
 use crate::clips::Clips;
-use crate::launcher::said_days;
+use crate::launcher::{said_days, said_size};
 
 impl Shell {
     /// Draws it again when what was asked for was done.
@@ -35,10 +36,10 @@ impl Shell {
                 "macOS doesn’t let Zephium read what you copy, so nothing is kept.".into()
             }
             _ if clips.is_passing() => {
-                "Kept in memory until you quit Zephium. Never what an app marks as secret or what you copy in a private window.".into()
+                "Kept encrypted on this computer until you quit Zephium, and pictures are found by their words. Never what an app marks as secret, what comes from the system’s password apps or what you copy in a private window.".into()
             }
             _ => {
-                "Kept encrypted on this computer only. Never what an app marks as secret or what you copy in a private window.".into()
+                "Kept encrypted on this computer only, and pictures are found by their words. Never what an app marks as secret, what comes from the system’s password apps or what you copy in a private window.".into()
             }
         };
         let switch = Switch::new("clipboard-switch", "Keep what you copy", on).on_change({
@@ -125,7 +126,11 @@ impl Shell {
             rows.push((
                 "clipboard history how long days keep".into(),
                 SettingRow::new("clipboard-days", "Keep it for")
-                    .about("What you pin stays longer.")
+                    .about(if rules.days == ALWAYS {
+                        "When its room is full, the oldest goes first. What you pin stays."
+                    } else {
+                        "What you pin stays longer."
+                    })
                     .control(
                         Opens::new("clipboard-days-open", button, Body::Menu(menu))
                             .anchor(gpui::Anchor::TopRight),
@@ -133,6 +138,47 @@ impl Shell {
                     .into_any_element(),
             ));
         }
+        if let Some(count) = clips.count(cx) {
+            self.after_clips(count, cx);
+        }
+        let items = ROOMS.into_iter().map(|room| {
+            let item = MenuItem::new(("clipboard-room-of", room as usize), said_room(room));
+            let item = item.on_press(act(cx, move |this, _, cx| {
+                if let Some(clips) = Clips::of(cx) {
+                    let done = clips.change(cx, move |kept| kept.room_for(room));
+                    this.after_clips(done, cx);
+                }
+            }));
+            if room == rules.room {
+                item.ticked()
+            } else {
+                item
+            }
+        });
+        let menu = Menu::new("clipboard-room-menu", size::kept()).group(items.collect());
+        let name = said_room(rules.room);
+        let button = move |open, press: zephium_ui::parts::Handler| {
+            MenuButton::new("clipboard-room-value", name.clone())
+                .open(open)
+                .on_press(move |window, cx| press(window, cx))
+        };
+        let used = match clips.counted() {
+            Some((0, _)) => "Nothing is kept yet.".to_owned(),
+            Some((1, bytes)) => format!("One thing is kept now, {}.", said_size(bytes)),
+            Some((many, bytes)) => format!("{many} things are kept now, {}.", said_size(bytes)),
+            // It is counted in a moment.
+            None => String::new(),
+        };
+        rows.push((
+            "clipboard history room size storage disk space gigabytes".into(),
+            SettingRow::new("clipboard-room", "Room for it")
+                .about(used)
+                .control(
+                    Opens::new("clipboard-room-open", button, Body::Menu(menu))
+                        .anchor(gpui::Anchor::TopRight),
+                )
+                .into_any_element(),
+        ));
         if cfg!(target_os = "macos") {
             let may = clips.may_paste();
             let row = SettingRow::new("clipboard-pastes", "Paste into the app you came from").about(
@@ -159,7 +205,9 @@ impl Shell {
                 row.into_any_element(),
             ));
         }
-        for (n, (app, name)) in rules.never.iter().enumerate() {
+        // Those for passwords can’t be allowed, so there is nothing to choose.
+        let never = rules.never.iter().filter(|(id, _)| !is_for_passwords(id));
+        for (n, (app, name)) in never.enumerate() {
             let (id, called) = (app.clone(), name.clone());
             let row = SettingRow::new(("clipboard-never", n), format!("Never from {name}"))
                 .control(
@@ -204,5 +252,12 @@ impl Shell {
                 .into_any_element(),
         ));
         rows
+    }
+}
+
+fn said_room(megabytes: u32) -> String {
+    match megabytes {
+        room if room < 1000 => format!("{room} MB"),
+        room => format!("{} GB", room / 1000),
     }
 }

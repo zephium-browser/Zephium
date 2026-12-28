@@ -24,7 +24,7 @@ pub enum Doing {
     Done,
     /// Moves a task to a day.
     Day(Date),
-    /// Waits for the words, or has them.
+    /// Waits for the words, or has them. In a workspace they are a new note.
     Write(String),
     /// A task in this workspace.
     Task(String),
@@ -76,11 +76,13 @@ pub struct Piece<'a> {
     pub words: bool,
     /// It looks like something as well.
     pub dressed: bool,
+    /// It is a picture with words in it that were read.
+    pub written: bool,
     pub link: bool,
     pub file: bool,
     pub pinned: bool,
     /// The title of its page.
-    pub page: Option<&'a str>,
+    pub page: bool,
     pub app: Option<&'a str>,
     /// The name of the note that is open.
     pub note: Option<&'a str>,
@@ -146,6 +148,11 @@ impl With<'_> {
                     "Add a task to it",
                     &["new task"],
                 ));
+                all.push(row(
+                    Doing::Write(String::new()),
+                    "Add a note to it",
+                    &["new note", "write"],
+                ));
             }
             What::Note(_) => all.push(row(
                 Doing::Write(String::new()),
@@ -210,6 +217,13 @@ impl With<'_> {
                 &["without its look", "unformatted"],
             ));
         }
+        if piece.written {
+            all.push(row(
+                Doing::Plain,
+                "Paste the words in it",
+                &["text", "plain", "read"],
+            ));
+        }
         all.push(row(Doing::Take, "Only copy it", &["clipboard", "again"]));
         for way in piece.ways {
             all.push(row(Doing::Copy(way.clone()), format!("Copy {way}"), &[]));
@@ -228,13 +242,9 @@ impl With<'_> {
         if piece.file {
             all.push(self.reveal());
         }
-        if let Some(page) = piece.page {
-            let name = if page.is_empty() {
-                "Go to the page".to_owned()
-            } else {
-                format!("Go to “{}”", said(page))
-            };
-            all.push(row(Doing::Page, name, &["page", "source", "where"]));
+        if piece.page {
+            let also = &["page", "source", "where"];
+            all.push(row(Doing::Page, "Go back to its page", also));
         }
         if piece.words && !piece.secret {
             all.push(row(Doing::MakeNote, "Make a note of it", &["new note"]));
@@ -327,34 +337,33 @@ impl With<'_> {
             .collect();
         fits.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut rows: Vec<Found> = fits.into_iter().map(|(_, thing)| thing.into()).collect();
-        rows.extend(self.goes_to_it(words).map(|thing| Found::from(&thing)));
+        rows.extend(self.goes_to_it(words).iter().map(Found::from));
         rows
     }
 
     /// The words themselves, where the thing takes any.
-    fn goes_to_it(&self, words: &str) -> Option<Thing> {
+    fn goes_to_it(&self, words: &str) -> Vec<Thing> {
         let own = || words.to_owned();
+        let said = |before: &str| format!("{before} “{}”", said(words));
         match &self.of.what {
-            What::Note(_) => Some(row(
-                Doing::Write(own()),
-                format!("Add “{}”", said(words)),
-                &[],
-            )),
-            What::Workspace(_) => Some(row(
-                Doing::Task(own()),
-                format!("Add the task “{}”", said(words)),
-                &[],
-            )),
+            What::Note(_) => vec![row(Doing::Write(own()), said("Add"), &[])],
+            What::Workspace(_) => vec![
+                row(Doing::Task(own()), said("Add the task"), &[]),
+                row(Doing::Write(own()), said("Add the note"), &[]),
+            ],
             What::Task(_) => {
-                let (day, name) = self.day.clone()?;
-                Some(row(Doing::Day(day), format!("Move to {name}"), &[]))
+                let day = self.day.clone().into_iter();
+                day.map(|(day, name)| row(Doing::Day(day), format!("Move to {name}"), &[]))
+                    .collect()
             }
             _ => {
-                let does = Doing::Search {
-                    url: self.search.clone()?,
-                    words: own(),
-                };
-                Some(row(does, format!("Search it for “{}”", said(words)), &[]))
+                let search = self.search.clone().into_iter();
+                search
+                    .map(|url| {
+                        let words = own();
+                        row(Doing::Search { url, words }, said("Search it for"), &[])
+                    })
+                    .collect()
             }
         }
     }

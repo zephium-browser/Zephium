@@ -2212,6 +2212,8 @@ pub enum EngineEvent {
         matches: u32,
         /// One-based position of the current match, when the engine knows it.
         active: Option<u32>,
+        /// Where that match is seen, in parts of the page's view.
+        at: Option<Rect>,
     },
     /// A person clicked the install button the browser showed on the Web
     /// Store listing `extension`, the page `id` has committed.

@@ -1154,11 +1154,12 @@ impl Window {
                         let hosted =
                             crate::account::card_session(&profile).ok_or(Failure::Account)?;
                         let token = hosted.session().bearer().map_err(|_| Failure::Account)?;
-                        Service::hosted(
+                        Ok(Service::hosted(
                             &hosted.base(),
                             token.expose(),
                             &ResourceId::generate().to_string(),
-                        )
+                        )?
+                        .through(|host, port| Box::pin(zephium_public_fetch::connect(host, port))))
                     },
                 )
                 .await

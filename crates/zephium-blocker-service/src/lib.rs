@@ -43,6 +43,8 @@ pub use release_seed::{
     EmbeddedReleaseAsset, ReleaseCatalogSeed, ReleaseSeedAssetManifest, ReleaseSeedCompression,
     ReleaseSeedError, ReleaseSeedManifest,
 };
+#[cfg(feature = "official-https")]
+pub use zephium_blocker_update::use_proxy;
 pub use zephium_blocker_update::{LicensePolicy, UpdateLimits};
 
 const NORMAL_REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);

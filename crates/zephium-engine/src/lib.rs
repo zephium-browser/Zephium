@@ -60,6 +60,7 @@ mod motion_curve;
 mod navigation_epoch;
 pub use document::{Document, PdfInput};
 mod network;
+pub use network::recognise_system_proxy;
 #[cfg(any(target_os = "windows", test))]
 mod replay_witness;
 #[cfg(any(target_os = "windows", test))]
@@ -2462,6 +2463,48 @@ impl WebviewEngine {
         {
             let _ = (tab, epoch);
             done(None);
+        }
+    }
+
+    /// The words selected in `tab`'s document at `epoch` with what stands on
+    /// each side of them, as `[before, words, after]`.
+    #[cfg(feature = "agentic-browser")]
+    pub fn page_spot(
+        &self,
+        tab: ItemId,
+        epoch: u64,
+        done: impl FnOnce(Option<[String; 3]>) + Send + 'static,
+    ) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let _ = self.run(move || {
+            host::try_with(move |host| host.page_spot(tab, epoch, Box::new(done)));
+        });
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = (tab, epoch);
+            done(None);
+        }
+    }
+
+    /// Scrolls to and marks, of the places where the words of `spot` stand,
+    /// the one with its surroundings. `spot` is as [`Self::page_spot`] gives
+    /// it; `done` says whether one was found.
+    #[cfg(feature = "agentic-browser")]
+    pub fn page_mark_spot(
+        &self,
+        tab: ItemId,
+        epoch: u64,
+        spot: [String; 3],
+        done: impl FnOnce(bool) + Send + 'static,
+    ) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let _ = self.run(move || {
+            host::try_with(move |host| host.page_mark_spot(tab, epoch, spot, Box::new(done)));
+        });
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = (tab, epoch, spot);
+            done(false);
         }
     }
 

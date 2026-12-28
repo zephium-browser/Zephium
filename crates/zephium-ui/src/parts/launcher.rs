@@ -1,15 +1,15 @@
 //! What the launcher over other apps is made of, on the window's own
-//! material: the line one types in, the few things of this hour, the first
-//! thing found when it has more to show than words, and the foot.
+//! material: the line one types in, a page at a glance, something that was
+//! copied, and the foot. All of it has one size that never changes.
 
+mod list;
 mod piece;
 
-use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, AnyElement, App, Div, ElementId, Entity, InteractiveElement, IntoElement, ObjectFit,
+    div, img, AnyElement, App, Div, Entity, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, Pixels, RenderImage, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled, StyledImage as _, Window,
 };
@@ -18,11 +18,12 @@ use gpui_component::input::{Input, InputState};
 use super::field::under::{corner, pad};
 use crate::material::{edge_layer, Reach, Relief};
 use crate::parts::card::pane_edge;
-use crate::parts::{Changed, Handler, Held, KeyHint, Touch, Typed};
+use crate::parts::{Handler, Held, KeyHint, Touch, Typed};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{radius, size, space, text, ActiveLook};
 
-pub use piece::{Piece, PieceLook};
+pub use list::{Choice, Kept, KeptDay};
+pub use piece::{Origin, Piece, PieceLook};
 
 /// The whole launcher: its light, and the ground where the system has no
 /// material of its own.
@@ -55,6 +56,7 @@ pub struct Line {
     /// The hint is news.
     says: bool,
     about: Option<Chip>,
+    end: Option<AnyElement>,
 }
 
 /// What the line is about, before the words. A press lets it go.
@@ -75,7 +77,13 @@ impl Line {
             hint: "".into(),
             says: false,
             about: None,
+            end: None,
         }
+    }
+    /// What stands at the end of it.
+    pub fn end(mut self, end: Option<AnyElement>) -> Self {
+        self.end = end;
+        self
     }
     /// The words, and how what they lead to goes on after them.
     pub fn words(mut self, typed: impl Into<SharedString>, rest: impl Into<SharedString>) -> Self {
@@ -189,221 +197,76 @@ impl RenderOnce for Line {
                         ),
                     ),
             )
+            .children(self.end.map(|end| div().flex_none().child(end)))
     }
 }
 
-/// One of the few things offered before anything is typed.
-pub struct Tile {
-    pub name: SharedString,
-    /// Drawn [`size::launcher_app`] large.
-    pub mark: AnyElement,
-}
-
-/// The things of this hour, one press each.
+/// The chosen page as it was seen last, in the room that a short list leaves.
 #[derive(IntoElement)]
-pub struct Tiles {
-    id: ElementId,
-    tiles: Vec<Tile>,
-    chosen: Option<usize>,
-    over: Option<Changed<usize>>,
-    press: Option<Changed<usize>>,
-}
-
-impl Tiles {
-    /// How many stand beside each other.
-    pub const MANY: usize = 8;
-
-    pub fn new(id: impl Into<ElementId>, tiles: Vec<Tile>) -> Self {
-        Self {
-            id: id.into(),
-            tiles,
-            chosen: None,
-            over: None,
-            press: None,
-        }
-    }
-    pub fn chosen(mut self, chosen: Option<usize>) -> Self {
-        self.chosen = chosen;
-        self
-    }
-    pub fn on_over(mut self, over: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
-        self.over = Some(Rc::new(over));
-        self
-    }
-    pub fn on_press(mut self, press: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
-        self.press = Some(Rc::new(press));
-        self
-    }
-}
-
-impl RenderOnce for Tiles {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
-        let corner = radius::groove();
-        let (over, press, chosen, id) = (self.over, self.press, self.chosen, self.id.clone());
-        let many = self.tiles.len();
-        let tiles: Vec<_> = self
-            .tiles
-            .into_iter()
-            .enumerate()
-            .map(|(i, tile)| {
-                let key = (id.clone(), SharedString::from(i.to_string())).into();
-                let touch = Touch::new(&key, Held::default(), window, cx).part();
-                let press = press
-                    .clone()
-                    .map(|press| -> Handler { Rc::new(move |window, cx| press(i, window, cx)) });
-                let here = chosen == Some(i);
-                let over = over.clone().filter(|_| !here);
-                let el = div()
-                    .id(("tile", i))
-                    .role(Role::ListItem)
-                    .aria_label(tile.name.clone())
-                    .aria_selected(here)
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .w_full()
-                    .pt(space::s12())
-                    .pb(space::s8())
-                    .px(space::s4())
-                    .gap(space::s8())
-                    .rounded(corner)
-                    .when(here, |el| el.bg(look.fill.slip))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(size::launcher_app())
-                            .child(tile.mark),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .justify_center()
-                            .step(text::small())
-                            .text_color(if here {
-                                look.ink.primary
-                            } else {
-                                look.ink.secondary
-                            })
-                            .child(div().min_w_0().one_line().child(tile.name)),
-                    );
-                div()
-                    .id(("tile-place", i))
-                    .flex_1()
-                    .min_w_0()
-                    .when_some(over, |el, over| {
-                        el.on_mouse_move(move |_, window, cx| over(i, window, cx))
-                    })
-                    .child(touch.wire(el, press))
-            })
-            .collect();
-        div()
-            .id(self.id)
-            .role(Role::List)
-            .flex()
-            .flex_none()
-            .gap(space::s2())
-            .children(tiles)
-            // Fewer keep the size they have when there are more.
-            .children((many..Self::MANY).map(|_| div().flex_1().min_w_0()))
-    }
-}
-
-/// The first thing found, when a picture of it says more than its name.
-#[derive(IntoElement)]
-pub struct First {
+pub struct Glimpse {
     pub picture: Arc<RenderImage>,
     pub name: SharedString,
-    /// Where it is now.
-    pub about: SharedString,
-    pub detail: SharedString,
-    /// What Return does with it.
-    pub act: SharedString,
-    pub chosen: bool,
+    /// Where it is, or how it is known.
+    pub about: Vec<SharedString>,
     pub press: Handler,
 }
 
-impl First {
+impl Glimpse {
     pub fn height() -> Pixels {
-        size::launcher_picture().1 + space::s8() * 2.
+        size::launcher_picture().1 + space::s8()
     }
 }
 
-impl RenderOnce for First {
+impl RenderOnce for Glimpse {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
-        let touch = Touch::new(&"first".into(), Held::default(), window, cx);
+        let touch = Touch::new(&"glimpse".into(), Held::default(), window, cx);
         let (wide, high) = size::launcher_picture();
-        let inner = radius::inner(corner(), space::s4());
-        let el = div()
-            .id("first")
-            .role(Role::ListItem)
-            .aria_label(self.name.clone())
-            .aria_selected(self.chosen)
+        let picture = div()
             .relative()
+            .flex_none()
+            .w(wide)
+            .h(high)
+            .rounded(corner())
+            .overflow_hidden()
+            .child(
+                img(self.picture)
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .rounded(corner()),
+            )
+            .child(edge_layer(corner(), pane_edge(&look)));
+        let el = div()
+            .id("glimpse")
             .flex()
             .flex_none()
-            .h(Self::height())
-            .p(space::s8())
+            .items_end()
             .gap(space::s16())
-            .rounded(corner())
-            .when(self.chosen, |el| el.bg(look.fill.slip))
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .w(wide)
-                    .h(high)
-                    .rounded(inner)
-                    .overflow_hidden()
-                    .child(
-                        img(self.picture)
-                            .size_full()
-                            .object_fit(ObjectFit::Cover)
-                            .rounded(inner),
-                    )
-                    .child(edge_layer(inner, pane_edge(&look))),
-            )
+            .h(Self::height())
+            .pb(space::s8())
+            .child(picture)
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .justify_center()
+                    .pb(space::s4())
                     .gap(space::s2())
                     .child(
                         div()
                             .step(text::title())
                             .text_color(look.ink.primary)
-                            .lines(2)
+                            .lines(3)
                             .child(self.name),
                     )
-                    .child(
-                        div()
-                            .step(text::body())
-                            .text_color(look.ink.secondary)
-                            .one_line()
-                            .child(self.about),
-                    )
-                    .child(
+                    .children(self.about.into_iter().map(|about| {
                         div()
                             .step(text::body())
                             .text_color(look.ink.tertiary)
                             .one_line()
-                            .child(self.detail),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .self_end()
-                    .children(self.chosen.then(|| act(self.act, cx))),
+                            .child(about)
+                    })),
             );
         touch.wire(el, Some(self.press))
     }

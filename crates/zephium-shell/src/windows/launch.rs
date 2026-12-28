@@ -453,6 +453,16 @@ impl Around for Launch {
         }
     }
 
+    fn worked_out(&self, words: String, value: String) {
+        if self.private() {
+            return;
+        }
+        if let Some(core) = self.core() {
+            let ask = MemoryAsk::WorkedOut { words, value };
+            let _ = core.profile().memory.ask(ask);
+        }
+    }
+
     fn give(&self, word: String, key: String, name: String) {
         if self.private() {
             return;
@@ -494,6 +504,17 @@ impl Around for Launch {
                     let note = *note;
                     return Some(self.keep(cx, async move |over, scope| {
                         over.add_to_note(scope, note, words).await
+                    }));
+                }
+                (Doing::Write(words), What::Workspace(room)) => {
+                    let room = *room;
+                    let mind = self.mind();
+                    let there = mind.pages.rooms.iter().find(|there| there.id == room);
+                    let Some(space) = there.map(|there| there.space) else {
+                        return Some(Task::ready(false));
+                    };
+                    return Some(self.keep(cx, async move |over, _| {
+                        over.note_in(space, room, &words).await
                     }));
                 }
                 (Doing::Task(words), What::Workspace(room)) => {

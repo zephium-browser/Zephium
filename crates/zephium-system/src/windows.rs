@@ -7,6 +7,7 @@ mod icon;
 mod picture;
 mod power;
 mod running;
+mod words;
 
 use std::path::PathBuf;
 
@@ -40,9 +41,10 @@ pub use board::{
 };
 pub use find::find;
 pub use icon::{icon, icon_of_kind};
-pub use picture::convert;
-pub use power::{display_off, lock, sleep};
+pub use picture::{convert, shrink};
+pub use power::{display_off, lock, on_mains, sleep};
 pub use running::{hide, quit, running};
+pub use words::words;
 
 /// How the path of an app from the list of all apps begins.
 const APPS: &str = "shell:AppsFolder\\";

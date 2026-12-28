@@ -3,15 +3,16 @@
 use std::time::Duration;
 
 use gpui::{Context, Keystroke, Window};
-use zephium_ui::parts::launcher::Tiles;
 
 use super::{At, Deed, Launcher};
 
 /// A question that has only just come takes no answer: the press or the key was
 /// meant for what lay there before.
 const NEW: Duration = Duration::from_millis(500);
-/// Where the due tasks are among the parts of the empty launcher.
-const DUE: usize = 4;
+
+/// A part of what is there before anything is typed: how many there are, what
+/// each is called, and whether they lie below each other.
+type Part = (usize, fn(usize) -> At, bool);
 
 impl Launcher {
     /// Gives this answer to the question on screen.
@@ -46,6 +47,15 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> bool {
         let keys = &stroke.modifiers;
+        if self.input.read(cx).is_composing() {
+            // Return, Escape and the arrows are for the word being composed.
+            if !keys.secondary(cx) {
+                return false;
+            }
+            if stroke.key != "w" {
+                return true;
+            }
+        }
         let words = self.typed.trim().to_owned();
         let some = !words.is_empty();
         // Words about one thing are for that thing.
@@ -60,7 +70,7 @@ impl Launcher {
         }
         match key {
             "escape" if !self.typed.is_empty() => {
-                self.high.wait();
+                self.keep_figure();
                 self.write("", window, cx);
                 self.answer(cx);
             }
@@ -82,6 +92,9 @@ impl Launcher {
             "t" if keys.secondary(cx) && free => self.deed(Deed::Task(words), window, cx),
             "tab" if keys.shift => self.go_back(window, cx),
             "tab" => self.more(window, cx),
+            "v" if keys.secondary(cx) && keys.shift => {
+                self.turn_to_copied(window, cx);
+            }
             "k" if keys.secondary(cx) => self.more(window, cx),
             "down" | "up" | "left" | "right" | "home" | "end" => {
                 if !self.walk(key, some || self.listed()) {
@@ -95,7 +108,7 @@ impl Launcher {
                 let found = if some || self.listed() {
                     self.row(i)
                 } else {
-                    self.tiles.get(i)
+                    self.likely.get(i)
                 };
                 let Some(found) = found.cloned() else {
                     return true;
@@ -134,23 +147,34 @@ impl Launcher {
             }
             return true;
         }
+        let empty = self.typed.is_empty();
+        match key {
+            "backspace" if empty && !keys.modified() => {
+                self.leave_copied(window, cx);
+                return true;
+            }
+            "left" | "right" if empty && !keys.modified() => {
+                self.next_sort(key == "right");
+                return true;
+            }
+            _ => {}
+        }
         let id = match self.chosen().map(|found| &found.what) {
             Some(zephium_find::What::Copied(id)) => *id,
             _ => return false,
         };
         match key {
-            "backspace" if self.typed.is_empty() && !keys.modified() => {
-                self.leave_copied(window, cx);
-            }
             "enter" if keys.secondary(cx) => self.take(cx),
             "enter" if keys.shift => self.paste(id, true, window, cx),
-            "backspace" if keys.secondary(cx) && self.typed.is_empty() => self.remove(id, cx),
+            "backspace" if keys.secondary(cx) && empty => self.remove(id, cx),
             "p" if keys.secondary(cx) => self.pin(cx),
+            "b" if keys.secondary(cx) => self.back_there(id, window, cx),
+            "o" if keys.secondary(cx) => self.follow(id, window, cx),
             // What looks like a secret goes nowhere it would be written down.
             "n" | "t" if keys.secondary(cx) && self.is_secret(id) => {}
             "n" if keys.secondary(cx) => self.words_of(id, Deed::Note, window, cx),
             "t" if keys.secondary(cx) => self.words_of(id, Deed::Task, window, cx),
-            "c" if keys.secondary(cx) && self.typed.is_empty() => {
+            "c" if keys.secondary(cx) && empty => {
                 self.only_copy(id, window, cx);
             }
             _ => return false,
@@ -193,60 +217,56 @@ impl Launcher {
             if many == 0 {
                 return true;
             }
-            let many = if key == "down" && at + 1 == many && self.more_pieces() {
-                self.many()
-            } else {
-                many
-            };
             self.at = At::Row(match key {
                 "down" => (at + 1) % many,
                 "up" => (at + many - 1) % many,
                 _ => return false,
             });
+            if self.rests.is_none() {
+                self.under_chosen();
+            }
             self.scroll_to_chosen();
             return true;
         }
         let answers = self.waits.first().map_or(0, |q| q.answers.len());
-        let sections = [
-            (answers, At::Answer as fn(usize) -> At),
-            (self.justs(), At::Just),
-            (self.tiles.len(), At::Tile),
-            (self.places.len(), At::Place),
-            (self.dues_shown(), At::Due),
+        // As they lie, from the top.
+        let parts: [Part; 5] = [
+            (answers, At::Answer, false),
+            (self.justs(), At::Just, false),
+            (self.likely.len(), At::Likely, true),
+            (self.dues_shown(), At::Due, true),
+            (self.places.len(), At::Place, false),
         ];
-        let (mut section, mut i) = match self.at {
+        let (part, i) = match self.at {
             At::Answer(i) => (0, i),
             At::Just(i) => (1, i),
-            At::Tile(i) => (2, i),
-            At::Place(i) => (3, i),
-            At::Due(i) => (DUE, i),
+            At::Likely(i) => (2, i),
+            At::Due(i) => (3, i),
+            At::Place(i) => (4, i),
             At::Row(_) | At::Nowhere => (2, 0),
         };
-        let many = sections[section].0;
-        match key {
-            "down" if section == DUE && i + 1 < many => i += 1,
-            "up" if section == DUE && i > 0 => i -= 1,
-            "right" if many > 0 => i = (i + 1) % many,
-            "left" if many > 0 => i = (i + many - 1) % many,
+        let (many, name, is_list) = parts[part];
+        let to = match key {
+            "down" if is_list && i + 1 < many => name(i + 1),
+            "up" if is_list && i > 0 => name(i - 1),
+            "right" if !is_list && many > 0 => name((i + 1) % many),
+            "left" if !is_list && many > 0 => name((i + many - 1) % many),
+            "right" | "left" => return true,
             "down" | "up" => {
                 let next = if key == "down" {
-                    (section + 1..sections.len()).find(|s| sections[*s].0 > 0)
+                    parts[part + 1..].iter().find(|part| part.0 > 0)
                 } else {
-                    (0..section).rev().find(|s| sections[*s].0 > 0)
+                    parts[..part].iter().rev().find(|part| part.0 > 0)
                 };
-                let Some(next) = next else { return true };
-                // The one that lies closest below or above.
-                let wide = |s: usize| match s {
-                    1 | DUE => 1,
-                    2 => Tiles::MANY,
-                    _ => 4,
+                let Some((many, name, is_list)) = next else {
+                    return true;
                 };
-                i = (i * wide(next) / wide(section)).min(sections[next].0 - 1);
-                section = next;
+                // From below one comes to the end of a list.
+                name(if key == "up" && *is_list { many - 1 } else { 0 })
             }
             _ => return false,
-        }
-        self.at = sections[section].1(i);
+        };
+        self.at = to;
         true
     }
 }

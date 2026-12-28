@@ -24,6 +24,7 @@ use windows::Win32::UI::Shell::{DragQueryFileW, DROPFILES, HDROP};
 
 pub use super::running::{in_front, named};
 use crate::clipboard::{dress, files, picture, text, Content, Copied, Dress, Left, May};
+use crate::Big;
 
 /// Stands for an app's word that this is not for a history.
 pub const NOT_FOR_HISTORY: &str = "\0";
@@ -104,6 +105,11 @@ impl Open {
     }
 
     fn bytes(&self, kind: u32) -> Option<Vec<u8>> {
+        self.lent(kind, <[u8]>::to_vec)
+    }
+
+    /// Lets `with` see what lies there, without a copy of it.
+    fn lent<T>(&self, kind: u32, with: impl FnOnce(&[u8]) -> T) -> Option<T> {
         let lent = HGLOBAL(self.handle(kind)?.0);
         // SAFETY: the memory is the clipboard's while it is open; it is read
         // for as long as it says it is, between locking and unlocking.
@@ -116,9 +122,9 @@ impl Open {
             if at.is_null() {
                 return None;
             }
-            let bytes = std::slice::from_raw_parts(at.cast::<u8>(), long).to_vec();
+            let seen = with(std::slice::from_raw_parts(at.cast::<u8>(), long));
             let _ = GlobalUnlock(lent);
-            Some(bytes)
+            Some(seen)
         }
     }
 
@@ -251,6 +257,8 @@ impl Board {
                 dress: made.dress.clone(),
                 page: None,
                 app: None,
+                shot: false,
+                far: false,
             });
         }
         let has = |name: &str| kinds.iter().any(|kind| kind == name);
@@ -277,7 +285,9 @@ impl Board {
                 drop(open);
                 return Ok(copied(content, worn, from, owner));
             }
-            let packed = has(PNG).then(|| open.named(PNG)).flatten();
+            let packed = has(PNG)
+                .then(|| registered(PNG).and_then(|kind| open.lent(kind, Big::of)))
+                .flatten();
             let loose = (packed.is_none() && has(LOOSE))
                 .then(|| open.bytes(u32::from(CF_DIB.0)))
                 .flatten();
@@ -289,11 +299,14 @@ impl Board {
             (_, Some(loose)) => {
                 let file = as_file(&loose).ok_or(Left::Nothing)?;
                 let packed = super::picture::convert(&file, None);
-                packed.ok_or(Left::Nothing)?.0
+                Big::from(packed.ok_or(Left::Nothing)?.0)
             }
             _ => return Err(Left::Nothing),
         };
-        Ok(copied(picture(bytes)?, worn, None, owner))
+        let mut copied = copied(picture(bytes)?, worn, None, owner);
+        // Nothing in the file says so here; who put it there does.
+        copied.shot = owner.is_some_and(super::running::takes_shots);
+        Ok(copied)
     }
 
     pub fn put(&self, content: &[Content], worn: &[Dress], concealed: bool) -> Option<i64> {
@@ -359,6 +372,8 @@ fn copied(
         dress,
         page,
         app: owner.and_then(super::running::app_of),
+        shot: false,
+        far: false,
     }
 }
 

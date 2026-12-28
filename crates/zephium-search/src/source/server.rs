@@ -148,7 +148,7 @@ async fn post(
         .timeout(Duration::from_secs(45));
     let client = match routes {
         Some(routes) => routes.service_client(client).await.ok(),
-        None => client.build().ok(),
+        None => client.proxy(zephium_public_fetch::app_proxy()).build().ok(),
     }
     .ok_or(Error::Unavailable)?;
     let mime = if stream {

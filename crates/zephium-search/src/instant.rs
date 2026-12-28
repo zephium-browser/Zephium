@@ -493,6 +493,54 @@ fn clock(s: &str, now: &Zoned) -> Option<InstantAnswer> {
     None
 }
 
+/// The amount of money the words ask to exchange, from what, and into what.
+pub fn money(words: &str) -> Option<(String, String, String)> {
+    let words = normalized(words)?;
+    let (amount, from, to) = pair(&words)?;
+    let code = |name| rates::code(name).to_uppercase();
+    rates::currencies(from, to).then(|| (amount, code(from), code(to)))
+}
+
+/// The same measure in the other units people say it in, as words to ask with
+/// and the unit's own sign.
+pub fn neighbours(words: &str) -> Vec<(String, &'static str)> {
+    const NEAR: [&[&str]; 6] = [
+        &["km", "mi", "m", "ft"],
+        &["m", "ft", "cm", "in"],
+        &["cm", "in", "mm", "ft"],
+        &["kg", "lb", "g", "oz"],
+        &["L", "ml", "US cup"],
+        &["h", "min", "s"],
+    ];
+    let Some(words) = normalized(words) else {
+        return Vec::new();
+    };
+    let Some((amount, from, to)) = pair(&words) else {
+        return Vec::new();
+    };
+    let (Some(from), Some(to)) = (unit(from), unit(to)) else {
+        return Vec::new();
+    };
+    // The one where what they asked for stands first is nearest to it.
+    let near = NEAR
+        .iter()
+        .filter(|near| near.contains(&from) && near.contains(&to));
+    let near = near.min_by_key(|near| near.iter().position(|unit| *unit == to));
+    let others = near.into_iter().flat_map(|near| near.iter());
+    others
+        .filter(|unit| **unit != from && **unit != to)
+        .map(|unit| {
+            let called = if *unit == "US cup" { "cups" } else { unit };
+            let from = if from == "US cup" { "cups" } else { from };
+            (format!("{amount} {from} in {called}"), *unit)
+        })
+        .collect()
+}
+
+pub fn is_sum(words: &str) -> bool {
+    normalized(words).is_some_and(|words| sum(&words).is_some())
+}
+
 /// Only a complete currency query may request the daily table.
 pub fn currency_query(s: &str) -> bool {
     normalized(s).is_some_and(|s| pair(&s).is_some_and(|(_, a, b)| rates::currencies(a, b)))

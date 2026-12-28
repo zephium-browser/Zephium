@@ -2,7 +2,7 @@
 //! Public cards use their owner's network settings without sharing cookies.
 use std::{
     collections::HashMap,
-    sync::{LazyLock, RwLock},
+    sync::{LazyLock, OnceLock, RwLock},
 };
 use zephium_core::{ids::ProfileId, proxy::ProxyServer};
 
@@ -91,6 +91,25 @@ pub(crate) fn owner(id: ProfileId) -> Option<ProfileId> {
     ROUTES.read().ok()?.owners.get(&id).copied()
 }
 
+/// The app says which addresses are the system's proxies: WebView2 names a
+/// proxy that asks for a sign-in by its address alone.
+pub fn recognise_system_proxy(known: fn(&str, u16) -> bool) {
+    let _ = SYSTEM_PROXY.set(known);
+}
+static SYSTEM_PROXY: OnceLock<fn(&str, u16) -> bool> = OnceLock::new();
+
+/// Whether `host:port` is the proxy this profile's pages go through.
+#[cfg(any(windows, test))]
+pub(crate) fn is_proxy(profile: ProfileId, host: &str, port: u16) -> bool {
+    match for_profile(profile) {
+        Ok(Some(manual)) => {
+            let named = manual.host.trim_start_matches('[').trim_end_matches(']');
+            named.eq_ignore_ascii_case(host) && manual.port == port
+        }
+        _ => SYSTEM_PROXY.get().is_some_and(|known| known(host, port)),
+    }
+}
+
 static PROXY: RwLock<Option<ProxyServer>> = RwLock::new(None);
 
 pub(crate) fn set(proxy: Option<ProxyServer>) {
@@ -133,6 +152,17 @@ fn arguments(proxy: Option<ProxyServer>) -> String {
 mod tests {
     use super::*;
     use zephium_core::proxy::from_settings;
+
+    #[test]
+    fn a_sign_in_is_the_proxys_only_at_the_proxys_own_address() {
+        let [named, public] = std::array::from_fn(|_| ProfileId::generate());
+        let proxy = from_settings("http", "proxy.test:8080");
+        assert!(register(named, public, None, proxy));
+        assert!(is_proxy(named, "PROXY.test", 8080));
+        for (host, port) in [("proxy.test", 80), ("site.test", 8080)] {
+            assert!(!is_proxy(named, host, port), "{host}:{port}");
+        }
+    }
 
     #[test]
     fn private_and_public_views_follow_only_the_registered_owner() {

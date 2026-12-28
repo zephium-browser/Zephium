@@ -354,6 +354,16 @@ impl Memory {
             .collect()
     }
 
+    /// The pages of one workspace, as they were read: the last used first.
+    pub fn within(&self, room: WorkspaceId) -> impl Iterator<Item = Known<'_>> {
+        let rows = 0..self.rows.len() as u32;
+        let open = rows.filter(move |i| {
+            let open = self.open.get(i);
+            open.is_some_and(|open| open.iter().any(|(at, _)| *at == room))
+        });
+        open.map(|i| self.known(i))
+    }
+
     /// The page at this very address.
     pub fn at(&self, url: &str) -> Option<Known<'_>> {
         self.read_as(&address(url)?)

@@ -16,18 +16,23 @@ use std::{
 use zeroize::{Zeroize, Zeroizing};
 
 pub use kind::{colour, link, of as kind_of, secret_site, Kind};
-pub use safe::{Closed, Key, SystemVault, Vault};
-use safe::{Part, Place};
+pub use safe::{Closed, Key, Opened, SystemVault, Vault};
+use safe::{OwnVault, Part, Passing, Place};
+use zephium_system::Big;
 
+use crate::spot::Spot;
+
+/// Until the person takes it away.
+pub const ALWAYS: u16 = 0;
 /// For how many days things can be kept.
-pub const DAYS: [u16; 4] = [1, 7, 30, 90];
+pub const DAYS: [u16; 5] = [1, 7, 30, 90, ALWAYS];
+/// How much room it may take, in megabytes.
+pub const ROOMS: [u32; 4] = [250, 1000, 5000, 20_000];
 /// How long what looks like a secret is held.
 pub const BRIEF: Duration = Duration::from_secs(600);
-/// So many things, and so much of them, whatever the days say.
-const MOST: usize = 1000;
-const ROOM: u64 = 200 << 20;
-/// The same where it all lies in memory.
-const ROOM_IN_MEMORY: u64 = 40 << 20;
+/// So many things, whatever the days say: more than anybody goes through, and
+/// a list that is still read in a moment.
+pub const MOST: usize = 3000;
 /// Secrets at once.
 const MOST_BRIEF: usize = 20;
 /// So much of a text is looked through and shown in the list.
@@ -35,17 +40,24 @@ const HEAD: usize = 1000;
 const DAY: i64 = 24 * 60 * 60 * 1000;
 const RULES: &str = "clipboard.json";
 const FOLDER: &str = "clipboard";
-/// The system's own two apps for passwords.
+/// Where the copies of the program keep theirs that throw it away.
+const PASSING: &str = "zephium-clipboard";
+/// The system's own two apps for passwords. Nobody can allow them.
 const NEVER: [(&str, &str); 2] = [
     ("com.apple.Passwords", "Passwords"),
     ("com.apple.keychainaccess", "Keychain Access"),
 ];
 
+/// Whether this app is for passwords, whatever the rules say.
+pub fn is_for_passwords(app: &str) -> bool {
+    NEVER.iter().any(|(id, _)| id.eq_ignore_ascii_case(app))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Content {
     Text(String),
     /// A picture file.
-    Picture(Vec<u8>),
+    Picture(Big),
     Files(Vec<String>),
 }
 
@@ -62,6 +74,28 @@ pub struct New {
     pub small: Option<(Vec<u8>, [u32; 2])>,
     pub app: Option<(String, String)>,
     pub page: Option<(String, String)>,
+    /// Where in that page the words stood.
+    pub spot: Option<Spot>,
+    /// It is a picture of the screen.
+    pub shot: bool,
+    /// It was copied on another of the person's devices.
+    pub far: bool,
+}
+
+impl New {
+    /// Something nothing more is known about.
+    pub fn of(content: Content) -> Self {
+        Self {
+            content,
+            dress: Vec::new(),
+            small: None,
+            app: None,
+            page: None,
+            spot: None,
+            shot: false,
+            far: false,
+        }
+    }
 }
 
 /// One thing in the list.
@@ -84,11 +118,27 @@ pub struct Entry {
     pub pinned: bool,
     /// Its app also said how it looks.
     pub dressed: bool,
+    #[serde(default)]
+    pub spot: Option<Spot>,
+    #[serde(default)]
+    pub shot: bool,
+    #[serde(default)]
+    pub far: bool,
+    /// What is written in a picture, once it was read. Nothing when it wasn't.
+    #[serde(default)]
+    pub words: Option<String>,
     /// When it goes, for what is only held for a moment.
     #[serde(skip)]
     pub until: Option<i64>,
     /// Tells whether the same was copied before.
     same: [u8; 32],
+}
+
+impl Entry {
+    /// Whether [`Self::head`] is all of it.
+    pub fn is_short(&self) -> bool {
+        self.head.chars().nth(HEAD - 1).is_none()
+    }
 }
 
 /// Whether anything is kept, and why not.
@@ -105,7 +155,10 @@ pub enum Stand {
 pub struct Rules {
     pub on: bool,
     pub days: u16,
-    /// Apps nothing is kept from, by their identifier and name.
+    /// Megabytes.
+    pub room: u32,
+    /// Apps nothing is kept from, by their identifier and name, besides those
+    /// for passwords.
     pub never: Vec<(String, String)>,
     /// The person was asked whether Zephium may paste for them.
     pub asked_to_paste: bool,
@@ -113,11 +166,11 @@ pub struct Rules {
 
 impl Default for Rules {
     fn default() -> Self {
-        let never = NEVER.map(|(id, name)| (id.to_owned(), name.to_owned()));
         Self {
             on: false,
-            days: DAYS[1],
-            never: never.to_vec(),
+            days: DAYS[2],
+            room: ROOMS[1],
+            never: Vec::new(),
             asked_to_paste: false,
         }
     }
@@ -151,12 +204,14 @@ enum Lock {
 }
 
 struct Kept {
-    /// Nothing in runs that end with everything they had.
-    vault: Option<Arc<dyn Vault>>,
+    vault: Arc<dyn Vault>,
     lock: Lock,
     place: Place,
     brief: Vec<Brief>,
     next: u64,
+    /// There may be a picture whose words nobody has read.
+    unread: bool,
+    passing: Option<Passing>,
 }
 
 /// One history for this computer. Everything but [`Self::stand`] and
@@ -178,19 +233,32 @@ fn now() -> i64 {
 }
 
 impl History {
-    /// Everything in memory, and the system's store is never asked: for
-    /// builds that aren't the released one, and for temporary profiles.
-    pub fn in_memory() -> Self {
-        Self::with(None, None, Place::Memory(Default::default()))
+    /// For a copy of the program whose things are gone when it quits: sealed
+    /// in a folder of its own, with a key that is only in memory. The system's
+    /// store is never asked. Without a folder nothing is kept.
+    pub fn passing() -> Self {
+        Self::passing_in(&std::env::temp_dir().join(PASSING))
+    }
+
+    fn passing_in(all: &Path) -> Self {
+        let passing = Passing::new(all).ok();
+        let folder = passing.as_ref().map(|passing| passing.folder.clone());
+        let place = Place(folder.unwrap_or_default());
+        let history = Self::with(Arc::new(OwnVault::default()), None, place);
+        if passing.is_none() {
+            held(&history.said).0 = Stand::Shut(NO_DISK);
+        }
+        held(&history.kept).passing = passing;
+        history
     }
 
     /// In this folder, with the key where `vault` has it.
     pub fn at(root: &Path, vault: Arc<dyn Vault>) -> Self {
-        let place = Place::Folder(root.join(FOLDER));
-        Self::with(Some(vault), Some(root.join(RULES)), place)
+        safe::sweep(&std::env::temp_dir().join(PASSING));
+        Self::with(vault, Some(root.join(RULES)), Place(root.join(FOLDER)))
     }
 
-    fn with(vault: Option<Arc<dyn Vault>>, rules: Option<PathBuf>, place: Place) -> Self {
+    fn with(vault: Arc<dyn Vault>, rules: Option<PathBuf>, place: Place) -> Self {
         let read = rules.as_ref().and_then(|path| std::fs::read(path).ok());
         let said: Rules = read
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -205,8 +273,24 @@ impl History {
                 place,
                 brief: Vec::new(),
                 next: 1,
+                unread: true,
+                passing: None,
             }),
         }
+    }
+
+    /// The program quits: what passes with it goes now.
+    pub fn end(&self) {
+        let mut kept = held(&self.kept);
+        if let Some(passing) = &mut kept.passing {
+            passing.end();
+            kept.lock = Lock::Shut;
+        }
+    }
+
+    /// Whether it all goes when the program quits.
+    pub fn passes(&self) -> bool {
+        self.rules.is_none()
     }
 
     pub fn stand(&self) -> Stand {
@@ -217,12 +301,9 @@ impl History {
         held(&self.said).1.clone()
     }
 
-    /// The folder it lies in, if it lies anywhere.
-    pub fn folder(&self) -> Option<PathBuf> {
-        match &held(&self.kept).place {
-            Place::Folder(folder) => Some(folder.clone()),
-            Place::Memory(_) => None,
-        }
+    /// The folder it lies in.
+    pub fn folder(&self) -> PathBuf {
+        held(&self.kept).place.0.clone()
     }
 
     fn say(&self, stand: Stand, change: impl FnOnce(&mut Rules)) -> bool {
@@ -260,8 +341,7 @@ impl History {
         let mut kept = held(&self.kept);
         kept.lock = Lock::Unasked;
         kept.brief.clear();
-        let vault = kept.vault.clone();
-        let key = vault.is_none_or(|vault| vault.remove().is_ok());
+        let key = kept.vault.remove().is_ok();
         // The files go also when the key couldn't.
         let files = kept.place.wipe().is_ok();
         key && files
@@ -276,9 +356,7 @@ impl History {
             return false;
         }
         let mut kept = held(&self.kept);
-        let key = safe::new_key();
-        let vault = kept.vault.clone();
-        let key = key.filter(|key| vault.is_none_or(|vault| vault.write(key).is_ok()));
+        let key = safe::new_key().filter(|key| kept.vault.write(key).is_ok());
         let there = key.is_some();
         kept.lock = key.map_or(Lock::Shut, Lock::Open);
         drop(kept);
@@ -304,11 +382,7 @@ impl History {
         }
         let mut kept = held(&self.kept);
         if matches!(kept.lock, Lock::Unasked) {
-            let read = match &kept.vault {
-                Some(vault) => vault.read().map_err(|Closed| NO_ANSWER),
-                // Its key was only in memory, and a new start has a new one.
-                None => Ok(safe::new_key()),
-            };
+            let read = kept.vault.read().map_err(|Closed| NO_ANSWER);
             let (lock, stand) = match read.and_then(|key| key.ok_or(NO_KEY)) {
                 Ok(key) => (Lock::Open(key), Stand::On),
                 Err(why) => (Lock::Shut, Stand::Shut(why)),
@@ -331,6 +405,24 @@ impl History {
         }
     }
 
+    pub fn room_for(&self, room: u32) -> bool {
+        let known = ROOMS.contains(&room);
+        known && self.say(self.stand(), |rules| rules.room = room) && {
+            if let Some((mut kept, key)) = self.open() {
+                let all = kept.entries(&key);
+                self.trim(&kept, &key, all, Vec::new(), now());
+            }
+            true
+        }
+    }
+
+    /// How many things there are, and how many bytes they take.
+    pub fn used(&self) -> (usize, u64) {
+        let all = self.open().map(|(mut kept, key)| kept.entries(&key));
+        let all = all.unwrap_or_default();
+        (all.len(), all.iter().map(|entry| entry.size).sum())
+    }
+
     /// Nothing is kept from this app any more, or it is again.
     pub fn never_from(&self, app: (String, String), never: bool) -> bool {
         self.say(self.stand(), |rules| {
@@ -350,10 +442,12 @@ impl History {
         let said = held(&self.said);
         said.0 == Stand::On
             && app.is_none_or(|app| {
-                said.1
-                    .never
-                    .iter()
-                    .all(|(id, _)| !id.eq_ignore_ascii_case(app))
+                !is_for_passwords(app)
+                    && said
+                        .1
+                        .never
+                        .iter()
+                        .all(|(id, _)| !id.eq_ignore_ascii_case(app))
             })
     }
 
@@ -409,22 +503,38 @@ impl History {
             entry.id = old.id;
             entry.pinned |= old.pinned;
             // It was copied again from somewhere that doesn't say where.
+            let same = entry.page.is_none() || entry.page == old.page;
+            if same && entry.spot.is_none() {
+                entry.spot = old.spot;
+            }
             entry.page = entry.page.or(old.page);
+            entry.shot |= old.shot;
+            entry.words = old.words;
         } else {
             entry.id = kept.number();
-            let body = Zeroizing::new(pack(&content, &dress));
-            let done = kept.place.set_part(&key, entry.id, Part::Body, &body)
+            let id = entry.id;
+            let body = packed(&content, &dress);
+            let long = body.iter().map(|part| 4 + part.len()).sum();
+            let body = safe::seal_with(&key, id, Part::Body, long, |out| {
+                for part in &body {
+                    out.extend_from_slice(&(part.len() as u32).to_le_bytes());
+                    out.extend_from_slice(part);
+                }
+            });
+            let done = kept.place.set_part(id, Part::Body, body)
                 && small.is_none_or(|(small, _)| {
-                    kept.place.set_part(&key, entry.id, Part::Small, &small)
+                    let small = safe::seal(&key, id, Part::Small, &small);
+                    kept.place.set_part(id, Part::Small, small)
                 });
             if !done {
-                kept.place.forget(entry.id);
+                kept.place.forget(id);
                 return None;
             }
+            kept.unread |= entry.kind == Kind::Picture;
         }
         let id = entry.id;
         all.push(entry);
-        self.trim(&mut kept, &key, all, vec![id], now);
+        self.trim(&kept, &key, all, vec![id], now);
         Some(id)
     }
 
@@ -432,17 +542,15 @@ impl History {
     /// was `changed`.
     fn trim(
         &self,
-        kept: &mut Kept,
+        kept: &Kept,
         key: &Key,
         all: Vec<Entry>,
         mut changed: Vec<u64>,
         now: i64,
     ) -> Vec<Entry> {
-        let oldest = now - i64::from(self.rules().days) * DAY;
-        let most = match kept.place {
-            Place::Folder(_) => ROOM,
-            Place::Memory(_) => ROOM_IN_MEMORY,
-        };
+        let rules = self.rules();
+        let oldest = oldest(&rules, now);
+        let most = u64::from(rules.room) << 20;
         let (mut many, mut room) = (0, 0);
         let mut left = Vec::with_capacity(all.len());
         for entry in all.into_iter().rev() {
@@ -470,9 +578,9 @@ impl History {
             return Vec::new();
         };
         let all = kept.entries(&key);
-        let oldest = now - i64::from(self.rules().days) * DAY;
+        let oldest = oldest(&self.rules(), now);
         let mut left = if all.iter().any(|entry| !entry.pinned && entry.at < oldest) {
-            self.trim(&mut kept, &key, all, Vec::new(), now)
+            self.trim(&kept, &key, all, Vec::new(), now)
         } else {
             all
         };
@@ -506,9 +614,48 @@ impl History {
         unpack(&kept.place.part(&key, id, Part::Body)?)
     }
 
-    pub fn small(&self, id: u64) -> Option<Vec<u8>> {
+    /// The words in this picture, if they were read and there are any.
+    pub fn words_in(&self, id: u64) -> Option<String> {
+        let (mut kept, key) = self.open()?;
+        let entry = kept.entries(&key).into_iter().find(|e| e.id == id)?;
+        entry.words.filter(|words| !words.trim().is_empty())
+    }
+
+    pub fn small(&self, id: u64) -> Option<Opened> {
         let (kept, key) = self.open()?;
-        Some(kept.place.part(&key, id, Part::Small)?.to_vec())
+        kept.place.part(&key, id, Part::Small)
+    }
+
+    /// The newest picture whose words nobody has read yet. It costs nothing
+    /// to ask once there is none.
+    pub fn unread(&self) -> Option<(u64, Big)> {
+        if !self.rules().on || !held(&self.kept).unread {
+            return None;
+        }
+        let (mut kept, key) = self.open()?;
+        let all = kept.entries(&key);
+        let next = all
+            .iter()
+            .rev()
+            .find(|entry| entry.kind == Kind::Picture && entry.words.is_none());
+        let Some(id) = next.map(|entry| entry.id) else {
+            kept.unread = false;
+            return None;
+        };
+        let whole = kept.place.part(&key, id, Part::Body);
+        match whole.and_then(|whole| unpack(&whole)) {
+            Some((Content::Picture(picture), _)) => Some((id, picture)),
+            _ => {
+                drop((kept, key));
+                self.has_words(id, String::new());
+                None
+            }
+        }
+    }
+
+    /// What is written in this picture. None at all is an answer too.
+    pub fn has_words(&self, id: u64, words: String) -> bool {
+        self.change(id, |entry| entry.words = Some(words))
     }
 
     pub fn forget(&self, id: u64) -> bool {
@@ -527,13 +674,18 @@ impl History {
     }
 
     pub fn pin(&self, id: u64, pinned: bool) -> bool {
+        self.change(id, |entry| entry.pinned = pinned)
+    }
+
+    fn change(&self, id: u64, change: impl FnOnce(&mut Entry)) -> bool {
         let Some((mut kept, key)) = self.open() else {
             return false;
         };
         let mut all = kept.entries(&key);
-        for entry in all.iter_mut().filter(|entry| entry.id == id) {
-            entry.pinned = pinned;
-        }
+        let Some(entry) = all.iter_mut().find(|entry| entry.id == id) else {
+            return false;
+        };
+        change(entry);
         kept.set_entries(&key, &all, &[id])
     }
 
@@ -584,13 +736,20 @@ impl Kept {
         all
     }
 
-    fn set_entries(&mut self, key: &Key, all: &[Entry], changed: &[u64]) -> bool {
+    fn set_entries(&self, key: &Key, all: &[Entry], changed: &[u64]) -> bool {
         let heads: Option<Vec<_>> = all
             .iter()
             .filter(|entry| changed.iter().any(|id| safe::together(*id, entry.id)))
             .map(|entry| Some((entry.id, Zeroizing::new(serde_json::to_vec(entry).ok()?))))
             .collect();
         heads.is_some_and(|heads| self.place.set_heads(key, &heads, changed))
+    }
+}
+
+fn oldest(rules: &Rules, now: i64) -> i64 {
+    match rules.days {
+        ALWAYS => i64::MIN,
+        days => now - i64::from(days) * DAY,
     }
 }
 
@@ -602,18 +761,18 @@ fn head(text: &str) -> String {
 }
 
 fn entry(new: &New, kind: Kind, now: i64) -> Entry {
-    let (begins, many, size, bytes) = match &new.content {
+    let names;
+    let (begins, many, bytes) = match &new.content {
         Content::Text(text) => {
             let lines = text.trim().lines().count();
-            (head(text), lines, text.len(), text.as_bytes().to_vec())
+            (head(text), lines, text.as_bytes())
         }
-        Content::Picture(bytes) => (String::new(), 1, bytes.len(), bytes.clone()),
+        Content::Picture(bytes) => (String::new(), 1, &**bytes),
         Content::Files(paths) => {
-            let names = paths.join("\n");
-            (head(&names), paths.len(), names.len(), names.into_bytes())
+            names = paths.join("\n");
+            (head(&names), paths.len(), names.as_bytes())
         }
     };
-    let bytes = Zeroizing::new(bytes);
     let dress: usize = new.dress.iter().map(|(_, bytes)| bytes.len()).sum();
     let small = new.small.as_ref().map_or(0, |(bytes, _)| bytes.len());
     Entry {
@@ -622,48 +781,42 @@ fn entry(new: &New, kind: Kind, now: i64) -> Entry {
         kind,
         head: begins,
         many: many as u32,
-        size: (size + dress + small) as u64,
+        size: (bytes.len() + dress + small) as u64,
         app: new.app.clone(),
         page: new.page.clone(),
         sides: new.small.as_ref().map(|(_, sides)| *sides),
         pinned: false,
         dressed: !new.dress.is_empty(),
+        spot: new.spot.clone(),
+        shot: new.shot,
+        far: new.far,
+        words: None,
         until: None,
-        same: digest(&SHA256, &bytes)
+        same: digest(&SHA256, bytes)
             .as_ref()
             .try_into()
             .unwrap_or_default(),
     }
 }
 
-/// What it is, and then every part with its length before it.
-fn pack(content: &Content, dress: &[Dress]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut add = |bytes: &[u8]| {
-        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-        out.extend_from_slice(bytes);
-    };
+/// What it is, and then every part of it. Each is written with its length
+/// before it.
+fn packed<'a>(content: &'a Content, dress: &'a [Dress]) -> Vec<&'a [u8]> {
     match content {
         Content::Text(text) => {
-            add(b"text");
-            add(text.as_bytes());
-            for (kind, bytes) in dress {
-                add(kind.as_bytes());
-                add(bytes);
-            }
+            let dress = dress
+                .iter()
+                .flat_map(|(kind, bytes)| [kind.as_bytes(), bytes]);
+            [&b"text"[..], text.as_bytes()]
+                .into_iter()
+                .chain(dress)
+                .collect()
         }
-        Content::Picture(bytes) => {
-            add(b"picture");
-            add(bytes);
-        }
-        Content::Files(paths) => {
-            add(b"files");
-            for path in paths {
-                add(path.as_bytes());
-            }
-        }
+        Content::Picture(bytes) => vec![b"picture", bytes],
+        Content::Files(paths) => std::iter::once(&b"files"[..])
+            .chain(paths.iter().map(|path| path.as_bytes()))
+            .collect(),
     }
-    out
 }
 
 fn unpack(mut rest: &[u8]) -> Option<(Content, Vec<Dress>)> {
@@ -683,7 +836,7 @@ fn unpack(mut rest: &[u8]) -> Option<(Content, Vec<Dress>)> {
             let dress = dress.map(|[kind, bytes]| Some((words(kind)?, bytes.to_vec())));
             (Content::Text(words(text)?), dress.collect::<Option<_>>()?)
         }
-        b"picture" => (Content::Picture(parts.first()?.to_vec()), Vec::new()),
+        b"picture" => (Content::Picture(Big::of(parts.first()?)), Vec::new()),
         b"files" => {
             let paths = parts.iter().map(|path| words(path));
             (Content::Files(paths.collect::<Option<_>>()?), Vec::new())

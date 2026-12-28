@@ -9,7 +9,8 @@ use zephium_core::product::Date;
 use zephium_find::doing::{Doing, With as Things};
 use zephium_find::{Found, Thing, What};
 
-use super::{today, Asked, At, Deed, Launcher};
+use super::copied::SORTS;
+use super::{today, Asked, At, Deed, Launcher, Was};
 use crate::shell::over::commands::{self, Change, Stand};
 use crate::shell::places::words;
 
@@ -31,8 +32,8 @@ pub(super) struct With {
     pub of: Found,
     /// What the line waits for, when that is all that is left to say.
     asks: Option<Asks>,
-    /// The words and the row that led here.
-    was: (String, At),
+    /// What led here.
+    was: Option<Was>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +53,7 @@ impl Launcher {
             What::Answer(_)
             | What::Focus(_)
             | What::NewTask(_)
+            | What::Again(_)
             | What::Do(_)
             | What::Search { .. } => false,
             _ => true,
@@ -66,7 +68,7 @@ impl Launcher {
         self.with = Some(With {
             of,
             asks: None,
-            was: (self.typed.clone(), self.at),
+            was: Some(self.was()),
         });
         self.stop_looking();
         self.write("", window, cx);
@@ -79,12 +81,11 @@ impl Launcher {
         if with.asks.take().is_some() {
             self.write("", window, cx);
         } else {
-            let (typed, at) = with.was.clone();
+            let was = with.was.take();
             self.with = None;
-            self.write(&typed, window, cx);
-            self.answer(cx);
-            self.at = at;
-            self.scroll_to_chosen();
+            if let Some(was) = was {
+                self.be_again(was, window, cx);
+            }
             return;
         }
         self.answer(cx);
@@ -93,9 +94,15 @@ impl Launcher {
     /// What the line says while nothing is typed.
     pub(super) fn hint(&self) -> SharedString {
         let Some(with) = &self.with else {
-            return match (&self.copied.level, self.taken().len()) {
+            let level = self.copied.level.as_ref();
+            let only = level.and_then(|level| level.sort).map(|n| SORTS[n].0);
+            return match (level, self.taken().len()) {
                 (None, _) => "Search, open or ask".into(),
-                (_, 0) => "Search what you copied".into(),
+                (_, 0) => match only {
+                    Some("Pinned") => "Search what you pinned".into(),
+                    Some(kind) => format!("Search {}", kind.to_lowercase()).into(),
+                    None => "Search what you copied".into(),
+                },
                 (_, 1) => "1 taken, choose the next".into(),
                 (_, many) => format!("{many} taken, in this order").into(),
             };
@@ -105,7 +112,7 @@ impl Launcher {
             (Some(Asks::Task), _) => "What is to be done",
             (Some(Asks::Word), _) => "Your own short word for it",
             (_, What::Note(_)) => "Type to add, or choose",
-            (_, What::Workspace(_)) => "Type a task for it, or choose",
+            (_, What::Workspace(_)) => "Type to find something in it, or choose",
             (_, What::Task(_)) => "Type a day, or choose",
             (_, What::Command(id) | What::Turn(id, _))
                 if !commands::choices(id, &self.here).is_empty() =>
@@ -127,10 +134,17 @@ impl Launcher {
     pub(super) fn choices(&mut self) {
         let Some(with) = &self.with else { return };
         let words = self.typed.trim();
-        self.rows = match with.asks {
-            Some(asks) => told(asks, words).into_iter().collect(),
-            None => self.all(&with.of, words),
+        let (mut rows, mut under) = match with.asks {
+            Some(asks) => (told(asks, words).into_iter().collect(), Vec::new()),
+            None => (self.all(&with.of, words), self.within(&with.of, words)),
         };
+        // What is there already comes before what can be done or added.
+        if !words.is_empty() {
+            std::mem::swap(&mut rows, &mut under);
+        }
+        self.rows = rows;
+        self.under = under;
+        self.under_of = None;
         self.phrases.clear();
         self.web = None;
         let now = |row: &Found| matches!(row.what, What::Do(Doing::Choose(_, true)));
@@ -140,7 +154,7 @@ impl Launcher {
             .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
     }
 
-    fn all(&self, of: &Found, words: &str) -> Vec<Found> {
+    pub(super) fn all(&self, of: &Found, words: &str) -> Vec<Found> {
         if let What::Command(id) | What::Turn(id, _) = of.what {
             let choices = commands::choices(id, &self.here);
             if !choices.is_empty() {
@@ -209,6 +223,7 @@ impl Launcher {
             What::Answer(_) => "Copy",
             What::Focus(_) | What::Workflow(_) => "Start",
             What::NewTask(_) => "Add",
+            What::Again(_) => "Use again",
             What::Turn(_, true) if self.is_so(what) => "On already",
             What::Turn(..) if self.is_so(what) => "Off already",
             What::Turn(_, true) => "Turn on",

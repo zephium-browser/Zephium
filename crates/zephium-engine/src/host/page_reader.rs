@@ -19,8 +19,8 @@ use crate::page_reader::{
 };
 use crate::platform::imp::{schedule_content_policy_timeout, ContentPolicyTimeout};
 use crate::platform::page_recipe::{
-    mark_outcome, parse_outline, pick_state, placed_marks, MarkOutcome, MarkTarget, PageRecipe,
-    PickState, MAX_MARKS,
+    mark_outcome, parse_outline, pick_state, placed_marks, spot_words, MarkOutcome, MarkTarget,
+    PageRecipe, PickState, MAX_MARKS,
 };
 
 #[cfg(target_os = "macos")]
@@ -488,6 +488,43 @@ impl EngineHost {
             epoch,
             PageRecipe::selection(),
             Box::new(move |answer| done(answer.filter(|text| !text.is_empty()))),
+        );
+    }
+
+    pub(crate) fn page_spot(
+        &mut self,
+        id: ItemId,
+        epoch: u64,
+        done: Box<dyn FnOnce(Option<[String; 3]>) + Send>,
+    ) {
+        self.page_recipe(
+            id,
+            epoch,
+            PageRecipe::spot(),
+            Box::new(move |answer| done(answer.as_deref().and_then(spot_words))),
+        );
+    }
+
+    pub(crate) fn page_mark_spot(
+        &mut self,
+        id: ItemId,
+        epoch: u64,
+        [before, words, after]: [String; 3],
+        done: Box<dyn FnOnce(bool) + Send>,
+    ) {
+        let Some(recipe) = PageRecipe::mark_between(&before, &words, &after) else {
+            return done(false);
+        };
+        self.page_recipe(
+            id,
+            epoch,
+            recipe,
+            Box::new(move |answer| {
+                done(matches!(
+                    answer.as_deref().and_then(mark_outcome),
+                    Some(MarkOutcome::Marked | MarkOutcome::Scrolled)
+                ));
+            }),
         );
     }
 

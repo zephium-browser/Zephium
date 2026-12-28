@@ -16,7 +16,9 @@ pub mod wire;
 use reqwest::header::HeaderValue;
 use zeroize::Zeroizing;
 
-pub use client::{AvatarReply, Client, ConfigReply, Origin, WatchCall, MAX_AVATAR_UPLOAD_BYTES};
+pub use client::{
+    use_proxy, AvatarReply, Client, ConfigReply, Origin, WatchCall, MAX_AVATAR_UPLOAD_BYTES,
+};
 pub use service::{AccountSettings, Service, View};
 pub use tasks::CallSource;
 pub use vault::{AccountVault, SystemVault, VaultFault};

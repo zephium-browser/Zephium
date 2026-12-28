@@ -110,6 +110,21 @@ impl std::fmt::Debug for AvatarReply {
     }
 }
 
+static PROXY: std::sync::OnceLock<reqwest::Proxy> = std::sync::OnceLock::new();
+
+/// The app sets the way account requests leave this computer.
+pub fn use_proxy(proxy: reqwest::Proxy) {
+    let _ = PROXY.set(proxy);
+}
+
+fn client_builder() -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder();
+    match PROXY.get() {
+        Some(proxy) => builder.proxy(proxy.clone()),
+        None => builder,
+    }
+}
+
 pub struct Client {
     origin: Origin,
     http: reqwest::Client,
@@ -123,7 +138,7 @@ struct Payload {
 
 impl Client {
     pub fn new(origin: Origin) -> Result<Self, AccountError> {
-        let http = reqwest::Client::builder()
+        let http = client_builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(TIMEOUT)

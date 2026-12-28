@@ -131,9 +131,9 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Clone)]
 pub struct OfficialFilterClient(Client);
 impl OfficialFilterClient {
-    /// Creates a verified-TLS, system-proxy client with a finite request deadline.
+    /// Creates a verified-TLS client, through the app's proxy, with a finite request deadline.
     pub fn new() -> Result<Self, FilterFetchFailure> {
-        Client::builder()
+        crate::client_builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .referer(false)
