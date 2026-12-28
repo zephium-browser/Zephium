@@ -730,9 +730,70 @@ admission still refuse the controller.
 
 Both versions start with WebView2 password autosave and general autofill off
 and read back both settings in `platform/windows/mod.rs`. After hardening,
-`host/construction.rs` enables them for ordinary persistent human pages
-(v1.0.5 lines 2386–2397). In 2.0 a reviewed extension can refuse a setting.
-Private and agent views retain the initial denial.
+1.0 enabled both for ordinary persistent human pages. In 2.0 those pages
+still enable general autofill subject to the profile's extension preferences.
+Once Zephium manages passwords in a profile, construction and extension
+changes both keep native password saving off, even when offers are disabled.
+[WebView2's profile setting](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2profile6#get_ispasswordautosaveenabled)
+stops save and update prompts. Previously saved passwords can still be
+suggested and filled by the runtime. They are outside the Zephium list and
+its press-to-fill guarantee. A successful sign-in can offer a copy. Only a
+confirmed action in an admitted shared profile clears PASSWORD_AUTOSAVE.
+Private and agent stores keep both switches off.
+
+**Password forms.** Only a person's own site views in enrolled profiles
+receive the form observer. A submission and disappearance of the form are
+hints for a question, never authorization. A fill requires a choice in
+browser UI, the same visible card, the observed document and its exact
+origin (HTTPS or loopback HTTP). The page can read what is filled. A
+document under agent control cannot be filled. Mark it private to the
+page reader before handing over the secret.
+
+WebKit supplies the content world, view, main frame and security origin
+with each message. On WebView2, page reads share the DevTools session.
+[V8's disable](https://github.com/v8/v8/blob/main/src/inspector/v8-runtime-agent-impl.cc#L1267-L1304)
+stops context events and removes saved binding registrations. It does
+not clear the map of [active bindings](https://github.com/v8/v8/blob/main/src/inspector/v8-runtime-agent-impl.cc)
+or cancel pending promise replies. Passwords never enable or disable
+Runtime, install a binding, or accept page messages. One pending promise
+in a [fresh isolated world](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/inspector/inspector_page_agent.cc#L1733-L1816)
+returns the next report to the call that asked for it. We request no
+universal access. Each callback checks the live committed document.
+
+A numeric context can be reused across renderers. Only the first, secret-free
+call uses it. Its arguments are the intended origin and a random document
+name. It checks the global receiver's location.origin and top before any
+page-replaceable property. It returns an unpublished, null-prototype object
+to the inspector. We check the root frame, loader and security origin before
+world creation and again after obtaining the handle. Only then can that
+[V8 object ID](https://github.com/v8/v8/blob/main/src/inspector/v8-inspector-session-impl.cc#L262-L278)
+address an observer or a fill. V8 checks the isolate and resolves the object
+in its original context. We reject missing, redacted or unfamiliar IDs.
+Each call checks the origin and random property before using the observer.
+
+- Another site fails the first origin comparison. At worst a debugger sees
+  the setup arguments. No account data is sent by number.
+- The same site's main world could pass that comparison in a replacement
+  renderer. It would produce only the inert handle. The new document fails
+  the loader or epoch check. Nothing is installed on its global object.
+- A sandboxed child can have the expected URL origin but fails the top
+  check. An opaque top-level document fails the native security-origin
+  check. Neither gets a password.
+
+Late installation can miss a submission. A process swap, setup timeout,
+or unavailable isolation metadata can prevent offers and fills. There is
+no main-world fallback. The script rechecks the target after synchronous
+page handlers.
+
+File review binds the parsed selection to one revision of one vault.
+A replacement requires an explicit choice and unambiguous change dates.
+Other conflicts keep both. Export requires recent system proof and an
+exclusive new file. Spreadsheet-sensitive fields carry a leading apostrophe
+and a reversible marker. Other importers may retain that apostrophe.
+The selected CSV is plaintext. A write failure triggers truncation and
+identity-checked cleanup. A process or power failure during a direct write
+can interrupt cleanup. Moving the original to the bin requires a separate
+press and a fresh file identity, size and modification time check.
 
 WebView2 can briefly start an extension previously approved in 1.0 when it
 first opens the shared environment, before enumeration is possible. The empty
@@ -1636,9 +1697,9 @@ These inherited properties must not be overstated:
   fails if WebView2 cannot confirm that both are off.
   Raw content requires Settings4, disables password autosave and general autofill, and
   reads both values back before navigation. Only a constructed human view in a
-  persistent profile then enables the controls allowed by its extension
-  preferences. WebView2 saves and fills passwords and forms in that profile's
-  data folder. Private and agent views keep them off. It also disables browser accelerator keys
+  persistent profile then enables general autofill as allowed by extensions.
+  The password manager keeps native saving off as described above.
+  Private and agent stores keep both off. It also disables browser accelerator keys
   and default context menus and requires Settings7 to hide PDF Save, Save As, and Print.
   Privileged downloads remain denied; raw human views use the native download adapter. Both view classes replace Wry's
   broader default browser arguments with only the `msWebOOUI`/`msPdfOOUI` suppressions,
@@ -1829,13 +1890,23 @@ These inherited properties must not be overstated:
 - Arbitrary relying-party passkey registration and assertion require Apple's
   managed `com.apple.developer.web-browser.public-key-credential` entitlement.
   The credential boundary reads the current task's exact signed Boolean before
-  constructing AuthenticationServices state. Missing, false, malformed, or
-  absent or false entitlement state fails closed as entitlement-required;
-  malformed or unreadable state fails closed as unavailable. Neither can
-  present the authorization action. No entitlement is currently configured or claimed;
-  Apple account approval plus signed/notarized packaged WebAuthn workflows are
-  release gates. Extension-mediated provider behavior does not substitute for
-  this browser-native capability.
+  constructing AuthenticationServices state. Without a grant we cannot
+  request authorization. The optional [Developer ID profile](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles)
+  must authorize this team, app, signer and Boolean entitlement. Apple
+  approval and packaged tests are release gates.
+- [WebKit](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/WebAuthentication/Cocoa/WebAuthenticatorCoordinatorProxy.mm#L1411-L1508)
+  asks the OS about access for each relying party. Denied access makes
+  conditional mediation and the user-verifying platform authenticator
+  probes return false. Client capabilities also come from the OS.
+  [WKWebView owns WebAuthn](https://developer.apple.com/documentation/authenticationservices/passkey-use-in-web-browsers).
+  The presence of PublicKeyCredential alone does not promise a platform
+  passkey. Do not mask the API or override security-key support. Verify
+  the OS decision in builds with and without the grant.
+- [WebView2 handles Windows Hello and FIDO2](https://learn.microsoft.com/en-us/entra/msal/dotnet/advanced/webview2).
+  The native authenticator is separate from site permissions and popup
+  windows. A site opening a separate login window still needs a permitted
+  human gesture. Card and full views use the same controller. Private
+  browsing disables password saving, without altering WebAuthn.
 - Engine profile retirement clear/fetch-verifies retained non-persistent stores, removes
   the profile's named store only after releasing its WKWebViews, and re-enumerates data
   store identifiers before reporting native-store verification.
