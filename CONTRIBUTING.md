@@ -2,7 +2,8 @@
 
 Zephium is a native Rust browser with a Tauri + Svelte interface. Windows and
 macOS are supported with equal priority. Linux is not supported; Linux CI
-runners handle platform-neutral checks, not browser builds.
+runners run the platform-neutral checks and the crate slice in
+[docs/linux-builds.md](docs/linux-builds.md), not browser builds.
 
 Keep a contribution focused on one problem. Small fixes and documentation
 changes can go straight to a PR. Discuss larger features, default changes,
@@ -173,6 +174,10 @@ runner constraints. Those cases require the Windows QA environment. Preserve
 the documented exceptions; do not add exclusions to hide a failure. Native
 behavior changes need checks on both hosts, including affected excluded paths.
 Record any platform not exercised explicitly.
+
+Linux tool hosts can run `cargo test -p zephium-core -p zephium-app --locked`,
+which the `Rust (Linux)` job covers. The desktop composition root does not
+build on Linux; [Linux builds](docs/linux-builds.md) lists the blockers.
 
 ### Local aggregate and specialized gates
 

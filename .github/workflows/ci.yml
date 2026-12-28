@@ -165,6 +165,26 @@ jobs:
       - run: cargo xtask check-agentic-probe-boundary
       - run: cargo deny --locked check
 
+  # Linux is not a supported browser platform: run() in desktop/src/lib.rs
+  # refuses to start there. Most of the workspace is still platform-neutral
+  # Rust, so this job tests the crates that build on Linux instead of relying
+  # on the macOS and Windows jobs alone. The desktop composition root is not
+  # included; docs/linux-builds.md owns the exact scope and the blockers.
+  linux:
+    name: Rust (Linux)
+    needs: changes
+    # Runs when the scope check itself failed, so a broken check never skips a job.
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test -p zephium-core -p zephium-app --locked
+
   macos:
     name: Rust (macOS)
     needs: changes
