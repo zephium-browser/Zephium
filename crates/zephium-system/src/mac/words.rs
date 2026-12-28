@@ -8,8 +8,11 @@ use objc2_vision::{
     VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel,
 };
 
+use crate::lines::{in_order, Line};
+
 /// `None` if the picture can't be read; empty if nothing is written in it.
-pub fn words(picture: &[u8]) -> Option<String> {
+pub fn words(picture: &[u8], sides: [u32; 2]) -> Option<String> {
+    let [wide, high] = sides.map(f64::from);
     autoreleasepool(|_| {
         let request = VNRecognizeTextRequest::new();
         request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
@@ -27,18 +30,24 @@ pub fn words(picture: &[u8]) -> Option<String> {
         reader
             .performRequests_error(&NSArray::from_slice(&[asked]))
             .ok()?;
-        let mut lines: Vec<(f64, f64, String)> = request
+        let lines = request
             .results()?
             .iter()
             .filter_map(|found| {
-                let line = found.topCandidates(1).firstObject()?.string().to_string();
-                // SAFETY: it only says where the line is, counted from below.
+                let words = found.topCandidates(1).firstObject()?.string().to_string();
+                // SAFETY: it only says where the line is, as parts of the
+                // picture and counted from below.
                 let at = unsafe { found.boundingBox() };
-                Some((at.origin.y + at.size.height, at.origin.x, line))
+                let (left, bottom) = (at.origin.x * wide, (1. - at.origin.y) * high);
+                Some(Line {
+                    left: left as f32,
+                    top: (bottom - at.size.height * high) as f32,
+                    right: (left + at.size.width * wide) as f32,
+                    bottom: bottom as f32,
+                    words,
+                })
             })
             .collect();
-        lines.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)));
-        let lines: Vec<_> = lines.into_iter().map(|(_, _, line)| line).collect();
-        Some(lines.join("\n"))
+        Some(in_order(lines))
     })
 }

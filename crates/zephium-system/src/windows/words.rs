@@ -6,8 +6,10 @@ use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
+use crate::lines::{in_order, Line};
+
 /// `None` if the picture can't be read; empty if nothing is written in it.
-pub fn words(picture: &[u8]) -> Option<String> {
+pub fn words(picture: &[u8], _: [u32; 2]) -> Option<String> {
     // The reader answers on another thread, so this one must not be the only
     // one COM may call. The helper is gone soon, and COM with it.
     // SAFETY: no reserved pointer; a refusal leaves the thread as it is.
@@ -26,19 +28,33 @@ pub fn words(picture: &[u8]) -> Option<String> {
     )
     .ok()?;
     let found = reader.RecognizeAsync(&bitmap).ok()?.get().ok()?;
-    let mut lines: Vec<(f32, String)> = found
-        .Lines()
-        .ok()?
-        .into_iter()
-        .filter_map(|line| {
-            let words = line.Words().ok()?.into_iter();
-            let top = words
-                .filter_map(|word| word.BoundingRect().ok())
-                .fold(f32::MAX, |top, at| top.min(at.Y));
-            Some((top, line.Text().ok()?.to_string()))
-        })
-        .collect();
-    lines.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let lines: Vec<_> = lines.into_iter().map(|(_, line)| line).collect();
-    Some(lines.join("\n"))
+    let mut lines = Vec::new();
+    for line in found.Lines().ok()? {
+        // It makes one line of what stands on one height, also across columns.
+        let mut open: Option<Line> = None;
+        for word in line.Words().ok()? {
+            let (Ok(at), Ok(words)) = (word.BoundingRect(), word.Text()) else {
+                continue;
+            };
+            let (right, bottom) = (at.X + at.Width, at.Y + at.Height);
+            match &mut open {
+                Some(line) if at.X - line.right < (line.bottom - line.top) * 1.5 => {
+                    line.words.push(' ');
+                    line.words.push_str(&words.to_string());
+                    line.right = line.right.max(right);
+                    line.top = line.top.min(at.Y);
+                    line.bottom = line.bottom.max(bottom);
+                }
+                _ => lines.extend(open.replace(Line {
+                    left: at.X,
+                    top: at.Y,
+                    right,
+                    bottom,
+                    words: words.to_string(),
+                })),
+            }
+        }
+        lines.extend(open);
+    }
+    Some(in_order(lines))
 }

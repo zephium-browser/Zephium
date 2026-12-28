@@ -8,6 +8,7 @@ mod big;
 pub mod clipboard;
 pub mod files;
 pub mod helper;
+mod lines;
 #[cfg(target_os = "macos")]
 mod mac;
 pub mod power;

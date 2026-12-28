@@ -283,7 +283,7 @@ fn serve_look(from: &mut impl Read, to: &mut impl Write) -> Option<()> {
         return to.write_all(&[NOTHING]).ok();
     };
     let words = (words[0] == 1)
-        .then(|| system::words(&picture))
+        .then(|| system::words(&picture, sides))
         .flatten()
         .map(|words| words.chars().take(MOST_WORDS).collect::<String>());
     let mut answer = vec![THERE];
