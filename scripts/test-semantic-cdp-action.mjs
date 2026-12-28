@@ -133,12 +133,15 @@ console.log("Semantic CDP action contracts passed: exact terminal, no replay, re
   const rust = readFileSync(new URL("../crates/zephium-engine/src/host/scripts.rs", import.meta.url), "utf8");
   const bootstrap = rust.match(/const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"([\s\S]*?)"#;/)[1];
   const body = parse(bootstrap, {ecmaVersion:"latest"}).body[0].expression.callee.body.body;
-  const wanted = new Set(["pruneTracked", "rememberTracked", "endedTrack", "closedContext", "observeStream", "wrapAudioConstructor", "liveTrack"]);
-  const hooks = body.filter(node => node.type === "FunctionDeclaration" && wanted.has(node.id.name)).map(node => bootstrap.slice(node.start,node.end)).join("\n");
+  const wanted = new Set(["pruneTracked", "rememberTracked", "endedTrack", "closedContext", "rememberTrack", "changedTrack", "observeStream", "wrapAudioConstructor", "liveTrack"]);
+  const found = body.filter(node => node.type === "FunctionDeclaration" && wanted.has(node.id.name));
+  assert.equal(found.length,wanted.size,"every tracking hook is in the script");
+  const hooks = found.map(node => bootstrap.slice(node.start,node.end)).join("\n");
   class AudioContext { state = "running"; }
   const h = {apply:Reflect.apply, construct:Reflect.construct, WeakReference:WeakRef, weakDeref:WeakRef.prototype.deref,
     arrayPush:Array.prototype.push, audioContexts: hooks.includes("function rememberTracked(") ? [] : new Set(), captureTracks: hooks.includes("function rememberTracked(") ? [] : new Set(), MAX_TRACKED:4096, uncertain:false, audioHooks:[],
     AudioContext, contextState:function(){return this.state;}, trackReadyState:function(){return this.readyState;},
+    sources:new WeakMap(), notifyTracks:null, wakeTracks:null, originalAdd:function(name){this.heard=(this.heard??[]).concat(name);},
     callGetter:(getter,value)=>Reflect.apply(getter,value,[]), getTracks:function(){return this.tracks;}};
   runInNewContext(hooks, h);
   const size = list => list instanceof Set ? list.size : list.length;
@@ -150,6 +153,7 @@ console.log("Semantic CDP action contracts passed: exact terminal, no replay, re
     h.observeStream({tracks:[track,track]});
     assert.equal(size(h.audioContexts),1);
     assert.equal(size(h.captureTracks),1);
+    assert.deepEqual(track.heard,["ended","mute","unmute"],"a track is followed once");
     context.state="closed"; track.readyState="ended";
     retained.push(context,track);
   }
