@@ -81,6 +81,11 @@ impl Thing {
         };
         names.by_ref().filter_map(fit).max_by(f32::total_cmp)
     }
+    /// Its own name begins with what was typed.
+    pub(crate) fn begins(&self, typed: &Typed) -> bool {
+        let own = self.plain.first();
+        own.is_some_and(|name| name.starts_with(&typed.plain))
+    }
     pub(crate) fn nearly(&self, typed: &Typed) -> bool {
         self.plain
             .iter()

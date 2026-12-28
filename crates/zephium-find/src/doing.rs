@@ -76,11 +76,13 @@ pub struct Piece<'a> {
     pub words: bool,
     /// It looks like something as well.
     pub dressed: bool,
+    /// It is a picture with words in it that were read.
+    pub written: bool,
     pub link: bool,
     pub file: bool,
     pub pinned: bool,
     /// The title of its page.
-    pub page: Option<&'a str>,
+    pub page: bool,
     pub app: Option<&'a str>,
     /// The name of the note that is open.
     pub note: Option<&'a str>,
@@ -210,6 +212,13 @@ impl With<'_> {
                 &["without its look", "unformatted"],
             ));
         }
+        if piece.written {
+            all.push(row(
+                Doing::Plain,
+                "Paste the words in it",
+                &["text", "plain", "read"],
+            ));
+        }
         all.push(row(Doing::Take, "Only copy it", &["clipboard", "again"]));
         for way in piece.ways {
             all.push(row(Doing::Copy(way.clone()), format!("Copy {way}"), &[]));
@@ -228,13 +237,9 @@ impl With<'_> {
         if piece.file {
             all.push(self.reveal());
         }
-        if let Some(page) = piece.page {
-            let name = if page.is_empty() {
-                "Go to the page".to_owned()
-            } else {
-                format!("Go to “{}”", said(page))
-            };
-            all.push(row(Doing::Page, name, &["page", "source", "where"]));
+        if piece.page {
+            let also = &["page", "source", "where"];
+            all.push(row(Doing::Page, "Go back to its page", also));
         }
         if piece.words && !piece.secret {
             all.push(row(Doing::MakeNote, "Make a note of it", &["new note"]));
