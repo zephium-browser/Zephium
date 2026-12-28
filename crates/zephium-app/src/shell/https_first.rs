@@ -56,11 +56,27 @@ impl Shell {
     /// http as asked, its host is not tried again, and the failure is not
     /// shown. When that http load can't be sent, the address it was for is
     /// what failed.
-    pub(super) fn https_first_failed(&mut self, id: ItemId) -> HttpsFallback {
+    ///
+    /// `failed` is the address the engine blamed. A try the person has since
+    /// replaced, or a redirected target, is a different load: its failure
+    /// neither downgrades the newer try nor teaches the host that HTTPS
+    /// failed.
+    pub(super) fn https_first_failed(
+        &mut self,
+        id: ItemId,
+        failed: Option<&url::Url>,
+    ) -> HttpsFallback {
         self.https_first.fallen_back.remove(&id);
-        let Some(asked) = self.https_first.pending.remove(&id) else {
+        let Some(asked) = self.https_first.pending.get(&id).cloned() else {
             return HttpsFallback::NotATry;
         };
+        if failed.is_some_and(|failed| {
+            *failed != asked
+                && zephium_core::navigation::https_upgrade(&asked).as_ref() != Some(failed)
+        }) {
+            return HttpsFallback::NotATry;
+        }
+        self.https_first.pending.remove(&id);
         if let (Some(profile), Some(host)) = (self.profile_of_item(id), asked.host_str()) {
             self.https_first.fallback.insert((profile, host.to_owned()));
         }
