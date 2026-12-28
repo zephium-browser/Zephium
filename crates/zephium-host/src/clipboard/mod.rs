@@ -468,7 +468,7 @@ impl History {
         };
         kept.brief.retain(|held| !held.is_over(now));
         left.extend(kept.brief.iter().map(|held| held.entry.clone()));
-        left.sort_by_key(|entry| std::cmp::Reverse(entry.at));
+        left.sort_by_key(|entry| std::cmp::Reverse((entry.at, entry.id)));
         left
     }
 
