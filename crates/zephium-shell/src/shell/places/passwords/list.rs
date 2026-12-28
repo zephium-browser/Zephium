@@ -1,6 +1,7 @@
 //! Variable heights let names wrap and a revealed password expand its row.
 //! Only the visible range builds settings controls, even after filtering.
 use super::*;
+use crate::shell::answer::grouped;
 use gpui::{prelude::FluentBuilder as _, ListAlignment, ListState, Pixels};
 use zephium_ui::{
     parts::{inline::InputEvent, SearchField},
@@ -155,10 +156,11 @@ impl Shell {
         let look = cx.look();
         let count = list.count();
         if i == 1 {
+            let all = grouped(list.source.len() as u64);
             let label = if list.matched.is_some() {
-                format!("{count} of {}", list.source.len())
+                format!("{} of {all}", grouped(count as u64))
             } else {
-                format!("{}", list.source.len())
+                all
             };
             return div()
                 .w_full()

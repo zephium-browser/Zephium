@@ -1127,6 +1127,7 @@ impl Shell {
     ) -> AnyElement {
         let parts = self.password_parts(cx);
         self.settings_page(parts, window, cx)
+            .w_full()
             .pt(space::s16())
             .pb(space::s24())
             .into_any_element()

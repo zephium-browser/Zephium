@@ -143,7 +143,12 @@ fn a_temporary_copy_takes_the_key_and_a_check_never_does() {
     let tries = |flags: &[&str]| only_tries(flags.iter().map(Into::into));
     assert!(!tries(&["--temporary"]));
     assert!(!tries(&["--temporary", "https://example.org/"]));
-    for check in ["--check-app", "--measure", "--walk-launcher", "--verify-start"] {
+    for check in [
+        "--check-app",
+        "--measure",
+        "--walk-launcher",
+        "--verify-start",
+    ] {
         assert!(tries(&["--temporary", check]));
     }
 }
