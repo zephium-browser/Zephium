@@ -9,7 +9,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 
-use super::{Handler, Held, KeyHint, Touch, Typed};
+use super::{Button, ButtonSize, Handler, Held, KeyHint, Touch, Typed};
 use crate::material::{focus_ring, Edge, Lit, Reach, Relief};
 use crate::tokens::{line, radius, size, space, text, ActiveLook};
 
@@ -184,6 +184,14 @@ impl KeyPlate {
 
 impl RenderOnce for KeyPlate {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let (None, false, Some(press)) = (&self.keys, self.listening, &self.press) {
+            let press = press.clone();
+            return Button::new(self.id, "Add")
+                .spoken(format!("{}, add a shortcut", self.name))
+                .size(ButtonSize::Small)
+                .on_press(move |window, cx| press(window, cx))
+                .into_any_element();
+        }
         let look = cx.look();
         let touch = Touch::new(&self.id, Held::default(), window, cx);
         let warm = touch.warm(window, cx);
@@ -191,11 +199,6 @@ impl RenderOnce for KeyPlate {
         let none = gpui::transparent_black();
         let tone = match (self.listening, changes) {
             (true, _) => look.fill.paper,
-            (false, true) if self.keys.is_none() => warm.tone(
-                look.fill.quiet,
-                look.fill.quiet_hover,
-                look.fill.quiet_pressed,
-            ),
             (false, true) => warm.tone(none, look.fill.quiet, look.fill.quiet_pressed),
             (false, false) => none,
         };
@@ -215,12 +218,11 @@ impl RenderOnce for KeyPlate {
         let inside = match (self.listening, self.keys.clone()) {
             (true, _) => words("Press the shortcut", look.ink.secondary),
             (false, Some(keys)) => KeyHint(keys).into_any_element(),
-            (false, None) if changes => words("Add", look.ink.primary),
             (false, None) => words("None", look.ink.tertiary),
         };
         let spoken = match &self.keys {
             Some(keys) => format!("{}, {keys}", self.name),
-            None => format!("{}, add a shortcut", self.name),
+            None => format!("{}, no shortcut", self.name),
         };
         let el = div()
             .id(self.id)
