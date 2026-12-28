@@ -115,6 +115,8 @@ pub(crate) struct FindSession {
 /// Other words are looked for from where the last ones were found. Otherwise
 /// every letter typed would lead one match further, and the count along with
 /// it: WebKit goes on from the end of what is selected, and only adds one.
+/// What it shows is not hidden in between: hidden while it still fades in, it
+/// stays away for the next words too.
 fn start_over(view: &WKWebView) {
     let Some(mtm) = objc2::MainThreadMarker::new() else {
         return;
@@ -126,7 +128,6 @@ fn start_over(view: &WKWebView) {
             &WKContentWorld::defaultClientWorld(mtm),
             None,
         );
-        let _: () = msg_send![view, _hideFindUI];
     }
 }
 
