@@ -1540,6 +1540,8 @@ These inherited properties must not be overstated:
   and context menus, verifies the resulting profile is actually InPrivate, disables
   password autosave/general autofill, and installs permission denial. Any failure aborts
   startup.
+  Raw views disable host objects and web messages before navigation. Construction
+  fails if WebView2 cannot confirm that both are off.
   Raw content requires Settings4, disables password autosave and general autofill, and
   reads both values back before navigation. Only a constructed human view in a
   persistent profile then turns both back on, so WebView2 saves and fills
