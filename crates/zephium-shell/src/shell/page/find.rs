@@ -7,6 +7,7 @@ use gpui::{
     IntoElement, ParentElement, Pixels, SharedString, Styled, Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
+use zephium_core::geometry::Rect;
 use zephium_ui::parts::FindBar;
 use zephium_ui::tokens::{size, space};
 
@@ -96,10 +97,7 @@ impl Shell {
         let find = self.front.find.as_ref()?;
         let typed = !find.input.read(cx).value().is_empty();
         let wide = size::find().min(room.size.width - space::s12() * 2.);
-        let at = Bounds::new(
-            point(room.right() - wide - space::s12(), room.top() + space::s8()),
-            gpui::size(wide, FindBar::height()),
-        );
+        let at = aside(room, wide, self.front.tools.found.filter(|_| typed));
         let mut bar = FindBar::new(
             &find.input,
             "Find in this page",
@@ -128,6 +126,47 @@ impl Shell {
             .into_any_element();
         Some((el, at))
     }
+}
+
+/// At the right, or at the left while the present one lies under it there.
+fn aside(room: Bounds<Pixels>, wide: Pixels, found: Option<Rect>) -> Bounds<Pixels> {
+    let size = gpui::size(wide, FindBar::height());
+    let top = room.top() + space::s8();
+    let right = Bounds::new(point(room.right() - wide - space::s12(), top), size);
+    let covers = found.is_some_and(|part| {
+        let of = |part: f64, all: Pixels| all * part as f32;
+        let found = Bounds::new(
+            point(
+                room.left() + of(part.x, room.size.width),
+                room.top() + of(part.y, room.size.height),
+            ),
+            gpui::size(
+                of(part.width, room.size.width),
+                of(part.height, room.size.height),
+            ),
+        );
+        found.intersects(&right.dilate(space::s4()))
+    });
+    if covers {
+        Bounds::new(point(room.left() + space::s12(), top), size)
+    } else {
+        right
+    }
+}
+
+#[test]
+fn the_bar_makes_way_for_what_it_found() {
+    let wide = size::find();
+    let room = Bounds::new(
+        point(space::s12(), space::s8()),
+        gpui::size(wide * 3., wide * 2.),
+    );
+    let at = |x, y| aside(room, wide, Some(Rect::new(x, y, 0.05, 0.02)));
+    let right = aside(room, wide, None);
+    assert_eq!(at(0.5, 0.02), right);
+    assert_eq!(at(0.8, 0.5), right);
+    let left = at(0.8, 0.02);
+    assert!(left.left() < right.left() && left.top() == right.top());
 }
 
 #[cfg(debug_assertions)]

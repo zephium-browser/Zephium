@@ -13,10 +13,11 @@ use webview2_com::{
     FindStartCompletedHandler,
 };
 use windows_core::{Interface, HSTRING};
+use zephium_core::geometry::Rect;
 use zephium_core::ports::engine::FindRequest;
 
-/// Reports `(query, matches, one-based active match)`.
-pub(crate) type FindReport = Box<dyn Fn(String, u32, Option<u32>)>;
+/// Reports `(query, matches, one-based active match, where it is seen)`.
+pub(crate) type FindReport = Box<dyn Fn(String, u32, Option<u32>, Option<Rect>)>;
 
 /// One view's find session; dropping it stops the search and its handlers.
 pub(crate) struct FindSession {
@@ -71,7 +72,7 @@ fn open(core: &ICoreWebView2, report: FindReport) -> windows_core::Result<FindSe
     let counted = FindMatchCountChangedEventHandler::create(Box::new(move |find, _| {
         if let Some(find) = find {
             let (matches, active) = state(&find);
-            counted_report(counted_query.borrow().clone(), matches, active);
+            counted_report(counted_query.borrow().clone(), matches, active, None);
         }
         Ok(())
     }));
@@ -79,7 +80,7 @@ fn open(core: &ICoreWebView2, report: FindReport) -> windows_core::Result<FindSe
     let moved = FindActiveMatchIndexChangedEventHandler::create(Box::new(move |find, _| {
         if let Some(find) = find {
             let (matches, active) = state(&find);
-            moved_report(moved_query.borrow().clone(), matches, active);
+            moved_report(moved_query.borrow().clone(), matches, active, None);
         }
         Ok(())
     }));
@@ -152,7 +153,7 @@ pub(crate) fn find(
                                 && *query.borrow() == expected
                             {
                                 query.borrow_mut().clear();
-                                report(expected.clone(), 0, None);
+                                report(expected.clone(), 0, None, None);
                             }
                             Ok(())
                         })),

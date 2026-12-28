@@ -302,6 +302,28 @@ impl AsyncWindowContext {
         Self { app, window }
     }
 
+    /// Runs `f` in the window this context is associated with. Another window
+    /// that merely read the entity while drawing is its *current* one, and
+    /// takes that place with it when it closes. Only once the own window is
+    /// gone does the entity's current one stand in.
+    fn with_own_window<R>(
+        &mut self,
+        entity_id: EntityId,
+        f: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> Option<R> {
+        let app = self.app.app.upgrade()?;
+        let mut app = app.try_borrow_mut().ok()?;
+        if app.quitting {
+            return None;
+        }
+        if app.windows.contains_key(self.window.id) {
+            return app
+                .update_window_id(self.window.id, |_, window, app| f(window, app))
+                .ok();
+        }
+        app.with_window(entity_id, f)
+    }
+
     /// Get the handle of the window this context is associated with.
     pub fn window_handle(&self) -> AnyWindowHandle {
         self.window
@@ -474,7 +496,7 @@ impl AppContext for AsyncWindowContext {
         entity_id: EntityId,
         f: impl FnOnce(&mut Window, &mut App) -> R,
     ) -> Option<R> {
-        self.app.with_window(entity_id, f)
+        self.with_own_window(entity_id, f)
     }
 
     fn read_window<T, R>(
@@ -526,8 +548,7 @@ impl VisualContext for AsyncWindowContext {
         update: impl FnOnce(&mut T, &mut Window, &mut Context<T>) -> R,
     ) -> Result<R> {
         let view = view.clone();
-        self.app
-            .with_window(view.entity_id(), |window, app| {
+        self.with_own_window(view.entity_id(), |window, app| {
                 view.update(app, |entity, cx| update(entity, window, cx))
             })
             .context("entity has no current window")
