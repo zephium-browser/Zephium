@@ -52,6 +52,8 @@ impl Person {
         ));
         let apps = [
             "Safari",
+            "Downloads",
+            "Ads Manager",
             "System Settings",
             "Visual Studio Code",
             "Notes",
@@ -80,6 +82,20 @@ impl Person {
         let list = self.list(words);
         (list.rows[0].name.clone(), list)
     }
+}
+
+/// Letters in the middle of a word only count when nothing begins with them.
+#[test]
+fn a_word_is_found_from_its_beginning() {
+    let person = Person::new();
+    let names = |words| {
+        let rows = person.list(words).rows;
+        rows.into_iter().map(|row| row.name).collect::<Vec<_>>()
+    };
+    let ads = names("ads");
+    assert!(ads.contains(&"Ads Manager".into()), "{ads:?}");
+    assert!(!ads.contains(&"Downloads".into()), "{ads:?}");
+    assert!(names("nloads").contains(&"Downloads".into()));
 }
 
 #[test]

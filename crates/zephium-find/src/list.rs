@@ -5,7 +5,7 @@ use zephium_core::product::{CardId, ResourceId, WorkspaceId};
 use zephium_search::Quick;
 
 use crate::doing::Doing;
-use crate::fit::{Sure, Typed};
+use crate::fit::{self, Sure, Typed};
 use crate::habits::{Habits, Leaning, Moment};
 use crate::pages::{self, Known, Memory};
 use crate::{Named, Thing};
@@ -17,6 +17,8 @@ pub enum What {
     App(String),
     /// A file or folder, by its path.
     File(String),
+    /// Something that was copied, by its number.
+    Copied(u64),
     /// A page that isn't open.
     Page(String),
     Card(WorkspaceId, CardId),
@@ -55,6 +57,7 @@ impl What {
             Self::Workflow(id) => format!("flow:{id}"),
             Self::Command(id) | Self::Turn(id, _) => format!("do:{id}"),
             Self::Card(..)
+            | Self::Copied(_)
             | Self::Do(_)
             | Self::Task(_)
             | Self::Search { .. }
@@ -294,6 +297,9 @@ impl Sources<'_> {
         };
         let mut found: Vec<Found> = Vec::new();
         let mut near = Vec::new();
+        // Those that have the words only inside of theirs: "ads" in Downloads.
+        let mut inside = Vec::new();
+        let mut begins = false;
         for thing in self.named.iter().flat_map(|all| &all.0) {
             let Some(fit) = thing.fits(&typed) else {
                 if thing.what.is_place() && thing.nearly(&typed) {
@@ -301,6 +307,11 @@ impl Sources<'_> {
                 }
                 continue;
             };
+            if fit < fit::BEGINS {
+                inside.push(&thing.what);
+            } else {
+                begins = true;
+            }
             // Keys are only made for what can still be shown.
             let key = leaning.is_some().then(|| thing.what.key()).flatten();
             let learned = leans(key.as_deref());
@@ -333,6 +344,14 @@ impl Sources<'_> {
                 page.leads |= learned >= 40.;
                 found.push(page);
             }
+        }
+        // Nobody means them while something begins with the words.
+        if begins
+            || found
+                .iter()
+                .any(|f| f.url.is_some() && f.score >= fit::BEGINS)
+        {
+            found.retain(|f| !inside.contains(&&f.what));
         }
         for key in leaning.iter().flat_map(|l| &l.meant) {
             if !found.iter().any(|f| f.key.as_deref() == Some(*key))

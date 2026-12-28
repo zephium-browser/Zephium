@@ -91,6 +91,9 @@ impl Typed {
     }
 }
 
+/// What fits less than this has the word only in the middle of one of its own.
+pub const BEGINS: f32 = 60.;
+
 /// How well a name and an address fit every one of the words; nothing when
 /// one of them is in neither. All of it is folded.
 pub fn page(typed: &str, name: &str, address: &str) -> Option<f32> {
