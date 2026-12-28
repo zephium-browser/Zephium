@@ -36,10 +36,9 @@ impl SignInSite {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-    /// What a person calls it: without the scheme and a leading "www.".
+    /// Keep every part that distinguishes two sign-in origins.
     pub fn name(&self) -> &str {
-        let host = self.0.split_once("://").map_or(&*self.0, |(_, host)| host);
-        host.strip_prefix("www.").unwrap_or(host)
+        self.0.strip_prefix("https://").unwrap_or(&self.0)
     }
 }
 
@@ -96,7 +95,15 @@ mod tests {
         let of = |url: &str| SignInSite::of(&Url::parse(url).unwrap());
         let site = of("https://www.example.com/login?next=1#top").unwrap();
         assert_eq!(site.as_str(), "https://www.example.com");
-        assert_eq!(site.name(), "example.com");
+        assert_eq!(site.name(), "www.example.com");
+        for (origin, label) in [
+            ("https://example.com:8443", "example.com:8443"),
+            ("https://localhost", "localhost"),
+            ("http://localhost", "http://localhost"),
+            ("http://[::1]:8000", "http://[::1]:8000"),
+        ] {
+            assert_eq!(SignInSite::parse(origin).unwrap().name(), label);
+        }
         for other in [
             "https://example.com",
             "https://example.com.evil.test",
