@@ -1,191 +1,602 @@
-//! The keys that are heard over every app, owned by the UI thread: one for
-//! the launcher and one for what was copied.
+//! The keys that are heard over every app, owned by the UI thread: what each
+//! of them opens, and how it stands with the system. What is seen in the
+//! launcher and in Settings is this one table.
 use std::any::Any;
-use std::collections::HashMap;
-use std::rc::Rc;
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
 
-#[cfg(target_os = "macos")]
-use global_hotkey::hotkey::{Code, Modifiers};
-use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use gpui::{App, Global};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use gpui::{App, AppContext as _, Global, SharedString, Task};
+use zephium_core::accelerator::{Accelerator, AcceleratorError, Platform};
+use zephium_core::commands;
+use zephium_host::keymap::KeymapEntry;
+use zephium_host::own_keys::OwnKey;
 
-/// What is known of a key. The system doesn't say when another program has it
-/// too, so only a press that arrives proves that it works.
+use crate::shell::places::keyboard::{held_with, shown, shown_everywhere, written_on};
+use crate::shell::places::keys::name_of;
+
+/// What is known of a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stands {
     /// Nothing in this run listens for keys.
     Deaf,
     /// It has none.
     Without,
+    /// It was given in this run and nobody pressed it yet.
     Waiting,
+    /// That one was pressed since, and came here.
     Proven,
+    Taken,
+    /// Another program keeps it for itself.
     Refused,
+    /// What it opened isn't there any more.
+    Gone,
 }
 
-/// A key that is ours until this is dropped.
-type Taken = Box<dyn Any>;
+/// A key that is ours until this is dropped, and the number its presses have.
+struct Taken {
+    id: u32,
+    _key: Box<dyn Any>,
+}
 /// Takes a key from the system, if it can be had.
-type Take = Box<dyn Fn(HotKey) -> Option<Taken>>;
+type Take = Box<dyn Fn(&Accelerator) -> Option<Taken>>;
 
-#[derive(Default)]
 struct Held {
-    current: Option<(HotKey, Taken)>,
-    refused: Option<String>,
-    proven: bool,
+    own: OwnKey,
+    taken: Option<Taken>,
+    stands: Stands,
 }
+
+/// Whether what a key opens is still there, as far as that can be known.
+type There = Rc<dyn Fn(&OwnKey, &mut App) -> Task<Option<bool>>>;
 
 struct Keys {
     take: Take,
-    held: HashMap<&'static str, Held>,
+    there: There,
+    /// It was said that another program has one of them.
+    warned: bool,
+    all: Vec<Held>,
+    save: async_channel::Sender<Vec<OwnKey>>,
+    /// The last change isn't on the disk.
+    unsaved: bool,
+    /// Somebody gives a key right now, and hears all of them.
+    hears: Weak<Hears>,
 }
 impl Global for Keys {}
 
-/// One that lies with the manager, and is given back there.
-struct Registered(HotKey, Rc<GlobalHotKeyManager>);
-impl Drop for Registered {
-    fn drop(&mut self) {
-        let _ = self.1.unregister(self.0);
-    }
+type Told = Rc<dyn Fn(String, &mut App)>;
+
+struct Hears {
+    told: Told,
+    /// Keys that are only taken while they could be the one that is given.
+    lent: RefCell<Vec<(String, Taken)>>,
+    #[cfg(windows)]
+    _ear: Option<zephium_system::Ear>,
+}
+
+/// The number of a key where the system takes any.
+fn number(keys: &Accelerator) -> u32 {
+    let held = [keys.meta, keys.ctrl, keys.alt, keys.shift];
+    let held = held
+        .into_iter()
+        .fold(1, |all, held| all << 1 | u32::from(held));
+    held << 16 | keys.key.virtual_key()
+}
+
+fn read(keys: &str) -> Option<Accelerator> {
+    Accelerator::parse(keys, Platform::CURRENT)
 }
 
 /// How the system gives them away. It isn't asked before the first one.
 fn of_the_system() -> Take {
     let manager = std::cell::OnceCell::new();
-    Box::new(move |key| {
+    Box::new(move |keys| {
         // It also hears the presses of those it didn't take itself.
         let manager: &Option<Rc<GlobalHotKeyManager>> =
             manager.get_or_init(|| GlobalHotKeyManager::new().ok().map(Rc::new));
         let manager = manager.clone()?;
-        // Space with another key is taken in a way of its own.
         #[cfg(target_os = "macos")]
-        if key.key == Code::Space {
-            let mods = key.mods;
-            let held = [
-                mods.intersects(Modifiers::SUPER | Modifiers::META),
-                mods.contains(Modifiers::SHIFT),
-                mods.contains(Modifiers::ALT),
-                mods.contains(Modifiers::CONTROL),
-            ];
-            let taken = zephium_system::SpaceKey::take(held, key.id())?;
-            return Some(Box::new(taken));
+        {
+            let held = [keys.meta, keys.shift, keys.alt, keys.ctrl];
+            let id = number(keys);
+            let taken = zephium_system::OwnKey::take(&keys.key.token(), held, id)?;
+            Some(Taken {
+                id,
+                _key: Box::new((taken, manager)),
+            })
         }
-        manager.register(key).ok()?;
-        Some(Box::new(Registered(key, manager)))
+        #[cfg(windows)]
+        {
+            // One that lies with the manager, and is given back there.
+            struct Registered(global_hotkey::hotkey::HotKey, Rc<GlobalHotKeyManager>);
+            impl Drop for Registered {
+                fn drop(&mut self) {
+                    let _ = self.1.unregister(self.0);
+                }
+            }
+            let key = zephium_system::named_here(&keys.key.token())?;
+            let held = [keys.meta, keys.shift, keys.alt, keys.ctrl];
+            let key: global_hotkey::hotkey::HotKey = held_with(key, held)?.parse().ok()?;
+            manager.register(key).ok()?;
+            Some(Taken {
+                id: key.id(),
+                _key: Box::new(Registered(key, manager)),
+            })
+        }
     })
 }
 
-/// `open` hears which of the commands was pressed.
-pub fn install(cx: &mut App, open: impl Fn(&'static str, &mut App) + 'static) {
-    let pressed = listen(of_the_system(), cx, open);
+/// Takes every key of the table. `open` hears what was asked for with one,
+/// and `save` keeps the table, away from here.
+pub fn install(
+    cx: &mut App,
+    kept: Vec<OwnKey>,
+    save: impl Fn(&[OwnKey]) -> bool + Send + Sync + 'static,
+    there: impl Fn(&OwnKey, &mut App) -> Task<Option<bool>> + 'static,
+    open: impl Fn(&OwnKey, &mut App) + 'static,
+) {
+    let pressed = listen(of_the_system(), kept, save, Rc::new(there), cx, open);
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
         if event.state == HotKeyState::Pressed {
             let _ = pressed.try_send(event.id);
         }
     }));
+    // On a PC a key is taken by what the layout calls it.
+    #[cfg(windows)]
+    cx.on_keyboard_layout_change(|cx| {
+        for held in &mut cx.global_mut::<Keys>().all {
+            held.taken = None;
+        }
+        let Keys { take, all, .. } = cx.global_mut::<Keys>();
+        for held in all.iter_mut().filter(|held| held.stands != Stands::Gone) {
+            held.taken = read(&held.own.keys).and_then(|keys| take(&keys));
+            if held.taken.is_none() {
+                held.stands = Stands::Refused;
+            } else if held.stands == Stands::Refused {
+                held.stands = Stands::Taken;
+            }
+        }
+    })
+    .detach();
 }
 
 /// The same with keys that `take` gives. What is pressed is sent to it.
 fn listen(
     take: Take,
+    kept: Vec<OwnKey>,
+    save: impl Fn(&[OwnKey]) -> bool + Send + Sync + 'static,
+    there: There,
     cx: &mut App,
-    open: impl Fn(&'static str, &mut App) + 'static,
+    open: impl Fn(&OwnKey, &mut App) + 'static,
 ) -> async_channel::Sender<u32> {
+    let hold = |own: OwnKey| {
+        let taken = read(&own.keys)
+            .filter(|_| !own.gone)
+            .and_then(|keys| take(&keys));
+        let stands = match &taken {
+            _ if own.gone => Stands::Gone,
+            Some(_) => Stands::Taken,
+            None => Stands::Refused,
+        };
+        Held { own, taken, stands }
+    };
+    let all = kept.into_iter().map(hold).collect();
+    let (send_all, to_save) = async_channel::unbounded::<Vec<OwnKey>>();
     cx.set_global(Keys {
         take,
-        held: HashMap::new(),
+        there,
+        warned: false,
+        all,
+        save: send_all,
+        unsaved: false,
+        hears: Weak::new(),
     });
+    let save = std::sync::Arc::new(save);
+    cx.spawn(async move |cx| {
+        while let Ok(all) = to_save.recv().await {
+            let save = save.clone();
+            let kept = cx.background_spawn(async move { save(&all) }).await;
+            cx.update(|cx| {
+                if std::mem::replace(&mut cx.global_mut::<Keys>().unsaved, !kept) == kept {
+                    cx.refresh_windows();
+                }
+            });
+        }
+    })
+    .detach();
     let (send, events) = async_channel::bounded(1);
     cx.spawn(async move |cx| {
         while let Ok(id) = events.recv().await {
-            cx.update(|cx| {
-                let mut held = cx.global_mut::<Keys>().held.iter_mut();
-                let is = |held: &Held| held.current.as_ref().is_some_and(|(k, _)| k.id() == id);
-                let Some((command, held)) = held.find(|(_, held)| is(held)) else {
-                    return;
-                };
-                let command = *command;
-                if !std::mem::replace(&mut held.proven, true) {
-                    cx.refresh_windows();
-                }
-                open(command, cx);
-            });
+            cx.update(|cx| pressed(id, &open, cx));
         }
     })
     .detach();
     send
 }
 
-pub(crate) fn stands(command: &str, cx: &App) -> Stands {
-    let Some(keys) = cx.try_global::<Keys>() else {
+fn pressed(id: u32, open: &impl Fn(&OwnKey, &mut App), cx: &mut App) {
+    let keys = cx.global_mut::<Keys>();
+    let is = |taken: &Option<Taken>| taken.as_ref().is_some_and(|taken| taken.id == id);
+    let held = keys.all.iter_mut().find(|held| is(&held.taken));
+    if let Some(hears) = keys.hears.upgrade() {
+        // It is for whoever is giving one, also when it opens something.
+        let lent = |hears: &Hears| {
+            let lent = hears.lent.borrow();
+            let lent = lent.iter().find(|(_, taken)| taken.id == id);
+            lent.map(|(keys, _)| keys.clone())
+        };
+        let pressed = held.map(|held| held.own.keys.clone());
+        if let Some(pressed) = pressed.or_else(|| lent(&hears)) {
+            (hears.told)(pressed, cx);
+        }
+        return;
+    }
+    let Some(held) = held else { return };
+    let own = held.own.clone();
+    if held.stands == Stands::Waiting {
+        held.stands = Stands::Proven;
+        cx.refresh_windows();
+    }
+    open(&own, cx);
+}
+
+fn keys(cx: &App) -> Option<&Keys> {
+    cx.try_global::<Keys>()
+}
+
+/// Everything that has a key, in the order it was given.
+pub(crate) fn all(cx: &App) -> Vec<(OwnKey, Stands)> {
+    let all = keys(cx).into_iter().flat_map(|keys| &keys.all);
+    all.map(|held| (held.own.clone(), held.stands)).collect()
+}
+
+/// Whether what is seen isn't kept yet and won't be there the next time.
+pub(crate) fn unsaved(cx: &App) -> bool {
+    keys(cx).is_some_and(|keys| keys.unsaved)
+}
+
+fn held<'a>(of: &str, cx: &'a App) -> Option<&'a Held> {
+    keys(cx)?.all.iter().find(|held| held.own.of == of)
+}
+
+pub(crate) fn stands(of: &str, cx: &App) -> Stands {
+    if keys(cx).is_none() {
         return Stands::Deaf;
+    }
+    held(of, cx).map_or(Stands::Without, |held| held.stands)
+}
+
+/// The key that opens this, as a person reads it.
+pub(crate) fn key_of(of: &str, cx: &App) -> Option<SharedString> {
+    let held = held(of, cx)?;
+    (held.taken.is_some()).then(|| shown_everywhere(&held.own.keys))
+}
+
+/// What is opened with the keys that a person reads like this.
+pub(crate) fn shown_with(said: &str, cx: &App) -> Option<OwnKey> {
+    let mut all = keys(cx)?.all.iter();
+    let is = |held: &&Held| held.taken.is_some() && shown_everywhere(&held.own.keys) == said;
+    all.find(is).map(|held| held.own.clone())
+}
+
+/// What these keys open already.
+fn opens(keys: &str, cx: &App) -> Option<OwnKey> {
+    let all = self::keys(cx)?.all.iter();
+    let mut there = all.filter(|held| held.stands != Stands::Gone);
+    there
+        .find(|held| held.own.keys == keys)
+        .map(|held| held.own.clone())
+}
+
+/// Why these can't be heard everywhere, if they can't.
+pub(crate) fn never(keys: &str) -> Option<&'static str> {
+    const WRITES: &str = "These keys write or move in text. Choose others.";
+    let Some(keys) = read(keys) else {
+        return Some("This key can’t be used. Choose another.");
     };
-    match keys.held.get(command) {
-        Some(held) if held.refused.is_some() => Stands::Refused,
-        Some(held) if held.current.is_none() => Stands::Without,
-        Some(held) if held.proven => Stands::Proven,
-        Some(_) => Stands::Waiting,
-        None => Stands::Without,
+    let held = [keys.meta, keys.shift, keys.alt, keys.ctrl];
+    let key = keys.key.token();
+    // Copying is where the layout writes its letter.
+    let said = written_on(&key).and_then(|sign| read(&held_with(&sign, held)?));
+    match said.unwrap_or(keys).everywhere(Platform::CURRENT) {
+        Ok(()) => {}
+        Err(AcceleratorError::Reserved) => {
+            return Some("Every app needs these keys. Choose others.")
+        }
+        Err(_) if cfg!(target_os = "macos") => {
+            return Some("This would write a letter. Hold ⌘, ⌥ or ⌃ with it.")
+        }
+        Err(_) => return Some("This would write a letter. Hold Ctrl or Alt with it."),
+    }
+    #[cfg(windows)]
+    if keys.ctrl && keys.alt && !keys.shift && zephium_system::writes(&key) {
+        return Some(WRITES);
+    }
+    let _ = WRITES;
+    zephium_system::keyboard::is_kept(&key, held).then_some(
+        "macOS uses these keys itself. Turn them off in System Settings, or choose others.",
+    )
+}
+
+/// Changes the table, and has it kept.
+fn change<R>(cx: &mut App, does: impl FnOnce(&Take, &mut Vec<Held>) -> Option<R>) -> Option<R> {
+    cx.try_global::<Keys>()?;
+    let Keys {
+        take, all, save, ..
+    } = cx.global_mut::<Keys>();
+    let done = does(take, all)?;
+    let _ = save.try_send(all.iter().map(|held| held.own.clone()).collect());
+    cx.refresh_windows();
+    Some(done)
+}
+
+/// What has these keys already.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Has {
+    /// Something that is opened from every app, by its name.
+    Own(String),
+    /// A command of Zephium's windows, and its name.
+    Window(&'static str, &'static str),
+}
+
+/// Why something didn't get its key.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum No {
+    Never(&'static str),
+    Has(Has),
+    Refused,
+}
+
+/// A window's command that is shown with the same keys.
+fn in_windows(keys: &str, keymap: &[KeymapEntry]) -> Option<Has> {
+    let said = shown_everywhere(keys);
+    keymap.iter().find_map(|entry| {
+        (shown(entry.accelerator.as_deref()?) == said).then_some(())?;
+        let name = name_of(&entry.id)?;
+        Some(Has::Window(commands::get(&entry.id)?.id, name))
+    })
+}
+
+/// Gives this the keys, if nothing else has them and they can be had.
+/// `keymap` is what the windows of Zephium listen to.
+pub(crate) fn try_give(own: OwnKey, keymap: &[KeymapEntry], cx: &mut App) -> Result<(), No> {
+    if let Some(why) = never(&own.keys) {
+        return Err(No::Never(why));
+    }
+    match opens(&own.keys, cx) {
+        Some(had) if had.of != own.of => return Err(No::Has(Has::Own(had.name))),
+        Some(_) => return Ok(()),
+        None => {}
+    }
+    if let Some(has) = in_windows(&own.keys, keymap) {
+        return Err(No::Has(has));
+    }
+    if give(own, cx) {
+        Ok(())
+    } else {
+        Err(No::Refused)
     }
 }
 
-/// Tries keys again that couldn't be had before.
-pub(crate) fn again(command: &'static str, keys: &str, cx: &mut App) -> bool {
-    if cx.try_global::<Keys>().is_some()
-        && let Some(held) = cx.global_mut::<Keys>().held.get_mut(command)
-    {
-        held.refused = None;
+/// What a person reads when a key can't be had.
+pub(crate) const REFUSED: &str = "Another program keeps these keys to itself. Choose others.";
+
+/// Gives this a key, and takes it from whatever had it. Nothing is changed
+/// when the system refuses it.
+pub(crate) fn give(own: OwnKey, cx: &mut App) -> bool {
+    if let Some(hears) = keys(cx).and_then(|keys| keys.hears.upgrade()) {
+        hears.lent.borrow_mut().clear();
     }
-    bind(command, Some(keys), cx)
+    let given = change(cx, |take, all| {
+        let keys = read(&own.keys)?;
+        let has = |held: &Held| held.stands != Stands::Gone && held.own.keys == own.keys;
+        let had = all.iter().position(has);
+        let taken = match had.and_then(|at| all[at].taken.take()) {
+            Some(taken) => taken,
+            None => take(&keys)?,
+        };
+        let at = all.iter().position(|held| held.own.of == own.of);
+        let new = Held {
+            own,
+            taken: Some(taken),
+            stands: Stands::Waiting,
+        };
+        let there = at.or(had);
+        match there {
+            Some(at) => all[at] = new,
+            None => all.push(new),
+        }
+        if let Some(had) = had.filter(|had| Some(*had) != there) {
+            all.remove(had);
+        }
+        Some(())
+    });
+    given.is_some()
 }
 
-/// Takes these keys, or gives back the ones it had, and says whether they are
-/// heard now. Only ever what the person chose: nothing is taken by itself.
-pub(crate) fn bind(command: &'static str, keys: Option<&str>, cx: &mut App) -> bool {
-    if cx.try_global::<Keys>().is_none() {
-        return keys.is_none();
+/// It has no key any more.
+pub(crate) fn take_away(of: &str, cx: &mut App) {
+    change(cx, |_, all| {
+        let at = all.iter().position(|held| held.own.of == of)?;
+        all.remove(at);
+        Some(())
+    });
+}
+
+/// Tries a key again that another program kept.
+pub(crate) fn again(of: &str, cx: &mut App) {
+    change(cx, |take, all| {
+        let held = all.iter_mut().find(|held| held.own.of == of)?;
+        held.taken = Some(take(&read(&held.own.keys)?)?);
+        held.stands = Stands::Waiting;
+        Some(())
+    });
+}
+
+/// Asks of everything that has a key whether it is still there.
+pub(crate) fn look_after(cx: &mut App) {
+    let Some(keys) = keys(cx) else { return };
+    let there = keys.there.clone();
+    for (own, _) in all(cx) {
+        let asked = there(&own, cx);
+        cx.spawn(async move |cx| {
+            if let Some(there) = asked.await {
+                cx.update(|cx| found(&own.of, there, cx));
+            }
+        })
+        .detach();
     }
-    let Keys { take, held } = cx.global_mut::<Keys>();
-    let held = held.entry(command).or_default();
-    let want = keys.and_then(|k| k.parse::<HotKey>().ok());
-    if keys.is_some() && held.refused.as_deref() == keys {
-        return false;
+}
+
+/// This is there, or it isn't any more. Its key is free then, and it has it
+/// again when it comes back and nothing else got it.
+pub fn found(of: &str, there: bool, cx: &mut App) {
+    change(cx, |take, all| {
+        let at = all.iter().position(|held| held.own.of == of)?;
+        if there != all[at].own.gone {
+            return None;
+        }
+        let keys = all[at].own.keys.clone();
+        let given = |held: &Held| held.stands != Stands::Gone && held.own.keys == keys;
+        if there && all.iter().any(given) {
+            return None;
+        }
+        let held = &mut all[at];
+        held.own.gone = !there;
+        held.taken = read(&keys).filter(|_| there).and_then(|keys| take(&keys));
+        held.stands = match &held.taken {
+            _ if !there => Stands::Gone,
+            Some(_) => Stands::Taken,
+            None => Stands::Refused,
+        };
+        Some(())
+    });
+}
+
+/// This profile was removed, and with it all that was opened there.
+pub(crate) fn left(profile: zephium_core::ids::ProfileId, cx: &mut App) {
+    change(cx, |_, all| {
+        let many = all.len();
+        all.retain(|held| held.own.whose != Some(profile));
+        (all.len() < many).then_some(())
+    });
+}
+
+/// The name of something whose key another program has. It is said once.
+pub(crate) fn warns(cx: &mut App) -> Option<String> {
+    let keys = self::keys(cx)?;
+    let refused = |held: &&Held| held.stands == Stands::Refused;
+    let name = keys.all.iter().find(refused)?.own.name.clone();
+    let warned = &mut cx.global_mut::<Keys>().warned;
+    (!std::mem::replace(warned, true)).then_some(name)
+}
+
+/// While this lives every key goes to whoever asked, and opens nothing.
+pub(crate) struct Hearing(Rc<Hears>);
+
+/// `told` hears the keys that something has already: ours, and as far as the
+/// system lets them be heard those of other programs. All others come to the
+/// window in front as they always do.
+pub(crate) fn hear(told: impl Fn(String, &mut App) + 'static, cx: &mut App) -> Option<Hearing> {
+    keys(cx)?;
+    let told: Told = Rc::new(told);
+    #[cfg(windows)]
+    let ear = {
+        let (send, heard) = async_channel::bounded(4);
+        let ear = zephium_system::Ear::open(move |key, held| {
+            let _ = send.try_send(held_with(key, held));
+        });
+        let told = told.clone();
+        cx.spawn(async move |cx| {
+            while let Ok(keys) = heard.recv().await {
+                if let Some(keys) = keys {
+                    cx.update(|cx| told(keys, cx));
+                }
+            }
+        })
+        .detach();
+        ear
+    };
+    let hears = Rc::new(Hears {
+        told,
+        lent: RefCell::default(),
+        #[cfg(windows)]
+        _ear: ear,
+    });
+    cx.global_mut::<Keys>().hears = Rc::downgrade(&hears);
+    Some(Hearing(hears))
+}
+
+impl Hearing {
+    /// These are held now. On a Mac another program that has the key would
+    /// get the press, so for this moment all that could follow are ours.
+    pub fn hold(&self, held: zephium_system::keyboard::Held, cx: &App) {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let mut lent = self.0.lent.borrow_mut();
+        lent.clear();
+        let [command, _, option, control] = held;
+        if !(command || option || control) {
+            return;
+        }
+        let Some(own) = keys(cx) else { return };
+        for key in zephium_system::keyboard::keys() {
+            let Some(text) = held_with(key, held) else {
+                continue;
+            };
+            let Some(keys) = read(&text).filter(|k| k.everywhere(Platform::CURRENT).is_ok()) else {
+                continue;
+            };
+            if let Some(taken) = (own.take)(&keys) {
+                lent.push((text, taken));
+            }
+        }
     }
-    let current = held.current.as_ref().map(|(key, _)| *key);
-    if want == current && keys.is_some() == want.is_some() {
-        held.refused = None;
-        return true;
-    }
-    // The old one is given back before another is asked for.
-    *held = Held::default();
-    let Some(keys) = keys else { return true };
-    held.current = want.and_then(|want| Some((want, take(want)?)));
-    if held.current.is_none() {
-        held.refused = Some(keys.to_owned());
-    }
-    held.current.is_some()
 }
 
 /// Lets a test press keys. Nothing is asked of the system for it.
 #[cfg(test)]
-pub(crate) fn pretend<Open: Fn(&'static str, &mut App) + 'static>(
+pub(crate) fn pretend<Open: Fn(&OwnKey, &mut App) + 'static>(
     cx: &mut App,
+    kept: Vec<OwnKey>,
     open: Open,
 ) -> impl Fn(&str) + use<Open> {
-    let pressed = listen(Box::new(|_| Some(Box::new(()))), cx, open);
-    move |keys| {
-        let key: HotKey = keys.parse().unwrap();
-        pressed.try_send(key.id()).unwrap();
-    }
+    let take: Take = Box::new(|keys| {
+        Some(Taken {
+            id: number(keys),
+            _key: Box::new(()),
+        })
+    });
+    let pressed = listen(
+        take,
+        kept,
+        |_| true,
+        Rc::new(|_, _| Task::ready(None)),
+        cx,
+        open,
+    );
+    move |keys| pressed.try_send(number(&read(keys).unwrap())).unwrap()
+}
+
+/// These keys as the table has them.
+#[cfg(test)]
+pub(crate) fn opens_with(keys: &str) -> String {
+    read(keys).unwrap().format(Platform::CURRENT)
 }
 
 /// Lets a picture show a key as it would stand.
 #[cfg(test)]
-pub(crate) fn show(command: &'static str, stands: Stands, cx: &mut App) {
-    let key: HotKey = zephium_core::commands::LAUNCHER_KEYS.parse().unwrap();
-    let held = Held {
-        current: (stands != Stands::Without).then(|| (key, Box::new(()) as Taken)),
-        refused: (stands == Stands::Refused).then(|| "Alt+Space".to_owned()),
-        proven: stands == Stands::Proven,
-    };
-    cx.global_mut::<Keys>().held.insert(command, held);
+pub(crate) fn show(of: &str, stands: Stands, cx: &mut App) {
+    let all = &mut cx.global_mut::<Keys>().all;
+    if let Some(held) = all.iter_mut().find(|held| held.own.of == of) {
+        held.stands = stands;
+        held.own.gone = stands == Stands::Gone;
+        if matches!(stands, Stands::Gone | Stands::Refused) {
+            held.taken = None;
+        }
+    }
 }
+
+#[cfg(test)]
+mod tests;

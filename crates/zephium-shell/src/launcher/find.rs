@@ -54,7 +54,7 @@ impl Launcher {
                 cx.background_executor().timer(RESTS).await;
                 let _ = this.update(cx, |this, cx| {
                     this.rests = None;
-                    this.under_chosen();
+                    this.under_chosen(cx);
                     this.phrases_for_few(cx);
                     cx.notify();
                 });

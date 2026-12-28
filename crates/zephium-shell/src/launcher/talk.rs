@@ -58,6 +58,18 @@ impl Launcher {
         }));
     }
 
+    /// The line is for a question, and nothing else is there.
+    pub(super) fn begin_talk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_to_talk("".into(), None, window, cx);
+        if let Some(talk) = &mut self.talk {
+            talk.told.going = false;
+        }
+    }
+
+    pub(super) fn asks_first(&self) -> bool {
+        self.talk.as_ref().is_some_and(|talk| talk.asked.is_empty())
+    }
+
     /// Reads what came of a run.
     pub(super) fn open_talk(&mut self, run: &Found, window: &mut Window, cx: &mut Context<Self>) {
         let What::Run(id) = run.what else { return };
@@ -205,6 +217,9 @@ impl Launcher {
         let Some(talk) = &self.talk else {
             return div().into_any_element();
         };
+        if talk.asked.is_empty() {
+            return self.nothing("The answer comes here. It goes on when you leave.", cx);
+        }
         let quiet = |words: SharedString| {
             div()
                 .step(text::body())
@@ -297,6 +312,10 @@ impl Launcher {
             press,
         };
         let mut left = Vec::with_capacity(3);
+        if talk.asked.is_empty() {
+            let back = self.press(cx, |this, window, cx| this.leave_talk(window, cx));
+            left.push(deed("do-back", "Back", Sign::Back, "Esc".into(), back));
+        }
         if !talk.told.going && !talk.told.words.is_empty() {
             let copy = self.press(cx, |this, _, cx| this.copy_answer(cx));
             left.push(deed("do-copy", "Copy", Sign::Copy, "↩".into(), copy));

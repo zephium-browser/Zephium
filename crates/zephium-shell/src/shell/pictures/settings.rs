@@ -2,8 +2,6 @@
 
 use super::*;
 use crate::shell::places::SettingsGroup as Group;
-use zephium_host::contract::Ask;
-use zephium_host::settings::SettingChange;
 
 pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     shots
@@ -62,45 +60,58 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
 /// clipboard. No key is taken, and the clipboard is one of its own.
 pub(super) fn everywhere(shots: &mut Shots) -> anyhow::Result<()> {
     use crate::launcher::{made_clips, pretend, show, Stands};
-    use zephium_core::commands::{CLIPBOARD, LAUNCHER, LAUNCHER_KEYS};
-    let bind = |command: &str, keys: &str| {
-        Ask::Set(SettingChange::Bind {
-            command: command.into(),
-            accelerator: Some(keys.into()),
-            replace: None,
-        })
+    use zephium_host::own_keys::{OwnKey, CLIPBOARD, LAUNCHER};
+    let own = |of: &str, name: &str, keys: &str| OwnKey {
+        keys: keys.into(),
+        of: of.into(),
+        name: name.into(),
+        url: None,
+        whose: None,
+        gone: false,
     };
     shots.bench.update(|s, _, cx| {
         s.set_travel(Duration::ZERO, cx);
         s.show_settings(Group::Keys, cx);
     })?;
     shots.rest()?;
-    shots
-        .bench
-        .update(|s, w, cx| s.find_setting("over any app", w, cx))?;
     shots.take("a-deaf")?;
     shots.bench.update(|_, _, cx| {
-        let _ = pretend(cx, |_, _| {});
+        let _ = pretend(cx, vec![], |_, _| {});
         cx.notify();
     })?;
     shots.take("a-none")?;
-    shots.bench.update(|s, _, cx| {
-        s.browse(bind(LAUNCHER, LAUNCHER_KEYS), cx);
-        s.browse(bind(CLIPBOARD, "CmdOrCtrl+Alt+V"), cx);
+    let table = vec![
+        own(LAUNCHER, "Launcher", "Alt+Space"),
+        own(CLIPBOARD, "Clipboard", "Cmd+Shift+R"),
+        own("do:note.new", "New note", "Cmd+Alt+N"),
+        own("do:task.new", "New task", "Cmd+Alt+T"),
+        own("app:made.music", "Music", "Cmd+Alt+M"),
+        own("room:one", "Trip to the coast", "Cmd+Alt+1"),
+        own("note:one", "Packing for the coast", "Cmd+Alt+P"),
+        own("page:one", "Ferry times", "Cmd+Alt+F"),
+    ];
+    shots.bench.update(|_, _, cx| {
+        let _ = pretend(cx, table, |_, _| {});
+        show("do:task.new", Stands::Waiting, cx);
+        show(CLIPBOARD, Stands::Proven, cx);
+        show("page:one", Stands::Refused, cx);
+        show("note:one", Stands::Gone, cx);
+        cx.notify();
     })?;
-    for (name, stands) in [
-        ("b-waiting", Stands::Waiting),
-        ("c-proven", Stands::Proven),
-        ("d-refused", Stands::Refused),
-    ] {
-        shots.rest()?;
-        shots.bench.update(|_, _, cx| {
-            show(LAUNCHER, stands, cx);
-            show(CLIPBOARD, Stands::Proven, cx);
-            cx.notify();
-        })?;
-        shots.take(name)?;
-    }
+    shots.take("b-table")?;
+    shots.bench.update(|s, w, cx| {
+        s.give_everywhere("do:tool.tasks", w, cx);
+    })?;
+    shots.take("c-listening")?;
+    shots.bench.update(|s, _, cx| {
+        s.hear_everywhere("Cmd+Alt+M", cx);
+    })?;
+    shots.take("d-taken")?;
+    shots.bench.update(|s, w, cx| {
+        s.give_everywhere("do:tool.tasks", w, cx);
+        s.hear_everywhere("Cmd+C", cx);
+    })?;
+    shots.take("d-never")?;
     let desk = PathBuf::from(std::env::var("ZEPHIUM_DESK").unwrap_or_default());
     for (name, on) in [("e-off", false), ("f-on", true)] {
         shots.bench.update(|s, w, cx| {

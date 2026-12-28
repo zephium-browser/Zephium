@@ -41,6 +41,8 @@ struct Level {
     /// All that is open, and what was ticked while the list is here.
     all: Vec<TaskSummary>,
     lines: Vec<Line>,
+    /// Words are only a new one.
+    new: bool,
 }
 
 /// Something ticked here, or put back.
@@ -73,6 +75,10 @@ const FRESH: std::time::Duration = std::time::Duration::from_millis(1800);
 impl Tasks {
     pub fn is_open(&self) -> bool {
         self.level.is_some()
+    }
+
+    pub fn is_new(&self) -> bool {
+        self.level.as_ref().is_some_and(|level| level.new)
     }
 
     pub fn end(&mut self) -> Option<Was> {
@@ -110,6 +116,15 @@ fn row(task: &TaskSummary) -> Found {
 impl Launcher {
     /// The list is about the tasks now.
     pub(super) fn open_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_to_tasks(false, window, cx);
+    }
+
+    /// The same to write a new one. The others are only there to be seen.
+    pub(super) fn begin_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_to_tasks(true, window, cx);
+    }
+
+    fn turn_to_tasks(&mut self, new: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.may_keep(cx) {
             return;
         }
@@ -118,6 +133,7 @@ impl Launcher {
             was: Some(was),
             all: self.around.mind().now.tasks.clone(),
             lines: Vec::new(),
+            new,
         });
         self.write("", window, cx);
         self.answer(cx);
@@ -174,7 +190,8 @@ impl Launcher {
         self.phrases.clear();
         self.web = None;
         self.list_tasks();
-        self.at = if self.rows.is_empty() {
+        let writes = self.tasks.is_new() && self.typed.trim().is_empty();
+        self.at = if self.rows.is_empty() || writes {
             At::Nowhere
         } else {
             At::Row(0)
@@ -222,7 +239,11 @@ impl Launcher {
             let named = all
                 .iter()
                 .map(|(_, task)| Thing::new(What::Task(task.id), task.title.clone(), 0.));
-            let named = Named(named.collect());
+            let named = Named(if level.new {
+                Vec::new()
+            } else {
+                named.collect()
+            });
             rows.extend(self.sources(|s| {
                 let tasks = Sources {
                     memory: None,

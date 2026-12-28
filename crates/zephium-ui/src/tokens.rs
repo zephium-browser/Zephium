@@ -741,6 +741,7 @@ numbers! {
         launcher_line: Pixels,
         launcher_app: Pixels,
         launcher_mark: Pixels,
+        launcher_key: Pixels,
         launcher_picture: (Pixels, Pixels),
         launcher_list: Pixels,
         thinking: Pixels,

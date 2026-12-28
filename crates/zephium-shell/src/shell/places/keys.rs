@@ -13,7 +13,6 @@ use zephium_core::ports::engine::PAGE_ESCAPE;
 pub(super) use super::keyboard::shown;
 use super::keyboard::{self, written};
 use super::Panel;
-use crate::launcher::Stands;
 use crate::shell::{actions::*, page::PageAsk, Command, Shell};
 
 pub(in crate::shell) struct Known {
@@ -71,8 +70,6 @@ known! {
         "tool.tasks" OpenTasks "Tasks"
         "tool.time" OpenTime "Time"
         "tool.ai" AskField "Ask"
-        "launcher.toggle" NewPage "Open the launcher over any app"
-        "launcher.clipboard" NewPage "Open what you copied over any app"
         "tool.history" OpenHistory "History"
         "tool.bookmarks" OpenBookmarks "Bookmarks"
         "tool.downloads" Downloads "Downloads"
@@ -139,14 +136,16 @@ fn known(id: &str) -> Option<&'static Known> {
     KNOWN.iter().find(|k| k.id == id)
 }
 
+/// What a command of the windows is called, if it does something here.
+pub(crate) fn name_of(id: &str) -> Option<&'static str> {
+    known(id).map(|known| known.name)
+}
+
 /// Binds every command that differs from what is bound now.
 fn rebind(want: impl Iterator<Item = (&'static str, Option<String>)>, cx: &mut App) -> bool {
     let mut bound = std::mem::take(&mut cx.default_global::<Bound>().0);
     let (mut off, mut on) = (Vec::new(), Vec::new());
     for (id, accelerator) in want {
-        if [commands::LAUNCHER, commands::CLIPBOARD].contains(&id) {
-            continue;
-        }
         let Some(known) = known(id) else {
             continue;
         };
@@ -213,21 +212,14 @@ impl Shell {
         if keymap.is_empty() {
             return;
         }
-        let everywhere = [commands::LAUNCHER, commands::CLIPBOARD];
-        let private = self.store.link.private;
-        for command in everywhere.into_iter().filter(|_| !private) {
-            let Some(entry) = keymap.iter().find(|e| e.id == command) else {
-                continue;
-            };
-            let was = crate::launcher::stands(command, cx);
-            let heard = crate::launcher::bind(command, entry.accelerator.as_deref(), cx);
-            // Where nothing listens at all, Settings says so.
-            if !heard && was != Stands::Refused && was != Stands::Deaf {
-                self.notice(
-                    "The launcher’s key belongs to another program. Settings › Shortcuts says more.",
-                    cx,
-                );
-            }
+        // Where nothing listens at all, Settings says so.
+        if !self.store.link.private
+            && let Some(name) = crate::launcher::warns(cx)
+        {
+            let words = format!(
+                "The key of {name} belongs to another program. Settings › Shortcuts says more."
+            );
+            self.say_once(words.into(), zephium_ui::sign::Sign::Wrong, cx);
         }
         let changed = rebind(
             keymap.iter().filter_map(|e| {

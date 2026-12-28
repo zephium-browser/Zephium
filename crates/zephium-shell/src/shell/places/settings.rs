@@ -33,6 +33,7 @@ mod character;
 mod clipboard;
 mod controls;
 mod destinations;
+mod everywhere;
 mod general;
 mod languages;
 mod making;
@@ -288,7 +289,9 @@ struct Clash {
     command: &'static str,
     keys: String,
     owner: &'static str,
-    with: &'static str,
+    with: SharedString,
+    /// They open this from every app.
+    own: Option<String>,
 }
 
 #[derive(Default)]
@@ -331,6 +334,8 @@ pub(in crate::shell) struct Place {
     /// The command that gets the next keys pressed.
     listens: Option<(&'static str, gpui::Subscription)>,
     clash: Option<Clash>,
+    /// What the next key pressed opens from every app.
+    gives: Option<everywhere::Gives>,
     key_save: Option<zephium_core::ids::ResourceId>,
     /// Why the last keys pressed can't be used.
     refused: Option<(&'static str, &'static str)>,
@@ -365,6 +370,7 @@ impl Place {
         self.listens = None;
         self.landed = None;
         self.clash = None;
+        self.gives = None;
         self.key_save = None;
         self.refused = None;
         self.saving_startup = None;
@@ -431,6 +437,7 @@ impl Shell {
     }
 
     pub(super) fn leave_account(&mut self) {
+        self.everyday.settings.gives = None;
         self.everyday.settings.account.leave();
     }
 
@@ -456,6 +463,7 @@ impl Shell {
         place.key_save = None;
         let left = self.everyday.passwords.files.cancel()
             || place.refused.take().is_some()
+            || place.gives.take().is_some()
             || place.clash.take().is_some()
             || place.listens.take().is_some();
         if left {
@@ -1172,6 +1180,7 @@ impl Shell {
                 self.read_passkeys();
             }
             Group::Connections => self.read_provider(cx),
+            Group::Keys => crate::launcher::look_after(cx),
             _ => {}
         }
     }

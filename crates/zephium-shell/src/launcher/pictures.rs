@@ -18,6 +18,8 @@ use zephium_ui::Appearance;
 use super::*;
 use crate::media;
 
+mod keys;
+
 #[path = "made.rs"]
 pub(super) mod made;
 pub(crate) use made::clips as made_clips;

@@ -27,6 +27,7 @@ use zephium_shell::launcher::{
 
 use super::{front, CardHost, Closing, Desktop, Link, Rescue, State};
 
+mod keys;
 #[cfg(feature = "measure")]
 mod walk;
 
@@ -421,6 +422,15 @@ impl Around for Launch {
                 shell.update(cx, |shell, cx| shell.over_focus(round, cx));
                 Task::ready(true)
             }
+            Change::NoKeys(command) => {
+                use zephium_host::settings::SettingChange;
+                let none = SettingChange::Bind {
+                    command: command.to_owned(),
+                    accelerator: None,
+                    replace: None,
+                };
+                settles(profile.settings.ask(none), cx)
+            }
             Change::Window(_)
             | Change::Settings(_)
             | Change::Computer(_)
@@ -720,47 +730,8 @@ impl Desktop {
         if !keys {
             return;
         }
-        // Keep the origin immutable through asynchronous clipboard actions and
-        // a second shortcut that switches the already open panel to history.
         self.0.borrow_mut().launcher = Some(panel.clone());
-        let private = RefCell::new(None::<Panel>);
-        zephium_shell::launcher::install(cx, move |command, cx| {
-            let Some(desktop) = launch.desktop.upgrade() else {
-                return;
-            };
-            let origin = {
-                let Ok(state) = desktop.try_borrow() else {
-                    return;
-                };
-                let Some(session) = &state.session else {
-                    return;
-                };
-                if state.requests.is_closed() {
-                    return;
-                }
-                let active = cx.active_window();
-                session
-                    .windows
-                    .iter()
-                    .find(|w| Some(w.handle) == active)
-                    .or_else(|| session.windows.last())
-                    .filter(|w| w.private)
-                    .map(|w| w.profile)
-            };
-            if !panel.is_open() && !private.borrow().as_ref().is_some_and(Panel::is_open) {
-                private.replace(origin.map(|id| {
-                    let mut around = Launch::new(&Desktop(desktop));
-                    around.private_origin = Some(id);
-                    Panel::new(Rc::new(around), Computer::default())
-                }));
-            }
-            let panel = private.borrow().clone().unwrap_or_else(|| panel.clone());
-            if command == zephium_core::commands::CLIPBOARD {
-                panel.toggle_copied(cx);
-            } else {
-                panel.toggle(cx);
-            }
-        });
+        keys::install(core, launch, panel, cx);
     }
 
     /// Only the first window can consume this, and only once. Frame callbacks

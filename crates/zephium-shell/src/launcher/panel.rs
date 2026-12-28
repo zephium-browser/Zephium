@@ -11,14 +11,14 @@ use std::rc::Rc;
 use futures_util::future::BoxFuture;
 use gpui::{
     point, px, size, AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, DisplayId, Pixels,
-    Subscription, WeakEntity, Window, WindowBounds, WindowKind, WindowOptions,
+    Subscription, Task, WeakEntity, Window, WindowBounds, WindowKind, WindowOptions,
 };
 use gpui_component::Root;
 use zephium_system::Front;
 use zephium_ui::parts::inline::Rope;
 use zephium_ui::tokens::{size as sizes, ActiveLook as _};
 
-use super::{Around, Asked, Computer, Launcher};
+use super::{Around, Asked, Computer, Launcher, To};
 use crate::material::Material;
 
 /// How far down the free part of the screen it begins.
@@ -103,22 +103,26 @@ impl Panel {
         if self.0.shown.borrow().is_some() {
             self.close(true, cx);
         } else {
-            self.open(false, cx);
+            self.open(To::Start, cx);
         }
     }
 
-    /// The same with what was copied. From something else it only turns to it.
-    pub fn toggle_copied(&self, cx: &mut App) {
+    /// Opens it right at this place. From another one it only turns to it,
+    /// and there the same key sends it away.
+    pub fn go(&self, to: To, cx: &mut App) {
+        if to == To::Start {
+            return self.toggle(cx);
+        }
         let shown = self.0.shown.borrow();
         let there = shown.as_ref().map(|s| (s.launcher.clone(), s.window));
         drop(shown);
         let Some((launcher, window)) = there else {
-            return self.open(true, cx);
+            return self.open(to, cx);
         };
         let turned = window.and_then(|window| {
             let turned = window.update(cx, |_, window, cx| {
                 launcher
-                    .update(cx, |launcher, cx| launcher.turn_to_copied(window, cx))
+                    .update(cx, |launcher, cx| launcher.go_to(&to, window, cx))
                     .ok()
             });
             turned.ok().flatten()
@@ -126,6 +130,34 @@ impl Panel {
         if turned != Some(true) {
             self.close(true, cx);
         }
+    }
+
+    /// Puts the person where they were, for something else they asked for.
+    pub fn put_away(&self, cx: &mut App) {
+        self.close(true, cx);
+    }
+
+    /// Opens an app, or brings it forward. Nothing when it isn't there.
+    pub fn open_app(&self, id: &str) -> Option<()> {
+        let installed = self.0.computer.installed.borrow();
+        zephium_system::open_app(installed.iter().find(|app| app.id == id)?);
+        Some(())
+    }
+
+    /// Whether this app is there, once the apps were read.
+    pub fn has_app(&self, id: &str) -> Option<bool> {
+        let installed = self.0.computer.installed.borrow();
+        (!installed.is_empty()).then(|| installed.iter().any(|app| app.id == id))
+    }
+
+    /// The same, after they were read again.
+    pub fn look_for_app(&self, id: &str, cx: &mut App) -> Task<Option<bool>> {
+        let read = self.0.computer.read_again(cx);
+        let (this, id) = (self.clone(), id.to_owned());
+        cx.spawn(async move |_| {
+            read.await;
+            this.has_app(&id)
+        })
     }
 
     /// Everything stops now. What was written here and isn't kept yet comes
@@ -183,7 +215,7 @@ impl Panel {
         self.0.shown.borrow().as_ref()?.window
     }
 
-    fn open(&self, copied: bool, cx: &mut App) {
+    fn open(&self, to: To, cx: &mut App) {
         self.private_clipboard(true, cx);
         let front = Front::now();
         let screen = front.screen().map(DisplayId::new);
@@ -204,9 +236,7 @@ impl Panel {
                 let mut launcher =
                     Launcher::new(state.around.clone(), state.computer.clone(), window, cx);
                 launcher.come(window, cx);
-                if copied {
-                    launcher.turn_to_copied(window, cx);
-                }
+                launcher.go_to(&to, window, cx);
                 launcher
             });
             let asked = this.clone();

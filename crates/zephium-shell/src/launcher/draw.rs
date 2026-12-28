@@ -58,7 +58,7 @@ fn sign_of(what: &What) -> Sign {
             Doing::Place => Sign::Canvas,
             Doing::Search { .. } => Sign::Search,
             Doing::Word(_) | Doing::AskWord => Sign::Star,
-            Doing::Keys => Sign::Keyboard,
+            Doing::Keys(_) | Doing::NoKeys => Sign::Keyboard,
             Doing::Plain => Sign::Answer,
             Doing::Take => Sign::Copy,
             Doing::Follow => Sign::Link,
@@ -265,10 +265,16 @@ impl Launcher {
                 (Sign::Note, "Notes".into(), back)
             } else if self.tasks.is_open() {
                 let back = self.press(cx, |this, window, cx| this.leave_tasks(window, cx));
-                (Sign::Task, "Tasks".into(), back)
+                let name = if self.tasks.is_new() {
+                    "New task"
+                } else {
+                    "Tasks"
+                };
+                (Sign::Task, name.into(), back)
             } else if self.talk.is_some() {
                 let back = self.press(cx, |this, window, cx| this.leave_talk(window, cx));
-                (Sign::Agent, "Answer".into(), back)
+                let name = if self.asks_first() { "Ask" } else { "Answer" };
+                (Sign::Agent, name.into(), back)
             } else {
                 return None;
             };
@@ -338,6 +344,8 @@ impl Launcher {
             What::Command(id) | What::Turn(id, _) => self.stands(i, id, cx),
             _ => None,
         };
+        let key = found.key.as_deref();
+        let key = key.and_then(|key| super::key_of(key, cx));
         let is_command = matches!(found.what, What::Command(_) | What::Turn(..));
         let mind = self.around.mind();
         let own = found
@@ -360,7 +368,7 @@ impl Launcher {
                 _ => found.tag.clone().map(|tag| quiet(tag.into())),
             }
         };
-        if own.is_none() && last.is_none() && stands.is_none() {
+        if own.is_none() && last.is_none() && stands.is_none() && key.is_none() {
             return None;
         }
         // What stands there stays where it is when the row is chosen.
@@ -373,6 +381,7 @@ impl Launcher {
                 .children(own)
                 .children(left)
                 .children(right)
+                .children(key.map(|key| div().text_color(cx.look().ink.tertiary).child(key)))
                 .into_any_element(),
         )
     }
@@ -636,6 +645,9 @@ impl Launcher {
     /// What can be done with any words and with the chosen thing, always in
     /// the same place.
     fn deeds(&self, cx: &mut Context<Self>) -> gpui::Div {
+        if self.gives.is_some() {
+            return self.give_deeds(cx);
+        }
         if self.with.is_some() {
             let back = Do {
                 id: "do-back",
@@ -841,6 +853,8 @@ impl Render for Launcher {
         let nothing_typed = self.typed.trim().is_empty() && !self.is_done();
         let body = if let Some(asks) = self.asks_paste(cx) {
             asks
+        } else if self.gives.is_some() {
+            self.give_page(cx)
         } else if self.copied.level.is_some() && self.with.is_none() {
             self.copied_page(cx)
         } else if self.notes.is_open() && self.with.is_none() {
@@ -858,6 +872,11 @@ impl Render for Launcher {
         };
         sheet(cx)
             .id("launcher")
+            .on_modifiers_changed(cx.listener(
+                |this, event: &gpui::ModifiersChangedEvent, _, cx| {
+                    this.hold(&event.modifiers, cx);
+                },
+            ))
             .child(self.announcer.region())
             .child(line)
             .child(body)

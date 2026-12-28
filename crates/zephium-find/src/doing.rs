@@ -43,8 +43,9 @@ pub enum Doing {
     AskWord,
     /// One of the values a setting can have, and whether it has it.
     Choose(String, bool),
-    /// The key of a command.
-    Keys,
+    /// A key that opens it from any app. It has this one.
+    Keys(Option<String>),
+    NoKeys,
     /// What was copied, without how it looked.
     Plain,
     /// Puts it on the clipboard and nothing more.
@@ -103,6 +104,8 @@ pub struct With<'a> {
     /// Where the words are searched on this site, if it can be.
     pub search: Option<String>,
     pub piece: Option<Piece<'a>>,
+    /// Whether it can have a key of its own, and the one it has.
+    pub keys: Option<Option<String>>,
 }
 
 fn row(does: Doing, name: impl Into<String>, also: &[&str]) -> Thing {
@@ -187,10 +190,21 @@ impl With<'_> {
                 ));
                 all.push(row(Doing::Copy(path.clone()), "Copy its path", &[]));
             }
-            What::Command(_) | What::Turn(..) => {
-                all.push(row(Doing::Keys, "Change its key", &["shortcut", "hotkey"]));
-            }
             _ => {}
+        }
+        if let Some(key) = &self.keys {
+            let also = &["shortcut", "hotkey", "keyboard"];
+            let does = Doing::Keys(key.clone());
+            if let Some(key) = key {
+                all.push(row(does, "Change its key", also).detail(key.clone()));
+                all.push(row(
+                    Doing::NoKeys,
+                    "Take its key away",
+                    &["remove shortcut"],
+                ));
+            } else {
+                all.push(row(does, "Give it a key", also));
+            }
         }
         if of.key.is_some() {
             all.push(match self.word {
@@ -390,6 +404,7 @@ mod tests {
             day: None,
             search: None,
             piece: None,
+            keys: None,
         };
         let rows = with(&note).list("ask about the ferry");
         assert_eq!(rows.len(), 1);

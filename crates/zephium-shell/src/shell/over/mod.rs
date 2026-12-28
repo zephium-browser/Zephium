@@ -104,6 +104,18 @@ impl Shell {
         (page, focus)
     }
 
+    /// Whether this is what is in front of the person here.
+    pub fn over_shows(&self, what: &What) -> bool {
+        let front = self.open_page_id();
+        match what {
+            What::Page(_) => front
+                .and_then(|id| self.page_address(id))
+                .is_some_and(|url| What::Page(url).key() == what.key()),
+            What::Workspace(room) => front.is_none() && self.workspace() == Some(*room),
+            _ => false,
+        }
+    }
+
     /// The address and the title of the page in front.
     pub fn over_page_in_front(&self) -> Option<(String, String)> {
         let id = self.open_page_id()?;
@@ -417,10 +429,6 @@ impl Shell {
             }
             Deed::Settings(group) => {
                 self.show_settings(group, cx);
-                return None;
-            }
-            Deed::Keys(id) => {
-                self.show_keys_of(id, window, cx);
                 return None;
             }
             Deed::Answer(key, name) => {
