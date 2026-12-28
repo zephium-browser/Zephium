@@ -20,13 +20,6 @@
 //! since the row was painted, as [`crate::fast::layers::reuse`] carries a
 //! div's content; a row whose hovers changed is rendered again, alone.
 //!
-//! The layer's content is one part per row (see
-//! [`crate::fast::layers::scene::LayerContent`]), in the order of the rows,
-//! and each row's tiles are hashed once, when it is painted: a frame adding
-//! or changing rows hands the renderer the other rows as they were and
-//! combines the hashes of the tiles they reach. Rows that left the overscan
-//! are dropped a batch at a time (see [`retained_rows`]).
-//!
 //! The list elements call in here from a few hooks:
 //!
 //! - `uniform_list`: [`measure_item`], [`snap_item_offset`],
@@ -47,8 +40,8 @@
 
 use crate::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, ElementId, EntityId, GlobalElementId,
-    Hitbox, HitboxId, PaintIndex, Pixels, Point, PrepaintStateIndex, Rgba, ScaledPixels, Scene,
-    Size, TextStyle, TileCoord, Window,
+    Hitbox, HitboxId, PaintIndex, PathHash, Pixels, Point, PrepaintStateIndex, Rgba, ScaledPixels,
+    Scene, Size, TextStyle, Window,
     fast::{
         dependencies::{DependencyRecording, RenderDependencies, StateVersion},
         layers::{
@@ -58,7 +51,7 @@ use crate::{
             record::LayerRecord,
             reuse,
             scene::{LayerContent, LayerPart, move_primitive},
-            tiles::{combine_tile_hashes, dirty_tiles, part_tile_hashes},
+            tiles::{part_bounds, part_tile_hashes},
         },
     },
     point, px,
@@ -115,11 +108,13 @@ pub(crate) struct LayerRows {
     /// What the frame being drawn does with the list's rows, from its
     /// prepaint to its paint.
     frame: Option<RowsFrame>,
-    /// Whether the frame being drawn composites a `list`'s layer though the
+    /// Whether the frame being drawn composites a list's layer though the
     /// view holding the list renders again, handing it a row renderer that
     /// may render any row otherwise: the list renders the rows it shows
     /// again, and the rows the layer holds besides are rendered again before
-    /// they show (see [`Row::suspect`]).
+    /// they show (see [`Row::suspect`]). A uniform list keeps a row it
+    /// renders again as the layer holds it when the row is the same view
+    /// as before, which nothing changed (see [`keep_view_rows`]).
     pub(crate) rerendered: bool,
     /// How many items a `list` had when it was last laid out, and whether
     /// it has as many in the frame being drawn.
@@ -144,6 +139,15 @@ impl LayerRows {
     /// were (see [`LayerRows::added_since_repaint`]).
     fn due_for_repaint(&self, needed: &Range<usize>) -> bool {
         self.added_since_repaint > needed.len().max(1) * REPAINT_AFTER_ADDED
+    }
+
+    /// Whether the layer holds a uniform list's rows, each of which is a
+    /// view: one its view, rendering again, renders as the same view is
+    /// kept as it is (see [`keep_view_rows`]).
+    pub(crate) fn rows_are_views(&self) -> bool {
+        !self.repaints_shown_rows
+            && !self.rows.is_empty()
+            && self.rows.values().all(|row| row.root_view.is_some())
     }
 
     /// The rows the layer holds.
@@ -238,15 +242,6 @@ struct Row {
     slot: Bounds<ScaledPixels>,
     /// What painting the row drew, in content space.
     part: LayerPart,
-    /// The hash of what the row draws over each tile it reaches.
-    tile_hashes: Vec<(TileCoord, u64)>,
-    /// What the row drew that its tiles cannot hold, in content space, in
-    /// drawing order: its paths and what it drew over them
-    /// (`fast::layers::overlay`), drawn over the tiles.
-    overlay: Rc<[Primitive]>,
-    /// Everything the row drew, the overlay included, when it has one: what
-    /// drawing the row into the frame draws.
-    whole: Option<Rc<Scene>>,
     /// The layer's translation when the row was painted: its hitboxes, and
     /// the positions its closures and element states hold, are window
     /// positions at it.
@@ -277,6 +272,10 @@ struct Row {
     /// The views drawn in the row, which it is rendered again for when one
     /// is notified.
     views: Rc<[EntityId]>,
+    /// The view the row is, when the element the list rendered for it is a
+    /// view: rendered as that view again, and with nothing it read changed,
+    /// it draws as it did (see [`keep_view_rows`]).
+    root_view: Option<EntityId>,
     /// Whether the row was held, but not rendered, through a frame its
     /// list's view rendered again in (see [`LayerRows::rerendered`]): it is
     /// rendered again before it shows.
@@ -340,6 +339,20 @@ struct RowsFrame {
     /// The rows the layer holds that read something that changed since
     /// they were rendered. See [`changed_rows`].
     changed: BTreeSet<usize>,
+    /// The rows of `stale` rendered again only because the view holding the
+    /// list rendered again since they were: each is kept as the layer holds
+    /// it if it is rendered as the view it was. See [`keep_view_rows`].
+    checked: BTreeSet<usize>,
+    /// The rows of `checked` kept as the layer holds them.
+    kept: BTreeSet<usize>,
+    /// The view each row rendered for the layer this frame is, if it is one.
+    root_views: BTreeMap<usize, EntityId>,
+    /// What the row renderer wrote and notified rendering the rows, if a
+    /// uniform list's: the rows read it after it did. See [`render_rows`].
+    rendering: Option<Rendering>,
+    /// What the row renderer read, once the rows are prepainted. See
+    /// [`LayerRecord::handing`].
+    handing: RenderDependencies,
     /// The rows the list shows this frame.
     visible: Range<usize>,
     /// The rows the list showed last frame and no longer does, whose
@@ -396,6 +409,17 @@ struct RowsFrame {
     paint: Option<PaintState>,
 }
 
+/// What a uniform list's row renderer wrote and notified as it rendered the
+/// rows a frame renders into the list's layer, before the rows read it.
+struct Rendering {
+    /// The writes it made.
+    writes: (u64, u64),
+    /// The entity update generation once it was done.
+    updates: u64,
+    /// Where what it read lies in the log of the entities read.
+    reads: Range<usize>,
+}
+
 /// A row laid out outside any row's prepaint: where in the recording of the
 /// layout keys the rows claim the keys laying it out claimed lie, and where
 /// in the log of the entities read what it read does.
@@ -434,14 +458,6 @@ struct RowPrepaint {
 
 /// A list's rows being painted.
 struct PaintState {
-    /// The opaque colour under the viewport, if there is one; the rows are
-    /// painted into the frame otherwise.
-    background: Option<Rgba>,
-    /// Whether rows are painted into the layer's scene, which the frame's is
-    /// then swapped out for.
-    swapped: bool,
-    /// The frame's scene, swapped out for the layer's.
-    scene: Scene,
     /// Where the rows' paint records begin in the frame, those carried
     /// included.
     records_start: PaintIndex,
@@ -457,8 +473,7 @@ struct PaintState {
 /// What painting a row into the layer drew and added to the frame.
 struct RowPaint {
     row: usize,
-    /// The row's operations in the layer's scene.
-    operations: Range<usize>,
+    operations: Vec<PaintOperation>,
     paint: Range<PaintIndex>,
     hovers: Vec<(HitboxId, bool)>,
     /// Where in the log of the entities read what painting the row read
@@ -608,12 +623,16 @@ fn retained_rows(held: &BTreeSet<usize>, needed: &Range<usize>) -> Range<usize> 
 struct RowSort {
     /// The rows rendered again (see [`RowsFrame::stale`]).
     stale: BTreeSet<usize>,
+    /// The rows of `stale` rendered again only to be checked (see
+    /// [`RowsFrame::checked`]).
+    checked: BTreeSet<usize>,
     /// The rows not rendered: those the layer keeps, or, painted afresh,
     /// those leaving the viewport.
     unrendered: BTreeSet<usize>,
     leaving: BTreeSet<usize>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sort_rows(
     window: &Window,
     layer: &crate::fast::layers::Layer,
@@ -622,6 +641,7 @@ fn sort_rows(
     viewport: Bounds<Pixels>,
     visible: &Range<usize>,
     changed: &BTreeSet<usize>,
+    rerendered: bool,
 ) -> RowSort {
     let rows = &layer.rows;
     // A row the layer holds without element states has none to drop.
@@ -636,6 +656,7 @@ fn sort_rows(
     match mode {
         Mode::Repaint => RowSort {
             stale: BTreeSet::new(),
+            checked: BTreeSet::new(),
             unrendered: leaving.clone(),
             leaving,
         },
@@ -644,10 +665,25 @@ fn sort_rows(
             // checked again before it shows.
             let mut stale = stale_rows(window, layer, translation, viewport);
             stale.retain(|row| visible.contains(row) && !leaving.contains(row));
+            // A row the view holding the list may hand otherwise since it
+            // was rendered, shown, is rendered again: as the view it was, and
+            // nothing else about it changed, it is kept after all.
+            let checked = rows
+                .rows
+                .range(visible.clone())
+                .filter(|(ix, row)| {
+                    (row.suspect || rerendered)
+                        && !row.dropped
+                        && row.root_view.is_some()
+                        && !stale.contains(ix)
+                        && !changed.contains(ix)
+                })
+                .map(|(ix, _)| *ix)
+                .collect();
             stale.extend(
                 rows.rows
                     .range(visible.clone())
-                    .filter(|(_, row)| row.dropped || row.suspect)
+                    .filter(|(_, row)| row.dropped || row.suspect || rerendered)
                     .map(|(ix, _)| *ix),
             );
             // A row whose reads changed is rendered again wherever it lies,
@@ -663,6 +699,7 @@ fn sort_rows(
                 .collect();
             RowSort {
                 stale,
+                checked,
                 unrendered,
                 leaving,
             }
@@ -902,8 +939,10 @@ pub(crate) fn begin_uniform_list(
     };
 
     let translation = paint::translation(window, scroll_offset);
+    let rerendered = window.fast_layers.layers[id].rows.rerendered;
     let RowSort {
         stale,
+        checked,
         unrendered,
         leaving,
     } = sort_rows(
@@ -914,6 +953,7 @@ pub(crate) fn begin_uniform_list(
         viewport,
         visible,
         &changed,
+        rerendered,
     );
     let needed = match mode {
         Mode::Extend => grown_rows(
@@ -969,6 +1009,11 @@ pub(crate) fn begin_uniform_list(
         retain,
         stale,
         changed,
+        checked,
+        kept: BTreeSet::new(),
+        root_views: BTreeMap::new(),
+        rendering: None,
+        handing: RenderDependencies::default(),
         visible: visible.clone(),
         leaving,
         carried,
@@ -998,7 +1043,10 @@ pub(crate) fn begin_uniform_list(
     paint::layer_mut(window, id).rows.frame = Some(frame);
     if mode == Mode::Extend {
         keep_reads(window, cx, id);
-        carry_prepaint_rows(window, id);
+        let carried = frame_mut(window, id)
+            .map(|frame| frame.carried.clone())
+            .unwrap_or_default();
+        carry_prepaint_rows(window, id, &carried);
     }
     Rows(Some(plan))
 }
@@ -1037,9 +1085,11 @@ fn keep_reads(window: &mut Window, cx: &mut App, id: &GlobalElementId) {
         return;
     };
     cx.replay_dependencies(&record.dependencies);
-    // What the rows read, and the views drawn in them, told apart from what
-    // the list does: the rows keep it themselves.
+    // What the rows read, the views drawn in them and what the row renderer
+    // read, told apart from what the list does: the rows and the record's
+    // `handing` keep it themselves.
     let start = reads_len();
+    cx.replay_dependencies(&record.handing);
     cx.entities.extend_accessed_recorded(record.views.iter());
     for row in window.fast_layers.layers[id].rows.rows.values() {
         cx.replay_dependencies(&row.dependencies);
@@ -1099,27 +1149,44 @@ fn changed_rows(window: &Window, cx: &App, id: &GlobalElementId) -> BTreeSet<usi
         return BTreeSet::new();
     };
     let source = window.fast_layers.scrolls.source(id);
-    let owner_writes = invalidate::owner_view(window)
-        .and_then(|owner| window.retained_state.render_writes.get(&owner))
-        .filter(|writes| !writes.is_empty());
+    let owner_writes = owner_render_writes(window);
     layer
         .rows
         .rows
         .iter()
-        .filter(|(_, row)| {
-            let masked;
-            let dependencies = match owner_writes {
-                Some(writes) => {
-                    masked = row.dependencies.with_own_writes(writes.start, writes.end);
-                    &masked
-                }
-                None => &row.dependencies,
-            };
-            invalidate::changed(window, cx, dependencies, source.as_ref())
-                || invalidate::views_notified(window, &row.views)
-        })
+        .filter(|(_, row)| row_changed(window, cx, row, source.as_ref(), owner_writes.as_ref()))
         .map(|(ix, _)| *ix)
         .collect()
+}
+
+/// What the `render` of the view holding the list being drawn wrote this
+/// frame, if anything. See [`changed_rows`].
+fn owner_render_writes(window: &Window) -> Option<Range<u64>> {
+    invalidate::owner_view(window)
+        .and_then(|owner| window.retained_state.render_writes.get(&owner))
+        .filter(|writes| !writes.is_empty())
+        .cloned()
+}
+
+/// Whether `row` read something that changed since it was rendered, but for
+/// `owner_writes`, or a view drawn in it was notified. See [`changed_rows`].
+fn row_changed(
+    window: &Window,
+    cx: &App,
+    row: &Row,
+    source: Option<&invalidate::ScrollSource>,
+    owner_writes: Option<&Range<u64>>,
+) -> bool {
+    let masked;
+    let dependencies = match owner_writes {
+        Some(writes) => {
+            masked = row.dependencies.with_own_writes(writes.start, writes.end);
+            &masked
+        }
+        None => &row.dependencies,
+    };
+    invalidate::row_changed(window, cx, dependencies, source)
+        || invalidate::views_notified(window, &row.views)
 }
 
 /// Whether the view `view` is drawn in a row the layer of the list `id`
@@ -1135,10 +1202,10 @@ pub(crate) fn held_row_view(window: &Window, id: &GlobalElementId, view: EntityI
     })
 }
 
-/// Carries into the frame being drawn the prepaint records of the rows the
-/// layer of the list `id` keeps this frame, where prepainting them would add
-/// them, their hitboxes moved by the scroll since each was painted.
-fn carry_prepaint_rows(window: &mut Window, id: &GlobalElementId) {
+/// Carries into the frame being drawn the prepaint records of `carried`,
+/// rows the layer of the list `id` keeps this frame, where prepainting them
+/// would add them, their hitboxes moved by the scroll since each was painted.
+fn carry_prepaint_rows(window: &mut Window, id: &GlobalElementId, carried: &[usize]) {
     let scale_factor = window.scale_factor();
     let Some(layer) = window.fast_layers.layers.get_mut(id) else {
         return;
@@ -1146,14 +1213,30 @@ fn carry_prepaint_rows(window: &mut Window, id: &GlobalElementId) {
     let Some(frame) = layer.rows.frame.as_ref() else {
         return;
     };
-    let carried = frame.carried.clone();
     let leaving = frame.leaving.clone();
     let (translation, viewport) = (frame.translation, frame.viewport);
     // A tooltip shows where its element was when it was requested; a scroll
     // hides tooltips (spec §7, rule 5).
     let tooltips = layer.rows.last_translation == Some(translation);
+    if window.retained_state.retryable_splice && !carried.is_empty() {
+        let sources: Vec<_> = carried
+            .iter()
+            .filter_map(|ix| Some((*ix, layer.rows.rows.get(ix)?.prepaint.clone())))
+            .collect();
+        window.retained_state.splice_layer_undo.push((
+            id.clone(),
+            Box::new(move |layer| {
+                for (ix, source) in sources {
+                    if let Some(row) = layer.rows.rows.get_mut(&ix) {
+                        row.prepaint = source;
+                    }
+                }
+                layer.rows.frame = None;
+            }),
+        ));
+    }
     let mut rows = mem::take(&mut layer.rows.rows);
-    for ix in &carried {
+    for ix in carried {
         let Some(row) = rows.get_mut(ix) else {
             continue;
         };
@@ -1261,20 +1344,154 @@ fn marker(id: &GlobalElementId, frame: &RowsFrame) -> Painting {
 
 /// Renders the rows a uniform list renders this frame with `render`: those
 /// it shows, `visible`, on today's path, and the rows its layer lacks
-/// otherwise, in order.
+/// otherwise, in order, but for the rows it keeps as its layer holds them
+/// after all (see [`keep_view_rows`]), which `rows` then leaves out.
 pub(crate) fn render_rows(
-    rows: &Rows,
+    rows: &mut Rows,
     visible: Range<usize>,
-    mut render: impl FnMut(Range<usize>) -> SmallVec<[AnyElement; 64]>,
+    window: &mut Window,
+    cx: &mut App,
+    mut render: impl FnMut(Range<usize>, &mut Window, &mut App) -> SmallVec<[AnyElement; 64]>,
 ) -> SmallVec<[AnyElement; 64]> {
-    let Some(plan) = &rows.0 else {
-        return render(visible);
+    let Some(plan) = &mut rows.0 else {
+        return render(visible, window, cx);
     };
+    let writes_start = crate::fast::dependencies::write_generation_now();
+    let reads_start = reads_len();
     let mut items = SmallVec::new();
     for run in &plan.render {
-        items.extend(render(run.clone()));
+        items.extend(render(run.clone(), window, cx));
     }
+    let rendering = Rendering {
+        writes: (
+            writes_start,
+            crate::fast::dependencies::write_generation_now(),
+        ),
+        updates: cx.entities.access_log.update_generation(),
+        reads: reads_start..reads_len(),
+    };
+    if let Some(frame) = window
+        .fast_layers
+        .painting
+        .as_ref()
+        .map(|painting| painting.id.clone())
+        .and_then(|id| frame_mut(window, &id))
+    {
+        frame.rendering = Some(rendering);
+    }
+    keep_view_rows(window, cx, plan, &mut items);
     items
+}
+
+/// The view `item`, a row a list rendered, is, if it is one.
+fn root_view(item: &AnyElement) -> Option<EntityId> {
+    match item.0.fast_element_id()? {
+        ElementId::View(view) => Some(view),
+        _ => None,
+    }
+}
+
+/// Notes the view each row of `items`, which a uniform list rendered for
+/// its layer as `plan` lists them, is, and keeps as the layer holds it each
+/// row of [`RowsFrame::checked`] rendered as the same view as before: the
+/// row is dropped from `items` and `plan`, and its records are carried, as
+/// those of a row the frame keeps.
+///
+/// A view draws what it read, wherever it is drawn: the view holding the
+/// list, rendered again, may hand the list another row renderer, but one
+/// that renders a row as the view it rendered it as before, which was not
+/// notified and read nothing that changed since, renders the row as it was.
+/// Rendering it again would build the view again, as views drawn inside a
+/// layer's content keep no retained record of their own (see
+/// [`paint::inside_layer`]). What the row read is checked after the row
+/// renderer ran, which may have written it: a list handing each of its rows'
+/// views what it draws, and notifying the one whose row changed, renders
+/// that row alone.
+fn keep_view_rows(
+    window: &mut Window,
+    cx: &mut App,
+    plan: &mut RowPlan,
+    items: &mut SmallVec<[AnyElement; 64]>,
+) {
+    let Some(id) = window.fast_layers.painting.as_ref().map(|p| p.id.clone()) else {
+        return;
+    };
+    let order: Vec<usize> = plan.render.iter().flat_map(|run| run.clone()).collect();
+    if order.len() != items.len() {
+        // A row renderer handing more or fewer rows than asked: the list
+        // pairs them with rows as they come.
+        return;
+    }
+    let roots: Vec<Option<EntityId>> = items.iter().map(root_view).collect();
+    let Some(layer) = window.fast_layers.layers.get(&id) else {
+        return;
+    };
+    let Some(frame) = layer.rows.frame.as_ref() else {
+        return;
+    };
+    let kept: BTreeSet<usize> = if frame.checked.is_empty() {
+        BTreeSet::new()
+    } else {
+        // What the view holding the list wrote as it rendered is a change
+        // here: a row kept is not rendered again before it shows.
+        let source = window.fast_layers.scrolls.source(&id);
+        order
+            .iter()
+            .zip(&roots)
+            .filter(|(ix, root)| {
+                frame.checked.contains(ix)
+                    && root.is_some()
+                    && layer.rows.rows.get(ix).is_some_and(|row| {
+                        row.root_view == **root
+                            && !row_changed(window, cx, row, source.as_ref(), None)
+                    })
+            })
+            .map(|(ix, _)| *ix)
+            .collect()
+    };
+    if !frame.checked.is_empty() && kept.len() == frame.checked.len() {
+        // Every row it shows came out as it was.
+        policy::note_unchanged_repaint(window, &id);
+    }
+    let Some(frame) = frame_mut(window, &id) else {
+        return;
+    };
+    frame.root_views.extend(
+        order
+            .iter()
+            .zip(&roots)
+            .filter_map(|(ix, root)| Some((*ix, (*root)?))),
+    );
+    if kept.is_empty() {
+        return;
+    }
+    *items = mem::take(items)
+        .into_iter()
+        .zip(&order)
+        .filter(|(_, ix)| !kept.contains(ix))
+        .map(|(item, _)| item)
+        .collect();
+    plan.render = runs(order.iter().copied().filter(|ix| !kept.contains(ix)));
+    frame.slots.retain(|ix, _| !kept.contains(ix));
+    frame.order = frame.slots.keys().copied().collect();
+    frame.stale.retain(|ix| !kept.contains(ix));
+    frame.carried.extend(kept.iter().copied());
+    frame.carried.sort_unstable();
+    frame.kept = kept.clone();
+    let kept: Vec<usize> = kept.into_iter().collect();
+    carry_prepaint_rows(window, &id, &kept);
+}
+
+/// `rows`, in order, as runs of consecutive rows.
+fn runs(rows: impl Iterator<Item = usize>) -> Vec<Range<usize>> {
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for row in rows {
+        match runs.last_mut() {
+            Some(run) if run.end == row => run.end += 1,
+            _ => runs.push(row..row + 1),
+        }
+    }
+    runs
 }
 
 /// The indices of the rows [`render_rows`] rendered, in order.
@@ -1611,6 +1828,13 @@ fn finish_prepaint(window: &mut Window, cx: &mut App, id: &GlobalElementId) {
             .chain(frame.row_layouts.iter().map(|layout| layout.reads.clone()))
             .collect();
         excluded.push(frame.replayed.clone());
+        // What the row renderer read is kept apart (see
+        // [`LayerRecord::handing`]).
+        let rendering_reads = frame
+            .rendering
+            .as_ref()
+            .map(|rendering| rendering.reads.clone());
+        excluded.extend(rendering_reads.clone());
         let rest = outside_spans(frame.reads_start..reads_len(), excluded);
         let owner = invalidate::owner_view(window);
         for prepaint in &mut row_reads {
@@ -1618,11 +1842,19 @@ fn finish_prepaint(window: &mut Window, cx: &mut App, id: &GlobalElementId) {
             prepaint.entities = without(entities, owner);
         }
         let rest = without(cx.entities_read_in(rest), owner);
+        let handing = match rendering_reads {
+            Some(reads) => without(cx.entities_read_in([reads]), owner),
+            None => Rc::from([]),
+        };
         let all = cx.finish_recording_dependencies(recording).all;
+        // The rest of what the list read, its states included, is in
+        // `dependencies`: replayed with them, it would count twice.
+        let handing = without_owner(window, all.entities_only(handing));
         let dependencies = without_owner(window, all.with_entities(rest));
         if let Some(frame) = frame_mut(window, id) {
             frame.dependencies = dependencies;
             frame.row_prepaints = row_reads;
+            frame.handing = handing;
         }
     }
 }
@@ -1636,9 +1868,8 @@ fn drawn_alike(a: &Row, b: &Row) -> bool {
             ScaledPixels(-row.slot.origin.y.0),
         );
         let operations: Vec<PaintOperation> = row
-            .whole_part()
-            .scene
-            .paint_operations
+            .part
+            .operations()
             .iter()
             .map(|operation| match operation {
                 PaintOperation::Primitive(primitive) => {
@@ -1659,22 +1890,7 @@ fn drawn_alike(a: &Row, b: &Row) -> bool {
         let (tiles, _) = part_tile_hashes(&operations, paint::TILE_SIZE);
         tiles.first().map_or(0, |(_, hash)| *hash)
     }
-    a.part.scene.paint_operations.len() == b.part.scene.paint_operations.len()
-        && a.overlay.len() == b.overlay.len()
-        && hash(a) == hash(b)
-}
-
-impl Row {
-    /// The part drawing everything the row drew, overlay included.
-    fn whole_part(&self) -> LayerPart {
-        match &self.whole {
-            Some(whole) => LayerPart {
-                bounds: None,
-                scene: whole.clone(),
-            },
-            None => self.part.clone(),
-        }
-    }
+    a.part.operations().len() == b.part.operations().len() && hash(a) == hash(b)
 }
 
 /// The parts of `range` outside every one of `spans`.
@@ -1723,15 +1939,35 @@ fn frame_mut<'a>(window: &'a mut Window, id: &GlobalElementId) -> Option<&'a mut
         .and_then(|layer| layer.rows.frame.as_mut())
 }
 
+fn list_id_tail(version: &StateVersion) -> ElementId {
+    ElementId::NamedInteger(LIST_ID_NAME.into(), version.id() as u64)
+}
+
 /// The id a `list` whose state `version` counts changes of has: the id of
 /// the elements around it, and its state.
 fn list_id(window: &Window, version: &StateVersion) -> GlobalElementId {
     let mut path: Vec<ElementId> = window.element_id_stack.to_vec();
-    path.push(ElementId::NamedInteger(
-        LIST_ID_NAME.into(),
-        version.id() as u64,
-    ));
+    path.push(list_id_tail(version));
     GlobalElementId::new(&path)
+}
+
+/// The standalone placement hash captured when a list's wheel listener is
+/// painted, or `None` when painted inside an enclosing scroll layer.
+pub(crate) fn wheel_placement(window: &Window) -> Option<PathHash> {
+    (COMPILED && !paint::inside_layer(window)).then(|| window.element_id_stack.hash())
+}
+
+/// Notes a wheel scroll of the list whose state `version` counts changes of,
+/// using the placement captured by its wheel listener.
+pub(crate) fn note_wheel(
+    window: &mut Window,
+    version: &StateVersion,
+    wheel: &crate::fast::page_wheel::ListWheelScroll,
+    view: EntityId,
+) {
+    let parent = wheel.placement();
+    let placement = parent.map(|parent| parent.extend(&list_id_tail(version)));
+    invalidate::note_list_scrolled(window, version, placement, view);
 }
 
 /// What the ids of the elements and views inside the scroll container `id`
@@ -1780,10 +2016,19 @@ pub(crate) fn begin_list(
     state: &crate::StateInner,
     bounds: Bounds<Pixels>,
 ) {
-    if !COMPILED || !LIST_LAYERS || paint::inside_layer(window) || !list_layers_active(window, cx) {
+    if !COMPILED {
         return;
     }
     let version = state.version.clone();
+    if paint::inside_layer(window) {
+        let id = list_id(window, &version);
+        crate::fast::dependencies::note_state_read(cx, &version);
+        invalidate::forget_list(window, &id);
+        return;
+    }
+    if !LIST_LAYERS || !list_layers_active(window, cx) {
+        return;
+    }
     let id = list_id(window, &version);
     let viewport = window.content_mask().bounds.intersect(&bounds);
     let scroll_top = state.scroll_top(&state.logical_scroll_top());
@@ -1819,6 +2064,11 @@ pub(crate) fn begin_list(
         retain: 0..0,
         stale: BTreeSet::new(),
         changed: BTreeSet::new(),
+        checked: BTreeSet::new(),
+        kept: BTreeSet::new(),
+        root_views: BTreeMap::new(),
+        rendering: None,
+        handing: RenderDependencies::default(),
         visible: 0..0,
         leaving: BTreeSet::new(),
         carried: Vec::new(),
@@ -1853,6 +2103,53 @@ pub(crate) fn begin_list(
     layer.rows.frame = Some(RowsFrame { changed, ..frame });
     if mode == Mode::Extend {
         keep_reads(window, cx, &id);
+    }
+}
+
+/// Whether a change of a list's scroll anchor comes from a continuous scroll
+/// (which counts toward promoting the list to a scroll layer) or a one-off
+/// jump or layout adjustment (which does not).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Scroll {
+    Continuous,
+    Jump,
+}
+
+/// Notes a list scroll anchor update before `state.scroll_anchor` is replaced.
+/// Continuous scrolls clamp the old and new positions against known item
+/// heights, as the wheel listener does, and report a scroll when the clamped
+/// position moves; jumps do not count toward scroll layer promotion.
+pub(crate) fn note_scroll_anchor(
+    state: &crate::StateInner,
+    position: Option<crate::ListOffset>,
+    kind: Scroll,
+) {
+    if kind != Scroll::Continuous {
+        return;
+    }
+    let old_y = state.scroll_top(&state.logical_scroll_top());
+    let new_offset = position.unwrap_or_else(|| match state.alignment {
+        crate::ListAlignment::Top => crate::ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        },
+        crate::ListAlignment::Bottom => crate::ListOffset {
+            item_ix: state.items.summary().count,
+            offset_in_item: px(0.),
+        },
+    });
+    let new_y = state.scroll_top(&new_offset);
+    let clamp = |y: Pixels| match state.last_layout_bounds {
+        Some(bounds) => {
+            let padding = state.last_padding.unwrap_or_default();
+            let content_height = state.items.summary().height + padding.top + padding.bottom;
+            let scroll_max = (content_height - bounds.size.height).max(px(0.));
+            y.clamp(px(0.), scroll_max)
+        }
+        None => y.max(px(0.)),
+    };
+    if clamp(old_y) != clamp(new_y) {
+        invalidate::note_list_continuous_scroll(&state.version);
     }
 }
 
@@ -2257,6 +2554,7 @@ pub(crate) fn end_list(
         viewport,
         &visible,
         &changed,
+        false,
     );
     let layer = &mut window.fast_layers.layers.get_mut(&id).unwrap().rows;
     let due_for_repaint = layer.due_for_repaint(&needed);
@@ -2335,7 +2633,10 @@ pub(crate) fn end_list(
     if let Some(painting) = window.fast_layers.painting.as_mut() {
         painting.painted_region = painted_region;
     }
-    carry_prepaint_rows(window, &id);
+    let carried = frame_mut(window, &id)
+        .map(|frame| frame.carried.clone())
+        .unwrap_or_default();
+    carry_prepaint_rows(window, &id, &carried);
 
     let mut extra = Vec::with_capacity(to_prepaint.len());
     let mut unplaced = Vec::new();
@@ -2525,33 +2826,26 @@ pub(crate) fn begin_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Gl
     if frame.paint.is_some() {
         return;
     }
+    let mut marker = marker(id, frame);
     let region = rows_region(frame);
     let has_rows = !frame.slots.is_empty();
-    let background = if has_rows {
-        Some(replayed_background(window))
-    } else {
-        None
-    };
     let mut state = PaintState {
-        background,
-        swapped: background.is_some(),
-        scene: Scene::default(),
         records_start: window.paint_index(),
         recording: None,
         reads_start: 0,
         current: None,
         spans: Vec::new(),
     };
-    if state.swapped {
+    if has_rows {
+        marker.scene.fast_purpose = crate::fast::scene::ScenePurpose::RowRecording;
         window
             .content_mask_stack
             .push(ContentMask { bounds: region });
-        mem::swap(&mut window.next_frame.scene, &mut state.scene);
+        mem::swap(&mut window.next_frame.scene, &mut marker.scene);
         state.recording = Some(cx.begin_recording_dependencies());
         state.reads_start = reads_len();
     }
     let frame = frame_mut(window, id).unwrap();
-    let marker = marker(id, frame);
     frame.paint = Some(state);
     window.fast_layers.painting = Some(marker);
     carry_paint_rows(window, id);
@@ -2617,7 +2911,6 @@ pub(crate) fn paint_row(
         // A row of a list nested in a row being painted.
         return f(window, cx);
     }
-    let swapped = paint.swapped;
     let row = match ix {
         Some(row) => row,
         None => {
@@ -2633,21 +2926,25 @@ pub(crate) fn paint_row(
             // The layer keeps the row as it is.
             return;
         }
-        if !swapped {
+        if frame.slots.is_empty() {
             return f(window, cx);
         }
         // Into the frame, around the layer's scene and painted region.
         let region = window.content_mask_stack.pop();
-        swap_scenes(window, &id);
+        swap_scenes(window);
         f(window, cx);
-        swap_scenes(window, &id);
+        swap_scenes(window);
         window.content_mask_stack.extend(region);
         return;
     }
-    if !swapped {
-        return f(window, cx);
+    let outer = mem::take(&mut window.next_frame.scene.paint_operations);
+    if let Some(previous) = held.get(&row) {
+        window
+            .next_frame
+            .scene
+            .paint_operations
+            .reserve_exact(previous.part.operations().len());
     }
-    let start = window.next_frame.scene.paint_operations.len();
     window.take_hover_reads();
     let hovers_start = window.retained_state.hover_dependencies.len();
     let paint_start = window.paint_index();
@@ -2659,13 +2956,13 @@ pub(crate) fn paint_row(
     }
     set_current_row(window, &id, None);
     let paint_end = window.paint_index();
-    let end = window.next_frame.scene.paint_operations.len();
+    let operations = mem::replace(&mut window.next_frame.scene.paint_operations, outer);
     window.take_hover_reads();
     let hovers = window.retained_state.hover_dependencies[hovers_start..].to_vec();
     if let Some(paint) = frame_mut(window, &id).and_then(|frame| frame.paint.as_mut()) {
         paint.spans.push(RowPaint {
             row,
-            operations: start..end,
+            operations,
             paint: paint_start..paint_end,
             hovers,
             reads: reads_start..reads_len(),
@@ -2677,18 +2974,33 @@ pub(crate) fn paint_row(
     }
 }
 
-fn swap_scenes(window: &mut Window, id: &GlobalElementId) {
-    let Some(layer) = window.fast_layers.layers.get_mut(id) else {
-        return;
-    };
-    if let Some(paint) = layer
-        .rows
-        .frame
-        .as_mut()
-        .and_then(|frame| frame.paint.as_mut())
-    {
-        mem::swap(&mut window.next_frame.scene, &mut paint.scene);
+/// What the row renderer of a list whose layer a frame composited read, as
+/// of that frame: what it read before, `old`, and in the frame, `now`, up to
+/// date as `now` is. The frame found `old` unchanged, or rendered the rows
+/// shown again for it, and marked the rows held besides to be before they
+/// show.
+fn handed_since(old: &RenderDependencies, now: &RenderDependencies) -> RenderDependencies {
+    RenderDependencies {
+        entities: crate::fast::dependencies::merge_sorted(&old.entities, &now.entities),
+        ..now.clone()
     }
+}
+
+/// Marks `row`, which the layer holds at `ix` and `frame` kept, rendered
+/// again before it shows when the view holding the list rendered again,
+/// `rerendered`: unless the frame rendered it as the view it was (see
+/// [`keep_view_rows`]), which is as it shows.
+fn note_suspect(row: &mut Row, ix: usize, rerendered: bool, frame: &RowsFrame) {
+    if frame.kept.contains(&ix) {
+        row.suspect = false;
+    } else {
+        row.suspect |= rerendered;
+    }
+}
+
+fn swap_scenes(window: &mut Window) {
+    let painting = window.fast_layers.painting.as_mut().unwrap();
+    mem::swap(&mut window.next_frame.scene, &mut painting.scene);
 }
 
 fn set_current_row(window: &mut Window, id: &GlobalElementId, row: Option<usize>) {
@@ -2718,21 +3030,34 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
     let Some(mut paint) = frame.paint.take() else {
         return;
     };
+    let records = paint.records_start..window.paint_index();
+    let mut rendered_operations = if paint.recording.is_some() {
+        let count = window.next_frame.scene.paint_operations.len();
+        swap_scenes(window);
+        window.content_mask_stack.pop();
+        count
+    } else {
+        0
+    };
     window.fast_layers.painting = None;
-    let records = paint.records_start.clone()..window.paint_index();
     if frame.slots.is_empty() {
         match frame.mode {
             Mode::Extend => {
                 let layer = window.fast_layers.layers.get_mut(id).unwrap();
                 if layer.rows.rows.len() == frame.carried.len() {
                     // Nothing new: the layer's content stands.
+                    let rerendered = layer.rows.rerendered;
+                    for (ix, row) in &mut layer.rows.rows {
+                        note_suspect(row, *ix, rerendered, &frame);
+                    }
+                    if let Some(record) = layer.record.as_mut() {
+                        record.handing = handed_since(&record.handing, &frame.handing);
+                    }
                     count_extended_frame(0);
                     finish_records(window, id, &frame, records);
                     paint::composite_at(window, id, frame.translation);
                     return;
                 }
-                // Rows are dropped: the content changes.
-                paint.background = Some(replayed_background(window));
             }
             // No row to paint: the layer holds nothing.
             Mode::Repaint => {
@@ -2744,30 +3069,6 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
             }
         }
     }
-    let Some(background) = paint.background else {
-        // The rows were painted into the frame: so is what the layer held.
-        let layer = window.fast_layers.layers.get_mut(id).unwrap();
-        if let Some(record) = layer.record.take()
-            && frame.mode == Mode::Extend
-        {
-            let carried: BTreeSet<usize> = frame.carried.iter().copied().collect();
-            let kept: Vec<Rc<Scene>> = layer
-                .rows
-                .rows
-                .iter()
-                .filter(|(ix, _)| carried.contains(ix))
-                .map(|(_, row)| Row::whole_part(row).scene)
-                .collect();
-            drop(record);
-            for scene in kept {
-                paint::draw_into_frame(window, &scene.paint_operations, frame.translation);
-            }
-        }
-        clear_rows(window, id, &frame);
-        policy::defer_unbaked(window, id);
-        return;
-    };
-
     // What painting each row read is the row's, as what prepainting it read
     // is (see [`finish_prepaint`]).
     let owner = invalidate::owner_view(window);
@@ -2787,13 +3088,7 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
         }
         None => RenderDependencies::default(),
     };
-    if paint.swapped {
-        mem::swap(&mut window.next_frame.scene, &mut paint.scene);
-        window.content_mask_stack.pop();
-    }
     let rendered_rows: Vec<usize> = paint.spans.iter().map(|span| span.row).collect();
-    let rendered_operations = paint.scene.paint_operations.len();
-    let painted = paint.scene;
 
     let scale_factor = window.scale_factor();
     let translation = frame.translation;
@@ -2802,7 +3097,6 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
         ScaledPixels(-translation.y.0),
     );
     let views = invalidate::content_views(window, &frame.prepaint_range);
-    let viewport = window.snapped_content_mask().bounds;
     let mut row_prepaints = mem::take(&mut frame.row_prepaints);
     let row_views: FxHashMap<usize, Rc<[EntityId]>> = row_prepaints
         .iter()
@@ -2832,18 +3126,20 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
                 .iter()
                 .filter(|span| !rows.rows.contains_key(&span.row))
                 .count();
-            let carried: BTreeSet<usize> = frame.carried.iter().copied().collect();
-            rows.rows.retain(|row, _| carried.contains(row));
-            if rows.rerendered {
-                for row in rows.rows.values_mut() {
-                    row.suspect = true;
+            let mut carried = frame.carried.iter().copied().peekable();
+            let rerendered = rows.rerendered;
+            rows.rows.retain(|ix, row| {
+                while carried.peek().is_some_and(|next| next < ix) {
+                    carried.next();
                 }
-            }
+                note_suspect(row, *ix, rerendered, &frame);
+                carried.next_if_eq(ix).is_some()
+            });
             count_extended_frame(for_hover);
         }
     }
-    let mut operations = painted.paint_operations;
     for span in paint.spans {
+        rendered_operations += span.operations.len();
         let Some(slot) = frame.slots.get(&span.row) else {
             continue;
         };
@@ -2852,11 +3148,8 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
             origin: slot.origin + to_content,
             size: slot.size,
         };
-        // Each row's operations are taken, in content space, once.
-        let mut row_operations: Vec<PaintOperation> = operations[span.operations]
-            .iter_mut()
-            .map(|operation| mem::replace(operation, PaintOperation::EndLayer))
-            .collect();
+        let mut row_operations = span.operations;
+        row_operations.shrink_to_fit();
         for operation in &mut row_operations {
             match operation {
                 PaintOperation::Primitive(primitive) => move_primitive(primitive, to_content),
@@ -2865,18 +3158,14 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
                 PaintOperation::FastRoundedClip(clip) => *clip = clip.translated(to_content),
             }
         }
-        let (row_operations, overlay, whole) =
-            match crate::fast::layers::overlay::split(&row_operations) {
-                Some((tiles, overlay)) => {
-                    let mut whole = Scene::default();
-                    whole.paint_operations = row_operations;
-                    (tiles, Rc::from(overlay), Some(Rc::new(whole)))
-                }
-                None => (row_operations, Rc::from([]), None),
-            };
-        let (tile_hashes, reach) = part_tile_hashes(&row_operations, paint::TILE_SIZE);
-        let mut scene = Scene::default();
-        scene.paint_operations = row_operations;
+        let reach = if row_operations
+            .iter()
+            .any(|op| matches!(op, PaintOperation::Primitive(Primitive::Path(_))))
+        {
+            None
+        } else {
+            Some(part_bounds(&row_operations).unwrap_or_default())
+        };
         let (prepaint, hitboxes, layout_keys, layout_states, read, prepaint_writes) =
             match row_prepaints.iter_mut().rev().find(|p| p.row == span.row) {
                 Some(prepainted) => {
@@ -2923,10 +3212,20 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
         // What laying out, prepainting and painting the row wrote is the
         // row's own, as what a view writes as it renders is: a chart's path
         // cache in the row, written as it is drawn, does not change the row.
-        let dependencies = prepaint_writes.iter().chain([&span.writes]).fold(
-            frame.dependencies.entities_only(read),
-            |dependencies, (since, now)| dependencies.with_own_writes(*since, *now),
-        );
+        // So is what the row renderer wrote and notified rendering the rows,
+        // which they read after it did: a list handing a row's view what it
+        // draws, and notifying it, as it renders the row.
+        let mut dependencies = prepaint_writes
+            .iter()
+            .chain([&span.writes])
+            .chain(frame.rendering.as_ref().map(|rendering| &rendering.writes))
+            .fold(
+                frame.dependencies.entities_only(read),
+                |dependencies, (since, now)| dependencies.with_own_writes(*since, *now),
+            );
+        if let Some(rendering) = &frame.rendering {
+            dependencies.updates = dependencies.updates.max(rendering.updates);
+        }
         let views = row_views
             .get(&span.row)
             .cloned()
@@ -2940,13 +3239,10 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
             span.row,
             Row {
                 slot,
-                part: LayerPart {
-                    bounds: Some(reach.unwrap_or_default()),
-                    scene: Rc::new(scene),
+                part: LayerPart::Row {
+                    bounds: reach,
+                    operations: Rc::new(row_operations),
                 },
-                tile_hashes,
-                overlay,
-                whole,
                 translation,
                 hitboxes,
                 hovers: span.hovers,
@@ -2955,6 +3251,7 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
                 layout_states,
                 dependencies,
                 views,
+                root_view: frame.root_views.get(&span.row).copied(),
                 prepaint,
                 paint: span.paint,
                 suspect: false,
@@ -2982,7 +3279,7 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
     let visible_operations: usize = rows
         .rows
         .range(frame.visible.clone())
-        .map(|(_, row)| row.part.scene.paint_operations.len())
+        .map(|(_, row)| row.part.operations().len())
         .sum();
     // Rows are of any height, one of them taller than the viewport or a few
     // pixels tall: how tall the rows rendered are against the rows shown,
@@ -3007,32 +3304,21 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
     // The content: the rows in order, each with the paths it paints, which
     // are replayed in order with the rest (see [`paint::replays`]): nothing
     // is drawn over the content.
-    let content = LayerContent::from_parts(rows.rows.values().map(Row::whole_part));
-    let mut region = Bounds {
-        origin: viewport.origin + to_content,
-        size: viewport.size,
-    };
-    for row in rows.rows.values() {
-        region = region.union(&row.slot);
-    }
-    let hashes = combine_tile_hashes(
-        rows.rows.values().map(|row| row.tile_hashes.as_slice()),
-        paint::TILE_SIZE,
-        region,
-    );
-
+    let content = LayerContent::from_parts(rows.rows.values_mut().map(|row| &mut row.part));
     let old = layer.record.take();
     let generation = layer.next_generation();
-    let dirty = match &old {
-        Some(old) if old.background == background => dirty_tiles(&old.tile_hashes, &hashes),
-        _ => paint::all_tiles(&hashes),
-    };
     let dependencies = match (&old, frame.mode) {
+        // keep_reads replayed the old states before any new rows read theirs.
+        // Keep the earlier checkpoints without adding those reads twice.
         (Some(old), Mode::Extend) => old
             .dependencies
-            .union(&frame.dependencies)
+            .union_with_states(&frame.dependencies, frame.dependencies.states.clone())
             .union(&paint_dependencies),
         _ => frame.dependencies.union(&paint_dependencies),
+    };
+    let handing = match (&old, frame.mode) {
+        (Some(old), Mode::Extend) => handed_since(&old.handing, &frame.handing),
+        _ => frame.handing.clone(),
     };
     let rows = &layer.rows;
     let painted_region = rows.rows.values().fold(frame.viewport, |region, row| {
@@ -3051,7 +3337,6 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
             ),
         })
     });
-    let dirtied = dirty.len();
     layer.record = Some(LayerRecord {
         content,
         generation,
@@ -3061,12 +3346,13 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
         translation,
         prepaint_range: frame.prepaint_range.clone(),
         paint_range: records.clone(),
-        tile_hashes: hashes,
-        dirty_tiles: dirty,
-        background,
+        tile_hashes: FxHashMap::default(),
+        dirty_tiles: Vec::new(),
+        background: Rgba::default(),
         hovers: Rc::from([]),
         dependencies,
         views,
+        handing,
         has_paths: false,
         overlay: Rc::from([]),
         view_layouts: Rc::default(),
@@ -3090,7 +3376,7 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
         Mode::Extend => work,
     };
     policy::note_work(window, id, work);
-    paint::insert_layer(window, id, translation, dirtied);
+    paint::insert_layer(window, id, translation, 0);
 }
 
 /// Notes, for the layer of the list `id`, where the records of its rows lie
@@ -3140,18 +3426,4 @@ fn clear_rows(window: &mut Window, id: &GlobalElementId, frame: &RowsFrame) {
         layer.rows.clear();
         layer.rows.visible = Some((frame_number, frame.visible.clone()));
     }
-}
-
-/// What a list's layer records as its background: what the frame painted
-/// under the list, or none to clear with. Its rows are replayed over what is
-/// under them (see [`paint::replays`]), not composited from tiles cleared
-/// with it, so a background that cannot be baked does not keep the list off
-/// its layer.
-fn replayed_background(window: &Window) -> Rgba {
-    paint::bake_background(window).unwrap_or(Rgba {
-        r: 0.,
-        g: 0.,
-        b: 0.,
-        a: 0.,
-    })
 }

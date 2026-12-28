@@ -22,7 +22,7 @@ use gpui_util::collections::{FxHashMap, FxHashSet};
 use crate::fast::dependencies::{RenderDependencies, StateVersion};
 use crate::fast::layers::COMPILED;
 use crate::fast::layers::record::LayerRecord;
-use crate::{App, EntityId, GlobalElementId, Interactivity, PrepaintStateIndex, Window};
+use crate::{App, EntityId, GlobalElementId, Interactivity, PathHash, PrepaintStateIndex, Window};
 
 /// Where a scroll container's offset lives, which scrolls and reads of it are
 /// noted under.
@@ -159,14 +159,16 @@ impl ScrollLog {
     /// for it, as a wheel listener notifies it.
     pub(crate) fn take_offsets_set(&mut self) {
         let sources = OFFSETS_SET.with_borrow_mut(std::mem::take);
-        for source in sources {
+        for (source, credit_notify) in sources {
             for (id, container) in &self.containers {
                 let list = container
                     .version
                     .as_ref()
                     .is_some_and(|(version, _)| ScrollSource::of_state(version) == source);
                 if container.source == source || list {
-                    *self.scroll_notifies.entry(container.view).or_default() += 1;
+                    if credit_notify {
+                        *self.scroll_notifies.entry(container.view).or_default() += 1;
+                    }
                     self.scrolled.insert(id.clone());
                 }
             }
@@ -234,26 +236,46 @@ pub(crate) fn note_scrolled(window: &mut Window, container: &ScrollContainer) {
 
 /// Notes that a wheel moved the list whose state `version` counts changes
 /// of, as its scroll listener does before it notifies `view`, the view that
-/// painted it. A list has no id; its offset is known by its state, and the
-/// list by the id [`painted_list`] remembered it under, if it was painted.
-pub(crate) fn note_list_scrolled(window: &mut Window, version: &StateVersion, view: EntityId) {
+/// painted it. Only a unique registration at a standalone `placement` can
+/// credit that notification; nested listeners invalidate state readers, and
+/// uncredited scrolls leave the notification uncredited.
+pub(crate) fn note_list_scrolled(
+    window: &mut Window,
+    version: &StateVersion,
+    placement: Option<PathHash>,
+    view: EntityId,
+) {
     if !COMPILED {
         return;
     }
-    let scrolls = &mut window.fast_layers.scrolls;
-    scrolls
-        .scrolled_sources
-        .insert(ScrollSource::of_state(version));
-    let list = scrolls.containers.iter().find_map(|(id, container)| {
-        container
-            .version
-            .as_ref()
-            .is_some_and(|(painted, _)| painted.id() == version.id())
-            .then(|| id.clone())
-    });
-    if let Some(id) = list {
+    let unique_id = {
+        let scrolls = &mut window.fast_layers.scrolls;
+        scrolls
+            .scrolled_sources
+            .insert(ScrollSource::of_state(version));
+        placement.and_then(|hash| {
+            let mut lists = scrolls.containers.iter().filter_map(|(other, container)| {
+                container
+                    .version
+                    .as_ref()
+                    .is_some_and(|(painted, _)| painted.id() == version.id())
+                    .then_some(other)
+            });
+            let first = lists.next()?;
+            // Same PathHash as GlobalElementId, already narrowed to this
+            // ListState's StateVersion and a single registered container.
+            (first.hash == hash && lists.next().is_none()).then(|| first.clone())
+        })
+    };
+    if let Some(id) = unique_id {
+        let scrolls = &mut window.fast_layers.scrolls;
         *scrolls.scroll_notifies.entry(view).or_default() += 1;
         scrolls.scrolled.insert(id);
+    } else {
+        if placement.is_none() {
+            version.bump();
+        }
+        super::wheel::keep_notify_uncredited(window, view);
     }
 }
 
@@ -274,6 +296,12 @@ pub(crate) fn painted_list(window: &mut Window, id: &GlobalElementId, version: &
     window.fast_layers.scrolls.remember(&container, frame);
 }
 
+/// Drops any stale container registration for a list painted into an
+/// enclosing layer, which tracks the list through its state dependency.
+pub(crate) fn forget_list(window: &mut Window, id: &GlobalElementId) {
+    window.fast_layers.scrolls.containers.remove(id);
+}
+
 /// Whether the scroll container `id` is a `list`, which has no id of its
 /// own nor a scroll handle: its offset lives in its state (see
 /// [`painted_list`]).
@@ -289,16 +317,19 @@ pub(crate) fn is_list(window: &Window, id: &GlobalElementId) -> bool {
 }
 
 /// Whether the scroll container `id` scrolled since the last frame was
-/// drawn: a wheel moved it, or its shared scroll state changed, as
-/// [`crate::ScrollHandle::set_offset`] and the `scroll_to_…` methods change it.
+/// drawn: a wheel or continuous list scroll moved it, or its scroll handle's
+/// version changed, as [`crate::ScrollHandle::set_offset`] and the handle's
+/// `scroll_to_…` methods change it. A list's state version changes on content
+/// edits and jumps alike and does not count as a scroll here.
 pub(crate) fn scrolled(window: &Window, id: &GlobalElementId) -> bool {
     let scrolls = &window.fast_layers.scrolls;
     scrolls.scrolled.contains(id)
         || scrolls.containers.get(id).is_some_and(|container| {
-            container
-                .version
-                .as_ref()
-                .is_some_and(|(version, painted_at)| version.get() != *painted_at)
+            matches!(container.source, ScrollSource::Handle(_))
+                && container
+                    .version
+                    .as_ref()
+                    .is_some_and(|(version, painted_at)| version.get() != *painted_at)
         })
 }
 
@@ -339,7 +370,7 @@ thread_local! {
     static OFFSET_READS: RefCell<OffsetReadLog> = RefCell::new(OffsetReadLog::default());
     /// Where offsets that code set live, since [`ScrollLog::take_offsets_set`]
     /// last took them in. Offsets are set without a window to note them in.
-    static OFFSETS_SET: RefCell<Vec<ScrollSource>> = const { RefCell::new(Vec::new()) };
+    static OFFSETS_SET: RefCell<Vec<(ScrollSource, bool)>> = const { RefCell::new(Vec::new()) };
     /// Where the logs of what was read stood when a `list` was last built.
     /// See [`list_built`].
     static LIST_BUILT: std::cell::Cell<Option<ListBuilt>> = const { std::cell::Cell::new(None) };
@@ -403,7 +434,7 @@ pub(crate) fn list_built(start: usize, end: usize) -> Option<ListBuilt> {
 pub(crate) fn offset_set(version: &StateVersion, moved: bool) {
     crate::fast::dependencies::StateVersion::bump_if(version, moved);
     if COMPILED && moved {
-        OFFSETS_SET.with_borrow_mut(|set| set.push(ScrollSource::of_state(version)));
+        OFFSETS_SET.with_borrow_mut(|set| set.push((ScrollSource::of_state(version), true)));
     }
 }
 
@@ -414,9 +445,19 @@ pub(crate) fn offset_set(version: &StateVersion, moved: bool) {
 /// layer. Without layers it is moved, as for any change of the list.
 pub(crate) fn list_offset_set(version: &StateVersion) {
     if COMPILED {
-        OFFSETS_SET.with_borrow_mut(|set| set.push(ScrollSource::of_state(version)));
+        OFFSETS_SET.with_borrow_mut(|set| set.push((ScrollSource::of_state(version), true)));
     } else {
         version.bump();
+    }
+}
+
+/// Notes that a continuous programmatic scroll (such as `ListState::scroll_by`)
+/// moved the list whose state `version` counts changes of. Does not credit
+/// `scroll_notifies`, because the caller's notification may also carry content
+/// changes on the view holding the list.
+pub(crate) fn note_list_continuous_scroll(version: &StateVersion) {
+    if COMPILED {
+        OFFSETS_SET.with_borrow_mut(|set| set.push((ScrollSource::of_state(version), false)));
     }
 }
 
@@ -639,14 +680,14 @@ fn without_scroll_state(
     if !dependencies
         .states
         .iter()
-        .any(|(version, _)| version.id() == *id)
+        .any(|read| read.version.id() == *id)
     {
         return None;
     }
     let states: Vec<_> = dependencies
         .states
         .iter()
-        .filter(|(version, _)| version.id() != *id)
+        .filter(|read| read.version.id() != *id)
         .cloned()
         .collect();
     Some(RenderDependencies {
@@ -671,17 +712,61 @@ pub(crate) fn changed(
     dependencies: &RenderDependencies,
     source: Option<&ScrollSource>,
 ) -> bool {
+    changed_but_for(window, cx, dependencies, source, |_| true)
+}
+
+/// Whether `dependencies`, read by a row of a list, changed since they were
+/// recorded, as [`changed`] tells it, but for the entities notified since
+/// the last frame that changed before they were read: a list handing a
+/// row's view what it draws notifies the view's model as it renders the
+/// row, while the frame draws, and the view reads it after.
+pub(crate) fn row_changed(
+    window: &Window,
+    cx: &App,
+    dependencies: &RenderDependencies,
+    source: Option<&ScrollSource>,
+) -> bool {
+    let log = &cx.entities.access_log;
+    let read_at = dependencies.updates;
+    changed_but_for(window, cx, dependencies, source, |entity| {
+        !log.changed_by(entity, read_at)
+    })
+}
+
+/// [`changed`], counting a notified entity only when `counts` does.
+fn changed_but_for(
+    window: &Window,
+    cx: &App,
+    dependencies: &RenderDependencies,
+    source: Option<&ScrollSource>,
+    counts: impl Fn(EntityId) -> bool,
+) -> bool {
     let trimmed = without_scroll_state(dependencies, source);
     let dependencies = trimmed.as_ref().unwrap_or(dependencies);
     let notified = &window.retained_state.notified_entities;
     let owner = owner(window).and_then(crate::fast::splice::view_entity);
+    let scrolled = &window.fast_layers.scrolls.scrolled_sources;
+    let own_state = match source {
+        Some(ScrollSource::Container(id)) => window
+            .fast_layers
+            .scrolls
+            .containers
+            .get(id)
+            .and_then(|container| container.version.as_ref())
+            .map(|(version, _)| version.id()),
+        _ => None,
+    };
     cx.dependencies_changed(dependencies, window.inside_notified_view())
         || offset_read_changed(window, dependencies)
+        || (!scrolled.is_empty()
+            && dependencies.states.iter().any(|read| {
+                Some(read.version.id()) != own_state
+                    && scrolled.contains(&ScrollSource::of_state(&read.version))
+            }))
         || (!notified.is_empty()
-            && dependencies
-                .entities
-                .iter()
-                .any(|entity| Some(*entity) != owner && notified.contains(entity)))
+            && dependencies.entities.iter().any(|entity| {
+                Some(*entity) != owner && notified.contains(entity) && counts(*entity)
+            }))
 }
 
 /// `dependencies` without `entity`, if they name it.
@@ -936,6 +1021,7 @@ pub(crate) fn scroll_only(
 ) -> bool {
     let source = window.fast_layers.scrolls.source(id);
     !changed(window, cx, &record.dependencies, source.as_ref())
+        && !changed(window, cx, &record.handing, source.as_ref())
         && window.hovers_unchanged(&record.hovers)
         && !nested_container_scrolled(window, id)
         && !content_view_notified(window, id, record)
@@ -1119,10 +1205,37 @@ pub(crate) fn owner_rerendered_only(
 ) -> bool {
     let source = window.fast_layers.scrolls.source(id);
     !changed(window, cx, &record.dependencies, source.as_ref())
+        && !changed(window, cx, &record.handing, source.as_ref())
         && window.hovers_unchanged(&record.hovers)
         && !nested_container_scrolled(window, id)
         && !content_view_notified(window, id, record)
         && owner_change(window, cx, id, source.as_ref()) == OwnerChange::Rerendered
+}
+
+/// Whether the content of the uniform list `id`, whose layer holds
+/// `record`, is as it was but for how its rows may be handed to it: the
+/// view holding the list renders again for something it does not tell (see
+/// [`OwnerChange::Rerendered`]), or something its row renderer read as it
+/// rendered the rows changed ([`LayerRecord::handing`]). Either may hand the
+/// list other rows, which it renders again as they show; a row it renders
+/// as the same view as before is kept as it is (see
+/// `lists::keep_view_rows`).
+pub(crate) fn rows_handed_anew(
+    window: &Window,
+    cx: &App,
+    id: &GlobalElementId,
+    record: &LayerRecord,
+) -> bool {
+    let source = window.fast_layers.scrolls.source(id);
+    !changed(window, cx, &record.dependencies, source.as_ref())
+        && window.hovers_unchanged(&record.hovers)
+        && !nested_container_scrolled(window, id)
+        && !content_view_notified(window, id, record)
+        && match owner_change(window, cx, id, source.as_ref()) {
+            OwnerChange::Rerendered => true,
+            OwnerChange::Scrolled => changed(window, cx, &record.handing, source.as_ref()),
+            OwnerChange::Changed => false,
+        }
 }
 
 /// Whether any view drawn inside the scroll container `id` last frame, as a

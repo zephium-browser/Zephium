@@ -1907,6 +1907,8 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                     }],
                 };
                 s.pretend_talk(Default::default(), Some((view, "Body only".into())), w, cx);
+                assert!(s.aside_out());
+                s.tools.aside.jump(true);
                 s.front.talk.as_ref().unwrap().citation.set(None);
                 cx.notify();
             })?;
@@ -2369,6 +2371,7 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
             assert!(s.has_tools(cx));
         })?;
         let before_shell = bench::SHELL.get();
+        let before_answer = bench::ANSWER.get();
         let before_counts = (bench::SIDE.get(), bench::FIELD.get());
         let steps = 8u32;
         for i in 1..=steps {
@@ -2379,8 +2382,10 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
                 });
             })?;
             draw(b)?;
+            // Each camera step draws the answer once without rebuilding the shell.
+            assert_eq!(bench::ANSWER.get() - before_answer, i);
         }
-        assert_eq!(bench::SHELL.get() - before_shell, steps);
+        assert_eq!(bench::SHELL.get(), before_shell);
         assert_eq!((bench::SIDE.get(), bench::FIELD.get()), before_counts);
         Ok(())
     })

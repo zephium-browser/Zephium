@@ -25,6 +25,9 @@ pub(crate) struct TestPopupHost {
     pub(crate) places: bool,
     /// Where the host placed popups, by id, until GPUI asks.
     pub(crate) placements: FxHashMap<u64, (Bounds<Pixels>, Bounds<Pixels>)>,
+    /// Asked to show a popup, the host shows nothing and has no room any
+    /// more, as the X11 host when a popup window cannot get a renderer.
+    pub(crate) fails_presents: bool,
 }
 
 /// `PlatformWindow::popup_host` of a [`TestWindow`].
@@ -58,6 +61,15 @@ pub(crate) fn place_popups(window: &mut Window) {
         let host = &mut state.fast_popup_host;
         host.places = true;
         host.room.get_or_insert_with(Bounds::default);
+    }
+}
+
+/// The test platform's host of `window` fails to show the next popup and
+/// has no room from then on.
+#[cfg(test)]
+pub(crate) fn fail_presents(window: &mut Window) {
+    if let Some(test_window) = window.platform_window.as_test() {
+        test_window.0.lock().fast_popup_host.fails_presents = true;
     }
 }
 
@@ -102,6 +114,11 @@ impl PlatformPopupHost for TestWindow {
         let mut state = self.0.lock();
         let host = &mut state.fast_popup_host;
         host.presents += 1;
+        if host.fails_presents {
+            host.room = None;
+            host.screens.clear();
+            return;
+        }
         host.shown
             .insert(popup.id(), (popup.clone(), scene.paint_operations.len()));
     }
