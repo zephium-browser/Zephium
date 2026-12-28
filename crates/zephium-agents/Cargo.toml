@@ -32,7 +32,7 @@ url.workspace = true
 toml = "0.9"
 semver = "1"
 uuid = { version = "1", features = ["v4"] }
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+jiff = { version = "=0.2.39", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"
