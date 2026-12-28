@@ -157,3 +157,49 @@ pub fn pressed(key: u32) -> bool {
     // SAFETY: this reads the current state of a single virtual key.
     unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(key as i32) < 0 }
 }
+
+#[derive(serde::Serialize)]
+pub struct Card {
+    #[serde(rename = "ref")]
+    pub reference: usize,
+    pub name: String,
+    pub site: Option<String>,
+    pub front: bool,
+    pub pointed: bool,
+    pub selected: bool,
+}
+
+#[derive(serde::Serialize)]
+pub struct Agent {
+    pub name: Option<String>,
+    pub state: zephium_core::product::TaskState,
+    pub waiting: bool,
+}
+
+/// Cards arrive in priority order, with stable references in spatial order.
+pub fn describe(
+    workspace: String,
+    local_time: String,
+    cards: impl Iterator<Item = Card>,
+    agents: Vec<Agent>,
+    question: bool,
+) -> String {
+    let mut size = 0;
+    let mut visible = Vec::new();
+    for card in cards {
+        let Ok(row) = serde_json::to_string(&card) else {
+            break;
+        };
+        size += row.len() + 1;
+        if size > 2700 {
+            break;
+        }
+        visible.push(card);
+    }
+    visible.sort_by_key(|card| card.reference);
+    serde_json::json!({
+        "workspace": workspace, "local_time": local_time,
+        "cards_left_to_right": visible, "agents": agents, "question": question
+    })
+    .to_string()
+}

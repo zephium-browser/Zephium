@@ -361,8 +361,8 @@ async fn each_status_class_is_refused_by_class() {
         ("/401", StatusRefusal::LoginRequired),
         ("/403", StatusRefusal::Denied),
         ("/429", StatusRefusal::RateLimited),
-        ("/404", StatusRefusal::Client),
-        ("/410", StatusRefusal::Client),
+        ("/404", StatusRefusal::Missing),
+        ("/410", StatusRefusal::Missing),
         ("/500", StatusRefusal::Server),
         ("/503", StatusRefusal::RateLimited),
         ("/204", StatusRefusal::Unexpected),
@@ -954,17 +954,6 @@ async fn a_proxy_that_never_answers_is_a_connect_timeout() {
 async fn a_proxy_setting_that_cannot_be_reproduced_sends_nothing() {
     let server = Server::start(|_| ok("text/html", PAGE));
     let (reader, fixture) = reader();
-    reader
-        .routes()
-        .set_app_proxy(zephium_core::proxy::from_settings(
-            "socks5",
-            "127.0.0.1:9050",
-        ));
-    assert_eq!(
-        reader.read(html(server.url("/"))).await,
-        Err(ReadRefusal::ProxyUnsupported)
-    );
-    reader.routes().set_app_proxy(None);
     *fixture.system.lock().unwrap() = Some(Route::Unsupported);
     reader.routes().reread().await;
     assert_eq!(
@@ -975,7 +964,42 @@ async fn a_proxy_setting_that_cannot_be_reproduced_sends_nothing() {
     *fixture.system.lock().unwrap() = Some(Route::Direct);
     reader.routes().reread().await;
     assert!(reader.read(html(server.url("/"))).await.is_ok());
-    assert_eq!(reader.counters().refused(ReadRefusal::ProxyUnsupported), 2);
+    assert_eq!(reader.counters().refused(ReadRefusal::ProxyUnsupported), 1);
+}
+
+/// Through SOCKS the proxy looks the name up: nothing is asked here first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn through_socks_the_destinations_name_is_never_looked_up_here() {
+    use std::io::{Read, Write};
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = proxy.local_addr().unwrap().port();
+    let asked = std::thread::spawn(move || {
+        let (mut stream, _) = proxy.accept().unwrap();
+        let mut greeting = [0; 2];
+        stream.read_exact(&mut greeting).unwrap();
+        let mut methods = vec![0; usize::from(greeting[1])];
+        stream.read_exact(&mut methods).unwrap();
+        stream.write_all(&[5, 0]).unwrap();
+        // Version, connect, reserved, address type, then the name's length.
+        let mut head = [0; 5];
+        stream.read_exact(&mut head).unwrap();
+        let mut name = vec![0; usize::from(head[4])];
+        stream.read_exact(&mut name).unwrap();
+        (head[3], String::from_utf8(name).unwrap())
+    });
+    let (reader, fixture) = reader();
+    reader
+        .routes()
+        .set_app_proxy(zephium_core::proxy::from_settings(
+            "socks5",
+            &format!("127.0.0.1:{port}"),
+        ));
+    assert!(reader
+        .read(html(parse("https://docs.example.com/")))
+        .await
+        .is_err());
+    assert_eq!(asked.join().unwrap(), (3, "docs.example.com".to_owned()));
+    assert!(fixture.lookups.lock().unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

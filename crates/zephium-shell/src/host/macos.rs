@@ -101,7 +101,12 @@ pub fn defer_quit(tx: async_channel::Sender<()>) -> anyhow::Result<()> {
             {
                 let outside = asked_by_event();
                 DEFERRED.set(outside);
-                let _ = tx.try_send(());
+                let views = zephium_host::cards::ViewConstruction::current();
+                if zephium_host::documents::PdfInput::any_edited() {
+                    let _ = tx.try_send(());
+                } else {
+                    let _ = views.accept_quit(|| tx.try_send(()));
+                }
                 if outside {
                     2 // NSTerminateLater
                 } else {
@@ -155,6 +160,17 @@ fn asked_by_event() -> bool {
     }
 }
 
+pub fn cancel_quit() {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    if DEFERRED.replace(false) {
+        // SAFETY: main-thread reply to the outstanding NSTerminateLater.
+        unsafe {
+            let app: &AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let _: () = msg_send![app,replyToApplicationShouldTerminate:false];
+        }
+    }
+}
+
 pub fn finish_quit(cx: &mut gpui::AsyncApp) {
     use objc2::{class, msg_send, runtime::AnyObject};
     QUIT.with(|slot| slot.take());
@@ -187,4 +203,28 @@ pub fn hide_on_close(window: &gpui::Window) {
             let _: () = msg_send![native,orderOut:std::ptr::null::<AnyObject>()];
         }
     }
+}
+
+pub fn rescue_question(message: &str, discard: bool) -> bool {
+    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSApplication};
+    let Some(main) = objc2::MainThreadMarker::new() else {
+        return false;
+    };
+    let app = NSApplication::sharedApplication(main);
+    app.unhide(None);
+    app.activate();
+    let alert = NSAlert::new(main);
+    alert.setMessageText(ns_string!("Zephium couldn’t save your note"));
+    alert.setInformativeText(&NSString::from_str(message));
+    alert.addButtonWithTitle(if discard {
+        ns_string!("Keep trying")
+    } else {
+        ns_string!("Copy text")
+    });
+    alert.addButtonWithTitle(if discard {
+        ns_string!("Discard text")
+    } else {
+        ns_string!("Don’t copy")
+    });
+    alert.runModal() == NSAlertFirstButtonReturn
 }

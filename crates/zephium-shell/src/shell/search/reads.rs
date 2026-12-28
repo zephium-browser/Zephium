@@ -1,13 +1,16 @@
 //! The pictures of a search and the marks of its sites. They come from the
 //! page of results itself or from the engine that made it, never from the
-//! pages it names: nobody new learns what is searched for.
+//! pages it names: nobody new learns what is searched for. Only the still of
+//! a film is asked for where the film is, as `sharpen` says.
 
+use super::place::Beside;
 use super::*;
 use gpui::Hsla;
 use std::future::Future;
 use url::Url;
-use zephium_search::{Picture, Pictures};
+use zephium_search::{Clip, PageTile, Picture, Pictures};
 use zephium_ui::movement::arrival;
+use zephium_ui::parts::found::Still;
 use zephium_ui::tokens::motion;
 
 use crate::media::{bytes, Cache};
@@ -29,7 +32,7 @@ const SLIMMEST: i32 = 40;
 const KEPT: usize = crate::media::PICTURE_BYTES;
 
 #[derive(Clone)]
-struct Ready {
+pub(in crate::shell) struct Ready {
     image: Arc<RenderImage>,
     ground: Option<Hsla>,
     /// When it came into a place that was kept for it.
@@ -59,6 +62,26 @@ impl Ready {
             since: None,
         }
     }
+
+    /// One that was taken as a page shows it.
+    fn of_page(tile: PageTile) -> Option<(Url, Self)> {
+        let image = image::RgbaImage::from_raw(tile.width, tile.height, tile.rgba)?;
+        Some((tile.url, Self::new(Arc::new(crate::media::render(image)))))
+    }
+
+    /// The same beside the interface, for a picture that is looked at large.
+    pub(in crate::shell) async fn drawn(tile: PageTile) -> Option<Self> {
+        let draws = move || {
+            let (_, ready) = Self::of_page(tile)?;
+            let size = ready.image.size(0);
+            is_large_enough(size.width.0, size.height.0).then_some(ready)
+        };
+        tokio::task::spawn_blocking(draws).await.ok()?
+    }
+}
+
+fn is_large_enough(width: i32, height: i32) -> bool {
+    width.max(height) >= SMALLEST && width.min(height) >= SLIMMEST
 }
 
 /// Prepared on the search worker. Only the open search owns these images.
@@ -69,18 +92,8 @@ pub(in crate::shell) struct Prepared {
 }
 impl Prepared {
     pub fn new(mut subject: Subject) -> Self {
-        let tiles = subject.take_tiles().into_iter().filter_map(|tile| {
-            let zephium_search::PageTile {
-                url,
-                width,
-                height,
-                rgba,
-            } = Arc::unwrap_or_clone(tile);
-            let image = Arc::new(crate::media::render(image::RgbaImage::from_raw(
-                width, height, rgba,
-            )?));
-            Some((url, Ready::new(image)))
-        });
+        let tiles = subject.take_tiles().into_iter();
+        let tiles = tiles.filter_map(|tile| Ready::of_page(Arc::unwrap_or_clone(tile)));
         let tiles = tiles.collect::<Vec<_>>().into_iter();
         let stills = subject.take_stills().into_iter().filter_map(|still| {
             let image = crate::media::decode(&still.bytes, STILL)?;
@@ -131,6 +144,54 @@ impl Reads {
             if self.ready.get(url).is_none() {
                 self.failed.insert(url.clone());
             }
+        }
+    }
+
+    /// A picture that only the page it is on can give. True if it still has to.
+    pub(super) fn expect(&mut self, url: &Url) -> bool {
+        self.failed.remove(url);
+        self.captured.insert(url.clone());
+        let is_there = self.ready.get(url).is_some();
+        if !is_there {
+            self.coming.insert(url.clone(), Task::ready(()));
+        }
+        !is_there
+    }
+
+    /// It came, or the page has none. False when nobody waits for it.
+    pub(super) fn comes(
+        &mut self,
+        url: Url,
+        picture: Option<Ready>,
+        cx: &mut Context<SearchLayer>,
+    ) -> bool {
+        let is_awaited = self.coming.remove(&url).is_some();
+        match picture.filter(|_| is_awaited) {
+            Some(mut ready) => {
+                ready.since = Some(Instant::now());
+                self.keep(url, ready, cx);
+            }
+            None if is_awaited => _ = self.failed.insert(url),
+            None => {}
+        }
+        is_awaited
+    }
+
+    /// Those that are nowhere are not waited for.
+    pub(super) fn give_up<'a>(&mut self, urls: impl Iterator<Item = &'a Url>) {
+        for url in urls {
+            if !self.awaits(url) {
+                self.failed.insert(url.clone());
+            }
+        }
+    }
+
+    /// Nothing holds on to these any more, and nobody waits for them.
+    pub(super) fn release<'a>(&mut self, urls: impl Iterator<Item = &'a Url>) {
+        for url in urls {
+            self.captured.remove(url);
+            self.coming.remove(url);
+            self.failed.remove(url);
         }
     }
 
@@ -316,6 +377,9 @@ impl SearchLayer {
 
     /// Asks for every picture the open search will show.
     pub(super) fn ask_for_pictures(&mut self, cx: &mut Context<Self>) {
+        if self.has_steps() {
+            return self.ask_for_steps(cx);
+        }
         if self.both().is_some() {
             return self.ask_for_both(cx);
         }
@@ -323,7 +387,8 @@ impl SearchLayer {
         let sheet = now.row.sheet.clone();
         let first = sheet.first_pages().max(zephium_search::FIRST_PAGES);
         let pages = || sheet.pages.iter().take(first);
-        for icon in pages().filter_map(|p| p.icon.as_ref()) {
+        let clips = sheet.clips.iter().filter_map(|c| c.icon.as_ref());
+        for icon in pages().filter_map(|p| p.icon.as_ref()).chain(clips) {
             self.load(icon, ICON, cx);
         }
         for badge in sheet.badges() {
@@ -332,9 +397,50 @@ impl SearchLayer {
         self.load_shots(&sheet, SHOTS, cx);
         let small = pages()
             .map(|p| &p.picture)
+            .chain(sheet.wares.iter().map(|ware| &ware.picture))
             .chain(sheet.clips.iter().map(|c| &c.picture));
         for picture in small.flatten() {
             self.load(&picture.url, 256, cx);
+        }
+    }
+
+    /// The still of a clip as good as it is there.
+    pub(super) fn still_of(&self, clip: &Clip) -> Still {
+        let sharp = clip
+            .sharper()
+            .filter(|url| self.reads.ready.get(url).is_some());
+        match (&clip.picture, sharp) {
+            (Some(small), Some(url)) => self.picture(Some(&Picture {
+                url,
+                ..small.clone()
+            })),
+            (small, _) => self.picture(small.as_ref()),
+        }
+    }
+
+    /// Whether the site a film is at may be asked for its still.
+    pub(super) fn may_ask_films(&self, is_pointed: bool) -> bool {
+        let reader = self.reads.reader.as_ref();
+        let engine = self.subject().and_then(|subject| subject.engine());
+        reader.is_some_and(|reader| reader.has_films())
+            && zephium_search::may_sharpen(engine, is_pointed)
+    }
+
+    /// Asks for a better still of a clip that is in view.
+    pub(super) fn sharpen(&mut self, spot: Spot, cx: &mut Context<Self>) {
+        if spot == Spot::Film {
+            return self.sharpen_film(cx);
+        }
+        let Spot::Side(group, i) = spot else { return };
+        if !matches!(self.laid.sides.get(group), Some((Beside::Clips, _))) {
+            return;
+        }
+        let is_pointed = [self.over, self.cursor].contains(&Some(spot));
+        let clip = self.sheet().and_then(|sheet| sheet.clips.get(i));
+        let clip = clip.filter(|clip| clip.picture.is_some());
+        let sharp = clip.and_then(Clip::sharper);
+        if let Some(url) = sharp.filter(|_| self.may_ask_films(is_pointed)) {
+            self.load(&url, STILL, cx);
         }
     }
 
@@ -370,11 +476,7 @@ impl SearchLayer {
                 tokio::task::spawn_blocking(move || {
                     let image = crate::media::decode(&fetched.bytes, side)?;
                     let size = image.size(0);
-                    let (long, short) = (
-                        size.width.0.max(size.height.0),
-                        size.width.0.min(size.height.0),
-                    );
-                    if side > ICON && (long < SMALLEST || short < SLIMMEST) {
+                    if side > ICON && !is_large_enough(size.width.0, size.height.0) {
                         return None;
                     }
                     Some(Ready::new(Arc::new(image)))

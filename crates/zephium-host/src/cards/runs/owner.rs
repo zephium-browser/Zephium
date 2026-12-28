@@ -16,34 +16,47 @@ pub enum RunAsk {
     Continue(Key),
     Inspect(Key),
     Steer(Key, String),
+    /// They reply to what a finished answer asked. It changes in place.
+    Reply(Key, String),
     Pause(Key),
     Stop(Key),
     Allow(Key, ResourceId),
     Refuse(Key, ResourceId),
     Adjust(Key, u16, i64),
+    /// The person changes something in the answer themselves.
+    Hand(Key, Hand),
+    /// They change the way there, or start it.
+    Road(Key, Travel),
+    /// Put an answer into the page's own field, for the person to send: the
+    /// page's card, its address, the words.
+    Answer(CardId, String, String),
     #[cfg(debug_assertions)]
     Script(replay::Scripted, Request, Option<Key>),
 }
 impl RunAsk {
     pub(crate) fn key(&self) -> Option<Key> {
         match self {
-            Self::Workflow(_) | Self::Start(_) => None,
+            Self::Workflow(_) | Self::Start(_) | Self::Answer(..) => None,
             #[cfg(debug_assertions)]
             Self::Script(_, _, key) => *key,
             Self::Continue(k)
             | Self::Inspect(k)
             | Self::Steer(k, _)
+            | Self::Reply(k, _)
             | Self::Pause(k)
             | Self::Stop(k)
             | Self::Allow(k, _)
             | Self::Refuse(k, _)
-            | Self::Adjust(k, ..) => Some(*k),
+            | Self::Adjust(k, ..)
+            | Self::Hand(k, _)
+            | Self::Road(k, _) => Some(*k),
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Fate {
+    #[default]
     Found,
     Reading,
     Read,
@@ -52,10 +65,13 @@ pub enum Fate {
 
 #[derive(Clone)]
 pub struct DecisionView {
+    pub card: Option<CardId>,
     pub id: ResourceId,
     pub effect: Effect,
     pub target: String,
     pub preview: String,
+    /// What the agent wants it for, in its own words.
+    pub why: String,
 }
 #[derive(Clone)]
 pub struct RunView {
@@ -66,11 +82,21 @@ pub struct RunView {
     pub client: Option<ResourceId>,
     pub state: TaskState,
     pub live: bool,
+    /// Live, with nothing asked of it: a program from outside between two
+    /// steps.
+    pub rests: bool,
     pub error: Option<Error>,
     pub plan: Vec<String>,
     pub activity: Vec<Activity>,
     pub pages: Vec<String>,
     pub findings: IndexMap<String, (CardId, String, String)>,
+    /// What a result says outright, with its address and its name, until
+    /// the answer stands.
+    pub early: Option<(String, String, String)>,
+    /// Which way it leans and why, until the answer stands.
+    pub leans: Option<String>,
+    /// What it asks them while it goes on.
+    pub asks: Option<String>,
     read: HashSet<String>,
     pub results: HashMap<CardId, Vec<(String, Fate)>>,
     /// The step of the plan each search serves, counted from 0.
@@ -80,6 +106,8 @@ pub struct RunView {
     waiting: Vec<CardId>,
     pub show: Option<CardId>,
     pub permission: Option<Arc<DecisionView>>,
+    /// They said yes to something on the page in view, and it is not done yet.
+    pub acts: bool,
     pub answer: Option<CardId>,
     pub document: Option<Arc<Document>>,
     pub status: String,
@@ -281,7 +309,11 @@ impl Book {
                     .map(|()| None);
             }
             Workflow(other) => return self.playback.answer(scope, other).map(|()| None),
-            Start(_) | Continue(_) => {}
+            Answer(card, url, words) => {
+                let written = runs.answer_on(card, &url, &words).await;
+                return written.map(|()| None).map_err(refusal);
+            }
+            Start(_) | Continue(_) | Reply(..) => {}
             #[cfg(debug_assertions)]
             Script(..) => {}
             Inspect(k) => {
@@ -306,14 +338,34 @@ impl Book {
                 self.refresh(&runs, k).await?;
                 return Ok(Some(k));
             }
+            Road(k, change) => {
+                runs.on_road(k, change).await.map_err(refusal)?;
+                self.refresh(&runs, k).await?;
+                return Ok(Some(k));
+            }
+            Hand(k, hand) => {
+                runs.by_hand(k, &hand).await.map_err(refusal)?;
+                self.refresh(&runs, k).await?;
+                return Ok(Some(k));
+            }
             command => {
                 let k = command.key().ok_or(Refusal::Invalid)?;
                 let mut drivers = self.drivers.lock().map_err(|_| Refusal::Busy)?;
                 let d = drivers.get_mut(&k.run).ok_or(Refusal::Stale)?;
                 let result = match command {
                     Steer(_, text) => d.control.correct(text),
-                    Pause(_) => d.control.pause(),
-                    Stop(_) => d.control.stop(),
+                    Pause(_) | Stop(_) => {
+                        let result = if matches!(command, Pause(_)) {
+                            d.control.pause()
+                        } else {
+                            d.control.stop()
+                        };
+                        if result.is_ok() {
+                            d.approval = None;
+                            d.workflow = None;
+                        }
+                        result
+                    }
                     Allow(_, id) | Refuse(_, id) => {
                         let allow = matches!(command, Allow(..));
                         if let Some((token, _)) = &d.workflow {
@@ -383,7 +435,11 @@ impl Book {
             if let Some(error) = old.error {
                 return Err(refusal(error));
             }
-            if old.state.closed() {
+            let open = match ask {
+                Reply(..) => old.state == TaskState::Done,
+                _ => !old.state.closed(),
+            };
+            if !open {
                 return Err(Refusal::Stale);
             }
         }
@@ -403,7 +459,8 @@ impl Book {
                 runs.start_request(request, base.ok_or(Refusal::Scope)?)
                     .await,
             ),
-            Continue(k) => (String::new(), runs.continue_run(k).await),
+            Continue(k) => (String::new(), runs.continue_run(k, None).await),
+            Reply(k, words) => (String::new(), runs.continue_run(k, Some(words)).await),
             #[cfg(debug_assertions)]
             Script(script, request, resume) => (
                 request.words.clone(),
@@ -483,7 +540,7 @@ impl Book {
                 }
                 Update::Agent(Event::Permission(q)) => Some((
                     p::WorkState::NeedsYou,
-                    format!("Allow {}?", q.preview.chars().take(100).collect::<String>()),
+                    format!("{}?", q.preview.chars().take(100).collect::<String>()),
                 )),
                 Update::Agent(Event::Step(step)) if !matches!(step, Activity::Model(_)) => {
                     Some((p::WorkState::Working, step.words().to_string()))
@@ -514,12 +571,17 @@ impl Book {
                     if let Ok(mut drivers) = self.drivers.lock()
                         && let Some(d) = drivers.get_mut(&row.key.run)
                     {
+                        if d.control.stopping() {
+                            continue;
+                        }
                         d.workflow = Some((token, q));
                         row.permission = Some(Arc::new(DecisionView {
                             id: token,
+                            card: None,
                             effect: Effect::Irreversible,
                             target,
                             preview,
+                            why: String::new(),
                         }));
                         row.state = TaskState::NeedsYou;
                     }
@@ -534,10 +596,16 @@ impl Book {
                     {
                         row.page(url);
                     }
+                    if let Update::Agent(Event::Finding(card, _, _, words)) = &other {
+                        runs.point_out(row.key.scope(), *card, words);
+                    }
                     if let Update::Agent(Event::Permission(q)) = &other
                         && let Ok(mut drivers) = self.drivers.lock()
                         && let Some(d) = drivers.get_mut(&row.key.run)
                     {
+                        if d.control.stopping() {
+                            continue;
+                        }
                         d.approval = Some(q.id);
                     }
                     row.fold(other)
@@ -545,6 +613,7 @@ impl Book {
             }
             if refresh && let Some(id) = row.answer {
                 match runs.document(id).await {
+                    Ok(d) if d.answer.blocks().is_empty() => row.document = None,
                     Ok(d) => row.document = Some(Arc::new(d)),
                     Err(e) if !row.live => row.error = Some(e),
                     _ => {}
@@ -579,6 +648,12 @@ impl RunView {
             + self.words.capacity()
             + self.status.capacity()
             + self.streaming.len()
+            + self.permission.as_ref().map_or(0, |q| {
+                size_of::<DecisionView>()
+                    + q.target.capacity()
+                    + q.preview.capacity()
+                    + q.why.capacity()
+            })
             + self
                 .findings
                 .iter()
@@ -663,11 +738,15 @@ impl RunView {
             client: None,
             state: TaskState::Running,
             live: false,
+            rests: false,
             error: None,
             plan: vec![],
             activity: vec![],
             pages: vec![],
             findings: IndexMap::new(),
+            early: None,
+            leans: None,
+            asks: None,
             read: HashSet::new(),
             results: HashMap::new(),
             serves: HashMap::new(),
@@ -676,6 +755,7 @@ impl RunView {
             waiting: vec![],
             show: None,
             permission: None,
+            acts: false,
             answer: None,
             document: None,
             status: "Started work".into(),
@@ -781,14 +861,29 @@ impl RunView {
             .count();
         p::connected::work_summary(pages, notes, self.answer.is_some(), self.live)
     }
+    /// Something on the page in view waits for a yes, or for being done.
+    fn holds(&self) -> bool {
+        self.permission.is_some() || self.acts
+    }
     fn fold(&mut self, update: Update) {
+        self.rests = match &update {
+            Update::Resting(still) => *still,
+            // The last a program from outside is told of each of these.
+            Update::Agent(Event::Step(
+                Activity::Note(_) | Activity::Answer(_) | Activity::Arranged(_),
+            )) => self.by.is_some(),
+            _ => false,
+        };
         match update {
             Update::Responding => self.status = "Working".into(),
-            Update::Resting => {
+            Update::Resting(_) => {
                 if self.permission.is_none() && self.reading.is_none() {
                     self.status = self.guest_summary();
                 }
             }
+            // The page in question stays in view until what they decide is
+            // done: a yes counts only for the page they saw.
+            Update::Show(_) if self.holds() => {}
             Update::Show(id) => self.show = Some(id),
             Update::NeedsPage(card, needs) => {
                 self.waiting.retain(|c| *c != card);
@@ -808,11 +903,28 @@ impl RunView {
                 }
             }
             Update::Agent(Event::Finding(card, url, title, words)) => {
+                // The same words again are the same page, now where it is seen.
+                (self.findings).retain(|_, (_, _, said)| said.is_empty() || *said != words);
                 self.findings.insert(url, (card, title, words));
             }
+            Update::Agent(Event::Early(words, url, title)) => {
+                self.early = Some((words, url, title));
+            }
+            Update::Agent(Event::Leans(words)) => {
+                self.leans = Some(words).filter(|words| !words.is_empty());
+            }
+            Update::Agent(Event::Asks(words)) => {
+                self.asks = Some(words).filter(|words| !words.is_empty());
+            }
             Update::Agent(Event::Text(text)) => {
+                if !text.is_empty() {
+                    self.status = "Writing the answer".into();
+                }
                 self.streaming = text.into();
-                self.status = "Writing the answer".into();
+            }
+            Update::Agent(Event::Unwritten) => {
+                self.document = None;
+                self.streaming = Default::default();
             }
             Update::Agent(Event::Plan(plan)) => {
                 self.plan = plan;
@@ -821,12 +933,14 @@ impl RunView {
                 self.serves.insert(search, step);
             }
             Update::Agent(Event::Permission(q)) => {
-                // The page in question stays live until the person decides.
                 self.show = Some(q.card);
+                self.acts = false;
                 self.permission = Some(Arc::new(DecisionView {
                     id: q.id,
+                    card: Some(q.card),
                     target: q.target,
                     preview: q.preview,
+                    why: q.why,
                     effect: q.effect,
                 }));
                 self.state = TaskState::NeedsYou;
@@ -845,6 +959,7 @@ impl RunView {
                 // What a program from outside leaves is what it came for.
                 if let Note(card) = step
                     && self.by.is_some()
+                    && !self.holds()
                 {
                     self.show = Some(card);
                 }
@@ -854,9 +969,15 @@ impl RunView {
                 }
                 match step {
                     Opened(c) | Search(c) | Visited(c) => self.reading = Some(c),
-                    Read(..) | Used(..) | Refused | Declining => self.reading = None,
+                    Read(..) | Declining => self.reading = None,
+                    Used(..) | Refused | Uncertain => {
+                        self.reading = None;
+                        self.acts = false;
+                    }
                     Approved | Declined | Corrected | Paused | Stopped => {
-                        self.permission = None;
+                        let asked = self.permission.take();
+                        self.acts =
+                            step == Approved && asked.is_some_and(|q| q.effect != Effect::Enter);
                         self.state = TaskState::Running;
                     }
                     _ => {}
@@ -890,9 +1011,12 @@ impl RunView {
             Update::Agent(_) => {}
             Update::End(result) => {
                 self.streaming = "".into();
+                (self.early, self.leans) = (None, None);
                 self.live = false;
                 self.permission = None;
+                self.acts = false;
                 self.needs_page = None;
+                self.waiting.clear();
                 self.reading = None;
                 self.show = None;
                 self.error = result.err();

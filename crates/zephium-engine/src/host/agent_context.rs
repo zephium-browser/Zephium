@@ -3181,7 +3181,7 @@ impl EngineHost {
         }
 
         let storage_root = match request.profile_lease().storage_class() {
-            ContextProfileStorageClass::Durable => self.profiles_root.clone(),
+            ContextProfileStorageClass::Durable => self.profile_root(profile).clone(),
             ContextProfileStorageClass::Ephemeral => self.private_runtime.root().to_owned(),
         };
         let expected_user_data_folder =
@@ -5063,7 +5063,7 @@ fn map_windows_profile_environment_failure(
     match failure {
         Failure::Busy => ContextPortFailure::ProfileBusy,
         Failure::Mismatch => ContextPortFailure::ProfileUnavailable,
-        Failure::Construction => ContextPortFailure::NativeRefused,
+        Failure::Construction | Failure::Retryable => ContextPortFailure::NativeRefused,
     }
 }
 

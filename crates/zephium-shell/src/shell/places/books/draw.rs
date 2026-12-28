@@ -64,7 +64,13 @@ impl Shell {
         // Whole, the note is in the middle, and the card can hold the list.
         let whole = self.places.open == Some(Panel::Notes);
         let apart = self.lists_in_card(Panel::Notes);
-        let folded = side || place::narrow(width);
+        // Before there is a note there is nothing to stand beside a list.
+        let folded = side || place::narrow(width) || self.has_no_notes();
+        let room = if side {
+            width - space::s8() * 2.
+        } else {
+            place::content_width(width)
+        };
         if !side {
             self.first_note(w, cx);
         }
@@ -82,7 +88,7 @@ impl Shell {
         };
         let keyboard = self.places.hands.at_mut(at).focus(cx);
         let lists = list;
-        let list = list.then(|| self.note_list(side, w, cx));
+        let list = list.then(|| self.note_list(side, folded.then_some(room), w, cx));
         // Where the list is not on screen, the name is asked over the note.
         let over = folder.take_if(|_| list.is_none());
         let note = (!only_list && (!folded || list.is_none())).then(|| {
@@ -106,6 +112,7 @@ impl Shell {
                     .size_full();
                     div().flex_1().min_h_0().child(list).into_any_element()
                 }
+                None if self.has_no_notes() => self.blank_papers(room, cx),
                 None => self.empty_note(cx),
             };
             div()
@@ -127,11 +134,7 @@ impl Shell {
             .h_full()
             .w_full()
             .min_w_0()
-            .max_w(if side {
-                width - space::s8() * 2.
-            } else {
-                place::content_width(width)
-            })
+            .max_w(room)
             .gap(space::s32())
             .children(list.map(|el| {
                 div()
@@ -159,6 +162,8 @@ impl Shell {
             .text_color(look.ink.primary)
             .child(content)
             .id("notes")
+            .role(gpui::Role::Region)
+            .aria_label("Notes")
             .key_context("Place")
             .track_focus(&keyboard)
             .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
@@ -418,7 +423,7 @@ impl Shell {
                 .into_any_element();
         }
         if !code && let Some(cells) = words::cells(&source) {
-            return self.table_row(row, &source, &cells, cx);
+            return self.table_row(row, &source, &cells, w, cx);
         }
         if code {
             let step = text::reading();
@@ -439,7 +444,7 @@ impl Shell {
                 active,
             };
             return line
-                .child(self.words_of(place, &words, cx))
+                .child(self.words_of(place, &words, w, cx))
                 .into_any_element();
         }
         let step = super::super::super::note::note_step(&source);
@@ -511,7 +516,7 @@ impl Shell {
             step,
             active,
         };
-        let text = self.words_of(place, &words, cx);
+        let text = self.words_of(place, &words, w, cx);
         let text = div().flex_1().min_w_0().child(text);
         let row_of = || {
             div()
@@ -720,6 +725,7 @@ impl Shell {
         row: usize,
         source: &str,
         cells: &[std::ops::Range<usize>],
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = cx.look();
@@ -769,7 +775,7 @@ impl Shell {
                     .pr(space::s12())
                     .step(step)
                     .when(head, |el| el.text_color(look.ink.secondary))
-                    .child(self.words_of(place, &words, cx)),
+                    .child(self.words_of(place, &words, w, cx)),
             );
         }
         line.into_any_element()
@@ -807,7 +813,13 @@ impl Shell {
     }
 
     /// The words of a line or a cell, to read or to write in.
-    fn words_of(&self, place: Place, words: &words::Words, cx: &mut Context<Self>) -> AnyElement {
+    fn words_of(
+        &self,
+        place: Place,
+        words: &words::Words,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Place {
             row,
             cell,
@@ -815,7 +827,7 @@ impl Shell {
             active,
         } = place;
         if active {
-            return self.writing(row, step, cx);
+            return self.writing(row, step, w, cx);
         }
         let look = cx.look();
         let mut faces = self.faces(words, cx);
@@ -907,6 +919,7 @@ impl Shell {
         &self,
         row: usize,
         step: zephium_ui::tokens::Step,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = cx.look();
@@ -1051,10 +1064,15 @@ impl Shell {
             return line.into_any_element();
         };
         let choice = d.choice % items.len();
+        let wide = zephium_ui::parts::Menu::choice_width(
+            "pieces",
+            items.iter().map(|(name, kind, _)| (name, !kind.is_empty())),
+            w,
+        );
         let mut choices = div()
             .id("pieces")
             .track_scroll(&d.choices)
-            .w(size::menu_wide())
+            .w(wide)
             .max_h(size::menu_row() * 7.5)
             .overflow_y_scroll();
         for (i, (name, kind, mark)) in items.into_iter().enumerate() {

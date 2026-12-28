@@ -157,6 +157,19 @@ pub struct Status {
     pub bad: Tint,
 }
 
+/// What tells the parts of written code apart. Quiet on purpose: code is
+/// read, and most of it is words.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodeInks {
+    #[serde(deserialize_with = "colour")]
+    pub word: Hsla,
+    #[serde(deserialize_with = "colour")]
+    pub string: Hsla,
+    #[serde(deserialize_with = "colour")]
+    pub value: Hsla,
+}
+
 /// How an edge takes the light, as opacities of its two inks.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -238,12 +251,16 @@ pub struct Look {
     pub accent: Tint,
     /// What falls from the sky, and nothing else.
     pub water: Tint,
+    pub code: CodeInks,
     /// The ring around what the keyboard is on.
     #[serde(deserialize_with = "colour")]
     pub focus: Hsla,
     /// Behind words that are marked.
     #[serde(deserialize_with = "colour")]
     pub marked: Hsla,
+    /// Behind words taken from a page, as they are marked on the page itself.
+    #[serde(deserialize_with = "colour")]
+    pub taken: Hsla,
     pub status: Status,
     pub raised: Raised,
     pub shadow: Casts,
@@ -296,6 +313,32 @@ impl Look {
 
     pub fn is_dark(&self) -> bool {
         self.mode == Mode::Dark
+    }
+
+    /// The keyboard's ring, for a shape that can only restyle itself. It lies
+    /// just inside the edge: a shadow cast outwards fills a shape that has no
+    /// fill of its own. Where a child can stand, `material::focus_ring` sets
+    /// the ring off the shape instead.
+    pub fn focus_shadow(&self) -> Vec<BoxShadow> {
+        vec![BoxShadow {
+            color: self.focus,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: line::focus(),
+            inset: true,
+        }]
+    }
+
+    /// The same ring cast outwards, for a shape whose fill or picture would
+    /// hide one inside its edge.
+    pub fn focus_halo(&self) -> Vec<BoxShadow> {
+        vec![BoxShadow {
+            color: self.focus,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: line::focus(),
+            inset: false,
+        }]
     }
 
     /// An empty check has only its edge to be seen by.
@@ -594,6 +637,7 @@ numbers! {
         reading: Step,
         title: Step,
         heading: Step,
+        large: Step,
         display: Step,
         lead: Step,
         family: &'static str,
@@ -639,8 +683,11 @@ numbers! {
         menu_row: Pixels,
         menu_tall: Pixels,
         menu_pad: Pixels,
+        menu_slop: Pixels,
+    named_room: Pixels,
         menu_choices: Pixels,
         menu_wide: Pixels,
+        menu_max: Pixels,
         peek: Pixels,
         indent: Pixels,
         pad_s: (Pixels, Pixels),
@@ -689,6 +736,13 @@ numbers! {
         field_open: Pixels,
         field_bar: Pixels,
         glance: Pixels,
+        launcher: Pixels,
+        launcher_high: Pixels,
+        launcher_line: Pixels,
+        launcher_app: Pixels,
+        launcher_mark: Pixels,
+        launcher_picture: (Pixels, Pixels),
+        launcher_list: Pixels,
         thinking: Pixels,
         grid: Pixels,
         drag: Pixels,
@@ -719,6 +773,8 @@ numbers! {
         menu_light: f32,
         menu_next: Duration,
         fresh: Duration,
+        settles: Duration,
+        pen: Duration,
         takes_long: Duration,
         peek: Duration,
         near: Duration,
@@ -728,6 +784,7 @@ numbers! {
         card_stays: Duration,
         warm: Duration,
         cool: Duration,
+        rise: Duration,
         fold: Duration,
         lift: Duration,
         lift_by: f32,
@@ -768,6 +825,7 @@ numbers! {
     opacity: Opacities {
         disabled: f32,
         busy_words: f32,
+        on_picture: f32,
     }
 }
 
@@ -835,9 +893,14 @@ pub fn shade(hue: f32, saturation: f32, lightness: f32) -> Hsla {
     gpui::hsla(hue.min(0.999), saturation, lightness, 1.)
 }
 
+/// A colour met in a picture.
+pub fn met([r, g, b]: [u8; 3]) -> Hsla {
+    gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()
+}
+
 /// Where a colour is on the wheel.
 pub fn hue_of([r, g, b]: [u8; 3]) -> f32 {
-    Hsla::from(gpui::rgb(u32::from_be_bytes([0, r, g, b]))).h
+    met([r, g, b]).h
 }
 
 pub(crate) fn accent_colour(

@@ -26,12 +26,15 @@ pub use platform::configure_frame;
 pub use platform::trace_press;
 #[cfg(all(windows, feature = "measure-overlay"))]
 pub use platform::OverlayState;
+pub use platform::Tap;
 #[cfg(target_os = "macos")]
 pub use platform::Veil;
 #[cfg(windows)]
-pub use platform::{EdgeSlide, MaterialCard, MaterialLayer};
+pub use platform::{EdgeSlide, FindFocus, MaterialCard, MaterialLayer};
 #[cfg(feature = "reveal")]
 pub use reveal::{Presented, Reveal};
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+pub use zephium_engine::erasure_check;
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub use zephium_engine::{
     check_extension_profile, page_reader::PageReadFailure, workflow::check_fixture,
@@ -254,6 +257,7 @@ pub struct Surface {
     engine: Arc<WebviewEngine>,
     stage: WindowId,
     item: ItemId,
+    pdf: Option<platform::PdfWatch>,
     native: platform::Host,
     placement: Option<Placement>,
     active: Option<Rect>,
@@ -274,6 +278,21 @@ enum Turn {
 }
 
 impl Surface {
+    pub fn pdf_input(&mut self, input: Option<&Arc<zephium_engine::PdfInput>>) {
+        match input {
+            None => self.pdf = None,
+            Some(input)
+                if self
+                    .pdf
+                    .as_ref()
+                    .is_none_or(|p| p.input.as_ptr() != Arc::as_ptr(input)) =>
+            {
+                self.pdf = self.native.watch_pdf(Arc::downgrade(input));
+            }
+            _ => {}
+        }
+    }
+
     /// Whether the page is seen somewhere within `at`.
     pub fn lies_under(&self, at: Rect) -> bool {
         let seen = self.laid().and_then(Placement::visible);
@@ -391,6 +410,12 @@ impl Surface {
         self.focus(window, cx);
     }
 
+    /// The keyboard is meant for this page, which takes it once it is seen.
+    pub fn take_keyboard(&self) {
+        #[cfg(target_os = "macos")]
+        self.native.take_keyboard();
+    }
+
     /// The keyboard is in this page.
     pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
         self.native.has_keyboard(window, cx)
@@ -443,6 +468,7 @@ impl PageSurface for Surface {
     ) -> Result<Self> {
         let native = platform::Host::new(&engine, stage, item, window, cx)?;
         Ok(Self {
+            pdf: None,
             engine,
             stage,
             item,
@@ -556,6 +582,28 @@ impl PageSurface for Surface {
     }
 }
 
+impl Surface {
+    /// Whether a pinch over the page zooms the page. On the canvas it is the
+    /// canvas's. Elsewhere a page is never handed one.
+    pub fn pinch_zooms(&self, zooms: bool) {
+        #[cfg(target_os = "macos")]
+        self.native.pinch_zooms(zooms);
+        #[cfg(windows)]
+        let _ = zooms;
+    }
+
+    /// A press where the person pressed a picture of this page, at shares of
+    /// its width and height. Send it outside any borrow of the pages.
+    pub fn tap(&self, x: f64, y: f64) -> Option<Tap> {
+        let p = self.laid().filter(|_| self.shown)?;
+        let (x, y) = (x * p.bounds.width, y * p.bounds.height);
+        if !p.contains(p.bounds.x + x, p.bounds.y + y, &[]) {
+            return None;
+        }
+        self.native.tap(x, y, p)
+    }
+}
+
 #[cfg(feature = "measure")]
 impl Surface {
     #[cfg(target_os = "macos")]
@@ -600,6 +648,20 @@ impl Surface {
             .placement
             .ok_or_else(|| anyhow::anyhow!("missing placement"))?;
         ensure!(self.shown && p.scale == 1. && p.contains(p.bounds.x + x, p.bounds.y + y, &[]));
+        self.native.press(x, y)
+    }
+
+    /// Prepare a window press at a point of the window, however the page lies
+    /// there and however large it is drawn.
+    pub fn replay_press_at(&self, x: f64, y: f64) -> Result<Option<platform::Sent>> {
+        let p = self
+            .placement
+            .ok_or_else(|| anyhow::anyhow!("missing placement"))?;
+        ensure!(self.shown && p.contains(x, y, &[]), "no page there");
+        #[cfg(target_os = "macos")]
+        let (x, y) = self.native.page_point(x, y)?;
+        #[cfg(windows)]
+        let (x, y) = (x - p.bounds.x, y - p.bounds.y);
         self.native.press(x, y)
     }
 
@@ -760,4 +822,27 @@ mod tests {
         assert!(nowhere.viewport().is_err());
         Ok(())
     }
+}
+
+// Space scrolls the viewer. AppKit reserves private-use codes for arrows,
+// paging and function keys. Never record the characters themselves.
+fn document_edit(code: u32, shortcut: bool) -> bool {
+    if shortcut {
+        return matches!(code, 86 | 88 | 118 | 120);
+    }
+    matches!(code, 8 | 127 | 0xf728) || (code > 32 && !(0xf700..=0xf8ff).contains(&code))
+}
+
+#[test]
+fn documents_ignore_find_scroll_copy_and_shortcuts() {
+    for key in ['c', 'f', 'r', 'w', '+', '0'] {
+        assert!(!document_edit(key as u32, true));
+    }
+    for key in [9, 13, 27, 32, 0xf700, 0xf72d] {
+        assert!(!document_edit(key, false));
+    }
+    for key in ['é', 'あ', 'a', '\u{7f}'] {
+        assert!(document_edit(key as u32, false));
+    }
+    assert!(document_edit('v' as u32, true) && document_edit('X' as u32, true));
 }

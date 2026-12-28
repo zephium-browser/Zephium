@@ -27,6 +27,8 @@ pub(super) struct Hours {
     week: bool,
     selected: Option<u32>,
     pinned: Option<u32>,
+    /// The bars are one stop for the keys, and the arrows go bar by bar.
+    bars: std::cell::OnceCell<gpui::FocusHandle>,
     detail: Option<Overview>,
     /// Where the time went is shown, in place of the hours.
     report: bool,
@@ -486,6 +488,9 @@ impl Shell {
             .filter(|(_, end)| *end > now)
             .min_by_key(|(_, end)| *end)?;
         Some(format!("{} min on {site}", (end - now + 59999) / 60000))
+    }
+    pub(in crate::shell) fn focus_runs(&self) -> bool {
+        self.places.hours.running.is_some()
     }
     pub(in crate::shell) fn focus_paused(&self) -> bool {
         self.places

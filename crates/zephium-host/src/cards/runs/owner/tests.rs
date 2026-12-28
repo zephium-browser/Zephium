@@ -68,6 +68,7 @@ async fn streaming_across_workspaces_and_recovery() {
                 beside: false,
                 workspace: false,
                 workflows: vec![],
+                before: vec![],
             },
         )
         .await
@@ -239,8 +240,19 @@ fn the_page_a_question_is_about_stays_live_until_it_is_answered() {
         effect: Effect::Irreversible,
         target: "https://example.org".into(),
         preview: "Compare body".into(),
+        why: "To see the body alone".into(),
     })));
-    assert_eq!(row.show, Some(asked));
+    row.fold(Update::Show(first));
+    assert_eq!(row.show, Some(asked), "no other page takes its place");
     row.fold(Update::Agent(Event::Step(Activity::Approved)));
+    row.fold(Update::Show(first));
     assert_eq!(row.show, Some(asked), "the click is still to come");
+    assert!(row.acts);
+    let used = Activity::Used(asked, Effect::Irreversible);
+    row.fold(Update::Agent(Event::Step(used)));
+    row.fold(Update::Show(first));
+    assert_eq!((row.show, row.acts), (Some(first), false));
+    row.fold(Update::NeedsPage(asked, true));
+    row.fold(Update::End(Ok(TaskState::Cancelled)));
+    assert!(row.waiting.is_empty() && !row.holds() && row.show.is_none());
 }

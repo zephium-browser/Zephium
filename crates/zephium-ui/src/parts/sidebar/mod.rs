@@ -338,7 +338,10 @@ impl Sidebar {
         walk: &mut Walk,
         cx: &App,
     ) -> Vec<AnyElement> {
-        let names = names(siblings.iter().map(|r| (r.name.as_ref(), r.kind)));
+        let told = siblings
+            .iter()
+            .map(|r| (r.name.as_ref(), r.kind, r.address.as_ref()));
+        let names = names(told);
         let mut out = Vec::new();
         let mut skipped = 0;
         let here = siblings.iter().position(SidebarRow::leads);
@@ -457,6 +460,11 @@ impl Sidebar {
             (_, _, Some(end)) => format!("{spoken}, {end}").into(),
             _ => spoken,
         };
+        let spoken = row
+            .indicators
+            .0
+            .iter()
+            .fold(spoken, |s, (_, _, name)| format!("{s}, {name}").into());
         let mut el = TabRow::new(key.element(b"row_"), row.name.clone())
             .spoken(spoken)
             .lead(row.lead.clone())
@@ -465,6 +473,7 @@ impl Sidebar {
             .hangs(twig)
             .in_list()
             .held(held);
+        el.indicators = row.indicators.clone();
         if let Some(end) = row.end.clone() {
             el = el.end(end);
         }
@@ -474,6 +483,7 @@ impl Sidebar {
                 Mate {
                     id: key.element(b"mate"),
                     lead: row.lead.clone(),
+                    indicators: row.indicators.clone(),
                     name: row.name.clone(),
                     front: row.chosen,
                     press: press.map(|press| -> Handler {
@@ -509,7 +519,7 @@ impl Sidebar {
                 el = el.action(
                     Button::icon(key.element(b"menu"), Sign::More, "Row menu")
                         .size(ButtonSize::Small)
-                        .on_press(move |w, cx| menu((key, w.mouse_position()), w, cx)),
+                        .on_open(move |at, w, cx| menu((key, at), w, cx)),
                 );
             }
             if row.moves

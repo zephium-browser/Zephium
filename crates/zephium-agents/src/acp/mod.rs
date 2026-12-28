@@ -60,6 +60,29 @@ pub(crate) fn configs(d: &mut Driver, opts: &V) -> Result<(), Failure> {
     Ok(())
 }
 
+/// All of what a tool would do: whoever is asked must see it.
+fn asked(tool: &V) -> String {
+    if !tool["rawInput"].is_null() {
+        return field(&tool["rawInput"], TEXT);
+    }
+    let edits: Vec<_> = arr(&tool["content"])
+        .filter(|c| c["type"] == "diff")
+        .collect();
+    let Some(first) = edits.first() else {
+        return String::new();
+    };
+    if edits.iter().any(|e| e["path"] != first["path"]) {
+        return field(&json!({"changes": edits}), TEXT);
+    }
+    let each = edits
+        .iter()
+        .map(|e| json!({"old_string": e["oldText"], "new_string": e["newText"]}));
+    field(
+        &json!({"file_path": first["path"], "edits": each.collect::<Vec<_>>()}),
+        TEXT,
+    )
+}
+
 pub(crate) fn mode_change(d: &Driver, mode: &ModeId) -> (&'static str, V) {
     match &d.mode_config {
         Some(config) => (
@@ -118,14 +141,24 @@ pub(crate) async fn start(
         .take(64)
         .filter_map(|m| Some(mode(&ident(&m["id"]).ok()?, &field(&m["name"], 512))))
         .collect();
+    // The person can have set another one up as the usual one.
+    if let Ok(now) = ident(&result["modes"]["currentModeId"]) {
+        d.mode = ModeId(now);
+    }
     configs(d, &result["configOptions"])?;
-    if !spec.mode.0.is_empty() && spec.mode.0 != "default" {
-        if !d.caps.modes.iter().any(|m| m.id == spec.mode) {
+    let usual = ["", "default"].contains(&&*spec.mode.0)
+        && (d.mode.0 == "default" || !d.caps.modes.iter().any(|m| m.id.0 == "default"));
+    if !usual {
+        let wanted = match spec.mode.0.is_empty() {
+            true => ModeId("default".into()),
+            false => spec.mode.clone(),
+        };
+        if !d.caps.modes.iter().any(|m| m.id == wanted) {
             return Err(Failure::Protocol);
         }
-        let (method, params) = mode_change(d, &spec.mode);
+        let (method, params) = mode_change(d, &wanted);
         let response = link.call(method, params, &mut d.backlog).await?;
-        d.mode = spec.mode.clone();
+        d.mode = wanted;
         configs(d, &response["configOptions"])?;
     }
     if let Some(model) = &spec.model {
@@ -217,7 +250,7 @@ pub(crate) async fn receive(
                     .as_str()
                     .map_or_else(|| "Tool".to_owned(), |kind| cap(kind, 256)),
                 title: field(&tool["title"], 512),
-                input: field(&tool["rawInput"], TOOL_INPUT),
+                input: asked(tool),
             },
             opts,
             tool["toolCallId"].as_str().map(|s| ItemId(cap(s, 512))),

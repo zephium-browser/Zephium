@@ -860,6 +860,14 @@ impl HitboxId {
     }
 }
 
+/// A blocker covers earlier caption regions but can itself be window ground.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CaptionTarget {
+    Ignore,
+    Blocker,
+    Control,
+}
+
 /// A rectangular region that potentially blocks hitboxes inserted prior.
 /// See [Window::insert_hitbox] for more details.
 #[derive(Clone, Debug, Deref)]
@@ -873,6 +881,9 @@ pub struct Hitbox {
     pub content_mask: ContentMask<Pixels>,
     /// Flags that specify hitbox behavior.
     pub behavior: HitboxBehavior,
+    /// How this hitbox participates in Windows caption hit testing.
+    #[cfg(windows)]
+    pub(crate) caption_target: CaptionTarget,
 }
 
 impl Hitbox {
@@ -2305,16 +2316,6 @@ impl Window {
                 let force_render =
                     mem::take(&mut deferred_force_render) || request_frame_options.force_render;
 
-                let power_state = handle
-                    .update(&mut cx, |_, _, cx| (cx.thermal_state(), cx.power_mode()))
-                    .with_context(|| {
-                        format!(
-                            "reading power state for frame request for window {:?}",
-                            handle.window_id()
-                        )
-                    })
-                    .log_err();
-
                 // Keep presenting briefly after high-rate input to prevent display
                 // underclocking, but subject to the same power limits as redraws.
                 let high_rate_input = input_rate_tracker.borrow_mut().is_high_rate();
@@ -2327,6 +2328,12 @@ impl Window {
                     || high_rate_input;
                 let has_frame_demand =
                     has_demand_besides_animation || scene_animation_interval.get().is_some();
+
+                let power_state = crate::fast::misc::idle_frame_power::power_state(
+                    has_frame_demand,
+                    handle,
+                    &mut cx,
+                );
 
                 let should_throttle = !request_frame_options.require_presentation;
                 let inactive_without_high_rate_input =
@@ -6505,6 +6512,19 @@ impl Window {
     ///
     /// This method should only be called as part of the prepaint phase of element drawing.
     pub fn insert_hitbox(&mut self, bounds: Bounds<Pixels>, behavior: HitboxBehavior) -> Hitbox {
+        let target = match behavior {
+            HitboxBehavior::Normal => CaptionTarget::Control,
+            _ => CaptionTarget::Blocker,
+        };
+        self.insert_element_hitbox(bounds, behavior, target)
+    }
+
+    pub(crate) fn insert_element_hitbox(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        behavior: HitboxBehavior,
+        _caption_target: CaptionTarget,
+    ) -> Hitbox {
         self.invalidator.debug_assert_prepaint();
 
         let content_mask = crate::fast::layers::input::hitbox_mask(self);
@@ -6515,6 +6535,8 @@ impl Window {
             bounds,
             content_mask,
             behavior,
+            #[cfg(windows)]
+            caption_target: _caption_target,
         };
         self.next_frame.hitboxes.push(hitbox.clone());
         crate::fast::composition::record_input(self, id);
@@ -8323,6 +8345,22 @@ impl Window {
     /// Debug representation of the last frame's accessibility information.
     pub fn debug_a11y_tree_json(&self) -> Option<String> {
         crate::fast::a11y::debug_tree_json(self)
+    }
+
+    /// Logical bounds of elements in the last accessibility tree, independent
+    /// of whether they registered a hitbox.
+    #[cfg(all(windows, feature = "test-support"))]
+    pub fn debug_accessible_elements(
+        &self,
+    ) -> impl Iterator<Item = (accesskit::Role, Option<&str>, Bounds<Pixels>)> {
+        self.a11y
+            .debug
+            .last_tree_update
+            .iter()
+            .flat_map(|tree| &tree.nodes)
+            .filter_map(|(id, node)| {
+                Some((node.role(), node.label(), *self.a11y.node_bounds.get(id)?))
+            })
     }
 
     /// Register a listener for an accessibility action on a specific node.

@@ -27,12 +27,16 @@ use windows_numerics::Matrix3x2;
 
 mod accessibility;
 mod drag;
+mod find_focus;
 mod input;
 mod material;
 mod overlay;
+mod pdf;
 mod pointer;
+pub use find_focus::FindFocus;
 pub use material::{MaterialCard, MaterialLayer};
 pub use overlay::EdgeSlide;
+pub(super) use pdf::PdfWatch;
 
 pub(super) struct Host {
     hwnd: HWND,
@@ -45,6 +49,7 @@ pub(super) struct Host {
 const RETURNING: Duration = Duration::from_secs(2);
 
 struct Page {
+    pdf: RefCell<std::sync::Weak<zephium_engine::PdfInput>>,
     hwnd: HWND,
     portal: WindowCompositionSurface,
     window: gpui::AsyncWindowContext,
@@ -401,6 +406,7 @@ impl Page {
                 let Some(page) = weak.upgrade() else { return };
                 if page.live().is_none()
                     || !page.keyboard.get()
+                    || FindFocus::held(page.hwnd)
                     || unsafe { GetForegroundWindow() } != page.hwnd
                 {
                     return;
@@ -439,12 +445,22 @@ impl Page {
 
     /// Gives the page the keyboard because the person asked for it.
     fn enter(
-        &self,
+        self: &Rc<Self>,
         binding: &Binding,
         reason: COREWEBVIEW2_MOVE_FOCUS_REASON,
     ) -> windows_core::Result<()> {
+        // A real press or keyboard traversal wins even before the next draw
+        // reports the editor's blur.
+        let held = FindFocus::held(self.hwnd);
+        FindFocus::release(self.hwnd);
         self.returning.set(None);
-        unsafe { binding.controller.MoveFocus(reason) }
+        unsafe { binding.controller.MoveFocus(reason)? };
+        // A search already had the page report its keyboard, which was not
+        // followed while Find held it. The page does not report it again.
+        if held && self.keyboard.get() {
+            self.sync_focus(None);
+        }
+        Ok(())
     }
 
     /// A page can be given the keyboard before it is on screen, and loses it
@@ -498,7 +514,7 @@ impl Page {
                 let mut target = binding.target.try_borrow_mut()?;
                 target.place(p, dpi, old)?;
                 if self.shown.get() && self.presented.get() {
-                    target.apply_card(material::current(self.hwnd), p, dpi)?;
+                    target.decorate(self.hwnd, p, dpi);
                 }
             }
             unsafe {
@@ -544,14 +560,12 @@ impl Page {
         }
         self.portal.platform_surface()?.set_visible(visible)?;
         if let Some(binding) = self.binding() {
-            if !visible {
-                binding.target.try_borrow_mut()?.release_card()?;
-            } else if let Some((p, dpi)) = self.geometry.get() {
-                binding.target.try_borrow_mut()?.apply_card(
-                    material::current(self.hwnd),
-                    p,
-                    dpi,
-                )?;
+            if let Ok(mut target) = binding.target.try_borrow_mut() {
+                if !visible {
+                    let _ = target.release_card();
+                } else if let Some((p, dpi)) = self.geometry.get() {
+                    target.decorate(self.hwnd, p, dpi);
+                }
             }
             binding.accessibility.show(visible);
         }
@@ -601,6 +615,25 @@ impl Page {
     }
 }
 
+// Only the visual is optional. A refused stage or an existing destination
+// must never redirect a controller to a different window.
+fn page_visual<T>(surface: Result<T>, attach: impl FnOnce(&T) -> bool) -> Result<Option<T>> {
+    let Ok(surface) = surface else {
+        eprintln!("page-surface: using child window step=composition");
+        return Ok(None);
+    };
+    ensure!(attach(&surface), "visual registration refused");
+    Ok(Some(surface))
+}
+
+#[test]
+fn refused_surface_uses_child_but_refused_registration_stays_closed() {
+    let missing = page_visual::<()>(Err(anyhow::anyhow!("no device")), |_| panic!());
+    assert!(matches!(missing, Ok(None)));
+    assert!(page_visual(Ok(()), |_| false).is_err());
+    assert!(matches!(page_visual(Ok(7), |n| *n == 7), Ok(Some(7))));
+}
+
 impl Host {
     pub fn new(
         engine: &WebviewEngine,
@@ -618,16 +651,33 @@ impl Host {
         );
         let hwnd = HWND(handle.hwnd.get() as _);
         let focus = cx.focus_handle().tab_stop(true);
-        if std::env::var_os("ZEPHIUM_PAGE_HOST").as_deref() == Some(std::ffi::OsStr::new("child")) {
-            return Ok(Self {
-                hwnd,
-                focus,
-                page: None,
-            });
-        }
+        let page = if std::env::var_os("ZEPHIUM_PAGE_HOST").as_deref()
+            == Some(std::ffi::OsStr::new("child"))
+        {
+            None
+        } else {
+            page_visual(Self::make_page(hwnd, &focus, window, cx), |page| {
+                engine.attach_visual(item, page.clone())
+            })?
+        };
+        Ok(Self { hwnd, focus, page })
+    }
+
+    fn make_page(
+        hwnd: HWND,
+        focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Rc<Page>> {
         let composition = window.enable_window_composition()?;
         let portal = composition.create_native_surface()?;
-        portal.platform_surface()?.set_visible(false)?;
+        if let Err(error) = portal
+            .platform_surface()
+            .and_then(|surface| surface.set_visible(false))
+        {
+            let _ = composition.remove_surface(portal.id());
+            return Err(error);
+        }
         let page = Rc::new(Page {
             hwnd,
             portal,
@@ -635,6 +685,7 @@ impl Host {
             focus: focus.clone(),
             focus_update: RefCell::default(),
             presented: Cell::new(false),
+            pdf: Default::default(),
             keyboard: Cell::new(false),
             returning: Cell::new(None),
             generation: Cell::new(0),
@@ -661,7 +712,7 @@ impl Host {
                     if let Some((p, dpi)) = page.geometry.get() {
                         target.place(p, dpi, None)?;
                         if page.showing() {
-                            target.apply_card(material::current(page.hwnd), p, dpi)?;
+                            target.decorate(page.hwnd, p, dpi);
                         }
                     }
                     unsafe {
@@ -674,15 +725,7 @@ impl Host {
                 Ok(())
             }))?;
         pointer::register(&page)?;
-        ensure!(
-            engine.attach_visual(item, page.clone()),
-            "visual registration refused"
-        );
-        Ok(Self {
-            hwnd,
-            focus,
-            page: Some(page),
-        })
+        Ok(page)
     }
 
     pub fn place(&self, p: Placement, _: Rect, window: &mut Window) -> Result<()> {
@@ -1120,19 +1163,31 @@ impl Host {
 
     pub(super) fn letter(&self, letter: char) -> Result<()> {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
         let page = self.page.as_ref().context("missing page")?;
-        ensure!(letter.is_ascii_alphabetic());
+        // Escape is struck as from a keyboard, wherever that is just now.
+        let escape = letter == '\u{1b}';
+        ensure!(letter.is_ascii_alphabetic() || escape);
         ensure!(page.showing(), "page not shown");
         ensure!(
             unsafe { GetForegroundWindow() } == self.hwnd,
             "window not in front"
         );
-        ensure!(page.keyboard.get(), "page has no native keyboard focus");
+        ensure!(
+            escape || page.keyboard.get(),
+            "page has no native keyboard focus"
+        );
         // Only the focused child of this check window, never global input.
         unsafe {
             let focus = GetFocus();
-            ensure!(IsChild(self.hwnd, focus).as_bool());
-            PostMessageW(Some(focus), WM_CHAR, WPARAM(letter as usize), LPARAM(1))?;
+            ensure!(escape || IsChild(self.hwnd, focus).as_bool());
+            if escape {
+                let key = WPARAM(VK_ESCAPE.0.into());
+                PostMessageW(Some(focus), WM_KEYDOWN, key, LPARAM(0x0001_0001))?;
+                PostMessageW(Some(focus), WM_KEYUP, key, LPARAM(0xc001_0001_u32 as isize))?;
+            } else {
+                PostMessageW(Some(focus), WM_CHAR, WPARAM(letter as usize), LPARAM(1))?;
+            }
         }
         Ok(())
     }
@@ -1151,7 +1206,28 @@ impl Host {
     }
 }
 
-#[cfg(any(feature = "measure", all(debug_assertions, feature = "check-app")))]
+/// A press on a page and its release, ready to be sent.
+pub struct Tap {
+    page: Rc<Page>,
+    x: f64,
+    y: f64,
+}
+
+impl Tap {
+    pub fn send(self) {
+        let _ = Page::click(&self.page, self.x, self.y, true);
+    }
+}
+
+impl Host {
+    /// `x` and `y` are from the top left of the page as it is drawn. A page in
+    /// a window of its own takes only the pointer the system gives it.
+    pub(super) fn tap(&self, x: f64, y: f64, _: Placement) -> Option<Tap> {
+        let page = self.page.clone()?;
+        Some(Tap { page, x, y })
+    }
+}
+
 impl Page {
     fn click(page: &Rc<Self>, x: f64, y: f64, focus: bool) -> Result<()> {
         use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};

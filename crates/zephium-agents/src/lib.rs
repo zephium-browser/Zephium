@@ -21,18 +21,23 @@ pub use attachments::{
 mod claude;
 mod codex;
 mod diagnostics;
+mod found;
 pub use diagnostics::SessionStep;
 mod discovery;
 mod history;
 mod host;
 pub mod model;
 mod protocol;
+#[cfg(target_os = "macos")]
+mod reads;
 #[cfg(all(feature = "record", debug_assertions))]
 mod record;
 mod runtime;
+mod setup;
 
 pub use host::{AgentHost, StartReceipt};
 pub use model::*;
+pub use setup::{brings, kind, reads_little};
 use std::path::PathBuf;
 use zephium_control::grants::ScopedMcpEndpoint;
 
@@ -44,7 +49,15 @@ pub enum HostConfig {
     Native(NativeConfig),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Place {
+    #[default]
+    Folder,
+    OwnCopy,
+}
+
 pub struct StartSpec {
+    pub place: Place,
     pub id: SessionId,
     pub provider: ProviderSel,
     pub folder: PathBuf,
@@ -53,6 +66,11 @@ pub struct StartSpec {
     pub effort: Option<String>,
     pub mode: ModeId,
     pub mcp: Option<ScopedMcpEndpoint>,
+    /// The person lets this program start with the servers, plugins and hooks
+    /// they set up for it themselves.
+    pub own_setup: bool,
+    /// Present only on a launch into an independent session directory.
+    pub copy_of: Option<PathBuf>,
     pub attachments_dir: PathBuf,
     #[cfg(target_os = "macos")]
     pub group_record: Option<PathBuf>,
@@ -96,6 +114,7 @@ pub enum SessionRefusal {
     Busy,
 }
 
+#[derive(Clone)]
 pub enum ConfigChange {
     Model(String),
     Effort(String),

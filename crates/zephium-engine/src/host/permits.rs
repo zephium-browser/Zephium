@@ -31,7 +31,8 @@ impl Sink {
 /// Revocation is terminal, so a callback retained by a dropped same-id view
 /// can never acquire the token of a replacement view.
 #[derive(Clone)]
-pub(super) struct EventPermit {
+pub(crate) struct EventPermit {
+    pub(crate) document: Option<crate::Document>,
     state: Arc<Mutex<EventPermitState>>,
     #[cfg(target_os = "windows")]
     extensions: Option<ExtensionNavigationGrants>,
@@ -57,6 +58,7 @@ impl EventPermit {
     #[cfg(any(not(all(unix, not(target_os = "macos"))), test))]
     pub(super) fn inactive() -> Self {
         Self {
+            document: None,
             state: Arc::new(Mutex::new(EventPermitState::Inactive)),
             #[cfg(target_os = "windows")]
             extensions: None,
@@ -67,6 +69,7 @@ impl EventPermit {
 
     pub(super) fn bound(token: &Arc<AtomicBool>) -> Self {
         Self {
+            document: None,
             state: Arc::new(Mutex::new(EventPermitState::Bound(Arc::downgrade(token)))),
             #[cfg(target_os = "windows")]
             extensions: None,
@@ -120,6 +123,9 @@ impl EventPermit {
     }
 
     pub(super) fn allows_target(&self, target: &str) -> bool {
+        if let Some(doc) = &self.document {
+            return doc.url == target;
+        }
         navigation::is_allowed_str(target) || self.grants_extension(target)
     }
 
@@ -179,7 +185,7 @@ impl EventPermit {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = EventPermitState::Revoked;
     }
 
-    pub(super) fn active_token(&self) -> Option<Arc<AtomicBool>> {
+    pub(crate) fn active_token(&self) -> Option<Arc<AtomicBool>> {
         let state = self
             .state
             .lock()
@@ -205,7 +211,7 @@ impl EventPermit {
             .is_some_and(|bound| Arc::ptr_eq(&bound, token))
     }
 
-    pub(super) fn allows_navigation(&self, target: &str) -> bool {
+    pub(crate) fn allows_navigation(&self, target: &str) -> bool {
         if !self.allows_target(target) {
             return false;
         }
@@ -257,6 +263,10 @@ pub(super) fn queue_navigation_commit(
     let queued_navigation = navigation.clone();
     let admitted = with_navigation_commit(id, move |host| {
         if host.rearm_navigation_presentation(id, &queued_permit, &queued_navigation, epoch) {
+            #[cfg(windows)]
+            if let Some(forms) = host.views.get(&id).and_then(|view| view.sign_in.as_ref()) {
+                forms.commit(epoch);
+            }
             host.emit_navigation_observation(id, &queued_permit, &queued_navigation, epoch);
             host.apply_popup_policy(id);
         }

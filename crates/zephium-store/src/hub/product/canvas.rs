@@ -86,6 +86,10 @@ fn workspace_row(r: &Row<'_>) -> Result<Workspace> {
         });
     Ok(Workspace {
         site,
+        pages: decode::<Vec<String>>(r.get_ref(10)?.as_str()?)?
+            .into_iter()
+            .map(Into::into)
+            .collect(),
         hint,
         id: parse(r.get(0)?)?,
         space: parse(r.get(1)?)?,
@@ -118,7 +122,13 @@ fn workspaces() -> String {
         ) END, (SELECT u.url FROM placements p JOIN cards c ON c.id=p.card
            JOIN pages u ON u.id=c.kind ->> '$.Page'
            WHERE p.workspace=w.id AND p.removed=0 AND p.kept=1 AND u.anonymous=0
-           ORDER BY p.ordinal,c.id LIMIT 1) FROM live_workspaces w",
+           ORDER BY p.ordinal,c.id LIMIT 1),
+        (SELECT json_group_array(title) FROM (
+           SELECT trim(c.title) title FROM placements p JOIN cards c ON c.id=p.card
+           JOIN pages u ON u.id=c.kind ->> '$.Page'
+           WHERE p.workspace=w.id AND p.removed=0 AND p.kept=1 AND u.anonymous=0
+             AND trim(c.title)<>''
+           ORDER BY p.ordinal,c.id LIMIT 4)) FROM live_workspaces w",
         home::KEPT,
         home::BEGAN
     )
@@ -252,7 +262,7 @@ fn load_canvas(db: &Connection, id: WorkspaceId) -> Result<Canvas> {
     let mut cards = Vec::new();
     let mut stmt = db.prepare_cached(&format!(
         "SELECT c.id,c.kind,c.title,c.origin,p.grouping,p.bounds,p.personal,p.opened,p.changed,
-        u.url,u.scroll,u.zoom,u.anonymous,({} OR {})
+        u.url,u.scroll,u.zoom,u.anonymous,u.local_pdf,({} OR {})
         FROM placements p JOIN cards c ON c.id=p.card
         LEFT JOIN pages u ON u.id=c.kind ->> '$.Page'
         WHERE p.workspace=?1 AND p.removed=0 ORDER BY p.ordinal,c.id",
@@ -265,7 +275,7 @@ fn load_canvas(db: &Connection, id: WorkspaceId) -> Result<Canvas> {
         if matches!(c.kind, CardKind::Page(_)) {
             pages.insert(c.id, home::page(row, 9)?);
         }
-        if row.get(13)? {
+        if row.get(14)? {
             outline.push(c.id);
         }
         cards.push(c);
@@ -316,6 +326,72 @@ pub(super) fn insert(db: &Connection, w: WorkspaceId, c: &Card) -> Result<()> {
     db.execute("INSERT INTO placements(workspace,card,grouping,bounds,personal,opened,changed) VALUES(?1,?2,?3,?4,?5,?6,?7)",
         params![w.to_string(),key,c.group.to_string(),json(&c.bounds)?,c.placed_by==PlacedBy::Person,c.open,c.changed])?;
     Ok(())
+}
+
+/// How large a page lies on a canvas until somebody changes it.
+pub(super) const PAGE: (u16, u16) = (480, 394);
+/// Between the cards of one group.
+const BESIDE: i32 = 32;
+
+/// Where the next card of a group begins: beside the others, or under
+/// everything that is there.
+pub(super) fn corner(db: &Connection, w: WorkspaceId, group: GroupId) -> Result<(i32, i32)> {
+    db.query_row(
+        "SELECT coalesce(max(json_extract(bounds,'$.x')+json_extract(bounds,'$.width')) FILTER (WHERE grouping=?2)+?3,0),
+            coalesce(min(json_extract(bounds,'$.y')) FILTER (WHERE grouping=?2),max(json_extract(bounds,'$.y')+json_extract(bounds,'$.height'))+48,0)
+            FROM placements WHERE workspace=?1 AND removed=0",
+        params![w.to_string(), group.to_string(), BESIDE],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+}
+
+/// Cards that come together lie beside each other, and more than four in rows
+/// that a wide window can show.
+pub(super) struct Rows {
+    left: i32,
+    at: (i32, i32),
+    high: i32,
+    across: usize,
+    placed: usize,
+}
+
+impl Rows {
+    pub fn new(corner: (i32, i32), count: usize) -> Self {
+        Self {
+            left: corner.0,
+            at: corner,
+            high: 0,
+            across: match count {
+                ..=4 => 4,
+                5..=8 => count.div_ceil(2),
+                _ => ((count as f64 * 1.6).sqrt().ceil() as usize).max(4),
+            },
+            placed: 0,
+        }
+    }
+
+    pub fn next(&mut self, (width, height): (u16, u16)) -> Bounds {
+        if self.placed > 0 && self.placed.is_multiple_of(self.across) {
+            self.at = (self.left, self.at.1.saturating_add(self.high + BESIDE));
+            self.high = 0;
+        }
+        self.placed += 1;
+        let (x, y) = self.at;
+        self.past(Bounds {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+
+    /// The next card goes to the right of this one.
+    pub fn past(&mut self, bounds: Bounds) -> Bounds {
+        let right = bounds.x.saturating_add(i32::from(bounds.width) + BESIDE);
+        self.at.0 = self.at.0.max(right);
+        self.high = self.high.max(i32::from(bounds.height));
+        bounds
+    }
 }
 
 pub(super) fn check_cards(db: &Connection, w: WorkspaceId, ids: &[CardId]) -> Result<()> {
@@ -464,10 +540,7 @@ impl Edit<'_> {
         };
         require(!batch.is_empty())?;
         limit(batch.len() <= MAX_SELECTION)?;
-        let group_key = group_id.to_string();
-        let (mut x,y):(i32,i32)=db.query_row("SELECT coalesce(max(json_extract(bounds,'$.x')+json_extract(bounds,'$.width')) FILTER (WHERE grouping=?2)+32,0),
-            coalesce(min(json_extract(bounds,'$.y')) FILTER (WHERE grouping=?2),max(json_extract(bounds,'$.y')+json_extract(bounds,'$.height'))+48,0)
-            FROM placements WHERE workspace=?1 AND removed=0",params![key,group_key],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        let mut rows = Rows::new(corner(db, w, group_id)?, batch.len());
         let first = home::reserve(db, w, origin.parent(), batch.len())?;
         for (ordinal, (content, position)) in (first..).zip(batch) {
             let (kind, title) = match content {
@@ -555,21 +628,18 @@ impl Edit<'_> {
             };
             group(db, w, group_id, "")?;
             let id = CardId::generate();
-            let (width, height) = match &kind {
-                CardKind::Page(_) => (480, 394),
+            let size = match &kind {
+                CardKind::Page(_) => PAGE,
                 CardKind::Search(_) => (376, 216),
                 CardKind::Note(_) => (280, note_height),
                 CardKind::File(_) => (260, 76),
                 CardKind::Image(_) => (320, 240),
                 _ => (360, 240),
             };
-            let bounds = position.unwrap_or(Bounds {
-                x,
-                y,
-                width,
-                height,
-            });
-            x = x.max(bounds.x.saturating_add(i32::from(bounds.width) + 32));
+            let bounds = match position {
+                Some(bounds) => rows.past(bounds),
+                None => rows.next(size),
+            };
             require(bounds.valid())?;
             let kept = matches!(kind, CardKind::Page(_) | CardKind::Answer(_))
                 && !matches!(origin, Origin::Agent(_) | Origin::Card(_));
@@ -644,9 +714,10 @@ impl Edit<'_> {
             db.execute("INSERT OR IGNORE INTO card_groups SELECT ?2,id,name FROM card_groups WHERE workspace=?1 AND id=
                 (SELECT grouping FROM placements WHERE workspace=?1 AND card=?3)",args)?;
             if let Some(revision) = undo {
-                // Restore the original placement only while both ends still agree.
+                // Restore the original placement while it still remembers this
+                // very move. A page may have gone on here meanwhile.
                 found(db.execute("UPDATE placements SET removed=0,changed=?4 WHERE workspace=?2 AND card=?3 AND removed=2 AND changed=?5
-                    AND EXISTS(SELECT 1 FROM placements WHERE workspace=?1 AND card=?3 AND removed=0 AND changed=?5)",
+                    AND EXISTS(SELECT 1 FROM placements WHERE workspace=?1 AND card=?3 AND removed=0)",
                     params![src.to_string(),dst.to_string(),id.to_string(),self.next,revision])?==1)?;
             } else {
                 db.execute(
@@ -824,7 +895,7 @@ impl Edit<'_> {
                 };
                 found(
                     db.execute(
-                        "UPDATE pages SET url=?2,title=?3 WHERE id=?1",
+                        "UPDATE pages SET url=?2,title=?3 WHERE id=?1 AND local_pdf IS NULL",
                         params![page.to_string(), url, title,],
                     )? == 1,
                 )?;

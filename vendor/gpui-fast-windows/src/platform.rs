@@ -451,6 +451,8 @@ impl WindowsPlatform {
             #[cfg(test)]
             crate::fast::native_tests::recovery_finished();
         });
+        #[cfg(feature = "d3d11")]
+        crate::fast::frame_schedule::watch_idle(&graphics, &self.foreground_executor);
         *self.inner.state.graphics.borrow_mut() = Some(graphics);
         self.begin_vsync_thread(device_monitor, fast_device);
         Ok(())
@@ -488,9 +490,7 @@ impl WindowsPlatform {
                     fast_frame_wake,
                     &crate::fast::frame_schedule::WatchedDevice::device(&fast_device),
                 );
-                let mut deferred = false;
-                while crate::fast::frame_schedule::Worker::wait(&fast_worker, &stop, deferred) {
-                    deferred = false;
+                while crate::fast::frame_schedule::Worker::wait(&fast_worker, &stop) {
                     let signal_source = crate::fast::frame_schedule::next(&vsync_provider);
                     let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
                     if stop.load(Ordering::Acquire) {
@@ -517,6 +517,7 @@ impl WindowsPlatform {
                                     LPARAM(0),
                                 )
                             }
+                            .or_else(crate::fast::teardown::ignore_closed_window)
                             .log_err();
                         }
                         if !presentable {
@@ -524,10 +525,8 @@ impl WindowsPlatform {
                             // frames until it can be seen, as `WindowVisibility::Hidden`
                             // promises, so don't latch a signal or invalidate it.
                             // The first vsync that finds it presentable does both.
-                            // Its request stays pending, and later requests coalesce
-                            // into it without waking this worker, so keep checking.
                             hwnd.frame_signal.take();
-                            deferred |= hwnd.fast_frame_request.pending();
+                            crate::fast::frame_schedule::discard_request(&hwnd.fast_frame_request);
                             continue;
                         }
                         if !crate::fast::frame_schedule::take_request(
@@ -542,6 +541,7 @@ impl WindowsPlatform {
                         unsafe {
                             RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
                                 .ok()
+                                .or_else(crate::fast::teardown::ignore_closed_window)
                                 .log_err();
                             #[cfg(test)]
                             crate::fast::native_tests::paint_invalidated(hwnd.as_raw());
@@ -1493,6 +1493,7 @@ impl WindowsPlatformInner {
         {
             return Some(0);
         }
+        crate::fast::frame_schedule::watch_idle(graphics, &self.foreground_executor);
         self.state.graphics.replace(Some(graphics.clone()));
         self.broadcast_recovery_message(WM_GPUI_GPU_DEVICE_LOST, lparam);
         Some(0)

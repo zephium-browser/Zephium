@@ -66,6 +66,8 @@ pub enum Failure {
     HandshakeTimeout,
     FirstMessageTimeout,
     Overloaded,
+    /// The folder sets the program up in a way it cannot be told to leave out.
+    BringsSetup,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -207,6 +209,10 @@ pub struct HandoffRef {
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 pub struct TurnInput {
     pub text: String,
+    /// What goes along with the words and is not a part of them. It is sent and
+    /// never shown as if the person had said it.
+    #[serde(default)]
+    pub about: String,
     pub attachments: Vec<AttachmentRef>,
     pub handoff: Option<HandoffRef>,
 }
@@ -375,6 +381,9 @@ pub enum SessionEvent {
         native: NativeId,
         parent: Option<NativeId>,
         model: Option<String>,
+        /// How it works now, if the program said so.
+        #[serde(default)]
+        mode: Option<ModeId>,
         capabilities: Capabilities,
     },
     State(State),
@@ -448,6 +457,7 @@ impl Failure {
                 "The agent did not respond in time. Try again."
             }
             Self::Overloaded => "The agent is busy. Try again later.",
+            Self::BringsSetup => "This folder sets the agent up. It cannot be left out.",
         }
     }
 }

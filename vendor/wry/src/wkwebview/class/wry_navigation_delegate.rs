@@ -106,6 +106,9 @@ pub struct WryNavigationDelegateIvars {
   // Box pointer in the native object. The delegate still owns and drops the
   // state exactly with its Objective-C lifetime.
   pub navigation_event_state: Box<Mutex<AppleNavigationEventState>>,
+  /// The page was refused because its answer is an error with nothing to
+  /// show. WebKit then ends the navigation as if somebody had cancelled it.
+  pub refused_answer: std::cell::Cell<Option<NavigationFailure>>,
   pub on_web_content_process_terminate_handler: Option<Box<dyn Fn()>>,
 }
 
@@ -445,6 +448,7 @@ impl WryNavigationDelegate {
         native_url_refused_handler,
         navigation_presentation_guard,
         navigation_event_state: Box::new(Mutex::new(AppleNavigationEventState::default())),
+        refused_answer: Default::default(),
         on_web_content_process_terminate_handler,
       });
 

@@ -5,6 +5,7 @@ use crate::{
     cards::{CardPages, Profile, Search},
     contract::Frame,
     door::Product,
+    moments::{self, now_ms as now},
 };
 pub(crate) use cloud::allowance;
 pub use cloud::Allowance;
@@ -13,10 +14,10 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use system::battery;
-use tokio::sync::{watch, Notify};
+use tokio::sync::watch;
 use zephium_core::{
     ports::engine::Partition,
     preferences::Preference,
@@ -54,13 +55,6 @@ pub(crate) fn permitted(frame: &Frame, ask: &WatchAsk) -> bool {
     }
 }
 
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64
-}
-
 pub(crate) async fn list(
     service: &Product,
     scope: Scope,
@@ -90,7 +84,6 @@ pub(crate) fn start(
     pages: &CardPages,
     search: Search,
     public: Partition,
-    resume: Arc<Notify>,
     stop: watch::Receiver<bool>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     if !matches!(profile.partition, Partition::Persistent(_))
@@ -107,7 +100,6 @@ pub(crate) fn start(
         public,
         search,
         reader: pages.icons.reader.clone(),
-        resume,
         settings: profile.settings.feed(),
     };
     Some(tokio::spawn(async move {
@@ -129,7 +121,6 @@ struct Clock {
     public: Partition,
     search: Search,
     reader: PublicReader,
-    resume: Arc<Notify>,
     settings: crate::owner::Feed<crate::settings::Settings>,
 }
 
@@ -137,23 +128,30 @@ impl Clock {
     async fn run(self) {
         let mut settings = self.settings.clone();
         let mut changes = self.service.subscribe();
+        let mut supply = moments::supply();
+        let mut failures = 0;
         loop {
             self.service.watching.send_replace(None);
             let row = match self.service.next_watch().await {
                 Ok(row) => row,
                 Err(_) => {
-                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    // 30 seconds at first, 32 minutes at most.
+                    let wait = Duration::from_secs(30 << failures);
+                    failures = (failures + 1).min(6);
+                    tokio::select! {
+                        _=changed(&mut changes,None)=>{},
+                        _=tokio::time::sleep(wait)=>{},
+                    }
                     continue;
                 }
             };
+            failures = 0;
             let Some(row) = row else {
                 if changed(&mut changes, None).await.is_err() {
                     break;
                 }
                 continue;
             };
-            let time = now();
-            let delay = row.next_ms.saturating_sub(time).max(0) as u64;
             let enabled = settings.borrow_and_update().value.enabled(Preference::Work);
             if !enabled {
                 self.service
@@ -163,13 +161,13 @@ impl Clock {
             tokio::select! {
                 _=changed(&mut changes,None)=>continue,
                 _=settings.changed()=>continue,
-                _=self.resume.notified()=>continue,
-                _=tokio::time::sleep(Duration::from_millis(delay)),if enabled=>{},
+                _=moments::until(row.next_ms),if enabled=>{},
             }
             if !self.ready.load(Ordering::Acquire) {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
             }
+            supply.mark_unchanged();
             let waiting = if battery().await {
                 Waiting::Battery
             } else if !connected().await {
@@ -182,8 +180,9 @@ impl Clock {
                 tokio::select! {
                     _=changed(&mut changes,None)=>{},
                     _=settings.changed()=>{},
-                    _=self.resume.notified()=>{},
-                    _=tokio::time::sleep(Duration::from_secs(30))=>{},
+                    _=supply.changed()=>{},
+                    // The level could not be read, or a report was missed.
+                    _=tokio::time::sleep(Duration::from_secs(15 * 60))=>{},
                 }
                 continue;
             }
@@ -200,14 +199,16 @@ impl Clock {
             self.service
                 .watching
                 .send_replace(Some((row.key, Waiting::Looking)));
+            let begun = now();
             let reading = tokio::select! {
                 biased;
                 _=changed(&mut changes,Some(row.key))=>continue,
                 _=settings.changed()=>continue,
-                _=self.resume.notified()=>continue,
                 read=tokio::time::timeout(Duration::from_secs(40),self.read(&row))=>read.unwrap_or(Err(Problem::Timeout)),
             };
-            if reading.is_err() && !connected().await {
+            // A look that the computer slept through says nothing about the page.
+            let slept = now().saturating_sub(begun) > 60_000;
+            if reading.is_err() && (slept || !connected().await) {
                 continue;
             }
             let stored = self.service.finish_look(&row, reading).await;

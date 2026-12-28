@@ -494,7 +494,10 @@ define_class!(
             if self.ivars().drag.try_borrow().is_ok_and(|drag| drag.is_none()) { self.cancel_split_drag(false); }
         }
         #[unsafe(method(cancelOperation:))]
-        fn cancel_operation(&self, _sender: Option<&AnyObject>) { self.cancel_split_drag(false); }
+        fn cancel_operation(&self, _sender: Option<&AnyObject>) {
+            self.cancel_split_drag(false);
+            super::escape::came_back(self);
+        }
         #[unsafe(method(viewDidMoveToWindow))]
         fn view_did_move_to_window(&self) {
             let _: () = unsafe { msg_send![super(self), viewDidMoveToWindow] };

@@ -98,6 +98,13 @@ impl Local {
     pub(super) fn enabled(&self) -> bool {
         self.settings.borrow().value.enabled(Preference::Outside)
     }
+    /// The programs the person lets start with what they set up for them.
+    pub(super) fn own_setups(&self) -> std::collections::HashSet<String> {
+        match self.settings.borrow().value.value(Preference::OwnSetup) {
+            PreferenceValue::Text(all) => all.lines().map(str::to_owned).collect(),
+            _ => Default::default(),
+        }
+    }
     pub(super) fn listening(&self) -> bool {
         self.files()
             .is_some_and(|files| files.discovery().is_ok_and(|d| d.pid == std::process::id()))
@@ -387,7 +394,7 @@ impl Pairing for Local {
         // The name comes from the program. It may not talk to the person.
         let name = pair.name.replace(['“', '”', '"'], "");
         let detail = format!(
-            "Look: see your notes, tasks and answers in {}, and which pages are open.\nWork: also search, open pages of its own, add answers, notes and tasks, ask your agent, see time by workspace and tidy up.\nIt asks you again before it reads a site as you, and before sending, paying or making other commitments. What it sees goes to the service behind it.",
+            "Look: see your notes, tasks and answers in {}, and which pages are open.\nWork: also search, open pages of its own, add answers, notes and tasks, ask your agent, see time by workspace and tidy up.\nIt asks you again before it reads a site as you, and before sending, paying or making other commitments. It stays connected until you remove it in Settings.",
             if space.name.is_empty() { "this space" } else { &space.name }
         );
         if !reviewable(&detail) || !reviewable(&name) {

@@ -3,21 +3,19 @@
 //! stay together until they are taken apart. Folded they are one line, and
 //! each can be looked at alone and gone back from.
 
-use super::place::Below;
+use super::place::{Below, AIR};
 use super::*;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{div, px, AnyElement, App, IntoElement as _, ParentElement as _, Styled as _};
 use url::Url;
 use zephium_canvas::model::search::{self as model, PairPlace, PairPlan, SheetPlace};
 use zephium_host::cards::runs::regional;
-use zephium_search::{without_length, Pair};
+use zephium_search::{without_length, Pair, Request};
 use zephium_ui::parts::found::{Head, Held, HeldName, Pane, Scale, Shelf, Told, Whose};
 use zephium_ui::tokens::{radius, Look};
 
 /// The most pictures of each. In half the width more are too small to see.
 const SHOTS: usize = 4;
-/// Three shops show enough of what they sell.
-const SMALL: usize = 3;
 
 /// The search the open one stands beside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,12 +46,28 @@ pub(super) struct Halves {
     pub shots: [Vec<usize>; 2],
     /// Their addresses, and the shape each was given.
     pub order: [Vec<(Url, f32)>; 2],
-    /// One that has none shows what it is where it is sold: the pages with
-    /// such a picture.
-    pub small: [Vec<usize>; 2],
+    /// One that has none shows what it is as shops do.
+    pub sold: [Option<zephium_search::Picture>; 2],
 }
 
 impl Halves {
+    /// Both have as many pictures: a hole beside one looks broken.
+    fn level(&mut self, sold: [Option<zephium_search::Picture>; 2]) {
+        if self.shots.iter().any(Vec::is_empty) {
+            self.shots = Default::default();
+            self.order = Default::default();
+            self.sold = sold;
+        }
+        if self.sold.iter().any(Option::is_none) {
+            self.sold = Default::default();
+        }
+        let shots = self.shots[0].len().min(self.shots[1].len());
+        self.shots.iter_mut().for_each(|one| one.truncate(shots));
+        for (order, shots) in self.order.iter_mut().zip(&self.shots) {
+            order.truncate(shots.len());
+        }
+    }
+
     /// The rows with both values: where they differ, and then what is the
     /// same for both.
     fn rows(&self) -> usize {
@@ -67,7 +81,8 @@ pub(super) fn small(sheet: &Sheet) -> impl Iterator<Item = &Url> {
         .pages
         .iter()
         .chain(&sheet.voices)
-        .chain(&sheet.about_it);
+        .chain(&sheet.about_it)
+        .chain(&sheet.wares);
     let pages = pages.flat_map(|page| {
         let picture = page.picture.iter().map(|p| &p.url);
         std::iter::once(&page.url).chain(&page.icon).chain(picture)
@@ -212,9 +227,13 @@ impl SearchLayer {
         self.stand_with(Some(With { card, first: false }), cx);
         self.lay_from(before, cx);
         self.wait_for_shapes(cx);
-        if let Some(bounds) = self.first_view() {
-            cx.emit(Reveal(bounds));
-        }
+        cx.emit(Reveal(None));
+    }
+
+    /// What was asked for the search this one stands beside.
+    pub(in crate::shell) fn asked_beside(&self) -> Option<&Request> {
+        let row = self.trail.get(self.other_at()?)?;
+        Some(row.subject.as_ref()?.request())
     }
 
     /// The next search comes to the right of the open one.
@@ -336,9 +355,7 @@ impl SearchLayer {
         self.over = None;
         self.cursor = None;
         self.lay_from(before, cx);
-        if let Some(bounds) = self.first_view() {
-            cx.emit(Reveal(bounds));
-        }
+        cx.emit(Reveal(None));
     }
 
     /// Back to where both stand. False where it was not left.
@@ -358,9 +375,7 @@ impl SearchLayer {
         self.stand_with(Some(with), cx);
         self.lay_from(before, cx);
         self.wait_for_shapes(cx);
-        if let Some(bounds) = self.first_view() {
-            cx.emit(Reveal(bounds));
-        }
+        cx.emit(Reveal(None));
         true
     }
 
@@ -395,7 +410,8 @@ impl SearchLayer {
         for sheet in [0, 1].map(|i| self.half(i).cloned()).into_iter().flatten() {
             self.load_shots(&sheet, 2 * SHOTS, cx);
             if sheet.shots.is_empty() {
-                let pages = sheet.pages.iter().filter(|page| page.price.is_some());
+                let pages = sheet.wares.iter().chain(&sheet.pages);
+                let pages = pages.filter(|page| page.price.is_some());
                 for picture in pages.filter_map(|page| page.picture.as_ref()) {
                     self.load(&picture.url, 256, cx);
                 }
@@ -440,24 +456,33 @@ impl SearchLayer {
             halves.shots[i] = places.band;
             halves.order[i] = places.order;
             if halves.shots[i].is_empty() {
-                halves.small[i] = self.in_shops(sheet);
+                halves.sold[i] = self.in_shops(sheet);
             }
         }
         if let [Some(a), Some(b)] = &sheets {
             halves.pair = Pair::of(a, b);
+            if !awaited {
+                halves.level([self.in_shops(a), self.in_shops(b)]);
+            }
         }
-        let small = (0..2).flat_map(|i| {
-            let pages = sheets[i].iter().map(|sheet| &sheet.pages);
-            let small = &halves.small[i];
-            pages.flat_map(move |pages| small.iter().filter_map(|n| pages.get(*n)))
-        });
-        let small = small.filter_map(|page| page.picture.as_ref().map(|p| &p.url));
+        let sold = halves.sold.iter().flatten().map(|picture| &picture.url);
         let kept = halves.order.iter().flatten().map(|(url, _)| url);
-        self.laid.kept = kept.chain(small).cloned().collect();
+        self.laid.kept = kept.chain(sold).cloned().collect();
         self.laid.awaited = awaited;
         self.laid.halves = Some(halves);
-        let plan = self.plan_both(cx)?;
-        let place = model::pair(&plan);
+        let high = self.room.y - AIR;
+        let mut stands: Option<(bool, PairPlace)> = None;
+        for before in self.breadth.ways() {
+            self.laid.before = *before;
+            let place = model::pair_in(self.plan_both(cx)?, high);
+            let better =
+                |(_, other): &(bool, PairPlace)| other.size.y > high && place.size.y < other.size.y;
+            if stands.as_ref().is_none_or(better) {
+                stands = Some((*before, place));
+            }
+        }
+        let (before, place) = stands?;
+        self.laid.before = before;
         let around = SheetPlace {
             name: place.name,
             foot: place.foot.clone(),
@@ -468,23 +493,26 @@ impl SearchLayer {
         Some(around)
     }
 
-    /// The first pages of a sheet with a picture of what they sell. One that
-    /// is on its way has its place.
-    fn in_shops(&self, sheet: &Sheet) -> Vec<usize> {
-        let pages = sheet.pages.iter().enumerate();
-        let sells = |page: &zephium_search::Page| {
-            let picture = page.picture.as_ref();
-            let is_there = picture.is_some_and(|p| !self.reads.is_lost(&p.url));
-            is_there && page.price.is_some() && !page.is_story
-        };
-        let sold = pages.filter(|(_, page)| sells(page)).map(|(i, _)| i);
-        sold.take(SMALL).collect()
+    /// The picture of a thing as shops show it, from what the engine knows of
+    /// it or from the first page that sells it. One on its way has its place.
+    fn in_shops(&self, sheet: &Sheet) -> Option<zephium_search::Picture> {
+        let pages = sheet.wares.iter().chain(&sheet.pages);
+        let sold = pages.filter(|page| page.price.is_some() && !page.is_story);
+        let mut pictures = sold.filter_map(|page| page.picture.as_ref());
+        pictures
+            .find(|picture| !self.reads.is_lost(&picture.url))
+            .cloned()
+    }
+
+    /// Where its two columns are.
+    fn columns(&self) -> model::Halves {
+        self.breadth.halves(self.laid.before)
     }
 
     fn plan_both(&self, cx: &App) -> Option<PairPlan> {
         let (one, still) = (Scale(1.), Shelf::default());
         let halves = self.laid.halves.as_ref()?;
-        let wide = self.breadth.halves().wide;
+        let wide = self.columns().wide;
         let head = |i| {
             self.half_head(i, still, one)
                 .map_or(0., |head| head.height(wide, cx))
@@ -502,7 +530,6 @@ impl SearchLayer {
             halves.shots[i].iter().take_while(is_large).count()
         };
         let shapes = |i: usize| halves.order[i].iter().map(|(_, shape)| *shape).collect();
-        let small = |i: usize| halves.small[i].len();
         let high = |row: usize| {
             let value = |i| self.held(row, i, still, one);
             let values = [value(0), value(1)].into_iter().flatten();
@@ -510,13 +537,15 @@ impl SearchLayer {
         };
         Some(PairPlan {
             breadth: self.breadth,
+            before: self.laid.before,
+            low: 0.,
             name: self
                 .names(still, one)
-                .map_or(0., |head| head.height(self.breadth.halves().names, cx)),
+                .map_or(0., |head| head.height(self.columns().names, cx)),
             heads: [head(0), head(1)],
             shots: [shapes(0), shapes(1)],
             large: [large(0), large(1)],
-            small: [small(0), small(1)],
+            sold: halves.sold.iter().any(Option::is_some),
             awaited: self.laid.awaited,
             rows: (0..halves.rows()).map(high).collect(),
             names: vec![HeldName::height(); halves.rows()],
@@ -534,17 +563,18 @@ impl SearchLayer {
     pub(super) fn names(&self, shelf: Shelf, scale: Scale) -> Option<Head> {
         let mut head = self.bare_head(shelf, scale)?;
         head.name = "Compared".into();
-        head.wide = self.breadth.halves().names;
+        head.wide = self.columns().names;
         Some(head)
     }
 
     fn half_head(&self, i: usize, shelf: Shelf, scale: Scale) -> Option<Head> {
-        let row = self.both()?[i];
+        let both = self.both()?;
         let mut head = Head {
-            name: row.thing(),
+            name: both[i].thing(),
             grand: true,
+            next: both[1 - i].thing(),
             time: SharedString::default(),
-            wide: self.breadth.halves().wide,
+            wide: self.columns().wide,
             leads: true,
             ..self.bare_head(shelf, scale)?
         };
@@ -554,6 +584,14 @@ impl SearchLayer {
         };
         head.icon = self.own_icon(sheet);
         head.about = without_length(sheet.about.as_deref().unwrap_or_default()).into();
+        let halves = self.laid.halves.as_ref();
+        if let Some(price) = halves.and_then(|halves| halves.pair.prices[i].as_deref()) {
+            let price = format!("From {}", regional(price));
+            head.about = match head.about.is_empty() {
+                true => price.into(),
+                false => format!("{} · {price}", head.about).into(),
+            };
+        }
         let said = sheet.said.as_ref().filter(|said| !said.said.is_empty());
         if let Some(said) = said {
             head.said = Some((said.asked.clone().into(), said.said.clone().into()));
@@ -569,7 +607,7 @@ impl SearchLayer {
             words: words.into(),
             whose: None,
             grand: false,
-            wide: self.breadth.halves().wide,
+            wide: self.columns().wide,
             shelf: Shelf::default(),
             scale,
         })
@@ -578,7 +616,7 @@ impl SearchLayer {
     /// What a row says of one of them.
     fn held(&self, row: usize, i: usize, shelf: Shelf, scale: Scale) -> Option<Held> {
         let halves = self.laid.halves.as_ref()?;
-        let wide = self.breadth.halves().wide;
+        let wide = self.columns().wide;
         let pair = &halves.pair;
         let Some(differs) = pair.rows.get(row) else {
             let (_, value) = pair.both.get(row - pair.rows.len())?;
@@ -587,6 +625,7 @@ impl SearchLayer {
                     0 => regional(value).into(),
                     _ => "The same".into(),
                 },
+                amount: false,
                 share: None,
                 same: i > 0,
                 whose: None,
@@ -598,6 +637,7 @@ impl SearchLayer {
         let told = &differs.values[i];
         Some(Held {
             value: regional(&told.value).into(),
+            amount: differs.amounts,
             share: differs.share.map(|share| share[i]),
             same: false,
             // The name of the row is that of the site where it is of one.
@@ -679,9 +719,8 @@ impl SearchLayer {
         let sheet = self.half(i);
         let large = halves.shots[i].iter();
         let large = large.map(|n| sheet?.shots.get(*n).map(|shot| &shot.picture));
-        let small = halves.small[i].iter();
-        let small = small.map(|n| sheet?.pages.get(*n)?.picture.as_ref());
-        let shots = large.chain(small).zip(&place.shots[i]);
+        let sold = halves.sold[i].iter().map(Some);
+        let shots = large.chain(sold).zip(&place.shots[i]);
         let shots = shots.filter_map(|(picture, at)| {
             let at = at.translated(Point::default() - side.origin);
             let pane = Pane {
@@ -718,7 +757,7 @@ impl SearchLayer {
             return Vec::new();
         };
         let mut out = Vec::new();
-        let all = self.breadth.halves();
+        let all = self.columns();
         let names = halves.pair.rows.iter().map(|row| &row.name);
         let names = names.chain(halves.pair.both.iter().map(|(name, _)| name));
         for ((row, name), (whole, _, values)) in names.enumerate().zip(&halves.place.rows) {
@@ -759,4 +798,32 @@ impl SearchLayer {
             self.reads.show(url);
         }
     }
+}
+
+#[test]
+fn neither_side_has_a_hole_where_the_other_has_a_picture() {
+    let picture = |id: &str| zephium_search::Picture {
+        url: Url::parse(&format!("https://pictures.test/{id}")).unwrap(),
+        width: None,
+        height: None,
+        shape: None,
+    };
+    let shot = |id: &str| (picture(id).url, 1.);
+    let mut halves = Halves {
+        shots: [vec![0, 1, 2], vec![0]],
+        order: [vec![shot("a"), shot("b"), shot("c")], vec![shot("d")]],
+        ..Halves::default()
+    };
+    halves.level([Some(picture("sold")), None]);
+    assert_eq!(halves.shots, [vec![0], vec![0]]);
+    assert_eq!(halves.order[0].len(), 1);
+    assert!(halves.sold.iter().all(Option::is_none));
+
+    halves.shots[1].clear();
+    halves.level([Some(picture("one")), Some(picture("other"))]);
+    assert!(halves.shots.iter().all(Vec::is_empty));
+    assert!(halves.sold.iter().all(Option::is_some));
+
+    halves.level([Some(picture("one")), None]);
+    assert!(halves.sold.iter().all(Option::is_none));
 }

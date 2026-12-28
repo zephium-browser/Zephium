@@ -349,14 +349,18 @@ impl Shell {
             );
         vec![
             (
-                "import bring bookmarks history from another browser data".into(),
-                SettingRow::new("import-browser", "Import from another browser")
-                    .about("Bookmarks, history and pinned sites. The other browser keeps its own.")
-                    .control(
-                        Button::new("bring-settings", "Import…")
-                            .on_press(act(cx, |this, _, cx| this.show_bringing(cx))),
-                    )
-                    .into_any_element(),
+                "import bring bookmarks history from another browser data zephium 1.0 profiles"
+                    .into(),
+                SettingRow::new(
+                    "import-browser",
+                    "Import from Zephium 1.0 or another browser",
+                )
+                .about("Review profiles, bookmarks and history before importing.")
+                .control(
+                    Button::new("bring-settings", "Import…")
+                        .on_press(act(cx, |this, _, cx| this.show_bringing(cx))),
+                )
+                .into_any_element(),
             ),
             (
                 "export bookmarks history html csv backup".into(),
@@ -384,7 +388,7 @@ impl Shell {
     pub(super) fn passkeys(&self, cx: &Context<Self>) -> Row {
         let state = self.store.state.credentials.passkeys;
         let (words, action) = match state {
-            Passkeys::Unchecked => ("Sign in to sites without a password.", None),
+            Passkeys::Unchecked => ("Checking whether passkeys are available…", None),
             Passkeys::Authorized => ("You can sign in to sites with them.", None),
             Passkeys::Denied => (
                 "Allow passkeys for Zephium in System Settings.",
@@ -395,7 +399,10 @@ impl Shell {
                 Some("Request approval…"),
             ),
             Passkeys::Pending => ("Waiting for your approval.", None),
-            Passkeys::SystemManaged => ("Windows manages passkeys on this computer.", None),
+            Passkeys::SystemManaged => (
+                "Windows handles passkeys with Windows Hello or a security key.",
+                None,
+            ),
             Passkeys::MissingEntitlement | Passkeys::Unavailable => (
                 "This copy of Zephium can’t use passkeys.",
                 Some("Check again"),
@@ -461,6 +468,7 @@ impl Shell {
                             move |this, done, cx| {
                                 if done.is_ok() {
                                     this.forget_cookies_of(&site);
+                                    this.forget_site_pictures(site, cx);
                                 }
                                 this.clear_done(done, cx);
                             },

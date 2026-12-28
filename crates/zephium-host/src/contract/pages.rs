@@ -2,6 +2,8 @@
 mod events;
 mod extensions;
 mod position;
+#[cfg(target_os = "macos")]
+mod unopenable;
 use super::{Ask, CanvasView, Intent, Queue, Window};
 use crate::cards::{CardPages, Search};
 use std::collections::{HashMap, HashSet};
@@ -10,8 +12,8 @@ use std::time::Instant;
 use zephium_core::geometry::Rect;
 use zephium_core::ids::{CardId, ItemId, WindowId};
 use zephium_core::ports::engine::{
-    Engine, EngineEvent, NativeTabAdoption, NavigationFailureReason, NavigationPresentationId,
-    NavigationRequestId, TabPreviewTarget, TabPreviewTiming,
+    Engine, EngineEvent, NativeDispatch, NativeTabAdoption, NavigationFailureReason,
+    NavigationPresentationId, NavigationRequestId, TabPreviewTarget, TabPreviewTiming,
 };
 use zephium_engine::WebviewEngine;
 /// A page another page opened, waiting to be given a card.
@@ -61,6 +63,11 @@ impl From<Vec<u8>> for PictureBytes {
 /// What pages report.
 #[derive(Clone, Debug)]
 pub enum PageEvent {
+    Document(
+        CardId,
+        u64,
+        Result<crate::documents::Opened, crate::documents::Problem>,
+    ),
     Notification {
         card: CardId,
         item: ItemId,
@@ -100,6 +107,11 @@ pub enum PageEvent {
     MediaReturn {
         id: CardId,
     },
+    /// A document the viewer shows nothing of.
+    Unopenable {
+        id: CardId,
+        navigation: NavigationPresentationId,
+    },
     /// The site's icon, decoded.
     Icon {
         url: String,
@@ -116,6 +128,7 @@ pub enum PageEvent {
     /// A link opened a new page from `opener`.
     Opened {
         opener: CardId,
+        foreground: bool,
         child: Child,
         url: String,
     },
@@ -131,6 +144,7 @@ pub enum PageEvent {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PageState {
+    pub document_error: Option<crate::documents::Problem>,
     pub url: String,
     pub title: String,
     pub loading: bool,
@@ -144,6 +158,11 @@ pub struct PageState {
     pub refused: Option<String>,
     pub gone: bool,
     pub audible: bool,
+    pub capture: zephium_core::ports::engine::MediaCaptureState,
+    pub capture_navigation: Option<NavigationPresentationId>,
+    pub capture_site: Option<String>,
+    /// Turned silent, by hand, by its app or by an extension. It still plays.
+    pub muted: bool,
     /// Something on it asks for the whole screen, and the window has to give
     /// it. Never set where the page's engine has a window of its own for that.
     pub fills_screen: bool,
@@ -239,11 +258,16 @@ fn one_native_app_per_profile_until_the_view_retires() {
 struct Playback {
     title: String,
     playing: bool,
-    capture: zephium_core::ports::engine::MediaCaptureState,
 }
 
 pub struct Page {
+    document: Option<crate::documents::Opened>,
+    /// The look for a document that shows nothing, while one goes on.
+    #[cfg(target_os = "macos")]
+    look: Option<unopenable::Look>,
     playback: Playback,
+    /// Where its icon may be, best first, while none has been drawn.
+    named_icons: Vec<String>,
     app: Option<AppLease>,
     scope: zephium_core::product::Scope,
     state: Arc<PageState>,
@@ -264,6 +288,8 @@ pub struct Page {
     /// A page read without the person's session names its card once, from
     /// the title it first shows, so it reads as itself and not as its site.
     titled: bool,
+    /// Where it was when its title last came.
+    titled_at: String,
     used: Instant,
 }
 
@@ -287,8 +313,17 @@ impl Page {
     pub fn state_navigation(&self) -> Option<NavigationPresentationId> {
         self.state.navigation
     }
+    pub fn capture_navigation(&self) -> Option<NavigationPresentationId> {
+        self.state.capture_navigation
+    }
+    pub fn capture_site(&self) -> Option<&str> {
+        self.state.capture_site.as_deref()
+    }
+    pub fn capture_title(&self) -> &str {
+        &self.state.title
+    }
     pub fn devices(&self) -> zephium_core::ports::engine::MediaCaptureState {
-        self.playback.capture
+        self.state.capture
     }
     pub fn location(&self) -> (zephium_core::product::Scope, Option<super::ResourceId>) {
         (self.scope, self.app.as_ref().map(|lease| lease.1))
@@ -335,6 +370,9 @@ struct PendingChild {
 }
 
 pub struct MainThread {
+    reading: HashMap<CardId, (u64, tokio::task::JoinHandle<()>)>,
+    ready: HashMap<CardId, crate::documents::Opened>,
+    sealed: bool,
     pub engine: Arc<WebviewEngine>,
     pub core: CardPages,
     extensions: extensions::Actions,
@@ -346,6 +384,8 @@ pub struct MainThread {
     held: bool,
     positions: position::Positions,
     stopped: HashMap<CardId, Arc<PageState>>,
+    /// Turned silent by hand. A page that rests comes back silent.
+    muted: std::collections::HashSet<CardId>,
     thread: std::marker::PhantomData<*const ()>,
     canvas: Arc<CanvasView>,
     current: super::Feed<CanvasView>,
@@ -372,6 +412,9 @@ impl MainThread {
         pictures: async_channel::Sender<PageEvent>,
     ) -> Self {
         Self {
+            sealed: false,
+            reading: Default::default(),
+            ready: Default::default(),
             extensions: Default::default(),
             engine: core.engine(),
             core,
@@ -381,6 +424,7 @@ impl MainThread {
             held: false,
             positions: Default::default(),
             stopped: Default::default(),
+            muted: Default::default(),
             thread: Default::default(),
             canvas: window.issued.canvas.clone(),
             current: window.feeds.canvas.clone(),
@@ -408,7 +452,7 @@ impl MainThread {
         if active && !self.core.active_for_extensions() {
             self.reset_extension_focus();
         }
-        self.core.active(active || self.held);
+        self.core.active(!self.sealed && (active || self.held));
         self.extension_front();
     }
 
@@ -431,6 +475,9 @@ impl MainThread {
             || self.extensions.nowhere == item
     }
     pub fn transfer(&mut self, id: CardId, to: &mut Self) -> bool {
+        if self.sealed || to.sealed {
+            return false;
+        }
         let Some((item, stage)) =
             Page::transfer(&mut self.pages, &mut to.pages, id, to.canvas.scope, || {
                 let current = to.current.borrow();
@@ -458,6 +505,9 @@ impl MainThread {
         self.children.retain(|_, c| c.opener != item);
         let _ = self.engine.release_window(stage);
         to.stopped.remove(&id);
+        if self.muted.remove(&id) {
+            to.muted.insert(id);
+        }
         to.items.insert(item, id);
         self.publish();
         to.publish();
@@ -466,6 +516,9 @@ impl MainThread {
     pub fn visibility(&mut self, visible: bool) {
         if !visible && !self.covered {
             self.save_positions();
+            for id in self.pages.keys() {
+                self.core.capture_surface(*id, false);
+            }
             if self.end_screen() {
                 self.publish();
             }
@@ -532,7 +585,7 @@ impl MainThread {
     pub fn media_pages(&self) -> impl Iterator<Item = (CardId, &Page)> {
         self.pages
             .iter()
-            .filter(|(_, p)| p.playback.capture.is_capturing() || p.playback().is_some())
+            .filter(|(_, p)| p.state.capture.is_capturing() || p.playback().is_some())
             .map(|(&id, p)| (id, p))
     }
 
@@ -543,10 +596,26 @@ impl MainThread {
             .map(|(&id, p)| (id, p))
     }
     pub fn bind(&mut self, window: &Window) {
+        if self.sealed {
+            return;
+        }
         if !self.queue.changed.same_channel(&window.queue.changed) {
             return;
         }
         let canvas = &window.issued.canvas;
+        if !Arc::ptr_eq(&self.canvas.documents, &canvas.documents) {
+            let previous = self.canvas.documents.clone();
+            for (&id, old) in previous.iter() {
+                if canvas.documents.get(&id) == Some(old) {
+                    continue;
+                }
+                self.cancel_document(id);
+                self.stopped.remove(&id);
+                if canvas.documents.contains_key(&id) {
+                    self.close(id)
+                }
+            }
+        }
         if self.canvas.scope != canvas.scope {
             self.end_screen();
             self.frame.clear();
@@ -559,6 +628,7 @@ impl MainThread {
                     && self.canvas.app(id).is_none_or(|old| old.muted != app.muted)
                 {
                     let _ = self.engine.set_muted(p.item, app.muted);
+                    Arc::make_mut(&mut p.state).muted = app.muted;
                 }
                 p.scope = canvas.scope;
             }
@@ -572,7 +642,10 @@ impl MainThread {
                 .copied()
                 .collect();
             for id in removed {
-                self.close(id)
+                match (canvas.moved.get(&id), self.pages.get_mut(&id)) {
+                    (Some(to), Some(page)) => page.scope = *to,
+                    _ => self.close(id),
+                }
             }
         }
         let removed = self
@@ -647,13 +720,42 @@ impl MainThread {
                 .pages
                 .iter()
                 .filter(|(id, p)| !p.shown && self.core.discardable(**id))
-                .min_by_key(|(_, p)| p.used)
-                .map(|(id, _)| *id)
+                .filter_map(|(id, p)| Some(((self.core.rest_priority(*id)?, p.used), *id)))
+                .min_by_key(|(priority, _)| *priority)
+                .map(|(_, id)| id)
             else {
                 return;
             };
-            self.sample(oldest);
-            self.core.discard(oldest);
+            self.rest(oldest);
+        }
+    }
+
+    // A local viewer has no script world to probe and no replayable URL.
+    // Keep the position and reopen the reference under a fresh origin.
+    fn rest(&mut self, id: CardId) {
+        self.sample(id);
+        if self.pages.get(&id).is_some_and(|p| p.document.is_some()) {
+            self.release(id);
+            self.publish();
+        } else {
+            self.core.discard(id);
+        }
+    }
+
+    pub fn rest_documents(&mut self, pressure: bool) {
+        let due = self
+            .pages
+            .iter()
+            .filter(|(id, p)| {
+                p.document.is_some()
+                    && !p.shown
+                    && (pressure || self.core.due(**id))
+                    && self.core.discardable(**id)
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        for id in due {
+            self.rest(id);
         }
     }
 
@@ -700,7 +802,8 @@ impl MainThread {
         if !self.covered
             && p.shown
             && p.pending == Some(navigation)
-            && (p.url == url
+            && (p.document.is_some() && url == "about:blank"
+                || p.url == url
                 || self.core.anonymous(page) && p.url == crate::cards::runs::page_url(url))
             && self.core.present(page, navigation)
         {
@@ -709,11 +812,7 @@ impl MainThread {
             if let Some((expected, position)) = p.restore.take()
                 && expected == url
             {
-                let _ = self.engine.zoom(
-                    p.item,
-                    zephium_core::zoom::scale(position.zoom_percent),
-                    zephium_core::ports::engine::ZoomRequestId(navigation.into_raw()),
-                );
+                self.core.restore_zoom(page, position.zoom_percent);
                 if position.scroll > 0 {
                     self.engine.restore_map_scroll(
                         p.item,
@@ -723,10 +822,91 @@ impl MainThread {
                     );
                 }
             }
+            #[cfg(target_os = "macos")]
+            self.look_for_nothing(page);
         }
     }
 
+    /// Says of a document on screen that it can't be opened. True if it was
+    /// still the one looked at.
+    pub fn unopenable(&mut self, id: CardId, navigation: NavigationPresentationId) -> bool {
+        let Some(page) = self
+            .pages
+            .get_mut(&id)
+            .filter(|p| p.document.is_some() && p.presented == Some(navigation) && !p.state.failed)
+        else {
+            return false;
+        };
+        let state = Arc::make_mut(&mut page.state);
+        state.failed = true;
+        state.document_error = Some(crate::documents::Problem::Invalid);
+        self.publish();
+        true
+    }
+
+    pub fn seal_pages(&mut self) {
+        self.sealed = true;
+        self.core.active(false);
+        for id in self.pages.keys() {
+            self.core.withdraw_device(*id);
+        }
+    }
+
+    pub fn edited_pdfs(&self) -> Vec<(CardId, u64)> {
+        self.pages
+            .keys()
+            .filter_map(|&id| Some((id, self.core.pdf_input(id)?.revision()?)))
+            .collect()
+    }
+    pub fn document(&self, id: CardId) -> Option<&crate::documents::Opened> {
+        self.resident(id)?.document.as_ref()
+    }
+
+    pub fn resolved(
+        &mut self,
+        id: CardId,
+        serial: u64,
+        result: Result<crate::documents::Opened, crate::documents::Problem>,
+    ) -> bool {
+        if self.sealed || !self.reading.get(&id).is_some_and(|(key, _)| *key == serial) {
+            return false;
+        }
+        self.reading.remove(&id);
+        let Some(source) = self.canvas.documents.get(&id) else {
+            return false;
+        };
+        match result {
+            Ok(file) if *source == file.source => {
+                self.ready.insert(id, file);
+            }
+            Ok(_) => return false,
+            Err(error) => {
+                self.stopped.insert(
+                    id,
+                    Arc::new(PageState {
+                        failed: true,
+                        document_error: Some(error),
+                        ..Default::default()
+                    }),
+                );
+                self.publish();
+            }
+        }
+        true
+    }
+
+    pub fn cancel_document(&mut self, id: CardId) {
+        if let Some((_, task)) = self.reading.remove(&id) {
+            task.abort()
+        }
+        self.ready.remove(&id);
+    }
+
     pub fn close_all(&mut self) {
+        for (_, (_, task)) in self.reading.drain() {
+            task.abort()
+        }
+        self.ready.clear();
         self.leave_extensions();
         self.core.stop();
         let ids: Vec<_> = self.pages.keys().copied().collect();
@@ -786,6 +966,9 @@ impl MainThread {
         self.pages.get(&id).is_some_and(|p| p.foreground)
     }
     fn open(&mut self, id: CardId, url: &str, viewport: Option<Rect>) -> bool {
+        if self.sealed || crate::cards::ViewConstruction::current().stopping() {
+            return false;
+        }
         if self.pages.contains_key(&id) {
             return true;
         }
@@ -801,10 +984,44 @@ impl MainThread {
         } else {
             None
         };
-        let Some(item) = self.core.open(id, url, viewport) else {
+        let document = if let Some(source) = self.canvas.documents.get(&id) {
+            if let Some(file) = self.ready.remove(&id).filter(|f| f.source == *source) {
+                Some(file)
+            } else {
+                if !self.reading.contains_key(&id) && self.reading.len() + self.ready.len() < 32 {
+                    let source = source.clone();
+                    let tx = self.pictures.clone();
+                    self.next += 1;
+                    let serial = self.next;
+                    let task = tokio::spawn(async move {
+                        let read =
+                            tokio::task::spawn_blocking(move || crate::documents::resolve(source));
+                        let result = tokio::time::timeout(std::time::Duration::from_secs(15), read)
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .unwrap_or(Err(crate::documents::Problem::Unreadable));
+                        let _ = tx.send(PageEvent::Document(id, serial, result)).await;
+                    });
+                    self.reading.insert(id, (serial, task));
+                }
+                return false;
+            }
+        } else {
+            None
+        };
+        let native = document
+            .as_ref()
+            .map(|f| zephium_engine::Document::new(f.file.clone(), f.len, &f.path));
+        let native_url = native.as_ref().map(|d| d.url().to_owned());
+        let Some(item) = self.core.open_with_document(id, url, viewport, native) else {
             return false;
         };
-        if self.canvas.app(id).is_some_and(|p| p.muted) {
+        let muted = match self.canvas.app(id) {
+            Some(app) => app.muted,
+            None => self.muted.contains(&id),
+        };
+        if muted {
             let _ = self.engine.set_muted(item, true);
         }
         let stage = self.stage();
@@ -812,12 +1029,17 @@ impl MainThread {
         self.pages.insert(
             id,
             Page {
+                document,
                 playback: Default::default(),
+                named_icons: vec![],
+                #[cfg(target_os = "macos")]
+                look: None,
                 app,
                 item,
                 stage,
                 scope: self.canvas.scope,
                 state: Arc::new(PageState {
+                    muted,
                     url: self.canvas.addresses.get(&id).cloned().unwrap_or_default(),
                     title: self
                         .canvas
@@ -826,7 +1048,9 @@ impl MainThread {
                         .unwrap_or_default(),
                     ..Default::default()
                 }),
-                url: if self.core.anonymous(id) {
+                url: if let Some(target) = native_url {
+                    target
+                } else if self.core.anonymous(id) {
                     crate::cards::runs::page_url(url)
                 } else {
                     String::new()
@@ -839,6 +1063,7 @@ impl MainThread {
                 foreground: false,
                 adopted: false,
                 titled: false,
+                titled_at: String::new(),
                 used: Instant::now(),
             },
         );
@@ -871,7 +1096,11 @@ impl MainThread {
         self.pages.insert(
             id,
             Page {
+                document: None,
                 playback: Default::default(),
+                named_icons: vec![],
+                #[cfg(target_os = "macos")]
+                look: None,
                 app: None,
                 item,
                 stage,
@@ -894,6 +1123,7 @@ impl MainThread {
                 foreground,
                 adopted: true,
                 titled: false,
+                titled_at: String::new(),
                 used: Instant::now(),
             },
         );
@@ -924,12 +1154,14 @@ impl MainThread {
         if !Arc::ptr_eq(&p.state, stopped) || self.core.anonymous(id) {
             return false;
         }
-        self.engine.allow_blocked_navigation(p.item, url.to_owned())
-            == zephium_core::ports::engine::NativeDispatch::Scheduled
+        self.engine.allow_blocked_navigation(p.item, url.to_owned()) == NativeDispatch::Scheduled
             && self.navigate(id, url)
     }
 
     pub fn navigate(&mut self, id: CardId, url: &str) -> bool {
+        if self.canvas.documents.contains_key(&id) {
+            return false;
+        }
         let Some(item) = self.resident(id).map(|p| p.item) else {
             return false;
         };
@@ -983,13 +1215,40 @@ impl MainThread {
         }
     }
     pub fn hard_reload(&mut self, id: CardId) {
+        if self.canvas.documents.contains_key(&id) {
+            return self.reload(id);
+        }
         if let Some(item) = self.resident(id).map(|p| p.item) {
             self.stopped.remove(&id);
             self.core.withdraw(id);
             let _ = self.engine.hard_reload(item);
         }
     }
+    /// Silent or not. An app is asked itself, it keeps this for good.
+    pub fn mute(&mut self, id: CardId, muted: bool) -> NativeDispatch {
+        let Some(p) = self.pages.get_mut(&id) else {
+            return NativeDispatch::Rejected;
+        };
+        let sent = self.engine.set_muted(p.item, muted);
+        if sent == NativeDispatch::Scheduled {
+            Arc::make_mut(&mut p.state).muted = muted;
+            if !muted {
+                self.muted.remove(&id);
+            } else if p.app.is_none() {
+                self.muted.insert(id);
+            }
+            self.publish();
+        }
+        sent
+    }
+
     pub fn reload(&mut self, id: CardId) {
+        if self.canvas.documents.contains_key(&id) {
+            self.sample(id);
+            self.close(id);
+            self.publish();
+            return;
+        }
         if !self.canvas.bindings.pages.contains(&id) {
             return;
         }
@@ -1075,9 +1334,40 @@ impl MainThread {
         }
     }
 
+    pub fn stop_capture(
+        &mut self,
+        card: CardId,
+        item: ItemId,
+        nav: NavigationPresentationId,
+    ) -> bool {
+        if !self
+            .pages
+            .get(&card)
+            .is_some_and(|p| p.item == item && p.state.capture_navigation == Some(nav))
+        {
+            return false;
+        }
+        let sent = self.engine.stop_media_capture(item, nav);
+        self.core.withdraw_device(card);
+        sent == NativeDispatch::Scheduled
+    }
+
+    /// Tear down just this resident view. Its saved card remains available.
+    pub fn close_capture(&mut self, card: CardId, item: ItemId, nav: NavigationPresentationId) {
+        if self.pages.get(&card).is_some_and(|p| {
+            p.item == item && p.state.capture_navigation == Some(nav) && p.devices().is_capturing()
+        }) {
+            self.stop_capture(card, item, nav);
+            self.release(card);
+            self.publish();
+        }
+    }
+
     fn close(&mut self, id: CardId) {
+        self.cancel_document(id);
         self.positions.forget(id);
         self.stopped.remove(&id);
+        self.muted.remove(&id);
         self.release(id);
     }
 
@@ -1093,6 +1383,27 @@ impl MainThread {
         }
     }
 
+    /// Whether a dialog the site put over the page may be what a picture of it
+    /// shows. Only a page that was read and has nothing over it is clear.
+    pub fn covered(&self, id: CardId) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        let page = self.resident(id).filter(|p| p.shown)?;
+        let (send, reply) = tokio::sync::oneshot::channel();
+        self.engine.read_page_frame(
+            TabPreviewTarget {
+                scroll_y: 0,
+                window: page.stage,
+                id: page.item,
+                url: page.url.clone(),
+                navigation: Some(page.presented?),
+                timing: TabPreviewTiming::BeforeLayout,
+            },
+            Box::new(move |read| {
+                let _ = send.send(read.veiled || read.scroll.is_none());
+            }),
+        );
+        Some(reply)
+    }
+
     pub fn capture(&mut self, id: CardId) -> bool {
         let Some(p) = self.resident(id) else {
             return false;
@@ -1101,7 +1412,7 @@ impl MainThread {
             return false;
         };
         // An extension's page may hold what nobody else should see.
-        if !p.shown || p.url.is_empty() || self.core.own(id) {
+        if !p.shown || p.document.is_some() || p.url.is_empty() || self.core.own(id) {
             return false;
         }
         let tx = self.pictures.clone();
@@ -1220,6 +1531,22 @@ impl Window {
         }
         Ok(main)
     }
+    #[cfg(windows)]
+    pub fn clear_previous_passwords(
+        &self,
+        main: &MainThread,
+    ) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        let profile = self.issued.canvas.scope.profile;
+        (!self.private
+            && main.core.profile() == profile
+            && self.issued.profiles.value.shared.contains(&profile))
+        .then(|| main.core.clear_previous_passwords())
+    }
+    pub fn sign_in_document(&self, card: CardId) -> Option<NavigationPresentationId> {
+        self.sign_in_site(card)?;
+        self.issued.pages.cards.get(&card)?.navigation
+    }
+
     /// Only the focused native field receives suggestions. Recheck the
     /// document shown when the person asked, even if the card is unchanged.
     pub fn password_suggestions(
@@ -1249,12 +1576,13 @@ impl Window {
         &self,
         main: &mut MainThread,
         card: CardId,
+        expected: zephium_core::ports::engine::NavigationPresentationId,
         filling: crate::passwords::Filling,
     ) -> crate::owner::Result<tokio::sync::oneshot::Receiver<bool>> {
         if self.private || !self.owns(main, card) {
             return Err(crate::owner::STALE);
         }
-        main.core.fill(card, filling)
+        main.core.fill(card, expected, filling)
     }
     /// Whether this page can be signed in to, and where.
     pub fn sign_in_site(&self, card: CardId) -> Option<zephium_core::sign_in::SignInSite> {
@@ -1265,10 +1593,11 @@ impl Window {
         zephium_core::sign_in::SignInSite::of(&url::Url::parse(&page.url).ok()?)
     }
     /// Only a live, accepted prompt can mint a remembered grant.
-    pub fn always(
+    pub fn remember_permission(
         &self,
         main: &mut MainThread,
         ticket: crate::cards::Ticket,
+        allow: bool,
     ) -> Option<super::Asked> {
         use crate::{
             cards::Question,
@@ -1288,11 +1617,23 @@ impl Window {
         }
         let grant = match &prompt.question {
             Question::Permission(r) if !r.blocked_by_system => Allowed {
+                allow,
                 origin: r.origin.clone(),
                 kind: r.kind,
             },
             #[cfg(windows)]
+            Question::Panel(crate::cards::Panel::Device { origin, camera, .. }) => Allowed {
+                allow,
+                origin: origin.clone(),
+                kind: zephium_core::permissions::PagePermissionRequestKind::Single(if *camera {
+                    zephium_core::permissions::PagePermissionKind::Camera
+                } else {
+                    zephium_core::permissions::PagePermissionKind::Microphone
+                }),
+            },
+            #[cfg(windows)]
             Question::Panel(crate::cards::Panel::Notifications { origin }) => Allowed {
+                allow,
                 origin: origin.clone(),
                 kind: zephium_core::permissions::PagePermissionRequestKind::Single(
                     zephium_core::permissions::PagePermissionKind::Notifications,
@@ -1300,6 +1641,7 @@ impl Window {
             },
             #[cfg(windows)]
             Question::Panel(crate::cards::Panel::Location { origin }) => Allowed {
+                allow,
                 origin: origin.clone(),
                 kind: zephium_core::permissions::PagePermissionRequestKind::Single(
                     zephium_core::permissions::PagePermissionKind::Geolocation,
@@ -1307,8 +1649,16 @@ impl Window {
             },
             _ => return None,
         };
-        self.answer(main, ticket, crate::cards::Answer::AllowOnce)
-            .then(|| self.ask(Ask::Site(SiteAsk::Remember(grant))))
+        self.answer(
+            main,
+            ticket,
+            if allow {
+                crate::cards::Answer::AllowOnce
+            } else {
+                crate::cards::Answer::Deny
+            },
+        )
+        .then(|| self.ask(Ask::Site(SiteAsk::Remember(grant))))
     }
     /// Replies can carry credentials. Consume them on the foreground thread,
     /// without copying them into a queued edit, retry or feed.
@@ -1327,7 +1677,8 @@ impl Window {
         else {
             return false;
         };
-        if !self.owns(main, prompt.card)
+        if main.sealed
+            || !self.owns(main, prompt.card)
             || !self
                 .queue
                 .prompts
@@ -1408,15 +1759,19 @@ impl Window {
         Some(recv)
     }
 
-    pub fn task_selection(
+    /// Whether words of a card's page may be taken from it: never in a
+    /// private window, nor from a page read without an account.
+    pub(super) fn may_quote(&self, id: CardId) -> bool {
+        !self.private && !self.issued.canvas.bindings.anonymous.contains(&id)
+    }
+
+    /// The document on screen on a card, when words may be taken from it.
+    fn quotable(
         &self,
         main: &MainThread,
         id: CardId,
-    ) -> Option<tokio::sync::oneshot::Receiver<Option<String>>> {
-        if self.private
-            || !self.owns(main, id)
-            || self.issued.canvas.bindings.anonymous.contains(&id)
-        {
+    ) -> Option<(ItemId, NavigationPresentationId)> {
+        if !self.may_quote(id) || !self.owns(main, id) {
             return None;
         }
         let page = main.resident(id).filter(|_| !main.core.own(id))?;
@@ -1424,15 +1779,50 @@ impl Window {
         if !page.shown || self.issued.pages.cards.get(&id)?.navigation != Some(nav) {
             return None;
         }
+        Some((page.item, nav))
+    }
+
+    pub fn task_selection(
+        &self,
+        main: &MainThread,
+        id: CardId,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<String>>> {
+        let (item, nav) = self.quotable(main, id)?;
         let (send, recv) = tokio::sync::oneshot::channel();
         main.engine
-            .page_selection(page.item, nav.into_raw(), move |text| {
+            .page_selection(item, nav.into_raw(), move |text| {
                 let _ = send.send(text.filter(|s| {
                     s.len() <= 16384
                         && !s.contains('\0')
                         && !zephium_agents::contains_recognized_secret(s)
                 }));
             });
+        Some(recv)
+    }
+
+    /// Where the words selected on a card's page stand, under the same terms
+    /// as [`Self::task_selection`].
+    pub fn task_spot(
+        &self,
+        main: &MainThread,
+        id: CardId,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<crate::spot::Spot>>> {
+        let (item, nav) = self.quotable(main, id)?;
+        let (send, recv) = tokio::sync::oneshot::channel();
+        main.engine.page_spot(item, nav.into_raw(), move |words| {
+            let spot = words.filter(|words| {
+                let whole = words.concat();
+                !whole.contains('\0') && !zephium_agents::contains_recognized_secret(&whole)
+            });
+            let _ = send.send(spot.and_then(|[before, text, after]| {
+                crate::spot::Spot {
+                    before,
+                    text,
+                    after,
+                }
+                .bounded()
+            }));
+        });
         Some(recv)
     }
 
@@ -1459,12 +1849,13 @@ impl Window {
     }
 }
 impl MainThread {
-    pub fn placed_page(&mut self, id: CardId, stage: WindowId) {
+    pub fn placed_page(&mut self, id: CardId, stage: WindowId, open: bool) {
         if self.frame.len() < 4
             && self.can_place(id, stage)
             && let Some(p) = self.pages.get_mut(&id)
         {
             self.core.show(id, true);
+            self.core.capture_surface(id, open && !self.covered);
             p.shown = true;
             p.used = Instant::now();
             self.frame.insert(id);
@@ -1524,7 +1915,11 @@ fn moving_a_live_document_keeps_its_item_and_navigation_but_retires_its_stage() 
     let mut a = HashMap::from([(
         id,
         Page {
+            document: None,
             playback: Default::default(),
+            named_icons: vec![],
+            #[cfg(target_os = "macos")]
+            look: None,
             app: None,
             scope,
             item,
@@ -1539,6 +1934,7 @@ fn moving_a_live_document_keeps_its_item_and_navigation_but_retires_its_stage() 
             foreground: true,
             adopted: false,
             titled: true,
+            titled_at: String::new(),
             used: Instant::now(),
         },
     )]);

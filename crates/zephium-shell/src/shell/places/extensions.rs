@@ -307,6 +307,67 @@ impl Shell {
         if !all.is_empty() {
             column = column.child(self.lines_of(all, window, cx));
         }
+        if let Some(view) = self.everyday.view.as_ref()
+            && let zephium_host::migration::MigrationState::Done(report) = view.bringing.as_ref()
+            && let Some(previous) = report.extensions.get(&view.profiles.value.current)
+        {
+            let mut rows = Vec::new();
+            for (n, item) in previous.iter().enumerate() {
+                let id = item.id.as_str().to_owned();
+                if all.iter().any(|e| e.id == id) {
+                    continue;
+                }
+                let name = if item.name.trim().is_empty() {
+                    id.clone()
+                } else {
+                    item.name.clone()
+                };
+                let file = item.sideloaded;
+                let label = if file { "Choose file" } else { "Review access" };
+                rows.push(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::s12())
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .one_line()
+                                .step(text::label())
+                                .child(name.clone()),
+                        )
+                        .child(
+                            Button::new(("bring-extension", n), label)
+                                .spoken(format!("{label} for {name}"))
+                                .size(ButtonSize::Small)
+                                .on_press(act(cx, move |s, _, cx| {
+                                    if file {
+                                        s.extension_file(cx)
+                                    } else {
+                                        s.review_extension(
+                                            id.clone(),
+                                            ExtensionAsk::ReviewListing(format!(
+                                                "{STORE}detail/{id}"
+                                            )),
+                                            cx,
+                                        );
+                                    }
+                                })),
+                        ),
+                );
+            }
+            if !rows.is_empty() {
+                column = column.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::s8())
+                        .child(GroupHead::new("previous-extensions", "From Zephium 1.0", 0))
+                        .children(rows),
+                );
+            }
+        }
         column = column.children(self.worth(all, wide, cx));
         self.place_frame(At::Middle, "extensions-place", cx)
             .child(
@@ -356,6 +417,7 @@ impl Shell {
 
     /// Its picture, its name, how it is, and what is done with it most.
     fn line_of(&self, n: usize, e: &Extension, open: bool, cx: &Context<Self>) -> AnyElement {
+        let look = cx.look();
         let install = e.install;
         let turn = move |this: &mut Self, cx: &mut Context<Self>| {
             let open = this.everyday.added.open == Some(install);
@@ -365,6 +427,11 @@ impl Shell {
         };
         div()
             .id(("extension", n))
+            .role(gpui::Role::Button)
+            .aria_label(e.name.clone())
+            .aria_expanded(open)
+            .tab_index(0)
+            .focus_visible(|el| el.shadow(look.focus_shadow()))
             .flex()
             .items_center()
             .gap(space::s12())

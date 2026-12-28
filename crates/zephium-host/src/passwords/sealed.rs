@@ -100,7 +100,42 @@ pub(super) fn path(root: &Path, profile: ProfileId) -> PathBuf {
     root.join("passwords").join(format!("{profile}.sealed"))
 }
 
+// Count escaped JSON before allocating. A bounded CSV can otherwise expand
+// many times over, and growing a plaintext buffer leaves copies behind.
+struct Size(usize);
+impl std::io::Write for Size {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(data.len());
+        if self.0 > MAX_FILE as usize {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
+        }
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(super) struct Removed([u8; NONCE_LEN], Zeroizing<Vec<u8>>);
+
 impl File {
+    pub fn seal_removed(&self, one: &super::One) -> Result<Removed, Fault> {
+        let (nonce, bytes) = self.seal(one)?;
+        Ok(Removed(nonce, bytes))
+    }
+
+    pub fn open_removed(&self, removed: &Removed) -> Result<super::One, Fault> {
+        let mut bytes = removed.1.clone();
+        let plain = Self::sealer(self.key.as_ref().ok_or(Fault::Lost)?)?
+            .open_in_place(
+                Nonce::assume_unique_for_key(removed.0),
+                self.aad(),
+                &mut bytes,
+            )
+            .map_err(|_| Fault::Lost)?;
+        serde_json::from_slice(plain).map_err(|_| Fault::Lost)
+    }
+
     pub fn new(root: &Path, profile: ProfileId, keys: Arc<dyn Keys>) -> Self {
         Self {
             path: path(root, profile),
@@ -159,13 +194,24 @@ impl File {
             self.keys.write(self.profile, &key)?;
             self.key = Some(key);
         }
+        let (nonce, sealed) = self.seal(kept)?;
+        self.put(&nonce, &sealed).map_err(|_| Fault::Unsaved)
+    }
+
+    fn seal(
+        &self,
+        kept: &impl serde::Serialize,
+    ) -> Result<([u8; NONCE_LEN], Zeroizing<Vec<u8>>), Fault> {
         let key = self.key.as_ref().ok_or(Fault::Lost)?;
         let mut nonce = [0; NONCE_LEN];
-        random.fill(&mut nonce).map_err(|_| Fault::Closed)?;
-        // Room for the tag, so nothing readable is left behind by growing.
-        let plain = Zeroizing::new(serde_json::to_vec(kept).map_err(|_| Fault::Unsaved)?);
-        let mut sealed = Zeroizing::new(Vec::with_capacity(plain.len() + 16));
-        sealed.extend_from_slice(&plain);
+        SystemRandom::new()
+            .fill(&mut nonce)
+            .map_err(|_| Fault::Closed)?;
+        let header = MAGIC.len() + NONCE_LEN;
+        let mut size = Size(header + CHACHA20_POLY1305.tag_len());
+        serde_json::to_writer(&mut size, kept).map_err(|_| Fault::Unsaved)?;
+        let mut sealed = Zeroizing::new(Vec::with_capacity(size.0 - header));
+        serde_json::to_writer(&mut *sealed, kept).map_err(|_| Fault::Unsaved)?;
         Self::sealer(key)?
             .seal_in_place_append_tag(
                 Nonce::assume_unique_for_key(nonce),
@@ -173,7 +219,7 @@ impl File {
                 &mut *sealed,
             )
             .map_err(|_| Fault::Unsaved)?;
-        self.put(&nonce, &sealed).map_err(|_| Fault::Unsaved)
+        Ok((nonce, sealed))
     }
     fn put(&self, nonce: &[u8], sealed: &[u8]) -> std::io::Result<()> {
         let folder = self.path.parent().ok_or(std::io::ErrorKind::NotFound)?;

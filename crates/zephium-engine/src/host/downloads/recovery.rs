@@ -212,7 +212,7 @@ impl Downloads {
     }
 
     pub(super) fn ensure_recovery(self: &Rc<Self>, partition: Partition) {
-        if matches!(partition, Partition::Ephemeral(_)) {
+        if volatile_history(partition) {
             let mut state = self.recovery.borrow_mut();
             state.initialized.insert(partition.profile());
             state.private_profiles.insert(partition.profile());

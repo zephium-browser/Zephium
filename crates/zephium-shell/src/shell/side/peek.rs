@@ -46,7 +46,11 @@ impl Shell {
                 picture: board.media.picture(id),
                 icon: board.icon(id, site.as_deref()),
                 title: SharedString::default(),
-                sign: Sign::Page,
+                sign: if self.is_pdf(id) {
+                    Sign::Pdf
+                } else {
+                    Sign::Page
+                },
             }],
         };
         quick_look(&peek, cx)
@@ -77,7 +81,11 @@ impl Shell {
                                 .map(|f| f.title.clone())
                                 .filter(|t| !t.is_empty())
                                 .unwrap_or_else(|| card.title.clone().into()),
-                            sign: card_sign(&card.kind),
+                            sign: if self.is_pdf(card.id) {
+                                Sign::Pdf
+                            } else {
+                                card_sign(&card.kind)
+                            },
                         }
                     })
                     .collect()

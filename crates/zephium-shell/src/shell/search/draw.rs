@@ -39,13 +39,19 @@ fn placed(el: Div, r: Rect) -> Div {
         .h(px(r.size.y))
 }
 
+/// How much of a line that goes under the field is still seen.
+fn clear_of_field(line: Rect) -> f32 {
+    let field = f32::from(zephium_ui::tokens::size::field_bar());
+    ((line.center().y - field) / (line.size.y / 2.)).clamp(0., 1.)
+}
+
 impl SearchLayer {
     /// The mark of the site at `url`, once it is there.
     pub(super) fn site_icon(&self, url: &Url, icon: Option<&Url>) -> Option<Arc<RenderImage>> {
         if let Some(there) = icon.and_then(|icon| self.reads.still(icon)) {
             return Some(there);
         }
-        if zephium_search::is_result_redirect(url) {
+        if zephium_search::answers::leads_on(url) {
             // The page of results had it with the link.
             return self.reads.still(url);
         }
@@ -120,6 +126,9 @@ impl SearchLayer {
         if self.laid.halves.is_some() && !matches!(spot, Spot::Foot(_)) {
             return self.half_face(spot, shelf, scale, &sight.look);
         }
+        if self.has_steps() && !matches!(spot, Spot::Foot(_)) {
+            return self.step_face(spot, shelf, scale);
+        }
         if spot == Spot::Name {
             let mut head = self.head(shelf, scale)?;
             head.icon = head.icon.map(tuned);
@@ -191,13 +200,21 @@ impl SearchLayer {
                     let name = row.title.clone();
                     (row.into_any_element(), name)
                 }
-                Beside::Clips => {
-                    let clip = sheet.clips.get(i)?;
-                    let picture = self.picture(clip.picture.as_ref());
-                    let mut row = Self::clip_row(clip, picture, shelf, scale);
+                Beside::Wares => {
+                    let ware = sheet.wares.get(i)?;
+                    let picture = self.picture(ware.picture.as_ref());
+                    let mut row = Self::ware_row(ware, picture, shelf, scale);
                     row.wide = words;
                     let name = row.title.clone();
                     (row.into_any_element(), name)
+                }
+                Beside::Clips => {
+                    let clip = sheet.clips.get(i)?;
+                    let mut card = self.clip_card(clip, self.still_of(clip), shelf, scale);
+                    card.wide = words.min(zephium_canvas::model::search::WATCH);
+                    card.icon = card.icon.map(tuned);
+                    let name = card.title.clone();
+                    (card.into_any_element(), name)
                 }
                 kind => {
                     let mut row = Self::short(sheet, kind, i, shelf, scale)?;
@@ -223,7 +240,8 @@ impl SearchLayer {
                 (row.into_any_element(), day)
             }
             Spot::Rest => {
-                let shown = self.laid.open.as_ref()?.1.jumps.len();
+                let leads = usize::from(self.steps_way(shelf, scale).is_some());
+                let shown = self.laid.open.as_ref()?.1.jumps.len() - leads;
                 let way = Self::rest(sheet.jumps.len().saturating_sub(shown), shelf, scale);
                 let name = way.name.clone();
                 (way.into_any_element(), name)
@@ -233,9 +251,20 @@ impl SearchLayer {
                 let name = way.name.clone();
                 (way.into_any_element(), name)
             }
-            Spot::Name | Spot::Foot(_) | Spot::Past(_) | Spot::Half(_) | Spot::Held(..) => {
-                return None;
+            Spot::Steps => {
+                let mut way = self.steps_way(shelf, scale)?;
+                way.icon = way.icon.map(|icon| self.icons.tune(icon, !dark));
+                let name = format!("{} {}", way.name, way.note);
+                (way.into_any_element(), name.into())
             }
+            Spot::Name
+            | Spot::Foot(_)
+            | Spot::Past(_)
+            | Spot::Half(_)
+            | Spot::Held(..)
+            | Spot::Step(_)
+            | Spot::Kind(_)
+            | Spot::Film => return None,
         })
     }
 
@@ -246,6 +275,14 @@ impl SearchLayer {
         let come = self.arrived(&look);
         if let Some((corner, _)) = self.laid.open.as_ref().filter(|_| self.both().is_some()) {
             for (at, el) in self.both_things(sight.scale) {
+                let at = self.world(at.translated(*corner));
+                if sight.seen.overlaps(at) {
+                    let el = placed(div(), sight.at(at)).opacity(come).child(el);
+                    out.push(el.into_any_element());
+                }
+            }
+        } else if let Some((corner, place)) = self.laid.open.as_ref().filter(|_| self.has_steps()) {
+            for (at, el) in self.steps_things(place, sight.scale) {
                 let at = self.world(at.translated(*corner));
                 if sight.seen.overlaps(at) {
                     let el = placed(div(), sight.at(at)).opacity(come).child(el);
@@ -310,12 +347,24 @@ impl SearchLayer {
             if !sight.seen.overlaps(rect.expand(Point::new(48., 0.))) {
                 continue;
             }
+            // What was read before stays where it is. None of its lines is cut
+            // by the field.
+            let clear = match spot {
+                Spot::Past(_) => clear_of_field(sight.at(rect)),
+                _ => 1.,
+            };
+            if clear <= 0. {
+                continue;
+            }
             let Some((face, name)) = self.face(spot, to.size, sight) else {
                 continue;
             };
+            if !self.canvas.read(cx).travelling() {
+                self.sharpen(spot, cx);
+            }
             let seen = match spot {
-                // What was read before stays where it is.
-                Spot::Past(_) | Spot::Name | Spot::Half(_) => 1.,
+                Spot::Past(_) => clear,
+                Spot::Name | Spot::Half(_) => 1.,
                 _ => come,
             };
             let acts = self.over == Some(spot) && sight.scale.0 > 0.7 && self.has_hold(spot, to);
@@ -323,7 +372,9 @@ impl SearchLayer {
                 self.wire(placed(div(), sight.at(rect)), spot, id, name, cx)
                     .opacity(seen)
                     .child(face)
-                    .when(acts, |el| el.child(self.actions(spot, id, to.size.x, cx)))
+                    .when(acts, |el| {
+                        el.child(self.actions(spot, id, to.size.x, sight.scale, cx))
+                    })
                     .children(self.order(spot, sight.scale))
                     .into_any_element(),
             );
@@ -336,11 +387,20 @@ impl SearchLayer {
         if self.laid.halves.is_some() {
             return self.hold_both();
         }
+        if self.has_steps() {
+            return self.hold_steps();
+        }
         let Some(sheet) = self.sheet().cloned() else {
             return;
         };
         let shots = sheet.shots.iter().map(|shot| &shot.picture.url);
         for url in super::pair::small(&sheet).chain(shots) {
+            self.reads.show(url);
+        }
+        for url in sheet.clips.iter().filter_map(|clip| clip.sharper()) {
+            self.reads.show(&url);
+        }
+        for url in sheet.clips.iter().filter_map(|clip| clip.icon.as_ref()) {
             self.reads.show(url);
         }
     }

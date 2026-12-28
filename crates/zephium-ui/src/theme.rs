@@ -191,6 +191,13 @@ pub fn again(cx: &mut App) {
     install(appearance, cx);
 }
 
+/// What the system was last heard to say.
+pub fn platform(cx: &App) -> Platform {
+    cx.try_global::<Settings>()
+        .map(|settings| settings.platform)
+        .unwrap_or_default()
+}
+
 /// Takes what the platform says (system colours, reduced motion, reduced
 /// transparency) and redraws the look with it.
 pub fn set_platform(platform: Platform, cx: &mut App) {

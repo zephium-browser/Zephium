@@ -345,6 +345,15 @@ impl Hub {
     /// adds nothing. The usual count and byte budgets apply afterwards.
     /// Imported and restored visits carry later ids than their time says, so
     /// a list by day reads by time.
+    pub(crate) fn written(&mut self, profile: ProfileId) -> Option<i64> {
+        if !self.registry.contains(&profile) || self.recovery_required.is_some() {
+            return None;
+        }
+        let conn = self.profile_conn(profile).ok()?;
+        let all = "SELECT total_changes()";
+        conn.query_row(all, [], |row| row.get(0)).ok()
+    }
+
     pub(crate) fn visits_by_time(
         &mut self,
         profile: ProfileId,

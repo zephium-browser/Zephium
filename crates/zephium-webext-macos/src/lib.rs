@@ -206,6 +206,12 @@ pub trait Host {
     /// declines it, and WebKit closes the popup.
     fn present_popup(&self, extension: &str, action: &objc2_web_kit::WKWebExtensionAction) -> bool;
 
+    /// The proxy chosen in Zephium for this profile, which the system's own
+    /// sessions do not know about.
+    fn proxy(&self) -> Option<zephium_core::proxy::ProxyServer> {
+        None
+    }
+
     /// Asks the user whether `extension` may have access it requested at run
     /// time (`permissions.request`): API permissions and match patterns,
     /// batched into one question. Declines unless the host asks.

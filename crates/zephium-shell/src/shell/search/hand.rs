@@ -8,7 +8,7 @@ use gpui::{
     Render, Role, Stateful, StatefulInteractiveElement as _, Styled, Window,
 };
 use zephium_ui::parts::card::{piece, Hold};
-use zephium_ui::parts::found::{say, Order, Pane, Scale, Still};
+use zephium_ui::parts::found::{say, ClipCard, Order, Pane, Scale, Still};
 use zephium_ui::parts::{Button, ButtonKind, ButtonSize};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook};
@@ -250,7 +250,14 @@ impl SearchLayer {
 
     /// What else a press can do with what the pointer is on, for a hand on
     /// the mouse: open it whole, keep it, and choose it with others.
-    pub(super) fn actions(&self, spot: Spot, id: u64, wide: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn actions(
+        &self,
+        spot: Spot,
+        id: u64,
+        wide: f32,
+        scale: Scale,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let act = |name: &'static str, sign, help: &'static str, keys: &'static str, wish: Wish| {
             let weak = cx.weak_entity();
             Button::icon(name, sign, help)
@@ -281,18 +288,30 @@ impl SearchLayer {
         );
         let keep = act("keep", Sign::Add, "Keep in the workspace", "K", Wish::Keep);
         // Over a picture, or beside the name on a card. A row without one has
-        // its price or its hours up there.
-        let bare = match spot {
-            Spot::Page(i) if !self.in_cards() => {
-                let page = self.sheet().and_then(|sheet| sheet.pages.get(i));
-                page.is_some_and(|page| page.picture.is_none())
-            }
+        // its price or its hours up there, and what an encyclopedia says fills
+        // its lines: below them stands only whose words they are.
+        let bare = match (spot, self.sheet()) {
+            (Spot::Page(i), Some(sheet)) if self.in_cards() => self.tells(sheet, i),
+            (Spot::Page(i), Some(sheet)) => sheet
+                .pages
+                .get(i)
+                .is_some_and(|page| page.picture.is_none()),
             _ => false,
         };
-        let place = div().absolute().right(space::s4()).map(|el| match bare {
-            true => el.bottom(space::s4()),
-            false => el.top(space::s4()),
-        });
+        let film = match spot {
+            Spot::Side(g, _) => (self.laid.sides.get(g))
+                .is_some_and(|(kind, _)| *kind == super::place::Beside::Clips),
+            _ => false,
+        };
+        let place = if film {
+            let (top, right) = ClipCard::BUTTONS;
+            div().absolute().top(scale.at(top)).right(scale.at(right))
+        } else {
+            div().absolute().right(space::s4()).map(|el| match bare {
+                true => el.bottom(space::s4()),
+                false => el.top(space::s4()),
+            })
+        };
         if self.pick_of(spot).is_some() {
             // The number on the corner stays free.
             return place.mr(space::s12()).child(self.picked_actions(wide, cx));

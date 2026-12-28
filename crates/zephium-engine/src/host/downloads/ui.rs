@@ -140,7 +140,7 @@ impl Downloads {
         let private = matches!(partition, Partition::Ephemeral(_));
         match call {
             DownloadCall::List { before, limit } => {
-                if private {
+                if volatile_history(partition) {
                     self.ui_reply(token, DownloadStoreReply::Page(Vec::new()));
                 } else {
                     self.ui_store(
@@ -457,6 +457,13 @@ impl Downloads {
                 return request.done.finish(DownloadResponse::Located(path));
             }
             DownloadCall::Reveal { .. } => platform::reveal(&path),
+            DownloadCall::Open { .. }
+                if path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("pdf")) =>
+            {
+                return request.done.finish(DownloadResponse::Located(path))
+            }
             DownloadCall::Open { .. } => platform::open(&path),
             _ => Err(DownloadError::Invalid),
         };

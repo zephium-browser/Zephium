@@ -21,7 +21,7 @@ impl Shot {
 
 impl Sheet {
     pub(super) fn look_at(&mut self, subject: &Subject) {
-        if !alike::pictured(&subject.request().query) {
+        if !alike::pictured(super::answered(subject).0) {
             return;
         }
         let seen = subject.answers().iter().filter_map(|answer| match answer {

@@ -49,7 +49,9 @@ impl Ask {
             Self::Position(id, ..) => Target::Page(*id),
             Self::Note { note: Some(id), .. } => Target::Note(*id),
             Self::Place(moves) => Target::Cards(moves.iter().map(|m| m.0).collect()),
+            Self::TakeIn(cards, _) => Target::Cards(cards.iter().map(|c| c.1).collect()),
             Self::Visit(id, _)
+            | Self::Grow(id, _)
             | Self::Edit(Intent::PageChanged { card: id, .. } | Intent::SetOpen(id, _)) => {
                 Target::Cards(Arc::new([*id]))
             }
@@ -76,6 +78,7 @@ impl Ask {
             Self::Draft(..)
                 | Self::Position(..)
                 | Self::Place(_)
+                | Self::Grow(..)
                 | Self::Note { note: Some(_), .. }
                 | Self::Edit(Intent::Camera(_) | Intent::PageChanged { .. })
         )
@@ -90,6 +93,7 @@ impl Ask {
                     | Self::Compare(..)
                     | Self::Remove(_)
                     | Self::Undo
+                    | Self::TakeIn(..)
                     | Self::BringBack(_)
                     | Self::Reorder { .. }
                     | Self::RemoveWorkspace(_)
@@ -128,6 +132,7 @@ impl Ask {
             (Self::Draft(a, _), Self::Draft(b, _)) => a == b,
             (Self::Position(a, url, _), Self::Position(b, other, _)) => a == b && url == other,
             (Self::Place(a), Self::Place(b)) => a.iter().map(|v| v.0).eq(b.iter().map(|v| v.0)),
+            (Self::Grow(a, _), Self::Grow(b, _)) => a == b,
             (Self::Note { note: Some(a), .. }, Self::Note { note: Some(b), .. }) => a == b,
             (Self::Edit(a), Self::Edit(b)) => match (a, b) {
                 (Intent::PageChanged { card: a, .. }, Intent::PageChanged { card: b, .. }) => {
@@ -301,6 +306,131 @@ impl Queue {
                 _ => None,
             })
     }
+    pub(super) fn begin_drain(&self) {
+        self.lock().draining = true;
+        self.wake.notify_one();
+    }
+
+    pub(super) fn failed_save(&self) {
+        let mut q = self.lock();
+        q.refused = true;
+        self.update(&q);
+    }
+
+    /// Only the close operation can submit continuations now. Check the
+    /// original scope and the current grant again for each one.
+    async fn save_final(&self, feeds: &Feeds, scope: Scope, ask: Ask) -> Result<Done> {
+        let frame = self.frame(feeds);
+        if frame.canvas.scope != scope || !crate::door::window(self.id, &frame, &ask, None) {
+            return Err(Error::Missing);
+        }
+        let base = match &ask {
+            Ask::Planner(revision, _) => Some(*revision),
+            _ => None,
+        };
+        let request = self.push(scope, base, ask, None, true);
+        match request.settled.await {
+            Ok(Outcome::Done(done)) => Ok(done),
+            _ => Err(Error::Unavailable),
+        }
+    }
+
+    pub(super) async fn finish_edits(
+        &self,
+        feeds: &Feeds,
+        scope: Scope,
+        requests: Vec<Asked>,
+        mut tasks: FinalTasks,
+    ) -> Result<Option<(Scope, CardId)>> {
+        let mut created = None;
+        let mut visiting = None;
+        let mut last_plan = Revision::default();
+        let mut failed = false;
+        for request in requests {
+            let starting = tasks
+                .starting
+                .take_if(|(ticket, _)| *ticket == request.ticket);
+            if request.on_close.is_none() && starting.is_none() {
+                continue;
+            }
+            let done = match request.settled.await {
+                Ok(Outcome::Done(done)) => done,
+                // The queue already holds the newer value for this same key.
+                Ok(Outcome::Refused(Refusal::Superseded)) => continue,
+                _ => {
+                    failed = true;
+                    continue;
+                }
+            };
+            if let Some((_, task)) = starting {
+                if let Some(key) = done.run.filter(|key| key.scope() == scope) {
+                    tasks
+                        .waiting
+                        .push((done.revision, PlannerEdit::LinkRun(task, key.run)));
+                } else {
+                    failed = true;
+                }
+            }
+            match request.on_close {
+                Some(OnClose::Plan) => last_plan = done.revision,
+                Some(OnClose::Visit(id)) => visiting = Some((done.workspace, id)),
+                Some(OnClose::Create) => match done.card {
+                    Some(id) => created = Some((done.workspace, id)),
+                    None => failed = true,
+                },
+                _ => {}
+            }
+        }
+        for (base, edit) in tasks.waiting {
+            let ask = Ask::Planner(base.max(last_plan), edit);
+            match self.save_final(feeds, scope, ask).await {
+                Ok(done) => last_plan = done.revision,
+                Err(_) => failed = true,
+            }
+        }
+        // A visit can be the follow-up to an earlier launch whose creation
+        // the shell already consumed. The newest unconsumed launch wins.
+        let mut saved = None;
+        if let Some((workspace, id)) = created.or(visiting) {
+            let frame = self.frame(feeds);
+            let scope = frame.canvas.scope;
+            if scope.workspace != workspace || !frame.canvas.addresses.contains_key(&id) {
+                return Err(Error::Missing);
+            }
+            // Match open_card: an external launch starts anonymous. Only a
+            // foreground request is permission to visit it in this profile.
+            if !frame.canvas.documents.contains_key(&id)
+                && frame.canvas.bindings.anonymous.contains(&id)
+            {
+                let changed = *frame.canvas.bindings.cards.get(&id).ok_or(Error::Missing)?;
+                self.save_final(feeds, scope, Ask::Visit(id, changed))
+                    .await?;
+            }
+            self.save_final(feeds, scope, Ask::Edit(Intent::SetOpen(id, true)))
+                .await?;
+            saved = Some((scope, id));
+        }
+        if failed || tasks.starting.is_some() {
+            Err(Error::Unavailable)
+        } else {
+            Ok(saved)
+        }
+    }
+
+    pub(super) fn refuse_after_seal(&self) -> Asked {
+        let mut q = self.lock();
+        q.serial += 1;
+        q.refused = true;
+        let (reply, settled) = oneshot::channel();
+        let _ = reply.send(Outcome::Failed(Error::Unavailable));
+        self.update(&q);
+        Asked {
+            ticket: Ticket(q.serial),
+            settled,
+            on_close: None,
+        }
+    }
+
     pub fn push(
         &self,
         scope: Scope,
@@ -313,13 +443,43 @@ impl Queue {
         let mut q = self.lock();
         q.serial += 1;
         let ticket = Ticket(q.serial);
-        let asked = Asked { ticket, settled };
+        let on_close = match &ask {
+            Ask::External(crate::launch::Target::Page(_))
+            | Ask::App(AppAction::Show(_) | AppAction::Home(_))
+            | Ask::Edit(Intent::Open {
+                origin: Origin::Field,
+                content: Open::Page { .. } | Open::Extension { .. },
+            }) => Some(OnClose::Create),
+            Ask::External(_)
+            | Ask::Draft(..)
+            | Ask::Note { .. }
+            | Ask::Set(_)
+            | Ask::Remove(_)
+            | Ask::Place(_)
+            | Ask::Grow(..)
+            | Ask::SidebarScroll(_)
+            | Ask::AddTask { .. }
+            | Ask::Run(RunAsk::Adjust(..) | RunAsk::Hand(..) | RunAsk::Road(..)) => {
+                Some(OnClose::Save)
+            }
+            Ask::Planner(..) => Some(OnClose::Plan),
+            Ask::Visit(id, _) | Ask::Reopen(id, _) => Some(OnClose::Visit(*id)),
+            Ask::Edit(Intent::SetOpen(id, open)) => Some(OnClose::State(*id, *open)),
+            Ask::Edit(_) => Some(OnClose::Save),
+            _ => None,
+        };
+        let asked = Asked {
+            ticket,
+            settled,
+            on_close,
+        };
         if !allowed || q.closed {
+            if q.closed || q.draining {
+                q.refused = true;
+            }
             let outcome = if !allowed {
                 Outcome::Refused(Refusal::Scope)
             } else {
-                // A position sample may return after its one-second deadline.
-                q.refused |= !matches!(ask, Ask::Position(..));
                 Outcome::Failed(Error::Unavailable)
             };
             let _ = reply.send(outcome);
@@ -498,7 +658,7 @@ impl Queue {
                     ));
                 }
             } else {
-                q.refused |= q.draining && !gone && !matches!(cmd.ask, Ask::Peek(_));
+                q.refused |= q.draining && !matches!(cmd.ask, Ask::Peek(_));
             }
         }
         self.update(&q);
@@ -540,11 +700,7 @@ impl Queue {
     }
     pub async fn save(&self) -> bool {
         let mut changed = self.changed.subscribe();
-        {
-            let mut q = self.lock();
-            q.draining = true;
-            self.wake.notify_one();
-        }
+        self.begin_drain();
         loop {
             {
                 let q = self.lock();

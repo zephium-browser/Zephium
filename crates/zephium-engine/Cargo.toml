@@ -241,3 +241,8 @@ zephium-webext-macos = { path = "../zephium-webext-macos", version = "=0.1.0" }
 name = "anonymous_referrer"
 path = "tests/anonymous_referrer.rs"
 harness = false
+
+[[test]]
+name = "page_escape"
+path = "tests/page_escape.rs"
+harness = false

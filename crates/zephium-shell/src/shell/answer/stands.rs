@@ -4,26 +4,36 @@
 
 use std::hash::{Hash, Hasher};
 
-use zephium_host::cards::runs::{Layout, Stands, Words};
+use gpui::prelude::FluentBuilder as _;
+use zephium_host::cards::runs::{spoken, Layout, Section, Spot, Stands, Words};
 use zephium_ui::parts::answer::{self as look, Hears, Prose, Run, Trace};
 use zephium_ui::parts::found::lines;
 use zephium_ui::tokens::{motion, space, text, Step};
 
+use super::hands::Where;
 use super::layer::{eased, AnswerLayer, Sight};
 use super::*;
 use gpui::canvas;
 
 mod choice;
-mod comes;
+pub(super) mod comes;
 mod days;
+mod each;
 mod fact;
 mod foot;
 pub(super) mod glide;
 mod idea;
+mod lines;
+mod note;
+mod parts;
+mod renewed;
 mod see;
+mod sheets;
 mod waits;
 
 use glide::Glide;
+pub(super) use lines::Tables;
+pub(super) use renewed::Renewed;
 
 /// As wide as it stands where there is room, and from where on its things
 /// stand side by side.
@@ -37,6 +47,8 @@ const NEAR: f32 = 12.;
 /// How much higher than it is a picture may be drawn, to end where the words
 /// beside it end. No more of it is cut than this.
 const STRETCH: f32 = 1.07;
+/// How high a page is shown of what stands alone, of its width.
+const SEEN: f32 = 0.6;
 /// How far a thing rises as it comes.
 const RISE: f32 = 10.;
 
@@ -54,6 +66,10 @@ struct On<'a> {
 impl On<'_> {
     fn both(&self) -> bool {
         self.width >= BOTH
+    }
+    /// It is still at work on what stands there.
+    fn open(&self) -> bool {
+        self.doc.stands.as_ref().is_some_and(|layout| layout.open)
     }
     fn wide(self, width: f32) -> Self {
         Self { width, ..self }
@@ -82,6 +98,18 @@ fn key(what: impl Hash) -> u64 {
     key.finish()
 }
 
+/// The page whose picture a block shows, and what is to be seen on it.
+fn picture_of(doc: &AnswerView, id: u16) -> Option<(Cite, String)> {
+    let block = doc.blocks.iter().find(|b| b.id == id)?;
+    match &block.part {
+        Part::Written(Section::Pictures { items }) => match &items[..] {
+            [one] => Some((one.source, one.text.clone())),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Where a line leaves an answer: at the thing that was asked about, or at
 /// the words themselves.
 pub(super) fn asked_at(thing: Option<usize>) -> Option<u64> {
@@ -104,13 +132,20 @@ impl AnswerLayer {
     }
 
     /// `el` as it comes in where it stays.
-    fn coming(&mut self, what: impl Hash, el: impl IntoElement, sight: &Sight) -> Div {
+    pub(super) fn coming(&mut self, what: impl Hash, el: impl IntoElement, sight: &Sight) -> Div {
         let part = self.came(what);
         div()
             .relative()
             .top(sight.scale.at(RISE * (1. - part)))
             .opacity(part)
             .child(el)
+    }
+
+    /// `el` as it comes in where something else stood, once that has gone on.
+    fn opening(&mut self, what: impl Hash, el: impl IntoElement) -> Div {
+        const GONE_ON: f32 = 0.7;
+        let part = (self.came(what) - GONE_ON) / (1. - GONE_ON);
+        div().opacity(part.max(0.)).child(el)
     }
 
     /// `el` in a place of this size, on its way there if it stood elsewhere.
@@ -122,6 +157,23 @@ impl AnswerLayer {
             spots: self.spots.clone(),
             sight: sight.frame(),
             still: sight.look.reduce_motion,
+            rides: false,
+            child: el.size_full().into_any_element(),
+        }
+        .into_any_element()
+    }
+
+    /// The same for something that is moved by what it stands in. Where it is
+    /// gets noted, so that it can go on from there.
+    fn rides(&self, key: u64, wide: f32, high: f32, el: Div, sight: &Sight) -> AnyElement {
+        let size = gpui::size(sight.scale.at(wide), sight.scale.at(high));
+        Glide {
+            key,
+            size,
+            spots: self.spots.clone(),
+            sight: sight.frame(),
+            still: true,
+            rides: true,
             child: el.size_full().into_any_element(),
         }
         .into_any_element()
@@ -156,6 +208,7 @@ impl AnswerLayer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.settled = true;
+        self.free = false;
         let on = On {
             doc,
             sight,
@@ -177,6 +230,7 @@ impl AnswerLayer {
     ) -> AnyElement {
         let trace = self.trace(cx);
         self.settled = self.came.is_empty() || sight.look.reduce_motion;
+        self.free = true;
         let on = On {
             doc,
             sight,
@@ -184,14 +238,11 @@ impl AnswerLayer {
             width,
             free: true,
         };
-        let (large, small) = match layout.stands {
-            Stands::Coming => {
-                let (large, small) = self.pages_read(sight, cx);
-                (large, Some(small))
-            }
-            _ => (vec![], self.later(layout, on)),
+        self.reads.went.clear();
+        let (reads, small) = match layout.stands {
+            Stands::Coming => (self.still_reads(on, cx), None),
+            _ => (None, self.later(layout, on)),
         };
-        let large = self.large(large, width, (sight, &trace), cx);
         // What they moved stands last, and what it changes right under it.
         let again = window.is_some().then(|| self.again(doc, sight, cx));
         let again = again.flatten().map(|again| {
@@ -200,12 +251,24 @@ impl AnswerLayer {
             div().pt(sight.scale.at(NEAR)).child(again)
         });
         let foot = match layout.stands {
-            Stands::Fact(_) | Stands::Said => self.small_foot(on, window, cx),
+            // Who is at work stands over the pages it reads.
+            Stands::Coming => div().into_any_element(),
+            Stands::Fact(_) | Stands::Said => {
+                let foot = self.small_foot(on, window, cx);
+                let foot = div().pt(sight.scale.at(APART)).child(foot);
+                foot.into_any_element()
+            }
             _ => self.foot_of(small, on, window, cx),
         };
-        self.stand(layout, on, large, cx)
+        let gone = match layout.stands {
+            Stands::Coming => None,
+            _ => self.reads_gone(width, sight, cx),
+        };
+        self.stand(layout, on, reads, cx)
+            .relative()
             .children(again)
-            .child(div().pt(sight.scale.at(APART)).child(foot))
+            .child(foot)
+            .children(gone)
             .into_any_element()
     }
 
@@ -218,6 +281,20 @@ impl AnswerLayer {
         cx: &mut Context<Self>,
     ) -> Div {
         let s = on.sight.scale;
+        let road = on
+            .doc
+            .road
+            .clone()
+            .filter(|_| !matches!(layout.stands, Stands::Coming));
+        let choice = matches!(layout.stands, Stands::Choice { .. });
+        let shown = (layout.rest.iter().copied())
+            .find_map(|id| Some((id, picture_of(on.doc, id)?)))
+            .filter(|_| choice);
+        // The steps stand beside a picture of what they lead to, where both
+        // have their room. It is as high as they are, so one alone is too low.
+        let abreast = shown.is_some()
+            && on.width >= super::road::ABREAST
+            && road.as_ref().is_some_and(|road| road.legs.len() > 1);
         let (head, main) = match &layout.stands {
             Stands::Work { .. } => {
                 let (head, main) = self.see(layout, on, cx);
@@ -229,6 +306,16 @@ impl AnswerLayer {
             }
             Stands::Waits { .. } => {
                 let main = self.waits(layout, on, cx);
+                (self.verdict(layout, on, cx), Some(main))
+            }
+            Stands::Note {
+                title, text, parts, ..
+            } => {
+                let main = self.written_out((title, text, parts), on, cx);
+                (self.verdict(layout, on, cx), Some(main))
+            }
+            Stands::Parts(parts) => {
+                let main = self.parts(parts, on, cx);
                 (self.verdict(layout, on, cx), Some(main))
             }
             Stands::Days { days, costs } => {
@@ -250,15 +337,119 @@ impl AnswerLayer {
             Stands::Coming | Stands::Page => (&layout.plain, false),
             _ => (&layout.rest, true),
         };
-        let rest = self.others(below, after, on, cx);
+        let below: Vec<u16> = (below.iter().copied())
+            .filter(|id| shown.as_ref().is_none_or(|(shown, _)| shown != id))
+            .collect();
+        let rest = match layout.stands {
+            Stands::Parts(_) | Stands::Note { .. } => self.sheets(&below, on, cx),
+            _ => self
+                .others(&below, after, on, cx)
+                .map(Div::into_any_element),
+        };
+        let mut places = None;
+        let mut way = None;
+        if let Some(road) = &road {
+            let road = (on.doc.card, &**road);
+            let width = match &layout.stands {
+                _ if abreast => on.width - super::road::before(on.width) - 16.,
+                // As wide as the text whose steps they are.
+                Stands::Note { parts, .. } => note::wide(on.width, !parts.is_empty()),
+                _ => super::road::alone(on.width),
+            };
+            let steps = self.road(road, width, on.sight, cx);
+            let steps = self.coming("the-way", steps, on.sight);
+            places = self.places(road, on.width, on.sight, cx);
+            way = Some(match shown.clone().filter(|_| abreast) {
+                Some((_, (n, words))) => {
+                    let wide = super::road::before(on.width);
+                    let shown = self.shows((n, words), (wide, None), on, cx);
+                    div()
+                        .flex()
+                        .items_stretch()
+                        .justify_between()
+                        .child(shown)
+                        .child(steps)
+                        .into_any_element()
+                }
+                None => steps.into_any_element(),
+            });
+        }
+        // Else it stands alone, as wide as the steps are.
+        let alone = shown.filter(|_| !abreast).map(|(_, shown)| {
+            let wide = on.width.min(super::road::beside(on.width));
+            let shown = self.shows(shown, (wide, Some((wide * SEEN).round())), on, cx);
+            shown.into_any_element()
+        });
+        // Of things held against each other only the values come in again.
+        let whole = if choice {
+            1.
+        } else {
+            self.renewed.body("main")
+        };
+        let main = main.map(|el| match whole < 1. {
+            true => div().opacity(whole).child(el).into_any_element(),
+            false => el,
+        });
+        let part = self.renewed.body("rest");
+        let rest = rest.map(|el| match part < 1. {
+            true => div().opacity(part).child(el).into_any_element(),
+            false => el,
+        });
+        let near = |el: AnyElement| div().pt(s.at(16.)).child(el);
         let below = |el: AnyElement| div().pt(s.at(APART)).child(el);
+        // What parts are made from lies right under them.
+        let (under, rest) = match layout.stands {
+            Stands::Parts(_) | Stands::Note { .. } => (rest.map(near), None),
+            _ => (None, rest.map(below)),
+        };
         div()
             .w(s.at(on.width))
             .flex()
             .flex_col()
             .child(head)
             .children(main.map(below))
-            .children(rest.map(|rest| below(rest.into_any_element())))
+            .children(under)
+            .children(way.map(below))
+            .children(places.map(|places| near(places.into_any_element())))
+            .children(alone.map(below))
+            .children(rest)
+    }
+
+    /// What the way leads to, with what it shows said under it. It is as high
+    /// as the steps beside it where no height is given.
+    fn shows(
+        &mut self,
+        (n, words): (Cite, String),
+        (wide, high): (f32, Option<f32>),
+        on: On,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (s, look) = (on.sight.scale, on.sight.look);
+        let source = on.doc.source(n).cloned();
+        let mut still = self.page_look(source.as_ref(), cx);
+        // It is where the steps lead, and no thing to be seen alone.
+        if let zephium_ui::parts::found::Still::Ready { ground, .. } = &mut still {
+            *ground = None;
+        }
+        let plate = self.plate(n, still, None, on, cx);
+        let part = self.came("shown");
+        div()
+            .flex_none()
+            .w(s.at(wide))
+            .flex()
+            .flex_col()
+            .gap(s.of(space::s8()))
+            .opacity(part)
+            .child(
+                div()
+                    .relative()
+                    .map(|el| match high {
+                        Some(high) => el.h(s.at(high)),
+                        None => el.flex_1(),
+                    })
+                    .child(plate.absolute().size_full()),
+            )
+            .child(look::words(words, text::body(), 1, look.ink.secondary, s))
     }
 
     /// What it comes to, and the few words that decide.
@@ -273,22 +464,66 @@ impl AnswerLayer {
             .head
             .clone()
             .unwrap_or_else(|| on.doc.asked.to_string());
-        let wide = self.even(&head, step, on.width.min(BROAD), cx);
-        let head = (on.trace.words(head, step, 4, ink.primary, s)).max_w(s.at(wide));
+        let wide = self.even(&head, step, on.width.min(BROAD), 4, cx);
+        let drawn = on.trace.words(head.clone(), step, 4, ink.primary, s);
+        let block = super::hands::head_of(on.doc).filter(|_| on.free && self.theirs(on.doc, cx));
+        let head = match block {
+            Some(block) => {
+                let place = Where {
+                    block,
+                    at: Spot::All,
+                    words: head,
+                };
+                let step = (step, ink.primary);
+                self.writable("the-head", place, drawn, step, on.sight, cx)
+            }
+            None => drawn.into_any_element(),
+        };
+        let head = div().max_w(s.at(wide)).child(head);
+        let head = head.opacity(self.renewed.part("head", &layout.head));
         let head = self.coming("head", head, on.sight);
+        let turned = layout.turned.as_ref();
+        let turned = turned.map(|why| self.turned(why, on, cx));
         let words = self.told(layout, on, cx);
         div()
             .flex()
             .flex_col()
-            .gap(s.of(space::s8()))
             .child(head)
-            .children(words)
+            .children(turned)
+            .children(words.map(|words| words.mt(s.of(space::s8()))))
             .into_any_element()
+    }
+
+    /// What turned it round, under a head that says something else now. What
+    /// stands below makes room for it step by step.
+    fn turned(&mut self, why: &Words, on: On, cx: &mut Context<Self>) -> AnyElement {
+        const OF: u16 = u16::MAX;
+        let s = on.sight.scale;
+        let step = if on.both() {
+            text::lead()
+        } else {
+            text::reading()
+        };
+        let drawn = Prose {
+            id: "turned".into(),
+            runs: self.runs(on.doc, why, on.sight),
+            step,
+            ink: on.sight.look.ink.primary,
+            lines: None,
+            trace: on.trace.clone(),
+            open: self.follows(cx),
+            scale: s,
+        };
+        let part = self.came("turned");
+        let line = div().pt(s.of(space::s8())).opacity(part).child(drawn);
+        let wide = on.width.min(LINE);
+        let settles = self.tables.settling(OF, wide, self.settled);
+        settles.row(0, part, line.into_any_element(), s)
     }
 
     /// How wide a head may run for its lines to be of about one length, so
     /// that no single word is left on the last.
-    fn even(&mut self, words: &str, step: Step, most: f32, cx: &gpui::App) -> f32 {
+    fn even(&mut self, words: &str, step: Step, most: f32, rows: usize, cx: &gpui::App) -> f32 {
         // While it is written, every word more is another head.
         if self.evened.len() > 32 {
             self.evened.clear();
@@ -297,7 +532,7 @@ impl AnswerLayer {
             .evened
             .entry(key((words, most.to_bits(), f32::from(step.size).to_bits())))
             .or_insert_with(|| {
-                let lines = |wide: f32| lines(words, step, wide, 4, cx);
+                let lines = |wide: f32| lines(words, step, wide, rows, cx);
                 let full = lines(most);
                 if full == 1 {
                     return most;
@@ -326,30 +561,51 @@ impl AnswerLayer {
         } else {
             text::reading()
         };
-        let told: Vec<_> = words
-            .iter()
-            .enumerate()
-            .map(|(i, words)| Prose {
+        let ink = on.sight.look.ink.secondary;
+        let mut told = Vec::new();
+        for (i, words) in words.iter().enumerate() {
+            let drawn = Prose {
                 id: format!("told-{i}").into(),
                 runs: match layout.stands {
                     Stands::Waits { .. } => self.unrepeated(self.runs(on.doc, words, on.sight)),
                     _ => self.runs(on.doc, words, on.sight),
                 },
                 step,
-                ink: on.sight.look.ink.secondary,
+                ink,
                 lines: None,
                 trace: on.trace.clone(),
                 open: self.follows(cx),
                 scale: s,
-            })
-            .collect();
+            };
+            told.push(match super::written::of_block(on.doc, words) {
+                Some(block) => {
+                    let place = Where {
+                        block,
+                        at: Spot::All,
+                        words: spoken(words),
+                    };
+                    self.open_to(on.doc, place, drawn, (step, ink), on.sight, cx)
+                }
+                None => drawn.into_any_element(),
+            });
+        }
+        // One paragraph never leaves a word alone on its last line.
+        let most = match &words[..] {
+            [only] => self.even(&spoken(only), step, on.width.min(LINE), 24, cx),
+            _ => LINE,
+        };
         let told = div()
-            .max_w(s.at(LINE))
+            .max_w(s.at(most))
             .flex()
             .flex_col()
             .gap(s.of(space::s8()))
             .children(told);
-        Some(self.coming("told", told, on.sight))
+        let says: Vec<String> = words.iter().map(|w| spoken(w)).collect();
+        let told = told.opacity(self.renewed.part("told", says));
+        Some(match layout.stands {
+            Stands::Coming => self.opening("told", told),
+            _ => self.coming("told", told, on.sight),
+        })
     }
 
     /// The words without several marks in a row of pages that each stand below

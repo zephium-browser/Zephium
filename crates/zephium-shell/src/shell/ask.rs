@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use zephium_ui::parts::{Ask, Avatar, Button, ButtonKind, ListRow, TextField, Tone, Typed as _};
-use zephium_ui::sign::Sign;
+use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
 
 use super::Shell;
@@ -77,6 +77,7 @@ impl std::fmt::Debug for Secret {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
     Always,
+    Never,
     Allow,
     Deny,
     Account(usize),
@@ -98,18 +99,29 @@ pub struct Answered {
 }
 
 pub struct Asking {
+    pub(super) pdf: Option<tokio::sync::oneshot::Sender<bool>>,
     pub card: CardId,
     pub id: u64,
     pub site: String,
     pub question: Question,
     /// The lines the person types into, for questions that take words.
     pub inputs: Vec<Entity<InputState>>,
+    account_start: usize,
+    pub(super) remember: bool,
+    canvas_access: bool,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) buttons: [super::check::Target; 3],
     _subs: Vec<gpui::Subscription>,
 }
 
 impl Shell {
+    #[cfg(windows)]
+    pub fn leave_question_open(&self) -> bool {
+        self.asking
+            .iter()
+            .any(|ask| matches!(ask.question, Question::Dialog { leaving: true, .. }))
+    }
+
     /// Shows `question` on the page `card`. The newest question waits behind
     /// one already showing on that page.
     pub fn ask(
@@ -162,17 +174,24 @@ impl Shell {
                 && !self.asking.iter().any(|a| a.card == card);
             let focus = inputs.first().filter(|_| first_words).cloned();
             // The answer keys come to the sheet, not the page under it.
+            let canvas_access = self.front_card().is_none()
+                && matches!(question, Question::Access(_))
+                && self.pages.borrow().has_keyboard(card, window, cx);
             let quiet = matches!(question, Question::Keep { .. });
-            if self.front_card() == Some(card) && !quiet {
+            if (self.front_card() == Some(card) || canvas_access) && !quiet {
                 self.pages.borrow_mut().blur(card, &self.focus, window, cx);
             }
             self.stop_live(cx);
             self.asking.push(Asking {
+                pdf: None,
+                canvas_access,
+                remember: false,
                 card,
                 id,
                 site,
                 question,
                 inputs,
+                account_start: 0,
                 #[cfg(all(debug_assertions, feature = "check-app"))]
                 buttons: Default::default(),
                 _subs: subs,
@@ -202,7 +221,12 @@ impl Shell {
     /// The open page whose question is shown: the one the person is in, or the
     /// other of two when only that one asks.
     pub(super) fn asked_page(&self) -> Option<CardId> {
-        let front = self.front_card()?;
+        if let Some(ask) = self.asking.iter().find(|a| a.pdf.is_some()) {
+            return Some(ask.card);
+        }
+        let Some(front) = self.front_card() else {
+            return self.asking.iter().find(|a| a.canvas_access).map(|a| a.card);
+        };
         let asks = |id: &CardId| self.asking.iter().any(|a| a.card == *id);
         let mut open = [Some(front), self.place.card()]
             .into_iter()
@@ -239,6 +263,12 @@ impl Shell {
     }
 
     fn reply(&mut self, i: usize, answer: Answer, cx: &mut Context<Self>) {
+        if let Some(reply) = self.asking[i].pdf.take() {
+            self.asking.remove(i);
+            let _ = reply.send(matches!(answer, Answer::Proceed));
+            cx.notify();
+            return;
+        }
         let card = self.asking[i].card;
         let id = self.asking[i].id;
         let question = self.asking[i].question.clone();
@@ -351,7 +381,14 @@ impl Shell {
         let look = cx.look();
         // Over the one of two pages that asks.
         let sides = self.sides(cw, top);
-        let side = sides.iter().find(|s| s.0 == card)?.1;
+        let side = sides
+            .iter()
+            .find(|s| s.0 == card)
+            .map(|s| s.1)
+            .or_else(|| {
+                (a.canvas_access || a.pdf.is_some())
+                    .then(|| Bounds::new(point(px(0.), px(top)), area(px(cw), px(0.))))
+            })?;
         let width = size::ask().min(
             if self.tiled() {
                 px(cw)
@@ -360,12 +397,31 @@ impl Shell {
             } - space::s24(),
         );
         let (sign, tone, asks, means) = words(a);
+        let saved_profile = !self.store.link.temporary
+            && self
+                .store
+                .state
+                .prompts
+                .entries
+                .iter()
+                .any(|p| p.ticket.id() == a.id && p.card == card);
+        #[cfg(test)]
+        let saved_profile = saved_profile || self.services.sample.iter().any(|e| e.card == card);
+        let can_remember = saved_profile
+            && !self.store.link.private
+            && matches!(a.question, Question::Access(access) if access != Access::Clipboard);
+        let remember = can_remember && a.remember;
+        let means = if remember {
+            "Zephium won’t ask again on this site.".into()
+        } else {
+            means
+        };
         let shell = cx.entity().downgrade();
         let ticket = a.id;
         // Only the question that is shown can be answered, and only at its page.
         let act = |answer: Answer| {
             let shell = shell.clone();
-            move |_: &mut gpui::Window, cx: &mut gpui::App| {
+            move |window: &mut gpui::Window, cx: &mut gpui::App| {
                 let _ = shell.update(cx, |this, cx| {
                     if this.asked_page() != Some(card)
                         || this
@@ -379,7 +435,30 @@ impl Shell {
                     if answer == Answer::Proceed && this.asks_for_words() {
                         this.send_words(cx);
                     } else {
-                        this.answer(answer.clone(), cx);
+                        let answer = match (&answer, remember) {
+                            (Answer::Allow, true) => Answer::Always,
+                            (Answer::Deny, true) => Answer::Never,
+                            _ => answer.clone(),
+                        };
+                        // Return the keyboard lent to the sheet. A call may
+                        // request its second device as soon as we answer.
+                        let resume = matches!(answer, Answer::Allow | Answer::Always)
+                            && this.asking.iter().any(|q| {
+                                q.card == card
+                                    && q.id == ticket
+                                    && matches!(
+                                        q.question,
+                                        Question::Access(
+                                            Access::Camera
+                                                | Access::Microphone
+                                                | Access::CameraAndMicrophone
+                                        )
+                                    )
+                            });
+                        this.answer(answer, cx);
+                        if resume && !this.asking.iter().any(|q| q.card == card) {
+                            this.pages.borrow_mut().focus(card, window, cx);
+                        }
                     }
                 });
             }
@@ -418,17 +497,54 @@ impl Shell {
         if let Question::SignIn { accounts } = &a.question
             && !accounts.is_empty()
         {
-            let rows = accounts.iter().take(3).enumerate().map(|(i, name)| {
-                let row = ListRow::new(("account", i), name.clone())
-                    .lead(Avatar::new(name.clone()))
-                    .on_press(act(Answer::Account(i)));
-                #[cfg(all(debug_assertions, feature = "check-app"))]
-                if i == 0 {
-                    return super::check::locate(row, a.buttons[2].clone()).into_any_element();
+            const PAGE: usize = 3;
+            let start = a.account_start;
+            let rows = accounts
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(PAGE)
+                .map(|(i, name)| {
+                    let row = ListRow::new(("account", i), name.clone())
+                        .lead(Avatar::new(name.clone()))
+                        .on_press(act(Answer::Account(i)));
+                    #[cfg(all(debug_assertions, feature = "check-app"))]
+                    if i == 0 {
+                        return super::check::locate(row, a.buttons[2].clone()).into_any_element();
+                    }
+                    row.into_any_element()
+                });
+            let mut list = div().flex().flex_col().mx(-space::s8()).children(rows);
+            if accounts.len() > PAGE {
+                let mut controls = div().flex().gap(space::s8());
+                for (label, offset) in [
+                    ("Previous", start.checked_sub(PAGE)),
+                    (
+                        "Next",
+                        (start + PAGE < accounts.len()).then_some(start + PAGE),
+                    ),
+                ] {
+                    let Some(offset) = offset else { continue };
+                    let shell = shell.clone();
+                    controls =
+                        controls.child(Button::new(label, label).kind(ButtonKind::Bare).on_press(
+                            move |_, cx| {
+                                let _ = shell.update(cx, |this, cx| {
+                                    if let Some(q) = this
+                                        .asking
+                                        .iter_mut()
+                                        .find(|q| q.card == card && q.id == ticket)
+                                    {
+                                        q.account_start = offset;
+                                        cx.notify();
+                                    }
+                                });
+                            },
+                        ));
                 }
-                row.into_any_element()
-            });
-            sheet = sheet.inside(div().flex().flex_col().mx(-space::s8()).children(rows));
+                list = list.child(controls);
+            }
+            sheet = sheet.inside(list);
         }
         let labels: &[&'static str] = match a.question {
             Question::Credentials { .. } => &["Name", "Password"],
@@ -477,23 +593,28 @@ impl Shell {
                     ..
                 }
         );
-        if matches!(a.question, Question::Access(_))
-            && !self.store.link.private
-            && !(cfg!(windows)
-                && self.store.link.temporary
-                && matches!(a.question, Question::Access(Access::Notifications)))
-            && self
-                .store
-                .state
-                .prompts
-                .entries
-                .iter()
-                .any(|p| p.ticket.id() == ticket && p.card == card)
-        {
-            sheet = sheet.answer(
-                Button::new("ask-always", "Always")
-                    .kind(ButtonKind::Bare)
-                    .on_press(act(Answer::Always)),
+        if can_remember {
+            let shell = shell.clone();
+            use zephium_ui::parts::{Check, Checked};
+            let checked = if remember { Checked::Yes } else { Checked::No };
+            sheet = sheet.inside(
+                Check::new(
+                    ("remember", ticket as usize),
+                    format!("Remember for {}", a.site),
+                    checked,
+                )
+                .on_change(move |on, _, cx| {
+                    let _ = shell.update(cx, |s, cx| {
+                        if let Some(q) = s
+                            .asking
+                            .iter_mut()
+                            .find(|q| q.card == card && q.id == ticket)
+                        {
+                            q.remember = on;
+                            cx.notify()
+                        }
+                    });
+                }),
             );
         }
         sheet = if gives {
@@ -743,7 +864,7 @@ pub(super) fn refusal_name(q: &Question) -> &'static str {
 fn primary(q: &Question) -> (&'static str, Answer) {
     match q {
         Question::LocationOff => ("OK", Answer::Deny),
-        Question::Access(_) => ("Allow once", Answer::Allow),
+        Question::Access(_) => ("Allow", Answer::Allow),
         Question::SignIn { .. } => ("Not now", Answer::Cancel),
         Question::Keep { change: true, .. } => ("Change", Answer::Save),
         Question::Keep { .. } => ("Save", Answer::Save),
@@ -751,6 +872,11 @@ fn primary(q: &Question) -> (&'static str, Answer) {
         Question::Download { .. } => ("Save", Answer::Save),
         Question::Files { .. } => ("Choose…", Answer::Choose),
         Question::Dialog { leaving: true, .. } => ("Leave", Answer::Proceed),
+        Question::Dialog {
+            text,
+            confirm: true,
+            ..
+        } if text == zephium_host::cards::PRINT_QUESTION => ("Print…", Answer::Proceed),
         Question::Dialog { .. } => ("OK", Answer::Proceed),
         Question::Credentials { .. } => ("Sign in", Answer::Proceed),
         Question::Prompt { .. } => ("OK", Answer::Proceed),
@@ -785,10 +911,15 @@ impl Shell {
         request: zephium_host::cards::outside::Permission,
         cx: &mut Context<Self>,
     ) {
+        // What an agent of this workspace asks is answered where it works.
+        let Some(request) = self.keep_request(request, cx) else {
+            return;
+        };
         if self.store.scope().0 == request.scope && self.outside.len() < 16 {
             self.question_serial += 1;
             self.stop_live(cx);
             self.outside.push_back((self.question_serial, request));
+            self.expire_outside(cx);
             cx.notify();
         }
     }
@@ -804,6 +935,10 @@ impl Shell {
         self.prune_outside();
         if self.outside.len() != before {
             cx.notify();
+        }
+        // The one who asked can give up at any time.
+        if !self.outside.is_empty() {
+            zephium_host::moments::look_again(std::time::Duration::from_secs(5));
         }
     }
 
@@ -874,13 +1009,48 @@ impl Shell {
             .tone(Tone::Wait)
             .width(width)
             .means(if req.who.is_some() {
-                "Allow it only if you started it. It stays connected until you remove it in Settings."
+                "Allow it only if you started it. What it sees goes to the service behind it."
             } else if req.can_allow {
                 "This once. Allow it only if you asked for exactly this."
             } else {
                 "It can’t be allowed from here."
-            })
-            .inside(
+            });
+        let whole = req.who.is_none() || self.connected.spelled == Some(id);
+        if req.who.is_some() {
+            let choice = |key: &'static str, name: &'static str, means: &'static str, change| {
+                let weak = cx.entity().downgrade();
+                ListRow::new(key, name)
+                    .stacked()
+                    .detail(means)
+                    .end(Glyph::new(Sign::Forward).size(size::icon_s()))
+                    .on_press(move |_, cx| {
+                        let _ = weak.update(cx, |s, cx| s.choose_access(id, true, change, cx));
+                    })
+            };
+            let look = "Your notes, tasks and answers, and which pages are open";
+            let work = "Also searches, opens its own pages and writes things down";
+            sheet = sheet
+                .inside(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::s2())
+                        .child(choice("allow-read", "Let it look", look, false))
+                        .child(choice("allow-change", "Let it work", work, true)),
+                )
+                .aside(
+                    Button::new("outside-whole", "What it can see")
+                        .kind(ButtonKind::Bare)
+                        .on(whole)
+                        .on_press(self.on_shell(cx, move |s, _, cx| {
+                            let now = &mut s.connected.spelled;
+                            *now = (*now != Some(id)).then_some(id);
+                            cx.notify();
+                        })),
+                );
+        }
+        if whole {
+            sheet = sheet.inside(
                 div()
                     .id(("outside-details", id))
                     .max_h(px(ch) / 3.)
@@ -894,11 +1064,8 @@ impl Shell {
                     .text_color(look.ink.primary)
                     .child(req.detail.clone()),
             );
-        if req.who.is_some() {
-            sheet = sheet
-                .answer(button("allow-read", "Let it look", true, false))
-                .answer(button("allow-change", "Let it work", true, true));
-        } else if req.can_allow {
+        }
+        if req.who.is_none() && req.can_allow {
             sheet = sheet.answer(button("allow-once", "Allow once", true, false));
         }
         sheet = sheet.answer(button("refuse-agent", "Don’t allow", false, false));

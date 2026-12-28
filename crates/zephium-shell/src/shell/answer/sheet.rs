@@ -123,6 +123,17 @@ pub(super) fn wide(view: &AnswerView) -> f32 {
     }
 }
 
+/// The room for an answer on a canvas this wide.
+fn room(view: f32) -> f32 {
+    (view - AIR).max(FACT)
+}
+
+/// How wide a question stands on a canvas this wide, and most of what comes
+/// of it.
+pub(super) fn across(view: f32) -> f32 {
+    super::stands::BROAD.min(room(view))
+}
+
 /// How large an answer will be, before it has been drawn.
 pub(super) fn guess(view: &AnswerView) -> Point {
     let parts: f32 = view.blocks.iter().map(|b| high(&b.part)).sum();
@@ -215,7 +226,7 @@ impl AnswerLayer {
             .doc
             .as_ref()
             .map_or(super::stands::BROAD, |(doc, _)| wide(doc));
-        let room = (view - AIR).max(FACT);
+        let room = room(view);
         self.room = room;
         let now = match self.wide {
             Some((from, to, at)) if to != wants => {
@@ -287,8 +298,11 @@ impl AnswerLayer {
             Some(doc) => doc.name(),
             None => "A question being answered".into(),
         };
+        // Over pages that lie on the canvas itself there is no ground.
         let bare = doc.as_ref().is_none_or(|doc| doc.stands.is_some());
-        let sheet = self.laid(paper.origin, width, bare, sheet, sight);
+        let bare = bare && self.clearing().is_none();
+        self.settle_seats(window, cx);
+        let sheet = self.laid(paper.origin, width, bare, sheet, sight, cx);
         kids.push(
             self.holds(sheet, cx)
                 .id("answer")
@@ -299,7 +313,15 @@ impl AnswerLayer {
     }
 
     /// An answer in its place on the canvas, which notes how large it is.
-    fn laid(&mut self, at: Point, width: f32, bare: bool, sheet: AnyElement, sight: &Sight) -> Div {
+    fn laid(
+        &mut self,
+        at: Point,
+        width: f32,
+        bare: bool,
+        sheet: AnyElement,
+        sight: &Sight,
+        cx: &Context<Self>,
+    ) -> Div {
         let s = sight.scale;
         let extent = self.extent.clone();
         let place: Probe = Probe::default();
@@ -307,12 +329,24 @@ impl AnswerLayer {
         {
             self.measured = Some(place.clone());
         }
+        let measured_at = self.measured_at.clone();
+        let layer = cx.weak_entity();
         let probe = canvas(
-            move |bounds, _, _| {
-                extent.set(Some(Point::new(
+            move |bounds, _, cx| {
+                let size = Point::new(
                     f32::from(bounds.size.width) / s.0,
                     f32::from(bounds.size.height) / s.0,
-                )));
+                );
+                let was = extent.replace(Some(size));
+                // Words break a little differently on the way to another
+                // nearness.
+                let is_still = measured_at.replace(s.0) == s.0;
+                if is_still && was.is_none_or(|was| (was.y - size.y).abs() > 1.) {
+                    // Whoever keeps it in view hears how high it came out.
+                    cx.defer(move |cx| {
+                        let _ = layer.update(cx, |_, cx| cx.notify());
+                    });
+                }
                 place.set(Some(bounds));
             },
             |_, _, _, _| (),
@@ -370,7 +404,7 @@ impl AnswerLayer {
                 {
                     let width = turn.width(sight.wide());
                     let page = turn.answered(&doc, width, None, sight, None, cx);
-                    let page = turn.laid(at, width, doc.stands.is_some(), page, sight);
+                    let page = turn.laid(at, width, doc.stands.is_some(), page, sight, cx);
                     let page = turn.holds(page, cx);
                     kids.push(page.id(("earlier-turn", i)).into_any_element());
                 }
@@ -634,6 +668,7 @@ impl AnswerLayer {
                 source: *n,
                 icon: self.tuned(&source.icon, &look),
                 site: source.site.clone(),
+                page: doc.apart(*n),
             })
         });
         let marks = marks(sites.collect(), &self.trace(cx), &look, s);
@@ -847,6 +882,7 @@ impl AnswerLayer {
                     source: n,
                     icon: self.tuned(&s.icon, &sight.look),
                     site: s.site.clone(),
+                    page: doc.apart(n),
                 });
             }
         }
@@ -867,8 +903,7 @@ impl AnswerView {
         alone.unwrap_or(name)
     }
 
-    /// What each source gave the answer, in one line: the first value taken
-    /// from it, with its name.
+    /// What each source gave the answer, in one line.
     fn found(&self) -> HashMap<Cite, SharedString> {
         const SHORT: usize = 24;
         let mut out: HashMap<Cite, SharedString> = HashMap::new();
@@ -909,6 +944,13 @@ impl AnswerView {
                 _ => {}
             }
         }
+        let written = self.blocks.iter().filter_map(|b| match &b.part {
+            Part::Written(section) => Some(section),
+            _ => None,
+        });
+        for (n, line) in zephium_host::cards::runs::taken(written) {
+            out.entry(n).or_insert_with(|| line.into());
+        }
         out
     }
 }
@@ -927,7 +969,9 @@ mod tests {
                 .collect(),
             sources: vec![],
             next: None,
+            said: None,
             stands: None,
+            road: None,
         }
     }
     fn text(letters: usize) -> Part {

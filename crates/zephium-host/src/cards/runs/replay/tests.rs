@@ -88,6 +88,7 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
             beside: false,
             workspace: false,
             workflows: vec![],
+            before: vec![],
         };
         let mut run = service.start(scope, request).await.unwrap();
         let control = run.control();
@@ -129,10 +130,11 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
         let canvas = product.snapshot(scope).await.unwrap().canvas.unwrap();
         if replay == Replay::LeaveAtPermission {
             assert_eq!(script.calls(), 2);
-            assert_eq!(canvas.workspace.name, "A7C II and A7 III");
+            // It gets its name from what comes of the work.
+            assert_eq!(canvas.workspace.name, "");
             continue;
         }
-        assert_eq!(canvas.workspace.name, "Compare the A7C II and A7 III");
+        assert_eq!(canvas.workspace.name, "A7C II, A7 III");
         let history = service.history(run.key()).await.unwrap();
         for step in [Activity::Declined, Activity::Paused, Activity::Continued] {
             assert_eq!(history.contains(&step), check);
@@ -174,6 +176,7 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
             beside: false,
             workspace: false,
             workflows: vec![],
+            before: vec![],
         };
         let mut next = service.start(scope, request).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -225,6 +228,7 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
             selected: page.clone().into_iter().chain(previous.take()).collect(),
             workspace: false,
             workflows: vec![],
+            before: vec![],
         };
         let mut run = service.start(scope, request).await.unwrap();
         let mut streamed = false;
@@ -286,6 +290,7 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
                 selected: page.into_iter().chain(previous).collect(),
                 workspace: false,
                 workflows: vec![],
+                before: vec![],
             },
         )
         .await

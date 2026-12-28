@@ -1,325 +1,369 @@
-//! What the field knows of the person's own pages: what is open, their apps,
-//! their bookmarks and where they have been. It is read once and looked
-//! through in the window, so Return never waits for an answer.
+//! What is known of the person's own things: what is open, their apps, their
+//! bookmarks, where they have been, their notes and tasks, and what they pick
+//! for which words. It is read once and looked through where it is typed, so
+//! Return never waits for an answer.
 use crate::{door::Product, owner::Owner};
-use std::{collections::HashMap, sync::Arc, time::Duration};
-use zephium_core::{bookmarks::*, ports::store::Store, product::*};
+use std::{sync::Arc, time::Duration};
+use zephium_core::{bookmarks::*, notes::*, ports::store::Store, product::*};
+use zephium_find::{habits::Moment, pages::Reading, Habits, Named, Thing, What};
+use zephium_product::Book;
 use zephium_store::{SqliteStore, VisitSpan};
+
+pub use zephium_find::pages::Memory;
 
 /// Bookmarks beyond this many, newest first, are found in their own place.
 const BOOKMARKS: u32 = 4000;
 /// Visits beyond this many, newest first, are found in history.
-const VISITS: u32 = 4000;
-/// Visits to a site before its front page is offered without one of its own.
-const KNOWN_SITE: f32 = 2.5;
+const VISITS: usize = 20_000;
+/// They are read in parts, so none of them needs a large piece of memory.
+const PART: u32 = 1000;
+/// Notes and open tasks beyond this many are found in their own places.
+const THINGS: usize = 2000;
+const WAIT: Duration = Duration::from_secs(4);
+/// The places to come back to.
+const PLACES: usize = 8;
 
-/// Reads everything again, for this window's workspace.
-#[derive(Clone, Copy)]
-pub struct MemoryAsk(pub Scope);
-
-/// One page of the person, however many ways they know it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Known {
-    pub title: String,
-    pub url: String,
-    /// The address as it is read: no scheme, no `www.`, no closing slash.
-    pub address: String,
-    /// Where it is open, the last used first.
-    pub open: Vec<(WorkspaceId, CardId)>,
-    pub app: Option<ResourceId>,
-    pub kept: bool,
-    /// How often and how lately they were there.
-    weight: f32,
-    plain: String,
+#[derive(Clone, Debug)]
+pub enum MemoryAsk {
+    /// Reads everything again, for this window's workspace.
+    Read(Scope),
+    /// The person typed this and picked that. Never sent from a private window.
+    Picked { typed: String, key: String },
+    /// A short word of the person's own for something, or none any more.
+    Give {
+        word: String,
+        key: String,
+        name: String,
+    },
+    /// They worked this out, and it came to that. Never sent from a private
+    /// window.
+    WorkedOut { words: String, value: String },
+    /// Their history is gone, and what they picked from it goes with it.
+    Forget,
 }
 
-#[derive(Default)]
-pub struct Memory {
-    pages: Vec<Known>,
-}
-pub type Memories = Owner<MemoryAsk, Memory>;
-
-/// A page that fits the words.
-pub struct Hit<'a> {
-    pub page: &'a Known,
-    pub score: f32,
-    /// Its address begins with what was typed, so Return may go there. A
-    /// title is the page's own words and never decides that.
-    pub goes: bool,
+#[derive(Clone, Default)]
+pub struct Mind {
+    pub pages: Arc<Memory>,
+    pub named: Arc<Named>,
+    /// What lies in the workspaces besides pages, only looked through there.
+    pub inside: Arc<Named>,
+    pub habits: Arc<Habits>,
+    pub now: Arc<Now>,
 }
 
-/// The address as it is read, for a page of the web.
-pub fn address(url: &str) -> Option<String> {
-    let u = url::Url::parse(url).ok()?;
-    let host = u.host_str()?;
-    let host = host.strip_prefix("www.").unwrap_or(host);
-    let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
-    let path = u.path().trim_end_matches('/');
-    let query = u.query().map(|q| format!("?{q}")).unwrap_or_default();
-    Some(format!("{host}{port}{path}{query}"))
+/// What a person comes back to, for when no window is there to say it.
+#[derive(Debug, Default)]
+pub struct Now {
+    /// The pages they had last, the last one first.
+    pub places: Vec<String>,
+    /// Their own open tasks for today, the late ones first.
+    pub due: Vec<TaskSummary>,
+    /// Work that waits for their answer, or for a look at it.
+    pub waits: Vec<(Attention, String)>,
+}
+pub type Memories = Owner<MemoryAsk, Mind>;
+
+fn is_page(key: &str) -> bool {
+    key.starts_with("page:")
 }
 
-/// How well a name and an address fit every one of the words; nothing when
-/// one of them is in neither.
-pub fn fits(words: &str, name: &str, address: &str) -> Option<f32> {
-    let host = address.split(['/', '?']).next().unwrap_or_default();
-    let mut least = f32::MAX;
-    for word in words.split_whitespace() {
-        let starts = |text: &str| {
-            text.split(|c: char| !c.is_alphanumeric())
-                .any(|w| w.starts_with(word))
+/// Where the person has been, newest first, and the last of it.
+fn visits(store: &SqliteStore, profile: ProfileId, into: &mut Reading) -> Vec<String> {
+    let mut last: Vec<String> = Vec::new();
+    let mut before = None;
+    let mut left = VISITS;
+    while left > 0 {
+        let span = VisitSpan {
+            query: String::new(),
+            start: i64::MIN,
+            end: i64::MAX,
+            before,
+            limit: PART,
         };
-        let fit = if host.starts_with(word) {
-            90.
-        } else if starts(host) {
-            80.
-        } else if starts(name) {
-            70.
-        } else if address.contains(word) {
-            35.
-        } else if word.len() > 2 && name.contains(word) {
-            25.
-        } else {
-            return None;
-        };
-        least = least.min(fit);
+        let part = store.visits_by_time(profile, span).unwrap_or_default();
+        let Some(oldest) = part.last() else { break };
+        before = Some((oldest.visited_at, oldest.id));
+        for visit in &part {
+            if last.len() < PLACES && !last.contains(&visit.url) {
+                last.push(visit.url.clone());
+            }
+        }
+        let full = part.len() == PART as usize;
+        left = left.saturating_sub(part.len());
+        into.take(part.into_iter().map(|v| FieldEntry {
+            title: v.title,
+            address: v.url,
+            target: FieldTarget::History,
+        }));
+        if !full {
+            break;
+        }
     }
-    let whole = name.starts_with(words);
-    (least < f32::MAX).then_some(least + if whole { 12. } else { 0. })
+    last
 }
 
-impl Memory {
-    /// `rows` as the store gives them: what is open last used first, visits
-    /// newest first.
-    pub fn new(rows: Vec<FieldEntry>, kept: Vec<BookmarkEntry>) -> Self {
-        let mut pages: Vec<Known> = Vec::new();
-        let mut at: HashMap<String, usize> = HashMap::new();
-        let mut page = |url: &str, title: &str| -> Option<usize> {
-            if !zephium_core::navigation::is_allowed_str(url) {
-                return None;
-            }
-            let address = address(url)?;
-            let i = *at.entry(address.clone()).or_insert_with(|| {
-                pages.push(Known {
-                    url: url.to_owned(),
-                    address: address.clone(),
-                    ..Default::default()
-                });
-                pages.len() - 1
-            });
-            Some(i).inspect(|&i| {
-                if pages[i].title.is_empty() {
-                    pages[i].title = title.trim().to_owned();
-                }
-            })
-        };
-        // What was found first, and what to note on it.
-        enum Note {
-            Open(WorkspaceId, CardId),
-            App(ResourceId),
-            Kept,
-            Visit(f32),
-        }
-        let mut notes = Vec::new();
-        let mut sites: HashMap<String, f32> = HashMap::new();
-        let mut visits = 0.;
-        for row in rows {
-            let note = match row.target {
-                FieldTarget::App(id) => Note::App(id),
-                FieldTarget::Card(_, workspace, card) => Note::Open(workspace, card),
-                FieldTarget::History => {
-                    visits += 1.;
-                    Note::Visit(1. / (1. + visits / 400.))
-                }
-                FieldTarget::Workspace(..) => continue,
-            };
-            let Some(i) = page(&row.address, &row.title) else {
-                continue;
-            };
-            if let Note::Visit(weight) = note
-                && let Some(origin) = origin(&row.address)
-            {
-                *sites.entry(origin).or_default() += weight;
-            }
-            notes.push((i, note));
-        }
-        for entry in kept {
-            if let Some(url) = &entry.url
-                && let Some(i) = page(url, &entry.title)
-            {
-                notes.push((i, Note::Kept));
-            }
-        }
-        for (origin, weight) in sites {
-            // Someone who is often on a site goes to its front page, even
-            // when every visit was somewhere inside it.
-            if weight >= KNOWN_SITE
-                && let Some(i) = page(&origin, "")
-            {
-                notes.push((i, Note::Visit(weight)));
-            }
-        }
-        for (i, note) in notes {
-            let page = &mut pages[i];
-            match note {
-                Note::Open(workspace, card) => page.open.push((workspace, card)),
-                Note::App(id) => page.app = Some(id),
-                Note::Kept => page.kept = true,
-                Note::Visit(weight) => page.weight += weight,
-            }
-        }
-        for page in &mut pages {
-            if page.title.is_empty() {
-                page.title = page.address.clone();
-            }
-            page.plain = page.title.to_lowercase();
-        }
-        Self { pages }
-    }
+/// A workspace by its name, or a day by what people call it.
+fn room(room: &zephium_find::pages::Room, today: jiff::civil::Date) -> Option<Thing> {
+    let day = room.name.parse::<jiff::civil::Date>().ok();
+    let name = match day {
+        Some(day) if day == today => "Today".to_owned(),
+        Some(day) => day.strftime("%-d %B").to_string(),
+        None if room.name.is_empty() => return None,
+        None => room.name.clone(),
+    };
+    Some(Thing::new(What::Workspace(room.id), name, 30.))
+}
 
-    /// The pages that fit the words, best first.
-    pub fn find(&self, words: &str, many: usize) -> Vec<Hit<'_>> {
-        let words = words.trim().to_lowercase();
-        let typed = words
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .trim_start_matches("www.");
-        if typed.is_empty() {
-            return Vec::new();
+async fn things(product: &Product, scope: Scope, into: &mut Vec<Thing>) {
+    let mut after = None;
+    for _ in 0..THINGS / usize::from(MAX_NOTE_PAGE) {
+        let query = NoteQuery {
+            search: String::new(),
+            trashed: false,
+            after,
+            limit: MAX_NOTE_PAGE,
+        };
+        let call = Book::Call(NoteCall::List { query });
+        let Ok(NoteResponse::Page { items, next }) = product.book(scope, call).await else {
+            break;
+        };
+        into.extend(items.into_iter().filter_map(|note| {
+            let id = ResourceId::parse(&note.id)?;
+            let thing = Thing::new(What::Note(id), note.title, 14.);
+            Some(thing.detail(note.preview.chars().take(120).collect::<String>()))
+        }));
+        after = next;
+        if after.is_none() {
+            break;
         }
-        let one = !typed.contains(char::is_whitespace);
-        let destination = zephium_search::known_site(&words);
-        let mut hits: Vec<Hit> = self
-            .pages
-            .iter()
-            .filter_map(|page| {
-                let begins = one && page.address.to_lowercase().starts_with(typed);
-                let fit = fits(typed, &page.plain, &page.address.to_lowercase())
-                    .or_else(|| begins.then_some(90.))?;
-                let front = !page.address.contains(['/', '?']);
-                let used = (1. + page.weight).log2() * 7.;
-                let known = if !page.open.is_empty() {
-                    22.
-                } else if page.app.is_some() {
-                    20.
-                } else if page.kept {
-                    12.
-                } else {
-                    0.
-                };
-                let goes = match &destination {
-                    Some((_, home)) => {
-                        (front || page.app.is_some())
-                            && url::Url::parse(&page.url)
-                                .is_ok_and(|url| zephium_search::matches_site(&url, home))
-                    }
-                    None => begins && (known > 0. || page.weight >= KNOWN_SITE),
-                };
-                // The front of a site before the pages inside it.
-                let front = if begins && front { 25. } else { 0. };
-                Some(Hit {
-                    page,
-                    score: fit + known + used.min(45.) + front,
-                    goes,
-                })
-            })
-            .collect();
-        hits.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then_with(|| a.page.address.len().cmp(&b.page.address.len()))
-                .then_with(|| a.page.address.cmp(&b.page.address))
+    }
+    for part in 0..THINGS / TASK_PAGE {
+        let query = Query::TaskList(TaskList::All, (part * TASK_PAGE) as u32, String::new());
+        let Ok(View::TaskList(page)) = product.read(scope, query).await else {
+            break;
+        };
+        let open = page.rows.into_iter().filter(|task| !task.state.closed());
+        into.extend(open.map(|task| {
+            let due = task.due.map(|day| day.to_string()).unwrap_or_default();
+            let thing = Thing::new(What::Task(task.id), task.title, 12.);
+            thing.detail(due).within(task.workspace)
+        }));
+        if !page.more {
+            break;
+        }
+    }
+}
+
+async fn now(product: &Product, scope: Scope, places: Vec<String>) -> Now {
+    let mut now = Now {
+        places,
+        ..Now::default()
+    };
+    let today = jiff::Zoned::now().date().to_string();
+    let query = Query::TaskList(TaskList::Today, 0, String::new());
+    if let Ok(View::TaskList(page)) = product.read(scope, query).await {
+        let due = |task: &TaskSummary| {
+            !task.state.closed() && task.due.is_some_and(|day| day.to_string() <= today)
+        };
+        now.due = page.rows.into_iter().filter(due).collect();
+        now.due.sort_by(|a, b| {
+            let when = |t: &TaskSummary| (t.due, t.time.is_none(), t.time.clone());
+            when(a).cmp(&when(b))
         });
-        hits.truncate(many);
-        hits
     }
-
-    /// The page at this very address.
-    pub fn at(&self, url: &str) -> Option<&Known> {
-        let address = address(url)?;
-        self.pages.iter().find(|page| page.address == address)
+    if let Ok(View::NeedsMe(needs)) = product.read(scope, Query::NeedsMe).await {
+        for need in needs {
+            let id = match &need {
+                Attention::Decision(id) | Attention::Review(id) => *id,
+                Attention::Due(_) | Attention::Inbox(_) => continue,
+            };
+            if let Ok(View::Task(task)) = product.read(scope, Query::Task(id)).await {
+                now.waits.push((need, task.title.clone()));
+            }
+        }
     }
+    now
 }
 
-fn origin(url: &str) -> Option<String> {
-    let origin = url::Url::parse(url).ok()?.origin();
-    origin
-        .is_tuple()
-        .then(|| origin.ascii_serialization() + "/")
+/// The pages as they were read, and what was written then.
+struct Pages {
+    scope: Scope,
+    written: Option<i64>,
+    pages: Arc<Memory>,
+    inside: Arc<Named>,
+    places: Vec<String>,
 }
 
-/// Where the person has been, newest first.
-fn visits(store: &SqliteStore, profile: ProfileId) -> Vec<FieldEntry> {
-    let span = VisitSpan {
-        query: String::new(),
-        start: i64::MIN,
-        end: i64::MAX,
-        before: None,
-        limit: VISITS,
-    };
-    let visits = store.visits_by_time(profile, span).unwrap_or_default();
-    let entry = |v: zephium_core::ports::store::HistoryVisit| FieldEntry {
-        title: v.title,
-        address: v.url,
-        target: FieldTarget::History,
-    };
-    visits.into_iter().map(entry).collect()
+/// Reads what changed. All that the person has read is many times the rest,
+/// and most of the time none of it is new.
+struct Reads {
+    store: Arc<SqliteStore>,
+    product: Product,
+    changes: tokio::sync::broadcast::Receiver<Operation>,
+    kept: Option<Pages>,
 }
 
-pub(crate) fn new(store: Arc<SqliteStore>, product: Product) -> Memories {
-    Owner::new(Memory::default(), move |MemoryAsk(scope), _| {
+impl Reads {
+    fn pages(&mut self, scope: Scope) -> crate::owner::Result<&Pages> {
         const READ: &str = "Couldn’t read what you have open.";
-        let rows = tokio::runtime::Handle::current().block_on(async {
-            tokio::time::timeout(Duration::from_secs(4), product.read(scope, Query::Field)).await
-        });
-        let Ok(Ok(View::Field(mut rows))) = rows else {
-            return Err(READ);
-        };
-        // The workspaces' own rows hold no history; its store does. Without
-        // it or the bookmarks the rest is still worth having.
-        rows.retain(|row| row.target != FieldTarget::History);
-        rows.extend(visits(&store, scope.profile));
-        let kept =
-            match store.bookmarks(scope.profile, BookmarkRequest::Recent { limit: BOOKMARKS }) {
-                BookmarkReply::Entries(rows) => rows,
-                _ => Vec::new(),
+        use tokio::sync::broadcast::error::TryRecvError;
+        // Nobody waits here, so more may have changed than it holds.
+        let mut same = true;
+        while !matches!(
+            self.changes.try_recv(),
+            Err(TryRecvError::Empty | TryRecvError::Closed)
+        ) {
+            same = false;
+        }
+        let written = self.store.written(scope.profile);
+        let fits =
+            |kept: &Pages| written.is_some() && (kept.scope, kept.written) == (scope, written);
+        if !same || !self.kept.as_ref().is_some_and(fits) {
+            let rows = tokio::runtime::Handle::current().block_on(async {
+                tokio::time::timeout(WAIT, self.product.read(scope, Query::Field)).await
+            });
+            let Ok(Ok(View::Field(rows))) = rows else {
+                self.kept = None;
+                return Err(READ);
             };
-        Ok(Memory::new(rows, kept))
+            let mut pages = Reading::default();
+            // The workspaces' own rows hold no history; its store does. Without
+            // it, the bookmarks or the notes the rest is still worth having.
+            let inside = rows.iter().filter_map(|row| match row.target {
+                FieldTarget::Card(_, room, card) if row.address.is_empty() => {
+                    let thing = Thing::new(What::Card(room, card), row.title.clone(), 12.);
+                    (!row.title.is_empty()).then(|| thing.within(Some(room)))
+                }
+                _ => None,
+            });
+            let inside = Arc::new(Named(inside.collect()));
+            pages.take(
+                rows.into_iter()
+                    .filter(|row| row.target != FieldTarget::History),
+            );
+            let places = visits(&self.store, scope.profile, &mut pages);
+            let recent = BookmarkRequest::Recent { limit: BOOKMARKS };
+            if let BookmarkReply::Entries(rows) = self.store.bookmarks(scope.profile, recent) {
+                pages.keep(rows);
+            }
+            self.kept = Some(Pages {
+                scope,
+                written,
+                pages: Arc::new(pages.done()),
+                inside,
+                places,
+            });
+        }
+        self.kept.as_ref().ok_or(READ)
+    }
+
+    fn mind(&mut self, scope: Scope) -> crate::owner::Result<Mind> {
+        let kept = self.pages(scope)?;
+        let (pages, places) = (kept.pages.clone(), kept.places.clone());
+        let inside = kept.inside.clone();
+        let today = jiff::Zoned::now().date();
+        let rooms = pages.rooms.iter();
+        let mut named: Vec<Thing> = rooms.filter_map(|r| room(r, today)).collect();
+        let product = &self.product;
+        let now = tokio::runtime::Handle::current().block_on(async {
+            tokio::time::timeout(WAIT, async {
+                things(product, scope, &mut named).await;
+                now(product, scope, places).await
+            })
+            .await
+        });
+        Ok(Mind {
+            pages,
+            named: Arc::new(Named(named)),
+            inside,
+            habits: Arc::default(),
+            now: Arc::new(now.unwrap_or_default()),
+        })
+    }
+}
+
+const PICKED: &str = "picked";
+
+/// A profile that is removed leaves nothing of what was picked in it.
+pub(crate) fn erase(store: &SqliteStore, profile: ProfileId) {
+    let id = profile.to_string();
+    let first = store.app_setting("profile.original").as_ref() == Some(&id);
+    let name = if first {
+        PICKED.to_owned()
+    } else {
+        format!("{id}.{PICKED}")
+    };
+    if store.app_setting(&name).is_some() {
+        store.set_app_setting(name, String::new());
+    }
+}
+
+/// `prefix` is how this profile's own settings begin.
+pub(crate) fn new(
+    store: Arc<SqliteStore>,
+    product: Product,
+    prefix: &str,
+    private: bool,
+) -> Memories {
+    let name = format!("{prefix}{PICKED}");
+    let mut kept: Option<Habits> = private.then(Habits::default);
+    let mut reads = Reads {
+        store: store.clone(),
+        changes: product.subscribe(),
+        product,
+        kept: None,
+    };
+    Owner::new(Mind::default(), move |ask, old: &Mind| {
+        let known = kept.get_or_insert_with(|| {
+            let text = store.app_setting(&name).unwrap_or_default();
+            Habits::read(text.as_bytes())
+        });
+        let mut save = false;
+        let mut mind = match ask {
+            MemoryAsk::Read(scope) => {
+                let mind = reads.mind(scope)?;
+                // What is gone from history is no longer remembered here.
+                save = known.forget(|key| is_page(key) && !mind.pages.has(&key["page:".len()..]));
+                mind
+            }
+            MemoryAsk::Picked { typed, key } if !private => {
+                known.learn(&typed, &key, Moment::now());
+                save = true;
+                old.clone()
+            }
+            MemoryAsk::WorkedOut { words, value } if !private => {
+                known.worked_out(&words, &value);
+                save = true;
+                old.clone()
+            }
+            MemoryAsk::Picked { .. } | MemoryAsk::WorkedOut { .. } => old.clone(),
+            MemoryAsk::Give { word, key, name } => {
+                if private || !known.give(&word, &key, &name) {
+                    return Err("This word can’t be kept.");
+                }
+                save = true;
+                old.clone()
+            }
+            MemoryAsk::Forget => {
+                save = known.forget(is_page) | known.forget_figures();
+                old.clone()
+            }
+        };
+        if save && !private {
+            let text = String::from_utf8(known.write()).unwrap_or_default();
+            if !store.set_app_setting(name.clone(), text) {
+                return Err("Couldn’t save what you pick.");
+            }
+        }
+        mind.habits = Arc::new(known.clone());
+        Ok(mind)
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn visit(url: &str, title: &str) -> FieldEntry {
-        FieldEntry {
-            title: title.into(),
-            address: url.into(),
-            target: FieldTarget::History,
-        }
-    }
-
-    fn first<'a>(memory: &'a Memory, words: &str) -> Hit<'a> {
-        memory.find(words, 5).into_iter().next().expect(words)
-    }
-
-    #[test]
-    fn a_site_is_found_by_its_beginning_and_a_title_never_takes_its_place() {
-        let mut rows: Vec<_> = (0..6)
-            .map(|n| visit(&format!("https://www.video.example/watch?v={n}"), "A film"))
-            .collect();
-        rows.push(visit("https://bad.example/", "video.example sign in"));
-        let memory = Memory::new(rows, Vec::new());
-        let hit = first(&memory, "vid");
-        assert_eq!(hit.page.url, "https://www.video.example/");
-        assert!(hit.goes);
-        let named = memory.find("video", 9);
-        let bad = named.iter().find(|h| h.page.url.contains("bad.example"));
-        assert!(!bad.expect("found by its title").goes);
-        // Once is not a habit.
-        assert!(!first(&memory, "bad").goes);
-    }
 
     #[tokio::test]
     async fn the_field_knows_where_the_person_has_been() {
@@ -341,42 +385,68 @@ mod tests {
             .unwrap();
         let (window, writer) = Window::connect(&profile).await.unwrap();
         let scope = window.latest().canvas.scope;
-        let asked = window.ask(Ask::Memory(MemoryAsk(scope)));
+        let asked = window.ask(Ask::Memory(MemoryAsk::Read(scope)));
         assert!(matches!(asked.settled.await.unwrap(), Outcome::Done(_)));
         let memory = profile.memory.feed().borrow().value.clone();
-        assert_eq!(first(&memory, "mur").page.title, "Murals of Lisbon");
+        let hits = memory.pages.find("mur", 5);
+        assert_eq!(hits[0].page.title, "Murals of Lisbon");
+        // What is picked is remembered until history goes.
+        let key = "page:walks.example/murals";
+        let picked = MemoryAsk::Picked {
+            typed: "mu".into(),
+            key: key.into(),
+        };
+        let likely = || {
+            let mind = profile.memory.feed().borrow().value.clone();
+            let likely = mind.habits.likely(Moment::now());
+            likely.contains(&key)
+        };
+        let asked = window.ask(Ask::Memory(picked));
+        assert!(matches!(asked.settled.await.unwrap(), Outcome::Done(_)));
+        assert!(likely());
+        let asked = window.ask(Ask::History(crate::history::HistoryAsk::Clear));
+        assert!(matches!(asked.settled.await.unwrap(), Outcome::Done(_)));
+        let asked = window.ask(Ask::Memory(MemoryAsk::Read(scope)));
+        assert!(matches!(asked.settled.await.unwrap(), Outcome::Done(_)));
+        assert!(!likely());
+        let stored = profile.fixture_store().app_setting("picked");
+        assert!(!stored.unwrap_or_default().contains("murals"));
         drop(window);
         assert!(writer.finish().await);
         assert!(profile.close().await);
     }
-
-    #[test]
-    fn one_page_is_one_row_however_it_is_known() {
-        let (workspace, card) = (WorkspaceId::generate(), CardId::generate());
-        let space = SpaceId::generate();
-        let rows = vec![
-            FieldEntry {
-                title: "Plans".into(),
-                address: "https://docs.example/plans/".into(),
-                target: FieldTarget::Card(space, workspace, card),
-            },
-            visit("http://www.docs.example/plans", "Plans"),
-            visit("javascript:alert(1)", "Plans"),
-        ];
-        let kept = BookmarkEntry {
-            id: 1,
-            parent: None,
-            index: 0,
-            url: Some("https://docs.example/plans".into()),
-            title: "The plans".into(),
-            added_at: 0,
-        };
-        let memory = Memory::new(rows, vec![kept]);
-        let hits = memory.find("plans", 9);
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].page.open, vec![(workspace, card)]);
-        assert!(hits[0].page.kept);
-        assert!(memory.at("https://docs.example/plans#two").is_some());
-        assert!(memory.find("plans lisbon", 9).is_empty());
+    /// `cargo test --profile app -p zephium-host --lib cost_of_reading -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "measures"]
+    async fn cost_of_reading() {
+        use crate::contract::{Ask, Outcome, Window};
+        let (dir, temp) = crate::ProfileDirectory::throwaway().unwrap();
+        let root = temp.path().to_owned();
+        drop(dir);
+        let profile = crate::cards::Profile::prepare(crate::ProfileDirectory::open(root).unwrap())
+            .await
+            .unwrap();
+        let visits = (0..VISITS as i64).map(|i| zephium_core::ports::store::ImportedVisit {
+            url: format!("https://site-{}.example/pages/{i}", i % 811),
+            title: format!("Page {i} about walks, murals and trains"),
+            visited_at: 100 + i,
+        });
+        let visits: Vec<_> = visits.collect();
+        for part in visits.chunks(1000) {
+            let store = profile.fixture_store();
+            store.import_history(profile.id(), part.to_vec()).unwrap();
+        }
+        let (window, writer) = Window::connect(&profile).await.unwrap();
+        let scope = window.latest().canvas.scope;
+        for _ in 0..5 {
+            let began = std::time::Instant::now();
+            let asked = window.ask(Ask::Memory(MemoryAsk::Read(scope)));
+            assert!(matches!(asked.settled.await.unwrap(), Outcome::Done(_)));
+            println!("read everything again in {:?}", began.elapsed());
+        }
+        println!("{} pages", profile.memory.latest().value.pages.len());
+        drop(window);
+        assert!(writer.finish().await);
+        assert!(profile.close().await);
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::board::spoken;
 use crate::shell::side::NO_TITLE;
 use std::sync::Arc;
 use zephium_host::contract::{CanvasView, Content};
@@ -11,10 +12,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let view = self.store.state.canvas.clone();
+        let unlaid = view.cards.iter().filter(|c| !self.laid(c));
+        let unlaid: std::collections::HashSet<CardId> = unlaid.map(|c| c.id).collect();
         if old.is_some_and(|o| {
-            Arc::ptr_eq(&o.cards, &view.cards)
+            unlaid == self.unlaid
+                && Arc::ptr_eq(&o.cards, &view.cards)
                 && Arc::ptr_eq(&o.outline, &view.outline)
                 && Arc::ptr_eq(&o.app_pages, &view.app_pages)
+                && Arc::ptr_eq(&o.documents, &view.documents)
                 && Arc::ptr_eq(&o.files, &view.files)
                 && Arc::ptr_eq(&o.pins, &view.pins)
                 && Arc::ptr_eq(&o.pieces, &view.pieces)
@@ -32,6 +37,7 @@ impl Shell {
         let mut changed_notes = Vec::new();
         let mut shapes = old.is_none_or(|o| !Arc::ptr_eq(&o.groups, &view.groups));
         let switched = old.is_some_and(|o| o.scope != view.scope);
+        let hidden = std::mem::replace(&mut self.unlaid, unlaid);
         let mut board = self.board.borrow_mut();
         if let Some(old) = old {
             for (i, c) in old.cards.iter().enumerate() {
@@ -48,6 +54,7 @@ impl Shell {
                     board.notes.remove(&c.id);
                     board.crashed.remove(&c.id);
                     board.faces.remove(&c.id);
+                    board.spoken.remove(&c.id);
                     // What a workspace looked like is still shown elsewhere.
                     if !switched {
                         board.media.forget(c.id, cx);
@@ -64,6 +71,7 @@ impl Shell {
         let details = |id: &CardId| {
             old.is_some_and(|old| {
                 old.pins.get(id) != view.pins.get(id)
+                    || old.documents.get(id) != view.documents.get(id)
                     || old.files.get(id) != view.files.get(id)
                     || old.pieces.get(id) != view.pieces.get(id)
             })
@@ -76,8 +84,9 @@ impl Shell {
                 continue;
             }
             shapes |= previous.is_none_or(|p| p.group != c.group || p.title != c.title);
-            if old.and_then(|v| v.pieces.get(&c.id)).map(|p| p.picture)
-                != view.pieces.get(&c.id).map(|p| p.picture)
+            if old.is_some_and(|o| o.documents.get(&c.id) != view.documents.get(&c.id))
+                || old.and_then(|v| v.pieces.get(&c.id)).map(|p| p.picture)
+                    != view.pieces.get(&c.id).map(|p| p.picture)
             {
                 board.media.forget(c.id, cx);
             }
@@ -110,7 +119,20 @@ impl Shell {
                 | CardKind::AgentSession(_)
                 | CardKind::WorkflowBoard(_)
                 | CardKind::Objective(_)
-                | CardKind::Artifact { .. } => continue,
+                | CardKind::Artifact { .. } => {
+                    let kind = match c.kind {
+                        CardKind::Search(_) => "search",
+                        CardKind::Answer(_) => "answer",
+                        CardKind::Table(_) => "table",
+                        CardKind::AgentSession(_) => "coding session",
+                        CardKind::WorkflowBoard(_) => "automation",
+                        CardKind::Objective(_) => "work",
+                        _ => "result",
+                    };
+                    let title = if c.title == NO_TITLE { "" } else { &c.title };
+                    board.spoken.insert(c.id, spoken(title, kind));
+                    continue;
+                }
             };
             let url = view.addresses.get(&c.id).cloned();
             let site = url.as_deref().and_then(media::site);
@@ -124,6 +146,8 @@ impl Shell {
             board.faces.insert(
                 c.id,
                 Face {
+                    pdf: view.documents.contains_key(&c.id)
+                        || url.as_deref().is_some_and(zephium_host::documents::web_pdf),
                     title,
                     kind,
                     body,
@@ -137,6 +161,14 @@ impl Shell {
             }
         }
         drop(board);
+        if !switched {
+            let stood = |id: &CardId| before.iter().any(|c| c.id == *id);
+            let gone = self.unlaid.difference(&hidden).filter(|id| stood(id));
+            removed.extend(gone.map(|id| canvas_id(*id)));
+            let back = view.cards.iter().filter(|c| hidden.contains(&c.id));
+            changed.extend(back.map(|c| (canvas_id(c.id), c.bounds.rect())));
+        }
+        changed.retain(|(id, _)| !self.unlaid.contains(&CardId::from(*id)));
         self.refresh_calendar_cards();
         self.recent
             .retain(|id| view.bindings.cards.contains_key(id));
@@ -152,6 +184,7 @@ impl Shell {
         } else {
             self.canvas.update(cx, |_, cx| cx.notify())
         }
+        self.open_without_way(window, cx);
         for note in changed_notes {
             self.canvas_note_changed(note, window, cx)
         }
@@ -162,6 +195,9 @@ impl Shell {
     }
 
     pub(super) fn ask_visible(&mut self) {
+        if self.store.link.sealed() {
+            return;
+        }
         let v = &self.store.state.canvas;
         // The current map and its visible history are painted outside the
         // canvas card list. Run boards have no ordinary placement there.
@@ -276,6 +312,97 @@ impl Shell {
             .max(media::PREVIEW)
     }
 
+    /// The card of a note that is written in keeps up with the words.
+    fn grow_note(
+        &mut self,
+        id: CardId,
+        high: gpui::Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let zoom = self.canvas.read(cx).camera().zoom();
+        let old = self.store.state.canvas.clone();
+        let Some(card) = old.card(id) else { return };
+        // Longer than this it scrolls, and is read in the notes.
+        let most = f32::from(card.bounds.width) * 1.6;
+        let height = (f32::from(high) / zoom).ceil().min(most) as u16;
+        if height <= card.bounds.height {
+            return;
+        }
+        let bounds = m::Bounds {
+            height,
+            ..card.bounds
+        };
+        let ticket = self.enqueue(m::Ask::Grow(id, height));
+        self.store
+            .placing
+            .insert((old.workspace.id, id), (ticket, bounds));
+        self.store.show_placing();
+        self.sync(Some(&old), window, cx);
+    }
+
+    /// A page that comes back shows what was seen of it last, until it has
+    /// drawn itself.
+    fn remember_page(&mut self, id: CardId, side: u32, cx: &mut Context<Self>) {
+        if let Some(source) = self.store.state.canvas.documents.get(&id).cloned() {
+            if !self.board.borrow().media.needs_picture(id, side) {
+                return;
+            }
+
+            let limit = self.read_limit.clone();
+            let expected = source.clone();
+            let read = cx.background_executor().spawn(async move {
+                let _permit = limit.acquire().await.ok()?;
+                zephium_host::documents::cover(source, side)
+                    .map(|image| media::sized(image, media::PREVIEW))
+            });
+            self.reads.insert(
+                id,
+                cx.spawn(async move |this, cx| {
+                    let picture = read.await;
+                    let _ = this.update(cx, |s, cx| {
+                        s.reads.remove(&id);
+                        if let Some(picture) = picture
+                            && s.store.state.canvas.documents.get(&id) == Some(&expected)
+                        {
+                            s.board.borrow_mut().media.card_ready(id, picture, side, cx);
+                            s.canvas.update(cx, |_, cx| cx.notify());
+                            cx.notify();
+                        }
+                    });
+                }),
+            );
+            return;
+        }
+        if self.board.borrow().media.picture(id).is_some() {
+            return;
+        }
+        let Some(url) = self.store.address(id).map(str::to_owned) else {
+            return;
+        };
+        let read = self.store.link.page_picture(url.clone());
+        let task = cx.spawn(async move |this, cx| {
+            // One kept blank before those were refused shows nothing.
+            let picture = read.await.filter(|picture| !media::blank(picture));
+            let _ = this.update(cx, |this, cx| {
+                this.reads.remove(&id);
+                let mut board = this.board.borrow_mut();
+                let still = this.store.address(id) == Some(&*url);
+                if let Some(picture) = picture
+                    && still
+                    && board.media.picture(id).is_none()
+                {
+                    let picture = media::Snapshot::small(picture);
+                    board.media.set_snapshot(id, picture, &this.visible, cx);
+                    // One with a question of its site over it is never kept.
+                    board.media.set_clear(id, true);
+                    cx.notify();
+                }
+            });
+        });
+        self.reads.insert(id, task);
+    }
+
     pub(super) fn read_card(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
         if self.reads.contains_key(&id) {
             return;
@@ -283,17 +410,27 @@ impl Shell {
         let Some(card) = self.card(id) else { return };
         let revision = card.changed;
         let mut side = media::PREVIEW;
-        let note = match card.kind {
-            CardKind::Note(n) => Some(n),
-            CardKind::Image(_) | CardKind::Piece(_) => {
-                side = self.picture_side(card, window, cx);
-                if !self.board.borrow().media.needs_picture(id, side) {
-                    return;
+        let note =
+            match card.kind {
+                CardKind::Note(n) => Some(n),
+                CardKind::Image(_) | CardKind::Piece(_) => {
+                    side = self.picture_side(card, window, cx);
+                    if !self.board.borrow().media.needs_picture(id, side) {
+                        return;
+                    }
+                    None
                 }
-                None
-            }
-            _ => return,
-        };
+                CardKind::Page(_) => {
+                    if self.local_pdf(id) {
+                        // The system sizes the long side. A portrait page needs
+                        // enough pixels on its short side to fill the card.
+                        side = (self.picture_side(card, window, cx) * 3 / 2)
+                            .min(if cfg!(windows) { 1024 } else { 1600 });
+                    }
+                    return self.remember_page(id, side, cx);
+                }
+                _ => return,
+            };
         let read = self.store.link.content(id);
         enum Loaded {
             Note(Arc<str>),
@@ -345,7 +482,7 @@ impl Shell {
                             let replace = this.notes.get(&id).is_none_or(|(view, _)| {
                                 !this.store.state.pending.entries.iter().any(|entry| {
                                     entry.target == zephium_host::contract::Target::Note(note)
-                                }) && view.read(cx).state.read(cx).text() != body.as_ref()
+                                }) && view.read(cx).text(cx) != body.as_ref()
                             });
                             if replace {
                                 let view = cx.new(|cx| NoteView::new(body, window, cx));
@@ -358,6 +495,14 @@ impl Shell {
                                         });
                                         cx.notify();
                                     });
+                                let grown = cx.subscribe_in(
+                                    &view,
+                                    window,
+                                    move |this, _, e: &note::Grown, window, cx| {
+                                        this.grow_note(id, e.0, window, cx)
+                                    },
+                                );
+                                let sub = gpui::Subscription::join(sub, grown);
                                 this.board
                                     .borrow_mut()
                                     .notes

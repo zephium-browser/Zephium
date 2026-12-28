@@ -75,6 +75,41 @@ impl EngineHost {
 
 #[cfg(target_os = "windows")]
 impl EngineHost {
+    pub(crate) fn clear_previous_passwords(
+        &mut self,
+        partition: Partition,
+        done: EngineDataCompletion,
+    ) {
+        use crate::platform::imp::browsing_data as native;
+        let Ok(profile) = admitted_profile(
+            partition,
+            &mut self.profile_persistence_classes,
+            &self.erasure_tombstones,
+        ) else {
+            return;
+        };
+        if self
+            .shared_stores
+            .get()
+            .and_then(|stores| stores.root(profile))
+            .is_none()
+        {
+            return;
+        }
+        let Some((target, page)) =
+            self.reach_durable_profile(partition, |view| native::DataTarget::of(view).ok())
+        else {
+            return;
+        };
+        native::clear_passwords(
+            &target,
+            EngineDataCompletion::new(move |reply| {
+                done.finish(reply);
+                drop(page);
+            }),
+        );
+    }
+
     fn windows_browsing_data(
         &mut self,
         partition: Partition,

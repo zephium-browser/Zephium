@@ -38,9 +38,10 @@ pub trait DocumentStyleProvider: Send + Sync + std::fmt::Debug {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DocumentStylePlan {
     pub css: Arc<str>,
-    pub generic_index: Arc<str>,
-    /// Computed once by the immutable policy, shared with every document.
-    pub generic_index_digest: ContentRuleDigest,
+    /// The document asks for general selectors by the classes and ids it has.
+    pub generic: bool,
+    /// Which general selectors those are. Computed once by the policy.
+    pub generic_digest: ContentRuleDigest,
     /// Bounded JSON data for site-specific DOM actions.
     pub actions: Arc<str>,
     pub exceptions: Arc<str>,
@@ -50,20 +51,20 @@ impl DocumentStylePlan {
     pub fn empty() -> Self {
         Self {
             css: Arc::from(""),
-            generic_index: Arc::from("[]"),
-            generic_index_digest: ContentRuleDigest::from_bytes(Sha256::digest(b"[]").into()),
+            generic: false,
+            generic_digest: ContentRuleDigest::from_bytes(Sha256::digest(b"[]").into()),
             actions: Arc::from("[]"),
             exceptions: Arc::from("[]"),
         }
     }
 
-    /// Exact subscription content identity without rehashing the shared index.
+    /// Exact subscription content identity without rehashing the shared selectors.
     pub fn fingerprint(&self) -> ContentRuleDigest {
         let mut hash = Sha256::new();
         hash.update(b"zephium-document-style-v2\0");
         hash.update((self.css.len() as u64).to_le_bytes());
         hash.update(self.css.as_bytes());
-        hash.update(self.generic_index_digest.as_bytes());
+        hash.update(self.generic_digest.as_bytes());
         hash.update((self.exceptions.len() as u64).to_le_bytes());
         hash.update(self.exceptions.as_bytes());
         hash.update((self.actions.len() as u64).to_le_bytes());

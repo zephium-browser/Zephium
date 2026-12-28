@@ -32,6 +32,11 @@ fn resize(mut rect: Rect, delta: Point) -> Rect {
 
 /// How near its end a press changes a card's size.
 const CORNER: f32 = 12.;
+/// How long after its last step a gesture of the wheel is over.
+const SETTLES: Duration = Duration::from_millis(120);
+/// And how long fingers that are still down may rest, should the word that
+/// they lifted never come.
+const RESTS: Duration = Duration::from_millis(1500);
 
 impl Canvas {
     /// What lies under the pointer, for the card that answers to it.
@@ -89,17 +94,30 @@ impl Canvas {
     }
 
     fn finish_after_input(&mut self, end: bool, cx: &mut Context<Self>) {
+        // While the fingers of a gesture are down it is not over, however long
+        // they rest: a page that came under the pointer must not take the rest
+        // of it.
+        let rest = if self.fingers { RESTS } else { SETTLES };
         self.settle = (!end).then(|| {
-            let timer = cx.background_executor().timer(Duration::from_millis(120));
+            let timer = cx.background_executor().timer(rest);
             cx.spawn(async move |canvas, cx| {
                 timer.await;
                 let _ = canvas.update(cx, |this, cx| {
                     this.settle = None;
+                    this.fingers = false;
                     cx.notify();
                 });
             })
         });
         cx.notify();
+    }
+
+    fn follow_fingers(&mut self, phase: TouchPhase) {
+        match phase {
+            TouchPhase::Started => self.fingers = true,
+            TouchPhase::Ended | TouchPhase::Cancelled => self.fingers = false,
+            TouchPhase::Moved => {}
+        }
     }
 
     pub(super) fn scroll(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -111,6 +129,7 @@ impl Canvas {
                 gpui::px(self.style.text_size * 2.),
                 window.viewport_size(),
             ));
+        self.follow_fingers(e.touch_phase);
         if e.modifiers.control || e.modifiers.platform {
             self.zoom_at(logical(e.position), (delta.y * 0.004).exp(), false, cx);
         } else {
@@ -141,6 +160,7 @@ impl Canvas {
         }
         self.cancel();
         self.first_press = None;
+        self.fingers = false;
         self.cards.pressed();
         self.focus.focus(window, cx);
         self.stalled = None;
@@ -182,6 +202,11 @@ impl Canvas {
             kind,
             button: e.button,
         });
+        let hit = self.scene.cards.hit(point);
+        let still = self.stills.iter().find(|(id, _)| hit == Some(*id));
+        if let Some(&(id, page)) = still {
+            self.press_page(id, page, e);
+        }
         cx.notify();
     }
 
@@ -280,6 +305,14 @@ impl Canvas {
     }
 
     fn finish(&mut self, cx: &mut Context<Self>) {
+        // A click, not a drag: it was meant for the page.
+        if let Some((id, at, high)) = self.page_press.take()
+            && let Some(g) = &self.gesture
+            && !g.moved
+            && matches!(g.kind, Kind::Move(_))
+        {
+            cx.emit(Intent::PressPage { id, at, high });
+        }
         if let Some(g) = &self.gesture {
             let changed = |&(id, r): &(Id, Rect)| {
                 self.scene
@@ -320,7 +353,21 @@ impl Canvas {
         self.hold(&held, false);
     }
 
+    /// A press went down on a page that cannot take it.
+    pub(super) fn press_page(&mut self, id: Id, page: Rect, e: &MouseDownEvent) {
+        let plain = !e.modifiers.modified() && e.click_count == 1;
+        let moving = matches!(&self.gesture, Some(g) if matches!(g.kind, Kind::Move(_)));
+        let at = logical(e.position) - page.origin;
+        let at = Point::new(at.x / page.size.x, at.y / page.size.y);
+        if plain && moving && (0. ..1.).contains(&at.x) && (0. ..1.).contains(&at.y) {
+            self.page_press = Some((id, at, page.size.y / page.size.x));
+            // A second click soon opens it, as on a page that was live.
+            self.first_press = Some(id);
+        }
+    }
+
     pub(super) fn cancel(&mut self) {
+        self.page_press = None;
         self.connecting = None;
         self.let_go();
         if let Some(g) = self.gesture.take() {
@@ -338,10 +385,14 @@ impl Canvas {
         }
     }
 
-    pub(super) fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.as_str();
         let mods = e.keystroke.modifiers;
         let focus = self.selection.focus;
+        // What a page or a card with the keyboard leaves is not the canvas's.
+        if key != "escape" && !self.focus.is_focused(window) {
+            return;
+        }
         if key == "escape" {
             self.cancel();
             cx.emit(Intent::Back);

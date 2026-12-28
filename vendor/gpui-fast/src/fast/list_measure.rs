@@ -348,10 +348,13 @@ fn resolve_pending_reveal(
     }
     let scroll_top = state.logical_scroll_top();
     if ix <= scroll_top.item_ix {
-        state.set_scroll_anchor(Some(ListOffset {
-            item_ix: ix,
-            offset_in_item: px(0.),
-        }));
+        state.set_scroll_anchor(
+            Some(ListOffset {
+                item_ix: ix,
+                offset_in_item: px(0.),
+            }),
+            crate::fast::layers::lists::Scroll::Jump,
+        );
         return;
     }
 
@@ -404,7 +407,7 @@ fn resolve_pending_reveal(
     replace_items(state, measured);
 
     if start.item_ix >= scroll_top.item_ix {
-        state.set_scroll_anchor(Some(start));
+        state.set_scroll_anchor(Some(start), crate::fast::layers::lists::Scroll::Jump);
     }
 }
 

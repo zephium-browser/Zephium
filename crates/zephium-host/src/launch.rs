@@ -1,5 +1,6 @@
 //! Single-instance admission. A separate endpoint from the agent protocol.
 //! No command-line switches or page commands cross this channel.
+pub mod legacy;
 use crate::ProfileDirectory;
 use anyhow::{ensure, Context, Result};
 use async_channel::Sender;
@@ -19,6 +20,16 @@ pub(crate) fn version() -> Option<&'static str> {
     VERSION.get().copied()
 }
 
+/// The OS registration follows the installed app. Control, credentials and
+/// profile directories stay in the 2.0 namespace, including on rollback.
+pub fn bundle_identifier() -> &'static str {
+    if cfg!(debug_assertions) {
+        Identity::DEV.identifier()
+    } else {
+        "app.zephium"
+    }
+}
+
 pub fn identifier() -> &'static str {
     if cfg!(debug_assertions) {
         Identity::DEV.identifier()
@@ -27,13 +38,22 @@ pub fn identifier() -> &'static str {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Target {
     Page(url::Url),
     File(PathBuf),
 }
 
-fn target(raw: &str) -> Option<Target> {
+impl std::fmt::Debug for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::File(_) => "File",
+            Self::Page(_) => "Page",
+        })
+    }
+}
+
+pub(crate) fn target(raw: &str) -> Option<Target> {
     if raw.len() > MAX_URL_BYTES || raw.chars().any(char::is_control) {
         return None;
     }
@@ -74,6 +94,13 @@ pub enum Request {
     /// Closes everything this profile has open, so it can be removed.
     CloseProfile(Option<u64>, zephium_core::ids::ProfileId),
     Show(Vec<Target>),
+    FromApp(Vec<Target>, crate::profiles::LinkSource),
+    MoveLink {
+        profile: zephium_core::ids::ProfileId,
+        url: Box<url::Url>,
+        sender: Option<crate::profiles::LinkSource>,
+        opened: tokio::sync::oneshot::Sender<bool>,
+    },
     QuitCheck,
 }
 pub fn open(inputs: Vec<String>) -> Request {
@@ -123,7 +150,7 @@ impl Instance {
                 crate::default_browser::windows::claim(if cfg!(debug_assertions) {
                     "Zephium2Dev"
                 } else {
-                    "Zephium2"
+                    "Zephium"
                 });
                 tokio::task::spawn_blocking(crate::default_browser::windows::repair);
             }
@@ -196,6 +223,16 @@ const ACCEPTED: u8 = 1;
 const CLOSING: u8 = 2;
 const MAX_LAUNCHES: usize = 16;
 
+// Only the launch endpoint advertises this handshake. Older clients still
+// send a nonzero length first. No request crosses the pipe before READY.
+#[cfg(windows)]
+const PROBE_VERSION: &str = "+open2";
+#[cfg(windows)]
+const READY: u8 = 3;
+
+#[cfg(all(windows, debug_assertions))]
+pub static CHECK_WAITING: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 enum Admission {
     Owner(Listener),
     Delivered,
@@ -228,6 +265,25 @@ async fn admit(
                     }
                     let bytes = serde_json::to_vec(&inputs)?;
                     ensure!(bytes.len() <= LIMIT);
+                    #[cfg(windows)]
+                    if d.app_version.ends_with(PROBE_VERSION) {
+                        let probe = async {
+                            stream.write_u32(0).await?;
+                            stream.read_u8().await
+                        };
+                        match probe.await {
+                            Ok(READY) => {}
+                            Ok(CLOSING) => return Ok(Admission::Closing(stream)),
+                            Ok(_) => anyhow::bail!("request refused"),
+                            // DisconnectNamedPipe can discard the shutdown
+                            // reply on exit. We still own the unsent request.
+                            Err(_) => {
+                                drop(stream);
+                                tokio::time::sleep(Duration::from_millis(40)).await;
+                                continue;
+                            }
+                        }
+                    }
                     stream.write_u32(bytes.len() as u32).await?;
                     stream.write_all(&bytes).await?;
                     // A missing reply cannot distinguish a lost request from
@@ -273,6 +329,22 @@ async fn admit(
     }
 }
 
+async fn hold_launch(
+    mut stream: transport::BoxStream,
+    waiting: &mut Vec<transport::BoxStream>,
+    _check: bool,
+) -> Result<()> {
+    ensure!(waiting.len() < MAX_LAUNCHES, "too many waiting launches");
+    stream.write_u8(CLOSING).await?;
+    stream.flush().await?;
+    waiting.push(stream);
+    #[cfg(all(windows, debug_assertions))]
+    if _check {
+        CHECK_WAITING.notify_one();
+    }
+    Ok(())
+}
+
 async fn listen(
     id: Identity,
     files: ControlFiles,
@@ -293,9 +365,15 @@ async fn listen(
         endpoint: listener.endpoint().into(),
         pid: std::process::id(),
         exe: std::env::current_exe()?.canonicalize()?,
+        #[cfg(windows)]
+        app_version: format!("{version}{PROBE_VERSION}"),
+        #[cfg(not(windows))]
         app_version: version.to_owned(),
         profiles: vec![],
     })?;
+    // listen is entered on the UI thread, but the listener runs on a
+    // worker. Capture the UI gate before spawning, never the worker's TLS.
+    let views = zephium_engine::ViewConstruction::current();
     Ok(Some(tokio::spawn(async move {
         let mut waiting = Vec::new();
         loop {
@@ -305,6 +383,16 @@ async fn listen(
             };
             let _ = tokio::time::timeout(WAIT, async {
                 let n = stream.read_u32().await? as usize;
+                #[cfg(windows)]
+                let n = if n == 0 {
+                    if send.is_closed() {
+                        return hold_launch(stream, &mut waiting, check).await;
+                    }
+                    stream.write_u8(READY).await?;
+                    stream.read_u32().await? as usize
+                } else {
+                    n
+                };
                 ensure!(n <= LIMIT);
                 let mut bytes = vec![0; n];
                 stream.read_exact(&mut bytes).await?;
@@ -314,7 +402,16 @@ async fn listen(
                     None if check => Request::QuitCheck,
                     _ => anyhow::bail!("invalid launch request"),
                 };
-                match send.try_send(request) {
+                // QuitCheck only requests a quit. The desktop may still be
+                // waiting for an answer or for the first policy receipts.
+                let sent = if matches!(request, Request::QuitCheck)
+                    && !crate::documents::PdfInput::any_edited()
+                {
+                    views.accept_quit(|| send.try_send(request))
+                } else {
+                    send.try_send(request)
+                };
+                match sent {
                     Ok(()) => {
                         stream.write_u8(ACCEPTED).await?;
                         stream.flush().await?;
@@ -324,10 +421,7 @@ async fn listen(
                         let _ = stream.read_u8().await;
                     }
                     Err(async_channel::TrySendError::Closed(_)) => {
-                        ensure!(waiting.len() < MAX_LAUNCHES, "too many waiting launches");
-                        stream.write_u8(CLOSING).await?;
-                        stream.flush().await?;
-                        waiting.push(stream);
+                        return hold_launch(stream, &mut waiting, check).await;
                     }
                     Err(async_channel::TrySendError::Full(_)) => anyhow::bail!("launch queue full"),
                 }
@@ -441,6 +535,30 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn accepting_quit_seals_native_creation_before_the_ui_picks_up_the_launch() {
+        let launches = Launches::new("quit-admission");
+        let (send, requests) = async_channel::bounded(2);
+        let views = zephium_engine::ViewConstruction::current();
+        let owner = listen(
+            launches.id.clone(),
+            launches.files.clone(),
+            "test",
+            send,
+            true,
+            Some(&["https://last.invalid/".into()]),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!views.stopping());
+        launches.quit_check().await;
+        assert!(views.stopping());
+        assert!(matches!(requests.try_recv(), Ok(Request::Show(items)) if items.len() == 1));
+        assert!(matches!(requests.try_recv(), Ok(Request::QuitCheck)));
+        owner.abort();
+    }
+
     async fn handover(case: &str, addresses: &[&'static str]) {
         let launches = Launches::new(case);
         let closing = launches.closing().await;
@@ -486,6 +604,110 @@ mod tests {
     #[tokio::test]
     async fn launch_waits_for_the_closing_owner_and_keeps_its_address() {
         handover("one", &["https://one.invalid/"]).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn quit_between_ready_and_the_address_returns_closing() {
+        let launches = Launches::new("after-ready");
+        let (send, requests) = async_channel::bounded(1);
+        let old = listen(
+            launches.id.clone(),
+            launches.files.clone(),
+            "test",
+            send,
+            true,
+            Some(&[]),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let discovery = launches.files.discovery().unwrap();
+        let mut peer = transport::connect(launches.id.clone(), &discovery)
+            .await
+            .unwrap();
+        peer.write_u32(0).await.unwrap();
+        assert_eq!(peer.read_u8().await.unwrap(), READY);
+        requests.close();
+        let bytes = serde_json::to_vec(&["https://one.invalid/"]).unwrap();
+        peer.write_u32(bytes.len() as u32).await.unwrap();
+        peer.write_all(&bytes).await.unwrap();
+        assert_eq!(peer.read_u8().await.unwrap(), CLOSING);
+        assert!(requests.is_empty());
+        // The socket stays open until the old owner releases its listener.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), peer.read_u8())
+                .await
+                .is_err()
+        );
+        old.abort();
+        let _ = old.await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn shutdown_during_the_probe_keeps_the_unsent_request() {
+        let launches = Launches::new("probe-exit");
+        let mut old = Listener::bind(launches.id.clone()).await.unwrap();
+        launches
+            .files
+            .publish(&Discovery {
+                protocol: zephium_control::wire::PROTOCOL,
+                endpoint: old.endpoint().into(),
+                pid: std::process::id(),
+                exe: std::env::current_exe().unwrap().canonicalize().unwrap(),
+                app_version: format!("test{PROBE_VERSION}"),
+                profiles: vec![],
+            })
+            .unwrap();
+        let address = "https://one.invalid/";
+        let waiter = launches.launch(address);
+        let (mut client, _) = tokio::time::timeout(WAIT, old.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(client.read_u32().await.unwrap(), 0);
+        drop(client);
+        drop(old);
+        let (owner, requests) = waiter.await.unwrap().unwrap().unwrap();
+        let Request::Show(items) = requests.try_recv().unwrap() else {
+            panic!("lost link")
+        };
+        assert_eq!(items, [target(address).unwrap()]);
+        assert!(requests.is_empty());
+        owner.abort();
+        let _ = owner.await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_empty_relaunch_waits_and_opens_its_own_window() {
+        let launches = Launches::new("empty-reopen");
+        let old = launches.closing().await;
+        let (send, requests) = async_channel::bounded(1);
+        let start = listen(
+            launches.id.clone(),
+            launches.files.clone(),
+            "test",
+            send,
+            true,
+            Some(&[]),
+        );
+        tokio::pin!(start);
+        tokio::select! {
+            biased;
+            _ = &mut start => panic!("a closing owner accepted the new window"),
+            _ = launches.quit_check() => {}
+        }
+        old.abort();
+        let _ = old.await;
+        let owner = start
+            .await
+            .unwrap()
+            .expect("new start owns its initial window");
+        assert!(requests.is_empty(), "do not add a duplicate window");
+        owner.abort();
+        let _ = owner.await;
     }
 
     #[cfg(windows)]
@@ -556,10 +778,14 @@ mod tests {
         launches.quit_check().await;
     }
     #[test]
-    fn bundle_and_storage_use_the_same_isolated_identities() {
+    fn stable_bundle_continues_one_but_storage_and_credentials_stay_isolated() {
         let settings: serde_json::Value =
             serde_json::from_str(include_str!("../../../packaging/release.json")).unwrap();
-        assert_eq!(settings["identifier"], Identity::STABLE.identifier());
+        assert_eq!(
+            settings["identifier"],
+            zephium_credentials::RELEASE_IDENTITY
+        );
+        assert_eq!(settings["storageIdentifier"], Identity::STABLE.identifier());
         assert_eq!(
             settings["developmentIdentifier"],
             Identity::DEV.identifier()
@@ -578,6 +804,9 @@ mod tests {
             "javascript:alert(1)",
             "https://ipc.localhost/",
             "http://user:pass@example.org",
+            "https://user@example.org",
+            "zephium://settings",
+            &format!("https://example.org/{}", "a".repeat(MAX_URL_BYTES)),
             "file://share/doc",
             "file:///tmp/%00",
             "relative.txt",

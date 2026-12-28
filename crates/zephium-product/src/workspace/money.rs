@@ -198,6 +198,34 @@ pub fn regional(text: &str) -> String {
     format_text(text, true, &REGION, true)
 }
 
+/// "1 444,22 zł", where thousands stand apart. Only with its money after it:
+/// "Model 3 100 km" are two numbers.
+fn in_groups(here: &str) -> Option<&str> {
+    let blank = |text: &str| {
+        let first = text.chars().next();
+        let first = first.filter(|c| matches!(c, ' ' | '\u{a0}' | '\u{202f}'));
+        first.map_or(0, char::len_utf8)
+    };
+    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+    let mut end = digits(here);
+    let first = end;
+    loop {
+        let next = end + blank(&here[end..]);
+        if next == end || digits(&here[next..]) != 3 {
+            break;
+        }
+        end = next + 3;
+    }
+    if !(1..=3).contains(&first) || end == first {
+        return None;
+    }
+    if here[end..].starts_with([',', '.']) && digits(&here[end + 1..]) == 2 {
+        end += 3;
+    }
+    let unit = here[end..].split_whitespace().next()?;
+    currency(unit).then(|| &here[..end])
+}
+
 fn figure(here: &str, region: &str) -> Option<(String, usize)> {
     if !here.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
@@ -217,7 +245,7 @@ fn figure(here: &str, region: &str) -> Option<(String, usize)> {
         };
         return Some((shown, 10));
     }
-    let raw = digits(here)?;
+    let raw = in_groups(here).or_else(|| digits(here))?;
     let tail = &here[raw.len()..];
     let unit = tail
         .trim_start()
@@ -241,7 +269,8 @@ fn figure(here: &str, region: &str) -> Option<(String, usize)> {
     }
     let n = formula::amount(raw)?;
     let number = formula::exact(n)?;
-    let number = if number.contains('.') {
+    // "644,10 zł" keeps its cents, and "18,50 kWh" says no more than 18.5.
+    let number = if number.contains('.') && !currency(unit) {
         number.trim_end_matches('0')
     } else {
         &number
@@ -442,6 +471,11 @@ mod tests {
             "179 € and 100 000 km"
         );
         assert_eq!(local("2027-03-16, 7,25 €", "en-US"), "03/16/2027, €7.25");
+        for from in ["1 444,22 zł", "1\u{a0}444,22 zł", "1444,22 zł"] {
+            assert_eq!(local(from, "en-US"), "1,444.22 zł");
+        }
+        assert_eq!(local("Model 3 100 km", "en-US"), "Model 3 100 km");
+        assert_eq!(local("644,10 zł", "en-US"), "644.10 zł");
     }
 
     #[test]

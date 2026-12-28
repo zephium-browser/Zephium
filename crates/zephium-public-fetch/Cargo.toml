@@ -6,16 +6,18 @@ license.workspace = true
 publish = false
 
 [dependencies]
+base64.workspace = true
 dom_query = { version = "=0.28.0", default-features = false }
 brotli-decompressor = { version = "=5.0.3", default-features = false, features = ["std"] }
 flate2 = { version = "=1.1.9", default-features = false, features = ["rust_backend"] }
-httpdate = "=1.0.3"
+httpdate = "=1.0.4"
 psl = "=2.1.220"
-reqwest = { version = "=0.13.4", default-features = false, features = ["http2", "rustls"] }
+reqwest = { version = "=0.13.4", default-features = false, features = ["http2", "rustls", "socks"] }
 tokio = { workspace = true, features = ["net", "sync", "time"] }
 tower-layer = "=0.3.3"
 tower-service = "=0.3.3"
 url.workspace = true
+zeroize = "=1.9.2"
 zephium-core.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

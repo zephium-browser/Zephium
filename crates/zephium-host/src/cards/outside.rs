@@ -16,8 +16,9 @@ use zephium_product::{
 
 pub use zephium_agents as protocol;
 pub use zephium_product::outside::{
-    Attachment, Conversation, Entry, Feed, Message, Registration, ResultItem, Review, Selected,
-    Session, Settlement, TurnChanges,
+    asks, handed, named, words::read as read_words, words::read_begun, Attachment, Conversation,
+    Entry, Feed, Message, Registration, ResultItem, Review, Selected, Session, Settlement,
+    TurnChanges,
 };
 pub use zephium_product::{AnswerError, PersonalAnswer, TaskQuestion};
 
@@ -63,6 +64,10 @@ impl Coder {
             name,
             agent: agent.into(),
         })
+    }
+    /// The name its own set-up is turned on by.
+    pub fn kind(&self) -> Option<&'static str> {
+        agent::kind(&serde_json::from_str(&self.agent).ok()?)
     }
     /// Looks for them on disk and starts none of them. It blocks.
     pub fn installed() -> Vec<Self> {
@@ -131,11 +136,23 @@ fn track_port(
     }
 }
 
+mod copies;
+pub use copies::*;
 enum Command {
+    Copy(Box<copies::Request>),
+    Busy(
+        std::path::PathBuf,
+        oneshot::Sender<Result<Vec<Busy>, Error>>,
+    ),
+    Wait(
+        Box<(Session, Scope, agent::Provider, Place, String)>,
+        oneshot::Sender<Result<Session, Error>>,
+    ),
+    CancelWait(Session, oneshot::Sender<Result<(), Error>>),
     Terminal(Session, bool, oneshot::Sender<Result<TerminalStart, Error>>),
     Register(Registration, oneshot::Sender<Result<(), Error>>),
     Assigned(
-        Box<zephium_product::Dispatch>,
+        Box<(zephium_product::Dispatch, zephium_product::outside::Message)>,
         oneshot::Sender<Result<Session, Error>>,
     ),
     Reclaim(ResourceId, oneshot::Sender<Result<(), Error>>),
@@ -154,6 +171,13 @@ enum Command {
         oneshot::Sender<Result<agent::SendDisposition, Error>>,
     ),
     Act(Session, Action, oneshot::Sender<Result<(), Error>>),
+    TakeBack(Session, oneshot::Sender<Result<bool, Error>>),
+    TookBack(
+        Session,
+        agent::TurnId,
+        Vec<String>,
+        oneshot::Sender<Result<(), Error>>,
+    ),
     Publish(
         Session,
         String,
@@ -177,6 +201,7 @@ pub enum Action {
 
 #[derive(Clone)]
 pub struct Outside {
+    copies: CopyEvents,
     product: crate::door::Product,
     pub discovery: zephium_product::outside::AgentLibrary,
 
@@ -303,6 +328,20 @@ impl Outside {
         self.call(|tx| Command::Message(key, Box::new(message), tx))
             .await
     }
+    /// Takes back the last message that still waits. False once all were sent.
+    pub async fn take_back(&self, key: Session) -> Result<bool, Error> {
+        self.call(|tx| Command::TakeBack(key, tx)).await
+    }
+    /// The files of a turn are as they were before it. Kept with the talk.
+    pub async fn took_back(
+        &self,
+        key: Session,
+        turn: agent::TurnId,
+        files: Vec<String>,
+    ) -> Result<(), Error> {
+        self.call(|tx| Command::TookBack(key, turn, files, tx))
+            .await
+    }
     pub async fn act(&self, key: Session, action: Action) -> Result<(), Error> {
         self.call(|tx| Command::Act(key, action, tx)).await
     }
@@ -390,10 +429,14 @@ impl Outside {
             .map_err(|_| Error::Unavailable)?;
         rx.await.map_err(|_| Error::Unavailable)?
     }
-    pub(super) async fn assigned(&self, job: zephium_product::Dispatch) -> Result<Session, Error> {
+    pub(super) async fn assigned(
+        &self,
+        job: zephium_product::Dispatch,
+        given: zephium_product::outside::Message,
+    ) -> Result<Session, Error> {
         let (send, recv) = oneshot::channel();
         self.commands
-            .send(Command::Assigned(Box::new(job), send))
+            .send(Command::Assigned(Box::new((job, given)), send))
             .await
             .map_err(|_| Error::Unavailable)?;
         recv.await.map_err(|_| Error::Unavailable)?
@@ -408,14 +451,8 @@ impl Outside {
     }
     /// The person picks the folder. Speech can name an installed built-in
     /// agent but cannot specify an executable, switch modes or grant access.
-    pub async fn start_named(
-        &self,
-        scope: Scope,
-        name: String,
-        words: String,
-        folder: std::path::PathBuf,
-    ) -> Result<ResourceId, Error> {
-        let provider = tokio::task::spawn_blocking(move || {
+    async fn named(name: String) -> Result<agent::Provider, Error> {
+        tokio::task::spawn_blocking(move || {
             let name = name.to_ascii_lowercase();
             let kind = name.strip_suffix(" code").unwrap_or(&name);
             agent::installed(&Default::default()).into_iter().find(|p| {
@@ -428,7 +465,22 @@ impl Outside {
         })
         .await
         .map_err(|_| Error::Unavailable)?
-        .ok_or(Error::Unavailable)?;
+        .ok_or(Error::Unavailable)
+    }
+    pub async fn coding_doer(
+        name: String,
+        folder: std::path::PathBuf,
+    ) -> Result<zephium_core::product::Doer, Error> {
+        zephium_product::outside::coding(&Self::named(name).await?, folder)
+    }
+    pub async fn start_named(
+        &self,
+        scope: Scope,
+        name: String,
+        words: String,
+        folder: std::path::PathBuf,
+    ) -> Result<ResourceId, Error> {
+        let provider = Self::named(name).await?;
         let spec = agent::StartSpec {
             id: agent::SessionId(u128::from_be_bytes(ResourceId::generate().bytes()).into()),
             provider,
@@ -438,6 +490,9 @@ impl Outside {
             effort: None,
             mode: agent::ModeId("ask".into()),
             mcp: None,
+            own_setup: false,
+            place: Default::default(),
+            copy_of: None,
             attachments_dir: Default::default(),
             #[cfg(target_os = "macos")]
             group_record: None,
@@ -527,6 +582,10 @@ impl Permission {
         Some(rx)
     }
 }
+
+/// How long a coding agent waits for the person, who may be asleep or out.
+/// Whether it may still be answered is looked at again when they do.
+const ASKED: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn reviewable(text: &str) -> bool {
     !text.trim().is_empty()
@@ -656,6 +715,7 @@ impl Owner {
         let (commands, rx) = mpsc::channel(16);
         let driver = product.sessions();
         let discovery = driver.library();
+        let copies = driver.copy_events();
         let sessions = tokio::spawn(pump(
             driver,
             control.clone(),
@@ -700,6 +760,7 @@ impl Owner {
         });
         Self {
             outside: Outside {
+                copies,
                 product: owner_product,
                 discovery,
                 control,
@@ -828,6 +889,27 @@ async fn pump(
                     *s != key
                 });
             }
+            Ok(Err(Input::Command(Command::Copy(request)))) => {
+                request.handle(&sessions, &visible).await
+            }
+            Ok(Err(Input::Command(Command::Busy(folder, tx)))) => {
+                let _ = tx.send(sessions.busy(folder).await);
+            }
+            Ok(Err(Input::Command(Command::Wait(args, tx)))) => {
+                let (after, scope, provider, place, words) = *args;
+                if visible.active_scope(scope) && !tx.is_closed() {
+                    let _ = tx.send(
+                        sessions
+                            .start_after(after, scope, provider, place, words)
+                            .await,
+                    );
+                } else {
+                    let _ = tx.send(Err(Error::Invalid));
+                }
+            }
+            Ok(Err(Input::Command(Command::CancelWait(key, tx)))) => {
+                let _ = tx.send(sessions.cancel_waiting(key).await);
+            }
             Ok(Err(Input::Command(Command::Grants(tx)))) => {
                 if let Ok(grants) = control.grants() {
                     let list = sessions
@@ -857,7 +939,9 @@ async fn pump(
                 let _ = reply.send(sessions.cut(&client, space));
             }
             Ok(Err(Input::Command(Command::Assigned(job, tx)))) => {
-                if let Err(Ok(key)) = tx.send(sessions.assigned(*job).await) {
+                let (job, given) = *job;
+                sessions.own_setups(listener.own_setups());
+                if let Err(Ok(key)) = tx.send(sessions.assigned(job, given).await) {
                     let _ = sessions.stop(key).await;
                 }
             }
@@ -913,6 +997,12 @@ async fn pump(
                 };
                 let _ = tx.send(result);
             }
+            Ok(Err(Input::Command(Command::TakeBack(key, tx)))) => {
+                let _ = tx.send(sessions.take_back(key).await);
+            }
+            Ok(Err(Input::Command(Command::TookBack(key, turn, files, tx)))) => {
+                let _ = tx.send(sessions.took_back(key, turn, files).await);
+            }
             Ok(Err(Input::Command(Command::Publish(key, name, bytes, preview, tx)))) => {
                 let result = if visible.active_scope(key.scope) {
                     sessions.publish(key, name, bytes, preview).await
@@ -930,6 +1020,7 @@ async fn pump(
                     share_library,
                     access,
                 } = *launch;
+                sessions.own_setups(listener.own_setups());
                 if !visible.active_scope(scope) || selected.iter().any(|s| s.quote.is_some()) {
                     let _ = tx.send(Err(Error::Invalid));
                     continue;
@@ -1046,7 +1137,7 @@ async fn pump(
                     );
                     let task = replies.spawn(async move {
                         (
-                            tokio::time::timeout(Duration::from_secs(90), recv)
+                            tokio::time::timeout(ASKED, recv)
                                 .await
                                 .ok()
                                 .and_then(Result::ok),

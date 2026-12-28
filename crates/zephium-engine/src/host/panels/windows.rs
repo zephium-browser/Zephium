@@ -127,6 +127,73 @@ pub(in crate::host) fn location(
     }
 }
 
+fn can_ask_for_notifications(installed: &Cell<bool>, foreground: impl FnOnce() -> bool) -> bool {
+    installed.get() && foreground()
+}
+
+#[test]
+fn refused_notification_hook_denies_before_opening_a_prompt() {
+    let hook = Cell::new(false);
+    assert!(!can_ask_for_notifications(&hook, || panic!(
+        "no permission owner"
+    )));
+    hook.set(true);
+    assert!(!can_ask_for_notifications(&hook, || false));
+    assert!(can_ask_for_notifications(&hook, || true));
+}
+
+mod devices;
+pub(in crate::host) use devices::{device, resume, Devices};
+
+pub(in crate::host) fn screen(
+    view: &ICoreWebView2,
+    panels: Option<Panels>,
+    tracks: Rc<super::super::capture::Tracks>,
+) -> windows_core::Result<()> {
+    use windows_core::Interface;
+    if let Some(owner) = panels.clone() {
+        devices::frames(view, owner, tracks.clone())?;
+    }
+    let handler =
+        webview2_com::ScreenCaptureStartingEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let allowed = tracks.allowed()
+                && panels.as_ref().is_some_and(|p| {
+                    p.validity().is_some_and(|valid| valid())
+                        && super::super::dispatch::permission_window(&p.permit)
+                            .is_some_and(crate::platform::imp::permission_window_is_foreground)
+                });
+            // Only veto. The runtime always owns selection and consent.
+            if !allowed {
+                unsafe { args.SetCancel(true)? }
+            } else if let Some(owner) = &panels
+                && let Some(epoch) = owner.navigation.current_committed()
+            {
+                let mut kind = Default::default();
+                let main = unsafe {
+                    args.OriginalSourceFrameInfo()
+                        .and_then(|info| info.cast::<ICoreWebView2FrameInfo2>())
+                        .and_then(|info| info.FrameKind(&mut kind))
+                        .is_ok()
+                        && kind == COREWEBVIEW2_FRAME_KIND_MAIN_FRAME
+                };
+                if !main {
+                    crate::host::EngineHost::frame_capture(
+                        owner.item.get(),
+                        epoch,
+                        crate::host::capture::SCREEN,
+                        &tracks,
+                    );
+                }
+            }
+            Ok(())
+        }));
+    unsafe {
+        view.cast::<ICoreWebView2_27>()?
+            .add_ScreenCaptureStarting(&handler, &mut 0)
+    }
+}
+
 pub(in crate::host) fn notifications(
     panels: Panels,
     installed: Rc<Cell<bool>>,
@@ -142,11 +209,14 @@ pub(in crate::host) fn notifications(
         unsafe {
             let origin = text(|p| args.Uri(p), 8192)
                 .and_then(|uri| location_origin(&panels.navigation, &uri));
-            let Some(origin) = origin.filter(|_| installed.get() && foreground()) else {
+            let Some(origin) =
+                origin.filter(|_| can_ask_for_notifications(&installed, &foreground))
+            else {
                 return args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
             };
+            let panel = Panel::Notifications { origin };
             let deferred = args.GetDeferral()?;
-            panels.ask(Some(Panel::Notifications { origin }), move |reply| {
+            panels.ask(Some(panel), move |reply| {
                 let state = if matches!(reply, Reply::Accept) && foreground() {
                     COREWEBVIEW2_PERMISSION_STATE_ALLOW
                 } else {

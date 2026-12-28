@@ -11,12 +11,14 @@ use zephium_core::{
 };
 use zephium_ui::parts::inline::{InputEvent, InputState, TextareaState};
 
+mod ahead;
 mod calendar;
 mod draw;
+mod gives;
 mod lines;
 mod menus;
 mod opened;
-pub(super) mod who;
+pub(in crate::shell) mod who;
 
 pub(super) use calendar::{hour_from_now, now};
 use lines::{Group, Line};
@@ -92,6 +94,8 @@ impl Shell {
 
 pub(super) struct Tick {
     scope: p::Scope,
+    base: p::Revision,
+    change: Change,
     ids: Vec<ResourceId>,
     _delay: gpui::Task<()>,
 }
@@ -103,6 +107,8 @@ pub(super) struct Planner {
     board: bool,
     /// They do now.
     on_board: bool,
+    /// What is about to go to an agent, until the person says so.
+    pub(in crate::shell) giving: Option<gives::Giving>,
     board_scroll: gpui::ScrollHandle,
     lines: Vec<Line>,
     /// Groups that are not as they start: open, or folded.
@@ -133,12 +139,15 @@ pub(super) struct Planner {
     suggestion: Option<gpui::Task<()>>,
     key: Option<(p::Scope, p::Revision, Date)>,
     page: Option<p::TaskPage>,
+    ahead: ahead::Ahead,
     projects: Vec<p::TaskProject>,
     loading: Option<gpui::Task<()>>,
     scroll: Option<ListState>,
     selected: Vec<ResourceId>,
     anchor: Option<ResourceId>,
     gap: Option<ResourceId>,
+    /// The leaf of a day a task is held over.
+    leaf: Option<usize>,
     command: Option<&'static str>,
     pub(super) paste: Vec<Written>,
     literal: Option<(Range<usize>, String)>,
@@ -199,6 +208,11 @@ impl Shell {
 }
 
 impl Planner {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) fn task_open(&self) -> bool {
+        self.editor.is_some()
+    }
+
     pub(super) fn read(&mut self, text: &str, today: Date) -> Written {
         if self.command.is_some() {
             return words::parse(text, today, week_start(), None);
@@ -606,15 +620,32 @@ impl Shell {
         }
         plan.key = Some(key);
         let query = p::Query::TaskList(plan.list, plan.offset, plan.filter.clone());
+        let after = plan.filter.is_empty() && plan.list == List::Today || plan.list == List::All;
         plan.loading = Some(cx.spawn(async move |weak, cx| {
             let (rows, projects) = futures_util::future::join(
                 super::load(&weak, cx, scope, |link| link.read(query.clone())),
                 super::load(&weak, cx, scope, |link| link.read(p::Query::TaskProjects)),
             )
             .await;
+            // A list with room shows what lies after it.
+            let mut near = [vec![], vec![]];
+            if after {
+                for (rows, list) in near.iter_mut().zip([List::Upcoming, List::Anytime]) {
+                    let query = p::Query::TaskList(list, 0, String::new());
+                    let read = super::load(&weak, cx, scope, |link| link.read(query.clone()));
+                    if let Ok(p::View::TaskList(page)) = read.await {
+                        *rows = page.rows;
+                    }
+                }
+            }
             let _ = weak.update(cx, |s, cx| {
                 let now = s.store.scope();
                 let plan = &mut s.places.planner;
+                let [rows_ahead, loose] = near;
+                plan.ahead = ahead::Ahead {
+                    rows: rows_ahead,
+                    loose,
+                };
                 plan.loading = None;
                 if plan.key != Some(key) || now != (scope, rev) {
                     plan.key = None;
@@ -1230,6 +1261,37 @@ impl Shell {
         }
     }
 
+    /// Take delayed ticks and the edits queued behind an outstanding receipt.
+    /// The window can go away before either the timer or next frame runs.
+    pub(in crate::shell) fn finish_tasks(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<(p::Revision, Edit)>> {
+        self.fold_task(cx);
+        let scope = self.store.scope().0;
+        let sending = std::mem::take(&mut self.places.sending);
+        let ticks = std::mem::take(&mut self.places.ticks);
+        if self.places.planner.editor.is_some()
+            || (!sending.waiting.is_empty() && sending.scope != Some(scope))
+            || ticks.iter().any(|tick| tick.scope != scope)
+        {
+            return None;
+        }
+        let queued = sending
+            .waiting
+            .into_iter()
+            .map(|(base, edit, _)| (base, edit));
+        let delayed = ticks
+            .into_iter()
+            .map(|tick| (tick.base, Edit::Change(tick.ids, tick.change)));
+        Some(
+            queued
+                .chain(delayed)
+                .map(|(base, edit)| (base.max(sending.last), edit))
+                .collect(),
+        )
+    }
+
     pub(in crate::shell) fn tick_task(
         &mut self,
         id: ResourceId,
@@ -1281,18 +1343,19 @@ impl Shell {
                 };
                 let tick = s.places.ticks.remove(i);
                 if s.store.scope().0 == scope {
-                    let change = if done {
-                        Change::Reopen
-                    } else {
-                        Change::Complete
-                    };
-                    s.send_plan(base, Edit::Change(tick.ids, change), None, cx);
+                    s.send_plan(tick.base, Edit::Change(tick.ids, tick.change), None, cx);
                 }
                 cx.notify();
             });
         });
         self.places.ticks.push(Tick {
             scope,
+            base,
+            change: if done {
+                Change::Reopen
+            } else {
+                Change::Complete
+            },
             ids,
             _delay: delay,
         });
@@ -1475,23 +1538,68 @@ impl Shell {
         if self.store.link.private {
             return self.notice("Tasks stay out of private pages", cx);
         }
+        self.add_voice_tasks(std::iter::once(words), cx)
+    }
+    pub(in crate::shell) fn add_voice_tasks<'a>(
+        &mut self,
+        words: impl Iterator<Item = &'a str>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.store.link.private {
+            return;
+        }
         let today = self.today();
         let mut plan = Planner::default();
-        let parsed = plan.read(words, today);
-        if parsed.title.is_empty() || parsed.title.len() > 1024 || parsed.labels.len() > 32 {
-            return self.notice("Use a short title and at most 32 labels", cx);
+        let mut tasks = Vec::new();
+        for word in words {
+            let parsed = plan.read(word, today);
+            if tasks.len() >= 16
+                || parsed.title.is_empty()
+                || parsed.title.len() > 1024
+                || parsed.labels.len() > 32
+            {
+                return self.notice("Use a short title and at most 32 labels", cx);
+            }
+            tasks.push(plan.capture(parsed, today))
         }
-        let task = plan.capture(parsed, today);
+        let count = tasks.len();
+        if count == 0 {
+            return;
+        }
         let scope = self.store.scope().0;
         self.then(
-            Ask::Planner(self.store.state.revision, Edit::Add(vec![task], None)),
+            Ask::Planner(self.store.state.revision, Edit::Add(tasks, None)),
             move |s, done, _, cx| {
                 if s.store.scope().0 == scope && done.is_some() {
                     s.places.planner.key = None;
-                    s.confirmed("Task added", cx);
+                    s.confirmed(
+                        if count == 1 {
+                            "Task added"
+                        } else {
+                            "Tasks added"
+                        },
+                        cx,
+                    );
                 }
             },
         );
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Shell {
+    pub(in crate::shell) fn show_today(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.show_list(List::Today, 0, w, cx);
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl super::PlacesState {
+    pub(in crate::shell) fn lists_upcoming(&self) -> bool {
+        self.planner.list == List::Upcoming
+    }
+    pub(in crate::shell) fn lists_anytime(&self) -> bool {
+        self.planner.list == List::Anytime
     }
 }
 

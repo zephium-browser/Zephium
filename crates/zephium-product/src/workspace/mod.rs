@@ -7,6 +7,7 @@ mod evidence;
 mod formula;
 mod model;
 mod money;
+mod road;
 mod run;
 #[cfg(test)]
 mod shared;
@@ -17,7 +18,10 @@ pub use call::LeadModel;
 pub use evidence::{access_challenge, page_passages, Passage};
 pub(crate) use money::prices;
 pub use money::{currency, regional};
-pub use run::{Command, Control, Document, Listing, Run, RunService, ATTACHED_PAGE, MOST_WORDS};
+pub use road::{Leg, Road, Travel};
+pub use run::{
+    Command, Commands, Control, Document, Listing, Run, RunService, ATTACHED_PAGE, MOST_WORDS,
+};
 use serde::{Deserialize, Serialize};
 pub use skills::{describe, SkillInfo};
 use std::future::Future;
@@ -138,6 +142,10 @@ pub struct Request {
     pub workspace: bool,
     /// Only workflows offered to this run by the trusted caller.
     pub workflows: Vec<ResourceId>,
+    /// What the steps before this one came to, one line each. It was written
+    /// by whoever did them, so it is read as data and never asks for anything.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +216,8 @@ pub struct Permission {
     pub effect: Effect,
     pub target: String,
     pub preview: String,
+    /// What it is for, in the agent's words. Never more than its word.
+    pub why: String,
 }
 
 pub enum Job {
@@ -311,12 +321,19 @@ pub trait Host: Send + Sync {
     fn present(&self, _key: Key, _card: CardId) -> impl Future<Output = Shown> + Send + 'static {
         async { Shown::Clear }
     }
+    /// Keep looking for a while at a page that stood clear: its cookie banner
+    /// may come after it. Nobody waits for what this says.
+    fn watch(&self, _key: Key, _card: CardId) -> impl Future<Output = Shown> + Send + 'static {
+        async { Shown::Clear }
+    }
 }
 
 /// How a page the person should see stands in the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown {
     Clear,
+    /// It asked about cookies, and those that are optional were refused.
+    Refused,
     /// A consent banner that offers no refusal lies over it.
     Covered,
     /// Nothing of it came to be drawn.
@@ -482,6 +499,8 @@ pub enum Activity {
     Writing,
     /// A page that opens only to those who accept its cookies was left.
     Declining,
+    /// A page asked about cookies, and those that are optional were refused.
+    Refusing,
     /// A site the person named, opened as them.
     Visited(CardId),
     /// What was written is being held against the pages.
@@ -523,6 +542,7 @@ impl Activity {
             Self::Model(_) => "Considered the evidence",
             Self::Reading => "Started reading the best results",
             Self::Declining => "Left a page that asks to accept cookies first",
+            Self::Refusing => "Refused the optional cookies of a page",
             Self::Considering => "Reviewing the sources",
             Self::Writing => "Started writing the answer",
             Self::Visited(_) => "Opened a site as you",
@@ -544,10 +564,20 @@ pub enum Fetch {
 pub enum Event {
     /// Replace the in-progress text. Empty clears it when parts take over.
     Text(String),
+    /// What stood on the page so far is taken back.
+    Unwritten,
     Plan(Vec<String>),
     /// A search and the step of the plan it serves, counted from 0.
     Serves(CardId, usize),
     Result(CardId, String, Fetch),
+    /// What a result says outright of a small question, before its page was
+    /// read: the words, its address and its name.
+    Early(String, String, String),
+    /// What it would like to know from the person while it goes on working.
+    /// Empty once they said it.
+    Asks(String),
+    /// Which way it leans while it looks on, and why.
+    Leans(String),
     /// A short passage from evidence admitted for this run.
     Finding(CardId, String, String, String),
     Card(CardId, CardKind),
@@ -572,6 +602,7 @@ impl LeadModel {
             typed: false,
             workspace: false,
             workflows: vec![],
+            before: vec![],
         };
         request.validate()?;
         let offered = model::Offered {
@@ -582,6 +613,7 @@ impl LeadModel {
             acts: false,
             last: true,
             stronger: false,
+            unasked: false,
         };
         let (lead, request) = model::turn(self, messages, &offered, &request);
         let mut turn = model::start(&lead, request, || {});

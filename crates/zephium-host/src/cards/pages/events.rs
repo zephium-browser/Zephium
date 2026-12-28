@@ -144,6 +144,7 @@ impl CardPages {
             || matches!(event,PresentationPending{navigation,..}|PresentationReady{navigation,..} if Some(*navigation)!=p.document)
         {
             p.acknowledged = false;
+            p.admission(false, &self.engine);
             p.tools.presented(false);
             self.visible.revoke(id)
         }
@@ -225,8 +226,12 @@ impl CardPages {
                     // A reload can commit a new document at the identical address.
                     p.visit = record(url);
                 }
-                p.capturing = false;
+                if p.capture_document != Some(*navigation) {
+                    p.capturing = false;
+                    p.capture_document = Some(*navigation);
+                }
                 p.document = Some(*navigation);
+                p.pdf = (p.local_pdf || crate::documents::web_pdf(url)).then(Arc::default);
                 #[cfg(target_os = "macos")]
                 if !anonymous
                     && !self.private
@@ -249,13 +254,22 @@ impl CardPages {
             }
             MediaCaptureChanged {
                 navigation, state, ..
-            } if p.document == Some(*navigation) => {
+            } if p.capture_document == Some(*navigation) => {
                 p.capturing = state.is_capturing();
+                if p.capturing
+                    && let Some(probe) = p.probe.take()
+                {
+                    self.engine.cancel_discard(p.item, probe);
+                }
+                // A page that waited for this to end may rest now.
+                crate::moments::look_again(Duration::from_secs(5));
                 self.sleep_hidden();
                 return None;
             }
             AudioChanged { audible, .. } => {
                 p.audible = *audible;
+                // A page that waited for this to end may rest now.
+                crate::moments::look_again(Duration::from_secs(5));
                 self.sleep_hidden();
                 return None;
             }
@@ -269,6 +283,9 @@ impl CardPages {
                         || p.audible
                         || p.capturing
                         || p.prompt.is_some()
+                        || p.pdf
+                            .as_ref()
+                            .is_some_and(|input| input.revision().is_some())
                         || p.picker.available_permits() == 0
                         || self.visible.in_use(id)
                         || !self.engine.discard_view(id, *probe))
@@ -306,13 +323,17 @@ impl CardPages {
             PermissionRequested {
                 profile: owner,
                 navigation,
+                require_prompt,
                 request,
                 ..
             } => {
                 let origin = Url::parse(&p.url)
                     .ok()
                     .and_then(|u| PageOrigin::from_url(&u).ok());
-                let valid = *owner == profile
+                let device = request.kind.contains(PagePermissionKind::Camera)
+                    || request.kind.contains(PagePermissionKind::Microphone);
+                let valid = (!device || p.capture_access.is_some())
+                    && *owner == profile
                     && self.active
                     && p.visible
                     && Some(*navigation) == p.document
@@ -332,10 +353,10 @@ impl CardPages {
                     .flat_map(|catalog| catalog.grants())
                     .filter(|g| g.origin == request.origin && request.kind.contains(g.kind))
                 {
-                    if grant.decision == RememberedPagePermission::Deny {
-                        denied = true
-                    } else if !self.private {
-                        granted += 1
+                    match saved_answer(grant.decision, *require_prompt) {
+                        Some(RememberedPagePermission::Deny) => denied = true,
+                        Some(RememberedPagePermission::Allow) if !self.private => granted += 1,
+                        _ => {}
                     }
                 }
                 // Even a remembered grant cannot override the system. Show
@@ -354,7 +375,13 @@ impl CardPages {
                 p.permission_revision = catalog.as_ref().map(|c| c.revision());
                 Some(Question::Permission(request.clone()))
             }
-            HttpAuthRequested { prompt, .. } => Some(Question::SignIn(prompt.clone())),
+            HttpAuthRequested { prompt, .. } => {
+                // A refused password is not sent again by anything of ours.
+                if prompt.proxy && prompt.retry {
+                    zephium_public_fetch::forget_proxy_sign_in(&prompt.host);
+                }
+                Some(Question::SignIn(prompt.clone()))
+            }
             DownloadPermissionRequested { prompt, .. } => Some(Question::Download(prompt.clone())),
             HttpAuthEnded { request, .. } if matches!(&p.prompt,Some((_,_,Question::SignIn(q))) if q.request==*request) =>
             {

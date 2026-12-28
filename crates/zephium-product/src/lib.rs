@@ -3,7 +3,7 @@
 mod admission;
 mod books;
 mod hours;
-pub use books::{Book, NoteWatch};
+pub use books::{index_import, Book, NoteWatch};
 pub use hours::Clock;
 pub mod authority;
 pub mod connected;
@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 pub use zephium_core::product::*;
 use zephium_core::{profiles::ProfileKind, session::PersistedProfile};
-pub use zephium_notes::{paragraph, words};
+pub use zephium_notes::{paragraph, valid_note_path, words};
 pub use zephium_store::CanvasEdit;
 use zephium_store::ProductStore;
 
@@ -208,6 +208,7 @@ enum Request {
 
 #[derive(Clone)]
 pub struct ProductService {
+    shelf: Option<zephium_agents::changes::copies::Shelf>,
     assignment: Option<ResourceId>,
     suggest_names: bool,
     requests: mpsc::Sender<Request>,
@@ -289,6 +290,12 @@ impl ProductService {
                         return;
                     }
                 };
+                let shelf = root.as_ref().and_then(|root| {
+                    let path = root.join(format!("session-copies-{id}"));
+                    let shelf = zephium_agents::changes::copies::Shelf::open(&path).ok()?;
+                    shelf.recover().ok()?;
+                    Some(shelf)
+                });
                 let mut worker = State {
                     meter: Default::default(),
                     root: root.map(|p| (p, id)),
@@ -313,7 +320,7 @@ impl ProductService {
                         }
                     }
                 }
-                if started.send(Ok(())).is_err() {
+                if started.send(Ok(shelf)).is_err() {
                     return;
                 }
                 let mut closing = Vec::new();
@@ -365,8 +372,9 @@ impl ProductService {
                 }
             })
             .map_err(|_| Error::Unavailable)?;
-        ready.await.map_err(|_| Error::Unavailable)??;
+        let shelf = ready.await.map_err(|_| Error::Unavailable)??;
         Ok(Self {
+            shelf,
             assignment: None,
             suggest_names: false,
             requests,
@@ -511,12 +519,23 @@ impl ProductService {
         self.on_worker(move |w| w.store.picture_wanted(&url, since))
             .await
     }
-    pub async fn keep_picture(&self, url: String, seen: i64, body: Vec<u8>) -> Result<(), Error> {
+    pub async fn page_held(&self, url: String) -> Result<bool, Error> {
+        self.on_worker(move |w| w.store.page_held(&url)).await
+    }
+    pub async fn keep_picture(
+        &self,
+        url: String,
+        seen: i64,
+        body: Vec<u8>,
+    ) -> Result<Vec<String>, Error> {
         self.on_worker(move |w| w.store.keep_picture(&url, seen, &body))
             .await
     }
     pub async fn kept_picture(&self, url: String) -> Result<Option<Vec<u8>>, Error> {
         self.on_worker(move |w| w.store.kept_picture(&url)).await
+    }
+    pub async fn forget_seen(&self, which: Forgotten) -> Result<(), Error> {
+        self.on_worker(move |w| w.store.forget_seen(&which)).await
     }
     pub async fn forget_pictures(&self, urls: Vec<String>) -> Result<(), Error> {
         self.on_worker(move |w| w.store.forget_pictures(&urls))

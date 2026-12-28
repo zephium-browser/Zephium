@@ -24,12 +24,13 @@ pub enum Face {
 
 impl Library {
     /// Asks where the file is and has the system draw it.
-    pub(crate) fn face(&self, id: String) -> impl Future<Output = Face> + Send + 'static + use<> {
+    /// Where a finished download lies, or what is to be said of it instead.
+    pub(crate) fn place(
+        &self,
+        id: String,
+    ) -> impl Future<Output = Result<std::path::PathBuf, Face>> + Send + 'static + use<> {
         let (native, partition) = (self.native.clone(), self.partition);
         async move {
-            let Ok(_turn) = TURNS.acquire().await else {
-                return Face::Unknown;
-            };
             let (send, read) = tokio::sync::oneshot::channel();
             let asked = native
                 .get()
@@ -44,16 +45,29 @@ impl Library {
                     )
                 });
             if !asked {
-                return Face::Unknown;
+                return Err(Face::Unknown);
             }
-            let path = match read.await {
-                Ok(DownloadResponse::Located(path)) => path,
+            match read.await {
+                Ok(DownloadResponse::Located(path)) => Ok(path),
                 Ok(DownloadResponse::Error {
                     error: DownloadError::MissingFile | DownloadError::ChangedFile,
-                }) => return Face::Gone,
-                _ => return Face::Unknown,
+                }) => Err(Face::Gone),
+                _ => Err(Face::Unknown),
+            }
+        }
+    }
+
+    pub(crate) fn face(&self, id: String) -> impl Future<Output = Face> + Send + 'static + use<> {
+        let place = self.place(id);
+        async move {
+            let Ok(_turn) = TURNS.acquire().await else {
+                return Face::Unknown;
             };
-            tokio::task::spawn_blocking(move || draw(&path).unwrap_or(Face::Unknown))
+            let path = match place.await {
+                Ok(path) => path,
+                Err(face) => return face,
+            };
+            tokio::task::spawn_blocking(move || draw(&path, SIDE).unwrap_or(Face::Unknown))
                 .await
                 .unwrap_or(Face::Unknown)
         }
@@ -66,7 +80,7 @@ fn fits(image: image::RgbaImage) -> Option<Arc<image::RgbaImage>> {
 }
 
 #[cfg(target_os = "macos")]
-fn draw(path: &Path) -> Option<Face> {
+pub(crate) fn draw(path: &Path, side: u32) -> Option<Face> {
     use block2::RcBlock;
     use objc2::rc::{autoreleasepool, Allocated, Retained};
     use objc2::runtime::AnyObject;
@@ -103,7 +117,7 @@ fn draw(path: &Path) -> Option<Face> {
     let (send, read) = std::sync::mpsc::sync_channel::<Option<Face>>(1);
     autoreleasepool(|_| {
         let url = NSURL::fileURLWithPath(&NSString::from_str(&path));
-        let side = NSSize::new(f64::from(SIDE), f64::from(SIDE));
+        let side = NSSize::new(f64::from(side), f64::from(side));
         let done = RcBlock::new(move |found: *mut AnyObject, _: *mut NSError| {
             // SAFETY: the system gives a representation that is valid during
             // this call, or null.
@@ -144,7 +158,7 @@ fn draw(path: &Path) -> Option<Face> {
 }
 
 #[cfg(target_os = "windows")]
-fn draw(path: &Path) -> Option<Face> {
+pub(crate) fn draw(path: &Path, side: u32) -> Option<Face> {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::{
@@ -222,8 +236,8 @@ fn draw(path: &Path) -> Option<Face> {
     let name = path.to_str()?;
     let name = HSTRING::from(name.strip_prefix(r"\\?\").unwrap_or(name));
     let side = SIZE {
-        cx: SIDE as i32,
-        cy: SIDE as i32,
+        cx: side as i32,
+        cy: side as i32,
     };
     // SAFETY: every interface made here is dropped before the apartment that
     // was entered is left, and a bitmap handed out is given back once.

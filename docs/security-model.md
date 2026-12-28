@@ -254,8 +254,8 @@ Any change that breaks one of these invariants must fail review and release:
    page is read the same way from a background tab of its own profile, only for the
    engine address its search names, and only while that document is still committed;
    the markup goes to the map host and is never logged or sent to the frame. The map
-   reads the sites it lists through the anonymous public reader, which follows the
-   Zephium or system HTTPS proxy and refuses any other. The Wry adapter accepts
+   reads the sites it lists through the anonymous public reader, which takes the
+   Zephium or system proxy and refuses a setting it cannot follow. The Wry adapter accepts
    only primitive-string IPC and enforces a shared 64-KiB UTF-16/UTF-8 ceiling before
    constructing a Rust `String`; raw tabs have no IPC handler at all. Privileged local
    protocol requests independently cap method, header count/name/value/aggregate size,
@@ -283,7 +283,8 @@ Any change that breaks one of these invariants must fail review and release:
 11. On Windows, privileged native hardening requires `ICoreWebView2Environment10`, and
     every privileged or raw view requires `ICoreWebView2_18` so external URI schemes can
     be cancelled natively. Raw views additionally require `ICoreWebView2Settings7` to
-    remove PDF Save, Save As, and Print controls. Before any view is created, startup
+    hide PDF Save, Save As, and Print controls. Construction fails unless WebView2
+    confirms all three flags before navigation. Before any view is created, startup
     rejects every documented loader/browser-argument/channel and script-debugger
     environment override, including empty values, and the reported runtime must be a
     parseable Stable Evergreen build. A runtime below the reviewed security floor is
@@ -362,9 +363,16 @@ human card follows the document across windows. The requesting origin must match
 the committed site. Private and public-preview cards, hidden pages and saved
 refusals cannot grant access. An explicit one-time grant also requires the same
 live document, the current permission catalog and the current foreground window.
-The answer is never saved in the native profile. Other requests from the foreground
-tab of the foreground window for camera, microphone, notifications, clipboard
-read, MIDI system-exclusive messages, sensors, local fonts or multiple automatic
+The answer is never saved in the native profile. Camera and microphone use
+deferred requests with native saving disabled. New remembered choices live in
+the profile catalog. Before admitting pages on first open of a persistent Windows
+profile, Zephium copies each older native camera and microphone decision into
+the catalog, preserving a denial on either side. Each write precedes its
+native reset to Ask. Verification precedes the completion marker, so an
+interruption replays safely. First requests wait for the foreground page or
+the live card with the keyboard. Windows holds up to four waiting native
+requests per view, bound to the committed document. Other requests from
+the foreground tab of the foreground window for clipboard read, MIDI system-exclusive messages, sensors, local fonts or multiple automatic
 downloads go to WebView2's own origin-labelled prompt (`PermissionResponse::Prompt`).
 File-system access, window management, autoplay and unknown kinds stay denied. Only
 the person's answer to that prompt is saved, in the WebView2 profile of a non-private
@@ -372,9 +380,13 @@ tab (`SetSavesInProfile(true)`); a denial the handler itself sets, including eve
 background or hidden request, is never saved, and private tabs save nothing. A saved
 answer then applies without the event being raised, as in Edge, so it also covers that
 origin's background tabs. Agent and Work views use their own named WebView2 profiles
-(`agent-…`, `work-…`), so they never inherit a human tab's saved answers. Notifications
-a site is allowed to show use WebView2's default notification UI; Zephium does not yet
-handle `NotificationReceived`. On macOS, Zephium replaces Wry's
+(`agent-…`, `work-…`), so they never inherit a human tab's saved answers. New notification
+requests require the installed handler, a matching committed origin and a
+foreground window at both question and acceptance. Wry disables native saving
+for this deferral. In `host/notices/win.rs` the handler marks
+`NotificationReceived` handled before checking the current HTTPS origin and
+navigation epoch. The handler closes stale events. This does not revoke a
+previously saved native decision. On macOS, Zephium replaces Wry's
 permission callback with a browser-owned broker that is on by default (the
 `macos-page-permission-prompts` desktop feature). It uses WebKit's structured
 security origin for camera and microphone and, for geolocation, WKUIDelegate's
@@ -389,18 +401,32 @@ the focused resident tab, loads no catalog at startup, serializes one browser-ow
 prompt, and has independent exact Shell, navigation, close/retirement, 25-second Shell
 and 30-second native timeout paths. Malformed origin data, unsupported capabilities,
 overflow, stale identities, callback panic, navigation, focus loss, window hide and
-shutdown all deny. The prompt offers Allow while visiting the site, Allow this time
-and Never allow. Only the first and last are written, per profile and origin, to the
-profile's revision-checked page-permission catalog; the catalog is loaded on demand
-for each request and a remembered Allow reaches WebKit only after the Shell re-observes
-the exact durable rows. A remembered Never allow for either capability denies a
-combined camera-and-microphone request; a pair is allowed without asking only when both
-are remembered as allowed. Private profiles offer only the one-time choices and never
-read or write the catalog. A remembered decision still applies only to the focused
-resident tab, so background requests keep being denied. macOS capture indicators observe native Active/Muted
+shutdown all deny. The two answers apply to the open document unless the
+person selects Remember. Only an explicit remembered answer is written to
+the profile's revision-checked page-permission catalog. A saved refusal
+blocks a combined request and both permissions must be granted for a saved
+allowance. Private profiles never read or write this catalog. A document
+can renew a granted device in the background. The exception is bound to the
+view, origin and committed document, never to the next page or to a different
+kind of device. Stopping capture clears document grants and cancels pending
+device requests. A saved refusal still applies. Restarting each device in
+that document requires a fresh answer even with a saved allowance. Muting
+preserves the grant. Screen sharing still requires the system picker.
+
+On macOS capture indicators observe macOS capture indicators observe native Active/Muted
 state and stop the exact resident document through WebKit; provisional navigation
-does not hide ongoing capture. Windows has no equivalent verified capture-state
-projection. Packaged device-permission, stop and iframe-lifetime checks remain required. Extension pages and offscreen documents deny media
+does not hide ongoing capture. WebKit has no public equivalent for display
+capture. WebView2 can veto a screen request before the picker but gives no
+equivalent verified capture state. The browser observes main-frame media
+tracks for screen sharing and for camera and microphone on Windows. These
+untrusted hints can miss bypasses and lost tracks. Windows frame grants
+and frame screen requests leave an unknown sign until navigation, including
+when a picker is later cancelled. WebKit reports native camera and microphone
+state across frames. For screen sharing, a frame script can only flag a
+successful picker to the top document. This page-world hint can be forged
+or missed. These reports can only add uncertainty. They cannot grant
+permission or confirm a requested stop. Unconfirmed stops offer to close the
+resident page. Packaged device-permission, stop and iframe-lifetime checks remain required. Extension pages and offscreen documents deny media
 capture. The bundle carries camera and microphone usage descriptions and the matching
 `desktop/Entitlements.plist` entries; those grant no authority by themselves.
 [WebKit requests system validation before its UI-client policy
@@ -434,9 +460,12 @@ print, document Save As, sharing and unknown commands are removed. Built-in PDF
 Save, Save As, and Print controls remain hidden before the first load. WebView2 likewise exposes no event that can cancel page-initiated scripted
 printing. Zephium locks the page and `Window`-prototype print functions and wraps and
 locks both `Document.prototype.execCommand` and the document's own `execCommand` before
-any page-owned script. The wrapper coerces a command exactly once, rejects
-normalized `print`, and delegates other commands using that same primitive. A trusted
-chrome print command calls WebView2's native print API directly. This renderer-layer
+any page-owned script. The wrapper coerces a command exactly once and delegates
+other commands using that same primitive. In a regular foreground browser page,
+`print` raises a host confirmation on both systems. A page may request this same
+question directly. The request returns no approval to script. Only the person's
+Print button can request the system dialog, bound to that visible navigation.
+Privileged views keep scripted printing disabled. This renderer-layer
 guard is defense in depth, not a native denial guarantee; packaged hostile-page testing
 (including `window.print()` and `execCommand('print')`) and explicit acceptance or a
 future native broker remain stable-release gates.
@@ -447,6 +476,23 @@ action can bypass the DOM guard through the PDF viewer. Until Zephium can disabl
 broker the built-in viewer with a supported native API, packaged malicious-PDF testing
 and an explicit risk decision are separate Windows stable-release gates. Zephium does
 not claim that the current source tree denies this path.
+
+**Local PDF pages.** A profile stores a local reference separately from the page
+address. A fresh ephemeral view shows one file the person chose. On macOS WebKit
+reads it itself, with read access to that file alone, and does not hold a large
+one whole in memory; its `file:` address is accepted only by the view showing
+it. On Windows a controller-specific resource response streams the open file.
+A URL alone grants no file access. Neither adapter mounts a directory. Both
+disable page JavaScript. The browser process has no sandbox and takes no
+document apart: only the page's process and the system's thumbnail service do.
+On macOS a file is called damaged when the viewer stays one flat colour and
+that service has no picture of it; on Windows the viewer says so itself. This setting gives no assurance about actions internal
+to the native PDF viewer. Links reported as user clicks can open ordinary web
+pages. Native PDF scripts, attachments, form submission and launch actions need
+packaged tests on both platforms. A local copy contains the original file.
+A focused viewer records only an edit revision for typing, paste or cut.
+Leaving asks about that revision. Mouse-only changes can go undetected.
+A saved copy preserves the source quarantine attribute or zone stream.
 
 **Human native new tabs.** On macOS and Windows, native user-initiated links,
 modifier clicks and script-created windows use the original native opener and
@@ -509,8 +555,12 @@ field; agent, extension, bootstrap and privileged views keep cancelling every
 challenge, and client-certificate selection stays cancelled everywhere. Only a
 challenge whose protection-space scheme, host and port match the tab's in-flight
 or committed main-frame address asks; subresource and cross-origin challenges are
-cancelled. A proxy challenge asks and is labelled as the proxy (macOS only;
-WebView2 does not distinguish one). The prompt carries a per-view request id,
+cancelled. A proxy challenge asks and is labelled as the proxy; WebView2 names
+only the address that asked, so it is one only when that plain-http address is the
+profile's chosen proxy or one the system has named. What the person types for a
+proxy in an ordinary profile is also kept in memory for this run, so the browser's
+own requests can pass the same proxy; it is never stored or logged, and is dropped
+as soon as the proxy refuses it. The prompt carries a per-view request id,
 the host, whether the connection is plain http and whether an earlier attempt
 failed; the server's realm text is never read. The native completion (WebKit's
 completion block, WebView2's deferral with Cancel set first) stays with the
@@ -661,6 +711,164 @@ literals, and keeps temporary storage in memory. The complete restorable non-pri
 session is committed as one meta-database transaction. History is capped at 50,000 rows
 per profile and the favicon cache at 1,024 origins per profile.
 
+**Upgrade from 1.0.** Stable keeps the OS registration. Databases, notes,
+settings, control endpoints and application secrets stay separate. Review and
+confirmation each copy a fresh snapshot into private staging. The owner checks
+the source directory identity, profile IDs and counts again before publishing.
+The registry, report and extension suggestions commit together. The journal
+tracks file identities including the notes directory. No old extension package,
+access grant, script or authority to clean up a download is imported.
+
+The packaged stable shell tries to reserve the launch endpoint of 1.0 before restoring
+shared profiles. The lockfiles for v1.0.3 through v1.0.5 pin single-instance
+2.4.2. These releases do not use a file lock. Once acquired, the 2.0 receiver lives
+until process exit, through the last controller and browser process shutdown.
+Debug and temporary runs never claim the released endpoint.
+
+On macOS check this user’s other applications with the same bundle identifier
+and the 1.0 executable before and after binding `/tmp/app_zephium_si.sock`.
+Only replace a refused socket owned by this user after checking its identity
+again. Verify the peer UID and limit a frame to one second and 64 KiB.
+On Windows create the hidden top-level `app.zephium-sic` window named
+`app.zephium-siw` before publishing `app.zephium-sim`. An existing mutex
+also means busy without a window. Only accept bounded WM_COPYDATA frames
+with the 1.0 tag. Both transports accept only activation and HTTP(S) links
+through the external navigation checks. Ignore working directories, file
+paths and switches. The bounded launch channel supplies no agent authority.
+
+Only a running 1.0 belonging to this user holds startup. Keep the ordinary
+opening screen for the first two seconds, then offer retry and quit if a
+new check still finds it. Retry automatically until it closes. On macOS
+verify the process owner as well as the bundle and executable. Leave
+another user’s socket untouched. On Windows check the session mutex even
+if a matching window exists.
+
+When the endpoint cannot be reserved and no such process is found, log
+one path-free diagnostic and open all profiles normally. A later 1.0 may
+then start independently and use the same site data concurrently. Even
+with the guard there is a short race during simultaneous launch. In
+particular, 1.0 can unlink a new socket after a failed connect or continue
+if forwarding fails. The launch protocol cannot guarantee exclusion.
+
+Honor an existing `.store-lock` during the snapshot and retain the final
+lock in the registry, native host and asynchronous cleanup. Never create it
+for 1.0. If the import report or lock cannot be read or verified on restart,
+open all profiles without attaching a shared folder. Ignore unavailable
+imported display preferences. Keep checking local permissions and proxy
+settings. Deferral and review never open the original website stores.
+
+After confirmation WebKit uses the original profile bytes and the original v1
+Work identifier. WebView2 uses the roaming application data known folder and
+`app.zephium/web-content/profiles/<profile ID>` with the unnamed, non-private
+human profile. Resolve redirected ancestors above the app root once. Refuse
+redirection at or below it, verify the environment folder, controller identity,
+profile name and privacy mode, and fail closed on native errors. Work keeps its
+separate native key. New and private profiles retain their own storage.
+These are live stores. A return to 1.0 sees subsequent site changes and sign-outs.
+Deleting a shared profile erases its site data for both versions. Cookies can
+expire and credentials can be OS-bound. Losing the 1.0 application directory
+does not affect WebKit. When a Windows store is missing, moved or fails
+folder validation, keep the affected profile in its own local store and
+warn once. Record this choice in the 2.0 import report before use so returning
+the old folder cannot silently change sessions. Native failures after folder
+admission still refuse the controller.
+
+Both versions start with WebView2 password autosave and general autofill off
+and read back both settings in `platform/windows/mod.rs`. After hardening,
+1.0 enabled both for ordinary persistent human pages. In 2.0 those pages
+still enable general autofill subject to the profile's extension preferences.
+Once Zephium manages passwords in a profile, construction and extension
+changes both keep native password saving off, even when offers are disabled.
+[WebView2's profile setting](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2profile6#get_ispasswordautosaveenabled)
+stops save and update prompts. Previously saved passwords can still be
+suggested and filled by the runtime. They are outside the Zephium list and
+its press-to-fill guarantee. A successful sign-in can offer a copy. Only a
+confirmed action in an admitted shared profile clears PASSWORD_AUTOSAVE.
+Private and agent stores keep both switches off.
+
+**What was copied.** With the clipboard history on, everything kept is sealed on
+disk and only what is on screen is in memory. The key is in the system's password
+store. A profile that is thrown away keeps its key in memory only, and its folder
+goes when it quits, or at the next start after a crash. What an app marks as secret
+or passing is never kept, and what looks like a secret is held in memory for ten
+minutes. Pictures are read off the clipboard, made small and searched for words by
+a helper process of ours on this computer; it asks the system for no permission.
+A few words on each side of text copied from a page are sealed with it, so that the
+place can be found again.
+
+**Password forms.** Only a person's own site views in enrolled profiles
+receive the form observer. A submission and disappearance of the form are
+hints for a question, never authorization. A fill requires a choice in
+browser UI, the same visible card, the observed document and its exact
+origin (HTTPS or loopback HTTP). The page can read what is filled. A
+document under agent control cannot be filled. Mark it private to the
+page reader before handing over the secret.
+
+WebKit supplies the content world, view, main frame and security origin
+with each message. On WebView2, page reads share the DevTools session.
+[V8's disable](https://github.com/v8/v8/blob/main/src/inspector/v8-runtime-agent-impl.cc#L1267-L1304)
+stops context events and removes saved binding registrations. It does
+not clear the map of [active bindings](https://github.com/v8/v8/blob/main/src/inspector/v8-runtime-agent-impl.cc)
+or cancel pending promise replies. Passwords never enable or disable
+Runtime, install a binding, or accept page messages. One pending promise
+in a [fresh isolated world](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/inspector/inspector_page_agent.cc#L1733-L1816)
+returns the next report to the call that asked for it. We request no
+universal access. Each callback checks the live committed document.
+
+A numeric context can be reused across renderers. Only the first, secret-free
+call uses it. Its arguments are the intended origin and a random document
+name. It checks the global receiver's location.origin and top before any
+page-replaceable property. It returns an unpublished, null-prototype object
+to the inspector. We check the root frame, loader and security origin before
+world creation and again after obtaining the handle. Only then can that
+[V8 object ID](https://github.com/v8/v8/blob/main/src/inspector/v8-inspector-session-impl.cc#L262-L278)
+address an observer or a fill. V8 checks the isolate and resolves the object
+in its original context. We reject missing, redacted or unfamiliar IDs.
+Each call checks the origin and random property before using the observer.
+
+- Another site fails the first origin comparison. At worst a debugger sees
+  the setup arguments. No account data is sent by number.
+- The same site's main world could pass that comparison in a replacement
+  renderer. It would produce only the inert handle. The new document fails
+  the loader or epoch check. Nothing is installed on its global object.
+- A sandboxed child can have the expected URL origin but fails the top
+  check. An opaque top-level document fails the native security-origin
+  check. Neither gets a password.
+
+Late installation can miss a submission. A process swap, setup timeout,
+or unavailable isolation metadata can prevent offers and fills. There is
+no main-world fallback. The script rechecks the target after synchronous
+page handlers.
+
+File review binds the parsed selection to one revision of one vault.
+A replacement requires an explicit choice and unambiguous change dates.
+Other conflicts keep both. Export requires recent system proof and an
+exclusive new file. Spreadsheet-sensitive fields carry a leading apostrophe
+and a reversible marker. Other importers may retain that apostrophe.
+The selected CSV is plaintext. A write failure triggers truncation and
+identity-checked cleanup. A process or power failure during a direct write
+can interrupt cleanup. Moving the original to the bin requires a separate
+press and a fresh file identity, size and modification time check.
+
+WebView2 can briefly start an extension previously approved in 1.0 when it
+first opens the shared environment, before enumeration is possible. The empty
+controller checks the environment and profile, enumerates registrations and
+disables every third-party entry before admitting content. Fail closed if
+that fails. Only a separate 2.0 review can install a package in its own
+library. [AddBrowserExtension](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2profile7)
+replaces a matching ID with the later package. Enable only the handle returned
+for the verified path and ID. On rollback 1.0.5 restores enabled packages
+from its own registry (`desktop/src/webext/imp/mod.rs`, `restore` and
+`prepare_profile`, and `host/webext_windows.rs`, `load_windows_extension`).
+On macOS only reviewed packages can enter the controller through explicit
+extension context loading. Engine-owned service workers and saved site decisions
+can survive. The Windows per-view filter still covers documents only, as in
+1.0.5 (`platform/windows/content_filter.rs`, `FILTER_SOURCE_KINDS`). It does
+not intercept background worker traffic. No additional bridge, grant or worker
+exception is installed for shared profiles. Test persisted permissions,
+background activity, notifications, extension startup, erasure and rollback on
+signed builds with the actual runtimes before release.
+
 `user_version` is not treated as sufficient schema identity. Before migration DML and
 after every committed migration step, the store compares a bounded inventory of every
 `sqlite_schema` object (including indexes, triggers, FTS shadow objects, and their DDL)
@@ -755,9 +963,16 @@ generation whose run never proved its exit is reclaimed by the next launch, befo
 environment or view exists, only when that record proves it safe. A recorded process
 is gone only when its id names no process at all, or names one created at another
 time; a process that cannot be opened or queried for any other reason is never taken
-for gone, and keeps the generation. If every recorded process is gone, the data is
-deleted. A recorded process that still runs is an orphan of a dead run, because the
-exclusive root lease means no live Zephium instance owns anything in that root. If it
+for gone, and keeps the generation. Surviving children also keep the generation.
+A private browser must be a live child of this desktop using the expected
+executable and exact private data directory before Zephium records it. Before
+ending a live browser, recovery checks its id, creation time and generation
+directory against the volatile registry key. A copied record in another root
+cannot authorize termination or retire the original key. An older record
+without that witness waits for the browser to exit. If every recorded process and its
+children are gone, the data is deleted. The exclusive root lease means no live
+Zephium instance owns anything in that root, so a recorded browser that still
+runs is an orphan of an earlier launch. If it
 is an `msedgewebview2.exe`, every one of its direct child processes created after it
 is checked first: if the children cannot be listed, or one is not WebView2, cannot be
 opened to be ended, or does not itself name the browser as its parent, nothing is ended
@@ -791,14 +1006,27 @@ names the manual step below for data a restart cannot clear, and carries no path
 reason. Opaque data that remains after reboot requires the runtime directory to be
 moved aside manually while Zephium is closed.
 
+The desktop takes the private runtime lease and starts recovery before opening
+its first window. It waits up to two seconds for old data. A slow operation can
+finish only against an older generation, with the lease still held. Each launch
+uses a fresh directory, including for private windows' temporary files. Leftovers
+are checked again at every start. Incomplete cleanup gives the first window one
+notice, “Some private data could not be erased yet. Zephium will try again at the
+next start.” Neither the notice nor the cleanup report identifies a page or path.
+
 On macOS, a private window's ad blocker scriptlets also touch disk. WebKit loads a
 WebExtension only from files, so the program a private profile runs, with the sites
 paused in that private profile and no others, is written to
-`private-scriptlets/<profile>` below the engine's data root, readable by its owner
+`private-scriptlets/<launch>/packages/<profile>` below the engine's data root, readable by its owner
 alone. It exists only while that private profile lives: the profile's files are removed
-when its data is erased, the directory is emptied when the engine shuts down and again
-when it starts, so a crash leaves them until the next launch. Normal profiles' packages
-are kept apart and never shared with a private one.
+when its data is erased. Shutdown clears the packages. The same bounded startup
+pass clears previous launches and older private packages. Normal profiles' packages
+are kept apart and never shared with a private one. The sweep accepts only
+canonical launch names and legacy package names. It removes one child relative
+to a parent opened without following links. Private scratch cleanup checks
+the original directory identity on macOS and holds handles denying delete
+sharing on Windows. The desktop reports scratch failure separately from the
+engine's erasure result.
 
 Separate UDFs cost an additional WebView2 browser session/process set and must remain in
 resource benchmarks. Consequently, "incognito never writes a byte to disk" is **not** a
@@ -824,21 +1052,37 @@ fetch-verifies ephemeral stores and removes each named store (the profile's own,
 Work's own website data store for the profile) before re-enumerating identifiers; a
 removed identifier still listed fails the erasure. Windows erases Work's own store
 folder for the profile through the same process-exit-proven path. Windows closes the profile's controllers, requests an opportunistic
-`ICoreWebView2Profile2` all-data clear, and requires the matching
-`Environment5.BrowserProcessExited` event for the exact PID and monotonic environment
-generation before deletion. The clear callback is not authoritative because WebView2
-may release it without invoking it after controller close. At the Environment5 event,
-a retained, non-reusable handle for that exact browser process must already be
-signalled; only then are both UDF roots removed and verified. A
-caller-visible timeout does not authorize an overlapping retry while native work might
+`ICoreWebView2Profile2` all-data clear, and waits for the matching
+`Environment5.BrowserProcessExited` event and the original signalled process handle.
+If the event is missing, a signalled handle, a fresh check for surviving children
+and a readable exit code can also prove the drain. An invalid event still vetoes
+deletion. The clear callback alone proves nothing.
+
+Four seconds into private window erasure, Windows can force the recorded private
+browser and its direct children to exit. The original handle stays open. The
+browser's creation time must match, and each child's creation time and parent
+are checked again on its open handle just before termination. The same exit
+proof and a check for surviving children gate removal of both UDF roots.
+A failed file removal after proven exit is reported as an unclean close and
+retried at startup. It releases that partition's process watchdog. A forced exit
+counts as unclean even if a normal event arrives later. A temporary launch alone
+grants no force authority. The WebKit interfaces in use offer no supported
+equivalent, so macOS continues waiting for store verification.
+
+A caller-visible timeout does not authorize an overlapping retry while native work might
 still be running; the process-lifetime tombstone remains. Public attempts are admitted
 once per profile before either the watchdog or native host queue is allocated, and both
 the retirement/attempt maps and host tombstone/attempt maps are capped at the maximum
 64 session profiles without eviction. Main-thread refusal, host-erasure refusal, or the
 eight-second public timeout cannot stop an already-running page by changing Rust state,
 so each reports its exactly-once outcome, seals event/content authority, and invokes a
-mandatory composition-root fatal callback. The desktop callback terminates the process
-immediately with a non-zero status; sealing alone is not described as native teardown.
+mandatory composition-root fatal callback. On a private window timeout the erasure
+watchdog first requests the final notes, writers and session layout of normal
+windows. A responsive desktop releases the writers before routing queued links
+to their profiles. The Windows fallback can save only the captured layout and
+edits already handed to writers. During quit, private windows drain concurrently.
+The desktop exits once after the save reply, successful or failed, or after two
+more seconds even if the main thread is stuck. Other fatal failures remain immediate.
 
 `Verified` covers only the engine-owned native store and canonical engine directories;
 it is not forensic RAM/media erasure. The application now coordinates this proof with
@@ -1146,15 +1390,28 @@ pages cannot exhaust an engine renderer.
 **Page-derived native networking and images.** Pages the person did not open are read by
 `zephium-public-fetch` with no cookies, credentials, referrer, or profile state. It admits
 named public HTTPS hosts on port 443, re-checks every redirect hop (at most three), and on a
-direct connection refuses a DNS answer holding any non-public address. Reads are capped at
-30 seconds, 8 MiB decoded, and 16 at once (4 per host). They follow Zephium's HTTP proxy or
-the system HTTPS proxy as the web view reads it, ignoring bypass lists, and refuse SOCKS,
-PAC, and auto-discovery unless Windows proves it is off or found nothing. These reads and
-Work's public image and YouTube title fetches take their route from one shared source that
-reads the system setting on a blocking thread, never on the async executor, at start, every
-30 seconds and after a failed connection. Until the route is known, or while a system read
-exceeds 2 seconds, nothing is sent; a change refuses page reads in flight. Work's fetches
-connect only directly and refuse while any proxy is in force. No native client
+direct connection refuses a DNS answer holding any non-public address. Reads are capped at 30
+seconds, 8 MiB decoded, and 16 at once (4 per host). They go through Zephium's HTTP or SOCKS
+proxy, else by the system's setting asked for each address: its exceptions, proxy script and
+discovery, with the script told the origin only. A per-domain or per-interface proxy and an
+unreadable setting send nothing. A system script that cannot be fetched or asked is passed
+over, as the pages pass over it: these reads take the proxy set beside it, else go direct.
+That never holds for a proxy set in Zephium, a script that answered with a proxy, or a proxy
+that refuses. A proxy script is the network's code and never runs in Zephium's process:
+Windows is asked to use its own service only, without signing in to fetch the script, and on
+macOS CFNetwork runs it in the system's `CFNetworkAgent` (measured on macOS 27.2;
+also [WebKit 174320](https://bugs.webkit.org/show_bug.cgi?id=174320)). These reads and Work's public image and YouTube title fetches take their route from one shared source
+that reads the system setting on a blocking thread at start, every 30 seconds and after a
+failed connection. Until the route is known, or while a system read exceeds 2 seconds,
+nothing is sent; a change refuses page reads in flight. Work's fetches connect only directly
+and refuse while any proxy is in force.
+
+The browser's other requests (updates, filter lists, account, search service, extension
+downloads, the model, the voice socket and extension sockets) take the same proxy. Those
+that belong to no one profile follow the original profile's. Where the system's setting
+cannot be followed they connect directly, so that a network is never cut off from updates.
+Server trust for all of them is the operating system's, so a company root installed there
+is accepted. No native client
 can share the exact profile's proxy, DNS, cookie, partition, and shutdown policy, so
 network access for the page the person is viewing remains inside
 the exact profile-scoped native engine session. Favicon network access and codec parsing
@@ -1473,10 +1730,10 @@ These inherited properties must not be overstated:
 
 ### Windows / WebView2
 
-- Ordinary startup restores authenticated extension cohorts for persistent
-  profiles through the managed extension lifecycle. Profiles without an admitted
-  cohort remain extension-disabled;
-  private and agent environments do not inherit ordinary extensions.
+- Persistent human profiles, including imports, bootstrap with extensions
+  enabled and all persisted third-party registrations disabled before content.
+  Only the reviewed registry can restore them. Private and agent views
+  do not inherit ordinary extension grants.
   A direct `browser_extensions_enabled(true)` request and every unmanaged
   extension path fail before COM/HWND construction. The enabled path is
   an engine-owned Wry startup gate invoked after exact controller retention but
@@ -1540,11 +1797,13 @@ These inherited properties must not be overstated:
   and context menus, verifies the resulting profile is actually InPrivate, disables
   password autosave/general autofill, and installs permission denial. Any failure aborts
   startup.
+  Raw views disable host objects and web messages before navigation. Construction
+  fails if WebView2 cannot confirm that both are off.
   Raw content requires Settings4, disables password autosave and general autofill, and
   reads both values back before navigation. Only a constructed human view in a
-  persistent profile then turns both back on, so WebView2 saves and fills
-  passwords and forms in that profile's data folder; private and agent views
-  keep them off. It also disables browser accelerator keys
+  persistent profile then enables general autofill as allowed by extensions.
+  The password manager keeps native saving off as described above.
+  Private and agent stores keep both off. It also disables browser accelerator keys
   and default context menus and requires Settings7 to hide PDF Save, Save As, and Print.
   Privileged downloads remain denied; raw human views use the native download adapter. Both view classes replace Wry's
   broader default browser arguments with only the `msWebOOUI`/`msPdfOOUI` suppressions,
@@ -1735,13 +1994,23 @@ These inherited properties must not be overstated:
 - Arbitrary relying-party passkey registration and assertion require Apple's
   managed `com.apple.developer.web-browser.public-key-credential` entitlement.
   The credential boundary reads the current task's exact signed Boolean before
-  constructing AuthenticationServices state. Missing, false, malformed, or
-  absent or false entitlement state fails closed as entitlement-required;
-  malformed or unreadable state fails closed as unavailable. Neither can
-  present the authorization action. No entitlement is currently configured or claimed;
-  Apple account approval plus signed/notarized packaged WebAuthn workflows are
-  release gates. Extension-mediated provider behavior does not substitute for
-  this browser-native capability.
+  constructing AuthenticationServices state. Without a grant we cannot
+  request authorization. The optional [Developer ID profile](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles)
+  must authorize this team, app, signer and Boolean entitlement. Apple
+  approval and packaged tests are release gates.
+- [WebKit](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/WebAuthentication/Cocoa/WebAuthenticatorCoordinatorProxy.mm#L1411-L1508)
+  asks the OS about access for each relying party. Denied access makes
+  conditional mediation and the user-verifying platform authenticator
+  probes return false. Client capabilities also come from the OS.
+  [WKWebView owns WebAuthn](https://developer.apple.com/documentation/authenticationservices/passkey-use-in-web-browsers).
+  The presence of PublicKeyCredential alone does not promise a platform
+  passkey. Do not mask the API or override security-key support. Verify
+  the OS decision in builds with and without the grant.
+- [WebView2 handles Windows Hello and FIDO2](https://learn.microsoft.com/en-us/entra/msal/dotnet/advanced/webview2).
+  The native authenticator is separate from site permissions and popup
+  windows. A site opening a separate login window still needs a permitted
+  human gesture. Card and full views use the same controller. Private
+  browsing disables password saving, without altering WebAuthn.
 - Engine profile retirement clear/fetch-verifies retained non-persistent stores, removes
   the profile's named store only after releasing its WKWebViews, and re-enumerates data
   store identifiers before reporting native-store verification.

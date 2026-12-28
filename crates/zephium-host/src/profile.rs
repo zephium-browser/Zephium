@@ -5,6 +5,8 @@ use std::path::PathBuf;
 pub struct ProfileDirectory {
     pub(crate) path: PathBuf,
     pub(crate) temporary: bool,
+    pub(crate) gate: Option<crate::launch::legacy::Gate>,
+    pub(crate) legacy_source: Option<PathBuf>,
 }
 
 impl ProfileDirectory {
@@ -41,6 +43,8 @@ impl ProfileDirectory {
         Ok(Self {
             path: path.canonicalize()?,
             temporary: false,
+            gate: None,
+            legacy_source: None,
         })
     }
 }

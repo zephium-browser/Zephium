@@ -25,6 +25,15 @@ class NativeGates(unittest.TestCase):
         self.assertIn("--package=xtask", lint)
         self.assertEqual(set(tests), {"--package=" + name for name in members.values()})
 
+    def test_changed_packages_cannot_mask_an_incomplete_shell_graph(self):
+        members = {"crates/shell": "zephium-shell", "crates/host": "zephium-host",
+                   "crates/store": "zephium-store"}
+        graph = set(members.values())
+        for directory, package in members.items():
+            with self.subTest(missing=package):
+                with self.assertRaisesRegex(ValueError, "Incomplete shell dependency graph"):
+                    select([directory], members, graph - {package})
+
     def test_zero_exit_without_interactive_frame_or_clean_shutdown_fails(self):
         with patch.object(subprocess, "Popen") as start:
             app = start.return_value.__enter__.return_value

@@ -314,7 +314,30 @@ pub(super) fn empty(shots: &mut Shots) -> anyhow::Result<()> {
     shots
         .bench
         .update(|s, _, cx| s.split_panel(Panel::Tasks, cx))?;
-    shots.take("whole")
+    shots.take("whole")?;
+    let add = |shots: &mut Shots, tasks: fn(Date) -> Vec<Task>| {
+        shots.bench.update(|s, _, cx| {
+            let tasks = tasks(s.today());
+            s.commit_plan(Edit::Add(tasks, None), cx);
+        })?;
+        shots.bench.settle(|_| true, |s| s.settled_tasks())
+    };
+    add(shots, |today| {
+        vec![task("Call Leon about the proofs", Some(today))]
+    })?;
+    shots.take("one")?;
+    add(shots, |today| {
+        vec![
+            Task {
+                due_time: Some("09:00".into()),
+                ..task("Dentist", today.add_days(1))
+            },
+            task("Send the print estimate to Ada", today.add_days(1)),
+            task("Order flowers for the entrance", today.add_days(3)),
+            task("Find a frame for the hall", None),
+        ]
+    })?;
+    shots.take("ahead")
 }
 
 /// The day beside the page, the week in the middle, and the focus.
@@ -677,7 +700,14 @@ pub(super) fn empty_notes(shots: &mut Shots) -> anyhow::Result<()> {
     shots
         .bench
         .update(|s, _, cx| s.split_panel(Panel::Notes, cx))?;
-    shots.take("whole")
+    shots.take("whole")?;
+    shots.bench.update(|s, w, cx| {
+        let text =
+            "# Paper sizes\nCut four test sheets before Friday. The A2 ones go to the framer.";
+        s.write_note(text, w, cx);
+    })?;
+    shots.rest()?;
+    shots.take("one")
 }
 
 pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
@@ -749,6 +779,7 @@ pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
                     due("Call Leon about the proofs", 0, "15:00"),
                     due("Pick up the frames", -1, "16:00"),
                 ],
+                next: None,
             },
             cx,
         );

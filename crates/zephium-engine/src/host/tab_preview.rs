@@ -8,6 +8,29 @@ use zephium_core::ports::engine::{
 /// Where the page is scrolled, or -1 when a consent banner, a modal dialog or
 /// a human check covers it: a frame taken then would picture the overlay.
 const PAGE_FRAME_SCRIPT: &str = include_str!("page_frame.js");
+const PAGE_PICTURE_SCRIPT: &str = include_str!("page_picture.js");
+
+/// What a page says of one of its own pictures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PagePicture {
+    /// It has none at that address, or cannot show it.
+    Missing,
+    Coming,
+    /// It lies before everything else. How wide and high the view is, and the
+    /// left, top, right and bottom of the picture in it.
+    Before([u32; 6]),
+}
+
+/// The page's answer is its own, and nothing of it is taken but numbers.
+fn page_picture_read(value: &str) -> PagePicture {
+    if let Ok(place) = serde_json::from_str(value) {
+        return PagePicture::Before(place);
+    }
+    match serde_json::from_str::<i32>(value) {
+        Ok(0) => PagePicture::Coming,
+        _ => PagePicture::Missing,
+    }
+}
 
 /// The page script's answer: a scroll, or the overlay's -1.
 pub(crate) fn page_frame_read(value: Option<i32>) -> PageFrameRead {
@@ -80,6 +103,49 @@ impl crate::WebviewEngine {
         })
     }
 
+    /// Brings one of `pictures`, the page's own, before everything else on it.
+    /// Only a page that nobody looks at and that is thrown away after this
+    /// may be rearranged so.
+    pub fn page_picture(
+        &self,
+        id: ItemId,
+        (url, navigation): (String, NavigationPresentationId),
+        pictures: std::sync::Arc<[String]>,
+        at: usize,
+        side: u32,
+        done: impl FnOnce(PagePicture) + Send + 'static,
+    ) {
+        const MOST: usize = 64;
+        const LONGEST: usize = 4096;
+        if pictures.len() > MOST || pictures.iter().any(|url| url.len() > LONGEST) {
+            return done(PagePicture::Missing);
+        }
+        let _ = self.run_for_active_item_with_token(id, move |host, token| {
+            let is_looked_at = host.stages.values().any(|stage| stage.has_view(id));
+            let view = host.views.get(&id).filter(|view| {
+                !is_looked_at
+                    && view.event_permit.matches_token(&token)
+                    && view
+                        .navigation
+                        .committed_snapshot()
+                        .is_some_and(|(e, u)| e.presentation_id() == navigation && u == url)
+            });
+            let list = serde_json::to_string(&*pictures);
+            let (Some(view), Ok(list)) = (view, list) else {
+                return done(PagePicture::Missing);
+            };
+            let script = format!("{}({list},{at},{side})", PAGE_PICTURE_SCRIPT.trim_end());
+            // One that is never answered drops `done`, which says so too.
+            let done = std::sync::Mutex::new(Some(done));
+            let _ = view.evaluate_script_with_callback(&script, move |value| {
+                let done = done.lock().ok().and_then(|mut done| done.take());
+                if let Some(done) = done {
+                    done(page_picture_read(&value));
+                }
+            });
+        });
+    }
+
     /// One offscreen frame, bound to the exact document that reported the tiles.
     pub fn results_frame(
         &self,
@@ -105,7 +171,7 @@ impl crate::WebviewEngine {
                 return done(None);
             };
             #[cfg(windows)]
-            if view.results_capture.is_some() {
+            if view.results_capture.as_ref().is_some_and(|c| c.is_open()) {
                 return done(None);
             }
             let nav = view.navigation.clone();
@@ -148,6 +214,23 @@ impl EngineHost {
         target: TabPreviewTarget,
         done: Box<dyn FnOnce(Option<zephium_core::product::PagePosition>) + Send>,
     ) {
+        if let Some(view) = self
+            .views
+            .get(&target.id)
+            .filter(|v| v.event_permit.document.is_some())
+        {
+            return done(
+                view.navigation
+                    .committed_snapshot()
+                    .filter(|(epoch, url)| {
+                        *url == target.url && Some(epoch.presentation_id()) == target.navigation
+                    })
+                    .map(|_| zephium_core::product::PagePosition {
+                        scroll: 0,
+                        zoom_percent: zephium_core::zoom::percent(view.applied_zoom.get()),
+                    }),
+            );
+        }
         self.read_scroll(
             target,
             "Math.min(2147483647, Math.max(0, Math.round(window.scrollY)))",
@@ -337,6 +420,22 @@ impl EngineHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_numbers_are_taken_from_what_a_page_says_of_its_picture() {
+        let place = PagePicture::Before([1200, 900, 0, 0, 600, 450]);
+        for (value, want) in [
+            ("[1200,900,0,0,600,450]", place),
+            ("0", PagePicture::Coming),
+            ("-1", PagePicture::Missing),
+            ("[1200,900,-4,0,600,450]", PagePicture::Missing),
+            ("[1200,900,0,0,600]", PagePicture::Missing),
+            ("\"0\"", PagePicture::Missing),
+            ("", PagePicture::Missing),
+        ] {
+            assert_eq!(page_picture_read(value), want, "{value}");
+        }
+    }
 
     #[test]
     fn tile_frames_fit_the_backing_pixel_budget_even_after_rounding() {

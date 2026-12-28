@@ -6,12 +6,13 @@
 //! identity to one non-wrapping Zephium epoch and makes `Committed` the only
 //! transition that can authorize rendered content/chrome attribution.
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use wry::{NavigationEvent, NavigationEventPhase, NavigationId};
 
-use zephium_core::navigation;
 use zephium_core::ports::engine::{NavigationPresentationId, NavigationRequestId};
 
 #[derive(Clone)]
@@ -456,6 +457,24 @@ impl NavigationEpochTracker {
             .flatten()
     }
 
+    /// A server or proxy may challenge the first load before a document exists.
+    /// Once the page commits, wait until chrome has presented it.
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
+    pub(crate) fn can_answer_http_auth(&self, presented: &AtomicBool) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        !state.revoked
+            && state
+                .current
+                .as_ref()
+                .is_some_and(|current| match current.phase {
+                    TrackedNavigationPhase::AwaitingStart | TrackedNavigationPhase::Started => true,
+                    TrackedNavigationPhase::Committed => presented.load(Ordering::Acquire),
+                })
+    }
+
     pub(crate) fn current_committed(&self) -> Option<NavigationEpoch> {
         let state = self
             .state
@@ -563,7 +582,7 @@ impl NavigationEpochTracker {
         .then_some(current.epoch)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn protect_password(&self, document: NavigationPresentationId) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
@@ -781,7 +800,7 @@ impl NavigationEpochTracker {
 }
 
 fn canonical_navigation_target(target: &str) -> Option<String> {
-    if !navigation::is_browser_target_str(target) {
+    if !crate::document::observed(target) {
         return None;
     }
     url::Url::parse(target).ok().map(|url| url.to_string())
@@ -795,6 +814,7 @@ fn same_document_origin(current: &str, observed: &str) -> bool {
         return current.as_str() == observed.as_str();
     }
     current.scheme() == observed.scheme()
+        && (current.scheme() != "file" || current.path() == observed.path())
         && current.host() == observed.host()
         && current.port_or_known_default() == observed.port_or_known_default()
 }
@@ -1079,6 +1099,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn sign_in_can_precede_the_first_paint_but_cannot_answer_a_hidden_commit() {
+        let tracker = NavigationEpochTracker::new();
+        let presented = AtomicBool::new(false);
+        let live = || tracker.can_answer_http_auth(&presented);
+        let url = "https://login.example/";
+        assert!(!live());
+        tracker.begin(url).unwrap();
+        assert!(live());
+        tracker.observe_navigation(&event(1, NavigationEventPhase::Started, url));
+        assert!(live());
+        tracker.observe_navigation(&event(1, NavigationEventPhase::Committed, url));
+        assert!(!live());
+        presented.store(true, Ordering::Release);
+        assert!(live());
+        tracker.revoke();
+        assert!(!live());
+    }
+
     fn event(id: u64, phase: NavigationEventPhase, url: &str) -> NavigationEvent {
         NavigationEvent {
             id: NavigationId::from_raw(id),
@@ -1105,7 +1144,7 @@ mod tests {
         epoch
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn filling_revokes_reads_in_flight_even_after_a_cancelled_navigation() {
         let tracker = NavigationEpochTracker::new();

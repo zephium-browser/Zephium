@@ -7,7 +7,8 @@ use std::ops::Range;
 use zephium_core::tasks::{Date, Repeat, RepeatFrom, RepeatUnit, TaskPriority};
 
 mod past;
-pub(in crate::shell) use past::{past, say_past, span, LocalDays};
+pub(crate) use past::past;
+pub(in crate::shell) use past::{say_past, span, LocalDays};
 
 /// A task as it was understood.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -529,7 +530,7 @@ pub fn say_day(date: Date, today: Date) -> String {
 }
 
 /// "Saturday, 19 December".
-pub(in crate::shell) fn say_whole_day(date: Date) -> String {
+pub fn say_whole_day(date: Date) -> String {
     let month = long(&MONTHS, usize::from(date.month()).saturating_sub(1));
     let weekday = long(&DAYS, date.weekday().into());
     format!("{weekday}, {} {month}", date.day())

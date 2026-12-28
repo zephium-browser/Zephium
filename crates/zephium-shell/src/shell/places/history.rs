@@ -23,9 +23,9 @@ use zephium_ui::parts::{
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, ActiveLook as _};
 
-use super::act;
 use super::library::Looked;
 use super::words::{say_past, LocalDays};
+use super::{act, act_at};
 use crate::shell::menu::Subject;
 use crate::shell::Shell;
 
@@ -805,8 +805,8 @@ pub(super) fn more_button(
 ) -> Button {
     Button::icon(id, Sign::More, "More")
         .size(ButtonSize::Small)
-        .on_press(act(cx, move |s, w, cx| {
-            s.open_menu(subject, w.mouse_position(), w, cx)
+        .on_open(act_at(cx, move |s, at, w, cx| {
+            s.open_menu(subject, at, w, cx)
         }))
 }
 

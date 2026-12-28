@@ -88,6 +88,14 @@ impl ResultsCapture {
     pub(crate) fn cancel(&self) {
         self.pending.take();
     }
+
+    /// Its picture is still being taken.
+    pub(crate) fn is_open(&self) -> bool {
+        let pending = self.pending.take();
+        let is_open = pending.is_some();
+        self.pending.set(pending);
+        is_open
+    }
 }
 
 pub(crate) fn capture_results(

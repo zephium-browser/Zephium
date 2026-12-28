@@ -10,6 +10,9 @@ use zephium_ui::{
     tokens::{radius, space, text, ActiveLook as _, Depth},
 };
 
+/// As much of another workspace is seen while something is held over its row.
+const PREVIEWED: usize = 6;
+
 pub(super) struct Drag {
     pub from: Carry,
     pub lifted: bool,
@@ -320,7 +323,7 @@ impl Shell {
                 row.inside = preview
                     .outline
                     .iter()
-                    .take(outline::SHORT)
+                    .take(PREVIEWED)
                     .filter_map(|id| preview.cards.iter().find(|card| card.id == *id))
                     .enumerate()
                     .map(|(i, card)| {

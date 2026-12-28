@@ -325,6 +325,7 @@ impl Hub {
             return Ok(hub);
         }
         hub.start_desk_generation();
+        filesystem::opened(&hub.meta);
         if authoritative && hub.reconcile_desk_inventory().is_err() {
             eprintln!("store: desk inventory reconciliation deferred");
         }
@@ -507,6 +508,9 @@ impl Hub {
         if !hold {
             self.maintain_open_profile(id, verification_resolved);
         }
+        if let Some(conn) = self.profiles.get(&id) {
+            filesystem::opened(conn);
+        }
         Ok(true)
     }
 
@@ -624,4 +628,4 @@ pub mod legacy_fixture;
 mod publish;
 pub use carry::{import_browser, BrowserImport, ImportProgress, StagedProfiles};
 pub use publish::{ImportPlan, IMPORT_REPORT};
-pub use store_lock::{lock_import_destination, lock_legacy_store};
+pub use store_lock::{legacy_directory_id, lock_import_destination, lock_legacy_store};

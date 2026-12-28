@@ -60,6 +60,8 @@ pub(super) enum NativeViewPurpose {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     NativeTab(wry::NewWindowOpener),
     Tab,
+    #[cfg(windows)]
+    FirstTab(Rc<Cell<bool>>),
     #[cfg(all(
         feature = "agentic-browser",
         any(target_os = "macos", target_os = "windows")
@@ -73,6 +75,8 @@ impl NativeViewPurpose {
     const fn resource_class(&self) -> NativeResourceClass {
         match self {
             Self::Tab => NativeResourceClass::Tab,
+            #[cfg(windows)]
+            Self::FirstTab(_) => NativeResourceClass::Tab,
             #[cfg(all(
                 feature = "agentic-browser",
                 any(target_os = "macos", target_os = "windows")
@@ -86,6 +90,10 @@ impl NativeViewPurpose {
     }
 
     const fn reports_failure(&self) -> bool {
+        #[cfg(windows)]
+        if matches!(self, Self::FirstTab(_)) {
+            return true;
+        }
         matches!(self, Self::Tab)
     }
 }
@@ -116,7 +124,119 @@ impl WindowsConstructionSettlement {
     }
 }
 
+/// Hour, minute and second in UTC, to set a line beside another log.
+#[cfg(windows)]
+fn clock() -> String {
+    let day = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |now| now.as_secs() % 86_400);
+    format!("{:02}:{:02}:{:02}Z", day / 3600, day / 60 % 60, day % 60)
+}
+
+/// Only the first page of a run may be tried again. A later page that fails
+/// says so at once.
+#[cfg(windows)]
+fn first_page(asked: &AtomicBool, retry: &Rc<Cell<bool>>) -> NativeViewPurpose {
+    if asked.swap(true, Ordering::Relaxed) {
+        NativeViewPurpose::Tab
+    } else {
+        NativeViewPurpose::FirstTab(retry.clone())
+    }
+}
+
+#[cfg(windows)]
+fn native_failure(kind: &str, step: &str, error: &wry::Error) -> bool {
+    use windows::Win32::Foundation::{
+        ERROR_CANCELLED, ERROR_OPERATION_ABORTED, E_ABORT, E_FAIL, E_UNEXPECTED,
+    };
+    let quit = crate::ViewConstruction::current().stopping();
+    let wry::Error::WebView2Error(webview2_com::Error::WindowsError(error)) = error else {
+        eprintln!("engine: {kind} failed step={step} quit={quit}");
+        return false;
+    };
+    let code = error.code();
+    eprintln!(
+        "engine: {kind} failed step={step} quit={quit} hr={code:?} at={}",
+        clock()
+    );
+    matches!(step, "environment" | "controller")
+        && [
+            E_FAIL,
+            E_UNEXPECTED,
+            E_ABORT,
+            ERROR_CANCELLED.to_hresult(),
+            ERROR_OPERATION_ABORTED.to_hresult(),
+        ]
+        .contains(&code)
+}
+
+#[cfg(windows)]
+fn request_retry(retry: Option<&Cell<bool>>, transient: bool) -> bool {
+    if let Some(retry) = retry
+        && transient
+        && !crate::ViewConstruction::current().stopping()
+    {
+        retry.set(true);
+        return true;
+    }
+    false
+}
+
 impl EngineHost {
+    #[cfg(windows)]
+    fn settle_failed_start(
+        &mut self,
+        profile: zephium_core::ids::ProfileId,
+        error: Option<&wry::Error>,
+        starting: Option<&Rc<crate::platform::imp::StartingBrowser>>,
+        environment: &ICoreWebView2Environment,
+        folder: &std::path::Path,
+        deadline: std::time::Instant,
+    ) -> Option<bool> {
+        // A cancelled message pump or a pending native cleanup is not a completed refusal.
+        let Some(wry::Error::WebView2Error(webview2_com::Error::WindowsError(_))) = error else {
+            return None;
+        };
+        let fresh = starting.is_some();
+        let starting = match starting {
+            Some(early) => early.clone(),
+            None => {
+                // A cached group keeps its own proof. Check separately for a successor.
+                let previous = self.environments.get(&profile)?;
+                if !crate::platform::imp::same_environment(previous, environment)
+                    || !self.browser_processes.get(&profile)?.has_exited()
+                {
+                    return None;
+                }
+                crate::platform::imp::StartingBrowser::new(|_| {})
+            }
+        };
+        if starting.finish(environment, deadline) {
+            self.construction_unproven.remove(&profile);
+            if fresh {
+                super::profiles::withdraw_private_browser(&self.private_runtime, folder);
+            }
+            Some(
+                fresh
+                    || self.settle_idle_windows_work_generation(
+                        profile,
+                        environment,
+                        None,
+                        deadline,
+                    ),
+            )
+        } else {
+            // Keep the construction marker across erasure and retry admission.
+            self.failed_starts
+                .insert(profile, (starting, environment.clone()));
+            eprintln!(
+                "engine: exit pending step=process-capture quit={}",
+                crate::ViewConstruction::current().stopping()
+            );
+            Some(false)
+        }
+    }
+
     pub(crate) fn create_view(
         &mut self,
         id: ItemId,
@@ -125,6 +245,22 @@ impl EngineHost {
         bounds: Rect,
         event_token: Arc<AtomicBool>,
     ) {
+        self.create_bound_view(id, partition, url, bounds, event_token, None);
+    }
+
+    pub(crate) fn create_bound_view(
+        &mut self,
+        id: ItemId,
+        partition: Partition,
+        url: &str,
+        bounds: Rect,
+        event_token: Arc<AtomicBool>,
+        document: Option<crate::Document>,
+    ) {
+        #[cfg(any(windows, target_os = "macos"))]
+        if crate::ViewConstruction::current().stopping() {
+            return;
+        }
         if !event_token.load(Ordering::Acquire) {
             // This closure may have waited in the reentrant host queue after
             // the outer retirement check. Token state is the actual host-side
@@ -170,7 +306,8 @@ impl EngineHost {
                 .emit_for(event_token, EngineEvent::ViewCreationFailed { id });
             return;
         }
-        let event_permit = EventPermit::bound(&event_token);
+        let mut event_permit = EventPermit::bound(&event_token);
+        event_permit.document = document;
         #[cfg(target_os = "windows")]
         let event_permit = event_permit.with_extensions(
             self.windows_extensions
@@ -214,6 +351,9 @@ impl EngineHost {
         };
         #[cfg(any(not(all(unix, not(target_os = "macos"))), test))]
         if let Some(mut spare) = self.spare.take_if(|s| {
+            if event_permit.document.is_some() {
+                return false;
+            }
             #[cfg(target_os = "windows")]
             if self.chrome.places(id) {
                 return false;
@@ -322,6 +462,10 @@ impl EngineHost {
             );
             #[cfg(not(target_os = "macos"))]
             let restored: Option<bool> = None;
+            #[cfg(any(windows, target_os = "macos"))]
+            if crate::ViewConstruction::current().stopping() {
+                return;
+            }
             if let Err(error) = match restored {
                 Some(true) => Ok(()),
                 #[cfg(target_os = "macos")]
@@ -363,14 +507,57 @@ impl EngineHost {
         let cell = Rc::new(Cell::new(id));
         #[cfg(target_os = "macos")]
         super::webext::bind_auth_flow_view(partition.profile(), id, &event_token, url);
-        if let Some(view) = self.build_view(
+        #[cfg(not(windows))]
+        let built = self.build_view(
             cell,
             partition,
             url,
             bounds,
             event_permit,
             NativeViewPurpose::Tab,
-        ) {
+        );
+        #[cfg(windows)]
+        static ASKED: AtomicBool = AtomicBool::new(false);
+        #[cfg(windows)]
+        let retry = Rc::new(Cell::new(false));
+        #[cfg(windows)]
+        let built = self.build_view(
+            cell.clone(),
+            partition,
+            url,
+            bounds,
+            event_permit.clone(),
+            if event_permit.document.is_some() {
+                NativeViewPurpose::Tab
+            } else {
+                first_page(&ASKED, &retry)
+            },
+        );
+        #[cfg(windows)]
+        let built = if retry.get() {
+            event_permit.revoke();
+            if !event_token.load(Ordering::Acquire) || crate::ViewConstruction::current().stopping()
+            {
+                return;
+            }
+            if self.windows_view_admission_blocked(partition.profile()) {
+                self.sink
+                    .emit_for(event_token, EngineEvent::ViewCreationFailed { id });
+                return;
+            }
+            eprintln!("engine: first page tried again at={}", clock());
+            self.build_view(
+                cell,
+                partition,
+                url,
+                bounds,
+                EventPermit::bound(&event_token),
+                NativeViewPurpose::Tab,
+            )
+        } else {
+            built
+        };
+        if let Some(view) = built {
             if !event_token.load(Ordering::Acquire)
                 || !view.event_permit.matches_token(&event_token)
             {
@@ -454,6 +641,10 @@ impl EngineHost {
         event_permit: EventPermit,
         purpose: NativeViewPurpose,
     ) -> Option<ObservedView> {
+        #[cfg(any(windows, target_os = "macos"))]
+        if crate::ViewConstruction::current().stopping() {
+            return None;
+        }
         let report_failure = purpose.reports_failure();
         #[cfg(target_os = "windows")]
         let event_permit = event_permit.with_extensions(
@@ -646,7 +837,8 @@ impl EngineHost {
         &self,
         profile: zephium_core::ids::ProfileId,
     ) -> bool {
-        self.exiting_browser_processes.contains(&profile)
+        crate::ViewConstruction::current().stopping()
+            || self.exiting_browser_processes.contains(&profile)
             || self.unverifiable_browser_processes.contains(&profile)
             || self.construction_unproven.contains(&profile)
             || self.windows_cleanup_debts.contains_key(&profile)
@@ -680,7 +872,11 @@ impl EngineHost {
             matches!(partition,Partition::Ephemeral(id) if self.public_cards.contains(&id));
         #[cfg(not(feature = "agentic-browser"))]
         let public_card = false;
+        let local_pdf = event_permit.document.is_some();
         let public_target = move |target: &str| {
+            if local_pdf {
+                return crate::document::observed(target);
+            }
             #[cfg(feature = "agentic-browser")]
             if public_card {
                 #[cfg(debug_assertions)]
@@ -698,6 +894,11 @@ impl EngineHost {
         }
         #[cfg(target_os = "macos")]
         let regular_tab = matches!(purpose, NativeViewPurpose::Tab);
+        #[cfg(windows)]
+        let retry = match &purpose {
+            NativeViewPurpose::FirstTab(retry) => Some(retry.clone()),
+            _ => None,
+        };
         let popup_opener = match purpose {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             NativeViewPurpose::NativeTab(opener) => Some(opener),
@@ -845,6 +1046,7 @@ impl EngineHost {
         #[cfg(target_os = "macos")]
         let load_page_permission_pending = page_permission_pending.clone();
         let presentation_permit = Arc::new(AtomicBool::new(false));
+        let tracks = Rc::new(super::capture::Tracks::default());
         let panels = self.panels.clone().map(|handler| super::panels::Panels {
             item: id.clone(),
             permit: event_permit.clone(),
@@ -1097,7 +1299,7 @@ impl EngineHost {
             let profile = partition.profile();
             let root = match partition {
                 Partition::Ephemeral(_) => self.private_runtime.root(),
-                _ => &self.profiles_root,
+                _ => self.profile_root(profile),
             };
             let path = match crate::erasure::prepare_profile_directory(root, profile) {
                 Ok(path) => path,
@@ -1119,6 +1321,12 @@ impl EngineHost {
                 ) {
                     Ok(bootstrap) => environment_bootstrap = bootstrap,
                     Err(error) => {
+                        if request_retry(
+                            retry.as_deref(),
+                            error == WindowsProfileEnvironmentFailure::Retryable,
+                        ) {
+                            return None;
+                        }
                         eprintln!("extensions: profile startup refused: {error:?}");
                         if report_failure {
                             event_permit
@@ -1238,7 +1446,9 @@ impl EngineHost {
                                 return None;
                             }
                         };
-                    if crate::store_allows_extensions(partition) {
+                    if local_pdf {
+                        crate::platform::imp::document::install(&configuration);
+                    } else if crate::store_allows_extensions(partition) {
                         self.webext.attach_check(profile, &store, &configuration)?;
                     } else {
                         self.scriptlets.attach_private(profile, &configuration);
@@ -1375,7 +1585,7 @@ impl EngineHost {
                 // WebView2 may ask here before LaunchingExternalUriScheme; the
                 // shared one-per-second limit keeps that to one request.
                 #[cfg(target_os = "windows")]
-                if !admitted {
+                if !admitted && !local_pdf {
                     navigation_app_link(
                         &target,
                         false,
@@ -1413,8 +1623,12 @@ impl EngineHost {
                 let permission_window =
                     super::dispatch::permission_window(&permission_source).unwrap_or_default();
                 #[cfg(target_os = "windows")]
-                if matches!(kind, wry::PermissionKind::Notifications)
-                    || (card_location && matches!(kind, wry::PermissionKind::Geolocation))
+                if matches!(
+                    kind,
+                    wry::PermissionKind::Notifications
+                        | wry::PermissionKind::Camera
+                        | wry::PermissionKind::Microphone
+                ) || (card_location && matches!(kind, wry::PermissionKind::Geolocation))
                     || matches!(partition, Partition::Ephemeral(_))
                     || !permission_presentation.load(Ordering::Acquire)
                     || !crate::platform::imp::permission_window_is_foreground(permission_window)
@@ -1505,7 +1719,29 @@ impl EngineHost {
             let action_app_link = app_link.clone();
             let action_refused = navigation_refused.clone();
             let beside = extension.clone();
+            let link_sink = self.sink.clone();
+            let link_visible = presentation_permit.clone();
             builder = builder.with_apple_navigation_action_handler(move |target, action| {
+                if local_pdf && !frame_permit.allows_navigation(&target) {
+                    if action.target_is_main_frame == Some(true)
+                        && matches!(
+                            action.navigation_type,
+                            wry::AppleNavigationType::LinkActivated
+                        )
+                        && link_visible.load(Ordering::Acquire)
+                        && let Some(url) = zephium_core::navigation::external_target(&target)
+                    {
+                        frame_permit.emit(
+                            &link_sink,
+                            EngineEvent::NewWindowRequested {
+                                id: auth_tab.get(),
+                                url: url.into(),
+                            },
+                        );
+                    }
+                    return false;
+                }
+
                 if action.target_is_main_frame == Some(true) && !frame_permit.is_home_of(&target) {
                     if let Some(extension) = &beside
                         && frame_permit.active_token().is_some()
@@ -1633,7 +1869,24 @@ impl EngineHost {
             let popup_policy = popup_policy.clone();
             #[cfg(target_os = "macos")]
             let from_extension = extension.clone();
+            let popup_visible = presentation_permit.clone();
             builder = builder.with_new_window_req_handler(move |url, mut features| {
+                if local_pdf {
+                    if features.user_initiated
+                        && popup_visible.load(Ordering::Acquire)
+                        && let Some(url) = zephium_core::navigation::external_target(&url)
+                    {
+                        permit.emit(
+                            &popup_sink,
+                            EngineEvent::NewWindowRequested {
+                                id: source.get(),
+                                url: url.into(),
+                            },
+                        );
+                    }
+                    return wry::NewWindowResponse::Deny;
+                }
+
                 if workflow || public_card {
                     return wry::NewWindowResponse::Deny;
                 }
@@ -1728,10 +1981,21 @@ impl EngineHost {
                 super::page_reader::attempt(&attempt_reader, &target);
             });
         }
+        if panels.is_some() && page_of_site && !workflow && !public_card && !local_pdf {
+            builder = builder
+                .with_initialization_script_for_main_only(crate::PAGE_PRINT_ASK_SCRIPT, false);
+        }
         for script in wry_document_start_scripts(&scripts) {
             builder = builder.with_initialization_script_for_main_only(
                 script.source.as_ref(),
                 !script.all_frames,
+            );
+        }
+        #[cfg(windows)]
+        if !workflow {
+            builder = builder.with_initialization_script_for_main_only(
+                crate::platform::imp::escape_script(),
+                false,
             );
         }
         #[cfg(all(
@@ -1755,11 +2019,21 @@ impl EngineHost {
             navigation.clone(),
             presentation_permit.clone(),
         );
-        #[cfg(target_os = "windows")]
+        #[cfg(windows)]
+        let starting = cached_environment.is_none().then(|| {
+            crate::platform::imp::StartingBrowser::new(super::profiles::profile_exit_handler(
+                partition.profile(),
+            ))
+        });
+        #[cfg(windows)]
+        let step = Rc::new(Cell::new("environment"));
+        #[cfg(windows)]
         {
             use wry::WebViewBuilderExtWindows;
             let observed_environment = construction_environment.clone();
             let capture_failed = construction_environment_capture_failed.clone();
+            let early = starting.clone();
+            let controller_step = step.clone();
             builder = builder
                 // Wry disables SmartScreen in its default argument set. Keep
                 // only the browser-UI suppressions so content protection stays
@@ -1782,10 +2056,7 @@ impl EngineHost {
                 // only for that request. Agent and extension views never
                 // reach this builder and keep denying every request.
                 .with_permission_decisions_saved(!matches!(partition, Partition::Ephemeral(_)))
-                // Runs after the exact environment exists and before Wry
-                // starts controller construction. This closes the opaque-build
-                // gap: even a later Wry error leaves a retained Environment5,
-                // PID/generation, and exact process HANDLE obligation.
+                // The first browser may be gone by the time the builder returns.
                 .with_environment_created_handler(move |environment| {
                     let Ok(mut observed) = observed_environment.try_borrow_mut() else {
                         capture_failed.set(true);
@@ -1799,6 +2070,11 @@ impl EngineHost {
                         return;
                     }
                     *observed = Some(environment.clone());
+                    drop(observed);
+                    controller_step.set("controller");
+                    if let Some(early) = &early {
+                        early.watch(environment);
+                    }
                 });
             // Route every permission through the check's synchronous denial.
             #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -1808,6 +2084,10 @@ impl EngineHost {
                     .with_notification_permission_handler(super::panels::notifications(
                         location.clone(),
                         notice_installed.clone(),
+                    ))
+                    .with_device_permission_handler(super::panels::device(
+                        location.clone(),
+                        tracks.clone(),
                     ))
                     .with_geolocation_handler(super::panels::location(location));
             }
@@ -1901,15 +2181,25 @@ impl EngineHost {
             if let Some(environment) = cached_environment {
                 builder = builder.with_environment(environment);
             }
-            builder = builder.with_controller_initialization_hook(move |_, core| {
+            let early = starting.clone();
+            let init_step = step.clone();
+            builder = builder.with_controller_initialization_hook(move |environment, core| {
+                if let Some(early) = &early {
+                    early.controller(environment, core);
+                }
+                init_step.set("protection");
                 crate::reputation::configure(core)?;
                 if observe_clicks {
+                    init_step.set("download");
                     clicks.observe(core)?;
                 }
+                init_step.set("view-init");
                 Ok(())
             });
             if let Some(startup) = extension_startup {
+                let startup_step = step.clone();
                 builder = builder.with_browser_extension_startup_gate(move |environment, core| {
+                    startup_step.set("extension-policy");
                     startup.authenticate(environment, core)
                 });
             }
@@ -2303,7 +2593,10 @@ impl EngineHost {
                     #[cfg(target_os = "macos")]
                     load_replay.abandon();
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
+                    let mut declined = false;
+                    #[cfg(any(target_os = "macos", target_os = "windows"))]
                     if let Some(broker) = load_http_auth.upgrade() {
+                        declined = broker.take_declined() && cfg!(target_os = "macos");
                         broker.navigation_failed();
                     }
                     if let Some((_, url)) = load_navigation.committed_snapshot() {
@@ -2318,7 +2611,24 @@ impl EngineHost {
                         load_permit.emit(&on_load, EngineEvent::NavigationFailed { id, request });
                     }
                     let replaced = replaced_navigation.take() == Some(event.id);
-                    let ending = if event.phase == wry::NavigationEventPhase::Cancelled {
+                    // WebKit stops a load whose sign-in was turned down
+                    // without saying why; the page says it, as on Windows.
+                    #[cfg(any(target_os = "macos", target_os = "windows"))]
+                    if declined {
+                        load_permit.emit(
+                            &on_load,
+                            EngineEvent::NavigationFailureReported {
+                                id,
+                                reason: NavigationFailureReason::SignIn,
+                                url: None,
+                                replaced_page: false,
+                            },
+                        );
+                    }
+                    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                    let declined = false;
+                    let ending = if event.phase == wry::NavigationEventPhase::Cancelled && !declined
+                    {
                         super::navigation::FailedNavigationEnd::Cancelled
                     } else if replaced {
                         super::navigation::FailedNavigationEnd::PageReplaced
@@ -2350,7 +2660,9 @@ impl EngineHost {
                 builder = builder.with_composition_host(host);
             }
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(any(windows, target_os = "macos"))]
+        let _construction = crate::ViewConstruction::begin()?;
+        #[cfg(windows)]
         if !self.construction_unproven.insert(partition.profile()) {
             eprintln!("engine: concurrent WebView2 construction debt for one profile");
             return None;
@@ -2373,6 +2685,11 @@ impl EngineHost {
         };
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         let built = builder.build_as_child(&self.parent);
+        #[cfg(windows)]
+        let transient = built
+            .as_ref()
+            .is_err_and(|error| native_failure("view", step.get(), error));
+        #[cfg(not(windows))]
         if let Err(error) = &built {
             eprintln!("engine: native view build failed: {error}");
         }
@@ -2410,6 +2727,9 @@ impl EngineHost {
                 } else {
                     self.quarantine_unverifiable_windows_profile(profile);
                 }
+                if request_retry(retry.as_deref(), transient) {
+                    return None;
+                }
                 eprintln!("engine: WebView2 construction exposed no environment obligation");
                 if report_failure {
                     event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
@@ -2420,8 +2740,25 @@ impl EngineHost {
             // started a new browser process while the old one was ending, so
             // wait for the old one's exact exit instead of refusing the page.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-            let captured =
-                self.capture_windows_environment_impl(profile, environment, Some(deadline));
+            if let Some(ended) = self.settle_failed_start(
+                profile,
+                built.as_ref().err(),
+                starting.as_ref(),
+                &environment,
+                &expected_user_data_folder,
+                deadline,
+            ) {
+                if report_failure && !request_retry(retry.as_deref(), transient && ended) {
+                    event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
+                }
+                return None;
+            }
+            let captured = self.capture_windows_environment_impl(
+                profile,
+                environment,
+                Some(deadline),
+                starting.as_deref(),
+            );
             // From this point, successful capture is represented by the exact
             // environment/process/observer maps; failed capture is represented
             // by sticky unproven/unverifiable obligations. The temporary marker
@@ -2439,7 +2776,11 @@ impl EngineHost {
                 }
                 Err(error) => {
                     self.quarantine_unverifiable_windows_profile(profile);
-                    eprintln!("engine: cannot retain early WebView2 process obligation: {error}");
+                    eprintln!(
+                        "engine: view failed step=process-capture quit={} hr={:?}",
+                        crate::ViewConstruction::current().stopping(),
+                        error.code()
+                    );
                     if report_failure {
                         event_permit
                             .emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
@@ -2461,6 +2802,14 @@ impl EngineHost {
                     self.linux_unverifiable_data_managers
                         .insert(partition.profile());
                 }
+                #[cfg(windows)]
+                {
+                    drop(e);
+                    if request_retry(retry.as_deref(), transient) {
+                        return None;
+                    }
+                }
+                #[cfg(not(windows))]
                 eprintln!("engine: build_view failed: {e}");
                 if report_failure {
                     event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
@@ -2584,6 +2933,10 @@ impl EngineHost {
             }
             return None;
         }
+        #[cfg(windows)]
+        if crate::ViewConstruction::current().stopping() {
+            return None;
+        }
         #[cfg(target_os = "windows")]
         let mut security_policy = match crate::platform::imp::configure(
             &view,
@@ -2677,10 +3030,11 @@ impl EngineHost {
                 return None;
             }
             let auth_broker = Rc::downgrade(&http_auth);
+            let profile = partition.profile();
             if let Err(error) = security_policy.route_basic_authentication(move |uri, responder| {
                 if let (Some(broker), Some(challenge)) = (
                     auth_broker.upgrade(),
-                    super::http_auth::native_challenge(uri),
+                    super::http_auth::native_challenge(uri, profile),
                 ) {
                     broker.challenge(challenge, None, responder);
                 }
@@ -2705,6 +3059,11 @@ impl EngineHost {
             // with the built-in one off, WebView2 commits a blank document.
             if unsafe { view.webview().Settings() }
                 .and_then(|settings| unsafe {
+                    super::panels::screen(
+                        &view.webview(),
+                        panels.clone().filter(|_| card_location),
+                        tracks.clone(),
+                    )?;
                     settings.SetAreDefaultContextMenusEnabled(true)?;
                     if let Some(panels) = panels {
                         super::panels::install(&view.webview(), panels)?;
@@ -2724,10 +3083,10 @@ impl EngineHost {
                 }
                 return None;
             }
-            // WebView2's own password and form autofill, saved in this
-            // profile's data folder, until Zephium has its own manager.
-            // Private tabs and agent views keep it off.
-            let [password, forms] = self.windows_extensions.autofill(partition.profile());
+            // Both settings are profile-wide. Leave existing password suggestions
+            // alone, but never let a second view turn saving back on.
+            let [allowed, forms] = self.windows_extensions.autofill(partition.profile());
+            let password = allowed && !crate::platform::sign_in::keeps(partition.profile());
             if !matches!(partition, Partition::Ephemeral(_))
                 && unsafe { view.webview().Settings() }
                     .and_then(|settings| {
@@ -2741,6 +3100,7 @@ impl EngineHost {
                     })
                     .is_err()
             {
+                // Both switches were already disabled and verified before construction.
                 eprintln!("engine: WebView2 autofill could not be enabled");
             }
             debug_assert!(!self.construction_unproven.contains(&partition.profile()));
@@ -2766,18 +3126,37 @@ impl EngineHost {
             );
         }
         #[cfg(target_os = "macos")]
+        if !workflow {
+            crate::platform::macos::escape::install(&crate::platform::imp::native_webview(&view));
+        }
+        #[cfg(any(target_os = "macos", windows))]
         let sign_in = (!workflow
             && !public_card
             && page_of_site
-            && crate::platform::macos::sign_in::keeps(partition.profile()))
+            && crate::platform::sign_in::keeps(partition.profile()))
         .then(|| {
             let tab = id.clone();
-            crate::platform::macos::sign_in::SignInForms::install(
+            let permit = event_permit.clone();
+            crate::platform::imp::sign_in::SignInForms::install(
+                #[cfg(windows)]
+                &view,
+                #[cfg(windows)]
+                navigation.clone(),
+                #[cfg(target_os = "macos")]
                 &crate::platform::imp::native_webview(&view),
                 partition.profile(),
                 move |message| {
                     let tab = tab.get();
-                    let _ = super::try_with(move |host| host.sign_in_message(tab, message));
+                    let permit = permit.clone();
+                    let _ = super::try_with(move |host| {
+                        if host
+                            .views
+                            .get(&tab)
+                            .is_some_and(|v| v.event_permit.same_generation(&permit))
+                        {
+                            host.sign_in_message(tab, message);
+                        }
+                    });
                 },
             )
         })
@@ -3003,7 +3382,9 @@ impl EngineHost {
             let capture_permit = event_permit.clone();
             let capture_navigation = navigation.clone();
             let capture_sink = self.sink.clone();
+            let tracks = tracks.clone();
             crate::platform::macos::capture::CaptureObserver::install(&view, move |state| {
+                let state = tracks.with_screen(state);
                 if let Some(epoch) = capture_navigation.resident_media_epoch() {
                     capture_permit.emit(
                         &capture_sink,
@@ -3135,6 +3516,10 @@ impl EngineHost {
         let scriptlet = super::scriptlets::ViewScriptlet::default();
         #[cfg(target_os = "windows")]
         self.ensure_view_scriptlets(partition.profile(), &view, &scriptlet);
+        #[cfg(any(windows, target_os = "macos"))]
+        if crate::ViewConstruction::current().stopping() {
+            return None;
+        }
         if !event_permit.allows_navigation(url) {
             // WebView construction can pump WebView2 messages. Do not perform
             // the first content load after the outer generation was retired.
@@ -3165,17 +3550,51 @@ impl EngineHost {
             self.webext
                 .await_extensions(partition, &view, &event_permit);
         }
+        // A document is opened by the request that may read it, never from a
+        // kept session.
         #[cfg(target_os = "macos")]
-        let restored = self.restore_discarded_state(
-            id.get(),
-            partition,
-            url,
-            &view,
-            &event_permit,
-            &navigation,
-        );
+        let restored = (!local_pdf)
+            .then(|| {
+                self.restore_discarded_state(
+                    id.get(),
+                    partition,
+                    url,
+                    &view,
+                    &event_permit,
+                    &navigation,
+                )
+            })
+            .flatten();
         #[cfg(not(target_os = "macos"))]
         let restored: Option<bool> = None;
+        #[cfg(any(windows, target_os = "macos"))]
+        if crate::ViewConstruction::current().stopping() {
+            return None;
+        }
+        #[cfg(windows)]
+        if local_pdf {
+            let permit = event_permit.clone();
+            let sink = self.sink.clone();
+            let visible = presentation_permit.clone();
+            let item = id.get();
+            let link = move |target: String| {
+                if visible.load(Ordering::Acquire)
+                    && let Some(url) = zephium_core::navigation::external_target(&target)
+                {
+                    permit.emit(
+                        &sink,
+                        EngineEvent::NewWindowRequested {
+                            id: item,
+                            url: url.into(),
+                        },
+                    );
+                }
+            };
+            if crate::platform::imp::document::install(&view, event_permit.clone(), link).is_err() {
+                event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
+                return None;
+            }
+        }
         if let Err(error) = if native_popup {
             Ok(())
         } else {
@@ -3214,6 +3633,7 @@ impl EngineHost {
             #[cfg(target_os = "macos")]
             insecure_autofill: Cell::new(None),
             media_watch: Cell::new((0, false)),
+            tracks,
             #[cfg(target_os = "windows")]
             _favicon_observer: favicon_observer,
             #[cfg(target_os = "macos")]
@@ -3291,7 +3711,7 @@ impl EngineHost {
             notices,
             #[cfg(target_os = "macos")]
             store_button,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             sign_in,
             #[cfg(target_os = "windows")]
             store_button: Default::default(),
@@ -3321,6 +3741,8 @@ pub(super) enum WindowsProfileEnvironmentFailure {
     Mismatch,
     /// The page-inert bootstrap controller failed to build or close.
     Construction,
+    /// The same failure, where one more try is safe.
+    Retryable,
 }
 
 /// A page-inert, counted native owner that bridges environment bootstrap
@@ -3504,10 +3926,15 @@ impl EngineHost {
 
         let api_path = crate::platform::windows::webview2_user_data_path(&path)
             .map_err(|_| WindowsProfileEnvironmentFailure::Mismatch)?;
-        if !self.construction_unproven.insert(profile) {
-            return Err(WindowsProfileEnvironmentFailure::Busy);
-        }
+        let step = Rc::new(Cell::new("environment"));
+        let starting = existing_environment.is_none().then(|| {
+            crate::platform::imp::StartingBrowser::new(super::profiles::profile_exit_handler(
+                profile,
+            ))
+        });
         let builder = {
+            let early = starting.clone();
+            let controller_step = step.clone();
             let observed = observed_environment.clone();
             let capture_failed = capture_failed.clone();
             let context = self
@@ -3547,16 +3974,32 @@ impl EngineHost {
                         return;
                     }
                     *slot = Some(environment.clone());
+                    drop(slot);
+                    controller_step.set("controller");
+                    if let Some(early) = &early {
+                        early.watch(environment);
+                    }
                 });
             let builder = if let Some(environment) = existing_environment {
                 builder.with_environment(environment)
             } else {
                 builder
             };
-            let builder = builder
-                .with_controller_initialization_hook(|_, core| crate::reputation::configure(core));
+            let early = starting.clone();
+            let init_step = step.clone();
+            let builder = builder.with_controller_initialization_hook(move |environment, core| {
+                if let Some(early) = &early {
+                    early.controller(environment, core);
+                }
+                init_step.set("protection");
+                crate::reputation::configure(core)?;
+                init_step.set("view-init");
+                Ok(())
+            });
             if let Some(startup) = startup {
+                let startup_step = step.clone();
                 builder.with_browser_extension_startup_gate(move |environment, core| {
+                    startup_step.set("extension-policy");
                     startup.authenticate(environment, core)
                 })
             } else {
@@ -3564,6 +4007,11 @@ impl EngineHost {
             }
         };
 
+        let _construction =
+            crate::ViewConstruction::begin().ok_or(WindowsProfileEnvironmentFailure::Busy)?;
+        if !self.construction_unproven.insert(profile) {
+            return Err(WindowsProfileEnvironmentFailure::Busy);
+        }
         let mut built = builder.build_as_child(&parent);
         #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
         {
@@ -3588,9 +4036,9 @@ impl EngineHost {
                 .count();
             eprintln!("windows-work-construction: stage=bootstrap_process bootstrap_pid={bootstrap_pid:?} retained_pid={:?} live_work_views={live_work_views}; content=redacted", self.browser_processes.get(&profile).map(|process| process.id()));
         }
-        if let Err(error) = &built {
-            eprintln!("extensions: native bootstrap build failed: {error}");
-        }
+        let transient = built
+            .as_ref()
+            .is_err_and(|error| native_failure("bootstrap", step.get(), error));
         let environment = observed_environment
             .try_borrow_mut()
             .map(|mut environment| environment.take())
@@ -3605,19 +4053,36 @@ impl EngineHost {
         let mut failure = environment
             .ok_or(WindowsProfileEnvironmentFailure::Construction)
             .and_then(|environment| {
-                crate::platform::imp::attest_environment(&environment, &path)
-                    .map_err(|_| WindowsProfileEnvironmentFailure::Mismatch)?;
-                let captured = if retain_bootstrap {
-                    self.capture_windows_environment_impl(profile, environment, Some(deadline))
-                } else {
-                    self.capture_windows_environment(profile, environment)
-                };
-                captured
-                    .map(|_| ())
-                    .map_err(|_| WindowsProfileEnvironmentFailure::Construction)
+                if self
+                    .settle_failed_start(
+                        profile,
+                        built.as_ref().err(),
+                        starting.as_ref(),
+                        &environment,
+                        &path,
+                        deadline.min(std::time::Instant::now() + std::time::Duration::from_secs(2)),
+                    )
+                    .is_some()
+                {
+                    return Err(WindowsProfileEnvironmentFailure::Construction);
+                }
+                if crate::platform::imp::attest_environment(&environment, &path).is_err() {
+                    self.quarantine_unverifiable_windows_profile(profile);
+                    return Err(WindowsProfileEnvironmentFailure::Mismatch);
+                }
+                self.capture_windows_environment_impl(
+                    profile,
+                    environment,
+                    retain_bootstrap.then_some(deadline),
+                    starting.as_deref(),
+                )
+                .map_err(|_| WindowsProfileEnvironmentFailure::Construction)?;
+                Ok(())
             })
             .err();
-        self.construction_unproven.remove(&profile);
+        if !self.failed_starts.contains_key(&profile) {
+            self.construction_unproven.remove(&profile);
+        }
 
         let construction_debts = wry::pending_webview2_cleanup_debts();
         if !construction_debts.is_empty() {
@@ -3670,6 +4135,9 @@ impl EngineHost {
         }
         drop(built);
         drop(construction_resource.take());
+        if transient && !self.windows_view_admission_blocked(profile) {
+            return Err(WindowsProfileEnvironmentFailure::Retryable);
+        }
         if let Some(failure) = failure {
             return Err(failure);
         }
@@ -3839,6 +4307,7 @@ fn failure_reason(failure: wry::NavigationFailure) -> NavigationFailureReason {
         wry::NavigationFailure::Blocked => NavigationFailureReason::Blocked(
             zephium_core::ports::engine::NavigationBlockReason::FilterLists,
         ),
+        wry::NavigationFailure::SignIn => NavigationFailureReason::SignIn,
         wry::NavigationFailure::Other => NavigationFailureReason::Other,
     }
 }

@@ -91,11 +91,6 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        // Sent after the window is shown, restored or moved: a frame it asked for
-        // while it could not be seen is drawn now rather than at the worker's next poll.
-        if msg == WM_WINDOWPOSCHANGED {
-            crate::fast::frame_schedule::FrameRequest::rearm(&self.state.fast_frame_request);
-        }
         if self.hide_title_bar {
             match msg {
                 WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => self.caption_colors(),

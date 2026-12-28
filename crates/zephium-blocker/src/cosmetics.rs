@@ -1,6 +1,7 @@
 //! Bounded cosmetic policy and scriptlet admission.
 
 mod procedural;
+mod rules;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,6 +11,8 @@ use crate::Sha256;
 use adblock::filters::cosmetic::{CosmeticFilter, CosmeticFilterAction, CosmeticFilterMask};
 use adblock::{Engine, FilterSet};
 use serde::{Deserialize, Serialize};
+
+use rules::{plain_key, Index, RuleRef, Rules};
 
 const MAX_RULES: usize = 50_000;
 const MAX_SELECTOR_BYTES: usize = 4 * 1024;
@@ -68,11 +71,9 @@ pub enum CosmeticError {
     EncodingReleased,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct Rule {
     selector: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     action: Option<Action>,
     include: Vec<String>,
     exclude: Vec<String>,
@@ -132,58 +133,43 @@ fn valid_style(style: &str) -> bool {
 
 // Keep entity keys distinct from literal hostnames, including public suffixes.
 // Exclusion-only rules apply generically unless the site opts out.
-#[derive(Default)]
-struct ScopedRules(BTreeMap<String, Vec<Arc<Rule>>>);
-
-impl ScopedRules {
-    fn insert(&mut self, mut rule: Rule) {
-        let keys = if rule.include.is_empty() {
-            vec![String::new()]
-        } else {
-            std::mem::take(&mut rule.include)
-        };
-        let rule = Arc::new(rule);
-        for key in keys {
-            self.0.entry(key).or_default().push(rule.clone());
-        }
-    }
-
-    fn matching<'a>(&'a self, host: &'a str, generic: bool) -> impl Iterator<Item = &'a Rule> {
-        let host = host.trim_end_matches('.');
-        let host = if host.len() > 253 { "" } else { host };
-        let entity = psl::domain(host.as_bytes())
-            .filter(|domain| domain.suffix().is_known())
-            .map(|domain| &host[..host.len() - domain.suffix().as_bytes().len() - 1]);
-        let lookup = |key: &str| self.0.get(key).into_iter().flatten();
-        let labels = |name: &'a str| {
-            std::iter::once(name).chain(name.match_indices('.').map(|(i, _)| &name[i + 1..]))
-        };
-        generic
-            .then_some("")
-            .into_iter()
-            .chain(labels(host))
-            .flat_map(lookup)
-            .chain(
-                entity
-                    .into_iter()
-                    .flat_map(labels)
-                    .flat_map(move |name| lookup(&format!("{name}.*"))),
-            )
-            .map(Arc::as_ref)
-            .filter(move |rule| {
-                !rule.exclude.iter().any(|key| match key.strip_suffix(".*") {
-                    Some(name) => entity.is_some_and(|part| within(part, name)),
-                    None => within(host, key),
-                })
+fn matching<'a>(
+    index: &'a Index,
+    host: &'a str,
+    generic: bool,
+) -> impl Iterator<Item = RuleRef<'a>> {
+    let host = host.trim_end_matches('.');
+    let host = if host.len() > 253 { "" } else { host };
+    let entity = psl::domain(host.as_bytes())
+        .filter(|domain| domain.suffix().is_known())
+        .map(|domain| &host[..host.len() - domain.suffix().as_bytes().len() - 1]);
+    let labels = |name: &'a str| {
+        std::iter::once(name).chain(name.match_indices('.').map(|(i, _)| &name[i + 1..]))
+    };
+    generic
+        .then(|| index.exclusions())
+        .into_iter()
+        .flatten()
+        .chain(labels(host).flat_map(|name| index.naming(name)))
+        .chain(
+            entity
+                .into_iter()
+                .flat_map(labels)
+                .flat_map(|name| index.naming(&format!("{name}.*"))),
+        )
+        .filter(move |rule| {
+            !rule.exclude.iter().any(|key| match key.strip_suffix(".*") {
+                Some(name) => entity.is_some_and(|part| within(part, name)),
+                None => within(host, key),
             })
-    }
+        })
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Data {
     version: u32,
-    rules: Vec<Rule>,
+    rules: Rules,
     controls: Vec<String>,
     scriptlets: Vec<crate::scriptlets::ScriptletRule>,
     report: CosmeticReport,
@@ -209,19 +195,21 @@ pub struct CosmeticPolicy {
 
 /// What pages look selectors up in.
 struct Styles {
+    /// The generic-hide controls, and the few general selectors no plain
+    /// class or id leads to.
     selective: Engine,
-    generic_index: Arc<str>,
-    generic_index_digest: zephium_core::blocker::ContentRuleDigest,
+    generic: bool,
+    generic_digest: zephium_core::blocker::ContentRuleDigest,
     fallback_generic: BTreeSet<String>,
-    scoped: ScopedRules,
+    index: Index,
 }
 
 /// Validated rules not yet built into [`Styles`], with the positions of the
 /// generic ones.
 struct StyleInput {
-    rules: Vec<Rule>,
+    rules: Rules,
     controls: Vec<String>,
-    generic: Vec<usize>,
+    generic: Vec<u32>,
 }
 
 // Retain no policy by ourselves. Native profiles own the live public policy;
@@ -304,11 +292,12 @@ impl CosmeticPolicy {
     ) -> Result<Arc<Self>, CosmeticError> {
         let mut data = Data {
             version: DATA_VERSION,
-            rules: Vec::new(),
+            rules: Rules::default(),
             controls: Vec::new(),
             scriptlets: Vec::new(),
             report: CosmeticReport::default(),
         };
+        let mut rules: Vec<Rule> = Vec::new();
         let mut missing_replacements = BTreeSet::new();
         let mut bytes = 0usize;
         let mut lines = 0usize;
@@ -386,9 +375,9 @@ impl CosmeticPolicy {
                         if predicates > MAX_SCOPE_PREDICATES {
                             return Err(CosmeticError::ResourceLimit);
                         }
-                        data.rules.push(rule);
+                        rules.push(rule);
                         data.report.accepted += 1;
-                        if data.rules.len() > MAX_RULES {
+                        if rules.len() > MAX_RULES {
                             return Err(CosmeticError::ResourceLimit);
                         }
                     }
@@ -415,10 +404,10 @@ impl CosmeticPolicy {
                 }
             }
         }
-        data.rules
-            .retain(|rule| !rule.exception || !missing_replacements.contains(rule));
-        data.rules.sort();
-        data.rules.dedup();
+        rules.retain(|rule| !rule.exception || !missing_replacements.contains(rule));
+        rules.sort();
+        rules.dedup();
+        data.rules = Rules::from_sorted(rules).ok_or(CosmeticError::ResourceLimit)?;
         data.controls.sort();
         data.controls.dedup();
         data.report.dropped_player_markers =
@@ -519,7 +508,7 @@ impl CosmeticPolicy {
             || data.report.rejected > 500_000
             || data.controls.len() > data.report.generic_controls
             || data.report.generic_controls > MAX_CONTROLS
-            || data.rules.windows(2).any(|pair| pair[0] >= pair[1])
+            || !data.rules.strictly_ordered()
             || data.controls.windows(2).any(|pair| pair[0] >= pair[1])
         {
             return Err(CosmeticError::InvalidPolicy);
@@ -533,17 +522,17 @@ impl CosmeticPolicy {
         Ok(())
     }
 
-    fn validate_styles(data: &Data) -> Result<Vec<usize>, CosmeticError> {
+    fn validate_styles(data: &Data) -> Result<Vec<u32>, CosmeticError> {
         let mut generic = Vec::new();
         let mut predicates = 0usize;
         for (index, rule) in data.rules.iter().enumerate() {
             if crate::priority::preparation_cancelled() {
                 return Err(CosmeticError::Cancelled);
             }
-            validate_selector(&rule.selector)?;
+            validate_selector(rule.selector)?;
             if rule.action.is_some() && rule.include.is_empty()
-                || matches!(&rule.action, Some(Action::Filter(f)) if !f.valid())
-                || matches!(&rule.action,Some(Action::Style(s)) if !valid_style(s))
+                || matches!(rule.action, Some(Action::Filter(f)) if !f.valid())
+                || matches!(rule.action, Some(Action::Style(s)) if !valid_style(s))
             {
                 return Err(CosmeticError::InvalidPolicy);
             }
@@ -554,10 +543,12 @@ impl CosmeticPolicy {
             if predicates > MAX_SCOPE_PREDICATES {
                 return Err(CosmeticError::ResourceLimit);
             }
-            for list in [&rule.include, &rule.exclude] {
+            for list in [rule.include, rule.exclude] {
                 if list.len() > MAX_SCOPE_DOMAINS
-                    || list.windows(2).any(|p| p[0] >= p[1])
-                    || list.iter().any(|d| normalize_domain(d).as_ref() != Some(d))
+                    || !list.strictly_ordered()
+                    || list
+                        .iter()
+                        .any(|d| normalize_domain(d).as_deref() != Some(d))
                 {
                     return Err(CosmeticError::InvalidPolicy);
                 }
@@ -566,7 +557,7 @@ impl CosmeticPolicy {
                 return Err(CosmeticError::InvalidPolicy);
             }
             if rule.include.is_empty() && rule.exclude.is_empty() {
-                generic.push(index);
+                generic.push(index as u32);
             }
         }
         for control in &data.controls {
@@ -621,7 +612,7 @@ impl CosmeticPolicy {
 
     fn finish(
         data: Data,
-        generic: Vec<usize>,
+        generic: Vec<u32>,
         scriptlets: Option<crate::scriptlets::Program>,
         fingerprint: [u8; 32],
         encoded: Option<Vec<u8>>,
@@ -655,8 +646,14 @@ fn build_styles(input: StyleInput) -> Result<Styles, CosmeticError> {
     // adblock-rust owns generic classification and generic-hide controls.
     let mut selected_filters = FilterSet::new(false);
     let mut selected_lines = Vec::new();
-    for &i in &generic {
-        selected_lines.push(format!("##{}", rules[i].selector));
+    let mut fallback_generic = BTreeSet::new();
+    for selector in generic.iter().map(|i| rules.get(*i as usize).selector) {
+        if plain_key(selector).is_none() {
+            selected_lines.push(format!("##{selector}"));
+            if selector.starts_with(['.', '#']) {
+                fallback_generic.insert(selector.to_owned());
+            }
+        }
     }
     for control in &controls {
         let (pattern, modifiers) = control
@@ -682,76 +679,39 @@ fn build_styles(input: StyleInput) -> Result<Styles, CosmeticError> {
             max_filter_checks_per_request: 256,
         })
         .map_err(|_| CosmeticError::ResourceLimit)?;
-    let mut keys = BTreeSet::new();
-    let mut fallback_generic = Vec::new();
-    for &i in &generic {
-        let selector = &rules[i].selector;
-        let prefix = selector.as_bytes().first().copied();
-        if !matches!(prefix, Some(b'.' | b'#')) {
-            continue;
-        }
-        let key: String = selector
-            .chars()
-            .skip(1)
-            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-            .collect();
-        // Escaped/non-ASCII keys stay in the small unconditional group.
-        let end = key.len() + 1;
-        if key.is_empty()
-            || selector[end..].starts_with('\\')
-            || selector[end..]
-                .chars()
-                .next()
-                .is_some_and(|c| !c.is_ascii())
-        {
-            fallback_generic.push(selector.clone());
-        } else {
-            keys.insert(format!("{}{key}", prefix.unwrap() as char));
-        }
-    }
-    let empty = std::collections::HashSet::new();
-    let mut index = Vec::new();
-    for key in keys {
-        let mut selectors = if let Some(name) = key.strip_prefix('.') {
-            selective.hidden_class_id_selectors(
-                std::iter::once(name),
-                std::iter::empty::<&str>(),
-                &empty,
-            )
-        } else {
-            selective.hidden_class_id_selectors(
-                std::iter::empty::<&str>(),
-                std::iter::once(key.strip_prefix('#').ok_or(CosmeticError::InvalidPolicy)?),
-                &empty,
-            )
-        };
-        selectors.sort();
-        selectors.dedup();
-        if !selectors.is_empty() {
-            index.push((key, selectors));
-        }
-    }
-    let generic_index: Arc<str> = serde_json::to_string(&index)
-        .map_err(|_| CosmeticError::InvalidPolicy)?
-        .into();
-    if generic_index.len() > MAX_STYLESHEET_BYTES {
+    let index = Index::new(rules, generic);
+    let mut table = Measured::default();
+    serde_json::to_writer(&mut table, &index.table()).map_err(|_| CosmeticError::InvalidPolicy)?;
+    if table.bytes > MAX_STYLESHEET_BYTES {
         return Err(CosmeticError::ResourceLimit);
-    }
-    let mut scoped = ScopedRules::default();
-    for rule in rules {
-        if !rule.include.is_empty() || !rule.exclude.is_empty() {
-            scoped.insert(rule);
-        }
     }
     Ok(Styles {
         selective,
-        generic_index_digest: zephium_core::blocker::ContentRuleDigest::from_bytes(Sha256::digest(
-            generic_index.as_bytes(),
-        )),
-        generic_index,
-        fallback_generic: fallback_generic.into_iter().collect(),
-        scoped,
+        generic: index.has_generic(),
+        generic_digest: zephium_core::blocker::ContentRuleDigest::from_bytes(
+            table.digest.finalize(),
+        ),
+        fallback_generic,
+        index,
     })
+}
+
+/// Measures and names what is written, without holding it.
+#[derive(Default)]
+struct Measured {
+    digest: Sha256,
+    bytes: usize,
+}
+
+impl std::io::Write for Measured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.digest.update(bytes);
+        self.bytes += bytes.len();
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn style_failure(error: CosmeticError) -> zephium_core::blocker::DocumentStyleFailure {
@@ -796,16 +756,21 @@ impl zephium_core::blocker::DocumentStyleProvider for CosmeticPolicy {
             return Ok(Vec::new());
         }
         let host = parsed.host_str().ok_or(Failure::InvalidDocument)?;
-        let exceptions = styles
-            .scoped
-            .matching(host, false)
+        let exceptions = matching(&styles.index, host, false)
             .filter(|r| r.exception && r.action.is_none())
-            .map(|r| r.selector.clone())
+            .map(|r| r.selector.to_owned())
             .collect();
         let mut matched = styles.selective.hidden_class_id_selectors(
             tokens.iter().filter_map(|token| token.strip_prefix('.')),
             tokens.iter().filter_map(|token| token.strip_prefix('#')),
             &exceptions,
+        );
+        matched.extend(
+            tokens
+                .iter()
+                .flat_map(|token| styles.index.generic(token))
+                .filter(|selector| !exceptions.contains(*selector))
+                .map(str::to_owned),
         );
         matched.sort();
         matched.dedup();
@@ -839,20 +804,20 @@ impl zephium_core::blocker::DocumentStyleProvider for CosmeticPolicy {
 
         let mut actions = BTreeSet::new();
         let mut cancelled = BTreeSet::new();
-        for rule in styles.scoped.matching(host, !resources.generichide) {
-            if let Some(action) = &rule.action {
+        for rule in matching(&styles.index, host, !resources.generichide) {
+            if let Some(action) = rule.action {
                 let set = if rule.exception {
                     &mut cancelled
                 } else {
                     &mut actions
                 };
-                set.insert((rule.selector.as_str(), action));
+                set.insert((rule.selector, action));
                 continue;
             }
             if rule.exception {
-                exceptions.insert(rule.selector.as_str());
+                exceptions.insert(rule.selector);
             } else {
-                selectors.insert(rule.selector.clone());
+                selectors.insert(rule.selector.to_owned());
             }
         }
         selectors.retain(|sel| !exceptions.contains(sel.as_str()));
@@ -909,16 +874,12 @@ impl zephium_core::blocker::DocumentStyleProvider for CosmeticPolicy {
         Ok(DocumentStylePlan {
             actions: actions.into(),
             css: css.into(),
-            generic_index: if resources.generichide {
-                Arc::from("[]")
+            generic: styles.generic && !resources.generichide,
+            generic_digest: if resources.generichide {
+                // The same identity as pause.
+                zephium_core::blocker::DocumentStylePlan::empty().generic_digest
             } else {
-                styles.generic_index.clone()
-            },
-            generic_index_digest: if resources.generichide {
-                // This constant-sized empty index is the same identity as pause.
-                zephium_core::blocker::DocumentStylePlan::empty().generic_index_digest
-            } else {
-                styles.generic_index_digest
+                styles.generic_digest
             },
             exceptions: serde_json::to_string(&exceptions)
                 .map_err(|_| DocumentStyleFailure::Unavailable)?
@@ -948,29 +909,23 @@ impl<'a> CosmeticDecoder<'a> {
         }
         let data = CosmeticPolicy::parse(&bytes)?;
         CosmeticPolicy::check_structure(&data)?;
-        #[cfg(all(windows, feature = "measure"))]
-        crate::cache::decode_step("structure");
         Ok(Self { data, bytes })
     }
 
     pub(crate) fn program(&self) -> Option<Option<crate::scriptlets::Program>> {
         let program = crate::scriptlets::build(&self.data.scriptlets).ok()?;
-        #[cfg(all(windows, feature = "measure"))]
-        crate::cache::decode_step("program");
         Some(program)
     }
 
-    pub(crate) fn selectors(&self) -> Option<Vec<usize>> {
+    pub(crate) fn selectors(&self) -> Option<Vec<u32>> {
         let generic = CosmeticPolicy::validate_styles(&self.data).ok()?;
-        #[cfg(all(windows, feature = "measure"))]
-        crate::cache::decode_step("selectors");
         Some(generic)
     }
 
     pub(crate) fn finish(
         self,
         program: Option<crate::scriptlets::Program>,
-        generic: Vec<usize>,
+        generic: Vec<u32>,
         target: crate::CompileTarget,
     ) -> Result<PreparedCosmetics, CosmeticError> {
         let fingerprint = Sha256::digest(&self.bytes);
@@ -1349,16 +1304,15 @@ msn.com##.ordinary"#,
             url: &str,
         ) -> Result<Arc<str>, zephium_core::blocker::DocumentStyleFailure> {
             let plan = self.document_plan(url)?;
-            let entries: Vec<(String, Vec<String>)> =
-                serde_json::from_str(&plan.generic_index).unwrap();
+            let general: BTreeSet<&str> = if plan.generic {
+                self.styles().unwrap().index.generic_selectors().collect()
+            } else {
+                BTreeSet::new()
+            };
             let exceptions: BTreeSet<String> = serde_json::from_str(&plan.exceptions).unwrap();
             let mut css = plan.css.to_string();
-            for selector in entries
-                .into_iter()
-                .flat_map(|(_, v)| v)
-                .collect::<BTreeSet<_>>()
-            {
-                if !exceptions.contains(&selector) {
+            for selector in general {
+                if !exceptions.contains(selector) {
                     css.push_str(&format!("{selector}{{display:none!important}}\n"));
                 }
             }
@@ -1543,9 +1497,20 @@ msn.com##.ordinary"#,
                 .as_ref(),
             ""
         );
-        let mut data: Data = serde_json::from_slice(&bytes).unwrap();
-        data.rules[0].selector = ".ad{}body{color:red}".into();
-        assert!(CosmeticPolicy::decode(&serde_json::to_vec(&data).unwrap()).is_err());
+        let text = String::from_utf8(bytes).unwrap();
+        for (from, to) in [
+            (r#"".ad""#, r#"".ad{}body{color:red}""#),
+            // The same rules, not as they are written.
+            (r#"".ad""#, r#""\u002ead""#),
+            (r#""include":[]"#, r#""action":null,"include":[]"#),
+        ] {
+            assert!(text.contains(from));
+            let changed = text.replace(from, to);
+            assert!(
+                CosmeticPolicy::decode(changed.as_bytes()).is_err(),
+                "{changed}"
+            );
+        }
     }
 
     #[test]
@@ -1635,11 +1600,11 @@ msn.com##.ordinary"#,
     }
 
     #[test]
-    fn unrelated_documents_share_the_generic_lookup_allocation() {
+    fn unrelated_documents_share_one_identity() {
         let policy = CosmeticPolicy::compile(["##.ad\nexample.com#@#.ad"]).unwrap();
         let first = policy.document_plan("https://first.invalid/").unwrap();
         let second = policy.document_plan("https://second.invalid/").unwrap();
-        assert!(Arc::ptr_eq(&first.generic_index, &second.generic_index));
+        assert!(first.generic && second.generic);
         assert_eq!(first.fingerprint(), second.fingerprint());
         assert_ne!(
             first.fingerprint(),
@@ -1718,7 +1683,7 @@ msn.com##.ordinary"#,
         assert!(plan.css.contains(".specific{"));
         assert!(plan.exceptions.contains(".ad"));
         let quiet = policy.document_plan("https://quiet.example/").unwrap();
-        assert_eq!(quiet.generic_index.as_ref(), "[]");
+        assert!(!quiet.generic);
         assert!(quiet.css.contains(".specific{"));
     }
     #[test]

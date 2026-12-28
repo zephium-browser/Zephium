@@ -317,6 +317,7 @@ impl DayLayer {
                 .text_ellipsis()
                 .child(words.clone())
         };
+        let told = need.told();
         let answers = need.answers.iter().enumerate().rev();
         let answers = answers.map(|(j, (name, kind, act))| {
             let (shell, act) = (self.shell.clone(), act.clone());
@@ -333,9 +334,9 @@ impl DayLayer {
             .child(lead)
             .child(div().h(near.of(space::s6())))
             .child(words(&need.asks, text::title(), look.ink.primary))
-            .when(!need.means.is_empty(), |el| {
+            .when(!told.is_empty(), |el| {
                 el.child(div().h(near.of(space::s4()))).child(words(
-                    &need.means,
+                    &told,
                     text::body(),
                     look.ink.secondary,
                 ))

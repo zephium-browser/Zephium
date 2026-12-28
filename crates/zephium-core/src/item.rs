@@ -100,6 +100,15 @@ fn names_site(text: &str, site: &[u8]) -> bool {
             plain.map(|c| c.to_ascii_lowercase() as u8).collect()
         })
         .collect();
+    // "The Rust Programming Language" on rust-lang: each part begins a word.
+    let mut after = words.iter();
+    if words.len() <= 6
+        && site
+            .split(|c| *c == b'-')
+            .all(|part| part.len() > 2 && after.any(|word| word.starts_with(part)))
+    {
+        return words.len() > 1 || words[0].len() == site.len();
+    }
     let site: Vec<u8> = site.iter().filter(|c| **c != b'-').copied().collect();
     match &words[..] {
         [] => false,
@@ -126,6 +135,11 @@ fn a_title_loses_the_name_of_its_site() {
             "What to see – The New York Times",
             "www.nytimes.com",
             "What to see",
+        ),
+        (
+            "What Is Ownership? - The Rust Programming Language",
+            "doc.rust-lang.org",
+            "What Is Ownership?",
         ),
         ("Sofas | IKEA Deutschland", "www.ikea.com", "Sofas"),
         ("Rain later - BBC Weather", "www.bbc.co.uk", "Rain later"),

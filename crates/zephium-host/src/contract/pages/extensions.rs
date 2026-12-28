@@ -423,6 +423,7 @@ impl MainThread {
         let title = zephium_core::item::sanitize_page_title(title);
         let loading = state.is_some_and(|s| s.loading);
         let audible = state.is_some_and(|s| s.audible);
+        let muted = state.is_some_and(|s| s.muted);
         let item = match live {
             Some(p) => p.item,
             None => self.core.rest(id),
@@ -437,7 +438,7 @@ impl MainThread {
             pinned,
         )
         .ok()
-        .map(|t| t.with_audio(false, audible))
+        .map(|t| t.with_audio(muted, audible))
     }
 
     /// The page an extension names, asleep or awake.
@@ -657,14 +658,7 @@ impl MainThread {
     ) {
         use ExtensionBrowserRequestAction::*;
         use ExtensionBrowserRequestRejection as No;
-        let refuse = |no| {
-            let _ = self.engine.settle_extension_browser_request(
-                self.core.profile(),
-                id,
-                ExtensionBrowserRequestSettlement::Rejected(no),
-                None,
-            );
-        };
+        let refuse = |no| self.refuse_extension(id, no);
         if !self.core.sees_extensions() {
             return refuse(No::InvalidScope);
         }
@@ -674,6 +668,18 @@ impl MainThread {
                     .extension_card(*tab)
                     .is_some_and(|c| self.navigate(c, url));
             return self.answer_extension(id, ok);
+        }
+        if let SetTabMuted { tab, muted } = action {
+            let page = self.extension_card(*tab);
+            let awake = |c: &CardId| self.pages.get(c).is_some_and(|p| !p.state.gone);
+            return match page {
+                None => refuse(No::InvalidScope),
+                Some(c) if !awake(&c) => refuse(No::TabDiscarded),
+                Some(c) if self.mute(c, *muted) == NativeDispatch::Scheduled => {
+                    self.answer_extension(id, true)
+                }
+                Some(_) => self.refuse_extension(id, No::NativeAdmissionFailed),
+            };
         }
         let card = |tab: ItemId| self.extension_card(tab).ok_or(No::InvalidScope);
         // A page asleep stays asleep; only the person or a new address wakes it.
@@ -787,11 +793,9 @@ impl MainThread {
             ReloadTab { tab } => native(*tab, &|| sent(self.engine.reload(*tab))),
             GoBack { tab } => native(*tab, &|| sent(self.engine.go_back(*tab))),
             GoForward { tab } => native(*tab, &|| sent(self.engine.go_forward(*tab))),
-            SetTabMuted { tab, muted } => {
-                native(*tab, &|| sent(self.engine.set_muted(*tab, *muted)))
-            }
             // An extension cannot open an empty page: there is no such page here.
-            SetTabZoom { .. }
+            SetTabMuted { .. }
+            | SetTabZoom { .. }
             | CloseTabIfPristine { .. }
             | CreateTab { .. }
             | LoadTabUrl { .. } => Err(No::Unsupported),
@@ -800,6 +804,17 @@ impl MainThread {
             Ok(()) => self.answer_extension(id, true),
             Err(no) => refuse(no),
         }
+    }
+
+    fn refuse_extension(
+        &self,
+        id: ExtensionBrowserRequestId,
+        why: ExtensionBrowserRequestRejection,
+    ) {
+        let reply = ExtensionBrowserRequestSettlement::Rejected(why);
+        let _ = self
+            .engine
+            .settle_extension_browser_request(self.core.profile(), id, reply, None);
     }
 
     pub fn answer_extension(&self, request: ExtensionBrowserRequestId, done: bool) {

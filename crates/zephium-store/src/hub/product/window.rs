@@ -4,6 +4,7 @@ use zephium_core::resources::{DocumentNode, NoteDocument, ResourceContent, Resou
 
 /// Window edits share the product transaction, revision and change feed.
 pub enum CanvasEdit {
+    Document(LocalPdf, (i32, i32), Option<CardId>),
     FileNote(ResourceId, String, bool),
     Planner(PlannerEdit),
     Drive(Drive),
@@ -66,7 +67,11 @@ pub enum CanvasEdit {
     Reopen(CardId, Revision),
     Remove(Vec<CardId>),
     RemovePrivate(Vec<CardId>),
+    Grow(CardId, u16),
     Place(Vec<(CardId, Bounds)>),
+    /// Pages of other workspaces of this space move here, in one step. A
+    /// workspace without a name takes this one.
+    TakeIn(Vec<(WorkspaceId, CardId)>, String),
     Undo,
     BringBack(Vec<CardId>),
     Leave,
@@ -132,6 +137,7 @@ impl CanvasEdit {
             Self::OrderSpace(..)
                 | Self::RestoreSpace(_)
                 | Self::Undo
+                | Self::TakeIn(..)
                 | Self::BringBack(_)
                 | Self::App(_)
                 | Self::ReorderRows(..)
@@ -258,6 +264,11 @@ pub(super) enum Step {
     },
     WorkspaceOrder(WorkspaceId, usize),
     Transfer(WorkspaceId, Vec<CardId>),
+    TakenIn {
+        from: Vec<(WorkspaceId, Vec<CardId>)>,
+        /// The name it had, and the one it got with them.
+        name: [String; 2],
+    },
     MadeApp(ResourceId, CardId),
     KeptAnswer(CardId, bool),
     Orders(Vec<(CardId, Option<CardId>)>),
@@ -342,6 +353,21 @@ impl Edit<'_> {
                 self.move_cards(ids, Destination::Existing(w), Some(revision))?;
                 self.scope = source;
             }
+            Step::TakenIn { from, name } => {
+                limit(from.len() <= MAX_SELECTION)?;
+                for (src, ids) in from {
+                    limit(ids.len() <= MAX_SELECTION)?;
+                    canvas::workspace(db, src, Some(self.scope.space))?;
+                    self.move_cards(ids, Destination::Existing(src), Some(revision))?;
+                }
+                // A name written since then stays.
+                let [before, taken] = name;
+                db.execute(
+                    "UPDATE workspaces SET name=?2 WHERE id=?1 AND name=?3",
+                    params![w.to_string(), before, taken],
+                )?;
+                self.workspace = Some(w);
+            }
             Step::MadeApp(app, card) => self.undo_app(w, app, card)?,
             Step::KeptAnswer(card, kept) => self.keep_answer(w, card, kept, false)?,
             Step::Orders(rows) => {
@@ -361,6 +387,18 @@ impl Edit<'_> {
             Step::Moved(moves) => {
                 limit(moves.len() <= MAX_SELECTION)?;
                 for (id, bounds, by, expected) in moves.into_iter().rev() {
+                    // One that grew since keeps its height.
+                    let now = canvas::card(db, w, id)?.ok_or(DbError::QueryReturnedNoRows)?;
+                    let now = now.bounds;
+                    let grown = now.height > expected.height;
+                    let expected = Bounds {
+                        height: if grown { now.height } else { expected.height },
+                        ..expected
+                    };
+                    let bounds = Bounds {
+                        height: if grown { now.height } else { bounds.height },
+                        ..bounds
+                    };
                     require(bounds.valid())?;
                     found(
                         db.execute(
@@ -388,6 +426,68 @@ impl Edit<'_> {
         Ok(())
     }
 
+    fn take_in(
+        &mut self,
+        w: WorkspaceId,
+        cards: Vec<(WorkspaceId, CardId)>,
+        name: String,
+    ) -> Result<()> {
+        let db = self.db;
+        let space = self.scope.space;
+        require(!cards.is_empty() && text(&name, 1024))?;
+        limit(cards.len() <= MAX_SELECTION)?;
+        let mut from: Vec<(WorkspaceId, Vec<CardId>)> = Vec::new();
+        for &(src, id) in &cards {
+            canvas::workspace(db, src, Some(space))?;
+            // One opened by an agent is still the agent's to look at.
+            found(
+                db.prepare_cached(
+                    "SELECT 1 FROM placements p JOIN cards c ON c.id=p.card
+                    JOIN pages a ON a.id=c.kind ->> '$.Page'
+                    WHERE p.workspace=?1 AND p.card=?2 AND p.removed=0 AND a.anonymous=0",
+                )?
+                .exists(params![src.to_string(), id.to_string()])?,
+            )?;
+            match from.iter_mut().find(|(at, _)| *at == src) {
+                Some((_, ids)) => ids.push(id),
+                None => from.push((src, vec![id])),
+            }
+        }
+        let before = canvas::workspace(db, w, Some(space))?.name;
+        if !name.trim().is_empty() {
+            home::suggest(db, w, &name)?;
+        }
+        let corner = canvas::corner(db, w, GroupId::generate())?;
+        let mut rows = canvas::Rows::new(corner, cards.len());
+        for (src, ids) in &from {
+            self.scope.workspace = Some(*src);
+            self.move_cards(ids.clone(), Destination::Existing(w), None)?;
+        }
+        self.scope.workspace = Some(w);
+        // They lie beside each other, and each can be moved alone.
+        for (_, id) in cards {
+            let group = GroupId::generate();
+            canvas::group(db, w, group, "")?;
+            db.execute(
+                "UPDATE placements SET grouping=?3,bounds=?4 WHERE workspace=?1 AND card=?2",
+                params![
+                    w.to_string(),
+                    id.to_string(),
+                    group.to_string(),
+                    json(&rows.next(canvas::PAGE))?
+                ],
+            )?;
+        }
+        let taken = canvas::workspace(db, w, Some(space))?.name;
+        self.remember(
+            w,
+            Step::TakenIn {
+                from,
+                name: [before, taken],
+            },
+        )
+    }
+
     pub(super) fn record_window_edit(&mut self, edit: CanvasEdit) -> Result<()> {
         let opened = matches!(
             edit,
@@ -398,6 +498,7 @@ impl Edit<'_> {
                 | CanvasEdit::Note { note: None, .. }
                 | CanvasEdit::DropText(..)
                 | CanvasEdit::Media { .. }
+                | CanvasEdit::Document(_, _, None)
         );
         let moved = match &edit {
             CanvasEdit::Intent(Intent::Move { cards, .. }) => {
@@ -659,7 +760,9 @@ impl Edit<'_> {
                 Ok(())
             }
             CanvasEdit::BrowseChild { parent, url, title } => {
-                found(db.prepare_cached("SELECT 1 FROM cards c JOIN pages p ON p.id=c.kind ->> '$.Page' WHERE c.id=?1 AND p.anonymous=0")?.exists([parent.to_string()])?)?;
+                // A document is never visited, so it stays anonymous; the engine
+                // reports only a person's click on one of its web links.
+                found(db.prepare_cached("SELECT 1 FROM cards c JOIN pages p ON p.id=c.kind ->> '$.Page' WHERE c.id=?1 AND (p.anonymous=0 OR p.local_pdf IS NOT NULL)")?.exists([parent.to_string()])?)?;
                 self.open(Open::Page { url, title }, Origin::Card(parent))?;
                 let Some(Change::Card(_, id)) = self.changes.first() else {
                     return Err(DbError::InvalidQuery);
@@ -729,6 +832,24 @@ impl Edit<'_> {
                 }
                 self.remember(w, Step::Moved(before))
             }
+            // Only taller, and wherever it is by now: written in, a note takes
+            // the room it needs.
+            CanvasEdit::Grow(card, height) => {
+                let old = canvas::card(db, w, card)?.ok_or(DbError::QueryReturnedNoRows)?;
+                require(matches!(old.kind, CardKind::Note(_)))?;
+                let bounds = Bounds {
+                    height: height.max(old.bounds.height),
+                    ..old.bounds
+                };
+                require(bounds.valid())?;
+                db.execute(
+                    "UPDATE placements SET bounds=?3,changed=?4 WHERE workspace=?1 AND card=?2",
+                    params![w.to_string(), card.to_string(), json(&bounds)?, self.next],
+                )?;
+                self.changes.push(Change::Card(w, card));
+                self.touch(w)
+            }
+            CanvasEdit::TakeIn(cards, name) => self.take_in(w, cards, name),
             CanvasEdit::Undo => self.undo(w, None),
             CanvasEdit::BringBack(ids) => {
                 let step = json(&Step::Removed(ids))?;
@@ -867,6 +988,52 @@ impl Edit<'_> {
                     self.note(w, None, text, Some(bounds), Origin::Field)
                 }
             }
+            CanvasEdit::Document(document, (x, y), replace) => {
+                let name = document
+                    .path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or(DbError::InvalidQuery)?;
+                require(document.path.is_absolute() && bounded(name, 4096))?;
+                let id = if let Some(id) = replace {
+                    require(canvas::card(db, w, id)?.is_some())?;
+                    id
+                } else {
+                    let (width, height) = canvas::PAGE;
+                    let bounds = Bounds {
+                        x: x.saturating_sub(i32::from(width) / 2),
+                        y: y.saturating_sub(i32::from(height) / 2),
+                        width,
+                        height,
+                    };
+                    self.open(
+                        Open::Batch(vec![(
+                            Open::Page {
+                                url: "about:blank".into(),
+                                title: name.into(),
+                            },
+                            Some(bounds),
+                        )]),
+                        Origin::External,
+                    )?;
+                    self.changes
+                        .iter()
+                        .find_map(|change| match change {
+                            Change::Card(_, id) => Some(*id),
+                            _ => None,
+                        })
+                        .ok_or(DbError::InvalidQuery)?
+                };
+                found(db.execute("UPDATE pages SET local_pdf=?2,title=?3 WHERE id=(SELECT kind ->> '$.Page' FROM cards WHERE id=?1) AND (local_pdf IS NOT NULL OR ?4)",params![id.to_string(),json(&document)?,name,replace.is_none()])?==1)?;
+                if replace.is_some() {
+                    db.execute(
+                        "UPDATE cards SET title=?2 WHERE id=?1",
+                        params![id.to_string(), name],
+                    )?;
+                    self.refresh(id)?;
+                }
+                Ok(())
+            }
             CanvasEdit::Media {
                 name,
                 bytes,
@@ -928,6 +1095,12 @@ impl Edit<'_> {
             .chars()
             .take(100)
             .collect::<String>();
+        // One with only the sign of a heading is not written yet.
+        let title = if title.is_empty() {
+            "Note".into()
+        } else {
+            title
+        };
         let lines = body
             .lines()
             .filter(|line| !line.trim().is_empty())

@@ -91,7 +91,7 @@ pub enum ConfigReply {
 }
 
 /// What a private picture fetch answered.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum AvatarReply {
     Fresh {
         bytes: Vec<u8>,
@@ -99,6 +99,30 @@ pub enum AvatarReply {
     },
     /// 304: the bytes held are still the account's picture.
     Unchanged,
+}
+
+impl std::fmt::Debug for AvatarReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Fresh { .. } => "Fresh([redacted])",
+            Self::Unchanged => "Unchanged",
+        })
+    }
+}
+
+static PROXY: std::sync::OnceLock<reqwest::Proxy> = std::sync::OnceLock::new();
+
+/// The app sets the way account requests leave this computer.
+pub fn use_proxy(proxy: reqwest::Proxy) {
+    let _ = PROXY.set(proxy);
+}
+
+fn client_builder() -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder();
+    match PROXY.get() {
+        Some(proxy) => builder.proxy(proxy.clone()),
+        None => builder,
+    }
 }
 
 pub struct Client {
@@ -114,7 +138,7 @@ struct Payload {
 
 impl Client {
     pub fn new(origin: Origin) -> Result<Self, AccountError> {
-        let http = reqwest::Client::builder()
+        let http = client_builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(TIMEOUT)
@@ -1021,6 +1045,16 @@ mod tests {
                 Err(AccountError::AvatarUnsupported)
             );
         }
+    }
+
+    #[test]
+    fn avatar_debug_omits_the_picture_and_its_etag() {
+        let reply = AvatarReply::Fresh {
+            bytes: b"RIFF\0\0\0\0WEBPVP8 ".to_vec(),
+            etag: Some("\"private-picture\"".into()),
+        };
+        assert_eq!(format!("{reply:?}"), "Fresh([redacted])");
+        assert_eq!(format!("{reply:#?}"), "Fresh([redacted])");
     }
 
     #[test]

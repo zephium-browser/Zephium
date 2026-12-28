@@ -62,7 +62,7 @@ pub struct Feeds {
     pub bookmarks: Feed<owner::State<crate::bookmarks::BookmarkList>>,
     pub profiles: Feed<owner::State<crate::profiles::ProfilesView>>,
     pub bringing: Feed<crate::migration::MigrationState>,
-    pub memory: Feed<owner::State<crate::memory::Memory>>,
+    pub memory: Feed<owner::State<crate::memory::Mind>>,
 
     pub runs: Feed<RunsView>,
     pub searches: crate::cards::SearchFeed,
@@ -122,6 +122,8 @@ pub struct ShownWorkspace {
 #[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceRow {
     pub site: Option<String>,
+    /// What its first pages are called.
+    pub pages: Vec<Arc<str>>,
     pub opened_ms: Option<i64>,
     pub hint: Option<Arc<str>>,
     pub id: WorkspaceId,
@@ -134,6 +136,7 @@ impl From<&Workspace> for WorkspaceRow {
     fn from(w: &Workspace) -> Self {
         Self {
             site: w.site.clone(),
+            pages: w.pages.clone(),
             opened_ms: w.opened_ms,
             id: w.id,
             space: w.space,
@@ -159,6 +162,10 @@ pub struct Attention {
 
 #[derive(Clone)]
 pub struct CanvasView {
+    pub documents: Arc<BTreeMap<CardId, Arc<zephium_core::product::LocalPdf>>>,
+    /// Cards that went to another workspace while this one was open. Their
+    /// pages live on there.
+    pub(crate) moved: Arc<BTreeMap<CardId, Scope>>,
     pub closed: Arc<[zephium_core::product::ClosedPage]>,
     pub revision: Revision,
     pub scope: Scope,
@@ -279,6 +286,11 @@ pub enum Ask {
     Draft(FieldPlace, String),
     Position(ItemId, String, PagePosition),
     Place(Vec<(CardId, Bounds)>),
+    /// A note takes the room its words need, which is no step to undo.
+    Grow(CardId, u16),
+    /// Pages of other workspaces move into the open one, which takes this
+    /// name if it has none.
+    TakeIn(Vec<(WorkspaceId, CardId)>, String),
     Background(String),
     Reopen(CardId, Revision),
     Remove(Vec<CardId>),
@@ -299,6 +311,7 @@ pub enum Ask {
     RestoreSpace(SpaceId, Revision),
     NewSpace(String),
     Media(String, Vec<u8>, (i32, i32)),
+    Document(std::path::PathBuf, (i32, i32), Option<CardId>),
     External(crate::launch::Target),
     Peek(WorkspaceId),
 }
@@ -306,9 +319,53 @@ pub enum Ask {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Ticket(u64);
 pub struct Asked {
+    on_close: Option<OnClose>,
     pub ticket: Ticket,
     pub settled: oneshot::Receiver<Outcome>,
 }
+
+#[derive(Clone, Copy)]
+enum OnClose {
+    Create,
+    Visit(CardId),
+    State(CardId, bool),
+    Plan,
+    Save,
+}
+
+impl Asked {
+    pub fn open_change(&self) -> Option<(CardId, bool)> {
+        match self.on_close {
+            Some(OnClose::State(id, open)) => Some((id, open)),
+            _ => None,
+        }
+    }
+
+    /// The shell knows whether a link from another card takes the front.
+    pub fn open_in_front(mut self, foreground: bool) -> Self {
+        self.on_close = Some(if foreground {
+            OnClose::Create
+        } else {
+            OnClose::Save
+        });
+        self
+    }
+
+    pub fn visiting(&self) -> Option<CardId> {
+        match self.on_close {
+            Some(OnClose::Visit(id)) => Some(id),
+            _ => None,
+        }
+    }
+}
+
+/// Task edits waiting on an earlier revision or on the start of their run.
+#[derive(Default)]
+pub struct FinalTasks {
+    pub waiting: Vec<(Revision, PlannerEdit)>,
+    pub starting: Option<(Ticket, ResourceId)>,
+}
+
 #[derive(Debug)]
 pub enum Outcome {
     Done(Done),
@@ -388,7 +445,7 @@ pub struct Frame {
     pub bookmarks: Arc<owner::State<crate::bookmarks::BookmarkList>>,
     pub profiles: Arc<owner::State<crate::profiles::ProfilesView>>,
     pub bringing: Arc<crate::migration::MigrationState>,
-    pub memory: Arc<owner::State<crate::memory::Memory>>,
+    pub memory: Arc<owner::State<crate::memory::Mind>>,
 
     pub(crate) window: zephium_core::ids::WindowId,
     pub runs: Arc<RunsView>,
@@ -407,6 +464,7 @@ impl Drop for Slot {
     }
 }
 pub struct Window {
+    sealed: bool,
     export_store: std::sync::Weak<zephium_store::SqliteStore>,
     downloaded: std::sync::Weak<crate::downloads::Library>,
     slot: u8,
@@ -440,37 +498,85 @@ impl Drop for Writer {
         }
     }
 }
+pub struct CloseResult {
+    pub clean: bool,
+    pub unsaved: Vec<ropey::Rope>,
+}
 impl Writer {
     /// Settle workspace edits and settings before native teardown. Position
     /// replies still need this queue until the pages have closed.
-    pub fn save_before_close(&self) -> impl Future<Output = bool> + use<> {
+    pub fn save_before_close(&self) -> impl Future<Output = CloseResult> + use<> {
         let queue = self.queue.clone();
         let recovery = self.recovery.clone();
         async move {
             let clean = queue.save().await;
-            if !clean && let Some(service) = recovery {
+            let mut unsaved = Vec::new();
+            if !clean {
                 // Keep both versions. The failed edit still prevents installation.
                 for (scope, text) in queue.rejected_notes() {
+                    let Some(service) = &recovery else {
+                        unsaved.push(text);
+                        continue;
+                    };
+                    let draft = text.clone();
                     let copy = zephium_product::Book::Draft(Box::new(move || {
                         zephium_core::notes::NoteCall::Create {
                             request_id: ResourceId::generate().to_string(),
-                            markdown: text.to_string(),
+                            markdown: draft.to_string(),
                         }
                     }));
-                    let _ = service.book(scope, copy).await;
+                    if !matches!(
+                        service.book(scope, copy).await,
+                        Ok(zephium_core::notes::NoteResponse::Applied { .. })
+                    ) {
+                        unsaved.push(text);
+                    }
                 }
             }
-            clean
+            CloseResult { clean, unsaved }
         }
     }
 
     pub async fn finish(mut self) -> bool {
         self.queue.close();
-        (&mut self.task).await.unwrap_or(false)
+        (&mut self.task).await.unwrap_or(false) && self.queue.clean()
     }
 }
 
 impl Window {
+    /// Take ownership before yielding. The writer publishes each receipt and
+    /// its projection under the same lock, so no further frame is needed.
+    pub fn finish_open(
+        &mut self,
+        requests: Vec<Asked>,
+        tasks: FinalTasks,
+    ) -> impl Future<Output = Result<Option<(Scope, CardId)>>> + use<> {
+        self.sealed = true;
+        self.queue.begin_drain();
+        let private_tasks = self.private && (!tasks.waiting.is_empty() || tasks.starting.is_some());
+        let queue = self.queue.clone();
+        let feeds = self.feeds.clone();
+        let scope = self.issued.canvas.scope;
+        async move {
+            if private_tasks {
+                queue.failed_save();
+                return Err(Error::Unavailable);
+            }
+            let save = queue.finish_edits(&feeds, scope, requests, tasks);
+            match tokio::time::timeout(crate::cards::SHUTDOWN_WORK / 2, save).await {
+                Ok(Ok(selection)) => Ok(selection),
+                _ => {
+                    queue.failed_save();
+                    Err(Error::Unavailable)
+                }
+            }
+        }
+    }
+
+    pub fn sealed(&self) -> bool {
+        self.sealed
+    }
+
     pub fn slot(&self) -> u8 {
         self.slot
     }
@@ -579,6 +685,12 @@ impl Window {
         self.submit(ask, Some(place))
     }
     fn submit(&self, ask: Ask, clear: Option<FieldPlace>) -> Asked {
+        // A retained callback has no capability to submit after hand-off.
+        // Surface a programming error as an unsuccessful close, even if it
+        // raced the save barrier. Never enqueue it behind the final state.
+        if self.sealed {
+            return self.queue.refuse_after_seal();
+        }
         let frame = &self.issued;
         let allowed = (!self.private
             || matches!(
@@ -604,6 +716,7 @@ impl Window {
                     | Ask::RenameRow(..)
                     | Ask::ReorderRow { .. }
                     | Ask::Place(_)
+                    | Ask::Grow(..)
                     | Ask::Remove(_)
                     | Ask::Undo
                     | Ask::BringBack(_)
@@ -657,6 +770,9 @@ impl Window {
     }
     fn unsaved_text(&self, note: ResourceId) -> Option<ropey::Rope> {
         self.queue.text(self.issued.canvas.scope, note)
+    }
+    pub fn read_clock(&self) -> crate::moments::Reading {
+        crate::moments::Reading::new(self.service.subscribe())
     }
     pub fn take_reminders(
         &self,
@@ -1005,6 +1121,51 @@ impl Positions {
             Ask::Position(page, url, at),
             None,
             allowed,
+        )
+    }
+}
+
+impl Window {
+    /// Resolve credentials off the UI thread, against this window's store.
+    /// Temporary windows never consult a signed-in profile.
+    pub fn live_voice(
+        &self,
+        control: Arc<crate::voice::Control>,
+    ) -> (
+        crate::voice::live::Session,
+        tokio::sync::mpsc::Receiver<crate::voice::live::Event>,
+    ) {
+        use crate::voice::live::{Failure, Service, Session};
+        use zephium_agentic::lead::keys;
+        let (private, temporary, store) = (self.private, self.temporary, self.export_store.clone());
+        Session::start(
+            async move {
+                if private {
+                    return Err(Failure::Service);
+                }
+                if temporary {
+                    runs::local_service().ok_or(Failure::Service)?;
+                    return Service::local(8787, &ResourceId::generate().to_string());
+                }
+                keys::read_before(
+                    tokio::time::Instant::now() + keys::KEY_READ_TIMEOUT,
+                    move || {
+                        let profile = store.upgrade().ok_or(Failure::Stopped)?;
+                        let hosted =
+                            crate::account::card_session(&profile).ok_or(Failure::Account)?;
+                        let token = hosted.session().bearer().map_err(|_| Failure::Account)?;
+                        Ok(Service::hosted(
+                            &hosted.base(),
+                            token.expose(),
+                            &ResourceId::generate().to_string(),
+                        )?
+                        .through(|host, port| Box::pin(zephium_public_fetch::connect(host, port))))
+                    },
+                )
+                .await
+                .map_err(|_| Failure::Account)?
+            },
+            control,
         )
     }
 }

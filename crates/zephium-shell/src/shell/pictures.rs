@@ -14,12 +14,17 @@ use super::*;
 use zephium_ui::Appearance;
 
 mod answers;
+mod bar;
+mod blank;
+mod devices;
+mod documents;
 mod evening;
 mod extensions;
 mod field;
 mod first;
 mod library;
 mod search;
+mod sessions;
 mod settings;
 mod tools;
 mod window;
@@ -29,13 +34,21 @@ type Play = fn(&mut Shots) -> anyhow::Result<()>;
 /// Each scene starts from an empty profile.
 const SCENES: &[(&str, Play)] = &[
     ("start", |s| s.take("")),
+    ("bar", bar::scenes),
+    ("documents", documents::scenes),
+    ("links-signs-one", |s| devices::capture(s, 1)),
+    ("links-signs-two", |s| devices::capture(s, 2)),
+    ("links-signs-five", |s| devices::capture(s, 5)),
+    ("links-profiles", devices::profiles),
     ("outside", |shots| {
         shots.bench.update(|s, _, cx| {
             s.stop_before(
                 Some(flow::StopView {
                     command: "".into(),
-                    step: "Research helper wants to press “Register”".into(),
-                    site: "example.org".into(),
+                    step: "Press “Notify me”?".into(),
+                    site: "x-kom.pl".into(),
+                    page: Some("Amazon Kindle Paperwhite 16GB".into()),
+                    why: Some("So you hear when the Paperwhite is back in stock".into()),
                     target: None,
                     kind: flow::Consequence::Irreversible,
                     always: None,
@@ -61,6 +74,7 @@ const SCENES: &[(&str, Play)] = &[
     ("bell", tools::bell),
     ("evening", evening::evening),
     ("morning", evening::morning),
+    ("names", evening::names),
     ("given", evening::given),
     ("library-history", library::history),
     ("library-downloads", library::downloads),
@@ -74,13 +88,19 @@ const SCENES: &[(&str, Play)] = &[
     ("arrival", search::arrival),
     ("both", search::both),
     ("several", search::several),
+    ("guided", search::guided),
     ("first", first::scenes),
+    ("upgrade", first::upgrade),
     ("faces", settings::faces),
     ("looks", settings::looks),
     ("moves", settings::moves),
     ("settings", settings::scenes),
+    ("passwords", settings::passwords),
+    ("everywhere", settings::everywhere),
+    ("blank", blank::scenes),
     ("window", window::scenes),
     ("extensions", extensions::scenes),
+    ("sessions", sessions::scenes),
     ("added", extensions::places),
 ];
 

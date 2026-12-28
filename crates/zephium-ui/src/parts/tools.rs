@@ -350,6 +350,7 @@ pub struct DoingRow {
     lead: AnyElement,
     end: Option<AnyElement>,
     press: Option<Handler>,
+    when: SharedString,
 }
 
 impl DoingRow {
@@ -366,7 +367,14 @@ impl DoingRow {
             lead: lead.into_any_element(),
             end: None,
             press: None,
+            when: SharedString::default(),
         }
+    }
+    /// When it was, said after its words to tell it from one that reads the
+    /// same.
+    pub fn when(mut self, when: SharedString) -> Self {
+        self.when = when;
+        self
     }
     pub fn end(mut self, end: impl IntoElement) -> Self {
         self.end = Some(end.into_any_element());
@@ -399,7 +407,10 @@ impl RenderOnce for DoingRow {
         let el = div()
             .id(self.id)
             .role(Role::Button)
-            .aria_label(format!("{}. {}", self.name, self.detail))
+            .aria_label(match self.when.is_empty() {
+                true => format!("{}. {}", self.name, self.detail),
+                false => format!("{}. {}. {}", self.name, self.detail, self.when),
+            })
             .relative()
             .flex()
             .flex_none()

@@ -22,6 +22,17 @@ use super::EngineHost;
 #[cfg(target_os = "windows")]
 use super::MAX_WINDOWS_CLEANUP_DEBTS;
 
+#[cfg(windows)]
+pub(super) fn profile_exit_handler(
+    profile: ProfileId,
+) -> impl Fn(crate::platform::imp::BrowserProcessExitEvent) {
+    move |event| {
+        with_profile_exit(profile, event.generation(), move |host| {
+            host.on_browser_process_exit_event(profile, event);
+        });
+    }
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 const MAX_LINUX_RETAINED_DATA_MANAGERS: usize = zephium_core::session::MAX_SESSION_PROFILES * 2;
 
@@ -187,7 +198,7 @@ fn admit_profile_erasure(
         .get(&profile)
         .is_some_and(|active| active.load(Ordering::Acquire))
     {
-        completion.finish(zephium_core::ports::engine::ProfileDataErasureOutcome::Failed);
+        completion.refuse_unproven();
         return false;
     }
     if (!tombstones.contains(&profile)
@@ -198,7 +209,7 @@ fn admit_profile_erasure(
         // Never evict an old process-lifetime proof to admit an arbitrary new
         // identifier. The outer gate has already globally sealed access when
         // its matching bound is reached.
-        completion.finish(zephium_core::ports::engine::ProfileDataErasureOutcome::Failed);
+        completion.refuse_unproven();
         return false;
     }
     tombstones.insert(profile);
@@ -430,7 +441,7 @@ impl EngineHost {
                     Some((
                         observer.expected_process_id(),
                         observer.is_invalid(),
-                        observer.observed_expected_exit(),
+                        observer.group_drained(),
                     )),
                 )
                 .then_some((
@@ -460,13 +471,13 @@ impl EngineHost {
         )
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(all(windows, feature = "agentic-browser"))]
     pub(super) fn capture_windows_environment(
         &mut self,
         profile: ProfileId,
         environment: ICoreWebView2Environment,
     ) -> windows_core::Result<(u32, crate::platform::imp::BrowserProcessGeneration)> {
-        self.capture_windows_environment_impl(profile, environment, None)
+        self.capture_windows_environment_impl(profile, environment, None, None)
     }
 
     #[cfg(all(feature = "agentic-browser", target_os = "windows"))]
@@ -481,7 +492,7 @@ impl EngineHost {
                 windows::Win32::Foundation::E_UNEXPECTED,
             ));
         }
-        self.capture_windows_environment_impl(profile, environment, Some(deadline))
+        self.capture_windows_environment_impl(profile, environment, Some(deadline), None)
     }
 
     #[cfg(target_os = "windows")]
@@ -490,8 +501,10 @@ impl EngineHost {
         profile: ProfileId,
         environment: ICoreWebView2Environment,
         work_deadline: Option<std::time::Instant>,
+        starting: Option<&crate::platform::imp::StartingBrowser>,
     ) -> windows_core::Result<(u32, crate::platform::imp::BrowserProcessGeneration)> {
-        let process = match crate::platform::imp::browser_process_for_environment(&environment) {
+        let mut process = match crate::platform::imp::browser_process_for_environment(&environment)
+        {
             Ok(process) => process,
             Err(error) => {
                 #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
@@ -505,6 +518,29 @@ impl EngineHost {
             }
         };
         let process_id = process.id();
+        // A shared browser cannot carry private termination authority.
+        // Keep both profiles unproven, including across a crash.
+        if let Some(other) = self
+            .browser_processes
+            .iter()
+            .chain(&self.unproven_browser_processes)
+            .find_map(|(&id, p)| (id != profile && p.id() == process_id).then_some(id))
+        {
+            if let Some(shared) = self.browser_processes.get(&other) {
+                shared.revoke_force();
+            }
+            self.unverifiable_browser_processes.extend([profile, other]);
+            self.unproven_environments
+                .entry(profile)
+                .or_insert(environment);
+            self.unproven_browser_processes
+                .entry(profile)
+                .or_insert(process);
+            let _ = self.private_runtime.invalidate_process_record();
+            return Err(windows_core::Error::from_hresult(
+                windows::Win32::Foundation::E_UNEXPECTED,
+            ));
+        }
         if let Some(deadline) = work_deadline {
             self.settle_idle_windows_work_generation(
                 profile,
@@ -527,7 +563,8 @@ impl EngineHost {
             let environment_matches = self.environments.get(&profile).is_some_and(|existing| {
                 crate::platform::imp::same_environment(existing, &environment)
             });
-            if !observer_matches
+            if starting.is_some()
+                || !observer_matches
                 || !environment_matches
                 || !self.browser_version_observers.contains_key(&profile)
             {
@@ -597,15 +634,21 @@ impl EngineHost {
             ));
         }
 
-        let observer = match crate::platform::imp::install_browser_process_exit_observer(
-            &environment,
-            process_id,
-            move |event| {
-                with_profile_exit(profile, event.generation(), move |host| {
-                    host.on_browser_process_exit_event(profile, event);
-                });
-            },
-        ) {
+        let registration = starting
+            .map_or(Ok(None), |early| {
+                early.hand_off(&mut process, |observer| {
+                    observer.matches_environment(&environment)
+                })
+            })
+            .and_then(|early| match early {
+                Some(observer) => Ok(observer),
+                None => crate::platform::imp::install_browser_process_exit_observer(
+                    &environment,
+                    process_id,
+                    profile_exit_handler(profile),
+                ),
+            });
+        let observer = match registration {
             Ok(observer) => observer,
             Err(error) => {
                 // Exact environment and process HANDLE are retained. The
@@ -641,7 +684,7 @@ impl EngineHost {
             };
         self.browser_version_observers
             .insert(profile, version_observer);
-        self.record_private_browser_process(&environment, process_id);
+        self.record_private_browser_process(profile, &environment, &mut process);
         self.environments.insert(profile, environment);
         self.browser_processes.insert(profile, process);
         self.browser_process_exit_observers
@@ -655,29 +698,33 @@ impl EngineHost {
     #[cfg(target_os = "windows")]
     fn record_private_browser_process(
         &self,
+        profile: ProfileId,
         environment: &ICoreWebView2Environment,
-        process_id: u32,
+        process: &mut crate::platform::imp::BrowserProcess,
     ) {
         let folder = crate::platform::imp::environment_user_data_folder(environment)
             .ok_or_else(|| std::io::Error::other("its user data folder could not be read"))
             .and_then(|folder| zephium_core::webview2::canonical_user_data_directory(&folder));
         let recorded = match folder {
             Ok(folder) if !folder.starts_with(self.private_runtime.root()) => return,
-            Ok(_) => crate::platform::imp::browser_process_record(process_id)
-                .ok_or_else(|| std::io::Error::other("the browser process could not be read"))
-                .and_then(|record| self.private_runtime.record_browser_process(record)),
+            Ok(folder)
+                if folder == crate::erasure::profile_path(self.private_runtime.root(), profile) =>
+            {
+                process.record_private(&self.private_runtime)
+            }
+            Ok(_) => Err(std::io::Error::other(
+                "unexpected private profile directory",
+            )),
             Err(error) => Err(error),
         };
         // A browser that may be private and is not recorded leaves the
         // record incomplete, so this generation keeps the reboot-only rule.
-        if let Err(error) = recorded {
+        if recorded.is_err() {
             let invalidated = self.private_runtime.invalidate_process_record();
-            eprintln!(
-                "privacy: a WebView2 browser process was not recorded for private cleanup after an unclean quit: {error}"
-            );
+            eprintln!("privacy: private browser process could not be recorded");
             // Its expectation is still pending, which keeps the generation.
-            if let Err(error) = invalidated {
-                eprintln!("privacy: the private cleanup record could not be invalidated: {error}");
+            if invalidated.is_err() {
+                eprintln!("privacy: the private cleanup record could not be invalidated");
             }
         }
     }
@@ -907,16 +954,14 @@ impl EngineHost {
                 Some(profile),
                 Box::new(move |clean| {
                     if !clean {
-                        completion
-                            .finish(zephium_core::ports::engine::ProfileDataErasureOutcome::Failed);
+                        completion.refuse_unproven();
                         return;
                     }
                     let rejected = completion.clone();
                     if !super::dispatch::try_with_profile_erasure(move |host| {
                         host.erase_profile_data(profile, completion)
                     }) {
-                        rejected
-                            .finish(zephium_core::ports::engine::ProfileDataErasureOutcome::Failed);
+                        rejected.refuse_unproven();
                     }
                 }),
             );
@@ -930,6 +975,7 @@ impl EngineHost {
         ) {
             return;
         }
+        completion.stores.get_or_init(|| self.shared_stores.clone());
         self.forget_discarded_state(profile, None);
         #[cfg(all(
             feature = "agentic-browser",
@@ -940,13 +986,18 @@ impl EngineHost {
             // native caller bypassing it still cannot clear storage out from
             // under an owned context. Preserve the process-lifetime tombstone
             // and every exact native obligation for an orderly close + retry.
-            completion.finish(zephium_core::ports::engine::ProfileDataErasureOutcome::Failed);
+            completion.refuse_unproven();
             return;
         }
         #[cfg(all(target_os = "windows", feature = "agentic-browser"))]
         let completion = self.prepare_windows_anonymous_erasure(profile, completion);
         #[cfg(all(target_os = "windows", feature = "agentic-browser"))]
-        let completion = self.prepare_windows_work_store_erasure(profile, completion);
+        let completion = if completion.private_window {
+            // Private windows can have anonymous sessions, never a named Work store.
+            completion
+        } else {
+            self.prepare_windows_work_store_erasure(profile, completion)
+        };
         #[cfg(all(target_os = "windows", feature = "agentic-browser"))]
         self.work_site_stores
             .retain(|(selected, _), _| *selected != profile);
@@ -966,8 +1017,8 @@ impl EngineHost {
         // owned until the controllers are closed below.
         self.retire_content_policy(profile);
         self.user_content.remove_profile(profile);
-        #[cfg(target_os = "macos")]
-        crate::platform::macos::sign_in::remove_profile(profile);
+        #[cfg(any(target_os = "macos", windows))]
+        crate::platform::sign_in::remove_profile(profile);
         #[cfg(target_os = "macos")]
         let ephemeral_stores = self
             .macos_ephemeral_data_stores
@@ -1091,7 +1142,12 @@ impl EngineHost {
         #[cfg(all(target_os = "macos", feature = "agentic-browser"))]
         self.work_data_stores.remove(&profile);
         #[cfg(target_os = "macos")]
-        crate::platform::imp::erase_profile_data(profile, ephemeral_stores, completion);
+        crate::platform::imp::erase_profile_data(
+            profile,
+            ephemeral_stores,
+            self.scriptlets.private_dir(profile),
+            completion,
+        );
         #[cfg(all(unix, not(target_os = "macos")))]
         crate::platform::imp::erase_profile_data(
             managers,
@@ -1106,10 +1162,14 @@ impl EngineHost {
             browser_process,
             browser_process_exit_proof,
             process_provenance_valid,
-            vec![
-                self.profiles_root.clone(),
-                self.private_runtime.root().to_owned(),
-            ],
+            if completion.private_window {
+                vec![self.private_runtime.root().to_owned()]
+            } else {
+                vec![
+                    self.profile_root(profile).clone(),
+                    self.private_runtime.root().to_owned(),
+                ]
+            },
             profile,
             completion,
         );
@@ -1279,7 +1339,7 @@ impl EngineHost {
                     observer.expected_process_id(),
                     process_id,
                     observer.generation() == generation,
-                    observer.observed_expected_exit(),
+                    observer.group_drained(),
                     observer.is_invalid(),
                 )
             },
@@ -1390,6 +1450,12 @@ impl EngineHost {
         process_id: u32,
         generation: crate::platform::imp::BrowserProcessGeneration,
     ) {
+        // The last controller can deliver its event between stop and the
+        // shutdown worker taking ownership. Leave the pair (including any
+        // FAILED result) for that worker even if the handle is still live.
+        if crate::ViewConstruction::current().stopping() {
+            return;
+        }
         if !self.finalize_browser_process_exit(profile, process_id, generation) {
             return;
         }
@@ -1442,6 +1508,19 @@ impl EngineHost {
             // wait result all remain fail-closed.
             self.unverifiable_browser_processes.insert(profile);
             return false;
+        }
+        if self
+            .browser_processes
+            .get(&profile)
+            .is_some_and(|p| !p.private_children_gone())
+        {
+            return false;
+        }
+        // A forced exit can arrive before erasure is dispatched. The same
+        // exact event and handle have then already discharged the obligation.
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if observer.observed_expected_exit() && crate::erasure_check::recorded_browser(process_id) {
+            println!("PASS private exit proven");
         }
         self.browser_version_observers.remove(&profile);
         self.environments.remove(&profile);
@@ -1564,4 +1643,14 @@ pub(super) fn withdraw_private_browser(
 #[cfg(target_os = "windows")]
 pub(super) fn bootstrap_starts_browser(existing_environment: bool, browser_running: bool) -> bool {
     !existing_environment || !browser_running
+}
+
+#[cfg(windows)]
+impl EngineHost {
+    pub(super) fn profile_root(&self, profile: ProfileId) -> &std::path::PathBuf {
+        self.shared_stores
+            .get()
+            .and_then(|stores| stores.root(profile))
+            .unwrap_or(&self.profiles_root)
+    }
 }

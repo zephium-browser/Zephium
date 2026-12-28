@@ -1,6 +1,6 @@
 //! Process totals include the other windows, even when the check is driving
 //! just one. Only counts leave the process.
-pub(super) fn sample(label: &str, windows: usize) {
+pub(in crate::shell) fn sample(label: &str, windows: usize) {
     // SAFETY: SQLite's process counter needs no connection or query.
     let sqlite = unsafe { rusqlite::ffi::sqlite3_memory_used() };
     #[cfg(target_os = "macos")]

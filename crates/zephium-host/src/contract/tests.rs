@@ -292,6 +292,168 @@ async fn busy_store_retries_the_last_keystroke_on_quit() {
     assert!(writer.finish().await);
     assert!(profile.close().await);
 }
+
+#[tokio::test]
+async fn handed_over_pages_and_last_edit_survive_quit_without_another_frame() {
+    let (temp, profile, mut link, writer) = open().await;
+    let place = FieldPlace {
+        workspace: link.current().canvas.workspace.id,
+        page: None,
+    };
+    let cold = done(&mut link, page()).await.card.unwrap();
+    done(&mut link, Ask::Edit(Intent::SetOpen(cold, true))).await;
+    let handed = ["https://first.invalid/", "https://last.invalid/"]
+        .map(|url| link.ask(Ask::External(launch::Target::Page(url.parse().unwrap()))));
+    let draft = link.ask(Ask::Draft(place, "last keystroke".into()));
+    let final_page = link.finish_open(
+        handed.into_iter().chain([draft]).collect(),
+        FinalTasks::default(),
+    );
+    let (saved, selected) = tokio::join!(writer.save_before_close(), final_page);
+    let (scope, front) = selected.unwrap().unwrap();
+    assert!(saved.clean && writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+
+    let (profile, link, writer) = reopen(&temp).await;
+    let canvas = &link.current().canvas;
+    assert_eq!(canvas.scope, scope);
+    assert_eq!(canvas.front(), Some(front));
+    assert_eq!(canvas.addresses.len(), 3);
+    assert!(!canvas.bindings.anonymous.contains(&front));
+    assert_eq!(canvas.addresses[&front], "https://last.invalid/");
+    assert_eq!(canvas.addresses[&cold], "https://example.org/");
+    assert!(canvas
+        .addresses
+        .values()
+        .any(|url| url == "https://first.invalid/"));
+    assert_eq!(link.drafts, vec![(place, "last keystroke".into())]);
+    assert!(writer.finish().await && profile.close().await);
+}
+
+#[tokio::test]
+async fn a_second_windows_launch_restores_from_its_own_selection() {
+    let (temp, profile, first, first_writer) = open().await;
+    let (mut second, writer) = Window::connect(&profile).await.unwrap();
+    let launch = second.ask(Ask::External(launch::Target::Page(
+        "https://second.invalid/".parse().unwrap(),
+    )));
+    let (scope, front) = second
+        .finish_open(vec![launch], FinalTasks::default())
+        .await
+        .unwrap()
+        .unwrap();
+    let row = crate::cards::SavedWindow {
+        slot: second.slot(),
+        scope,
+        front: Some(front),
+        camera: Camera::default(),
+        frame: [18., 42., 900., 540.],
+        screen: String::new(),
+        maximized: false,
+    };
+    assert_ne!(row.slot, 0);
+    assert!(profile.save_windows(vec![row]).await.unwrap());
+    assert!(writer.finish().await && first_writer.finish().await);
+    drop(second);
+    drop(first);
+    assert!(profile.close().await);
+
+    let (profile, first, first_writer) = reopen(&temp).await;
+    let rows = Profile::saved_windows(
+        &profile.fixture_store(),
+        &profile.profiles.latest().value.profiles,
+    );
+    let [row] = rows.as_slice() else {
+        panic!("missing window")
+    };
+    assert_ne!(row.slot, first.slot());
+    let (second, writer) =
+        Window::restore(&profile, Some(row.slot), Some(row.scope), Some(row.camera))
+            .await
+            .unwrap();
+    assert_eq!(row.front, Some(front));
+    assert_eq!(
+        second.current().canvas.addresses[&front],
+        "https://second.invalid/"
+    );
+    assert!(writer.finish().await && first_writer.finish().await && profile.close().await);
+}
+
+#[tokio::test]
+async fn a_background_page_is_saved_without_replacing_the_foreground_launch() {
+    let (temp, profile, mut link, writer) = open().await;
+    let launch = link.ask(Ask::External(launch::Target::Page(
+        "https://front.invalid/".parse().unwrap(),
+    )));
+    let behind = link.ask(page()).open_in_front(false);
+    let (_, front) = link
+        .finish_open(vec![launch, behind], FinalTasks::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    let canvas = &link.current().canvas;
+    assert_eq!(canvas.front(), Some(front));
+    assert_eq!(canvas.addresses.len(), 2);
+    assert_eq!(canvas.addresses[&front], "https://front.invalid/");
+    assert!(writer.finish().await && profile.close().await);
+}
+
+#[tokio::test]
+async fn a_submission_after_handoff_is_refused_and_makes_the_close_unclean() {
+    let (temp, profile, mut link, writer) = open().await;
+    assert!(link
+        .finish_open(Vec::new(), FinalTasks::default())
+        .await
+        .unwrap()
+        .is_none());
+    assert!(writer.save_before_close().await.clean);
+    assert!(matches!(
+        link.ask(page()).settled.await,
+        Ok(Outcome::Failed(Error::Unavailable))
+    ));
+    assert!(!writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    assert!(link.current().canvas.cards.is_empty());
+    assert!(writer.finish().await && profile.close().await);
+}
+
+#[tokio::test]
+async fn a_refused_position_or_edit_after_the_save_barrier_fails_close() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let card = done(&mut link, page()).await.card.unwrap();
+    let (page, at) = link.current().canvas.positions[&card];
+    let url = link.current().canvas.addresses[&card].clone();
+    assert!(writer.save_before_close().await.clean);
+    // Reproduce a callback arriving between queue closure and the worker's
+    // final clean check. No yield until both requests have been submitted.
+    writer.queue.close();
+    let late = link.positions().save(page, url, at);
+    assert!(!writer.queue.clean());
+    let edit = link.ask(Ask::Draft(
+        FieldPlace {
+            workspace: link.current().canvas.workspace.id,
+            page: Some(card),
+        },
+        "unsaved".into(),
+    ));
+    assert!(!writer.queue.clean());
+    for request in [late, edit] {
+        assert!(matches!(
+            request.settled.await,
+            Ok(Outcome::Failed(Error::Unavailable))
+        ));
+    }
+    assert!(!writer.finish().await);
+    assert!(profile.close().await);
+}
+
 #[tokio::test]
 async fn page_position_and_place_drafts_survive_metadata_and_relaunch() {
     let (temp, profile, mut link, writer) = open().await;
@@ -1161,6 +1323,30 @@ async fn private_pages_and_typing_never_reach_disk_or_the_regular_window() {
 }
 
 #[tokio::test]
+async fn words_are_never_taken_from_private_or_signed_out_pages() {
+    let (_temp, regular, mut ordinary, w) = open().await;
+    let (dir, private) = ProfileDirectory::throwaway().unwrap();
+    let profile = regular.private(dir).await.unwrap();
+    let (mut link, writer) = Window::connect(&profile).await.unwrap();
+    let hidden = done(&mut link, page()).await.card.unwrap();
+    assert!(!link.may_quote(hidden));
+    let own = done(&mut ordinary, page()).await.card.unwrap();
+    let came = Ask::Edit(Intent::Open {
+        origin: Origin::External,
+        content: Open::Page {
+            url: "https://public.check.test/state".into(),
+            title: "Trail".into(),
+        },
+    });
+    let came = done(&mut ordinary, came).await.card.unwrap();
+    assert!(ordinary.may_quote(own));
+    assert!(!ordinary.may_quote(came));
+    assert!(writer.finish().await && profile.close().await);
+    drop(private);
+    assert!(w.finish().await && regular.close().await);
+}
+
+#[tokio::test]
 async fn simultaneous_profiles_isolate_settings_workspaces_and_runs() {
     use zephium_core::preferences::{Preference, PreferenceValue};
     let (_temp, primary, mut a, wa) = open().await;
@@ -1555,6 +1741,39 @@ async fn non_adjacent_rows_drop_in_order_and_undo_as_one() {
     assert_eq!(link.current().canvas.outline.as_ref(), [b, d, a, c]);
     done(&mut link, Ask::Undo).await;
     assert_eq!(link.current().canvas.outline.as_ref(), [a, b, c, d]);
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn pages_taken_in_live_on_and_one_undo_takes_them_back() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let today = link.current().canvas.workspace.id;
+    let page = Ask::Edit(Intent::Open {
+        content: Open::Page {
+            url: "https://example.org/map".into(),
+            title: "Map".into(),
+        },
+        origin: Origin::Field,
+    });
+    let id = done(&mut link, page).await.card.unwrap();
+    done(&mut link, Ask::Edit(Intent::CreateWorkspace(String::new()))).await;
+    let here = link.current().canvas.scope;
+    let take = || Ask::TakeIn(vec![(today, id)], "Trip".into());
+    done(&mut link, take()).await;
+    assert!(link.current().canvas.bindings.pages.contains(&id));
+    assert_eq!(link.current().canvas.workspace.name, "Trip");
+    done(&mut link, Ask::Undo).await;
+    let now = link.current();
+    assert!(now.canvas.cards.is_empty() && now.canvas.workspace.name.is_empty());
+    let back = Scope {
+        workspace: Some(today),
+        ..here
+    };
+    assert_eq!(now.canvas.moved.get(&id), Some(&back));
+    done(&mut link, Ask::NewSpace("Other".into())).await;
+    let refused = link.ask(take()).settled.await.unwrap();
+    assert!(matches!(refused, Outcome::Refused(Refusal::Scope)));
     assert!(writer.finish().await);
     assert!(profile.close().await);
 }
@@ -1961,23 +2180,30 @@ async fn clearing_history_also_forgets_the_pages_closed_in_that_time() {
     ask(HistoryAsk::Range { start, end }).await;
     link.advance();
     assert_eq!(link.current().canvas.closed.len(), 1);
+    // Its picture goes with the visit.
+    let picture = || Some(image::RgbaImage::from_pixel(960, 700, [9; 4].into()));
+    let url = || "https://example.org/".to_owned();
+    assert!(link.keep_page_picture(url(), picture).await);
     let (start, end) = (now - 60, now + 60);
     ask(HistoryAsk::Range { start, end }).await;
+    assert!(link.page_picture(url()).await.is_none());
     assert!(settles(&mut link, 0).await);
     ask(HistoryAsk::Restore).await;
     assert!(settles(&mut link, 1).await);
+    assert!(link.keep_page_picture(url(), picture).await);
     ask(HistoryAsk::Clear).await;
+    assert!(link.page_picture(url()).await.is_none());
     assert!(settles(&mut link, 0).await);
     assert!(writer.finish().await);
 }
 
 #[tokio::test]
-async fn only_bookmarks_keep_a_picture_and_it_goes_with_the_last_of_them() {
+async fn a_picture_is_kept_of_a_page_somebody_has_and_goes_with_it() {
     use crate::bookmarks::BookmarkAsk;
     let (_temp, profile, mut link, writer) = open().await;
     let url = || "https://example.org/".to_owned();
     let picture = || Some(image::RgbaImage::from_pixel(960, 700, [9; 4].into()));
-    assert!(!link.picture_bookmark(url(), picture).await);
+    assert!(!link.keep_page_picture(url(), picture).await);
     let ask = async |ask| profile.bookmarks.ask(ask).unwrap().await.unwrap().unwrap();
     let add = |parent| BookmarkAsk::Add {
         parent,
@@ -1986,23 +2212,32 @@ async fn only_bookmarks_keep_a_picture_and_it_goes_with_the_last_of_them() {
     };
     ask(add(None)).await;
     let row = profile.bookmarks.latest().value.rows[0].id;
-    assert!(link.picture_bookmark(url(), picture).await);
+    assert!(link.keep_page_picture(url(), picture).await);
     // Not taken again on every visit.
-    assert!(!link.picture_bookmark(url(), || panic!()).await);
+    assert!(!link.keep_page_picture(url(), || panic!()).await);
     link.forget_pictures(vec![url()]).await;
-    let kept = link.bookmark_picture(url()).await.unwrap();
-    assert_eq!(kept.dimensions(), (480, 300));
+    let kept = link.page_picture(url()).await.unwrap();
+    assert_eq!(kept.dimensions(), (480, 350));
     ask(BookmarkAsk::Remove(row)).await;
     assert_eq!(*profile.bookmarks.latest().value.gone, [url()]);
     link.forget_pictures(vec![url()]).await;
-    assert!(link.bookmark_picture(url()).await.is_none());
+    assert!(link.page_picture(url()).await.is_none());
 
     let card = done(&mut link, page()).await.card.unwrap();
+    let item = link.current().canvas.positions[&card].0;
+    assert!(link.keep_page_picture(url(), picture).await);
+    // Closed, it can still be brought back, and has its picture then.
+    done(&mut link, Ask::Remove(vec![card])).await;
+    link.forget_pictures(vec![url()]).await;
+    assert!(link.page_picture(url()).await.is_some());
+    done(&mut link, Ask::Undo).await;
+    // It goes with the data of its site and with the history.
+    link.forget_site_pictures("example.org".into()).await;
+    assert!(link.page_picture(url()).await.is_none());
     let at = PagePosition {
         scroll: 721,
         zoom_percent: 100,
     };
-    let item = link.current().canvas.positions[&card].0;
     done(&mut link, Ask::Position(item, url(), at)).await;
     assert_eq!(link.position_of(url()).await, Some(at));
     assert!(writer.finish().await);
@@ -2032,6 +2267,46 @@ async fn a_removed_space_restores_its_order_and_workspaces_once() {
 }
 
 #[tokio::test]
+async fn failed_rescue_returns_the_exact_edit_before_teardown() {
+    let (temp, profile, mut first, writer) = open().await;
+    let (_, id) = note(&mut first, "original").await;
+    let scope = first.current().canvas.scope;
+    let (mut second, other) = Window::restore(&profile, None, Some(scope), None)
+        .await
+        .unwrap();
+    let saved = done(&mut second, change(id, "second")).await;
+    first
+        .feeds()
+        .canvas
+        .clone()
+        .wait_for(|v| v.revision >= saved.revision)
+        .await
+        .unwrap();
+    let stale = first.ask(change(id, "first"));
+    assert!(matches!(
+        stale.settled.await,
+        Ok(Outcome::Refused(Refusal::Stale))
+    ));
+    let notes = temp
+        .path()
+        .join("notes")
+        .join(profile.id().to_string())
+        .join("Notes");
+    // Make the already indexed notebook unwritable without changing permissions.
+    let moved = notes.with_file_name("original");
+    std::fs::rename(&notes, &moved).unwrap();
+    std::fs::write(&notes, b"blocked").unwrap();
+    let result = writer.save_before_close().await;
+    assert!(!result.clean);
+    assert_eq!(result.unsaved.len(), 1);
+    assert_eq!(result.unsaved[0].to_string(), "first");
+    std::fs::remove_file(&notes).unwrap();
+    std::fs::rename(moved, notes).unwrap();
+    assert!(!writer.finish().await);
+    assert!(other.finish().await && profile.close().await);
+}
+
+#[tokio::test]
 async fn a_stale_canvas_cannot_replace_a_second_windows_note() {
     let (temp, profile, mut first, writer) = open().await;
     let (card, id) = note(&mut first, "original").await;
@@ -2052,7 +2327,8 @@ async fn a_stale_canvas_cannot_replace_a_second_windows_note() {
         stale.settled.await,
         Ok(Outcome::Refused(Refusal::Stale))
     ));
-    assert!(!writer.save_before_close().await);
+    let saved = writer.save_before_close().await;
+    assert!(!saved.clean && saved.unsaved.is_empty());
     let notes = temp
         .path()
         .join("notes")
@@ -2148,4 +2424,110 @@ async fn acknowledged_edits_survive_process_exit_without_a_drain() {
         matches!(link.read(Query::TaskDetail(task)).await.unwrap(),View::Task(row) if row.title == "Water the plants")
     );
     assert!(writer.finish().await && profile.close().await && marker.finish().await);
+}
+
+#[tokio::test]
+async fn documents_reopen_large_pages_in_one_profile_and_failed_relink_preserves_source() {
+    use std::io::Write;
+    let (temp, profile, mut link, writer) = open().await;
+    let path = temp.path().join("Manual.pdf");
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.write_all(b"%PDF-1.7\n").unwrap();
+    file.set_len(300 * 1024 * 1024).unwrap();
+    use std::io::Seek;
+    file.seek(std::io::SeekFrom::End(-5)).unwrap();
+    file.write_all(b"%%EOF").unwrap();
+    drop(file);
+    let id = done(&mut link, Ask::External(launch::Target::File(path.clone())))
+        .await
+        .card
+        .unwrap();
+    let canvas = &link.current().canvas;
+    assert!(canvas.bindings.anonymous.contains(&id));
+    assert_eq!(canvas.card(id).unwrap().title, "Manual.pdf");
+    let page = canvas.positions[&id].0;
+    link.positions().save(
+        page,
+        "about:blank".into(),
+        zephium_core::product::PagePosition {
+            scroll: 0,
+            zoom_percent: 150,
+        },
+    );
+    assert!(!matches!(
+        link.ask(Ask::Edit(Intent::PageChanged {
+            card: id,
+            url: "https://example.org/".into(),
+            title: "Site".into()
+        }))
+        .settled
+        .await
+        .unwrap(),
+        Outcome::Done(_)
+    ));
+    // A web link clicked in the document opens beside it.
+    let opened = link
+        .ask(Ask::Edit(Intent::Open {
+            content: Open::Page {
+                url: "https://example.org/terms".into(),
+                title: String::new(),
+            },
+            origin: Origin::Card(id),
+        }))
+        .open_in_front(true)
+        .settled
+        .await
+        .unwrap();
+    assert!(
+        matches!(&opened, Outcome::Done(done) if done.card.is_some()),
+        "{opened:?}"
+    );
+    link.advance();
+    let local = link
+        .ask(Ask::Edit(Intent::Open {
+            content: Open::Page {
+                url: "file:///etc/hosts".into(),
+                title: String::new(),
+            },
+            origin: Origin::Card(id),
+        }))
+        .settled
+        .await
+        .unwrap();
+    assert!(!matches!(local, Outcome::Done(_)));
+    link.advance();
+    let bad = temp.path().join("bad.pdf");
+    std::fs::write(&bad, b"").unwrap();
+    assert!(!matches!(
+        link.ask(Ask::Document(bad, (0, 0), Some(id)))
+            .settled
+            .await
+            .unwrap(),
+        Outcome::Done(_)
+    ));
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    let canvas = &link.current().canvas;
+    assert_eq!(canvas.addresses[&id], "about:blank");
+    assert_eq!(canvas.positions[&id].1.zoom_percent, 150);
+    let source = canvas.documents[&id].clone();
+    // The long form of it, also where the temporary folder has a short name.
+    let real = path.canonicalize().unwrap();
+    let real = real.to_str().unwrap().trim_start_matches(r"\\?\");
+    assert_eq!(source.path.to_str(), Some(real));
+    assert!(!format!("{source:?}").contains("Manual"));
+    assert_eq!(
+        crate::documents::resolve(source).unwrap().len,
+        300 * 1024 * 1024
+    );
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+    let (_temp, other, link, writer) = open().await;
+    assert!(link.current().canvas.documents.is_empty());
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(other.close().await);
 }

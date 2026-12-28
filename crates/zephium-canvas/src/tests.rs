@@ -17,6 +17,10 @@ impl Render for Empty {
 struct Probe {
     placements: Rc<RefCell<Vec<PagePlacement>>>,
     created: Rc<RefCell<Vec<Id>>>,
+    /// Pages take the pointer themselves, as live ones do.
+    takes: bool,
+    /// Pages are pictures only.
+    small: bool,
 }
 impl Cards for Probe {
     fn label(&self, _: Id) -> SharedString {
@@ -28,7 +32,13 @@ impl Cards for Probe {
     }
     fn paint(&self, _: &CardFrame, _: &mut Window, _: &mut App) {}
     fn page(&self, card: &CardFrame) -> Option<Rect> {
+        (!self.small).then_some(card.bounds)
+    }
+    fn still(&self, card: &CardFrame) -> Option<Rect> {
         Some(card.bounds)
+    }
+    fn interactive(&self, _: Id) -> bool {
+        self.takes
     }
     fn pages(&mut self, p: &[PagePlacement], _: bool, _: &mut Window, _: &mut App) {
         self.placements.replace(p.to_vec());
@@ -183,5 +193,179 @@ fn a_dropped_card_stays_where_it_was_let_go() -> anyhow::Result<()> {
         assert_eq!(canvas.shown(1), Some(there));
         assert!(canvas.touched());
     })?;
+    Ok(())
+}
+
+type Heard = Rc<RefCell<Vec<Intent>>>;
+
+/// A canvas of 400 by 300 with one page in its middle, at 150,100.
+fn one_page(
+    cx: &mut HeadlessAppContext,
+    probe: Probe,
+) -> anyhow::Result<(gpui::WindowHandle<Canvas>, Heard)> {
+    let mut scene = Scene::default();
+    scene.cards.set(1, Rect::new(-50., -50., 100., 100.));
+    let color = rgb(0x333333).into();
+    let style = Style {
+        label: "Canvas".into(),
+        ground: color,
+        selection: color,
+        connection: color,
+        grid: None,
+        lift: Duration::ZERO,
+        drag: 4.,
+        connects: false,
+        text_size: 14.,
+        travel: Duration::ZERO,
+    };
+    let handle = cx.open_window(size(px(400.), px(300.)), |window, cx| {
+        cx.new(|cx| Canvas::new(scene, probe, style, 1024, window, cx))
+    })?;
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let tell = heard.clone();
+    handle.update(cx, |_, _, cx| {
+        let canvas = cx.entity();
+        cx.subscribe(&canvas, move |_, _, intent: &Intent, _| {
+            tell.borrow_mut().push(intent.clone())
+        })
+        .detach();
+    })?;
+    Ok((handle, heard))
+}
+
+fn send(
+    cx: &mut HeadlessAppContext,
+    handle: gpui::WindowHandle<Canvas>,
+    events: Vec<PlatformInput>,
+) -> anyhow::Result<()> {
+    cx.update_window(handle.into(), |_, window, cx| {
+        for event in events {
+            window.dispatch_event(event, cx);
+        }
+    })?;
+    cx.run_until_parked();
+    Ok(())
+}
+
+fn button(x: f32, y: f32, down: bool) -> PlatformInput {
+    let position = point(px(x), px(y));
+    if down {
+        PlatformInput::MouseDown(MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: 1,
+            first_mouse: false,
+            modifiers: Default::default(),
+        })
+    } else {
+        PlatformInput::MouseUp(MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: 1,
+            modifiers: Default::default(),
+        })
+    }
+}
+
+#[test]
+fn a_click_on_a_page_that_cannot_take_it_is_passed_on_and_a_drag_is_not() -> anyhow::Result<()> {
+    // One that is not live yet, and one too small to be.
+    for small in [false, true] {
+        pressed_and_dragged(small)?;
+    }
+    Ok(())
+}
+
+fn pressed_and_dragged(small: bool) -> anyhow::Result<()> {
+    let mut cx = HeadlessAppContext::new(gpui_platform::current_text_system());
+    let probe = Probe {
+        small,
+        ..Default::default()
+    };
+    let (canvas, heard) = one_page(&mut cx, probe)?;
+    let presses = |heard: &RefCell<Vec<Intent>>| -> Vec<Point> {
+        let heard = heard.borrow();
+        heard
+            .iter()
+            .filter_map(|intent| match intent {
+                Intent::PressPage {
+                    id: 1,
+                    at,
+                    high: 1.,
+                } => Some(*at),
+                _ => None,
+            })
+            .collect()
+    };
+    send(
+        &mut cx,
+        canvas,
+        vec![button(175., 150., true), button(175., 150., false)],
+    )?;
+    assert_eq!(presses(&heard), [Point::new(0.25, 0.5)]);
+    heard.borrow_mut().clear();
+    let drag = PlatformInput::MouseMove(MouseMoveEvent {
+        position: point(px(215.), px(150.)),
+        pressed_button: Some(MouseButton::Left),
+        modifiers: Default::default(),
+    });
+    send(
+        &mut cx,
+        canvas,
+        vec![button(175., 150., true), drag, button(215., 150., false)],
+    )?;
+    assert!(presses(&heard).is_empty());
+    Ok(())
+}
+
+#[test]
+fn resting_fingers_do_not_hand_a_gesture_of_the_canvas_to_a_page() -> anyhow::Result<()> {
+    use gpui::{ScrollDelta, ScrollEvent, TouchPhase};
+    let mut cx = HeadlessAppContext::new(gpui_platform::current_text_system());
+    let probe = Probe {
+        takes: true,
+        ..Default::default()
+    };
+    let (canvas, _) = one_page(&mut cx, probe)?;
+    let wheel = |touch_phase| {
+        PlatformInput::Scroll(ScrollEvent {
+            position: point(px(20.), px(20.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(2.))),
+            touch_phase,
+            ..Default::default()
+        })
+    };
+    let moving = |canvas: gpui::WindowHandle<Canvas>, cx: &mut HeadlessAppContext| {
+        canvas.update(cx, |canvas, _, _| canvas.manipulating())
+    };
+    send(&mut cx, canvas, vec![wheel(TouchPhase::Started)])?;
+    cx.advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    assert!(moving(canvas, &mut cx)?, "the fingers are still down");
+    send(&mut cx, canvas, vec![wheel(TouchPhase::Ended)])?;
+    cx.advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(!moving(canvas, &mut cx)?);
+    Ok(())
+}
+
+#[test]
+fn a_pinch_over_a_page_that_takes_the_pointer_zooms_the_canvas() -> anyhow::Result<()> {
+    use gpui::{PinchEvent, TouchPhase};
+    let mut cx = HeadlessAppContext::new(gpui_platform::current_text_system());
+    let probe = Probe {
+        takes: true,
+        ..Default::default()
+    };
+    let (canvas, _) = one_page(&mut cx, probe)?;
+    let pinch = PlatformInput::Pinch(PinchEvent {
+        position: point(px(200.), px(150.)),
+        delta: 0.5,
+        modifiers: Default::default(),
+        phase: TouchPhase::Moved,
+    });
+    send(&mut cx, canvas, vec![pinch])?;
+    let zoom = canvas.update(&mut cx, |canvas, _, _| canvas.camera().zoom())?;
+    assert!(zoom > 1., "{zoom}");
     Ok(())
 }

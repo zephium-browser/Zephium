@@ -69,6 +69,121 @@ impl Twig {
     }
 }
 
+/// Small status marks that remain visible beside a row's hover actions.
+#[derive(Clone, Default)]
+pub struct Indicators(pub Vec<(Sign, Option<Sign>, &'static str)>);
+impl Indicators {
+    pub fn draw(&self, side: Pixels, look: &Look) -> Option<AnyElement> {
+        let first = self
+            .0
+            .iter()
+            .find(|(_, mark, _)| mark.is_none())
+            .or_else(|| {
+                self.0
+                    .iter()
+                    .find(|(_, mark, _)| *mark == Some(Sign::Warning))
+            })
+            .or_else(|| self.0.first())?;
+        let label = self
+            .0
+            .iter()
+            .map(|(_, _, name)| *name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(Self::mark(0, first.0, first.1, label, side, look))
+    }
+
+    /// A status without an action, in the same footprint as a device button.
+    pub fn unknown(
+        i: usize,
+        sign: Sign,
+        label: String,
+        size: super::ButtonSize,
+        look: &Look,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_none()
+            .size(size.height())
+            .items_center()
+            .justify_center()
+            .child(Self::mark(
+                i,
+                sign,
+                Some(Sign::Warning),
+                label,
+                size.icon(),
+                look,
+            ))
+    }
+
+    fn mark(
+        i: usize,
+        sign: Sign,
+        mark: Option<Sign>,
+        label: String,
+        side: Pixels,
+        look: &Look,
+    ) -> AnyElement {
+        let muted = mark == Some(Sign::Pause);
+        let ink = if muted {
+            look.ink.tertiary
+        } else {
+            look.ink.primary
+        };
+        let glyph = Glyph::new(sign).size(side).color(ink);
+        div()
+            .id(("device-mark", i))
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .role(Role::Status)
+            .aria_label(label.clone())
+            .tooltip(move |_, cx| super::Tooltip::new(label.clone()).view(cx))
+            .child(if muted {
+                crossed(glyph, side, ink)
+            } else {
+                glyph.into_any_element()
+            })
+            .when(mark == Some(Sign::Warning), |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom(-space::s2())
+                        .right(-space::s2())
+                        .rounded_full()
+                        .bg(look.tone.overlay)
+                        .child(Glyph::new(Sign::Warning).size(side * 0.7).color(ink)),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+pub(super) fn crossed(glyph: Glyph, side: Pixels, ink: Hsla) -> AnyElement {
+    div()
+        .relative()
+        .size(side)
+        .child(glyph)
+        .child(
+            gpui::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let mut slash = gpui::PathBuilder::stroke(line::link());
+                    slash.move_to(bounds.origin);
+                    slash.line_to(bounds.bottom_right());
+                    if let Ok(path) = slash.build() {
+                        window.paint_path(path, ink);
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .into_any_element()
+}
+
 /// A row of the sidebar: a workspace, or a card in the outline.
 #[derive(IntoElement)]
 pub struct TabRow {
@@ -77,6 +192,7 @@ pub struct TabRow {
     /// Its name for those who listen, where it needs more words.
     spoken: Option<SharedString>,
     lead: Option<Lead>,
+    pub(super) indicators: Indicators,
     /// A count or a time at the end.
     end: Option<SharedString>,
     /// An agent works in it.
@@ -106,6 +222,7 @@ held!(TabRow);
 pub struct Mate {
     pub id: ElementId,
     pub lead: Lead,
+    pub indicators: Indicators,
     pub name: SharedString,
     /// The person is in this one of them.
     pub front: bool,
@@ -125,6 +242,7 @@ impl Mate {
             .gap(space::s8())
             .text_color(ink)
             .child(self.lead.draw(ink, look))
+            .children(self.indicators.draw(size::icon_s(), look))
             .child(div().flex_1().min_w_0().child(Name::new(self.name)))
             .when_some(self.press, |el, press| {
                 el.on_click(move |_, window, cx| {
@@ -143,6 +261,7 @@ impl TabRow {
             name: name.into(),
             spoken: None,
             lead: None,
+            indicators: Default::default(),
             end: None,
             run: None,
             chosen: false,
@@ -343,6 +462,10 @@ impl RenderOnce for TabRow {
             .aria_label(self.spoken.unwrap_or_else(|| self.name.clone()))
             .aria_level(depth + 1)
             .aria_selected(self.chosen)
+            // The list has the keyboard; a screen reader follows the cursor.
+            .when(self.held.focused && !touch.holds(window), |el| {
+                el.aria_active_descendant()
+            })
             .relative()
             .flex()
             .flex_none()
@@ -367,6 +490,7 @@ impl RenderOnce for TabRow {
             .children(self.hangs.map(Twig::draw))
             .when_some(self.lead, |el, lead| el.child(lead.draw(sign_ink, &look)))
             .child(Self::words(self.editor, self.name, &look))
+            .children(self.indicators.draw(size::icon_s(), &look))
             .children(
                 self.mates
                     .into_iter()
@@ -378,6 +502,9 @@ impl RenderOnce for TabRow {
                         .flex()
                         .flex_none()
                         .mr(-space::s4())
+                        // A press on one of them is not a press on the row,
+                        // nor on what holds it.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .children(self.actions),
                 )
             })
@@ -466,6 +593,7 @@ impl RenderOnce for Fold {
 /// A row of a list: what it is, a few words about it, and what can be done.
 #[derive(IntoElement)]
 pub struct ListRow {
+    help: Option<SharedString>,
     stacked: bool,
     slim: bool,
     id: ElementId,
@@ -484,6 +612,10 @@ pub struct ListRow {
 held!(ListRow);
 
 impl ListRow {
+    pub fn help(mut self, words: impl Into<SharedString>) -> Self {
+        self.help = Some(words.into());
+        self
+    }
     pub fn stacked(mut self) -> Self {
         self.stacked = true;
         self
@@ -501,6 +633,7 @@ impl ListRow {
 
     pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Self {
         Self {
+            help: None,
             stacked: false,
             slim: false,
             id: id.into(),
@@ -565,7 +698,10 @@ impl RenderOnce for ListRow {
         let el = div()
             .id(self.id)
             .role(Role::ListItem)
-            .aria_label(self.name.clone())
+            .aria_label(self.help.clone().unwrap_or_else(|| self.name.clone()))
+            .when_some(self.help, |el, help| {
+                el.tooltip(move |_, cx| super::Tooltip::new(help.clone()).view(cx))
+            })
             .aria_selected(self.chosen)
             .relative()
             .flex()
@@ -635,6 +771,9 @@ impl RenderOnce for ListRow {
                         .flex()
                         .flex_none()
                         .gap(space::s2())
+                        // A press on one of them is not a press on the row,
+                        // nor on what holds it.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .children(self.actions),
                 )
             })

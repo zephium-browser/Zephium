@@ -137,9 +137,10 @@ class Log(unittest.TestCase):
         for part, own in check.PARTS.items():
             with self.subTest(part=part), tempfile.TemporaryDirectory() as out, patch.dict(
                     check.os.environ, {"ZEPHIUM_CHECK_ONLY": part}, clear=True), patch("builtins.print"):
-                for name in ("import-partial", "import-retried", "migration-retry", "migration-imported",
-                             "voice-listening", "voice-words",
-                             "voice-device", "voice-settings", "voice-asked"):
+                for name in ("import-partial", "import-retried", "migration-retry",
+                             "migration-imported", "voice-listening", "voice-words",
+                             "voice-device", "voice-settings", "voice-asked", "documents-card",
+                             "documents-after-typing", "documents-restart"):
                     for theme in ("light", "dark"):
                         picture = b"\x89PNG\r\n\x1a\n" + bytes(8) + (1500).to_bytes(4, "big") * 2
                         (Path(out) / f"{name}-{theme}.png").write_bytes(picture)
@@ -154,6 +155,15 @@ class Log(unittest.TestCase):
                 check.os.environ, {"ZEPHIUM_CHECK_ONLY": "plcaes"}, clear=True), patch("builtins.print"):
             log = "PASS clean quit\nPASS journey complete\n"
             self.assertEqual(check.report(Path(out), log, 0, {}, None, camera=False), 1)
+
+    def test_a_page_that_was_to_fail_may_say_so_once(self):
+        own = ("view-create: WebKit navigation failure stage=provisional\n"
+               "view-create: provisional first-load navigation failed before commit\n")
+        ends = "PASS clean quit\nPASS journey complete\n"
+        with tempfile.TemporaryDirectory() as out, patch.dict(
+                check.os.environ, {"ZEPHIUM_CHECK_ONLY": "everyday"}, clear=True), patch("builtins.print"):
+            for log, status in ((own + "PASS failed\n" + ends, 0), (own + ends, 1), (own * 2 + "PASS failed\n" + ends, 1)):
+                self.assertEqual(check.report(Path(out), log, 0, {}, None, camera=False), status)
 
     def test_a_long_line_leaves_the_next_one_whole(self):
         for length in (0, 505, 506, 507, 600, 5000):

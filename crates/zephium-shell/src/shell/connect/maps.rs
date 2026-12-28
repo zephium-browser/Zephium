@@ -14,8 +14,14 @@ pub(in crate::shell) struct Map {
     /// later, and until then it is not gone.
     coming: Option<p::CardId>,
     /// The engine wants an answer from the person first, on its own page.
-    /// Once they come back from there it is asked again.
+    /// Once they gave it, or come back from there, the search goes on.
     unanswered: Option<SearchAsked>,
+    /// Whose page that is.
+    asker: Option<String>,
+    /// Looks whether they gave it.
+    waits: Option<(CardId, Task<()>)>,
+    /// That page with everything it found, as it was after their answer.
+    answered: Option<zephium_search::ResultsPage>,
     /// Pressed twice before its page was there, so it is meant whole.
     whole: Option<u64>,
 }
@@ -23,6 +29,38 @@ pub(in crate::shell) struct Map {
 /// Searches put beside each other or taken apart, until the workspace has
 /// their cards.
 pub(in crate::shell) type Tied = Vec<([p::CardId; 2], bool)>;
+
+/// A page of the engine that is open, and what was asked there.
+type OpenPage = (
+    zephium_core::ids::ItemId,
+    zephium_host::cards::WorkspaceSearch,
+    Request,
+);
+
+/// Whether an engine shows on this page what it found for these words.
+fn shows(page: &str, words: &str) -> bool {
+    url::Url::parse(page).is_ok_and(|page| {
+        zephium_core::search::SearchEngine::of_results_url(&page)
+            .is_some_and(|engine| engine.shows_results_for(&page, words))
+    })
+}
+
+fn request_of(asked: &SearchAsked) -> Request {
+    let mode = match asked.mode {
+        Mode::Shopping => M::Shopping,
+        Mode::Research => M::Research,
+        Mode::Finance => M::Finance,
+        Mode::Companies => M::Companies,
+        Mode::People => M::People,
+        _ => M::Everything,
+    };
+    let mut request = Request::new(&asked.query, mode);
+    request.depth = asked.depth;
+    if asked.mode == Mode::Pictures {
+        request.parts = vec![Kind::Image]
+    }
+    request
+}
 
 /// What was searched for to find `subject`.
 pub(in crate::shell) fn asked(subject: &Subject) -> Search {
@@ -72,10 +110,7 @@ impl Shell {
     /// something. This is what they were searching for, if it shows it now.
     pub(in crate::shell) fn answered_engine(&mut self, page: &str) -> Option<SearchAsked> {
         let asked = self.connected.map.unanswered.take()?;
-        let page = url::Url::parse(page).ok()?;
-        zephium_core::search::SearchEngine::of_results_url(&page)
-            .is_some_and(|engine| engine.shows_results_for(&page, &asked.query))
-            .then_some(asked)
+        shows(page, &asked.query).then_some(asked)
     }
     /// What is still not answered is said on the canvas, so this never leads
     /// to the engine's page a second time.
@@ -97,6 +132,7 @@ impl Shell {
             self.open_page(url.into(), crate::model::Origin::Field);
             return;
         }
+        let answered = self.connected.map.answered.take();
         self.connected.map = Map::default();
         self.link_search(cx);
         let Some(host) = self.search_source() else {
@@ -105,22 +141,18 @@ impl Shell {
             });
             return;
         };
-        let mut request = Request::new(
-            &asked.query,
-            match asked.mode {
-                Mode::Shopping => M::Shopping,
-                Mode::Research => M::Research,
-                Mode::Finance => M::Finance,
-                Mode::Companies => M::Companies,
-                Mode::People => M::People,
-                _ => M::Everything,
-            },
-        );
-        request.depth = asked.depth;
-        if asked.mode == Mode::Pictures {
-            request.parts = vec![Kind::Image]
+        let mut request = request_of(asked);
+        // What costs $198 there and 1,310 zł here cannot be held against each
+        // other, so both are looked for in the same country.
+        if let Some(first) = self.search.read(cx).asked_beside() {
+            request.country.clone_from(&first.country);
+            request.language.clone_from(&first.language);
         }
-        match host.start(request) {
+        let started = match answered {
+            Some(page) => host.start_from(page, request),
+            None => host.start(request),
+        };
+        match started {
             Ok(ticket) => self.follow_map(ticket, may_leave.then(|| asked.clone()), cx),
             Err(error) => self.search.update(cx, |l, cx| l.finish(Some(error), cx)),
         }
@@ -224,11 +256,98 @@ impl Shell {
         waits: Option<SearchAsked>,
         cx: &mut Context<Self>,
     ) {
+        if self.store.link.sealed() {
+            return;
+        }
         self.search.update(cx, |l, cx| l.return_to_previous(cx));
         self.connected.map.current = self.search.read(cx).card();
+        self.connected.map.asker = waits
+            .as_ref()
+            .and_then(|_| zephium_core::time::normalize_site(page.as_str()));
         self.connected.map.unanswered = waits;
         self.link_search(cx);
-        self.open_page(page.to_string(), crate::model::Origin::Field);
+        self.connected.map.waits = None;
+        let origin = crate::model::Origin::Field;
+        let open = Open::Page {
+            url: page.to_string(),
+            title: String::new(),
+        };
+        self.then(
+            m::Ask::Edit(Intent::Open {
+                content: open,
+                origin,
+            }),
+            move |this, done, window, cx| {
+                let page = done.as_ref().and_then(|done| done.card);
+                this.page_saved(origin, None, done, window, cx);
+                if let Some(page) = page {
+                    this.wait_for_answer(page, window, cx);
+                }
+            },
+        );
+    }
+
+    /// Whether `page` is where the engine waits for the person.
+    pub(in crate::shell) fn waits_on(&self, page: CardId) -> bool {
+        let map = &self.connected.map;
+        map.unanswered.is_some() && map.waits.as_ref().is_some_and(|(card, _)| *card == page)
+    }
+
+    /// Whether the engine still wants its answer on this address. They may
+    /// have gone somewhere else in the same page.
+    pub(in crate::shell) fn asks_first(&self, address: &str) -> bool {
+        let map = &self.connected.map;
+        let here = zephium_core::time::normalize_site(address);
+        let asker = map.asker.as_deref().zip(here.as_deref());
+        map.unanswered.is_some()
+            && asker.is_some_and(|(asker, here)| zephium_core::time::site_covers(asker, here))
+    }
+
+    /// Nobody has to find the way back: once the engine shows what was asked
+    /// for, its page gives way to the answer. Nothing is pressed there.
+    fn wait_for_answer(&mut self, page: CardId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.connected.map.unanswered.is_none() {
+            return;
+        }
+        let looks = cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(crate::motion::LOOKS).await;
+            let Ok(Some(look)) = this.update(cx, |this, _| this.engine_page_now(page)) else {
+                return;
+            };
+            let Some((item, host, request)) = look else {
+                continue;
+            };
+            let Some(found) = host.read_open(item, &request).await else {
+                continue;
+            };
+            let gone = this.update_in(cx, |this, window, cx| {
+                // Whoever looks at something else by now is not called away.
+                let is_here = this.waits_on(page) && this.place.card() == Some(page);
+                if is_here {
+                    this.connected.map.answered = Some(found);
+                    this.leave_card(true, window, cx);
+                }
+                is_here
+            });
+            if gone.unwrap_or(true) {
+                return;
+            }
+        });
+        self.connected.map.waits = Some((page, looks));
+        cx.notify();
+    }
+
+    /// What to read of the engine's page, where it is in front and shows
+    /// results. None once nobody waits for it there.
+    fn engine_page_now(&self, page: CardId) -> Option<Option<OpenPage>> {
+        let asked = self.connected.map.unanswered.as_ref()?;
+        let url = self.page_url(page)?;
+        if self.place.card() != Some(page) || !shows(&url, &asked.query) {
+            return Some(None);
+        }
+        let item = self.pages.borrow().item(page);
+        let there = item.zip(self.search_source());
+        Some(there.map(|(item, host)| (item, host, request_of(asked))))
     }
     pub(in crate::shell) fn fill_map(
         &mut self,
@@ -293,7 +412,7 @@ impl Shell {
         }
         let saved = search::Row::stored(id, asked(&subject), subject);
         let origin = self.column_origin(cx);
-        let room = self.area().free.size;
+        let room = self.room();
         self.search
             .update(cx, |l, cx| l.open_run(saved, origin, room, cx));
         self.map_reopened(Some(id), cx);
@@ -345,7 +464,7 @@ impl Shell {
             return;
         }
         let origin = self.column_origin(cx);
-        let room = self.area().free.size;
+        let room = self.room();
         let left = here.and_then(|here| self.connected.left_open.get(&here));
         let open = left.and_then(|left| left.among(&searches));
         let with = left.and_then(|left| left.with);
@@ -452,6 +571,7 @@ impl Shell {
                                 title,
                             },
                             pos,
+                            cx,
                         );
                     } else {
                         s.notice("Couldn’t open this result", cx);
@@ -470,7 +590,7 @@ impl Shell {
             if hit.first.item.keep != zephium_search::Keep::Always {
                 // The source page outlives the captured thumbnail.
                 if let Ok(link) = subject.image_link(item_id) {
-                    self.save_result(id, e.key, e.wish, link, pos);
+                    self.save_result(id, e.key, e.wish, link, pos, cx);
                 } else {
                     self.notice("Couldn’t keep the picture", cx);
                 }
@@ -490,7 +610,7 @@ impl Shell {
                         return;
                     }
                     match picture {
-                        Ok(picture) => s.save_result(id, key, wish, picture, pos),
+                        Ok(picture) => s.save_result(id, key, wish, picture, pos, cx),
                         Err(_) => s.notice("Couldn’t keep the picture", cx),
                     }
                 });
@@ -502,7 +622,7 @@ impl Shell {
             url: e.url.clone(),
             title: e.title.to_string(),
         };
-        self.save_result(id, e.key, e.wish, page, pos);
+        self.save_result(id, e.key, e.wish, page, pos, cx);
     }
 
     /// Makes a card of something that was found. It stays tied to what it
@@ -514,18 +634,33 @@ impl Shell {
         wish: search::Wish,
         what: p::Open,
         at: Option<p::Bounds>,
+        cx: &gpui::App,
     ) {
+        let page = matches!(what, p::Open::Page { .. });
+        if page && self.store.link.sealed() {
+            return;
+        }
+        let front = page
+            && self.current_search(search)
+            && (wish == search::Wish::Whole
+                || self.connected.map.whole == Some(key)
+                || wish == search::Wish::Open && self.search.read(cx).is_narrow());
         let edit = p::Intent::Open {
             content: p::Open::Batch(vec![(what, at)]),
             origin: p::Origin::Result(search, key),
         };
-        self.then(m::Ask::Edit(edit), move |this, done, w, cx| {
-            let whole = this.connected.map.whole.take_if(|k| *k == key).is_some();
-            let wish = if whole { search::Wish::Whole } else { wish };
-            let card = done.as_ref().and_then(|done| done.card);
-            this.result_saved(search, wish, done, w, cx);
-            this.page_came(key, card, w, cx);
-        });
+        let asked = self.store.link.ask(m::Ask::Edit(edit)).open_in_front(front);
+        self.track(
+            asked,
+            false,
+            Some(Box::new(move |this, done, w, cx| {
+                let whole = this.connected.map.whole.take_if(|k| *k == key).is_some();
+                let wish = if whole { search::Wish::Whole } else { wish };
+                let card = done.as_ref().and_then(|done| done.card);
+                this.result_saved(search, wish, done, w, cx);
+                this.page_came(key, card, w, cx);
+            })),
+        );
     }
 
     /// Shows a page that was opened from a search, the way it was asked for.

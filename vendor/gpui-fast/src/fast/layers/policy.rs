@@ -318,6 +318,22 @@ pub(crate) fn decide(
             rerendered = true;
             Decision::Composite
         }
+        Some(record)
+            if policy.painted_in.as_ref() == Some(&context)
+                && layer.rows.rows_are_views()
+                && invalidate::rows_handed_anew(window, cx, id, record) =>
+        {
+            // The same for a uniform list whose rows are views, which keeps
+            // those it renders as the same views as before (see
+            // `lists::keep_view_rows`). Counted as a change of the content,
+            // as painting it afresh was, unless it keeps every row it shows:
+            // a list whose rows change on nearly every frame is drawn
+            // without its layer, where each row's view is drawn from last
+            // frame on its own.
+            rerendered = true;
+            changed = true;
+            Decision::Composite
+        }
         Some(_) => {
             changed = true;
             Decision::Repaint
@@ -447,8 +463,9 @@ fn shows_any(record: &LayerRecord, scroll_offset: Point<Pixels>) -> bool {
 }
 
 /// Notes that the layer of `id`, painted afresh this frame for a change of
-/// its content, came out as it was: the frame does not count as one its
-/// content changed on (see [`DEMOTE_AFTER_CHANGED_FRAMES`]).
+/// its content, or whose rows were handed anew, came out as it was: the
+/// frame does not count as one its content changed on (see
+/// [`DEMOTE_AFTER_CHANGED_FRAMES`]).
 pub(crate) fn note_unchanged_repaint(window: &mut Window, id: &GlobalElementId) {
     let frame = window.fast_layers.frame;
     if let Some(layer) = window.fast_layers.layers.get_mut(id)

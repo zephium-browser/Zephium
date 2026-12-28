@@ -257,6 +257,29 @@ impl Shell {
                 self.profile_row(n, p, view, cx),
             ));
         }
+        for (i, rule) in view.links.iter().enumerate() {
+            use zephium_host::profiles::LinkSource;
+            let Some(profile) = view.profiles.iter().find(|p| p.id == rule.profile) else {
+                continue;
+            };
+            let title = match &rule.source {
+                LinkSource::Site(site) => format!("Links to {site}"),
+                LinkSource::App { name, .. } => format!("Links from {name}"),
+            };
+            let rule = rule.clone();
+            rows.push((
+                format!("profile links {} {title}", profile.name),
+                SettingRow::new(("link-rule", i), title)
+                    .about(format!("Open in {} on this computer", profile.name))
+                    .control(Button::new(("forget-link", i), "Forget").on_press(act(
+                        cx,
+                        move |s, _, cx| {
+                            s.browse(Wish::Profiles(ProfileAsk::ForgetLink(rule.clone())), cx)
+                        },
+                    )))
+                    .into_any_element(),
+            ));
+        }
         rows
     }
 
@@ -681,16 +704,17 @@ impl Shell {
         };
         let ask = match self.everyday.people.sheet.as_ref()? {
             Sheet::Face(sheet) => self.face_ask(sheet, leave("Cancel"), cx),
-            Sheet::Remove { name, busy, .. } => Ask::new(
+            Sheet::Remove { id, name, busy } => Ask::new(
                 "profile-remove-ask",
                 Sign::Delete,
                 format!("Remove “{name}”?"),
             )
             .tone(Tone::Bad)
-            .means(
-                "Its windows close. Its sign-ins, history, bookmarks and workspaces are erased \
-                 from this computer and can’t be brought back.",
-            )
+            .means(if self.profiles().is_some_and(|v| v.shared.contains(id)) {
+                "This erases its history, bookmarks and workspaces here, and its sign-ins and site data in both Zephium 1.0 and 2.0. You can’t undo this."
+            } else {
+                "Its windows close. Its sign-ins, history, bookmarks and workspaces are erased from this computer and can’t be brought back."
+            })
             .width(size::ask())
             .answer(leave("Keep it").disabled(*busy))
             .answer(

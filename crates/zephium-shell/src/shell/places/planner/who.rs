@@ -19,10 +19,12 @@ const WORKFLOWS: usize = 6;
 
 /// What is given away.
 #[derive(Clone, Copy, PartialEq)]
-pub(in crate::shell::places) enum Whose {
+pub(in crate::shell) enum Whose {
     Task(ResourceId),
     /// A step of a plan that has not begun.
     Step(ResourceId, usize),
+    /// A step of the way the answer on the canvas comes with.
+    Way(usize),
 }
 
 pub(in crate::shell::places) fn folder_name(folder: &Path) -> SharedString {
@@ -74,17 +76,19 @@ impl Shell {
     /// Whether anybody else ever did something here. Before that a task says
     /// nothing of giving it away; its menus do.
     pub(super) fn others_help(&self) -> bool {
-        !self.work.given.is_empty()
-            || !self.places.tasks.tasks.is_empty()
-            || self.programs().next().is_some()
+        !self.work.given.is_empty() || self.agent_worked() || self.programs().next().is_some()
+    }
+
+    /// An agent has done something, or is at it. A task of the person's own
+    /// is none of its business.
+    pub(super) fn agent_worked(&self) -> bool {
+        let tasks = &self.places.tasks.tasks;
+        tasks.iter().any(|t| t.agent || t.run)
     }
 
     /// Looks once for the coding agents on this machine.
-    pub(in crate::shell::places) fn find_coders(&mut self, cx: &mut Context<Self>) {
-        if self.work.coders.is_some()
-            || self.store.link.private
-            || !self.is_on(Preference::Outside, true)
-        {
+    pub(in crate::shell) fn find_coders(&mut self, cx: &mut Context<Self>) {
+        if self.work.coders.is_some() || self.store.link.private {
             return;
         }
         self.work.coders = Some(Vec::new());
@@ -130,6 +134,17 @@ impl Shell {
         doer: p::Doer,
         cx: &mut Context<Self>,
     ) {
+        self.give_parts(id, doer, vec![], cx)
+    }
+
+    /// The same, without some of its parts.
+    pub(in crate::shell) fn give_parts(
+        &mut self,
+        id: ResourceId,
+        doer: p::Doer,
+        without: Vec<p::Along>,
+        cx: &mut Context<Self>,
+    ) {
         let start_ms = self
             .about(id)
             .and_then(|t| {
@@ -142,13 +157,17 @@ impl Shell {
             review: doer != p::Doer::Person,
             doer,
             start_ms,
+            without,
         };
         self.keep_opened(cx);
         self.commit_plan(Edit::Assign(id, given), cx);
     }
 
-    fn hand(&mut self, what: Whose, doer: p::Doer, cx: &mut Context<Self>) {
+    fn hand(&mut self, what: Whose, doer: p::Doer, w: &mut Window, cx: &mut Context<Self>) {
         match what {
+            Whose::Task(id) if matches!(doer, p::Doer::Coding { .. }) => {
+                self.offer_task(id, doer, w, cx)
+            }
             Whose::Task(id) => self.give_to(id, doer, cx),
             Whose::Step(plan, at) => self.change_plan(plan, cx, |steps| {
                 if let Some(step) = steps.get_mut(at) {
@@ -156,6 +175,7 @@ impl Shell {
                     step.assignment.doer = doer;
                 }
             }),
+            Whose::Way(at) => self.on_the_way(Some((vec![at], doer)), false),
         }
     }
 
@@ -178,17 +198,17 @@ impl Shell {
                 return;
             };
             let Some(folder) = paths.pop() else { return };
-            let _ = weak.update(cx, |s, cx| {
-                if s.store.scope().0 == scope {
+            let _ = weak.update_in(cx, |s, w, cx| {
+                if !s.store.link.sealed() && s.store.scope().0 == scope {
                     let agent = coder.agent;
-                    s.hand(what, p::Doer::Coding { agent, folder }, cx);
+                    s.hand(what, p::Doer::Coding { agent, folder }, w, cx);
                 }
             });
         })
         .detach();
     }
 
-    pub(in crate::shell::places) fn who_menu(&self, what: Whose, cx: &Context<Self>) -> Menu {
+    pub(in crate::shell) fn who_menu(&self, what: Whose, cx: &Context<Self>) -> Menu {
         let look = cx.look();
         let (id, now) = match what {
             Whose::Task(id) => (
@@ -199,13 +219,17 @@ impl Shell {
                 let step = self.plan_steps(plan).and_then(|steps| steps.get(at));
                 (plan, step.map(|step| step.assignment.doer.clone()))
             }
+            Whose::Way(at) => match self.on_the_way_now(at) {
+                Some(step) => step,
+                None => return Menu::new("who-menu", size::menu_wide()),
+            },
         };
         let give = |key: SharedString, name: SharedString, doer: p::Doer| {
             let on = now.as_ref().unwrap_or(&p::Doer::Person) == &doer;
             let face = self.doer_face(&self.doer(&doer, id));
             let mine = doer == p::Doer::Person;
-            let item = self.item(key, name, cx, move |s, _, cx| {
-                s.hand(what, doer.clone(), cx)
+            let item = self.item(key, name, cx, move |s, w, cx| {
+                s.hand(what, doer.clone(), w, cx)
             });
             let item = if mine {
                 item.sign(Sign::Person)
@@ -224,11 +248,12 @@ impl Shell {
         }
         let folder = self.coding_folder(self.workspace_of(id)).or_else(|| {
             // Another step of the same plan has one.
-            let Whose::Step(plan, _) = what else {
-                return None;
+            let steps = match what {
+                Whose::Task(_) => return None,
+                Whose::Step(plan, _) => self.plan_steps(plan)?.clone(),
+                Whose::Way(_) => self.steps_of_the_way(),
             };
-            let mut steps = self.plan_steps(plan)?.iter();
-            steps.find_map(|step| match &step.assignment.doer {
+            steps.iter().find_map(|step| match &step.assignment.doer {
                 p::Doer::Coding { folder, .. } => Some(folder.clone()),
                 _ => None,
             })
@@ -333,9 +358,16 @@ impl Shell {
         }
         let at = At::of(item.state);
         let face = self.doer_face(&self.doer(doer, item.run.unwrap_or(id)));
-        let says = says(item);
+        let asked = self.asked_by_program(id);
+        let card = self.program_card(id, cx);
+        let says = match asked.map(|q| (self.program_name(q.client), q.answered)) {
+            Some((who, true)) => format!("{who} gets your answer when it looks here next"),
+            Some((who, false)) => format!("{who} asks you"),
+            None => says(item).to_owned(),
+        };
         let line = item.line.trim();
-        let line = (!line.is_empty() && line != item.title).then(|| line.to_owned());
+        let line =
+            (asked.is_none() && !line.is_empty() && line != item.title).then(|| line.to_owned());
         let run = item.run;
         let press = |key: &'static str, name: &'static str, main: bool| {
             let kind = if main {
@@ -365,6 +397,7 @@ impl Shell {
             .on_press(act(cx, move |s, _, cx| s.give_to(id, p::Doer::Person, cx)));
         let mut buttons = Vec::new();
         match at {
+            _ if asked.is_some() => buttons.push(Some(back)),
             At::Asks => buttons.extend([show("Answer", true), Some(back)]),
             At::Ready => {
                 let done = press("who-done", "It’s done", true)
@@ -380,8 +413,9 @@ impl Shell {
             At::Planned | At::Working => buttons.extend([show("Show the work", false), Some(back)]),
         }
         // A button without a ground begins where its word does.
-        let raised =
-            matches!(at, At::Ready | At::Failed | At::Stopped) || at == At::Asks && run.is_some();
+        let raised = asked.is_none()
+            && (matches!(at, At::Ready | At::Failed | At::Stopped)
+                || at == At::Asks && run.is_some());
         let words = gpui::div()
             .flex()
             .flex_col()
@@ -417,6 +451,7 @@ impl Shell {
                         .child(work::mark(&face, at, size::icon_m(), &look))
                         .child(words),
                 )
+                .children(card.map(|card| gpui::div().py(space::s4()).child(card)))
                 .child(
                     gpui::div()
                         .flex()

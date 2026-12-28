@@ -19,7 +19,7 @@ use zephium_core::{
 use zephium_engine::WebviewEngine;
 use zephium_store::SqliteStore;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Settings {
     rules: Arc<rules::Rules>,
     pub values: BTreeMap<Preference, PreferenceValue>,
@@ -50,9 +50,9 @@ impl Settings {
                 | KeepPasswords => {
                     values.insert(key, PreferenceValue::Switch(false));
                 }
-                AgentRules | AnswerModel | Thinking | FirstStart | Startup | StartupPages
-                | Home | NewPage | Archive | Models | SidebarRows | Tools | Retention | Minutes
-                | Goal => {}
+                OwnSetup | AgentRules | AnswerModel | Thinking | FirstStart | Startup
+                | StartupPages | Home | NewPage | Archive | Models | SidebarRows | Tools
+                | Retention | Minutes | Goal => {}
             }
         }
         Self {
@@ -274,7 +274,7 @@ pub(crate) fn load_scoped(
     let imported = if prefix.is_empty() {
         BTreeMap::new()
     } else {
-        imported_display(&store, profile)?
+        imported_display(&store, profile).unwrap_or_default()
     };
     let values = read_values(&store, &prefix, &imported)?;
     let initial = Settings {
@@ -471,8 +471,13 @@ pub(crate) fn load_scoped(
             {
                 next.page_languages(engine, profile);
             }
-            if proxy && let Some(routes) = network.get() {
-                routes.set_app_proxy(next.checked_proxy()?);
+            // A half-typed manual proxy leaves our requests on the route they
+            // had; the engine has already refused it where pages exist.
+            if proxy
+                && let Some(routes) = network.get()
+                && let Ok(chosen) = next.checked_proxy()
+            {
+                routes.set_app_proxy(chosen);
             }
             if let Some(engine) = engine
                 && matches!(

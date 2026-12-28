@@ -7,7 +7,7 @@ use zephium_ui::tokens::size;
 
 impl<H: Capture> Check<'_, H> {
     /// Says what stands there, and waits until its picture is taken.
-    async fn stand_for(&mut self, name: &str) -> Result<()> {
+    pub(super) async fn stand_for(&mut self, name: &str) -> Result<()> {
         let Some(told) = std::env::var_os("ZEPHIUM_CHECK_CAMERA") else {
             return Ok(());
         };
@@ -42,7 +42,7 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
 
-    fn wear(&mut self, appearance: Appearance) -> Result<()> {
+    pub(super) fn wear(&mut self, appearance: Appearance) -> Result<()> {
         // The window hears of it as of any other change, its material too.
         self.update(|_, _, cx| zephium_ui::theme::install(appearance, cx))
     }

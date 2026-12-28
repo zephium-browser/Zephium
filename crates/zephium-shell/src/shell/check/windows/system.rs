@@ -156,13 +156,77 @@ pub(in crate::shell::check) fn foreground(
     handle: AnyWindowHandle,
     cx: &mut AsyncApp,
 ) -> Result<bool> {
+    check_foreground(handle, cx, false)
+}
+
+#[cfg(windows)]
+pub(super) fn find_letter(handle: AnyWindowHandle, cx: &mut AsyncApp, ch: char) -> Result<()> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetFocus() -> isize;
+        fn GetForegroundWindow() -> isize;
+        fn PostMessageW(hwnd: isize, message: u32, wparam: usize, lparam: isize) -> i32;
+    }
+    let (hwnd, _) = native(handle, cx)?;
+    // SAFETY: send WM_CHAR only to the actual focused window of this check.
+    // A changed target fails here, before any text could reach a page.
+    unsafe {
+        let focus = GetFocus();
+        ensure!(
+            focus == hwnd && GetForegroundWindow() == hwnd,
+            "Find lost native focus"
+        );
+        ensure!(ch.is_ascii_alphabetic() && PostMessageW(focus, 0x0102, ch as usize, 1) != 0);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn check_foreground(
+    handle: AnyWindowHandle,
+    cx: &mut AsyncApp,
+    diagnose: bool,
+) -> Result<bool> {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn GetForegroundWindow() -> isize;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
     }
     let (hwnd, _) = native(handle, cx)?;
-    // SAFETY: this reads the desktop foreground window without changing it.
-    Ok(unsafe { GetForegroundWindow() } == hwnd)
+    // SAFETY: read the same foreground snapshot used to refuse the press.
+    let front = unsafe { GetForegroundWindow() };
+    if front != hwnd && diagnose {
+        let mut pid = 0;
+        // SAFETY: queries only, with a writable process id. A disappearing
+        // window or an activation transition can leave no identifiable owner.
+        let (target_visible, front_visible, thread) = unsafe {
+            (
+                IsWindowVisible(hwnd) != 0,
+                IsWindowVisible(front) != 0,
+                GetWindowThreadProcessId(front, &mut pid),
+            )
+        };
+        let owner = if front == 0 {
+            "none"
+        } else if thread == 0 {
+            "unknown"
+        } else if pid != std::process::id() {
+            "other process"
+        } else if cx
+            .update(|cx| cx.windows())
+            .into_iter()
+            .any(|window| native(window, cx).is_ok_and(|(other, _)| other == front))
+        {
+            "own sibling"
+        } else {
+            "own helper"
+        };
+        println!(
+            "SEEN foreground owner={owner} visible={front_visible} target_visible={target_visible}"
+        );
+    }
+    Ok(front == hwnd)
 }
 
 #[cfg(target_os = "macos")]
@@ -193,7 +257,7 @@ pub(super) fn iconic(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<bool>
 }
 
 #[cfg(windows)]
-fn native(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(isize, f64)> {
+pub(super) fn native(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(isize, f64)> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     handle.update(cx, |_, window, _| {
         let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(window)?.as_raw() else {

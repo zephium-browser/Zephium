@@ -46,6 +46,51 @@ fn load(settings: &zephium_host::settings::Settings) -> Library {
     };
     Library::new(default)
 }
+/// Light, dark or like the system, as this space looks.
+pub(in crate::shell) fn appearance(
+    settings: &zephium_host::settings::Settings,
+    space: Option<zephium_core::ids::SpaceId>,
+) -> Light {
+    let id = space.map(|id| id.to_string()).unwrap_or_default();
+    load(settings).current(&id).recipe.appearance
+}
+
+/// The same themes with another appearance, as they are stored.
+pub(in crate::shell) fn with_appearance(
+    settings: &zephium_host::settings::Settings,
+    space: Option<zephium_core::ids::SpaceId>,
+    light: Light,
+) -> Option<String> {
+    let mut book = load(settings);
+    let id = space.map(|id| id.to_string()).unwrap_or_default();
+    book.adjust(&id, |recipe| recipe.appearance = light);
+    book.encode()
+}
+
+/// Puts it on without a window that does.
+pub(in crate::shell) fn wear(
+    settings: &zephium_host::settings::Settings,
+    space: Option<zephium_core::ids::SpaceId>,
+    cx: &mut gpui::App,
+) {
+    let id = space.map(|id| id.to_string()).unwrap_or_default();
+    let large = zephium_ui::theme::platform(cx).large_text;
+    put_on(load(settings).worn(&id, large), cx);
+}
+
+/// Whether anything is drawn otherwise now.
+fn put_on(recipe: Recipe, cx: &mut gpui::App) -> bool {
+    use gpui::WindowAppearance as W;
+    let want = match recipe.appearance {
+        Light::Light => Some(W::Light),
+        Light::Dark => Some(W::Dark),
+        Light::System => None,
+    };
+    let previous = zephium_ui::tokens::ActiveLook::look(cx).tone.well;
+    crate::system::choose_appearance(want, cx);
+    zephium_ui::theme::use_recipe(recipe, previous, cx)
+}
+
 impl Shell {
     fn library(&self) -> (Library, String) {
         let frame = self.everyday.view.as_deref().unwrap_or(&self.store.state);
@@ -59,18 +104,10 @@ impl Shell {
         )
     }
 
-    pub(super) fn wear_theme(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn wear_theme(&mut self, cx: &mut Context<Self>) {
         let (book, id) = self.library();
-        let recipe = book.current(&id).recipe;
-        use gpui::WindowAppearance as W;
-        let want = match recipe.appearance {
-            Light::Light => Some(W::Light),
-            Light::Dark => Some(W::Dark),
-            Light::System => None,
-        };
-        let previous = zephium_ui::tokens::ActiveLook::look(&**cx).tone.well;
-        crate::system::choose_appearance(want, cx);
-        if zephium_ui::theme::use_recipe(recipe, previous, cx) {
+        let large = zephium_ui::theme::platform(cx).large_text;
+        if put_on(book.worn(&id, large), cx) {
             self.set_look(zephium_ui::look::ActiveLook::look(&**cx), cx);
         }
     }
@@ -114,6 +151,27 @@ impl Shell {
 
     pub(super) fn adjust(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Recipe)) {
         self.change_library(cx, |book, id| book.adjust(id, edit));
+    }
+
+    pub(super) fn size_row(&self, cx: &Context<Self>) -> Row {
+        let (book, id) = self.library();
+        let worn = book
+            .worn(&id, zephium_ui::theme::platform(cx).large_text)
+            .text;
+        let about = if worn == book.current(&id).recipe.text {
+            ""
+        } else {
+            "Large, because Windows text is set bigger."
+        };
+        self.one_of(
+            ["Text size", about, "font type larger smaller"],
+            Type::ALL.iter().map(|v| v.label()),
+            worn as usize,
+            cx,
+            |this, i, cx| {
+                this.change_library(cx, |book, id| book.choose_size(id, Type::ALL[i]));
+            },
+        )
     }
 
     fn save_copy(&mut self, file: ThemeFile, cx: &mut Context<Self>) {

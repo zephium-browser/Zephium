@@ -294,7 +294,8 @@ impl Edit<'_> {
                 require(valid_plan(&steps))?;
                 let mut ids = vec![];
                 for step in steps {
-                    let task = self.new_task(step.title)?;
+                    let mut task = self.new_task(step.title)?;
+                    task.due = step.due;
                     let deps = step
                         .after
                         .into_iter()
@@ -835,7 +836,22 @@ pub(super) fn reminders(
             })
         })?
         .collect::<Result<Vec<_>>>()?;
-    Ok(Reminders { say, due })
+    let next = db
+        .prepare_cached(
+            "SELECT at FROM task_alerts INDEXED BY planner_alerts WHERE seen=0 AND at>?1
+        ORDER BY at LIMIT 1",
+        )?
+        .query_row([&now], |r| r.get::<_, String>(0))
+        .optional()?
+        .and_then(|at| {
+            let (day, time) = at.split_once(' ')?;
+            let (hour, minute) = time.split_once(':')?;
+            Some((
+                day.parse().ok()?,
+                hour.parse::<u16>().ok()? * 60 + minute.parse::<u16>().ok()?,
+            ))
+        });
+    Ok(Reminders { say, due, next })
 }
 
 fn say(db: &Connection, now: &str) -> Result<Option<String>> {

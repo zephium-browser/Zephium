@@ -195,7 +195,7 @@ pub(super) async fn download(
 ) -> Result<Artifact, String> {
     // GitHub assets redirect to its CDN. HTTPS-only also applies to redirects;
     // the embedded key, not the CDN hostname, authenticates the payload.
-    let client = reqwest::Client::builder()
+    let client = crate::client_builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(60))
@@ -335,6 +335,17 @@ mod tests {
         assert!(verify_staged(&mut &b"evil"[..], 4, &key, &signature).is_err());
         assert!(verify_staged(&mut &b"test"[..], 5, &key, &signature).is_err());
         assert!(verify_staged(&mut &b"test"[..], 3, &key, &signature).is_err());
+    }
+
+    #[test]
+    fn another_key_or_an_altered_signature_is_refused() {
+        let key = PublicKey::decode(KEY).unwrap();
+        let other = PublicKey::decode(&KEY.replace("vWucNSCh", "vWucNSCg")).unwrap();
+        let altered = Signature::decode(&SIGNATURE.replace("file:test", "file:evil")).unwrap();
+        let signature = Signature::decode(SIGNATURE).unwrap();
+        for (key, signature) in [(&other, &signature), (&key, &altered)] {
+            assert!(verify_staged(&mut &b"test"[..], 4, key, signature).is_err());
+        }
     }
 
     #[test]

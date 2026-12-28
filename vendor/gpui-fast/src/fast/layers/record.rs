@@ -54,6 +54,13 @@ pub(crate) struct LayerRecord {
     /// The views drawn inside the content, which render before it is
     /// recorded.
     pub(crate) views: Rc<[EntityId]>,
+    /// What a uniform list's row renderer read as it rendered the rows, kept
+    /// apart from `dependencies`: a change of it may hand the list other
+    /// rows, which it renders again as they show (see
+    /// [`crate::fast::layers::invalidate::rows_handed_anew`]). Up to date
+    /// as of the last frame that composited the layer, which either found it
+    /// unchanged or rendered the rows shown again for it.
+    pub(crate) handing: RenderDependencies,
     /// Whether the content's overlay cannot be drawn over its tiles: a
     /// list row drew over the overlay of a row before it. Such content is
     /// drawn into the frame instead.

@@ -11,6 +11,8 @@ pub(super) mod agent;
 mod kept;
 pub(super) mod maps;
 mod place;
+pub(super) use place::written_task;
+pub(super) mod steps;
 mod workflows;
 
 #[derive(Default)]
@@ -23,8 +25,11 @@ pub(super) struct Connected {
     /// The search that was open in each workspace when the person left it.
     pub(super) left_open: HashMap<WorkspaceId, search::LeftOpen>,
     pub(super) tied: maps::Tied,
+    lit: steps::Lit,
 
     pub(super) outside: Option<outside::Outside>,
+    /// The question of a program from outside that shows all it means.
+    pub(super) spelled: Option<u64>,
     pub(super) setting: Option<Task<()>>,
     grants: Vec<outside::Granted>,
     listener: Option<Task<()>>,
@@ -109,6 +114,7 @@ impl Shell {
         self.show_panel(None, cx);
         self.connected.permission_reply = None;
         self.expire_outside(cx);
+        self.leave_sessions(cx);
     }
     pub fn work_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.connected.agent.document.is_none() {
@@ -118,13 +124,16 @@ impl Shell {
     }
     pub(super) fn project_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_agent(window, cx);
+        self.follow_road(cx);
         self.project_workflow(window, cx);
     }
     pub(super) fn project_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.read_sessions(cx);
         self.load_watches(cx);
         self.project_places(cx);
         self.project_pieces(cx);
         self.restore_agent(window, cx);
+        self.follow_road(cx);
         self.restore_map(cx);
         self.project_workflow(window, cx);
         if let Some(id) = self.connected.open_task
@@ -153,6 +162,8 @@ impl Shell {
     pub fn connect_outside(&mut self, outside: outside::Outside, cx: &mut Context<Self>) {
         let mut changed = outside.changes();
         self.connected.outside = Some(outside.clone());
+        self.find_agents(cx);
+        self.read_sessions(cx);
         self.connected.listener = Some(cx.spawn(async move |this, cx| loop {
             if let Ok(rows) = outside.grants().await
                 && this
@@ -182,6 +193,7 @@ impl Shell {
             D::Held => Got::Held,
             D::Completed => Got::Done,
             D::Cancelled => Got::Stopped,
+            D::Interrupted if cfg!(windows) => Got::Stopped,
             D::Failed | D::Interrupted => Got::Failed(
                 d.error
                     .map(zephium_host::downloads::message)
@@ -221,6 +233,7 @@ impl Shell {
             let at = self.downloads.partition_point(|old| old.id > row.id);
             if let Some(old) = self.downloads.get_mut(at).filter(|old| old.id == row.id) {
                 if row.just_ended(old) {
+                    self.heard.download(&row);
                     came.push(row.id.clone());
                     ended = Some(row.id.clone());
                 }
@@ -289,6 +302,8 @@ impl Shell {
         self.download_call(id.to_string(), call, cx)
     }
     fn download_call(&mut self, id: String, call: DownloadCall, cx: &mut Context<Self>) {
+        let scope = self.store.scope().0;
+        let open = matches!(call, DownloadCall::Open { .. });
         if self.connected.replies.contains_key(&id) {
             return;
         }
@@ -313,6 +328,13 @@ impl Shell {
                         }
                         Err(_) if !id.is_empty() => {
                             s.notice("The download could not be changed", cx)
+                        }
+                        Ok(DownloadResponse::Located(path))
+                            if open
+                                && s.store.scope().0 == scope
+                                && zephium_host::documents::pdf(&path) =>
+                        {
+                            s.open_document(path, (0, 0))
                         }
                         Ok(value) => s.receive_downloads(&value, cx),
                         _ => {}

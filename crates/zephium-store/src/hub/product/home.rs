@@ -10,6 +10,11 @@ pub(super) fn page(row: &Row<'_>, i: usize) -> Result<PageMetadata> {
             zoom_percent: zephium_core::zoom::percent(row.get(i + 2)?),
         },
         anonymous: row.get(i + 3)?,
+        document: row
+            .get::<_, Option<String>>(i + 4)?
+            .as_deref()
+            .map(decode)
+            .transpose()?,
     })
 }
 
@@ -33,7 +38,7 @@ pub(super) fn load(db: &Connection, space: SpaceId) -> Result<Home> {
         .unwrap_or_default();
     home.pages = db
         .prepare_cached(
-            "SELECT a.app,a.view_id,p.id,p.title,a.opened,a.muted,p.url,p.scroll,p.zoom,p.anonymous
+            "SELECT a.app,a.view_id,p.id,p.title,a.opened,a.muted,p.url,p.scroll,p.zoom,p.anonymous,p.local_pdf
         FROM app_pages a JOIN pages p ON p.id=a.page ORDER BY a.app",
         )?
         .query_map([], |r| {
@@ -115,13 +120,14 @@ pub(super) const KEPT: &str = "(c.kind ->> '$.Note' IS NOT NULL OR c.kind ->> '$
 /// The search a workspace began with. What was asked says better what it is
 /// about than the first page that was opened for it.
 pub(super) const BEGAN: &str = "(c.kind ->> '$.Search' IS NOT NULL AND c.id=(
-    SELECT min(f.card) FROM placements f WHERE f.workspace=p.workspace AND f.removed=0))";
-pub(super) const RUN:&str = "EXISTS (SELECT 1 FROM runs r WHERE r.id=c.kind ->> '$.AgentSession'
+    SELECT f.card FROM placements f WHERE f.workspace=p.workspace AND f.removed=0
+    ORDER BY f.ordinal,f.card LIMIT 1))";
+pub(super) const RUN: &str = "EXISTS (SELECT 1 FROM runs r WHERE r.id=c.kind ->> '$.AgentSession'
     AND (r.state IN ('running','waiting','needs_you') OR r.review=1)
     AND NOT EXISTS (SELECT 1 FROM cards page WHERE page.id=c.origin ->> '$.Card'
         AND page.kind ->> '$.Page' IS NOT NULL))
-    OR EXISTS (SELECT 1 FROM agent_sessions a WHERE a.id=c.kind ->> '$.AgentSession'
-    AND (a.attention IS NOT NULL OR a.state ->> '$.kind' IN ('working','starting','stopping','needs_you')))";
+    OR EXISTS (SELECT 1 FROM agent_sessions a WHERE a.id=c.kind ->> '$.AgentSession')
+    OR EXISTS (SELECT 1 FROM agent_log l WHERE l.id=c.kind ->> '$.AgentSession')";
 
 pub(super) fn outline(db: &Connection, w: WorkspaceId) -> Result<Vec<CardId>> {
     db.prepare_cached(&format!(
@@ -182,6 +188,10 @@ pub(super) fn own_title<'a>(title: &'a str, url: Option<&str>) -> &'a str {
 }
 
 pub(super) fn hint(kind: CardKind, title: &str) -> String {
+    // A note that isn't written yet gives no name.
+    if matches!(kind, CardKind::Note(_)) && title == "Note" {
+        return "New workspace".into();
+    }
     if speaks(title) {
         return zephium_core::work::context::truncate(title.trim(), 1024).0;
     }

@@ -237,9 +237,59 @@ impl Encoder {
     }
 }
 
+/// Low latency hints only. The remote turn detector still owns commitment.
+/// Peaks are square-root scaled. Track the room while quiet and allow three
+/// 20 ms frames below the release threshold before reporting a pause.
+#[derive(Default)]
+pub(super) struct Speech {
+    floor: f32,
+    active: bool,
+    quiet: u8,
+}
+impl Speech {
+    pub fn talking(&self) -> bool {
+        self.active
+    }
+    pub fn observe(&mut self, peak: f32) -> Option<bool> {
+        if !self.active {
+            if peak < (self.floor * 1.8).clamp(0.13, 0.42) {
+                self.floor += (peak - self.floor) * 0.04;
+                return None;
+            }
+            self.active = true;
+            self.quiet = 0;
+            return Some(true);
+        }
+        if peak > (self.floor * 1.25).max(0.085) {
+            self.quiet = 0;
+        } else {
+            self.quiet += 1;
+            if self.quiet == 3 {
+                self.active = false;
+                return Some(false);
+            }
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speech_edges_reject_room_noise_and_single_gaps() {
+        let mut speech = Speech::default();
+        for _ in 0..50 {
+            assert_eq!(speech.observe(0.06), None)
+        }
+        assert_eq!(speech.observe(0.45), Some(true));
+        for level in [0., 0., 0.4, 0., 0.] {
+            assert_eq!(speech.observe(level), None)
+        }
+        assert_eq!(speech.observe(0.), Some(false));
+        assert_eq!(speech.observe(0.), None);
+    }
 
     #[test]
     fn interruption_discards_unplayed_samples_and_stopping_revokes_capture() {

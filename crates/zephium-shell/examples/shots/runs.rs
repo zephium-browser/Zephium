@@ -136,6 +136,9 @@ impl Run {
             .take(read)
             .map(|p| Hit {
                 url: p.url.clone(),
+                card: None,
+                says: "".into(),
+                thread: 0,
                 open: None,
                 found: p.line.clone().into(),
                 title: p.title.clone().into(),
@@ -148,6 +151,9 @@ impl Run {
         if read > 0 {
             hits.extend(self.failed.iter().map(|(title, url)| Hit {
                 url: url.clone(),
+                card: None,
+                says: "".into(),
+                thread: 0,
                 open: None,
                 found: "".into(),
                 title: title.clone().into(),
@@ -158,7 +164,12 @@ impl Run {
             }));
         }
         QuestionCard {
+            asks: None,
+            early: None,
+            leans: None,
             hits,
+            threads: vec![],
+            shows: None,
             pages: cards
                 .iter()
                 .map(|(url, id)| (*id, Some(url.clone())))
@@ -166,10 +177,6 @@ impl Run {
             at: from,
             words: self.asked.clone().into(),
             plan: self.plan.clone(),
-            kept: match read {
-                0 => "Nothing read yet.".into(),
-                n => format!("Read {n} pages; nothing written yet.").into(),
-            },
             done,
         }
     }
@@ -268,7 +275,9 @@ impl Run {
             })
             .collect();
         AnswerView {
+            said: None,
             stands: None,
+            road: None,
             card: 2.into(),
             asked: self.asked.clone().into(),
             blocks,

@@ -413,7 +413,8 @@ impl Shell {
         let head = self.library_head(title, tools, line, chips, cx);
         let below = !looked.is_empty() && !rows.is_empty();
         let count = rows.len();
-        let wide = place::content_width(width);
+        // As wide as the other two, so that nothing moves between them.
+        let wide = place::column(width);
         let (across, tile) = tile::across(wide);
         self.everyday.library.across = across;
         let lines = count.div_ceil(across);
@@ -462,7 +463,13 @@ impl Shell {
         let mut steps = vec![(sole, SharedString::from("Bookmarks"))];
         steps.extend(above.iter().map(|n| (Some(n.id), n.title.clone().into())));
         let title: SharedString = path[path.len() - 1].title.clone().into();
-        let mut crumbs = div().flex().min_w_0().items_center().gap(space::s2());
+        // The words of the first stand where every other name of a place does.
+        let mut crumbs = div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(space::s2())
+            .ml(-size::pad_s().1);
         for (n, (id, name)) in steps.into_iter().enumerate() {
             let step = Button::new(("crumb", n), name)
                 .size(ButtonSize::Small)

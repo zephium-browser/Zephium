@@ -1,5 +1,6 @@
 //! Native services for workspace cards.
 mod account;
+pub mod awake;
 mod blocker_service;
 pub mod cards;
 pub mod data_export;
@@ -8,6 +9,7 @@ pub mod diagnostics;
 mod door;
 pub mod keymap;
 pub mod login_item;
+pub mod network;
 #[cfg(windows)]
 mod private_windows;
 mod profile;
@@ -33,9 +35,11 @@ pub mod product {
         TOLD,
     };
 }
+pub mod documents;
 pub mod launch;
 pub use zephium_updater as updater;
 pub mod bookmarks;
+pub mod clipboard;
 pub mod credentials;
 pub mod downloads;
 pub mod history;
@@ -45,8 +49,11 @@ pub mod passwords;
 pub mod profiles;
 pub mod settings;
 pub mod sites;
+pub mod spot;
 pub mod updates;
 pub use webext::management as extensions;
 pub mod memory;
 pub mod migration;
+pub mod moments;
+pub mod over;
 pub mod voice;

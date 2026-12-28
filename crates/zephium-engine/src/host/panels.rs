@@ -19,10 +19,16 @@ pub(super) use mac::Delegate;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(super) use windows::{install, location, notifications};
+pub(super) use windows::{device, install, location, notifications, resume, screen, Devices};
 
 #[derive(Clone)]
 pub enum Panel {
+    #[cfg(windows)]
+    Device {
+        origin: PageOrigin,
+        camera: bool,
+        require_prompt: bool,
+    },
     #[cfg(windows)]
     Location { origin: PageOrigin },
     #[cfg(windows)]
@@ -99,6 +105,10 @@ pub(super) struct Panels {
     pub handler: Handler,
 }
 
+/// Pages can ask the same question directly. Only the native Print button
+/// grants it, for the current visible navigation, and never a silent print.
+pub use crate::PRINT_QUESTION;
+
 impl Panels {
     fn validity(&self) -> Option<impl Fn() -> bool + 'static> {
         let epoch = self.navigation.current_committed()?;
@@ -110,23 +120,50 @@ impl Panels {
             source.item.get() == item
                 && source.permit.active_token().is_some()
                 && source.visible.load(Ordering::Acquire)
-                && source.navigation.is_current(epoch)
+                && source.navigation.current_committed() == Some(epoch)
                 && source.navigation.matches_activity(activity)
                 && issued.elapsed() < Duration::from_secs(120)
         })
     }
 
     fn ask(&self, panel: Option<Panel>, done: impl FnOnce(Reply) + 'static) {
+        self.ask_while(panel, || true, done)
+    }
+
+    fn ask_while(
+        &self,
+        panel: Option<Panel>,
+        current: impl Fn() -> bool + 'static,
+        done: impl FnOnce(Reply) + 'static,
+    ) {
         let (Some(panel), Some(valid)) = (panel, self.validity()) else {
             return done(Reply::Cancel);
         };
         if !valid() {
             return done(Reply::Cancel);
         }
+        let print = matches!(&panel, Panel::Dialog { kind: Dialog::Confirm, message, .. } if message == PRINT_QUESTION);
+        let item = self.item.get();
+        let still_here = self.validity();
+        let done = move |reply| {
+            if !print {
+                return done(reply);
+            }
+            done(Reply::Cancel);
+            if matches!(reply, Reply::Accept)
+                && let Some(valid) = still_here
+            {
+                super::dispatch::best_effort_with(move |host| {
+                    if valid() {
+                        host.print(item)
+                    }
+                });
+            }
+        };
         (self.handler)(PanelRequest {
             item: self.item.get(),
             panel,
-            valid: Box::new(valid),
+            valid: Box::new(move || current() && valid()),
             done: Some(Box::new(done)),
         });
     }

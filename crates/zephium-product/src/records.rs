@@ -314,6 +314,11 @@ impl Worker<'_> {
                 self.validate_check(scope, check)?;
             }
         }
+        // A newer plan for a workspace takes the place of one never started.
+        if matches!(proposal, Proposal::Plan(_)) {
+            let older = |p: &Pending| p.scope == scope && matches!(p.proposal, Proposal::Plan(_));
+            self.records.proposals.retain(|_, p| !older(p));
+        }
         let id = ResourceId::generate();
         *self.suggested = true;
         self.records.proposals.insert(

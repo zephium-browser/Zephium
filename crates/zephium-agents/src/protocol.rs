@@ -254,16 +254,44 @@ impl Link {
     pub async fn open(
         loc: &Located,
         spec: &StartSpec,
-        args: Vec<String>,
+        (args, places): (Vec<String>, crate::setup::Places),
         log: Option<crate::diagnostics::SessionLog>,
     ) -> Result<Self, Failure> {
         let mut cmd = loc.command(spec.folder.clone());
         cmd.log = log;
+        if spec.copy_of.is_some() {
+            let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+            for (name, value) in [
+                ("GIT_CONFIG_NOSYSTEM", "1"),
+                ("GIT_CONFIG_GLOBAL", null),
+                ("GIT_ATTR_NOSYSTEM", "1"),
+                ("GIT_TERMINAL_PROMPT", "0"),
+                ("GIT_ALLOW_PROTOCOL", ""),
+                ("GIT_PAGER", "cat"),
+                ("GIT_NO_LAZY_FETCH", "1"),
+                ("GIT_CONFIG_COUNT", "5"),
+                ("GIT_CONFIG_KEY_0", "core.hooksPath"),
+                ("GIT_CONFIG_VALUE_0", null),
+                ("GIT_CONFIG_KEY_1", "core.fsmonitor"),
+                ("GIT_CONFIG_VALUE_1", "false"),
+                ("GIT_CONFIG_KEY_2", "gc.auto"),
+                ("GIT_CONFIG_VALUE_2", "0"),
+                ("GIT_CONFIG_KEY_3", "maintenance.auto"),
+                ("GIT_CONFIG_VALUE_3", "false"),
+                ("GIT_CONFIG_KEY_4", "protocol.allow"),
+                ("GIT_CONFIG_VALUE_4", "never"),
+            ] {
+                cmd.env.push((name.into(), value.into()));
+            }
+        }
         #[cfg(target_os = "macos")]
         {
             cmd.group_record.clone_from(&spec.group_record);
         }
         cmd.args.extend(args.into_iter().map(Into::into));
+        for (name, place) in places {
+            cmd.env.push((name.into(), place.into_os_string()));
+        }
         if let Some(endpoint) = &spec.mcp {
             for (name, value) in &endpoint.env {
                 if matches!(name.as_str(), "ZEPHIUM_GRANT" | "ZEPHIUM_CONTROL_CHANNEL") {
@@ -418,6 +446,9 @@ pub(crate) struct Driver {
     pub chunk: Option<(String, ItemId)>,
     pub queued: VecDeque<TurnId>,
     pub scoped_edits: std::collections::HashSet<ItemId>,
+    /// What it said it comes with, for the log, and whether that is known.
+    pub brings: Option<String>,
+    pub known: bool,
 }
 impl Driver {
     pub fn new(spec: &StartSpec) -> Self {
@@ -447,6 +478,8 @@ impl Driver {
             chunk: None,
             queued: VecDeque::new(),
             scoped_edits: Default::default(),
+            brings: None,
+            known: false,
         }
     }
     pub fn awaiting_reply(&self) -> bool {
@@ -457,6 +490,7 @@ impl Driver {
             native: self.native.clone(),
             parent: self.parent.clone(),
             model: self.model.clone(),
+            mode: Some(self.mode.clone()).filter(|m| !m.0.is_empty()),
             capabilities: self.caps.clone(),
         }
     }
@@ -542,6 +576,16 @@ impl Driver {
         answer: &Answer,
     ) -> Result<(), Failure> {
         let pending = self.requests.get_mut(id).ok_or(Failure::Protocol)?;
+        let said = (self.provider == Provider::Codex)
+            .then(|| codex::said_as_answer(pending, answer))
+            .flatten();
+        if let Some(text) = said {
+            if !valid_answer(&pending.request, answer) {
+                return Err(Failure::Protocol);
+            }
+            pending.answering = true;
+            return self.say_into_turn(link, id, text);
+        }
         let response = match self.provider {
             Provider::Codex => codex::answer(pending, answer)?,
             Provider::Claude => claude::answer(pending, answer)?,
@@ -557,6 +601,42 @@ impl Driver {
         };
         link.frame(&response, Some(event))?;
         pending.answering = true;
+        Ok(())
+    }
+    fn say_into_turn(
+        &mut self,
+        link: &mut Link,
+        asked: &RequestId,
+        text: String,
+    ) -> Result<(), Failure> {
+        let turn = self.turn.clone().ok_or(Failure::Protocol)?;
+        if self.outstanding.len() >= 64 || self.user_inputs.len() >= 32 {
+            return Err(Failure::Overloaded);
+        }
+        let client = uuid::Uuid::new_v4().to_string();
+        let input = TurnInput {
+            text,
+            ..Default::default()
+        };
+        let id = link.id();
+        let call = json!({"jsonrpc":"2.0","id":id,"method":"turn/steer","params":{
+            "threadId":self.native,"expectedTurnId":turn,"clientUserMessageId":client,
+            "input":[{"type":"text","text":input.text,"text_elements":[]}],
+        }});
+        let settled = SessionEvent::RequestSettled {
+            id: asked.clone(),
+            outcome: RequestOutcome::Answered,
+        };
+        link.frame(&call, Some(settled))?;
+        self.user_inputs.insert(client.clone(), input.clone());
+        self.outstanding.insert(
+            id,
+            Outstanding::Steer {
+                turn,
+                client,
+                input,
+            },
+        );
         Ok(())
     }
     pub async fn tracked(
@@ -664,15 +744,10 @@ impl Driver {
                     )
                 } else {
                     let (approval, sandbox) = codex::policy(&self.mode)?;
-                    let policy = match sandbox {
-                        "workspace-write" => json!({"type":"workspaceWrite","networkAccess":false}),
-                        "read-only" => json!({"type":"readOnly"}),
-                        _ => json!({"type":"dangerFullAccess"}),
-                    };
-                    (
-                        "turn/start",
-                        json!({"threadId":self.native,"effort":self.effort,"model":self.model,"summary":"concise","approvalPolicy":approval,"sandboxPolicy":policy}),
-                    )
+                    let mut turn = json!({"threadId":self.native,"effort":self.effort,"model":self.model,"summary":"concise","approvalPolicy":approval,"approvalsReviewer":"user"});
+                    let (key, within) = codex::within(sandbox, true);
+                    turn[key] = within;
+                    ("turn/start", turn)
                 }
             }
             Provider::Acp { .. } => ("session/prompt", json!({"sessionId":self.native})),

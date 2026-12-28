@@ -199,6 +199,8 @@ fn check_recipes(source: &str) -> Result<(), String> {
         "writable:false,configurable:false,enumerable:false",
         r#"if(encoded.startsWith("Q1:workflow:"))returnworkflowRecipe(parse(encoded.slice(12)));"#,
         "if(encoded===\"Q1:selection\")returnselection();",
+        "if(encoded===\"Q1:spot\")returnspot();",
+        "if(protectedField(active)||active.selectionEnd>active.selectionStart)return\"N\";",
         "if(encoded===\"Q1:outline\")returnoutline();",
         "encoded.startsWith(\"Q1:mark:\"))returnmarkQuote(encoded.slice(8));",
         "try{quote=parse(encoded);}",
@@ -228,7 +230,7 @@ fn check_recipes(source: &str) -> Result<(), String> {
     if !compact.contains(r#"if(encoded==="Q1:captions")returncaptions();"#)
         || compact.contains(".mode=")
         || !compact.contains(r#"if(encoded==="Q1:kind")returnpageKind();"#)
-        || compact.matches("\"Q1:").count() != 16
+        || compact.matches("\"Q1:").count() != 17
     {
         return Err("the recipes gained an invocation".to_owned());
     }
@@ -305,6 +307,8 @@ fn check_recipe_grammar(source: &str) -> Result<(), String> {
     for required in [
         "constSELECTION:&str=\"Q1:selection\";",
         "constOUTLINE:&str=\"Q1:outline\";",
+        "constSPOT:&str=\"Q1:spot\";",
+        "Kind::Spot=>MAX_SPOT_WIRE_BYTES,",
         "constMARK_PREFIX:&str=\"Q1:mark:\";",
         "letjson=serde_json::to_string(quote).ok()?;",
         "encoded:format!(\"{MARK_PREFIX}{json}\"),",
@@ -329,7 +333,7 @@ fn check_recipe_grammar(source: &str) -> Result<(), String> {
         || !compact.contains(r#"Self{kind:Kind::Category,encoded:"Q1:kind".to_owned(),}"#)
         || !compact.contains("Kind::Category=>10,")
         || !compact.contains("Kind::Category=>crate::page_reader::PageKind::parse(text)")
-        || compact.matches("Self{kind:Kind::").count() != 16
+        || compact.matches("Self{kind:Kind::").count() != 17
     {
         return Err("the recipe grammar gained an invocation".to_owned());
     }

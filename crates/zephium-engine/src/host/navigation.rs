@@ -27,7 +27,7 @@ fn classify_observed_url(url: Option<String>) -> ObservedUrl {
     match url {
         None => ObservedUrl::Unavailable,
         Some(url) if url.is_empty() => ObservedUrl::Unavailable,
-        Some(url) if navigation::is_browser_target_str(&url) => ObservedUrl::Allowed(url),
+        Some(url) if crate::document::observed(&url) => ObservedUrl::Allowed(url),
         Some(_) => ObservedUrl::Forbidden,
     }
 }
@@ -68,7 +68,7 @@ fn navigation_observation_events(
     // A single native notification produces at most these two bounded events,
     // and duplicate Source/History/KVO notifications become no-ops.
     let mut events = Vec::with_capacity(2);
-    if let Some(url) = url.filter(|url| navigation::is_browser_target_str(url))
+    if let Some(url) = url.filter(|url| crate::document::observed(url))
         && previous.url.as_deref() != Some(url)
     {
         let url = url.to_owned();
@@ -345,8 +345,8 @@ impl EngineHost {
                 // withhold its history facts until a later valid observation.
                 return false;
             }
-            ObservedUrl::Allowed(url) => url,
-            ObservedUrl::Forbidden => {
+            ObservedUrl::Allowed(url) if event_permit.allows_navigation(&url) => url,
+            ObservedUrl::Forbidden | ObservedUrl::Allowed(_) => {
                 // A native getter may pump the run loop. Revalidate the exact
                 // physical generation and committed epoch before closing so a
                 // stale observation can never tear down its replacement.
@@ -419,26 +419,7 @@ impl EngineHost {
             );
             self.refresh_document_styles(id);
         }
-        #[cfg(target_os = "macos")]
-        if let Some(view) = self
-            .views
-            .get(&id)
-            .filter(|view| view.navigation.current_committed() == Some(epoch))
-        {
-            let state = crate::platform::macos::capture::sample(
-                &crate::platform::macos::native_webview(&view.view),
-            );
-            if view.navigation.current_committed() == Some(epoch) {
-                event_permit.emit(
-                    &self.sink,
-                    EngineEvent::MediaCaptureChanged {
-                        id,
-                        navigation: epoch.presentation_id(),
-                        state,
-                    },
-                );
-            }
-        }
+        self.observe_tracks(id, epoch, &url);
         self.navigation_snapshots
             .get(&id)
             .and_then(|snapshot| snapshot.url.as_deref())

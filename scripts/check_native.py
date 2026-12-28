@@ -9,6 +9,8 @@ import check_windows
 
 QUIT = ("nothing", "one", "twelve", "loading", "download", "early")
 STEPS = {
+    "band": ("band sidebar shown", "band sidebar hidden", "band page", "band maximized",
+             "band page beside agent", "band private"),
     "resume": ("minimised during edits", "moved card on return", "setting on return",
                "new card on return", "new note on return", "note on return"),
     "private": ("private ready", "private refused notifications", "private closed", "private disk clean"),
@@ -81,19 +83,397 @@ def fixtures(site, world):
     return Local
 
 
+def reopen_site(site):
+    class Local(site):
+        def do_GET(self):
+            # Restoring the first page must not start a second attachment.
+            if self.path == "/workflow":
+                if getattr(self.server, "journal_requested", False):
+                    self.server.slow_journal = False
+                self.server.journal_requested = True
+            return super().do_GET()
+    return Local
+
+
+def stopped(root, out):
+    from contextlib import closing
+    import sqlite3
+
+    files = list(root.glob("profile-*.sqlite"))
+    if len(files) != 1 or any(out.glob("journal*.txt")):
+        return False
+    with closing(sqlite3.connect(files[0].as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        rows = db.execute("""
+            SELECT terminal, json_extract(payload, '$.state'), json_extract(payload, '$.identity')
+            FROM downloads WHERE json_extract(payload, '$.filename') = 'journal.txt'
+        """).fetchall()
+    return rows in ([(1, "cancelled", None)], [(1, "interrupted", None)])
+
+
+def reopen(binary, out, env, root):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    import quit_windows
+
+    command = [binary, "--temporary", "--check-app"]
+    address = f"http://127.0.0.1:{env['ZEPHIUM_CHECK_PORT']}/window"
+    wake = threading.Event()
+    lock = root / ".store-lock"
+    first_env = dict(env, ZEPHIUM_CHECK_REOPEN="first")
+    second_env = dict(env, ZEPHIUM_CHECK_REOPEN="second", ZEPHIUM_QUIT_WITH="reopen")
+
+    def sole_owner(app):
+        return quit_windows.lock_state(lock, app.pid).startswith("held by child yes,")
+
+    with quit_windows.tree(command, first_env) as (app, active), ThreadPoolExecutor(2) as pool:
+        first = pool.submit(check_quit.supervise, app, root, "download", 8,
+                            trigger=("during", wake), reach=55)
+        first.add_done_callback(lambda _: wake.set())
+        # The closing listener holds the first process here until it has
+        # answered the successor. A missed overlap must fail, even on fast hosts.
+        wake.wait(56)
+        until = time.monotonic() + 4
+        while app.poll() is None and time.monotonic() < until:
+            if quit_windows.launch_window(app.pid) is None:
+                break
+            time.sleep(0.01)
+        if (not wake.is_set() or app.poll() is not None
+                or quit_windows.launch_window(app.pid) is not None or not sole_owner(app)
+                or len(list(root.glob(".session-*"))) != 1):
+            print("FAIL closing window or profile ownership")
+            return 1
+        with quit_windows.tree([*command, address], second_env) as (child, _):
+            if app.poll() is not None:
+                print("FAIL first ended before second start")
+                return 1
+            second = pool.submit(check_quit.supervise, child, root, "reopen", 8, reach=65)
+            # The first session marker must be gone when the successor
+            # reaches the store. Also attribute the live lock to each PID.
+            # Avoid taking a test lock in the gap between the two owners.
+            successor = False
+            conflicts = False
+            while not second.done():
+                if child.poll() is not None:
+                    break
+                if quit_windows.launch_window(child.pid) == "open":
+                    state = quit_windows.lock_state(lock, child.pid)
+                    if state.startswith("held by child yes,"):
+                        successor = True
+                    elif state not in ("free", "missing"):
+                        conflicts = True
+                time.sleep(0.01)
+            old, new = first.result(), second.result()
+            check_quit.check_disk(old, root)
+            old.second = new
+            required = ("quit hidden", "launch waiting")
+            passed = (not old.failures() and not old.hung and not new.hung
+                      and old.status == new.status == 0 and active() == 0
+                      and successor and not conflicts and new.opened is not None
+                      and all("PASS " + step in old.log.splitlines() for step in required)
+                      and "PASS previous session closed" in new.log.splitlines()
+                      and "PASS address visible" in new.log.splitlines()
+                      and "PASS partial stopped" in new.log.splitlines() and stopped(root, out))
+            print(old.summary(), "PASS native reopen" if passed else "FAIL native reopen")
+            return int(not passed)
+
+
+ERASURE = ("event-missing", "hang", "refuse-end", "save-hangs", "save-fails", "leftover-locked")
+# One second shared by WM_CLOSE dispatch and observing process exit.
+# Descendant cleanup has its own wait after the desktop is gone.
+STOP_LIMIT = 8 + 2 + 1
+ERASE_STEPS = {
+    "ERASE step " + step for step in (
+        "watchdog started", "suspension wait returned", "close queued",
+        "close called", "close returned", "force attempted", "save asked", "stop",
+    )
+}
+NOTICE = "Some private data could not be erased yet. Zephium will try again at the next start."
+RECORD = ".zephium-webview2-processes-v1"
+MARKER = ".zephium-webview2-generation-v1"
+
+
+class ErasureFailure(Exception):
+    """Only fixed, address-free descriptions may reach the check report."""
+
+
+def require(ok, label):
+    if not ok:
+        raise ErasureFailure(label)
+
+
+def private_browser(stack, app, root):
+    """Pin the sole recorded private browser before posting close. Never reopen its PID."""
+    import ctypes as c
+    from ctypes import wintypes as w
+    import re
+    import quit_windows
+
+    generation, = [p for p in (root / "web-content/private-runtime").iterdir() if p.is_dir()]
+    with (generation / RECORD).open("rb") as f:
+        record = f.read(513)
+    require(len(record) <= 512 and (generation / MARKER).is_file(), "private generation")
+    (pid, created), = re.findall(rb"(?m)^(\d+) (\d+)\nresolved$", record)
+    pid = int(pid)
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    kernel.OpenProcess.restype = w.HANDLE
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    kernel.GetProcessTimes.argtypes = [w.HANDLE] + [c.POINTER(w.FILETIME)] * 4
+    kernel.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
+    kernel.TerminateProcess.argtypes = [w.HANDLE, w.UINT]
+    suspend = c.WinDLL("ntdll").NtSuspendProcess
+    suspend.argtypes = [w.HANDLE]
+    # SYNCHRONIZE, QUERY_LIMITED_INFORMATION, SUSPEND_RESUME, TERMINATE
+    handle = kernel.OpenProcess(0x101801, False, pid)
+    require(handle, "open private browser")
+    stack.callback(kernel.CloseHandle, handle)
+    times = [w.FILETIME() for _ in range(4)]
+    require(kernel.GetProcessTimes(handle, *(c.byref(t) for t in times))
+            and (times[0].dwHighDateTime << 32 | times[0].dwLowDateTime) == int(created)
+            and f"{pid} msedgewebview2.exe" in quit_windows.children(app.pid).lower().splitlines(),
+            "private browser identity")
+
+    def signalled():
+        result = kernel.WaitForSingleObject(handle, 0)
+        require(result in (0, 258), "private handle wait")
+        return result == 0
+
+    def end():
+        if not signalled():
+            kernel.TerminateProcess(handle, 1)
+        require(kernel.WaitForSingleObject(handle, 20000) == 0, "private browser survived")
+
+    def freeze():
+        require(not signalled() and suspend(handle) == 0, "suspend private browser")
+        stack.callback(end)
+
+    return generation, freeze, signalled
+
+
+def lock_leftover(stack, generation):
+    import ctypes as c
+    from ctypes import wintypes as w
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, c.c_void_p,
+                                   w.DWORD, w.DWORD, w.HANDLE]
+    kernel.CreateFileW.restype = w.HANDLE
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    # CREATE_NEW, no sharing, including delete. Leave the file for the retry.
+    path = generation / "held-by-check"
+    handle = kernel.CreateFileW(str(path), 0x40000000, 0, None, 1, 0, None)
+    require(handle != w.HANDLE(-1).value, "lock leftover")
+    stack.callback(kernel.CloseHandle, handle)
+    return path
+
+
+def erase_launch(binary, env, world, fault=None):
+    import ctypes as c
+    from ctypes import wintypes as w
+    from contextlib import ExitStack
+    import queue
+    import re
+    import threading
+    import quit_windows
+
+    stops = fault and fault not in ("event-missing", "hang")
+    messages = queue.Queue(maxsize=4096)
+    overflow = threading.Event()
+    clock = time.perf_counter
+    log = []
+    generation = edits = closed = hidden = forced = suspended = removed = None
+    survived = False
+
+    def read(pipe):
+        # Never echo the child, including on failure. Keep draining after an overflow.
+        with pipe:
+            for raw in iter(lambda: pipe.readline(4096), b""):
+                if len(raw) >= 4096:
+                    overflow.set()
+                try:
+                    line = raw.decode(errors="replace").rstrip()
+                    messages.put_nowait((clock(), line))
+                    if line in ERASE_STEPS:
+                        print(line, flush=True)
+                except queue.Full:
+                    overflow.set()
+
+    def visible():
+        return {hwnd for hwnd, _, name, shown in quit_windows.window_rows(app.pid)
+                if shown and name == "GpuiFast::Window"}
+
+    with quit_windows.tree([binary, "--temporary", "--check-app"], env) as (app, active):
+        reader = threading.Thread(target=read, args=(app.stdout,), daemon=True)
+        reader.start()
+        deadline = clock() + 150
+        with ExitStack() as stack:
+            while True:
+                if app.poll() is not None:
+                    ended = clock()
+                    break
+                if clock() >= deadline:
+                    # Say how far it came, with nothing that could name a page.
+                    print("SEEN", f"{clock() - (closed or deadline):.1f}s after close",
+                          "suspended" if suspended else "running", "forced", forced, "removed", removed)
+                    raise RuntimeError("desktop timeout")
+                if closed and not stops and not survived and clock() - closed >= 10.5:
+                    require(visible() == normal, "normal windows did not survive")
+                    survived = True
+                if closed and hidden is None:
+                    windows = visible()
+                    if private not in windows:
+                        hidden = clock() - closed
+                        require(windows == normal and hidden < 1, "private window disappearance")
+                    else:
+                        require(clock() - closed < 1, "private window stayed visible")
+                try:
+                    now, line = messages.get(timeout=0.005)
+                except queue.Empty:
+                    continue
+                require(len(log) < 4096 and not overflow.is_set(), "check output overflow")
+                log.append(line)
+                if line.startswith("ERASE edits "):
+                    require(not edits and len(line) < 512, "edit witness")
+                    edits = line.removeprefix("ERASE edits ")
+                elif line.startswith("ERASE close "):
+                    require(fault and edits and not closed, "unexpected close")
+                    private = int(line.removeprefix("ERASE close "))
+                    windows = visible()
+                    normal = windows - {private}
+                    require(len(windows) == 3 and len(normal) == 2, "three visible windows")
+                    generation, freeze, signalled = private_browser(stack, app, world.root)
+                    post = c.WinDLL("user32").PostMessageW
+                    post.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+                    closed = clock()
+                    require(post(private, 0x10, 0, 0), "post private close")
+                    deadline = closed + (STOP_LIMIT if stops else 45)
+                elif line == "ERASE suspend":
+                    require(closed and not suspended and fault != "event-missing", "unexpected suspension")
+                    freeze()
+                    suspended = clock()
+                    (world.folder / "erasure-suspended").touch(exist_ok=False)
+                elif line in ("PASS private force attempted", "PASS private end refused"):
+                    forced = now - closed
+                elif line == "PASS private closed":
+                    removed = now - closed
+                    require(signalled() and visible() == normal, "private exit or normal windows")
+                    require({p.name for p in generation.iterdir()} == {RECORD, MARKER},
+                            "private data remained after close")
+            # A suspended browser must be ended through our retained handle
+            # before joining the pipe or starting another owner of the folder.
+        until = clock() + 25
+        while active() and clock() < until:
+            time.sleep(0.02)
+        require(active() == 0, "processes left after exit")
+        reader.join(3)
+        require(not reader.is_alive() and not overflow.is_set(), "incomplete check output")
+        while not messages.empty():
+            now, line = messages.get_nowait()
+            log.append(line)
+            if line == "PASS private end refused" and closed:
+                forced = now - closed
+        require(not any(line.startswith("FAIL ") or "panicked at" in line for line in log),
+                "desktop assertion")
+        require(not any(re.search(r"(?i)://|127\.0\.0\.1|localhost|\[::1\]", line)
+                        or world.mark in line for line in log), "address in child output")
+        status = app.returncode
+
+    def passed(label):
+        require(log.count("PASS " + label) == 1, label)
+
+    locked = env["ZEPHIUM_CHECK_PART"] == "erase-locked"
+    require([s for s in log if s.startswith("NOTICE ")] == (["NOTICE " + NOTICE] if locked else [])
+            and log.count("PASS cleanup notice rendered") == int(locked), "private cleanup notice")
+    if fault:
+        passed("private local page")
+        require(closed and hidden is not None, "missing window timing")
+        elapsed = ended - closed
+        print(f"Private window hidden in {hidden:.3f}s, desktop exited in {elapsed:.3f}s")
+        if fault == "event-missing":
+            passed("private event suppression armed")
+            passed("private drain without event")
+            require(forced is None and not suspended, "unexpected forced end")
+        else:
+            require(suspended and forced is not None and 4 <= forced < 8, "four-second force")
+            passed("private end refused" if stops else "private force attempted")
+        if stops:
+            passed("private watchdog stop")
+            passed({"save-hangs": "private save stalled", "save-fails": "private save failed"}
+                   .get(fault, "private final save"))
+            require(status != 0 and (10 if fault == "save-hangs" else 8) <= elapsed <= STOP_LIMIT,
+                    "watchdog exit time or status")
+            require(generation.is_dir() and any(p.is_dir() for p in generation.iterdir()),
+                    "missing private leftover")
+            return generation, edits
+        passed("private exit proven")
+        passed("private closed")
+        require(removed is not None and 0 < removed < 8 and survived and not generation.exists(),
+                "early desktop exit or residue")
+        print(f"Private window removed in {removed:.3f}s")
+    else:
+        passed("leftover retained before first window" if locked else "leftover erased before first window")
+    if fault or "ZEPHIUM_CHECK_EDITS" in env:
+        passed("fresh note intact")
+        passed("both normal windows intact")
+    passed("native complete")
+    # A forced drain is deliberately unclean if still retained at shutdown.
+    if fault == "hang" and status == 1:
+        require("Browser shutdown incomplete during handles" in log,
+                "unexpected shutdown failure")
+    else:
+        require(status == 0, "normal exit status")
+        passed("clean quit")
+
+
+def erase(binary, env, world, fault):
+    from contextlib import ExitStack
+    for name in ("ZEPHIUM_CHECK_LEFTOVER", "ZEPHIUM_CHECK_EDITS", "ZEPHIUM_CHECK_ERASURE"):
+        env.pop(name, None)
+    try:
+        first = dict(env, ZEPHIUM_CHECK_PART="erase", ZEPHIUM_CHECK_ERASURE=fault)
+        result = erase_launch(binary, first, world, fault)
+        if result:
+            old, edits = result
+            again = dict(env, ZEPHIUM_CHECK_PART="erase-reopen", ZEPHIUM_CHECK_LEFTOVER=old.name)
+            if fault in ("refuse-end", "leftover-locked"):
+                again["ZEPHIUM_CHECK_EDITS"] = edits
+            if fault == "leftover-locked":
+                with ExitStack() as stack:
+                    held = lock_leftover(stack, old)
+                    erase_launch(binary, dict(again, ZEPHIUM_CHECK_PART="erase-locked"), world)
+                    require(held.exists(), "lock released too soon")
+            erase_launch(binary, again, world)
+            require(not old.exists(), "leftover survived restart")
+    except ErasureFailure as error:
+        print("FAIL native erasure", fault, error)
+        return 1
+    except Exception as error:
+        print("FAIL native erasure", fault, type(error).__name__)
+        return 1
+    print("PASS native erasure", fault)
+    return 0
+
+
 def run(binary, out, part, environment, site):
-    if part not in (*QUIT, *STEPS):
+    erasing = part.startswith("erase-") and part[6:] in ERASURE
+    if not erasing and part not in (*QUIT, *STEPS, "reopen"):
         raise SystemExit("Unknown native check")
     with tempfile.TemporaryDirectory(prefix="zn-") as temp:
         folder = Path(temp).resolve()
         token = secrets.token_hex(16)
         world = check_windows.World(folder, "quiet" + secrets.token_hex(12), token)
         world.root.mkdir()
-        quitting = part in QUIT
-        with environment(out, quit_kind=part if quitting else None,
-                         site_type=site if quitting else fixtures(site, world)) as env:
+        quitting = part in QUIT or part == "reopen"
+        kind = "download" if part == "reopen" else part
+        local = site if quitting else fixtures(site, world)
+        if part == "reopen":
+            local = reopen_site(site)
+        with environment(out, quit_kind=kind if quitting else None, site_type=local) as env:
             env.update(ZEPHIUM_BUNDLE_CHECK=token, TMPDIR=f"{folder}/", TMP=temp, TEMP=temp,
                        ZEPHIUM_CHECK_MARK=world.mark)
+            if erasing:
+                return erase(binary, env, world, part[6:])
+            if part == "reopen":
+                return reopen(binary, out, env, world.root)
             if quitting:
                 import quit_windows
                 began = time.monotonic()

@@ -146,11 +146,8 @@ pub enum Mark {
 /// Points, steps in their order, or things to do.
 #[derive(IntoElement)]
 pub struct Lines {
-    pub id: u16,
-    pub items: Vec<Vec<Run>>,
+    pub items: Vec<gpui::AnyElement>,
     pub mark: Mark,
-    pub trace: Trace,
-    pub open: Hears<SharedString>,
     pub scale: Scale,
 }
 
@@ -166,7 +163,7 @@ impl RenderOnce for Lines {
         };
         let ring = size::icon_m();
         div().flex().flex_col().gap(s.of(space::s8())).children(
-            self.items.into_iter().enumerate().map(|(i, runs)| {
+            self.items.into_iter().enumerate().map(|(i, said)| {
                 let mark = div()
                     .flex()
                     .flex_none()
@@ -208,16 +205,7 @@ impl RenderOnce for Lines {
                     .flex()
                     .items_start()
                     .child(mark)
-                    .child(div().flex_1().min_w_0().child(Prose {
-                        id: format!("line-{}-{i}", self.id).into(),
-                        runs,
-                        step,
-                        ink: look.ink.primary,
-                        lines: None,
-                        trace: self.trace.clone(),
-                        open: self.open.clone(),
-                        scale: s,
-                    }))
+                    .child(div().flex_1().min_w_0().child(said))
             }),
         )
     }
@@ -229,6 +217,8 @@ pub struct Snippet {
     pub id: u16,
     pub language: SharedString,
     pub words: SharedString,
+    /// Long lines go on below, where there is no room to move it across.
+    pub wraps: bool,
     pub scale: Scale,
 }
 
@@ -263,7 +253,7 @@ impl RenderOnce for Snippet {
             .child(
                 div()
                     .id(("code", self.id as usize))
-                    .overflow_x_scroll()
+                    .when(!self.wraps, |el| el.overflow_x_scroll())
                     .px(s.of(space::s16()))
                     .pb(s.of(space::s12()))
                     .font_family(mono())
@@ -272,7 +262,7 @@ impl RenderOnce for Snippet {
                     .text_color(look.ink.primary)
                     .children(self.words.lines().map(|line| {
                         div()
-                            .whitespace_nowrap()
+                            .when(!self.wraps, |el| el.whitespace_nowrap())
                             .min_h(step.line)
                             .child(line.to_owned())
                     })),

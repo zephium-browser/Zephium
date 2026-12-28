@@ -49,18 +49,24 @@ impl Server {
             effort: None,
             mode: ModeId("ask".into()),
             mcp: None,
+            own_setup: false,
             #[cfg(target_os = "macos")]
             group_record: None,
+            place: Default::default(),
+            copy_of: None,
             attachments_dir: PathBuf::new(),
         };
         let mut link = Link::open(
             loc,
             &spec,
-            if loc.provider == Provider::Codex {
-                codex::args(&spec)?
-            } else {
-                vec![]
-            },
+            (
+                if loc.provider == Provider::Codex {
+                    codex::args(&spec)?
+                } else {
+                    vec![]
+                },
+                vec![],
+            ),
             None,
         )
         .await?;
@@ -108,8 +114,8 @@ impl Server {
                 } else {
                     let str = r["updatedAt"].as_str().unwrap_or_default();
                     (
-                        chrono::DateTime::parse_from_rfc3339(str)
-                            .map(|t| t.timestamp())
+                        str.parse::<jiff::Timestamp>()
+                            .map(|t| t.as_second())
                             .unwrap_or(0),
                         cap(str, 80),
                     )
@@ -363,8 +369,8 @@ fn config_root(loc: Option<&Located>) -> Option<PathBuf> {
         .or_else(|| locate::home().map(|p| p.join(".claude")))
 }
 fn stamp(secs: i64) -> String {
-    chrono::DateTime::from_timestamp(secs, 0)
-        .map(|t| t.to_rfc3339())
+    jiff::Timestamp::from_second(secs)
+        .map(|t| t.display_with_offset(jiff::tz::Offset::UTC).to_string())
         .unwrap_or_default()
 }
 fn epoch(t: SystemTime) -> i64 {

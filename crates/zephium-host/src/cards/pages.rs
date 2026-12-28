@@ -14,7 +14,7 @@ use zephium_core::{
     navigation,
     permissions::*,
 };
-pub use zephium_engine::panels::{Dialog, Panel};
+pub use zephium_engine::panels::{Dialog, Panel, PRINT_QUESTION};
 use zephium_engine::panels::{PanelRequest, Reply};
 use zephium_public_fetch::{Expect, PublicReader, ReadRequest, RouteSource};
 
@@ -64,6 +64,22 @@ pub struct Prompt {
     pub question: Question,
 }
 
+// Stop revokes the document's yes without rewriting the site's choices.
+fn saved_answer(
+    decision: RememberedPagePermission,
+    require_prompt: bool,
+) -> Option<RememberedPagePermission> {
+    (!require_prompt || decision == RememberedPagePermission::Deny).then_some(decision)
+}
+
+#[test]
+fn stopping_overrides_a_saved_yes_but_never_a_refusal() {
+    use RememberedPagePermission::{Allow, Deny};
+    assert_eq!(saved_answer(Allow, false), Some(Allow));
+    assert_eq!(saved_answer(Allow, true), None);
+    assert_eq!(saved_answer(Deny, true), Some(Deny));
+}
+
 struct Resident {
     tools: crate::page_tools::Tools,
     visit: Option<crate::history::Visit>,
@@ -81,6 +97,11 @@ struct Resident {
     visibility: tokio::sync::watch::Sender<bool>,
     audible: bool,
     capturing: bool,
+    open: bool,
+    capture_access: Option<Arc<()>>,
+    capture_document: Option<NavigationPresentationId>,
+    pdf: Option<Arc<zephium_engine::PdfInput>>,
+    local_pdf: bool,
     document: Option<NavigationPresentationId>,
     acknowledged: bool,
     url: String,
@@ -89,6 +110,27 @@ struct Resident {
     permission_revision: Option<PagePermissionCatalogRevision>,
     prompt: Option<(Ticket, Instant, Question)>,
     sign_in: Option<sign_in::Sent>,
+}
+
+// An ordinary page goes first, even if the document has been idle longer.
+fn rest_priority(local: bool, input: Option<&zephium_engine::PdfInput>) -> Option<bool> {
+    if input.is_some_and(|input| input.revision().is_some()) {
+        return None;
+    }
+    Some(local || input.is_some())
+}
+
+#[test]
+fn documents_rest_after_pages_and_only_until_the_first_edit() {
+    let input = zephium_engine::PdfInput::default();
+    let now = Instant::now();
+    let old = now - Duration::from_secs(30);
+    let order = |local, input, used| rest_priority(local, input).map(|rank| (rank, used));
+    assert!(order(false, None, now).unwrap() < order(true, Some(&input), old).unwrap());
+    assert!(order(false, None, now).unwrap() < order(false, Some(&input), old).unwrap());
+    input.edit();
+    assert!(order(true, Some(&input), old).is_none());
+    assert!(order(false, Some(&input), old).is_none());
 }
 
 impl Resident {
@@ -111,6 +153,11 @@ impl Resident {
             visibility: tokio::sync::watch::channel(false).0,
             audible: false,
             capturing: false,
+            open: false,
+            capture_access: None,
+            capture_document: None,
+            pdf: None,
+            local_pdf: false,
             document: None,
             acknowledged: false,
             url: String::new(),
@@ -119,6 +166,27 @@ impl Resident {
             permission_revision: None,
             prompt: None,
             sign_in: None,
+        }
+    }
+
+    // Dropping the lease revokes capture admission even before native dispatch.
+    fn admission(&mut self, active: bool, engine: &WebviewEngine) {
+        let enabled = active
+            && (self.open || (self.capture_access.is_some() && self.prompt.is_some()))
+            && self.visible
+            && self.acknowledged
+            && !self.anonymous
+            && !self.own;
+        if enabled == self.capture_access.is_some() {
+            return;
+        }
+        self.capture_access = enabled.then(|| Arc::new(()));
+        if let Some(nav) = self.document {
+            engine.capture_surface(
+                self.item,
+                nav,
+                self.capture_access.as_ref().map(Arc::downgrade),
+            );
         }
     }
 
@@ -131,6 +199,8 @@ impl Resident {
         let mut page = from.remove(&card)?;
         let item = page.item;
         page.visible = false;
+        page.open = false;
+        page.capture_access = None;
         page.starting = false;
         page.visibility.send_replace(false);
         page.hidden_since = Instant::now();
@@ -142,6 +212,91 @@ impl Resident {
         }
         to.insert(card, page);
         Some(item)
+    }
+}
+
+/// Shared window admission follows native receipts, never a successful
+/// decode, compile or dispatch. A retained policy needs a previous receipt.
+#[derive(Default)]
+struct RuleReceipts {
+    profile: Option<ContentPolicyGeneration>,
+    public: Option<ContentPolicyGeneration>,
+}
+
+impl RuleReceipts {
+    fn settle(
+        &mut self,
+        public: bool,
+        requested: ContentPolicyGeneration,
+        settlement: ContentRuleSettlement,
+        ready: &AtomicBool,
+    ) -> bool {
+        let applied = if public {
+            &mut self.public
+        } else {
+            &mut self.profile
+        };
+        if applied.is_some_and(|generation| generation.get() >= requested.get()) {
+            return true;
+        }
+        let ok = match settlement {
+            ContentRuleSettlement::Applied { generation } if generation == requested => {
+                *applied = Some(generation);
+                true
+            }
+            ContentRuleSettlement::Retained { generation, .. } => *applied == Some(generation),
+            _ => false,
+        };
+        ready.store(
+            ok && self.profile.is_some() && self.public.is_some(),
+            Ordering::Release,
+        );
+        ok
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn all_windows_wait_for_both_native_receipts_in_either_order() {
+    use zephium_core::blocker::ContentRuleApplyFailure::NativeCompilation;
+    use ContentRuleSettlement::{Applied, Retained, Unavailable};
+    let generation = ContentPolicyGeneration::new(1).unwrap();
+    let next = ContentPolicyGeneration::new(2).unwrap();
+    for first in [true, false] {
+        for refusal in [
+            Unavailable {
+                failure: NativeCompilation,
+            },
+            Retained {
+                generation,
+                failure: NativeCompilation,
+            },
+            Applied { generation: next },
+        ] {
+            let mut rules = RuleReceipts::default();
+            let ready = Arc::new(AtomicBool::new(false));
+            assert!(rules.settle(first, generation, Applied { generation }, &ready));
+            let second_window = ready.clone();
+            assert!(!second_window.load(Ordering::Acquire));
+            assert!(!rules.settle(!first, generation, refusal, &ready));
+            assert!(!ready.load(Ordering::Acquire));
+        }
+        let mut rules = RuleReceipts::default();
+        let ready = AtomicBool::new(false);
+        for public in [first, !first] {
+            assert!(rules.settle(public, generation, Applied { generation }, &ready));
+        }
+        assert!(ready.load(Ordering::Acquire));
+        assert!(rules.settle(
+            first,
+            next,
+            Retained {
+                generation,
+                failure: NativeCompilation
+            },
+            &ready
+        ));
+        assert!(ready.load(Ordering::Acquire));
     }
 }
 
@@ -157,12 +312,13 @@ pub struct CardPages {
     pub(super) visible: runs::Presentation,
     binding: Arc<runs::Window>,
     private: bool,
-    public_applied: Option<ContentPolicyGeneration>,
+    rules: RuleReceipts,
     jobs: Arc<workflows::Jobs>,
     product: Product,
     permissions: tokio::sync::watch::Receiver<crate::sites::Catalog>,
     extensions: Arc<webext::WebExtensions>,
     store: Arc<SqliteStore>,
+    media: zephium_store::MediaStore,
     pub(crate) ready: Arc<AtomicBool>,
     live: HashMap<CardId, Resident>,
     discarded: indexmap::IndexMap<CardId, (zephium_core::ids::ProfileId, ItemId)>,
@@ -170,7 +326,6 @@ pub struct CardPages {
     named: HashMap<CardId, ItemId>,
     serial: u64,
     active: bool,
-    applied: Option<ContentPolicyGeneration>,
     pub icons: Icons,
     pub(super) panels: async_channel::Receiver<PanelRequest>,
     sign_ins: sign_in::SignIns,
@@ -227,12 +382,13 @@ impl CardPages {
             visible,
             private: profile.private,
             binding: Default::default(),
-            public_applied: None,
+            rules: RuleReceipts::default(),
             jobs: profile.jobs.clone(),
             product: profile.product(),
             permissions: profile.permissions.clone(),
             extensions: Arc::new(webext::WebExtensions::new(&profile.dir.path)),
             store: profile.store.clone(),
+            media: profile.media(),
             ready: Default::default(),
             live: HashMap::new(),
             discarded: Default::default(),
@@ -240,7 +396,6 @@ impl CardPages {
             serial: 0,
             panels,
             active: false,
-            applied: None,
             icons,
             sign_ins: sign_in::SignIns::new(profile),
         }
@@ -315,7 +470,7 @@ impl CardPages {
             self.jobs.clone(),
             self.partition,
             search.anonymous(self.public),
-            self.store.clone(),
+            (self.store.clone(), self.media.clone()),
         )
     }
     pub(crate) fn profile(&self) -> zephium_core::ids::ProfileId {
@@ -357,6 +512,12 @@ impl CardPages {
         }
         page.tools.ask(&self.engine, ask)
     }
+
+    pub fn restore_zoom(&mut self, card: CardId, percent: u16) {
+        if let Some(page) = self.live.get_mut(&card) {
+            page.tools.restore_zoom(&self.engine, percent);
+        }
+    }
     pub fn may_notify(&self, origin: &PageOrigin) -> bool {
         !(cfg!(windows) && self.private)
             && self.permissions.borrow().as_ref().is_some_and(|catalog| {
@@ -382,31 +543,26 @@ impl CardPages {
         requested: ContentPolicyGeneration,
         settlement: ContentRuleSettlement,
     ) -> bool {
-        let applied = if profile == self.partition.profile() {
-            &mut self.applied
+        let public = if profile == self.partition.profile() {
+            false
         } else if profile == self.public.profile() {
-            &mut self.public_applied
+            true
         } else {
             return false;
         };
-        if applied.is_some_and(|generation| generation.get() >= requested.get()) {
-            return true;
-        }
-        let ok = match settlement {
-            ContentRuleSettlement::Applied { generation } if generation == requested => {
-                *applied = Some(generation);
-                true
-            }
-            ContentRuleSettlement::Retained { generation, .. } => *applied == Some(generation),
-            _ => false,
-        };
-        self.ready.store(
-            ok && self.applied.is_some() && self.public_applied.is_some(),
-            Ordering::Release,
-        );
-        ok
+        self.rules
+            .settle(public, requested, settlement, &self.ready)
     }
     pub fn open(&mut self, card: CardId, url: &str, viewport: Option<Rect>) -> Option<ItemId> {
+        self.open_with_document(card, url, viewport, None)
+    }
+    pub(crate) fn open_with_document(
+        &mut self,
+        card: CardId,
+        url: &str,
+        viewport: Option<Rect>,
+        document: Option<zephium_engine::Document>,
+    ) -> Option<ItemId> {
         let own = navigation::extension_page(url).is_some();
         if !self.ready()
             || !(navigation::is_allowed_str(url) || own && !self.private && !self.anonymous(card))
@@ -435,12 +591,19 @@ impl CardPages {
             .map(|(_, id)| *id)
             .or_else(|| self.named.get(&card).copied())
             .unwrap_or_else(ItemId::generate);
-        if !self.engine.create_view(
-            item,
-            partition,
-            &runs::page_url(url),
-            viewport.unwrap_or(Rect::new(0., 0., 1200., 800.)),
-        ) {
+        let bounds = viewport.unwrap_or(Rect::new(0., 0., 1200., 800.));
+        let local_pdf = document.is_some();
+        let created = match document {
+            Some(file) => {
+                partition == self.public
+                    && url == "about:blank"
+                    && self.engine.open_document(item, partition, file, bounds)
+            }
+            None => self
+                .engine
+                .create_view(item, partition, &runs::page_url(url), bounds),
+        };
+        if !created {
             return None;
         }
         self.discarded.shift_remove(&card);
@@ -452,6 +615,9 @@ impl CardPages {
             viewport.is_some(),
             own,
         );
+        if let Some(page) = self.live.get_mut(&card) {
+            page.local_pdf = local_pdf;
+        }
         Some(item)
     }
     fn attach(&mut self, card: CardId, item: ItemId, anonymous: bool, starting: bool, own: bool) {
@@ -464,6 +630,7 @@ impl CardPages {
         page.own = own;
         page.starting = starting;
         self.live.insert(card, page);
+        self.look_when_due();
     }
     pub fn adopt(
         &mut self,
@@ -494,6 +661,7 @@ impl CardPages {
             return false;
         }
         p.acknowledged = true;
+        p.admission(self.active, &self.engine);
         p.tools.presented(self.active);
         if self.active && !p.own {
             self.visible
@@ -508,6 +676,7 @@ impl CardPages {
         self.active = active;
         for p in self.live.values_mut() {
             p.tools.presented(active && p.visible && p.acknowledged);
+            p.admission(active, &self.engine);
         }
         if active {
             self.visible.bind(self.binding.clone());
@@ -536,12 +705,24 @@ impl CardPages {
     pub(crate) fn pictures(&self) -> &runs::Presentation {
         &self.visible
     }
+    pub(crate) fn capture_surface(&mut self, card: CardId, open: bool) {
+        if let Some(p) = self.live.get_mut(&card)
+            && p.open != open
+        {
+            p.open = open;
+            p.admission(self.active, &self.engine);
+        }
+    }
     pub fn show(&mut self, card: CardId, visible: bool) {
         if let Some(p) = self.live.get_mut(&card)
             && p.visible != visible
         {
             p.starting = false;
             p.visible = visible;
+            if !visible {
+                p.open = false;
+                p.admission(self.active, &self.engine);
+            }
             p.tools.presented(self.active && visible && p.acknowledged);
             if self.active {
                 self.visible.hold(card, visible);
@@ -579,6 +760,7 @@ impl CardPages {
             } else if p.prompt.is_some() {
                 self.publish_prompts();
             }
+            self.look_when_due();
             self.sleep_hidden();
         }
     }
@@ -591,6 +773,7 @@ impl CardPages {
                 .filter(|p| {
                     !p.visible
                         && !p.starting
+                        && rest_priority(p.local_pdf, p.pdf.as_deref()).is_some()
                         && !p.own
                         && !p.audible
                         && !p.capturing
@@ -619,10 +802,26 @@ impl CardPages {
             }
         }
     }
+    pub fn pdf_input(&self, card: CardId) -> Option<&Arc<zephium_engine::PdfInput>> {
+        self.live.get(&card)?.pdf.as_ref()
+    }
+
+    pub(crate) fn rest_priority(&self, card: CardId) -> Option<bool> {
+        let page = self.live.get(&card)?;
+        rest_priority(page.local_pdf, page.pdf.as_deref())
+    }
+
+    pub(crate) fn due(&self, card: CardId) -> bool {
+        self.live
+            .get(&card)
+            .is_some_and(|p| p.hidden_since.elapsed() >= self.settings.borrow().value.sleep_after())
+    }
+
     pub(crate) fn discardable(&self, card: CardId) -> bool {
         self.live.get(&card).is_some_and(|p| {
             !p.visible
                 && !p.starting
+                && rest_priority(p.local_pdf, p.pdf.as_deref()).is_some()
                 && !p.own
                 && self.settings.borrow().value.may_sleep(&p.url)
                 && !p.audible
@@ -636,6 +835,7 @@ impl CardPages {
     pub fn discard(&mut self, card: CardId) {
         if self.discardable(card)
             && let Some(p) = self.live.get_mut(&card)
+            && !p.local_pdf
         {
             self.serial += 1;
             let probe = DiscardProbeId(self.serial);
@@ -692,6 +892,7 @@ impl CardPages {
         self.visible.revoke(item);
         self.publish_prompts();
         to.release_resting(card);
+        to.look_when_due();
         true
     }
     pub fn close(&mut self, card: CardId) {
@@ -714,8 +915,10 @@ impl CardPages {
         if super::search::check_results(self.partition).is_some() {
             return None;
         }
+        // Nobody else learns what is looked at in a private window.
+        let films = !self.private && !matches!(self.partition, Partition::Ephemeral(_));
         self.ready()
-            .then(|| zephium_search::Pictures::new(&self.icons.reader))
+            .then(|| zephium_search::Pictures::new(&self.icons.reader).with_films(films))
     }
 
     pub fn downloads(
@@ -774,12 +977,24 @@ impl Icons {
         if let Some(rgba) = self.stored(url).await {
             return Some(rgba);
         }
-        let url = Url::parse(url).ok()?;
+        let icon = Url::parse(url).ok()?.join("/favicon.ico").ok()?;
+        self.ask(url, icon).await
+    }
+    /// The first of these addresses that answers with a picture.
+    pub async fn first_of(&self, url: &str, icons: &[String]) -> Option<Vec<u8>> {
+        for icon in icons.iter().filter_map(|icon| Url::parse(icon).ok()) {
+            if let Some(rgba) = self.ask(url, icon).await {
+                return Some(rgba);
+            }
+        }
+        None
+    }
+    async fn ask(&self, url: &str, icon: Url) -> Option<Vec<u8>> {
         self.routes.settled().await;
         let body = self
             .reader
             .read(ReadRequest {
-                url: url.join("/favicon.ico").ok()?,
+                url: icon,
                 expect: Expect::Raster,
                 max_bytes: 256 * 1024,
                 deadline: Instant::now() + Duration::from_secs(5),
@@ -789,11 +1004,7 @@ impl Icons {
         if body.truncated {
             return None;
         }
-        let rgba = tokio::task::spawn_blocking(move || crate::raster::icon(&body.bytes))
-            .await
-            .ok()??;
-        self.save(url.as_str(), &rgba);
-        Some(rgba)
+        self.decode(url, body.bytes).await
     }
 }
 

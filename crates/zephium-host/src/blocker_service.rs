@@ -11,19 +11,45 @@ pub(crate) const COMPILED_CACHE_DIRECTORY: &str = "blocker-compiled-v1";
 
 use bundle::bundled_release_seed;
 
+pub(crate) struct Prepared {
+    root: std::path::PathBuf,
+    release: zephium_blocker_service::ReleaseCatalogSeed,
+    cache: CompiledArtifactCacheConfig,
+}
+
+#[cfg(windows)]
+pub(crate) fn preload_release(
+    data_dir: &Path,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) -> Option<Prepared> {
+    let release = bundled_release_seed().ok()?;
+    let cache = CompiledArtifactCacheConfig::new(data_dir.join(COMPILED_CACHE_DIRECTORY)).ok()?;
+    Some(Prepared {
+        root: data_dir.to_owned(),
+        cache: cache.preload_release(release.identity().manifest_sha256, stop),
+        release,
+    })
+}
+
 pub(crate) fn start_with_updates(
     data_dir: &Path,
     validate: zephium_blocker_service::NativeRuleValidator,
     elsewhere: Option<zephium_blocker::CompileElsewhere>,
+    prepared: Option<Prepared>,
 ) -> std::io::Result<Arc<ManagedBlocker>> {
-    let mut artifact_cache =
-        CompiledArtifactCacheConfig::new(data_dir.join(COMPILED_CACHE_DIRECTORY))
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let (release, mut artifact_cache) = match prepared.filter(|p| p.root == data_dir) {
+        Some(prepared) => (prepared.release, prepared.cache),
+        None => {
+            let cache = CompiledArtifactCacheConfig::new(data_dir.join(COMPILED_CACHE_DIRECTORY))
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            (bundled_release_seed()?, cache)
+        }
+    };
     if let Some(elsewhere) = elsewhere {
         artifact_cache = artifact_cache.compiling_elsewhere(elsewhere);
     }
     ManagedBlocker::with_official_updates(
-        bundled_release_seed()?,
+        release,
         artifact_cache,
         data_dir.join("blocker-official-v1"),
         validate,
@@ -33,6 +59,7 @@ pub(crate) fn start_with_updates(
 /// The compiled WebKit lists the blocker's cache names, such as a list update
 /// checked before the last exit, so the engine keeps them instead of
 /// collecting and compiling them again.
+#[cfg(not(windows))]
 pub(crate) fn cached_webkit_digests(data_dir: &Path) -> Vec<[u8; 32]> {
     CompiledArtifactCacheConfig::new(data_dir.join(COMPILED_CACHE_DIRECTORY))
         .map(|cache| cache.cached_webkit_artifact_digests())

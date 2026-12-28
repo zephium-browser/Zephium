@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from passkeys import sign_app
 from bundle import CONFIG, EXE, PACK, image, run, target_dir, update_archive, version
 
 
@@ -32,6 +33,8 @@ def notarize(path, staple):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target")
+    parser.add_argument("--passkey-profile", type=Path,
+                        default=os.environ.get("APPLE_PASSKEY_PROFILE") or None)
     args = parser.parse_args()
     identity = required("APPLE_SIGNING_IDENTITY")
     team = required("APPLE_TEAM_ID")
@@ -51,8 +54,9 @@ def main():
     run("codesign", "--verify", "--deep", "--strict", app)
     sign = ["codesign", "--force", "--timestamp", "--sign", identity]
     run(*sign, "--options", "runtime", app / "Contents/MacOS/zephium-cli", stdin=subprocess.DEVNULL)
-    run(*sign, "--options", "runtime", "--entitlements", PACK / "Entitlements.plist",
-        app, stdin=subprocess.DEVNULL)
+    with tempfile.TemporaryDirectory(dir=build) as temp:
+        sign_app(app, sign, team, CONFIG["identifier"], PACK / "Entitlements.plist",
+                 args.passkey_profile, Path(temp))
     run("codesign", "--verify", "--deep", "--strict", app)
     with tempfile.TemporaryDirectory(dir=build) as temp:
         archive = Path(temp) / "Zephium.zip"

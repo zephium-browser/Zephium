@@ -484,6 +484,10 @@ impl Shell {
             let is_today = date == today;
             let name = div()
                 .id(("day-head", date.day() as usize))
+                .role(gpui::Role::Button)
+                .aria_label(format!("{} {}", say_weekday(date), date.day()))
+                .tab_index(0)
+                .focus_visible(|el| el.shadow(look.focus_shadow()))
                 .flex()
                 .items_center()
                 .justify_center()

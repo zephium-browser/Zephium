@@ -77,7 +77,7 @@ impl Shell {
             || self.front.tools.reading.is_some()
             || self.menu.is_some()
             || self.switcher.is_some()
-            || self.downloads_place.is_open()
+            || self.downloads_place.open
             || self.places.open.is_some()
             || self.starting()
             || !self.outside.is_empty()
@@ -197,6 +197,10 @@ impl Shell {
     }
 
     /// Takes the screen back from the page that has it. True when one had.
+    pub(in crate::shell) fn has_screen(&self) -> bool {
+        matches!(self.screen, Screen::Had(_))
+    }
+
     pub(in crate::shell) fn leave_screen(&mut self, cx: &mut Context<Self>) -> bool {
         let Screen::Had(had) = &mut self.screen else {
             return false;
@@ -254,6 +258,7 @@ impl Shell {
                                 f32::from(zephium_ui::tokens::radius::well())
                             },
                             foot: !fullscreen,
+                            opened: true,
                             scale: 1.,
                             laid: None,
                             order: 1,

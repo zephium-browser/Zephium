@@ -2,6 +2,7 @@
 //! beside its address.
 
 mod beside;
+mod document;
 mod find;
 mod reading;
 pub(super) mod screen;
@@ -31,13 +32,15 @@ const LATE: f32 = 9.;
 
 #[derive(Default)]
 pub(super) struct Front {
+    file_task: Option<Task<()>>,
+    close_task: Option<Task<()>>,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub check_menu: usize,
     pub(super) card: Option<CardId>,
     follows: Option<Task<()>>,
     pub tools: Arc<Tools>,
     coming: Coming,
-    find: Option<find::Find>,
+    pub(super) find: Option<find::Find>,
     site: site::Site,
     read: reading::Read,
     pub talk: Option<talk::Talk>,
@@ -105,6 +108,8 @@ impl Shell {
                 beside: was.beside,
                 sides: was.sides,
                 field: was.field,
+                file_task: was.file_task,
+                close_task: was.close_task,
                 draft: was.talk.map(|talk| talk.input).or(was.draft),
                 ..Default::default()
             };
@@ -157,12 +162,26 @@ impl Shell {
             self.notice("Open a page first.", cx);
             return false;
         };
+        if matches!(ask, PageAsk::Save) && self.local_pdf(id) {
+            return self.save_pdf(id, cx);
+        }
         let asked = self.pages.borrow().ask_page(id, ask);
         if let Err(words) = asked {
             self.notice(words, cx);
         }
         cx.notify();
         asked.is_ok()
+    }
+
+    pub(in crate::shell) fn mute(&mut self, id: CardId, muted: bool, cx: &mut Context<Self>) {
+        if let Some(app) = self.store.state.canvas.app(id).map(|page| page.app) {
+            self.enqueue(crate::model::Ask::App(
+                zephium_core::product::AppAction::Mute(app, muted),
+            ));
+        } else if !self.pages.borrow_mut().mute(id, muted) {
+            self.notice("The sound couldn’t be changed. Try again.", cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn copy_link(&mut self, cx: &mut Context<Self>) {
@@ -177,6 +196,9 @@ impl Shell {
     }
 
     pub(super) fn page_address(&self, id: CardId) -> Option<String> {
+        if self.local_pdf(id) {
+            return None;
+        }
         let shown = self.page_state(id).map(|p| p.url.clone());
         shown
             .filter(|url| !url.is_empty())
@@ -190,7 +212,7 @@ impl Shell {
         view.map_or(zoom::DEFAULT_PERCENT, |v| v.settings.value.zoom())
     }
 
-    fn page_zoom(&self) -> u16 {
+    pub(super) fn page_zoom(&self) -> u16 {
         self.front.tools.zoom.unwrap_or_else(|| self.usual_zoom())
     }
 
@@ -208,7 +230,7 @@ impl Shell {
 
     fn zoom_page(&mut self, larger: Option<bool>, cx: &mut Context<Self>) {
         let ask = match larger {
-            Some(up) => PageAsk::Zoom(zoom::step(self.page_zoom(), up)),
+            Some(up) => PageAsk::ZoomStep(up),
             None => PageAsk::ResetZoom,
         };
         self.ask_page(ask, cx);
@@ -239,10 +261,19 @@ impl Shell {
     /// place for what belongs to the site.
     pub(super) fn page_end(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.open_page_id()?;
+        if self.local_pdf(id) {
+            return Some(
+                Button::new("pdf-zoom", format!("{}%", self.page_zoom()))
+                    .size(ButtonSize::Small)
+                    .on_press(self.on_shell(cx, |s, _, cx| s.zoom_page(None, cx)))
+                    .into_any_element(),
+            );
+        }
         let url = self.page_address(id)?;
         let look = cx.look();
-        let audible = self.page_state(id).is_some_and(|p| p.audible);
-        let muted = self.front.tools.requested_mute == Some(true);
+        let (audible, muted) = self
+            .page_state(id)
+            .map_or((false, false), |p| (p.audible, p.muted));
         let sound = (audible || muted).then(|| {
             let (sign, name) = if muted {
                 (Sign::SoundOff, "Turn the sound on")
@@ -252,7 +283,7 @@ impl Shell {
             Button::icon("page-sound", sign, name)
                 .size(ButtonSize::Small)
                 .on_press(self.on_shell(cx, move |this, _, cx| {
-                    this.ask_page(PageAsk::Mute(!muted), cx);
+                    this.mute(id, !muted, cx);
                 }))
         });
         let percent = self.page_zoom();
@@ -297,6 +328,8 @@ impl Shell {
                 .open_page_id()
                 .is_some_and(|id| self.store.link.sign_in_site(id).is_some());
         let own = self.own_page().is_some();
+        let local = self.open_page_id().is_some_and(|id| self.local_pdf(id));
+        let pdf = self.open_page_id().is_some_and(|id| self.is_pdf(id));
         let mut read = vec![
             MenuItem::new("page-talk", "Ask about this page")
                 .sign(Sign::Agent)
@@ -348,8 +381,17 @@ impl Shell {
                 "bookmark.add",
             )
             .on_press(self.on_shell(cx, |this, _, cx| this.keep_page(cx))),
-            item("page-save", "Save page…", Sign::Download, "page.save")
-                .on_press(ask(|| PageAsk::Save)),
+            item(
+                "page-save",
+                if pdf {
+                    "Save a copy…"
+                } else {
+                    "Save page…"
+                },
+                Sign::Download,
+                "page.save",
+            )
+            .on_press(ask(|| PageAsk::Save)),
             item("page-print", "Print…", Sign::Print, "page.print")
                 .on_press(ask(|| PageAsk::Print)),
         ];
@@ -357,7 +399,7 @@ impl Shell {
         let flow = |intent: FlowIntent| {
             self.on_shell(cx, move |s, _, cx| s.flow_intent(intent.clone(), cx))
         };
-        let take = vec![
+        let mut take = vec![
             MenuItem::new("page-grab", "Take a piece of this page")
                 .sign(Sign::Crop)
                 .disabled(pointing)
@@ -367,7 +409,7 @@ impl Shell {
                 .disabled(pointing || self.flow.recorder.is_some())
                 .on_press(flow(FlowIntent::Record)),
         ];
-        let under = vec![
+        let mut under = vec![
             item("page-inspect", "Inspector", Sign::Code, "page.devtools").on_press(self.on_shell(
                 cx,
                 |s, _, _| {
@@ -382,9 +424,9 @@ impl Shell {
                 Sign::Reload,
                 "nav.hardReload",
             )
-            .on_press(self.on_shell(cx, |s, _, _| {
+            .on_press(self.on_shell(cx, |s, w, cx| {
                 if let Some(id) = s.open_page_id() {
-                    s.pages.borrow_mut().hard_reload(id)
+                    s.reload_page(id, true, w, cx)
                 }
             })),
             item("page-source", "View source", Sign::Code, "page.viewSource")
@@ -395,6 +437,34 @@ impl Shell {
             read = read.drain(..).skip(2).collect();
             read.drain(1..4);
             keep.drain(..3);
+        }
+        if pdf && !own {
+            read = vec![
+                read.remove(2),
+                item("document-in", "Zoom in", Sign::Add, "zoom.in")
+                    .on_press(ask(|| PageAsk::ZoomStep(true))),
+                item("document-out", "Zoom out", Sign::Minus, "zoom.out")
+                    .on_press(ask(|| PageAsk::ZoomStep(false))),
+                item("document-reset", "Actual size", Sign::Page, "zoom.reset")
+                    .on_press(ask(|| PageAsk::Zoom(100))),
+            ];
+            take.clear();
+            if local {
+                keep.drain(..2);
+                keep.push(
+                    MenuItem::new(
+                        "document-reveal",
+                        if cfg!(windows) {
+                            "Show in Explorer"
+                        } else {
+                            "Show in Finder"
+                        },
+                    )
+                    .sign(Sign::Folder)
+                    .on_press(self.on_shell(cx, |s, _, cx| s.reveal_pdf(cx))),
+                );
+                under.clear();
+            }
         }
         let menu = Menu::new("page-menu", size::menu_wide())
             .group(read)

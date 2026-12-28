@@ -4,18 +4,22 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, point, px, size as area, AnyView, App, AppContext as _, Bounds, Context,
-    ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, div, point, px, size as area, AccessibleAction, AnyView, App, AppContext as _, Bounds,
+    Context, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
+    Render, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
 use super::flyout::{panel, From, Line, Places};
 use super::slip::{Ground, Place, Slip};
-use super::{held, Avatar, Changed, Handler, Held, KeyHint, Lead, Pointer, Touch, Typed};
+use super::{
+    held, release, Avatar, Changed, Handler, Held, KeyHint, Lead, Pointer, Release, Touch, Typed,
+};
 use crate::material::{Lit, Reach, Relief};
 use crate::movement::{Arrival, Shown};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{motion, opacity, radius, size, space, text, ActiveLook, Depth};
+
+pub(crate) mod width;
 
 /// One line of a menu.
 #[derive(IntoElement)]
@@ -39,6 +43,8 @@ pub struct MenuItem {
     danger: bool,
     /// Set by a menu that keeps one highlight for the pointer and the keys.
     active: Option<bool>,
+    /// Set by a menu that picks for its lines: what a screen reader presses.
+    asked: Option<Handler>,
     place: Option<(Place, u128)>,
     /// What else can be done with it, at its end.
     also: Option<Also>,
@@ -73,6 +79,7 @@ impl MenuItem {
             inside: None,
             danger: false,
             active: None,
+            asked: None,
             place: None,
             also: None,
             tall: false,
@@ -212,6 +219,11 @@ impl RenderOnce for MenuItem {
             .text_color(words)
             .whitespace_nowrap()
             .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
+            .when_some(self.asked, |el, asked| {
+                el.on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                    asked(window, cx)
+                })
+            })
             .when_some(self.sign, |el, sign| {
                 el.child(Glyph::new(sign).size(size::icon_m()).color(sign_ink))
             })
@@ -240,16 +252,7 @@ impl RenderOnce for MenuItem {
                     .w(size::icon_m())
                     .child(lead)
             }))
-            .child(
-                div()
-                    // The name is whole before what stands at the end.
-                    .map(|el| match self.end {
-                        Some(_) => el.flex_none().max_w(gpui::relative(0.7)),
-                        None => el.min_w_0(),
-                    })
-                    .one_line()
-                    .child(self.name),
-            )
+            .child(div().min_w_0().one_line().child(self.name))
             .child(div().flex_1().min_w(space::s16()))
             .children(self.end.map(|end| {
                 div()
@@ -335,6 +338,7 @@ type Lines = (Option<(SharedString, Option<Lead>)>, Vec<MenuItem>);
 pub struct Menu {
     id: ElementId,
     width: Pixels,
+    measured: Option<Pixels>,
     /// Whose menu it is.
     head: Option<Box<(Avatar, SharedString, SharedString)>>,
     groups: Vec<Lines>,
@@ -344,8 +348,8 @@ pub struct Menu {
     shown: Shown,
     from: From,
     guide: Option<Guide>,
-    /// Hears a line that was let go on.
-    picked: Option<Changed<usize>>,
+    /// Hears a line that was chosen with the pointer.
+    picked: Option<(Rc<Cell<Release>>, Changed<usize>)>,
     /// Hears where each line lies.
     tells: Option<Places>,
 }
@@ -363,6 +367,7 @@ impl Menu {
         Self {
             id: id.into(),
             width,
+            measured: None,
             head: None,
             groups: Vec::new(),
             tall: false,
@@ -416,6 +421,30 @@ impl Menu {
         self.foot = Some((height, foot.into_any_element()));
         self
     }
+    /// What there is to know before one is chosen, in whole sentences.
+    pub fn says(self, sentences: &[&'static str], cx: &App) -> Self {
+        let step = text::small();
+        let wide = self.width - size::menu_pad() * 2. - space::s8() * 2.;
+        let font = gpui::font(text::family());
+        let lines = sentences.iter().map(|words| {
+            let mut wrap = cx.text_system().line_wrapper(font.clone(), step.size);
+            let words = [gpui::LineFragment::text(words)];
+            let breaks = wrap.wrap_line(&words, wide, gpui::IndentAdjustment::NoIndent);
+            breaks.count() + 1
+        });
+        let lines: usize = lines.sum();
+        let between = space::s6() * sentences.len().saturating_sub(1) as f32;
+        let all = div()
+            .flex()
+            .flex_col()
+            .gap(space::s6())
+            .px(space::s8())
+            .step(step)
+            .text_color(cx.look().ink.tertiary)
+            .children(sentences.iter().map(|words| div().child(*words)));
+        // A little more than it takes, so that nothing is cut below.
+        self.foot(step.line * lines as f32 + between + space::s4(), all)
+    }
     /// How far it has come out of its button.
     pub fn shown(mut self, shown: Shown) -> Self {
         self.shown = shown;
@@ -441,12 +470,20 @@ impl Menu {
         self.from = from;
         self
     }
+    /// `release` says whether letting go over a line takes it.
     pub(super) fn picked(
         mut self,
+        release: Rc<Cell<Release>>,
         picked: impl Fn(usize, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.picked = Some(Rc::new(picked));
+        self.picked = Some((release, Rc::new(picked)));
         self
+    }
+    /// How wide and high it comes out in `window`.
+    pub(super) fn size(&mut self, window: &mut Window) -> (Pixels, Pixels) {
+        // A long one scrolls inside the window.
+        let most = window.viewport_size().height - space::s8() * 2.;
+        (self.fitted_width(window), self.height().min(most))
     }
     pub(super) fn tells(mut self, places: Places) -> Self {
         self.tells = Some(places);
@@ -513,11 +550,10 @@ impl Menu {
 }
 
 impl RenderOnce for Menu {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
-        // A long one scrolls inside the window.
-        let most = window.viewport_size().height - space::s8() * 2.;
-        let whole = area(self.width, self.height().min(most));
+        let (wide, high) = self.size(window);
+        let whole = area(wide, high);
         let place = Place::default();
         let danger = self.guide.as_ref().is_some_and(|guide| {
             let mut lines = self.groups.iter().flat_map(|(_, items)| items);
@@ -554,6 +590,9 @@ impl RenderOnce for Menu {
                 item.press = None;
             }
             let picked = self.picked.clone().filter(|_| !off);
+            item.asked = picked.clone().map(|(_, picked)| -> Handler {
+                Rc::new(move |window, cx| picked(at, window, cx))
+            });
             div()
                 .id(("line", at))
                 .relative()
@@ -573,10 +612,10 @@ impl RenderOnce for Menu {
                         .size_full(),
                     )
                 })
-                .when_some(picked, |el, picked| {
-                    el.on_mouse_up(MouseButton::Left, move |_, window, cx| {
-                        picked(at, window, cx)
-                    })
+                .when_some(picked, |el, (armed, picked)| {
+                    let take =
+                        Rc::new(move |window: &mut Window, cx: &mut App| picked(at, window, cx));
+                    release::line(el, &armed, take)
                 })
                 .on_mouse_move(move |_, window, cx| {
                     if !off {
@@ -684,6 +723,18 @@ pub struct Tooltip {
     keys: Option<SharedString>,
     /// How far from where the renderer puts it.
     by: Point<Pixels>,
+    /// Its middle goes there, not its left edge.
+    centred: bool,
+}
+
+/// Where the renderer puts help that has the height of one line.
+fn renderer_puts(window: &Window) -> Point<Pixels> {
+    let (pointer, high) = (window.mouse_position(), size::control_m());
+    let mut put = pointer + point(px(1.), px(1.));
+    if put.y + high > window.viewport_size().height {
+        put.y = pointer.y - high - px(1.);
+    }
+    put
 }
 
 impl Tooltip {
@@ -693,18 +744,26 @@ impl Tooltip {
             wrap: false,
             keys: None,
             by: Point::default(),
+            centred: false,
         }
     }
     /// At the right of what it is about, not at the pointer. Asked for as it
     /// is about to come.
     pub(in crate::parts) fn beside(mut self, about: Bounds<Pixels>, window: &Window) -> Self {
-        let (pointer, high) = (window.mouse_position(), size::control_m());
-        let mut put = pointer + point(px(1.), px(1.));
-        if put.y + high > window.viewport_size().height {
-            put.y = pointer.y - high - px(1.);
-        }
+        let high = size::control_m();
         let to = point(about.right() + space::s8(), about.center().y - high / 2.);
-        self.by = to - put;
+        self.by = to - renderer_puts(window);
+        self
+    }
+    /// Centred over what it is about, for what stands at the window's foot.
+    /// Asked for as it is about to come.
+    pub(in crate::parts) fn above(mut self, about: Bounds<Pixels>, window: &Window) -> Self {
+        let to = point(
+            about.center().x,
+            about.top() - space::s12() - size::control_m(),
+        );
+        self.by = to - renderer_puts(window);
+        self.centred = true;
         self
     }
     pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
@@ -732,12 +791,22 @@ impl Render for Help {
             window.request_animation_frame();
         }
         let shown = self.arrival.shown();
-        div()
+        let help = div()
+            .id("help")
+            .role(Role::Tooltip)
+            .aria_label(self.words.words.clone())
             .relative()
+            .flex_none()
             .left(self.words.by.x)
             .top(self.words.by.y + motion::menu_rise() / 2. * (shown.way - 1.))
             .opacity(shown.seen)
-            .child(self.words.clone())
+            .child(self.words.clone());
+        // With no width of its own, what it holds reaches as far to one side
+        // as to the other.
+        div()
+            .flex()
+            .when(self.words.centred, |el| el.w_0().justify_center())
+            .child(help)
     }
 }
 

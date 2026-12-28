@@ -1,5 +1,6 @@
 mod projection;
 use super::*;
+use crate::moments;
 pub(super) use projection::rows;
 use zephium_core::product as p;
 
@@ -252,6 +253,7 @@ impl Window {
         }
         Ok((
             Self {
+                sealed: false,
                 slot: slot.0,
                 private: profile.private,
                 runs: profile.runs.clone(),
@@ -331,6 +333,9 @@ impl Worker {
                     },
                     origin: Origin::External,
                 }),
+                Target::File(path) if crate::documents::pdf(&path) => {
+                    Ask::Document(path, (0, 0), None)
+                }
                 Target::File(path) => {
                     let (name, bytes) = tokio::task::spawn_blocking(move || read_file(&path))
                         .await
@@ -401,7 +406,15 @@ impl Worker {
                         .count();
                     canvas.cards.truncate(count.max(1));
                     canvas.cards.shrink_to_fit();
-                    canvas.pages.clear();
+                    // Where its pages lead, for one that begins with them.
+                    let shown: std::collections::HashSet<_> =
+                        canvas.cards.iter().map(|c| c.id).collect();
+                    canvas.pages.retain(|id, page| {
+                        let cost = size_of_val(&*page) + page.url.capacity();
+                        let keep = shown.contains(id) && cost <= left;
+                        left -= if keep { cost } else { 0 };
+                        keep
+                    });
                     canvas.outline.clear();
                     canvas.groups = Vec::new();
                     canvas.connections = Vec::new();
@@ -571,6 +584,7 @@ impl Worker {
                         | Ask::RemoveWorkspace(_)
                         | Ask::RestoreWorkspace(_)
                         | Ask::DropInto(..)
+                        | Ask::TakeIn(..)
                         | Ask::Edit(Intent::Move { .. })
                 );
                 let edit = match ask {
@@ -705,7 +719,25 @@ impl Worker {
                     Ask::Undo => CanvasEdit::Undo,
                     Ask::BringBack(ids) => CanvasEdit::BringBack(ids),
                     Ask::Place(moves) => CanvasEdit::Place(moves),
+                    Ask::Grow(id, height) => CanvasEdit::Grow(id, height),
+                    Ask::TakeIn(cards, name) => CanvasEdit::TakeIn(cards, name),
                     Ask::Visit(card, changed) => CanvasEdit::Visit { card, changed },
+                    Ask::Document(path, center, replace) => {
+                        let read = tokio::task::spawn_blocking(move || {
+                            let document = crate::documents::remember(path)?;
+                            if replace.is_some() {
+                                crate::documents::resolve(Arc::new(document.clone())).ok()?;
+                            }
+                            Some(document)
+                        });
+                        let document =
+                            tokio::time::timeout(std::time::Duration::from_secs(15), read)
+                                .await
+                                .map_err(|_| Error::Unavailable)?
+                                .map_err(|_| Error::Unavailable)?
+                                .ok_or(Error::Invalid)?;
+                        CanvasEdit::Document(document, center, replace)
+                    }
                     Ask::Media(name, bytes, center) => CanvasEdit::Media {
                         name,
                         bytes,
@@ -937,8 +969,8 @@ impl Worker {
             }
         }
         let _connected = Connected(queue.clone());
-        let mut midnight = tokio::time::interval(Duration::from_secs(60));
-        midnight.tick().await;
+        let mut midnight = moments::midnight_ms();
+        let mut clock = moments::clock();
         let mut windows = queue.windows.subscribe();
         let mut runs = book.views.subscribe();
         runs.mark_changed();
@@ -1079,7 +1111,13 @@ impl Worker {
                     // Missed ones are read again with the next change.
                     let _ = self.suggest(&mut state).await;
                 }
-                _ = midnight.tick() => {
+                _ = async {
+                    tokio::select! {
+                        _ = moments::until(midnight) => {}
+                        _ = clock.changed() => {}
+                    }
+                } => {
+                    midnight = moments::now_ms() + 60_000;
                     let scope = Scope {
                         space: self.sidebar,
                         workspace: None,
@@ -1092,6 +1130,7 @@ impl Worker {
                     else {
                         continue;
                     };
+                    midnight = moments::midnight_ms();
                     if state.places.active.first().map(|w| w.id) == today.workspace {
                         continue;
                     }

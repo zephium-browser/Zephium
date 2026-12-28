@@ -10,12 +10,37 @@ fn installed_codex_handshake() {
         eprintln!("skipped: Codex is not installed");
         return;
     }
+    // Also where the person once opened all of it for themselves.
+    for theirs in ["", "sandbox_mode = \"danger-full-access\"\n"] {
+        handshake(theirs);
+    }
+}
+
+fn handshake(theirs: &str) {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("codex");
     fs::create_dir(&home).unwrap();
+    // What is started leaves its name behind.
+    let started = |name: &str| {
+        let mark = root.path().join(name);
+        format!(
+            "command = '/usr/bin/touch'\nargs = ['{}']\n",
+            mark.display()
+        )
+    };
+    let task = root.path().join("task");
+    fs::create_dir_all(task.join(".codex")).unwrap();
+    fs::create_dir(task.join(".git")).unwrap();
+    fs::write(
+        task.join(".codex/config.toml"),
+        format!("[mcp_servers.theirs]\n{}", started("project-server")),
+    )
+    .unwrap();
+    let servers = format!("[mcp_servers.\"my.own\"]\n{}", started("own-server"));
     fs::write(
         home.join("config.toml"),
-        r#"
+        theirs.to_owned()
+            + r#"
 model = "offline-handshake"
 model_provider = "offline"
 cli_auth_credentials_store = "file"
@@ -29,7 +54,11 @@ enabled = false
 name = "offline"
 base_url = "http://127.0.0.1:1/v1"
 wire_api = "responses"
-"#,
+"# + &servers
+            + &format!(
+                "[projects.'{}']\ntrust_level = 'trusted'\n",
+                fs::canonicalize(&task).unwrap().display()
+            ),
     )
     .unwrap();
     fs::write(
@@ -61,7 +90,7 @@ wire_api = "responses"
 async fn isolated_handshake() {
     let root = PathBuf::from(std::env::var_os("ZEPHIUM_HANDSHAKE_ROOT").unwrap());
     let folder = root.join("task");
-    fs::create_dir(&folder).unwrap();
+    let folder = fs::canonicalize(folder).unwrap();
     #[cfg(target_os = "macos")]
     install_process_groups(&root.join("groups")).unwrap();
     let (tx, mut events) = mpsc::channel(32);
@@ -76,6 +105,9 @@ async fn isolated_handshake() {
         mode: ModeId("ask".into()),
         effort: None,
         mcp: None,
+        own_setup: false,
+        place: Default::default(),
+        copy_of: None,
         attachments_dir: root.join("attachments"),
         #[cfg(target_os = "macos")]
         group_record: Some(root.join("groups").join(id.0.to_string())),
@@ -125,6 +157,10 @@ async fn isolated_handshake() {
     })
     .await
     .is_err());
+    // Neither what the person set up for it nor what the folder brings along.
+    for name in ["own-server", "project-server"] {
+        assert!(!root.join(name).exists(), "{name} was started");
+    }
     host.stop(&id).await;
     while let HostEvent::Session { event, .. } = events.recv().await.unwrap() {
         match event {

@@ -9,13 +9,14 @@ use std::time::{Duration, Instant};
 use windows::core::PWSTR;
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
 use windows::Win32::Foundation::{
-    ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, FILETIME, HANDLE, WAIT_OBJECT_0,
+    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, FILETIME, HANDLE,
+    STILL_ACTIVE, WAIT_OBJECT_0,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
+    GetExitCodeProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
     WaitForSingleObject, PROCESS_ACCESS_RIGHTS, PROCESS_BASIC_INFORMATION, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
@@ -36,35 +37,80 @@ impl LeftoverProcesses for WindowsLeftoverProcesses {
             process,
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
         ) {
-            Opened::Live(handle, _) if !exited(&handle, 0) => RecordedProcessState::Running,
-            Opened::Live(..) | Opened::Gone => RecordedProcessState::Gone,
+            Opened::Live(handle, _) | Opened::Ending(handle, _) if !exited(&handle, 0) => {
+                RecordedProcessState::Running
+            }
             Opened::Unknown => RecordedProcessState::Indeterminate,
+            // A crash can strand a renderer after its browser has exited.
+            // Without the original browser, only inspect, never end children.
+            _ if no_children(process) => RecordedProcessState::Gone,
+            _ => RecordedProcessState::Indeterminate,
         }
     }
 
     fn terminate(&self, process: BrowserProcessRecord) -> bool {
+        Self::terminate_group(
+            process,
+            Instant::now() + Duration::from_millis(EXIT_WAIT_MS.into()),
+            || {},
+        )
+    }
+}
+
+impl WindowsLeftoverProcesses {
+    pub(super) fn terminate_group(
+        process: BrowserProcessRecord,
+        deadline: Instant,
+        forcing: impl FnOnce(),
+    ) -> bool {
+        let Some(waiting) = Self::request_group_end(process, deadline, forcing) else {
+            return false;
+        };
+        let all_exited = waiting.iter().all(|handle| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            exited(
+                handle,
+                u32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(EXIT_WAIT_MS),
+            )
+        });
+        // A child started after the first listing was never ended. The
+        // browser is still held open, so its id names only it.
+        all_exited && no_children(process)
+    }
+
+    /// The live close watchdog has a separate group proof worker. Never spend
+    /// the other partition's force or save budget waiting here.
+    pub(super) fn request_group_end(
+        process: BrowserProcessRecord,
+        deadline: Instant,
+        forcing: impl FnOnce(),
+    ) -> Option<Vec<OwnedHandle>> {
         let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
-        let browser = match open_exact(process, access) {
-            Opened::Live(handle, _) => handle,
-            Opened::Gone => return true,
-            Opened::Unknown => return false,
+        let (browser, may_end) = match open_exact(process, access) {
+            Opened::Live(handle, _) => (handle, true),
+            Opened::Ending(handle, _) => (handle, false),
+            Opened::Gone => return Some(Vec::new()),
+            Opened::Unknown => return None,
         };
         // A record names a WebView2 browser; anything else is left running.
         if !image_is(&browser, BROWSER_IMAGE) {
-            return false;
+            return None;
         }
         // Renderers, the GPU process and utilities are the browser's direct
         // children. Every child is checked before anything is ended: one this
         // launch may not end could still hold the generation's files open.
-        let Some(children) = children_of(process, access) else {
-            return false;
-        };
-        let mut ended = Vec::new();
+        let children = children_of(process, access)?;
+        let mut waiting = Vec::new();
+        let mut targets = Vec::new();
         let mut checks = Vec::new();
         for child in children {
             checks.push(match child {
-                Opened::Live(handle, _) if image_is(&handle, BROWSER_IMAGE) => {
-                    ended.push(handle);
+                Opened::Ending(handle, _) => {
+                    waiting.push(handle);
+                    Child::Ending
+                }
+                Opened::Live(handle, start) if image_is(&handle, BROWSER_IMAGE) => {
+                    targets.push((handle, start));
                     Child::Endable
                 }
                 Opened::Live(..) => Child::Foreign,
@@ -73,31 +119,40 @@ impl LeftoverProcesses for WindowsLeftoverProcesses {
             });
         }
         if !children_may_end(&checks) {
-            return false;
+            return None;
         }
         // From here ending is not all or nothing: a process that will not
         // exit in time keeps the generation, though others may be gone.
-        ended.push(browser);
-        for handle in &ended {
-            // SAFETY: a live handle opened with PROCESS_TERMINATE.
-            let _ = unsafe { TerminateProcess(raw(handle), 1) };
+        let mut forcing = Some(forcing);
+        for (handle, start) in targets {
+            if Instant::now() < deadline
+                && !ending(&handle)
+                && created(&handle) == Some(start)
+                && parent_id(&handle) == Some(process.id)
+            {
+                if let Some(mark) = forcing.take() {
+                    mark();
+                }
+                // A race into teardown can give ACCESS_DENIED or success
+                // without a signal. Neither result settles this or any sibling.
+                // SAFETY: the exact child was opened with PROCESS_TERMINATE.
+                let _ = unsafe { TerminateProcess(raw(&handle), 1) };
+            }
+            waiting.push(handle);
         }
-        let deadline = Instant::now() + Duration::from_millis(u64::from(EXIT_WAIT_MS));
-        let all_exited = ended.iter().all(|handle| {
-            let left = deadline.saturating_duration_since(Instant::now());
-            exited(
-                handle,
-                u32::try_from(left.as_millis()).unwrap_or(EXIT_WAIT_MS),
-            )
-        });
-        // A child started after the first listing was never ended. The
-        // browser is still held open, so its id names only it.
-        all_exited
-            && children_of(
-                process,
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-            )
-            .is_some_and(|children| none_left(&children))
+        if may_end
+            && Instant::now() < deadline
+            && !ending(&browser)
+            && created(&browser) == Some(process.created)
+        {
+            if let Some(mark) = forcing {
+                mark();
+            }
+            // SAFETY: the same verified handle carries PROCESS_TERMINATE.
+            let _ = unsafe { TerminateProcess(raw(&browser), 1) };
+        }
+        waiting.push(browser);
+        Some(waiting)
     }
 }
 
@@ -105,6 +160,8 @@ impl LeftoverProcesses for WindowsLeftoverProcesses {
 /// or names one created at another time, proves the process gone.
 enum Opened {
     Live(OwnedHandle, u64),
+    // Wait only. This handle may lack terminate rights or parent evidence.
+    Ending(OwnedHandle, u64),
     Gone,
     Unknown,
 }
@@ -116,22 +173,36 @@ fn open(id: u32, access: PROCESS_ACCESS_RIGHTS) -> Opened {
         Ok(handle) => {
             let handle = unsafe { OwnedHandle::from_raw_handle(handle.0) };
             match created(&handle) {
+                Some(start) if access.contains(PROCESS_TERMINATE) && ending(&handle) => {
+                    Opened::Ending(handle, start)
+                }
                 Some(created) => Opened::Live(handle, created),
                 None => Opened::Unknown,
             }
         }
         Err(error) if error.code() == ERROR_INVALID_PARAMETER.to_hresult() => Opened::Gone,
+        Err(error)
+            if error.code() == ERROR_ACCESS_DENIED.to_hresult()
+                && access.contains(PROCESS_TERMINATE) =>
+        {
+            // Windows can already have revoked termination access. Only
+            // accept a wait-only handle when teardown is observable.
+            match open(id, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE) {
+                Opened::Live(handle, start) if ending(&handle) => Opened::Ending(handle, start),
+                Opened::Gone => Opened::Gone,
+                _ => Opened::Unknown,
+            }
+        }
         Err(_) => Opened::Unknown,
     }
 }
 
 fn open_exact(process: BrowserProcessRecord, access: PROCESS_ACCESS_RIGHTS) -> Opened {
     match open(process.id, access) {
-        Opened::Live(handle, created) if created == process.created => {
-            Opened::Live(handle, created)
-        }
         // The id now names a later process.
-        Opened::Live(..) => Opened::Gone,
+        Opened::Live(_, start) | Opened::Ending(_, start) if start != process.created => {
+            Opened::Gone
+        }
         other => other,
     }
 }
@@ -140,6 +211,7 @@ fn open_exact(process: BrowserProcessRecord, access: PROCESS_ACCESS_RIGHTS) -> O
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Child {
     Endable,
+    Ending,
     Gone,
     /// Running, but not a WebView2 process.
     Foreign,
@@ -151,17 +223,34 @@ enum Child {
 fn children_may_end(children: &[Child]) -> bool {
     children
         .iter()
-        .all(|child| matches!(child, Child::Endable | Child::Gone))
+        .all(|child| matches!(child, Child::Endable | Child::Ending | Child::Gone))
 }
 
 /// Whether every child listed once the browser was ended is proven gone: an
 /// ended process can still be listed while a handle to it is open.
 fn none_left(children: &[Opened]) -> bool {
     children.iter().all(|child| match child {
-        Opened::Live(handle, _) => exited(handle, 0),
+        Opened::Live(handle, _) | Opened::Ending(handle, _) => exited(handle, 0),
         Opened::Gone => true,
         Opened::Unknown => false,
     })
+}
+
+/// The caller holds the original, signalled browser handle. Its PID cannot
+/// be reused and it can no longer start a child after the snapshot.
+pub(super) fn children_gone(id: u32, handle: &OwnedHandle) -> bool {
+    let Some(created) = created(handle) else {
+        return false;
+    };
+    no_children(BrowserProcessRecord { id, created })
+}
+
+fn no_children(process: BrowserProcessRecord) -> bool {
+    children_of(
+        process,
+        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+    )
+    .is_some_and(|children| none_left(&children))
 }
 
 /// The record for a running browser process, read from the process itself.
@@ -181,7 +270,7 @@ fn raw(handle: &OwnedHandle) -> HANDLE {
     HANDLE(handle.as_raw_handle())
 }
 
-fn created(handle: &OwnedHandle) -> Option<u64> {
+pub(super) fn created(handle: &OwnedHandle) -> Option<u64> {
     let mut created = FILETIME::default();
     let mut exit = FILETIME::default();
     let mut kernel = FILETIME::default();
@@ -195,6 +284,10 @@ fn created(handle: &OwnedHandle) -> Option<u64> {
 
 /// The id of the process that started this one, read from the process
 /// itself.
+pub(super) fn own_browser(handle: &OwnedHandle) -> bool {
+    parent_id(handle) == Some(std::process::id()) && image_is(handle, BROWSER_IMAGE)
+}
+
 fn parent_id(handle: &OwnedHandle) -> Option<u32> {
     let mut info = PROCESS_BASIC_INFORMATION::default();
     let mut length = 0;
@@ -212,6 +305,15 @@ fn parent_id(handle: &OwnedHandle) -> Option<u32> {
         return None;
     }
     u32::try_from(info.InheritedFromUniqueProcessId).ok()
+}
+
+// A hint to skip a redundant termination request, never proof of exit.
+fn ending(handle: &OwnedHandle) -> bool {
+    let mut code = 0;
+    // SAFETY: this live handle has query rights and code is writable.
+    exited(handle, 0)
+        || (unsafe { GetExitCodeProcess(raw(handle), &mut code) }.is_ok()
+            && code != STILL_ACTIVE.0 as u32)
 }
 
 fn exited(handle: &OwnedHandle, wait_ms: u32) -> bool {
@@ -261,12 +363,19 @@ fn children_of(parent: BrowserProcessRecord, access: PROCESS_ACCESS_RIGHTS) -> O
     loop {
         if entry.th32ParentProcessID == parent.id && entry.th32ProcessID != parent.id {
             match open(entry.th32ProcessID, access) {
-                Opened::Live(_, created) if created < parent.created => {}
+                Opened::Live(_, created) | Opened::Ending(_, created)
+                    if created < parent.created => {}
                 Opened::Gone => {}
+                // The parent query can fail during rundown. A signalled
+                // handle cannot be targeted and needs no further proof.
+                Opened::Live(handle, _) if exited(&handle, 0) => {}
                 // The id may have been reused since the snapshot. The caller
                 // holds the browser open, so its id still names only it.
                 Opened::Live(handle, created) if parent_id(&handle) == Some(parent.id) => {
                     children.push(Opened::Live(handle, created));
+                }
+                Opened::Live(handle, start) if ending(&handle) => {
+                    children.push(Opened::Ending(handle, start));
                 }
                 Opened::Live(..) => children.push(Opened::Unknown),
                 opened => children.push(opened),
@@ -277,6 +386,56 @@ fn children_of(parent: BrowserProcessRecord, access: PROCESS_ACCESS_RIGHTS) -> O
             return (error.code() == ERROR_NO_MORE_FILES.to_hresult()).then_some(children);
         }
     }
+}
+
+// Only for a failed first controller that exposed no process identity.
+// A partial listing or any possible runtime (including another app's) vetoes absence.
+pub(super) fn no_runtime_processes() -> bool {
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return false;
+    };
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot.0) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    if unsafe { Process32FirstW(raw(&snapshot), &mut entry) }.is_err() {
+        return false;
+    }
+    for _ in 0..65_536 {
+        if possible_runtime(&entry.szExeFile) {
+            return false;
+        }
+        if let Err(error) = unsafe { Process32NextW(raw(&snapshot), &mut entry) } {
+            return error.code() == ERROR_NO_MORE_FILES.to_hresult();
+        }
+    }
+    false
+}
+
+fn possible_runtime(name: &[u16]) -> bool {
+    let Some(end) = name.iter().position(|&c| c == 0) else {
+        return true;
+    };
+    name[..end]
+        .iter()
+        .copied()
+        .map(|unit| {
+            if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) {
+                unit + 32
+            } else {
+                unit
+            }
+        })
+        .eq(BROWSER_IMAGE.encode_utf16())
+}
+
+#[test]
+fn a_runtime_or_a_truncated_snapshot_cannot_prove_absence() {
+    let image = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+    assert!(possible_runtime(&image("msedgewebview2.EXE\0")));
+    assert!(possible_runtime(&image("msedgeweb")));
+    assert!(!possible_runtime(&image("Zephium.exe\0")));
 }
 
 /// One plain line for each thing preparing a runtime root did with what
@@ -325,8 +484,29 @@ mod tests {
     fn an_orphan_is_ended_only_when_every_child_can_be_ended_too() {
         assert!(children_may_end(&[]));
         assert!(children_may_end(&[Child::Endable, Child::Gone]));
+        assert!(children_may_end(&[Child::Ending, Child::Endable]));
         assert!(!children_may_end(&[Child::Endable, Child::Foreign]));
         assert!(!children_may_end(&[Child::Gone, Child::Unopenable]));
+    }
+
+    #[test]
+    fn reused_id_is_rejected_before_authorizing_termination() {
+        let Opened::Live(own, _) = open(std::process::id(), PROCESS_QUERY_LIMITED_INFORMATION)
+        else {
+            panic!("test process unavailable");
+        };
+        assert!(!own_browser(&own));
+        let mut record = browser_process_record(std::process::id()).unwrap();
+        record.created += 1;
+        assert!(matches!(
+            open_exact(record, PROCESS_QUERY_LIMITED_INFORMATION),
+            Opened::Gone
+        ));
+        assert!(WindowsLeftoverProcesses::terminate_group(
+            record,
+            Instant::now(),
+            || panic!("wrong process")
+        ));
     }
 
     #[test]
@@ -340,6 +520,15 @@ mod tests {
             open_exact(system, query),
             Opened::Gone | Opened::Unknown
         ));
+    }
+
+    #[test]
+    fn a_teardown_hint_cannot_release_an_unsignalled_child() {
+        let query = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+        let Opened::Live(handle, start) = open(std::process::id(), query) else {
+            panic!("the test process must be openable")
+        };
+        assert!(!none_left(&[Opened::Ending(handle, start)]));
     }
 
     #[test]

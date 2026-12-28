@@ -1,3 +1,5 @@
+#[cfg(any(test, windows))]
+mod devices;
 use crate::owner::{Owner, Result, STALE};
 use std::sync::{mpsc, Arc, OnceLock, Weak};
 use tokio::sync::watch;
@@ -18,11 +20,14 @@ use zephium_store::SqliteStore;
 
 #[derive(Clone)]
 pub struct Allowed {
+    pub(crate) allow: bool,
     pub(crate) origin: PageOrigin,
     pub(crate) kind: PagePermissionRequestKind,
 }
 #[derive(Clone)]
 pub enum SiteAsk {
+    #[cfg(windows)]
+    TakeDevices(watch::Receiver<bool>),
     Remember(Allowed),
     List,
     RefreshLists,
@@ -197,14 +202,26 @@ impl Service {
     fn apply(&self, ask: SiteAsk, old: &SiteState) -> Result<SiteState> {
         let id = self.partition.profile();
         let origin = match &ask {
+            #[cfg(windows)]
+            SiteAsk::TakeDevices(stopping) => {
+                if matches!(self.partition, Partition::Ephemeral(_)) {
+                    return Err(UNSUPPORTED);
+                }
+                self.take_devices(id, stopping)?;
+                return Ok(old.clone());
+            }
             SiteAsk::Remember(grant) => {
                 if matches!(self.partition, Partition::Ephemeral(_)) {
                     return Err(UNSUPPORTED);
                 }
                 use PagePermissionKind::*;
                 use PagePermissionRequestKind::*;
-                let decision = Some(RememberedPagePermission::Allow);
-                if grant.kind == CameraAndMicrophone && !cfg!(windows) {
+                let decision = Some(if grant.allow {
+                    RememberedPagePermission::Allow
+                } else {
+                    RememberedPagePermission::Deny
+                });
+                if grant.kind == CameraAndMicrophone {
                     let catalog = self.catalog(id)?;
                     let mut changes = Vec::new();
                     for kind in [SitePermissionKind::Camera, SitePermissionKind::Microphone] {
@@ -387,6 +404,8 @@ impl Service {
             | SiteAsk::Pause(_) => {
                 unreachable!()
             }
+            #[cfg(windows)]
+            SiteAsk::TakeDevices(_) => return Err(STALE),
             SiteAsk::Remember(_) => return Err(STALE),
             SiteAsk::Inspect(_) => {}
             SiteAsk::Permission { kind, decision, .. } => {
@@ -578,6 +597,14 @@ impl Service {
             Vec::new()
         };
         let mut add = |origin: PageOrigin, kind, decision, scheme| {
+            if cfg!(windows)
+                && matches!(kind, Camera | Microphone)
+                && rows
+                    .iter()
+                    .any(|row| row.origin == origin && row.kind == kind)
+            {
+                return;
+            }
             rows.push(SitePermission {
                 origin,
                 kind,
@@ -585,9 +612,11 @@ impl Service {
                 scheme,
             })
         };
-        if !cfg!(windows) {
+        {
             for g in self.catalog(id)?.grants() {
-                if let Some(kind) = SitePermissionKind::from_page(g.kind) {
+                if let Some(kind) = SitePermissionKind::from_page(g.kind)
+                    && (!cfg!(windows) || matches!(kind, Camera | Microphone))
+                {
                     add(g.origin.clone(), kind, g.decision, None)
                 }
             }
@@ -650,11 +679,22 @@ impl Service {
             AppLinks => return Err(UNSUPPORTED),
             _ if cfg!(windows) => {
                 let engine = self.engine()?;
+                // Older profiles may have a native decision that bypasses the
+                // request event. Clear it before handing this site to our catalog.
+                let device = matches!(kind, Camera | Microphone);
+                let native = if device { None } else { decision };
                 if !wait(|done| {
-                    engine.set_site_permission(id, origin.clone(), kind, decision, done);
+                    engine.set_site_permission(id, origin.clone(), kind, native, done);
                     true
                 })? {
                     return Err(WRITE);
+                }
+                if device {
+                    let catalog = self.catalog(id)?;
+                    if catalog.decision(origin, kind.page().ok_or(UNSUPPORTED)?) != decision {
+                        let patch = patch(&catalog, origin, kind, decision)?;
+                        self.save_permissions(id, catalog, patch)?;
+                    }
                 }
             }
             _ => {
@@ -807,6 +847,7 @@ async fn revocation_through_the_window_removes_only_the_selected_grant() {
     );
     let origin = PageOrigin::parse_exact("https://example.org").unwrap();
     let grant = Allowed {
+        allow: true,
         origin: origin.clone(),
         kind: PagePermissionRequestKind::CameraAndMicrophone,
     };
@@ -823,6 +864,25 @@ async fn revocation_through_the_window_removes_only_the_selected_grant() {
         assert_eq!(
             saved.decision(&origin, kind),
             Some(RememberedPagePermission::Allow)
+        );
+    }
+    let never = Allowed {
+        allow: false,
+        origin: origin.clone(),
+        kind: PagePermissionRequestKind::CameraAndMicrophone,
+    };
+    assert!(matches!(
+        link.ask(Ask::Site(SiteAsk::Remember(never)))
+            .settled
+            .await
+            .unwrap(),
+        Outcome::Done(_)
+    ));
+    let saved = load_permissions(&store, id).unwrap();
+    for kind in [PagePermissionKind::Camera, PagePermissionKind::Microphone] {
+        assert_eq!(
+            saved.decision(&origin, kind),
+            Some(RememberedPagePermission::Deny)
         );
     }
     assert!(writer.finish().await && profile.close().await);

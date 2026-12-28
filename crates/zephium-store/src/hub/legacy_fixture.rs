@@ -1,10 +1,19 @@
 use super::*;
 use std::path::Path;
 
+/// The released schema, plus an explicitly cooperating lifetime lock.
+pub fn create_with_lock(root: &Path) -> rusqlite::Result<ProfileId> {
+    let id = create(root)?;
+    std::fs::File::create_new(root.join(".store-lock"))
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    Ok(id)
+}
+
+/// The shipped 1.0.5 layout has no .store-lock.
 pub fn create(root: &Path) -> rusqlite::Result<ProfileId> {
     let io = |e| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
     std::fs::create_dir(root).map_err(io)?;
-    std::fs::File::create_new(root.join(".store-lock")).map_err(io)?;
+
     let id = ProfileId::generate();
     let space = SpaceId::generate();
     let state = SessionState {

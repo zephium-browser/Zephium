@@ -14,6 +14,7 @@ use zephium_host::product::{words, Book};
 use zephium_ui::parts::inline::{InputEvent, TextareaState};
 use zephium_ui::parts::inline::{Rope, RopeExt};
 
+mod blank;
 mod commands;
 mod draw;
 mod list;
@@ -30,7 +31,6 @@ pub(super) struct Books {
     next: Option<String>,
     search: String,
     loaded: bool,
-    opened: bool,
     menu: bool,
     /// There is room for the list or for a note, not for both.
     narrow: bool,
@@ -271,6 +271,18 @@ impl Document {
 fn clean(source: &str) -> String {
     source.replace("\r\n","\n").replace('\r',"\n").chars().filter(|c|matches!(c,'\n'|'\t')||!c.is_control()&&!matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{200b}'|'\u{feff}')).collect()
 }
+#[cfg(test)]
+impl Shell {
+    pub(in crate::shell) fn write_note(
+        &mut self,
+        text: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.read_note(command(text.into()), w, cx);
+    }
+}
+
 fn command(text: String) -> Call {
     Call::Create {
         request_id: ResourceId::generate().to_string(),
@@ -299,7 +311,7 @@ async fn load_note(
 }
 
 /// What can be put in at the caret: its name, its kind and what is written.
-type Offer = (String, &'static str, String);
+type Offer = (gpui::SharedString, &'static str, String);
 
 impl Shell {
     fn watch_notes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -429,17 +441,10 @@ impl Shell {
                         && b.doc.is_none()
                         && b.opening.is_none()
                         && s.places.open == Some(Panel::Notes)
+                        && let Some(note) = s.places.books.items.iter().find(|r| r.editable)
                     {
-                        if let Some(note) = s.places.books.items.iter().find(|r| r.editable) {
-                            let id = note.id.clone();
-                            s.read_note(Call::Get { id }, w, cx);
-                        } else if !s.places.books.opened
-                            && s.places.books.items.is_empty()
-                            && search.is_empty()
-                            && !more
-                        {
-                            s.blank_note(w, cx);
-                        }
+                        let id = note.id.clone();
+                        s.read_note(Call::Get { id }, w, cx);
                     }
                 } else {
                     b.error = Some("Couldn’t load notes");
@@ -447,6 +452,12 @@ impl Shell {
                 cx.notify()
             });
         }));
+    }
+    /// The note the person sees, by its number and title.
+    pub(in crate::shell) fn note_in_sight(&self) -> Option<(ResourceId, String)> {
+        let books = &self.places.books;
+        let doc = books.doc.as_ref().filter(|_| self.in_sight(Panel::Notes))?;
+        Some((books.current_note()?, doc.summary.title.clone()))
     }
     pub(crate) fn canvas_note_changed(
         &mut self,
@@ -560,7 +571,6 @@ impl Shell {
                     b.error = None;
                     return cx.notify();
                 }
-                b.opened = true;
                 let empty = record.markdown.is_empty();
                 let caret = b
                     .doc
@@ -615,7 +625,6 @@ impl Shell {
         }
         b.menu = false;
         b.opening = None;
-        b.opened = true;
         b.copy = false;
         b.error = None;
         b.doc = Some(Document::new(NoteRecord {
@@ -649,7 +658,7 @@ impl Shell {
         }
     }
 
-    pub fn finish_note(&mut self) -> Option<BoxFuture<'static, bool>> {
+    pub fn finish_note(&mut self) -> Option<BoxFuture<'static, Option<Rope>>> {
         let b = &mut self.places.books;
         let d = b.doc.as_mut()?;
         if !d.dirty && b.receipt.is_none() {
@@ -670,12 +679,12 @@ impl Shell {
                 _ => None,
             }
         };
-        Some(
-            self.store
-                .link
-                .finish_note(previous, dirty, move || body.to_string())
-                .boxed(),
-        )
+        let draft = body.clone();
+        let save = self
+            .store
+            .link
+            .finish_note(previous, dirty, move || body.to_string());
+        Some(async move { (!save.await).then_some(draft) }.boxed())
     }
 
     fn save_note(&mut self, cx: &mut Context<Self>) {
@@ -1105,7 +1114,7 @@ impl Shell {
             let blocks = commands::matching(query).into_iter();
             let blocks = blocks.filter(|(_, mark)| d.writing.cell.is_none() || mark.is_empty());
             let items: Vec<_> = blocks
-                .map(|(name, mark)| (name.to_owned(), "", mark.to_owned()))
+                .map(|(name, mark)| (gpui::SharedString::from(name), "", mark.to_owned()))
                 .collect();
             return (!items.is_empty()).then_some((false, items));
         }
@@ -1178,13 +1187,13 @@ impl Shell {
         true
     }
 
-    fn pieces(&self) -> Vec<(String, &'static str, String)> {
+    fn pieces(&self) -> Vec<Offer> {
         let mut pieces = vec![];
         let mut push = |label: &str, kind: &'static str, id: String| {
             let title = literal(label);
             let mark = if kind == "image" { "!" } else { "" };
             pieces.push((
-                label.to_owned(),
+                gpui::SharedString::from(label.to_owned()),
                 kind,
                 format!("{mark}[{title}]({kind}:{id}) "),
             ));
@@ -1321,6 +1330,10 @@ impl Books {
 
 impl super::PlacesState {
     #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn notes_kept(&self) -> usize {
+        self.books.items.len()
+    }
+    #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) fn shows_text(&self, text: &str) -> bool {
         self.books
             .doc
@@ -1331,6 +1344,9 @@ impl super::PlacesState {
 
 #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
 impl Shell {
+    pub(in crate::shell) fn show_all_notes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.show_notes(w, cx)
+    }
     /// Pastes in place of the line one writes in.
     pub(in crate::shell) fn write_paragraph(
         &mut self,
@@ -1419,9 +1435,6 @@ impl Shell {
         }
         b.error = Some("The last changes aren’t saved yet.");
         cx.notify()
-    }
-    pub(in crate::shell) fn show_all_notes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.show_notes(w, cx)
     }
 }
 
@@ -1860,7 +1873,7 @@ mod tests {
             b.settle(|_| true, |s| !s.notes.is_empty() && s.focus_note.is_none())?;
             let id = b.update(|s, w, cx| {
                 let (&id, (note, _)) = s.notes.iter().next().unwrap();
-                note.update(cx, |v, cx| v.write(" two".into(), w, cx));
+                note.update(cx, |v, cx| v.write("two".into(), w, cx));
                 id
             })?;
             b.cx.run_until_parked();
@@ -1871,7 +1884,7 @@ mod tests {
             )?;
             assert_eq!(
                 b.read(|s| s.places.books.doc.as_ref().unwrap().body.to_string()),
-                "# Proof two"
+                "# Proof\n\ntwo"
             );
             Ok(())
         })

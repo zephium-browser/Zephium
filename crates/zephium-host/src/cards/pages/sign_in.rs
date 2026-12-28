@@ -14,6 +14,7 @@ pub(super) struct Sent {
     /// The document it was typed into.
     from: Option<NavigationPresentationId>,
     considering: bool,
+    offer: Option<Offer>,
     finished: bool,
 }
 
@@ -34,6 +35,9 @@ pub(super) struct SignIns {
 impl Sent {
     pub(super) fn expired(&self) -> bool {
         self.at.elapsed() >= WAIT
+    }
+    pub(super) fn left(&self) -> Duration {
+        WAIT.saturating_sub(self.at.elapsed())
     }
 }
 impl SignIns {
@@ -111,8 +115,10 @@ impl CardPages {
             at: Instant::now(),
             from: p.document,
             considering: false,
+            offer: None,
             finished: false,
         });
+        self.look_when_due();
     }
 
     // Finished can precede the queued presentation of a very small page.
@@ -211,7 +217,7 @@ impl CardPages {
         let Some((&card, p)) = self.live.iter_mut().find(|(_, p)| p.item == item) else {
             return;
         };
-        let Some(sent) = p.sign_in.take_if(|s| s.at == at && s.considering) else {
+        let Some(mut sent) = p.sign_in.take_if(|s| s.at == at && s.considering) else {
             return;
         };
         let Some(offer) = offer else { return };
@@ -236,9 +242,10 @@ impl CardPages {
             Question::KeepPassword {
                 site: sign_in.site.clone(),
                 name: sign_in.name.clone(),
-                change: offer == Offer::Change,
+                change: matches!(offer, Offer::Change(_)),
             },
         ));
+        sent.offer = Some(offer);
         p.sign_in = Some(sent);
         self.publish_prompts();
     }
@@ -247,11 +254,23 @@ impl CardPages {
         let Some(p) = self.live.values_mut().find(|p| p.item == item) else {
             return false;
         };
-        let Some(Sent { sign_in, .. }) = p.sign_in.take() else {
+        let Some(Sent {
+            sign_in,
+            offer: Some(offer),
+            ..
+        }) = p.sign_in.take()
+        else {
             return false;
         };
         match answer {
-            Answer::AllowOnce => self.sign_ins.ask.ask(PasswordAsk::Keep(sign_in)).is_ok(),
+            Answer::AllowOnce => self
+                .sign_ins
+                .ask
+                .ask(match offer {
+                    Offer::Keep => PasswordAsk::Keep(sign_in),
+                    Offer::Change(id) => PasswordAsk::Change(id, sign_in),
+                })
+                .is_ok(),
             Answer::Never => {
                 let site = sign_in.site.clone();
                 self.sign_ins.ask.ask(PasswordAsk::Never(site)).is_ok()
@@ -265,11 +284,27 @@ impl CardPages {
         }
     }
 
+    #[cfg(windows)]
+    pub(crate) fn clear_previous_passwords(&self) -> tokio::sync::oneshot::Receiver<bool> {
+        use zephium_core::browsing_data::{EngineDataCompletion, EngineDataReply};
+        let (send, reply) = tokio::sync::oneshot::channel();
+        if self.active && !self.private {
+            self.engine.clear_previous_passwords(
+                self.partition,
+                EngineDataCompletion::new(move |result| {
+                    let _ = send.send(matches!(result, EngineDataReply::Cleared));
+                }),
+            );
+        }
+        reply
+    }
+
     /// Fills in the page that is shown, and only where it was kept for.
     /// Answers whether the page had fields to fill in.
     pub(crate) fn fill(
         &mut self,
         card: CardId,
+        expected: zephium_core::ports::engine::NavigationPresentationId,
         filling: Filling,
     ) -> crate::owner::Result<tokio::sync::oneshot::Receiver<bool>> {
         let page = self
@@ -286,7 +321,10 @@ impl CardPages {
         if here.as_ref() != Some(&filling.sign_in.site) {
             return Err(crate::owner::STALE);
         }
-        let document = page.document.ok_or(crate::owner::STALE)?;
+        let document = page
+            .document
+            .filter(|doc| *doc == expected)
+            .ok_or(crate::owner::STALE)?;
         if page.picker.available_permits() == 0
             || !self
                 .visible

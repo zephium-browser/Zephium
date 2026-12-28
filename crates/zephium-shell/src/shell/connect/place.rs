@@ -20,15 +20,16 @@ pub(in crate::shell) struct Waiting {
 impl Shell {
     pub(super) fn read_clock(&mut self, cx: &mut Context<Self>) {
         self.connected.place.clock = Some(cx.spawn(async move |this, cx| {
-            let mut last = None;
+            let Ok(mut clock) = this.read_with(cx, |s, _| s.store.link.read_clock()) else {
+                return;
+            };
             loop {
+                let mut next = None;
                 if let Ok((Ok((today, minute)), zone)) = tokio::task::spawn_blocking(|| {
                     (wf::Clock::local_minute(), jiff::tz::TimeZone::system())
                 })
                 .await
-                    && last != Some((today, minute))
                 {
-                    last = Some((today, minute));
                     let Ok(check) = this.update(cx, |s, cx| {
                         if s.places.today != Some(today)
                             || s.connected.place.zone.as_ref() != Some(&zone)
@@ -41,20 +42,27 @@ impl Shell {
                     }) else {
                         break;
                     };
-                    if let Ok(said) = check.await {
-                        let _ = this.update(cx, |s, cx| s.rung(said, cx));
+                    match check.await {
+                        Ok(said) => {
+                            next = said.next;
+                            let _ = this.update(cx, |s, cx| s.rung(said, cx));
+                        }
+                        // The storage was busy. Midnight is waited for anyway.
+                        Err(_) => next = Some((today, minute + 1)).filter(|(_, m)| *m < 1440),
                     }
                 }
-                cx.background_executor()
-                    .timer(Duration::from_secs(30))
-                    .await;
+                if !clock.next(next).await {
+                    break;
+                }
             }
         }));
     }
 
-    fn suggestion(&self, pending: &records::Pending) -> Suggestion {
+    fn suggestion(&self, pending: &records::Pending) -> Option<Suggestion> {
         let state = &self.store.state;
-        match &pending.proposal {
+        Some(match &pending.proposal {
+            // It stands with the answer it belongs to, and is started there.
+            records::Proposal::Plan(_) if pending.client.is_none() => return None,
             records::Proposal::Plan(steps) => Suggestion {
                 id: pending.id,
                 text: steps
@@ -106,7 +114,7 @@ impl Shell {
                 watches: true,
                 steps: vec![],
             },
-        }
+        })
     }
 
     /// The name of any workspace, as the sidebar says it.
@@ -423,7 +431,7 @@ impl Shell {
             .attention
             .suggestions
             .values()
-            .map(|s| self.suggestion(s))
+            .filter_map(|s| self.suggestion(s))
             .collect();
         self.set_suggestions(suggestions, cx);
     }
@@ -439,41 +447,7 @@ impl Shell {
     }
 
     pub(in crate::shell) fn written_task(&self, w: &places::Written, agent: bool) -> p::Task {
-        p::Task {
-            id: p::ResourceId::generate(),
-            title: w.title.clone(),
-            notes: String::new(),
-            due: if w.later {
-                None
-            } else {
-                w.due.or(Some(self.today()))
-            },
-            due_time: w.time.clone(),
-            deadline: w.deadline,
-            repeat: w.repeat,
-            project: None,
-            plan: Box::new(p::TaskPlan {
-                priority: w.priority,
-                duration: w.duration,
-                labels: w.labels.clone(),
-                someday: w.later,
-                ..Default::default()
-            }),
-            state: p::TaskState::Ready,
-            run: false,
-            review: false,
-            context: p::TaskContext {
-                owner: if agent {
-                    p::Owner::Agent
-                } else {
-                    p::Owner::Person
-                },
-                workspace: None,
-                cards: vec![],
-                source: None,
-                watch: None,
-            },
-        }
+        written_task(w, self.today(), agent)
     }
 
     fn save_task(&self, task: p::Task) {
@@ -484,6 +458,15 @@ impl Shell {
         self.connected.agent.start.is_none()
             && !self.connected.workflow.busy()
             && self.runs().is_some()
+    }
+
+    pub(in crate::shell) fn starting_task(
+        &self,
+    ) -> Option<(zephium_host::contract::Ticket, p::ResourceId)> {
+        self.connected
+            .agent
+            .start
+            .zip(self.connected.place.starting)
     }
 
     pub(super) fn hand_over(&mut self) {
@@ -744,4 +727,43 @@ fn finish_times_use_local_midnight_and_do_not_describe_the_future_as_recent() {
         "2026-12-20"
     );
     assert!(when(i64::MAX, today, &zone).is_none());
+}
+
+/// A task as it was written, for this day where it names none.
+pub(in crate::shell) fn written_task(
+    w: &places::Written,
+    today: zephium_core::tasks::Date,
+    agent: bool,
+) -> p::Task {
+    p::Task {
+        id: p::ResourceId::generate(),
+        title: w.title.clone(),
+        notes: String::new(),
+        due: if w.later { None } else { w.due.or(Some(today)) },
+        due_time: w.time.clone(),
+        deadline: w.deadline,
+        repeat: w.repeat,
+        project: None,
+        plan: Box::new(p::TaskPlan {
+            priority: w.priority,
+            duration: w.duration,
+            labels: w.labels.clone(),
+            someday: w.later,
+            ..Default::default()
+        }),
+        state: p::TaskState::Ready,
+        run: false,
+        review: false,
+        context: p::TaskContext {
+            owner: if agent {
+                p::Owner::Agent
+            } else {
+                p::Owner::Person
+            },
+            workspace: None,
+            cards: vec![],
+            source: None,
+            watch: None,
+        },
+    }
 }

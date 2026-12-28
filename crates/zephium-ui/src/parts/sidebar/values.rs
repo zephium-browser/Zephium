@@ -87,7 +87,10 @@ pub struct SidebarRow {
     pub described: bool,
     /// What it is, in a word, to tell two of the same name apart.
     pub kind: &'static str,
+    /// The address of the page it is, to tell apart two of one name and kind.
+    pub address: SharedString,
     pub lead: Lead,
+    pub indicators: crate::parts::Indicators,
     /// A day, a count or a time.
     pub end: Option<SharedString>,
     /// An agent that works in it, or is it.
@@ -114,7 +117,9 @@ impl SidebarRow {
             name: name.into(),
             described: false,
             kind: "",
+            address: SharedString::default(),
             lead,
+            indicators: Default::default(),
             end: None,
             run: None,
             chosen: false,
@@ -330,35 +335,50 @@ impl DropAreas {
     }
 }
 
-/// Names that tell siblings apart: the name, then its kind, then its place.
-pub(crate) fn names<'a>(rows: impl Iterator<Item = (&'a str, &'static str)>) -> Vec<SharedString> {
+/// Names that tell siblings apart: the name, and its kind where two share it.
+/// Where the kind is shared too, the site, or the page's place on it.
+pub(crate) fn names<'a>(
+    rows: impl Iterator<Item = (&'a str, &'static str, &'a str)>,
+) -> Vec<SharedString> {
     let rows: Vec<_> = rows.collect();
     let mut seen: HashMap<&str, usize> = HashMap::new();
-    let mut kinds: HashMap<(&str, &str), usize> = HashMap::new();
-    for (name, kind) in &rows {
+    let mut twins: HashMap<(&str, &str), Vec<&str>> = HashMap::new();
+    for (name, kind, address) in &rows {
         *seen.entry(name).or_default() += 1;
-        *kinds.entry((name, kind)).or_default() += 1;
+        twins.entry((name, kind)).or_default().push(place(address));
     }
-    let mut nth: HashMap<(&str, &str), usize> = HashMap::new();
-    rows.iter()
-        .map(|&(name, kind)| {
-            if seen[name] == 1 {
-                return name.to_owned().into();
-            }
-            let same = kinds[&(name, kind)];
-            let kinded = if kind.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{name}, {kind}")
-            };
-            if same == 1 {
-                return kinded.into();
-            }
-            let n = nth.entry((name, kind)).or_default();
-            *n += 1;
-            format!("{kinded}, {n} of {same}").into()
-        })
-        .collect()
+    let site = |place: &'a str| place.split('/').next().unwrap_or(place);
+    let named = |&(name, kind, address): &(&'a str, &'static str, &'a str)| {
+        if seen[name] == 1 {
+            return name.to_owned().into();
+        }
+        let alike = &twins[&(name, kind)];
+        let from = place(address);
+        let apart = if alike.len() == 1 || from.is_empty() {
+            kind
+        } else if alike.iter().filter(|a| site(a) == site(from)).count() == 1 {
+            site(from)
+        } else if alike.iter().filter(|a| **a == from).count() == 1 {
+            from
+        } else {
+            kind
+        };
+        match apart {
+            "" => name.to_owned().into(),
+            apart => format!("{name}, {apart}").into(),
+        }
+    };
+    rows.iter().map(named).collect()
+}
+
+/// An address as it may be said: without its scheme, and without what follows
+/// the path, which may be long, or theirs.
+fn place(address: &str) -> &str {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    rest.strip_prefix("www.")
+        .unwrap_or(rest)
+        .trim_end_matches('/')
 }
 
 /// A shortcut in the platform's words: "⌘\\" or "Ctrl \\".
@@ -379,11 +399,15 @@ mod tests {
     fn sibling_names_are_told_apart_only_where_they_collide() {
         let got = names(
             [
-                ("Lisbon", "page"),
-                ("Notes", "note"),
-                ("Notes", "page"),
-                ("Draft", "note"),
-                ("Draft", "note"),
+                ("Lisbon", "page", ""),
+                ("Notes", "note", ""),
+                ("Notes", "page", ""),
+                ("Draft", "note", ""),
+                ("Draft", "note", ""),
+                ("Map", "page", "https://www.coast.example/walks"),
+                ("Map", "page", "https://hills.example/walks"),
+                ("Log", "page", "https://coast.example/one?from=me"),
+                ("Log", "page", "https://coast.example/two"),
             ]
             .into_iter(),
         );
@@ -393,8 +417,12 @@ mod tests {
                 "Lisbon",
                 "Notes, note",
                 "Notes, page",
-                "Draft, note, 1 of 2",
-                "Draft, note, 2 of 2"
+                "Draft, note",
+                "Draft, note",
+                "Map, coast.example",
+                "Map, hills.example",
+                "Log, coast.example/one",
+                "Log, coast.example/two",
             ]
         );
     }

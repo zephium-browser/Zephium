@@ -17,7 +17,7 @@ use crate::{
     canvas, deferred, div,
     fast::beyond_window::{
         bands::BAND_SHIFT,
-        test_host::{place_popups, set_screens, simulate_placement, with_host},
+        test_host::{fail_presents, place_popups, set_screens, simulate_placement, with_host},
     },
     point, px, rgb, size,
 };
@@ -346,6 +346,29 @@ fn a_popup_draws_in_its_band_and_is_shown_beyond_the_window(cx: &mut TestAppCont
         base
     });
     assert_eq!(base, 0);
+}
+
+#[crate::test]
+fn a_popup_the_host_cannot_show_is_drawn_again_in_the_window(cx: &mut TestAppContext) {
+    let fixture = fixture(cx, true, Placement::Beyond, Nested::No);
+    fixture.frame(cx);
+    fixture.read(cx, fail_presents);
+    fixture.set_open(cx, true);
+
+    // The host was asked once and showed nothing; the frame drawn again
+    // right after has the menu in the window.
+    assert_eq!(fixture.presents_and_hides(cx), (1, 0));
+    assert!(fixture.shown(cx).is_empty());
+    let orders = fixture.quad_orders(cx, MENU);
+    assert_eq!(orders.len(), 1);
+    assert!(
+        orders[0] < 1 << BAND_SHIFT,
+        "the menu is drawn in the window"
+    );
+
+    fixture.frame(cx);
+    assert_eq!(fixture.presents_and_hides(cx), (1, 0));
+    assert!(fixture.shown(cx).is_empty());
 }
 
 #[crate::test]

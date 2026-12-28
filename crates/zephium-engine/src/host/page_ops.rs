@@ -1,5 +1,6 @@
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
 
+use zephium_core::geometry::Rect;
 use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::{
     DocumentReadId, DocumentReadRefusal, DocumentSnapshot, EngineEvent, FindRequest,
@@ -82,10 +83,10 @@ fn settled_zoom_scale(previous: f64, requested: f64, succeeded: bool) -> f64 {
 fn report_find_refusal(
     accepted: bool,
     request: Option<FindRequest>,
-    report: impl FnOnce(String, u32, Option<u32>),
+    report: impl FnOnce(String, u32, Option<u32>, Option<Rect>),
 ) {
     if !accepted && let Some(request) = request {
-        report(request.query, 0, None);
+        report(request.query, 0, None, None);
     }
 }
 
@@ -327,7 +328,15 @@ impl EngineHost {
                 }
             });
             let page = crate::platform::imp::native_webview(view);
-            if !crate::platform::macos::page_save::save_page(page, source) {
+            let permit = view.event_permit.clone();
+            let navigation = view.navigation.clone();
+            let Some(epoch) = navigation.current_committed() else {
+                return;
+            };
+            let valid = move || {
+                permit.active_token().is_some() && navigation.current_committed() == Some(epoch)
+            };
+            if !crate::platform::macos::page_save::save_page(page, source, valid) {
                 eprintln!("engine: Save As is unavailable here");
             }
         }
@@ -381,17 +390,21 @@ impl EngineHost {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn sign_in_message(
         &self,
         id: ItemId,
-        message: crate::platform::macos::sign_in::SignInMessage,
+        message: crate::platform::sign_in::SignInMessage,
     ) {
-        use crate::platform::macos::sign_in::SignInMessage;
+        use crate::platform::sign_in::SignInMessage;
         // Only views in `views` answer: agent pages never do.
         let Some(view) = self.views.get(&id) else {
             return;
         };
+        #[cfg(windows)]
+        if !self.windows_extensions.autofill(view.cleanup_profile)[0] {
+            return;
+        }
         let event = match message {
             SignInMessage::Sent(sign_in) => EngineEvent::SignInSent { id, sign_in },
             SignInMessage::Gone => EngineEvent::SignInGone { id },
@@ -399,7 +412,7 @@ impl EngineHost {
         view.event_permit.emit(&self.sink, event);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn fill_sign_in(
         &self,
         id: ItemId,
@@ -419,10 +432,14 @@ impl EngineHost {
         #[cfg(feature = "agentic-browser")]
         crate::page_reader::forget(id);
         self.focus_page(id);
+        // Focusing a native view can synchronously re-enter navigation.
+        if !view.navigation.protect_password(document) {
+            return done(false);
+        }
         forms.fill(sign_in, done)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn sign_in_stays(&self, id: ItemId, done: impl Fn(bool) + 'static) {
         match self.views.get(&id).and_then(|view| view.sign_in.as_ref()) {
             Some(forms) => forms.stays(done),
@@ -462,8 +479,11 @@ impl EngineHost {
         #[cfg(target_os = "macos")]
         {
             let page = crate::platform::imp::native_webview(view);
-            page.window()
-                .is_some_and(|window| window.makeFirstResponder(Some(&page)))
+            // A page that has not drawn yet is hidden and would refuse, and the
+            // window asks nobody twice. What it lies in takes it for now.
+            page.window().is_some_and(|window| {
+                page.isHiddenOrHasHiddenAncestor() || window.makeFirstResponder(Some(&page))
+            })
         }
         #[cfg(target_os = "windows")]
         {
@@ -489,7 +509,7 @@ impl EngineHost {
         let sink = self.sink.clone();
         let permit = view.event_permit.clone();
         let report = move || -> crate::platform::imp::FindReport {
-            Box::new(move |query, matches, active| {
+            Box::new(move |query, matches, active, at| {
                 permit.emit(
                     &sink,
                     EngineEvent::FindResult {
@@ -497,6 +517,7 @@ impl EngineHost {
                         query,
                         matches,
                         active,
+                        at,
                     },
                 );
             })
@@ -525,9 +546,32 @@ impl EngineHost {
     }
 
     pub(crate) fn print(&self, id: ItemId) {
-        if let Some(view) = self.views.get(&id) {
-            let _ = view.print();
+        let Some(view) = self.views.get(&id).filter(|v| {
+            v.event_permit.active_token().is_some()
+                && v.presentation_permit
+                    .load(std::sync::atomic::Ordering::Acquire)
+                && v.download_surface_intent
+                    .load(std::sync::atomic::Ordering::Acquire)
+        }) else {
+            return;
+        };
+        #[cfg(windows)]
+        {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_16, COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM,
+            };
+            use windows_core::Interface;
+            use wry::WebViewExtWindows;
+            // SAFETY: the live controller belongs to this UI thread. Always show a dialog.
+            let _ = view
+                .webview()
+                .cast::<ICoreWebView2_16>()
+                .and_then(|core| unsafe {
+                    core.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM)
+                });
         }
+        #[cfg(not(windows))]
+        let _ = view.print();
     }
 
     pub(crate) fn open_devtools(&self, id: ItemId) {
@@ -626,7 +670,7 @@ mod tests {
                     query: "needle".into(),
                     forward: true,
                 }),
-                |query, matches, active| results.push((query, matches, active)),
+                |query, matches, active, _| results.push((query, matches, active)),
             );
             assert_eq!(
                 results,
@@ -636,7 +680,9 @@ mod tests {
                     vec![("needle".into(), 0, None)]
                 }
             );
-            super::report_find_refusal(false, None, |_, _, _| panic!("closing find has no result"));
+            super::report_find_refusal(false, None, |_, _, _, _| {
+                panic!("closing find has no result")
+            });
         }
     }
     #[cfg(target_os = "macos")]

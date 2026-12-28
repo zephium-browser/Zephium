@@ -106,6 +106,39 @@ impl<H: Capture> Check<'_, H> {
                 false
             };
             ensure!(record("note restored", restored));
+            #[cfg(windows)]
+            if std::env::var_os("ZEPHIUM_CHECK_REOPEN").is_some() {
+                // Only the command line supplies this page. Never navigate
+                // here to make a lost handover look like a successful one.
+                let address = format!("{}window", self.url);
+                ensure!(
+                    self.within_seconds("local page loaded", 20, |s| {
+                        s.front_card().is_some_and(|id| {
+                            loaded(s, id, &address, "Walking map") && s.pages.borrow().presented(id)
+                        })
+                    })
+                    .await?
+                );
+                ensure!(
+                    self.wait("partial stopped", |s| {
+                        matches!(s.downloads.as_slice(), [row]
+                        if row.name.as_ref() == "journal.txt"
+                            && row.got == downloads::Got::Stopped)
+                    })
+                    .await?
+                );
+                ensure!(record(
+                    "address visible",
+                    self.update(|s, w, _| {
+                        w.is_visible()
+                            && s.front_card().is_some_and(|id| {
+                                loaded(s, id, &address, "Walking map")
+                                    && s.pages.borrow().presented(id)
+                            })
+                    })?
+                ));
+                return Ok(());
+            }
             self.local_page(&format!("{}window", self.url), "Walking map")
                 .await?;
             return Ok(());

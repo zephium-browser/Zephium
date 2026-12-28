@@ -338,6 +338,9 @@ async fn concurrent_turns_do_not_mix_logs_or_resurrect_stopped_tasks() {
         effort: None,
         mode: ModeId("ask".into()),
         mcp: None,
+        own_setup: false,
+        place: Default::default(),
+        copy_of: None,
         attachments_dir: dir.path().join("attachments"),
         #[cfg(target_os = "macos")]
         group_record: None,
@@ -595,6 +598,21 @@ async fn conversation_keeps_queued_turns_and_local_identity_after_reopen() {
             .count(),
         2
     );
+    // Two were taken back, and the agent was told of one of them.
+    for (turn, file) in [("first", "a.rs"), ("second", "b.rs")] {
+        let turn = zephium_agents::TurnId(turn.into());
+        driver
+            .took_back(key, turn, vec![file.into()])
+            .await
+            .unwrap();
+    }
+    let told = outside::Message {
+        words: "Go on".into(),
+        undone: vec!["a.rs".into()],
+        ..Default::default()
+    };
+    driver.message(key, told).await.unwrap();
+    drain_turns(&mut driver, 1).await;
     driver.finish(key).await.unwrap();
     driver.shutdown().await.unwrap();
     p.name_session(key, "Drafts".into()).await.unwrap();
@@ -604,11 +622,20 @@ async fn conversation_keeps_queued_turns_and_local_identity_after_reopen() {
     assert!(saved.archived && saved.native.is_some());
     assert_eq!(saved.title, "Drafts");
     assert!(saved.unsent.is_empty());
+    let back: Vec<_> = saved
+        .back
+        .iter()
+        .map(|b| (&*b.turn.0, &b.untold[..]))
+        .collect();
+    assert_eq!(
+        back,
+        [("first", &[][..]), ("second", &["b.rs".to_owned()][..])]
+    );
     assert_eq!(
         p.entry(key, 4).await.unwrap().settled.unwrap().outcome,
         zephium_agents::TurnOutcome::Completed
     );
-    assert_eq!(p.session_log(key, None).await.unwrap().len(), 4);
+    assert_eq!(p.session_log(key, None).await.unwrap().len(), 6);
     p.close().await.unwrap();
 }
 
@@ -655,6 +682,9 @@ async fn conversation(
         effort: None,
         mode: a::ModeId("ask".into()),
         mcp: None,
+        own_setup: false,
+        place: Default::default(),
+        copy_of: None,
         attachments_dir: folder.join("attachments"),
         #[cfg(target_os = "macos")]
         group_record: None,
@@ -890,4 +920,141 @@ async fn conversation_survives_killing_the_writer_with_a_queued_request() {
         .iter()
         .any(|q| q == "Check facts"));
     p.close().await.unwrap();
+}
+
+#[test]
+fn a_session_has_a_short_name() {
+    for (words, name) in [
+        (
+            "Please fix the login form. It fails twice.",
+            "Fix the login form",
+        ),
+        (
+            "Add a function to src/list.ts that sorts the entries by the day they were saved",
+            "Add a function to src/list.ts that sorts the…",
+        ),
+        (
+            "In the reading list, give every entry a day and say which of them have none",
+            "In the reading list",
+        ),
+        ("\n\nсделай список короче", "Сделай список короче"),
+        ("Look at https://shop1.example/lamp", "Coding session"),
+        ("ok", "Ok"),
+        ("", "Coding session"),
+    ] {
+        assert_eq!(outside::named(words), name);
+    }
+}
+
+#[tokio::test]
+async fn beside_keys_a_session_never_edits_freely() {
+    use zephium_agents::{ConfigChange, HostConfig, Launch, ModeId, Provider, StartSpec};
+    let (dir, p, s) = setup().await;
+    // The usual temporary folder is under AppData on Windows, which no session may edit freely.
+    let projects = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let mut agents = outside::Sessions::new(p.clone(), HostConfig::Fake);
+    let mut start = async |name: &str, key: bool| {
+        let folder = projects.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        if key {
+            std::fs::write(folder.join("server.pem"), "").unwrap();
+        }
+        let spec = StartSpec {
+            id: crate::admission::session_id(&ResourceId::generate().to_string()).unwrap(),
+            provider: Provider::Codex,
+            folder,
+            launch: Launch::New { prompt: None },
+            model: None,
+            effort: None,
+            mode: ModeId("ask".into()),
+            mcp: None,
+            own_setup: false,
+            place: Default::default(),
+            copy_of: None,
+            attachments_dir: dir.path().join("attachments"),
+            #[cfg(target_os = "macos")]
+            group_record: None,
+        };
+        let key = agents.start(s, spec, "Tidy".into(), vec![], false).await;
+        let mode = |m: &str| ConfigChange::Mode(ModeId(m.into()));
+        let key = key.unwrap();
+        ["edits", "full_access", "plan"].map(|m| agents.allows(key, &mode(m)))
+    };
+    assert_eq!(start("plain", false).await, [true, true, true]);
+    assert_eq!(start("keys", true).await, [false, false, true]);
+    drop(start);
+    agents.shutdown().await.unwrap();
+    p.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn copies_and_a_waiting_start_survive_reopening_the_profile() {
+    use outside::{CopyError, Place, Sessions};
+    use zephium_agents::{HostConfig, Provider};
+    let (dir, product, scope) = setup().await;
+    let project = tempfile::tempdir().unwrap();
+    let file = project.path().join("notes");
+    std::fs::write(&file, "before").unwrap();
+    let mut driver = Sessions::new(product.clone(), HostConfig::Fake);
+    let first = conversation(&mut driver, scope, project.path()).await;
+    assert_eq!(
+        driver.busy(project.path().into()).await.unwrap()[0].session,
+        first
+    );
+    let cancelled = driver
+        .start_after(
+            first,
+            scope,
+            Provider::Codex,
+            Place::OwnCopy,
+            "Cancelled".into(),
+        )
+        .await
+        .unwrap();
+    driver.cancel_waiting(cancelled).await.unwrap();
+    let waiting = driver
+        .start_after(
+            first,
+            scope,
+            Provider::Codex,
+            Place::OwnCopy,
+            "Second".into(),
+        )
+        .await
+        .unwrap();
+    driver.shutdown().await.unwrap();
+    let product = reopen(&dir, product, scope).await;
+    let mut driver = Sessions::new(product.clone(), HostConfig::Fake);
+    drain_turns(&mut driver, 1).await;
+    let rows = product.conversations(scope).await.unwrap();
+    let cancelled = &rows.iter().find(|r| r.0 == cancelled).unwrap().2;
+    assert!(cancelled.copy.is_none() && cancelled.waiting.is_none());
+    let (_, _, saved) = rows.into_iter().find(|r| r.0 == waiting).unwrap();
+    assert!(saved.waiting.is_none());
+    assert_eq!(saved.place, Place::OwnCopy);
+    let copy = saved.copy.unwrap();
+    assert_eq!(copy.confined, cfg!(target_os = "macos"));
+    assert!(copy.folder.starts_with(dir.path().canonicalize().unwrap()));
+    std::fs::write(copy.folder.join("notes"), "after").unwrap();
+    let preview = driver.preview_discard(waiting).await.unwrap();
+    assert_eq!(
+        driver.throw_away(waiting, preview.seen).await,
+        Err(CopyError::Busy)
+    );
+    driver.finish(waiting).await.unwrap();
+    driver.shutdown().await.unwrap();
+    let product = reopen(&dir, product, scope).await;
+    let driver = Sessions::new(product.clone(), HostConfig::Fake);
+    assert_eq!(driver.copies().await.unwrap()[0].owner, Some(waiting));
+    assert_eq!(std::fs::read(&file).unwrap(), b"before");
+    let preview = driver.preview_joining(waiting).await.unwrap();
+    driver.join(waiting, preview.seen).await.unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"after");
+    driver.take_back_join(waiting).await.unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"before");
+    let preview = driver.preview_discard(waiting).await.unwrap();
+    driver.throw_away(waiting, preview.seen).await.unwrap();
+    assert!(!copy.folder.exists());
+    driver.shutdown().await.unwrap();
+    product.close().await.unwrap();
 }

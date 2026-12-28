@@ -3,11 +3,15 @@
 //! column, the oldest first, and all but one are folded to a line.
 //! Coordinates begin at the column's top left corner.
 
+mod fit;
 mod pair;
+mod steps;
 mod stills;
 
 use crate::{Point, Rect};
-pub use pair::{pair, Halves, PairPlace, PairPlan};
+pub use fit::{fit, Fit};
+pub use pair::{pair, pair_in, Columns, Halves, PairPlace, PairPlan};
+pub use steps::{steps, Cells, StepsPlan, UNDER};
 pub use stills::{stills, stills_high};
 
 /// How wide a search is at most. Wider lines are harder to read.
@@ -15,11 +19,21 @@ const WIDE: f32 = 1028.;
 /// The pages, in one column with one edge for the eye to follow.
 const LIST: f32 = 664.;
 /// A narrower search has no room for anything beside its pages.
-const BOTH: f32 = 820.;
+const BOTH: f32 = 780.;
 const LEAST: f32 = 420.;
+/// What is known of a thing stands beside its words with this much room, and
+/// else under them.
+const KNOWN: f32 = 280.;
+/// Days that tell little each stand beside the hours in a narrower one too,
+/// as long as the hours are this wide.
+const DAYS: f32 = 240.;
+const HOURS: f32 = 290.;
 /// The most a card is wide, and the least before a row holds fewer.
 const CARD: f32 = 508.;
 const THIN: f32 = 220.;
+/// The widest the card of something to watch is. A page of results has its
+/// still small, and beyond this it says nothing more.
+pub const WATCH: f32 = 340.;
 /// How far the ground of a row reaches past its words.
 pub const PAD: f32 = 12.;
 /// The mark of a site, and the words after it.
@@ -106,6 +120,12 @@ impl Breadth {
         self.columns == 2
     }
 
+    /// How wide what is known of a thing is beside its words. Without it that
+    /// stands under them, in all the width.
+    pub fn known(self) -> Option<f32> {
+        (!self.is_one() && self.side >= KNOWN).then_some(self.side)
+    }
+
     /// How many cards stand in a row, and how wide each is, when there are
     /// `first` of them.
     pub fn cards(self, first: usize) -> (usize, f32) {
@@ -124,6 +144,21 @@ impl Breadth {
 pub struct Group {
     /// The heights of its rows.
     pub rows: Vec<f32>,
+    /// Its rows are cards that stand beside each other under its name.
+    pub across: bool,
+    /// It stands over the pages, in all the width.
+    pub leads: bool,
+    /// Its rows are cards: one alone says enough, where a line of words wants
+    /// a second.
+    pub cards: bool,
+}
+
+/// How many cards of something to watch stand across this width, and how wide
+/// each is. None is narrower than a still says something at, where there is
+/// room for that.
+pub fn watched(wide: f32) -> (usize, f32) {
+    let n = ((wide + COLUMN) / (THIN + COLUMN)).floor().clamp(1., 3.);
+    (n as usize, share(wide, n as usize).min(WATCH))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -143,6 +178,8 @@ pub struct SheetPlan {
     /// Pictures of the thing are on their way, and how each is shaped is not
     /// known before. Their place is there.
     pub awaited: bool,
+    /// How much lower than usual they stand.
+    pub low: f32,
     /// The widths of the ways into it. They stand in one line, and those with
     /// no room there wait behind one more.
     pub jumps: Vec<f32>,
@@ -164,6 +201,8 @@ pub struct SheetPlan {
     /// can be seen for.
     pub course: f32,
     pub days: Group,
+    /// Each of the days is short, so they need little room.
+    pub short: bool,
     /// The widths of what stands under the pages.
     pub foot: Vec<f32>,
     pub side: Vec<Group>,
@@ -283,7 +322,7 @@ fn marks(plan: &SheetPlan, width: f32) -> (Vec<Rect>, f32) {
     let all = plan.marks.iter().sum::<f32>() + FIGURES * (plan.marks.len() as f32 - 1.);
     if plan.marks.is_empty() {
         (Vec::new(), 0.)
-    } else if plan.named + 2. * FIGURES + all <= width {
+    } else if plan.named + FIGURES + all <= width {
         let y = 4. + plan.level;
         (
             line(&plan.marks, width - all, y, width + 1., FIGURES, FIGURE),
@@ -317,11 +356,24 @@ fn spread(plan: &SheetPlan, of: Cards, mut y: f32, place: &mut SheetPlace) {
         // Under a card it is that near, and under the ways not so near.
         y += if plan.pages.len() > own { 8. } else { PAD + 8. };
         place.foot = line(&plan.foot, -PAD, y, width, 4., FOOT);
-        y += FOOT;
+        y = place.foot.last().map_or(y, |r| r.end().y);
     }
     let Breadth { side, columns, .. } = plan.breadth;
-    let mut ends = vec![y + APART - PAD; columns];
-    if let [group] = &plan.side[..] {
+    let mut top = y + APART - PAD;
+    // Cards that stand across have all the width, over the columns: in one of
+    // those they would be too high to stay in the window.
+    let (across, left): (Vec<usize>, Vec<usize>) = (0..plan.side.len())
+        .filter(|g| !plan.side[*g].leads)
+        .partition(|g| plan.side[*g].across);
+    for g in across {
+        let (stands, end) = stand(&plan.side[g], 0., top, width);
+        place.side[g] = stands;
+        y = end;
+        top = end + APART - PAD;
+    }
+    let mut ends = vec![top; columns];
+    if let [only] = left[..] {
+        let group = &plan.side[only];
         // One alone uses the width.
         let head = Rect::new(0., ends[0] + PAD, side, HEAD);
         let mut y = head.end().y + 6.;
@@ -332,13 +384,13 @@ fn spread(plan: &SheetPlan, of: Cards, mut y: f32, place: &mut SheetPlace) {
             rows.extend(line.iter().enumerate().map(|(i, h)| row(x(i), y, side, *h)));
             y += high;
         }
-        place.side.push((head, rows));
+        place.side[only] = (head, rows);
         place.size = Point::new(width, y);
         return;
     }
-    let side = plan.breadth.column(plan.side.len());
-    ends.truncate(plan.side.len().max(1));
-    for group in &plan.side {
+    let side = plan.breadth.column(left.len());
+    ends.truncate(left.len().max(1));
+    for g in left {
         // Where there is the most room, the first of them if it is the same.
         let (column, top) = ends
             .iter()
@@ -347,20 +399,33 @@ fn spread(plan: &SheetPlan, of: Cards, mut y: f32, place: &mut SheetPlace) {
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .unwrap_or_default();
         let x = (side + COLUMN) * column as f32;
-        let end = stand(group, x, top, side, place);
+        let (stands, end) = stand(&plan.side[g], x, top, side);
+        place.side[g] = stands;
         ends[column] = end + APART - PAD;
         y = y.max(end);
     }
     place.size = Point::new(width, y);
 }
 
-/// A name over its rows. Returns where they end.
-fn stand(group: &Group, x: f32, top: f32, wide: f32, place: &mut SheetPlace) -> f32 {
+/// A name over its rows, or over its cards where they stand across. Where it
+/// all stands, and where it ends.
+fn stand(group: &Group, x: f32, top: f32, wide: f32) -> ((Rect, Vec<Rect>), f32) {
     // Its name lines up with the first page's own words.
     let head = Rect::new(x, top + PAD, wide, HEAD);
-    let (rows, end) = under(group, head, wide);
-    place.side.push((head, rows));
-    end
+    if !group.across {
+        let (rows, end) = under(group, head, wide);
+        return ((head, rows), end);
+    }
+    let (n, card) = watched(wide);
+    let mut y = head.end().y + 6.;
+    let mut cards = Vec::with_capacity(group.rows.len());
+    for line in group.rows.chunks(n) {
+        let high = line.iter().copied().fold(0., f32::max);
+        let at = |i| row(x + (card + COLUMN) * i as f32, y, card, high);
+        cards.extend((0..line.len()).map(at));
+        y += high;
+    }
+    ((head, cards), y)
 }
 
 /// The rows of a group under its name, and where they end.
@@ -380,8 +445,17 @@ fn course(plan: &SheetPlan, y: f32, open: bool, place: &mut SheetPlace) -> f32 {
         return y;
     }
     let breadth = plan.breadth;
-    let one = breadth.is_one() || open || plan.course <= 0.;
-    let list = if open { SLIM } else { breadth.list };
+    let slim = breadth.whole - COLUMN - DAYS;
+    let (list, side) = if open {
+        (SLIM, SLIM)
+    } else if !breadth.is_one() {
+        (breadth.list, breadth.side)
+    } else if plan.short && slim >= HOURS {
+        (slim, DAYS)
+    } else {
+        (breadth.list, breadth.list)
+    };
+    let one = side == list || plan.course <= 0.;
     let top = y + APART;
     let mut end = top;
     if plan.course > 0. {
@@ -392,7 +466,7 @@ fn course(plan: &SheetPlan, y: f32, open: bool, place: &mut SheetPlace) -> f32 {
         let (x, wide) = if one {
             (0., list)
         } else {
-            (breadth.whole - breadth.side, breadth.side)
+            (breadth.whole - side, side)
         };
         let gap = if plan.course > 0. { APART } else { 0. };
         let from = if one { end + gap } else { top };
@@ -435,9 +509,10 @@ fn thing(plan: &SheetPlan, mut y: f32, place: &mut SheetPlace) -> f32 {
         y = shots(plan, y, width, 12, place);
     } else if plan.awaited || !plan.shots.is_empty() {
         y += 22.;
-        let all = stills(&plan.shots, plan.large, width).into_iter();
+        let high = stills_high(width) - plan.low;
+        let all = stills(&plan.shots, plan.large, width, high).into_iter();
         place.shots = all.map(|r| r.translated(Point::new(0., y))).collect();
-        y += stills_high(width);
+        y += high;
     }
     let teller = plan.cards.filter(|cards| cards.tells);
     let teller = teller.and_then(|_| plan.pages.get(place.pages.len()));
@@ -450,10 +525,9 @@ fn thing(plan: &SheetPlan, mut y: f32, place: &mut SheetPlace) -> f32 {
             None => place.words = at,
         }
         let end = y + words;
-        let (x, top, wide) = if breadth.is_one() {
-            (0., end + 14., width)
-        } else {
-            (width - breadth.side, y, breadth.side)
+        let (x, top, wide) = match breadth.known() {
+            Some(known) => (width - known, y, known),
+            None => (0., end + 14., width),
         };
         y = end;
         if plan.facts > 0. {
@@ -494,6 +568,7 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
     let open = plan.beside.y > 0.;
     let mut place = SheetPlace {
         name: Rect::new(0., 0., width, plan.name),
+        side: vec![Default::default(); plan.side.len()],
         ..SheetPlace::default()
     };
     let (figures, more) = marks(plan, width);
@@ -502,6 +577,11 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
     if !open {
         y = thing(plan, y, &mut place);
         y = course(plan, y, false, &mut place);
+    }
+    for (g, group) in plan.side.iter().enumerate().filter(|(_, g)| g.leads) {
+        let (stands, end) = stand(group, 0., y + APART - PAD, width);
+        place.side[g] = stands;
+        y = end;
     }
     if let Some(cards) = plan.cards {
         spread(plan, cards, y, &mut place);
@@ -529,11 +609,28 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
             left = last.fold(left, |y, r| y.max(r.end().y)) + PAD;
         }
     }
+    let under = breadth.is_one() || open;
+    let beside = || plan.side.iter().enumerate().filter(|(_, g)| !g.leads);
+    if !under {
+        let mut right = top.max(y);
+        for (g, group) in beside() {
+            let (stands, end) = stand(group, width - breadth.side, right, breadth.side);
+            place.side[g] = stands;
+            right = end + APART - PAD;
+        }
+    }
+    let ends = |place: &SheetPlace| {
+        let rows = place.side.iter().flat_map(|(_, rows)| rows);
+        rows.map(|row| row.end().y).fold(0., f32::max)
+    };
+    let right = ends(&place);
     if !plan.foot.is_empty() {
         left += 8.;
         let x = if plan.pages.is_empty() { 0. } else { MARK } - PAD;
-        place.foot = line(&plan.foot, x, left, breadth.list, 4., FOOT);
-        left += FOOT;
+        // It goes on under what stands beside the pages.
+        let end = if !under && right <= left { width } else { list };
+        place.foot = line(&plan.foot, x, left, end, 4., FOOT);
+        left = place.foot.last().map_or(left, |r| r.end().y);
     }
     if open {
         let at = Point::new(SLIM + BESIDE, top);
@@ -543,25 +640,16 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
             left = course(plan, left, true, &mut place);
         }
     }
-    let under = breadth.is_one() || open;
-    let mut right = if under { left + APART } else { top };
-    let (x, wide) = if under {
-        (0., list)
-    } else {
-        (width - breadth.side, breadth.side)
-    };
-    for group in &plan.side {
-        right = stand(group, x, right, wide, &mut place) + APART - PAD;
-    }
-    place.size = Point::new(
-        width,
-        if plan.side.is_empty() {
-            left
-        } else {
-            left.max(right)
+    if under {
+        let mut under = left + APART;
+        for (g, group) in beside() {
+            let (stands, end) = stand(group, 0., under, list);
+            place.side[g] = stands;
+            under = end + APART - PAD;
         }
-        .max(place.beside.end().y),
-    );
+    }
+    let end = left.max(ends(&place)).max(place.beside.end().y);
+    place.size = Point::new(width, end);
     place
 }
 
@@ -656,6 +744,12 @@ pub enum Spot {
     Meet(usize),
     /// What only the person knows is missing.
     Missing,
+    /// The way to the steps of what was asked how to do.
+    Steps,
+    /// One of those steps, one of the ways to do it, and the film of it.
+    Step(usize),
+    Kind(usize),
+    Film,
     /// A row of a group beside the pages.
     Side(usize, usize),
     /// One of two that are held against each other.
@@ -723,12 +817,73 @@ fn apart(a: &Rect, b: &Rect, column: bool) -> f32 {
 mod tests {
     use super::*;
 
+    fn group(rows: Vec<f32>) -> Group {
+        Group {
+            rows,
+            ..Group::default()
+        }
+    }
+
+    #[test]
+    fn films_that_lead_stand_three_across_over_the_pages() {
+        let mut plan = plan();
+        let films = Group {
+            rows: vec![250.; 3],
+            across: true,
+            leads: true,
+            cards: true,
+        };
+        plan.side = vec![group(vec![60.; 3]), films];
+        let place = sheet(&plan);
+        let (_, cards) = &place.side[1];
+        assert_eq!(cards.len(), 3);
+        assert!(cards.iter().all(|c| c.origin.y == cards[0].origin.y));
+        assert!(cards
+            .windows(2)
+            .all(|two| two[0].end().x <= two[1].origin.x));
+        assert!(cards[0].size.x - 2. * PAD >= THIN);
+        assert!(place.pages[0].origin.y >= cards[0].end().y);
+        // What stands beside the pages stays beside them.
+        assert!(place.side[0].1[0].origin.x > place.pages[0].end().x);
+    }
+
+    #[test]
+    fn under_a_thing_films_that_follow_stand_in_one_line_over_the_columns() {
+        let mut plan = plan();
+        plan.cards = Some(Cards {
+            own: 0.,
+            tells: false,
+            first: 3,
+        });
+        let films = Group {
+            rows: vec![250.; 3],
+            across: true,
+            leads: false,
+            cards: true,
+        };
+        plan.side = vec![group(vec![60.; 3]), films];
+        let place = sheet(&plan);
+        let cards = &place.side[1].1;
+        assert!(cards.iter().all(|c| c.origin.y == cards[0].origin.y));
+        assert!(place.side[0].0.origin.y >= cards[0].end().y);
+    }
+
+    #[test]
+    fn a_card_is_wide_enough_to_be_seen() {
+        for width in [400., 420., 520., 664., 780., 1028.] {
+            let (n, wide) = watched(width);
+            assert!((THIN..=WATCH).contains(&wide), "{width}: {n} of {wide}");
+            assert!(wide * n as f32 + COLUMN * (n as f32 - 1.) <= width);
+        }
+        assert_eq!(watched(1028.).0, 3);
+    }
+
     fn plan() -> SheetPlan {
         SheetPlan {
             name: 44.,
             pages: vec![110., 74., 60., 60., 74.],
             foot: vec![80., 90.],
-            side: vec![Group { rows: vec![60.; 3] }, Group { rows: vec![34.; 4] }],
+            side: vec![group(vec![60.; 3]), group(vec![34.; 4])],
             ..SheetPlan::default()
         }
     }
@@ -804,7 +959,7 @@ mod tests {
             let plan = SheetPlan {
                 breadth: Breadth::of(room),
                 course: 264.,
-                days: Group { rows: vec![30.; 8] },
+                days: group(vec![30.; 8]),
                 beside: if beside {
                     Point::new(800., 600.)
                 } else {
@@ -871,7 +1026,7 @@ mod tests {
                         (0..pages).map(|i| 64. + i as f32).collect(),
                     ]
                     .concat(),
-                    side: vec![Group { rows: vec![40.; 3] }, Group { rows: vec![40.] }],
+                    side: vec![group(vec![40.; 3]), group(vec![40.])],
                     ..plan()
                 })
             };
@@ -933,7 +1088,17 @@ mod tests {
         let foot = seen.foot[0].end().y;
         let under = seen.shots.iter().chain([&seen.words, &seen.facts]);
         assert!(under.clone().all(|r| r.origin.y > foot && r.size.x <= SLIM));
-        for sheet in [&open, &seen] {
+        // More of what can be done with it takes a second line there.
+        let many = sheet(&SheetPlan {
+            beside: Point::new(928., 696.),
+            shots: vec![1.5; 5],
+            foot: vec![90.; 6],
+            ..plan()
+        });
+        let last = many.foot[5];
+        assert!(last.origin.y > many.foot[0].origin.y && last.end().x <= SLIM);
+        assert!(many.shots.iter().all(|r| r.origin.y > last.end().y));
+        for sheet in [&open, &seen, &many] {
             let rects = all(sheet).into_iter().map(|(_, r)| r);
             for rect in rects.chain([sheet.words, sheet.facts]) {
                 assert!(!rect.overlaps(sheet.beside));

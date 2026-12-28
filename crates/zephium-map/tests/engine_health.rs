@@ -23,7 +23,10 @@ const ENGINES: [(SearchEngine, &str); 4] = [
 ];
 
 fn parse(engine: SearchEngine, html: &str) -> ResultsRead {
-    let query = "rust async runtime";
+    parse_for(engine, "rust async runtime", html)
+}
+
+fn parse_for(engine: SearchEngine, query: &str, html: &str) -> ResultsRead {
     let doc = Doc::from_html(
         &engine.search(query).unwrap(),
         html.as_bytes(),
@@ -89,6 +92,19 @@ fn each_engine_distinguishes_empty_malformed_and_person_only_pages() {
             );
         }
     }
+}
+
+#[test]
+fn whoever_asks_about_cookies_has_not_met_a_wall() {
+    let asked = "analytics without cookie consent";
+    let page = |body: &str| {
+        let html = format!("<title>{asked} at an engine</title><main>{body}</main>");
+        parse_for(SearchEngine::DuckDuckGo, asked, &html)
+    };
+    // The page is on its way and says only what was asked.
+    let wall = |read, expected| matches!(read, ResultsRead::Wall { wall } if wall == expected);
+    assert!(wall(page(""), Wall::Unreadable));
+    assert!(wall(page("<p>Before you continue</p>"), Wall::Consent));
 }
 
 #[test]

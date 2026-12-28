@@ -4,7 +4,7 @@ use super::*;
 use p::{
     authority,
     connected::Web,
-    workspace::{Command, Found, Host as _, Job, ReadMode, Reading},
+    workspace::{Commands, Found, Host as _, Job, ReadMode, Reading},
     Card, TaskState,
 };
 use std::sync::OnceLock;
@@ -58,7 +58,7 @@ impl Web for Guests {
         client: ResourceId,
         by: &str,
         words: &str,
-    ) -> std::result::Result<mpsc::Receiver<Command>, p::Error> {
+    ) -> std::result::Result<Commands, p::Error> {
         let runs = self.runs(key.scope()).map_err(|_| p::Error::Unavailable)?;
         let (events, updates) = mpsc::channel(512);
         let host = Arc::new(runs.host(
@@ -101,7 +101,7 @@ impl Web for Guests {
     }
     fn rest(&self, run: ResourceId) {
         if let Ok(guest) = self.guest(run) {
-            let _ = guest.events.try_send(Update::Resting);
+            let _ = guest.events.try_send(Update::Resting(true));
         }
     }
     fn end(&self, run: ResourceId, state: TaskState) {
@@ -150,7 +150,7 @@ impl Web for Guests {
                     _ = show => {
                         if guest.host.runs.visible.page(key.scope(),card,None).is_some_and(|p|p.anonymous) {
                             guest.host.runs.visible.outdate(card);
-                            let _ = guest.events.try_send(Update::Resting);
+                            let _ = guest.events.try_send(Update::Resting(false));
                         }
                     }
                     () = gone.closed() => {}

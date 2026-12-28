@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::shell::places::SettingsGroup as Group;
+use zephium_host::contract::Ask;
+use zephium_host::settings::SettingChange;
 
 pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     shots
@@ -53,6 +55,61 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.film("landed", 6)?;
     shots.take("landed")?;
+    Ok(())
+}
+
+/// The keys over every app as they can stand, and what is said about the
+/// clipboard. No key is taken, and the clipboard is one of its own.
+pub(super) fn everywhere(shots: &mut Shots) -> anyhow::Result<()> {
+    use crate::launcher::{made_clips, pretend, show, Stands};
+    use zephium_core::commands::{CLIPBOARD, LAUNCHER, LAUNCHER_KEYS};
+    let bind = |command: &str, keys: &str| {
+        Ask::Set(SettingChange::Bind {
+            command: command.into(),
+            accelerator: Some(keys.into()),
+            replace: None,
+        })
+    };
+    shots.bench.update(|s, _, cx| {
+        s.set_travel(Duration::ZERO, cx);
+        s.show_settings(Group::Keys, cx);
+    })?;
+    shots.rest()?;
+    shots
+        .bench
+        .update(|s, w, cx| s.find_setting("over any app", w, cx))?;
+    shots.take("a-deaf")?;
+    shots.bench.update(|_, _, cx| {
+        let _ = pretend(cx, |_, _| {});
+        cx.notify();
+    })?;
+    shots.take("a-none")?;
+    shots.bench.update(|s, _, cx| {
+        s.browse(bind(LAUNCHER, LAUNCHER_KEYS), cx);
+        s.browse(bind(CLIPBOARD, "CmdOrCtrl+Alt+V"), cx);
+    })?;
+    for (name, stands) in [
+        ("b-waiting", Stands::Waiting),
+        ("c-proven", Stands::Proven),
+        ("d-refused", Stands::Refused),
+    ] {
+        shots.rest()?;
+        shots.bench.update(|_, _, cx| {
+            show(LAUNCHER, stands, cx);
+            show(CLIPBOARD, Stands::Proven, cx);
+            cx.notify();
+        })?;
+        shots.take(name)?;
+    }
+    let desk = PathBuf::from(std::env::var("ZEPHIUM_DESK").unwrap_or_default());
+    for (name, on) in [("e-off", false), ("f-on", true)] {
+        shots.bench.update(|s, w, cx| {
+            made_clips(&desk, on, cx);
+            s.show_settings(Group::Privacy, cx);
+            s.find_setting("clipboard", w, cx);
+        })?;
+        shots.take(name)?;
+    }
     Ok(())
 }
 
@@ -302,4 +359,199 @@ pub(super) fn looks(shots: &mut Shots) -> anyhow::Result<()> {
         shots.take(&format!("made-{name}-low"))?;
     }
     shots.bench.update(|s, _, cx| s.try_look(plain, cx))
+}
+
+pub(super) fn passwords(shots: &mut Shots) -> anyhow::Result<()> {
+    shots.rest()?;
+    use std::sync::Arc;
+    use zephium_core::sign_in::SignInSite;
+    use zephium_host::passwords::{Counts, Lock, Login, Passwords};
+    shots.bench.update(|s, _, cx| {
+        s.set_travel(Duration::ZERO, cx);
+        s.show_settings(Group::Passwords, cx);
+        Arc::make_mut(&mut s.store.state).credentials =
+            Arc::new(zephium_host::credentials::Credentials {
+                revision: 1,
+                passkeys: zephium_host::credentials::Passkeys::MissingEntitlement,
+                manual_fill: true,
+            });
+    })?;
+    shots.take("empty")?;
+    let list = |long: bool| {
+        let mut rows = Vec::new();
+        for (site, name) in [
+            ("https://bookshop.example", "Camille"),
+            ("https://studio.example", "alex@example.org"),
+            ("https://id.example", ""),
+        ] {
+            rows.push(Login {
+                variant: None,
+                id: rows.len() as u64 + 1,
+                site: SignInSite::parse(site).unwrap(),
+                name: name.into(),
+                used: 0,
+            });
+        }
+        if long {
+            let origin =
+                "https://sign-in.international-research-and-development.department.example:8443";
+            let name = "a-long-account-name-for-a-shared-library@international-research-and-development.department.example";
+            rows.insert(
+                0,
+                Login {
+                    variant: None,
+                    id: 4,
+                    site: SignInSite::parse(origin).unwrap(),
+                    name: name.into(),
+                    used: 0,
+                },
+            );
+        }
+        Passwords {
+            lock: Lock::Open,
+            logins: rows.into(),
+            ..Default::default()
+        }
+    };
+    for (name, long) in [("ordinary", false), ("long", true)] {
+        shots.bench.update(|s, _, cx| {
+            s.pretend(
+                |frame| {
+                    frame.passwords = Arc::new(zephium_host::owner::State {
+                        revision: 1,
+                        value: Arc::new(list(long)),
+                        error: None,
+                    });
+                },
+                cx,
+            )
+        })?;
+        shots.take(name)?;
+    }
+    shots.bench.update(|s, _, _| {
+        s.picture_password_file(Some(Counts {
+            new: 124,
+            same: 27,
+            different: 8,
+            unreadable: 2,
+            newer: 3,
+            older: 1,
+        }))
+    })?;
+    shots.take("review")?;
+    shots
+        .bench
+        .update(|s, _, _| s.picture_password_file(None))?;
+    shots.take("done")?;
+    for n in [300, 10_000] {
+        let logins = sample_logins(n);
+        shots
+            .bench
+            .update(|s, _, cx| s.sample_passwords(logins, cx))?;
+        shots.take(&n.to_string())?;
+    }
+    shots
+        .bench
+        .update(|s, w, cx| s.sample_password_search("user09999", w, cx))?;
+    shots.take("found")
+}
+
+fn sample_logins(count: usize) -> std::sync::Arc<[zephium_host::passwords::Login]> {
+    (0..count)
+        .map(|i| zephium_host::passwords::Login {
+            id: i as u64 + 1,
+            variant: None,
+            used: 0,
+            site: zephium_core::sign_in::SignInSite::parse(&format!("https://shop{i:05}.example"))
+                .unwrap(),
+            name: format!("user{i:05}@example.org"),
+        })
+        .collect()
+}
+
+impl Shell {
+    fn sample_passwords(
+        &mut self,
+        logins: std::sync::Arc<[zephium_host::passwords::Login]>,
+        cx: &mut Context<Self>,
+    ) {
+        use std::sync::Arc;
+        use zephium_host::passwords::{Lock, Passwords};
+        self.pretend(
+            |frame| {
+                frame.passwords = Arc::new(zephium_host::owner::State {
+                    revision: 2,
+                    value: Arc::new(Passwords {
+                        lock: Lock::Open,
+                        logins,
+                        ..Default::default()
+                    }),
+                    error: None,
+                });
+            },
+            cx,
+        )
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+#[test]
+#[ignore = "measure the password list with synthetic accounts"]
+fn password_list_cost() -> anyhow::Result<()> {
+    use crate::shell::check::memory;
+    use std::time::Instant;
+    let draw = |b: &mut Bench| {
+        b.cx.update_window(b.window, |_, w, cx| {
+            w.simulate_next_frame(cx);
+            w.refresh();
+            w.draw(cx).clear(cx);
+        })
+    };
+    for n in [300, 10_000] {
+        crate::shell::bench::run(|b| {
+            b.update(|s, _, cx| {
+                s.skip_start();
+                s.set_travel(Duration::ZERO, cx);
+                s.show_settings(Group::Passwords, cx);
+            })?;
+            b.settle(|_| true, |s| s.everyday.view.is_some())?;
+            draw(b)?;
+            memory::sample("empty", 1);
+            let logins = sample_logins(n);
+            memory::sample("accounts", 1);
+            let start = Instant::now();
+            b.update(|s, _, cx| s.sample_passwords(logins, cx))?;
+            draw(b)?;
+            let open = start.elapsed();
+            memory::sample("open", 1);
+            let scroll = b.read(Shell::sample_password_scroll);
+            assert!(scroll.bounds_for_item(1).is_some());
+            let mut times = Vec::new();
+            for _ in 0..100 {
+                let start = Instant::now();
+                scroll.scroll_by(zephium_ui::tokens::size::table_row());
+                draw(b)?;
+                times.push(start.elapsed());
+            }
+            times.sort();
+            memory::sample("scrolled", 1);
+            assert!(scroll.logical_scroll_top().item_ix > 2);
+            scroll.scroll_to_end();
+            draw(b)?;
+            assert!(scroll.bounds_for_item(n + 1).is_some());
+            let q = format!("user{:05}", n - 1);
+            let start = Instant::now();
+            b.update(|s, w, cx| s.sample_password_search(&q, w, cx))?;
+            draw(b)?;
+            let search = start.elapsed();
+            assert_eq!(scroll.item_count(), 3);
+            assert!(scroll.bounds_for_item(2).is_some());
+            println!(
+                "{n} rows, open {open:?}, scroll p50 {:?}, p95 {:?}, last match {search:?}",
+                times[49], times[94]
+            );
+            Ok(())
+        })?;
+    }
+    Ok(())
 }

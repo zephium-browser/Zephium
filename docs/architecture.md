@@ -181,6 +181,7 @@ A card kind: (1) the variant in `core::product::CardKind` and its record in `sto
 - **Nothing is made in paint.** The canvas places existing surfaces. Missing ones are requested on the next frame through `Window::visible` and attached with `Window::page`. After drawing, `Window::shown` checks the card, issued address and pending navigation against the resident document before revealing it.
 - **Pages off screen are pictures.** Two live pages on a canvas besides the open one; thirty-two resident per profile; above ten, hidden pages are probed and discarded oldest first, never one that is playing, capturing, holding unsaved input or being used by a run. Memory pressure discards sooner. These are today's numbers; they change only by measurement.
 - **Bounded memory.** Every queue has a length, every cache a byte budget and an owner whose end frees it: 12 MiB for queued and decoding page snapshots, 64 MiB of decoded card pictures per window, 18 MiB for search previews and 2, 1, 4 and 1 MiB for card, site, tuned and app icons respectively. Page snapshots are reduced to 960 pixels and other pictures to at most 1,600 pixels off the main thread. Workspace previews keep up to five sets of card faces at 2 MiB each. The field caches one scoped generation with at most 4 MiB of input. The resting page index keeps 64 KiB of identities. Page positions allocate working state only while resident. Eviction removes the oldest eligible payload first. These limits exclude live view state, temporary decoder allocations, allocator overhead and native surfaces. No intent carries file bytes: media enters the media store as a stream and is named by digest (**today** `Ask::Media` still takes owned bytes on import. The feeds carry no image buffers).
+- **Waiting costs nothing.** No timer looks whether something happened. `zephium-host/src/moments.rs` waits for the next real time on the wall clock and for what the system reports: waking, a changed clock or time zone, the power source, the network and memory pressure. Whoever keeps something for a while asks for one look at its end. Short repeats are for work in progress only, such as an open question, a list that is being prepared or memory that stays short.
 - **The window first.** It opens from its stored state at once; the profile connects behind it; no page loads before protection is ready.
 
 ## 7. The path
@@ -232,6 +233,17 @@ The old code is available at `before-1.0-removal`. Use that tag when porting a f
 
 ### Private windows and failed opens
 
+Private window scratch files live in the current launch's private directory.
+Before opening a window, startup gives recovery of older directories two seconds
+and reports incomplete cleanup once. [The security model](security-model.md)
+describes the exit proof, Windows force attempt and bounded final save before
+an unproven private close stops the desktop.
+
+The launcher keeps the private window that opened it as its only destination.
+The clipboard key still shows previously kept items. Private copies stay out
+of history. Links open in that private window and fail if it has closed.
+Ask, remote suggestions and learned choices are unavailable there.
+
 The window request carries the originating window id. A private window opened from another private window follows the same named owner. The host keeps that owner open. The settings and site feeds are read-only projections in memory. The permission catalog carries the owner’s revision and only refusals. Moving a page transfers the request and its deadline, issues a new ticket in the destination and clears the old window’s prompt.
 
 | Settings in the catalog | Private behavior | Reason |
@@ -246,7 +258,7 @@ The window request carries the originating window id. A private window opened fr
 |---|---|
 | Settings, keys, proxy and icon routes | Follow the owner. Its public cards and private partitions resolve the same route. An unknown or retired id cannot create a view. WebKit updates existing stores. WebView2 refuses a different route while a matching environment is retained because it would keep using its original arguments. |
 | Blocker, policy, lists, sites, controls | Share the compiled catalog, follow the owner’s enabled switch and site preferences, and install rules per partition. The catalog has no further level setting. HTTPS and referrer rules are fixed by the navigation and reader paths. There are no separate preferences for them. |
-| Permissions, popup, app link and download decisions | Inherit denials only. No standing grants. Windows’ native permission callback gives only the capability, so private views deny those requests. |
+| Permissions, popup, app link and download decisions | Inherit denials only. No standing grants. Camera and microphone prompts require a live, visible document. Sealing the window withdraws them. Only persistent profiles take over earlier Windows decisions. |
 | Browser store, product, profile registry, registration, window slots, saved state, partition, validator, retirement, media, bookmarks, zoom | Fresh local state to separate cookies, content and lifetime. The default zoom follows the owner. Site levels stay behind. |
 | Downloads | Separate library. Explicit downloads survive closing. |
 | Credentials, history, extensions, migration, updates, jobs, runs | Local empty owners with private access restrictions. No saved fills, visit recording, extension restore, imports, update session, schedules, run service or outside bridge. |

@@ -8,10 +8,11 @@ use std::rc::Rc;
 use webkit2gtk::glib::prelude::ObjectExt;
 use webkit2gtk::glib::SignalHandlerId;
 use webkit2gtk::{FindController, FindControllerExt, FindOptions, WebViewExt};
+use zephium_core::geometry::Rect;
 use zephium_core::ports::engine::{FindRequest, MAX_FIND_MATCHES};
 
-/// Reports `(query, matches, one-based active match)`.
-pub(crate) type FindReport = Box<dyn Fn(String, u32, Option<u32>)>;
+/// Reports `(query, matches, one-based active match, where it is seen)`.
+pub(crate) type FindReport = Box<dyn Fn(String, u32, Option<u32>, Option<Rect>)>;
 
 /// One view's find session; dropping it clears highlights and handlers.
 pub(crate) struct FindSession {
@@ -51,6 +52,7 @@ fn open(controller: FindController, report: FindReport) -> FindSession {
                 query.borrow().clone(),
                 count,
                 (count > 0).then_some(position),
+                None,
             );
         })
     };
@@ -60,7 +62,7 @@ fn open(controller: FindController, report: FindReport) -> FindSession {
         controller.connect_failed_to_find_text(move |_| {
             matches.set(0);
             active.set(0);
-            report(query.borrow().clone(), 0, None);
+            report(query.borrow().clone(), 0, None, None);
         })
     };
     FindSession {

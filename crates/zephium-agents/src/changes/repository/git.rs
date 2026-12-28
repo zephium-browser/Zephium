@@ -33,7 +33,7 @@ pub(super) struct Store {
 }
 static STORES: Mutex<Vec<Weak<Store>>> = Mutex::new(Vec::new());
 
-fn program() -> io::Result<PathBuf> {
+pub(in crate::changes) fn program() -> io::Result<PathBuf> {
     // Without the developer tools, /usr/bin/git only offers to install them.
     #[cfg(target_os = "macos")]
     for path in [
@@ -62,7 +62,7 @@ fn program() -> io::Result<PathBuf> {
     Err(io::ErrorKind::NotFound.into())
 }
 
-fn command(root: &Path) -> io::Result<Command> {
+pub(in crate::changes) fn command(root: &Path) -> io::Result<Command> {
     let mut cmd = Command::new(program()?);
     cmd.current_dir(root).env_clear();
     for key in ["SystemRoot", "TEMP", "TMP", "TMPDIR"] {
@@ -110,12 +110,32 @@ fn command(root: &Path) -> io::Result<Command> {
 }
 
 // No inherited input, terminal, diagnostics or unbounded output. Blocking pool only.
-fn run(mut cmd: Command, args: &[&str], input: &[u8], limit: usize) -> io::Result<Vec<u8>> {
+pub(in crate::changes) fn run(
+    cmd: Command,
+    args: &[&str],
+    input: &[u8],
+    limit: usize,
+) -> io::Result<Vec<u8>> {
+    use std::io::Seek;
+    let mut output = tempfile::tempfile()?;
+    run_into(cmd, args, input, limit, &output)?;
+    output.rewind()?;
+    let mut bytes = vec![];
+    output.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub(in crate::changes) fn run_into(
+    mut cmd: Command,
+    args: &[&str],
+    input: &[u8],
+    limit: usize,
+    output: &std::fs::File,
+) -> io::Result<()> {
     use std::io::Seek;
     let mut stdin = tempfile::tempfile()?;
     stdin.write_all(input)?;
     stdin.rewind()?;
-    let mut output = tempfile::tempfile()?;
     let mut child = cmd
         .args(args)
         .stdin(stdin)
@@ -143,10 +163,7 @@ fn run(mut cmd: Command, args: &[&str], input: &[u8], limit: usize) -> io::Resul
     if output.metadata()?.len() > limit as u64 {
         return Err(INVALID.into());
     }
-    output.rewind()?;
-    let mut bytes = vec![];
-    output.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-    Ok(bytes)
+    Ok(())
 }
 pub(super) fn linked_head(root: &Path) -> io::Result<String> {
     let output = run(

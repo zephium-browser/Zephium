@@ -22,6 +22,7 @@ use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 use super::hands::At;
 use super::{act, Panel};
 use crate::model::{Intent, Open, Origin};
+use crate::shell::typing::From;
 use crate::shell::{Place, Shell};
 
 /// Long enough to read and to reach.
@@ -31,6 +32,7 @@ pub(in crate::shell) type Run = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<
 
 /// What was just done, and what takes it back.
 struct Said {
+    removed_password: Option<u64>,
     sign: Sign,
     words: SharedString,
     action: Option<(&'static str, Run)>,
@@ -58,6 +60,7 @@ pub(in crate::shell) struct Everyday {
     pub(super) settings: super::settings::Place,
     pub(in crate::shell) added: super::extensions::Added,
     pub(super) start: Option<super::start::Start>,
+    pub(super) dismissed_start: bool,
     pub(super) halt: super::halt::Known,
     pub(super) lines: std::cell::RefCell<super::history::Lines>,
     pub(super) library: super::library::Library,
@@ -77,6 +80,22 @@ pub(super) struct ListPlace {
     pub rows: usize,
     /// Said in place of the rows.
     pub none: Option<Empty>,
+}
+
+/// What a screen reader calls a place.
+pub(super) fn called(panel: Panel) -> &'static str {
+    match panel {
+        Panel::Needs => "Needs you",
+        Panel::Tasks => "Tasks",
+        Panel::Notes => "Notes",
+        Panel::Time => "Time",
+        Panel::Knows => "What Zephium knows",
+        Panel::Settings => "Settings",
+        Panel::History => "History",
+        Panel::Bookmarks => "Bookmarks",
+        Panel::Downloads => "Downloads",
+        Panel::Extensions => "Extensions",
+    }
 }
 
 /// What became of something asked, in the words of who was asked.
@@ -123,7 +142,8 @@ impl Shell {
             }
             cx.notify();
         }
-        if !same(|v| std::sync::Arc::as_ptr(&v.history).cast())
+        if !same(|v| std::sync::Arc::as_ptr(&v.passwords.value).cast())
+            || !same(|v| std::sync::Arc::as_ptr(&v.history).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.bookmarks).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.profiles).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.bringing).cast())
@@ -195,6 +215,7 @@ impl Shell {
             let _ = this.update(cx, |this, cx| this.unsay(cx));
         });
         self.everyday.said = Some(Said {
+            removed_password: None,
             sign,
             words: words.into(),
             action,
@@ -203,9 +224,40 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn say_password_removed(
+        &mut self,
+        id: u64,
+        words: String,
+        back: Run,
+        cx: &mut Context<Self>,
+    ) {
+        self.say(Sign::Delete, words, Some(("Undo", back)), cx);
+        if let Some(said) = &mut self.everyday.said {
+            said.removed_password = Some(id)
+        }
+    }
+    fn current_notice(&self) -> Option<&Said> {
+        let said = self.everyday.said.as_ref()?;
+        if let Some(id) = said.removed_password
+            && self
+                .everyday
+                .view
+                .as_ref()?
+                .passwords
+                .value
+                .removed
+                .as_ref()?
+                .id
+                != id
+        {
+            return None;
+        }
+        Some(said)
+    }
+
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) fn check_undo(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(("Undo", run)) = self.everyday.said.as_ref().and_then(|s| s.action.clone()) else {
+        let Some(("Undo", run)) = self.current_notice().and_then(|s| s.action.clone()) else {
             return false;
         };
         run(self, w, cx);
@@ -463,6 +515,32 @@ impl Shell {
         }
     }
 
+    /// The start screen's trial or a list of pages, whichever stands, takes
+    /// what is typed while no line of its own has the keyboard.
+    pub(in crate::shell) fn place_takes_typing(&self) -> Option<(gpui::FocusHandle, From)> {
+        let focus = self.places.hands.middle.focus.clone()?;
+        if self.starting() {
+            return self.at_the_field().then_some((focus, From::Trial));
+        }
+        let list = matches!(
+            self.places.open,
+            Some(Panel::History | Panel::Bookmarks | Panel::Downloads)
+        );
+        (list && !self.everyday.sure).then_some((focus, From::List))
+    }
+
+    /// The search line, as the first letter typed at a list reaches it.
+    pub(in crate::shell) fn list_writing(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<InputState>> {
+        let line = self.places.hands.middle.line.as_ref()?.0.clone();
+        self.focus_line(At::Middle, window, cx);
+        self.everyday.at = None;
+        Some(line)
+    }
+
     /// The list's keys, when nothing is being written.
     pub(super) fn list_key(
         &mut self,
@@ -513,19 +591,11 @@ impl Shell {
                     _ => return,
                 }
             }
-            _ if !k.modifiers.modified() && k.key_char.is_some() => {
-                // Letters belong to the search line, wherever the cursor is.
-                if let (Some(line), Some(typed)) = (
-                    self.places.hands.middle.line.as_ref().map(|l| l.0.clone()),
-                    k.key_char.clone(),
-                ) {
-                    self.focus_line(At::Middle, window, cx);
-                    self.everyday.at = None;
-                    line.update(cx, |line, cx| {
-                        let words = format!("{}{typed}", line.value());
-                        line.set_value(words, window, cx);
-                    });
-                }
+            // Letters belong to the search line, wherever the cursor is: the
+            // system's text input brings them there.
+            _ if !(k.modifiers.platform || k.modifiers.control) => {
+                self.typing.taken = false;
+                return;
             }
             _ => return,
         }
@@ -639,8 +709,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let focus = self.places.hands.at_mut(at).focus(cx);
+        let name = match at {
+            At::Tasks => "Tasks",
+            At::Bell => "Needs you",
+            _ => self.places.open.map_or("Places", called),
+        };
         div()
             .id(id)
+            // Where the keyboard is, when the place itself holds it.
+            .role(gpui::Role::Region)
+            .aria_label(name)
             .key_context("Place")
             .track_focus(&focus)
             .relative()
@@ -653,7 +731,7 @@ impl Shell {
     }
 
     pub(super) fn render_said(&self, over: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
-        let said = self.everyday.said.as_ref()?;
+        let said = self.current_notice()?;
         let mut line = Notice::new("said-here", said.sign, said.words.clone());
         if let Some((name, run)) = &said.action {
             let run = run.clone();

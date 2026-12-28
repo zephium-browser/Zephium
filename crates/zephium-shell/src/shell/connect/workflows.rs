@@ -76,28 +76,31 @@ impl Shell {
     }
     pub(super) fn handle_flow(&mut self, i: I, w: &mut Window, cx: &mut Context<Self>) {
         match i {
-            I::AllowOnce | I::Stop | I::DoItMyself => {
-                if self.connected.workflow.waiting {
+            I::AllowOnce(serial) | I::Stop(serial) | I::DoItMyself(serial) => {
+                if self.flow_serial() != serial
+                    || self.flow.stop.is_none()
+                    || self.connected.workflow.waiting
+                {
                     return;
                 }
                 let sent = if let Some(id) = self.connected.agent.permission {
                     if let Some(key) = self.connected.agent.key {
                         use runs::RunAsk;
-                        if matches!(i, I::AllowOnce)
+                        if matches!(i, I::AllowOnce(_))
                             && let Some(site) = self.always_enters()
                         {
                             self.enters_always(site, cx)
                         }
                         let reads = self.flow.stop.as_ref();
-                        self.connected.agent.let_read = matches!(i, I::AllowOnce)
+                        self.connected.agent.let_read = matches!(i, I::AllowOnce(_))
                             && reads.is_some_and(|s| s.kind == flow::Consequence::LetRead);
                         let ask = match i {
-                            I::Stop => RunAsk::Pause(key),
-                            I::AllowOnce => RunAsk::Allow(key, id),
+                            I::Stop(_) => RunAsk::Pause(key),
+                            I::AllowOnce(_) => RunAsk::Allow(key, id),
                             _ => RunAsk::Refuse(key, id),
                         };
-                        self.then(m::Ask::Run(ask), |s, done, _, cx| {
-                            if done.is_none() {
+                        self.then(m::Ask::Run(ask), move |s, done, _, cx| {
+                            if done.is_none() && s.flow_serial() == serial {
                                 s.connected.workflow.waiting = false;
                                 s.notice("This request is no longer active", cx)
                             }
@@ -110,16 +113,16 @@ impl Shell {
                     && let Some((id, _)) = &flow.question
                 {
                     let choice = match i {
-                        I::AllowOnce => Choice::AllowOnce,
-                        I::DoItMyself => Choice::Handled,
+                        I::AllowOnce(_) => Choice::AllowOnce,
+                        I::DoItMyself(_) => Choice::Handled,
                         _ => Choice::Cancel,
                     };
                     self.then(
                         m::Ask::Run(runs::RunAsk::Workflow(WorkflowAsk::Decide(
                             flow.token, *id, choice,
                         ))),
-                        |s, d, _, cx| {
-                            if d.is_none() {
+                        move |s, d, _, cx| {
+                            if d.is_none() && s.flow_serial() == serial {
                                 s.connected.workflow.waiting = false;
                                 s.notice("This request is no longer active", cx)
                             }
@@ -593,6 +596,8 @@ impl Shell {
                 self.stop_before(
                     Some(flow::StopView {
                         always: None,
+                        page: None,
+                        why: None,
                         command: row.command.clone().into(),
                         site: media::site_name(url)
                             .unwrap_or_else(|| "this step".into())
@@ -878,4 +883,37 @@ fn command_for(name: &str) -> Option<String> {
         command.push_str(&word.to_lowercase());
     }
     (!command.is_empty()).then_some(command)
+}
+
+#[test]
+fn a_delayed_click_cannot_allow_the_next_question() -> anyhow::Result<()> {
+    bench::run(|b| {
+        b.update(|s, w, cx| {
+            let question = flow::StopView {
+                command: "".into(),
+                step: "Press “Send”?".into(),
+                site: "Office".into(),
+                page: None,
+                why: None,
+                target: None,
+                always: None,
+                kind: flow::Consequence::Send,
+            };
+            s.connected.agent.key = Some(runs::Key {
+                profile: 1.into(),
+                space: 2.into(),
+                workspace: 3.into(),
+                run: p::ResourceId::generate(),
+            });
+            s.connected.agent.permission = Some(p::ResourceId::generate());
+            s.stop_before(Some(question.clone()), cx);
+            let old = I::AllowOnce(s.flow_serial());
+            s.connected.agent.permission = Some(p::ResourceId::generate());
+            s.stop_before(Some(question), cx);
+            s.handle_flow(old, w, cx);
+            assert!(!s.connected.workflow.waiting);
+            s.handle_flow(I::AllowOnce(s.flow_serial()), w, cx);
+            assert!(s.connected.workflow.waiting);
+        })
+    })
 }

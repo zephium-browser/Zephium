@@ -19,6 +19,7 @@ impl Shell {
             .pl(space::s12())
             .pr(space::s6());
         let close = Button::icon("voice-cancel", Sign::Close, "Cancel voice")
+            .help_above()
             .help_keys("Esc")
             .size(ButtonSize::Small)
             .on_press(self.on_shell(cx, |s, _, cx| s.cancel_voice(cx)));

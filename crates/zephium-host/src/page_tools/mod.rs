@@ -2,6 +2,7 @@
 use crate::{
     owner::{Feed, Owner, Result, STALE},
     settings::Settings,
+    spot::Spot,
 };
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -28,12 +29,20 @@ pub enum PageAsk {
         scroll: bool,
         epoch: u64,
     },
+    /// Goes to words that stood in this page before and marks them, once
+    /// they are there; says nothing when they aren't.
+    Spot {
+        spot: Spot,
+        epoch: u64,
+    },
     Find {
         query: String,
         forward: bool,
     },
     EndFind,
     Zoom(u16),
+    /// One step larger, or smaller, than what was asked for last.
+    ZoomStep(bool),
     ResetZoom,
     Print,
     Save,
@@ -43,7 +52,6 @@ pub enum PageAsk {
     PictureInPicture,
     /// Only in response to a person's explicit request in the focused page.
     PasswordSuggestions,
-    Mute(bool),
 }
 #[derive(Clone, Default)]
 pub struct PageState {
@@ -56,8 +64,9 @@ pub struct PageState {
         zephium_core::certificates::CertificateProblem,
     )>,
     pub matches: Option<(u32, Option<u32>)>,
+    /// Where the present one is seen, in parts of the page's view.
+    pub found: Option<zephium_core::geometry::Rect>,
     pub zoom: Option<u16>,
-    pub requested_mute: Option<bool>,
     pub in_picture: Option<bool>,
     pub reading: Option<Reading>,
     pub error: Option<&'static str>,
@@ -69,8 +78,17 @@ pub struct PageState {
     passage_id: Option<u64>,
     pending: Option<u64>,
     zoom_request: Option<(ZoomRequestId, bool)>,
+    /// What the person asked for and the page doesn't show yet.
+    zoom_wanted: Option<u16>,
+    /// The page goes back to the size it was left at. What a site or the
+    /// setting asks for waits for its next change.
+    restored: bool,
 }
 impl PageState {
+    /// Where the next step starts. Presses come faster than the page answers.
+    fn zoom_from(&self, usual: u16) -> u16 {
+        self.zoom_wanted.or(self.zoom).unwrap_or(usual)
+    }
     pub fn needs_about(&self) -> bool {
         self.presented && self.about.is_none() && self.about_id.is_none()
     }
@@ -149,6 +167,33 @@ async fn read_about(
         }
         sleep(delay).await;
         delay = (delay * 2).min(Duration::from_millis(400));
+    }
+}
+
+// A page may build itself after it has loaded: ask a few times, waiting
+// longer each time. The caller bounds it and ends it with the document.
+async fn seek(engine: Weak<WebviewEngine>, id: ItemId, epoch: u64, spot: Spot) {
+    use tokio::time::{sleep, Duration};
+    let words = [spot.before, spot.text, spot.after];
+    let mut delay = Duration::from_millis(100);
+    loop {
+        if page_reader::committed_epoch(id).is_some_and(|e| e != epoch) {
+            return;
+        }
+        if page_reader::readable(id) {
+            let Some(engine) = engine.upgrade() else {
+                return;
+            };
+            let (send, found) = tokio::sync::oneshot::channel();
+            engine.page_mark_spot(id, epoch, words.clone(), move |found| {
+                let _ = send.send(found);
+            });
+            if !matches!(found.await, Ok(false)) {
+                return;
+            }
+        }
+        sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(1));
     }
 }
 
@@ -340,6 +385,7 @@ pub(crate) struct Tools {
     zoom: Weak<Zoom>,
     settings: Feed<Settings>,
     about: Option<tokio::task::JoinHandle<()>>,
+    seek: Option<tokio::task::JoinHandle<()>>,
     follow: Option<tokio::task::JoinHandle<()>>,
     timeout: Option<tokio::task::JoinHandle<()>>,
 }
@@ -359,6 +405,7 @@ impl Tools {
             zoom,
             settings,
             about: None,
+            seek: None,
             follow: None,
             timeout: None,
         }
@@ -401,6 +448,7 @@ impl Tools {
         if let Some(task) = self.about.take() {
             task.abort();
         }
+        self.end_seek();
         if let Some(task) = self.follow.take() {
             task.abort()
         }
@@ -411,7 +459,6 @@ impl Tools {
         update(&self.tx, |s| {
             *s = PageState {
                 revision: s.revision,
-                requested_mute: s.requested_mute,
                 ..Default::default()
             }
         });
@@ -426,6 +473,9 @@ impl Tools {
         if !presented && let Some(task) = self.about.take() {
             task.abort();
         }
+        if !presented {
+            self.end_seek();
+        }
         update(&self.tx, |state| {
             state.presented = presented;
             state.about_id = None;
@@ -435,6 +485,12 @@ impl Tools {
                 state.about = None;
             }
         });
+    }
+
+    fn end_seek(&mut self) {
+        if let Some(task) = self.seek.take() {
+            task.abort();
+        }
     }
 
     pub(crate) fn document(&mut self, engine: &Arc<WebviewEngine>, epoch: u64, url: &str) {
@@ -495,6 +551,14 @@ impl Tools {
             }
         }));
     }
+    /// Puts the page back at the size it was left at. Nothing is saved.
+    pub(crate) fn restore_zoom(&mut self, engine: &WebviewEngine, percent: u16) {
+        let request = ZoomRequestId(serial());
+        if engine.zoom(self.item, zoom::scale(percent), request) == NativeDispatch::Scheduled {
+            update(&self.tx, |s| restoring(s, request, percent));
+        }
+    }
+
     pub(crate) fn ask(&mut self, engine: &Arc<WebviewEngine>, ask: PageAsk) -> Result<()> {
         if self.epoch == 0 {
             return Err(STALE);
@@ -556,6 +620,7 @@ impl Tools {
                 if self.epoch != epoch {
                     return Err(STALE);
                 }
+                self.end_seek();
                 let tx = self.tx.clone();
                 let token = serial();
                 update(&tx, |s| {
@@ -585,6 +650,17 @@ impl Tools {
                     });
                 });
             }
+            PageAsk::Spot { spot, epoch } => {
+                if self.epoch != epoch {
+                    return Err(STALE);
+                }
+                self.end_seek();
+                let engine = Arc::downgrade(engine);
+                self.seek = Some(tokio::spawn(async move {
+                    let most = std::time::Duration::from_secs(8);
+                    let _ = tokio::time::timeout(most, seek(engine, id, epoch, spot)).await;
+                }));
+            }
             PageAsk::Find { query, forward } if !query.is_empty() && query.len() <= 1024 => {
                 scheduled(engine.find(
                     id,
@@ -595,28 +671,36 @@ impl Tools {
                 ))?;
                 update(&self.tx, |s| {
                     s.query = query;
-                    s.matches = None
+                    s.matches = None;
+                    s.found = None
                 });
             }
             PageAsk::EndFind => {
                 scheduled(engine.find(id, None))?;
                 update(&self.tx, |s| {
                     s.query.clear();
-                    s.matches = None
+                    s.matches = None;
+                    s.found = None
                 });
             }
-            PageAsk::Zoom(_) | PageAsk::ResetZoom => {
-                let percent = if let PageAsk::Zoom(n) = ask {
-                    n
-                } else {
-                    self.settings.borrow().value.zoom()
+            PageAsk::Zoom(_) | PageAsk::ZoomStep(_) | PageAsk::ResetZoom => {
+                let usual = self.settings.borrow().value.zoom();
+                let percent = match ask {
+                    PageAsk::Zoom(n) => n,
+                    PageAsk::ZoomStep(up) => zoom::step(self.tx.borrow().zoom_from(usual), up),
+                    _ => usual,
                 };
                 if !zoom::valid_percent(percent) {
                     return Err("Choose a zoom between 30% and 300%.");
                 }
                 let request = ZoomRequestId(serial());
                 scheduled(engine.zoom(id, zoom::scale(percent), request))?;
-                update(&self.tx, |s| s.zoom_request = Some((request, true)));
+                update(&self.tx, |s| {
+                    s.zoom_request = Some((request, true));
+                    s.zoom_wanted = Some(percent);
+                });
+                // The page may go on to another address before it is there.
+                self.save_zoom(percent);
             }
             PageAsk::PasswordSuggestions => crate::credentials::suggestions(engine, id, &self.url)?,
             PageAsk::Print => scheduled(engine.print(id))?,
@@ -624,10 +708,6 @@ impl Tools {
             PageAsk::PictureInPicture => {
                 scheduled(engine.watch_media(id))?;
                 scheduled(engine.media_action(id, MediaAction::PictureInPicture))?
-            }
-            PageAsk::Mute(muted) => {
-                scheduled(engine.set_muted(id, muted))?;
-                update(&self.tx, |s| s.requested_mute = Some(muted));
             }
             PageAsk::Source | PageAsk::Reader => {
                 if self.tx.borrow().pending.is_some() {
@@ -708,10 +788,12 @@ impl Tools {
                 query,
                 matches,
                 active,
+                at,
                 ..
-            } if self.tx.borrow().query == *query => {
-                update(&self.tx, |s| s.matches = Some((*matches, *active)))
-            }
+            } if self.tx.borrow().query == *query => update(&self.tx, |s| {
+                s.matches = Some((*matches, *active));
+                s.found = *at
+            }),
             MediaChanged { media, .. } => update(&self.tx, |s| {
                 s.in_picture = media.as_ref().map(|m| m.in_pip)
             }),
@@ -749,12 +831,14 @@ fn follow_zoom(
     last: &mut Option<u16>,
     percent: u16,
 ) -> Option<ZoomRequestId> {
+    let first = last.is_none();
     if last.replace(percent) == Some(percent) {
         return None;
     }
     let request = ZoomRequestId(serial());
     tx.send_if_modified(|state| {
         if state.epoch != epoch
+            || (first && state.restored)
             || state.zoom_request.is_some_and(|(_, manual)| manual)
             || (state.zoom_request.is_none() && state.zoom == Some(percent))
         {
@@ -766,6 +850,12 @@ fn follow_zoom(
         true
     })
     .then_some(request)
+}
+
+fn restoring(state: &mut PageState, request: ZoomRequestId, percent: u16) {
+    state.zoom_request = Some((request, false));
+    state.zoom_wanted = Some(percent);
+    state.restored = true;
 }
 
 fn finish_zoom(tx: &Sender, request: ZoomRequestId, scale: f64, succeeded: bool) -> Option<u16> {
@@ -780,6 +870,7 @@ fn finish_zoom(tx: &Sender, request: ZoomRequestId, scale: f64, succeeded: bool)
         let state = Arc::make_mut(state);
         state.revision += 1;
         state.zoom_request = None;
+        state.zoom_wanted = None;
         let percent = zoom::percent(scale);
         state.zoom = Some(percent);
         if succeeded {
@@ -875,4 +966,41 @@ fn following_zoom_respects_navigation_and_manual_changes() {
     assert_eq!(follow_zoom(&tx, 8, &mut None, 100), None);
     assert_eq!(finish_zoom(&tx, manual, 1.25, true), Some(125));
     assert_eq!(tx.borrow().zoom, Some(125));
+}
+
+#[test]
+fn quick_zoom_steps_go_on_from_what_was_asked() {
+    let mut state = PageState::default();
+    assert_eq!(state.zoom_from(110), 110);
+    state.zoom = Some(100);
+    let mut steps = vec![];
+    for _ in 0..3 {
+        let next = zoom::step(state.zoom_from(110), true);
+        state.zoom_wanted = Some(next);
+        steps.push(next);
+    }
+    assert_eq!(steps, [110, 125, 150]);
+    let request = ZoomRequestId(serial());
+    state.zoom_request = Some((request, true));
+    let (tx, _) = watch::channel(Arc::new(state));
+    // The page holds less than was asked for: the next step starts there.
+    finish_zoom(&tx, request, 1.25, false);
+    assert_eq!(tx.borrow().zoom_from(110), 125);
+}
+
+#[test]
+fn a_restored_zoom_is_told_and_neither_saved_nor_undone() {
+    let (tx, _) = watch::channel(Arc::new(PageState {
+        epoch: 8,
+        ..Default::default()
+    }));
+    let request = ZoomRequestId(serial());
+    update(&tx, |s| restoring(s, request, 150));
+    let mut last = None;
+    // Before it settles and after it, what the setting already asks for waits.
+    assert_eq!(follow_zoom(&tx, 8, &mut last, 100), None);
+    assert_eq!(finish_zoom(&tx, request, 1.5, true), None);
+    assert_eq!(tx.borrow().zoom, Some(150));
+    assert_eq!(follow_zoom(&tx, 8, &mut None, 100), None);
+    assert!(follow_zoom(&tx, 8, &mut last, 125).is_some());
 }

@@ -178,6 +178,10 @@ impl Opening {
     pub fn warmth() -> Self {
         Self::new(motion::warm(), motion::cool())
     }
+    /// A paper on its way to the canvas.
+    pub fn rise() -> Self {
+        Self::new(motion::rise(), motion::rise())
+    }
     pub fn fold() -> Self {
         Self::new(motion::fold(), motion::fold())
     }

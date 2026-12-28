@@ -291,6 +291,12 @@ policy keeps its canonical encoding (about 2.9 MB for the shipped lists) only
 until the compiled cache has written it, or, for a policy read from the cache,
 not past loading.
 
+In memory the hiding rules are one text buffer and one row of 24 bytes for each
+rule, read from the record one rule at a time. General selectors that begin with
+a plain class or id are positions in that table, and only the few others, with
+the generic-hide controls, are kept in the matcher. `tests/at_rest.rs` limits
+what the shipped rules may hold and what loading them may take.
+
 A policy read from the cache is validated in full and its scriptlet program
 built before it is delivered, but its selector matcher and generic index are
 built by the compiler worker just after, so a page restored at startup waits

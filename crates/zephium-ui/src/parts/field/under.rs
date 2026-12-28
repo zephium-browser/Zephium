@@ -7,8 +7,9 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, img, relative, AnyElement, App, Div, ElementId, FontWeight, HighlightStyle,
-    InteractiveElement, IntoElement, ObjectFit, ParentElement, Pixels, RenderImage, RenderOnce,
-    Role, SharedString, StatefulInteractiveElement, Styled, StyledImage as _, StyledText, Window,
+    InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Pixels, RenderImage,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, StyledImage as _,
+    StyledText, Window,
 };
 
 use super::Hang;
@@ -75,6 +76,7 @@ pub struct Hit {
     place: Option<(Place, u128)>,
     held: Held,
     press: Option<Handler>,
+    more: Option<Handler>,
 }
 
 impl Hit {
@@ -90,6 +92,7 @@ impl Hit {
             place: None,
             held: Held::default(),
             press: None,
+            more: None,
         }
     }
     /// The first `bytes` of the name are the person's own words: the rest is
@@ -112,6 +115,11 @@ impl Hit {
     }
     pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.press = Some(Rc::new(press));
+        self
+    }
+    /// The other button of the pointer.
+    pub fn on_more(mut self, more: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.more = Some(Rc::new(more));
         self
     }
     pub fn height() -> Pixels {
@@ -202,6 +210,9 @@ impl RenderOnce for Hit {
                 self.end
                     .map(|end| div().flex().flex_none().items_center().child(end)),
             )
+            .when_some(self.more, |el, more| {
+                el.on_mouse_down(MouseButton::Right, move |_, window, cx| more(window, cx))
+            })
             .when(touch.shows_focus(window), |el| {
                 el.child(focus_ring(corner, &look))
             });

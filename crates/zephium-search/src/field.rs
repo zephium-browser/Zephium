@@ -436,6 +436,9 @@ pub struct WebSuggestions {
 }
 
 impl WebSuggestions {
+    pub fn phrases(&self) -> &[String] {
+        &self.phrases
+    }
     /// Bounded OpenSearch response supplied by the profile's suggestion transport.
     pub fn parse(profile: ProfileId, query: &str, body: &[u8]) -> Result<Self> {
         if !remote_query_allowed(query) || body.len() > 32 * 1024 {

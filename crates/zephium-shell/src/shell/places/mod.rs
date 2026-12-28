@@ -62,7 +62,7 @@ mod hours;
 pub(super) mod keyboard;
 pub(super) mod keys;
 mod lexicon;
-mod library;
+pub(super) mod library;
 mod needs;
 mod passwords;
 pub(super) mod people;
@@ -78,12 +78,12 @@ mod system;
 mod tasks;
 
 #[cfg(target_os = "macos")]
-fn week_start() -> u8 {
+pub(crate) fn week_start() -> u8 {
     ((objc2_foundation::NSCalendar::currentCalendar().firstWeekday() + 5) % 7) as u8
 }
 
 #[cfg(windows)]
-fn week_start() -> u8 {
+pub(crate) fn week_start() -> u8 {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetLocaleInfoEx(locale: *const u16, kind: u32, data: *mut u16, count: i32) -> i32;
@@ -235,6 +235,12 @@ type Line = (Entity<InputState>, gpui::Subscription);
 pub struct PlacesState {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) control: crate::shell::check::Target,
+    /// The papers of a place with nothing in it, from the left.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) papers: [crate::shell::check::Target; 4],
+    /// The task drawn last.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) row: crate::shell::check::Target,
     /// Time can stand in the sidebar while the bell is open.
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) answer: crate::shell::check::Target,
@@ -270,6 +276,11 @@ pub struct PlacesState {
 }
 
 impl PlacesState {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) fn task_open(&self) -> bool {
+        self.planner.task_open()
+    }
+
     fn move_to(&mut self, panel: Option<Panel>, cx: &Context<Shell>) {
         if let Some(old) = self.open {
             if At::of(old) == At::Middle {
@@ -924,6 +935,17 @@ fn act(
     let shell = cx.entity().downgrade();
     move |window, cx| {
         let _ = shell.update(cx, |this, cx| f(this, window, cx));
+    }
+}
+
+/// [`act`] for what opens at a point.
+fn act_at(
+    cx: &Context<Shell>,
+    f: impl Fn(&mut Shell, gpui::Point<gpui::Pixels>, &mut Window, &mut Context<Shell>) + 'static,
+) -> impl Fn(gpui::Point<gpui::Pixels>, &mut Window, &mut gpui::App) + 'static {
+    let shell = cx.entity().downgrade();
+    move |at, window, cx| {
+        let _ = shell.update(cx, |this, cx| f(this, at, window, cx));
     }
 }
 

@@ -7,11 +7,14 @@ pub mod ask;
 mod bench;
 #[path = "../host/binding.rs"]
 mod binding;
+mod blank;
 mod board;
 mod camera;
 mod captions;
+mod capture;
 #[path = "../host/canvas.rs"]
 mod cards;
+mod companion;
 mod connect;
 pub mod creature;
 mod day;
@@ -21,13 +24,17 @@ mod extension_pages;
 mod field;
 pub mod flow;
 mod head;
+mod heard;
 mod hiding;
-mod icons;
+pub(crate) mod icons;
 pub mod island;
+mod layers;
+mod links;
 mod menu;
 mod navigation;
 mod note;
 mod notices;
+pub(crate) mod over;
 mod page;
 mod page_notices;
 mod paint;
@@ -35,8 +42,10 @@ mod paint;
 mod pictures;
 pub mod places;
 mod private;
+mod rest;
 pub mod search;
 mod services;
+pub mod sessions;
 mod side;
 mod sight;
 mod standing;
@@ -46,6 +55,7 @@ mod switcher;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod typing;
 mod view;
 mod watch;
 
@@ -77,6 +87,7 @@ use board::{Board, Face, Kind, Painter};
 pub use field::civil;
 use field::FieldState;
 use note::NoteView;
+use rest::Asked;
 use side::SideState;
 
 pub mod actions {
@@ -402,9 +413,13 @@ pub struct Shell {
     waiting_edits: RefCell<Vec<binding::Waiting>>,
     models: binding::Models,
     reads: HashMap<CardId, Task<()>>,
+    /// A click on a page's picture, waiting for the page.
+    pressed: Option<sight::Pressed>,
     captures: HashMap<CardId, Task<()>>,
     decoding: HashMap<CardId, Task<()>>,
     visible: Vec<CardId>,
+    /// Pages an agent read, which the canvas doesn't show.
+    unlaid: std::collections::HashSet<CardId>,
     window_visible: bool,
     details_at_rest: Option<gpui::Subscription>,
     details: Vec<CardId>,
@@ -423,7 +438,11 @@ pub struct Shell {
     chrome: Chrome,
     focus: FocusHandle,
     field: FieldState,
+    blank: blank::Blank,
     island: island::IslandState,
+    companion: companion::Companion,
+    /// What lies over the middle, the last to open at the end.
+    layers: Vec<layers::Layer>,
     voice: voice::VoiceState,
     side: SideState,
     window_layer: Entity<view::WindowLayer>,
@@ -440,13 +459,20 @@ pub struct Shell {
     side_aside: bool,
     /// What the view went along to last, and from how near at least.
     followed: Option<(Rect, f32)>,
+    /// Where the view came to rest at what was asked last.
+    rests: Option<rest::Rests>,
+    /// Looks again once nothing in it moves any more.
+    looks_again: Option<Task<()>>,
     /// How far down the field reached when the view last kept clear of it.
     cleared: gpui::Pixels,
+    /// How large the canvas was drawn last.
+    held: gpui::Size<gpui::Pixels>,
     top: Spring,
     place: Place,
     front: page::Front,
     screen: page::screen::Screen,
     remove_after: Option<CardId>,
+    returning: Option<over::Returning>,
 
     notes: HashMap<CardId, (Entity<NoteView>, Subscription)>,
     /// The title the system has for this window.
@@ -470,8 +496,12 @@ pub struct Shell {
     downloads: Vec<downloads::Downloading>,
     downloads_place: downloads::DownloadsPlace,
     notices: notices::Notices,
+    heard: heard::Heard,
+    typing: typing::Typing,
     flow_layer: Entity<flow::FlowLayer>,
     answer_layer: Entity<answer::AnswerLayer>,
+    session_layer: Entity<sessions::SessionLayer>,
+    working: sessions::Working,
     day_layer: Entity<day::DayLayer>,
     work: work::Work,
     sight: day::Sight,
@@ -553,6 +583,7 @@ impl Shell {
                 #[cfg(windows)]
                 if active {
                     zephium_ui::theme::set_platform(crate::system::read(), cx);
+                    this.wear_theme(cx);
                 }
                 if !active {
                     this.voice_blur(cx);
@@ -564,6 +595,7 @@ impl Shell {
                 cx.notify();
             }),
         );
+        subs.push(cx.on_focus_lost(window, Self::keep_keyboard));
         cx.on_release(|s, _| {
             if !s.store.link.private {
                 s.keep_unsent_note();
@@ -589,6 +621,18 @@ impl Shell {
             |this: &mut Self, _, e: &search::Complete, window, cx| {
                 this.new_field(window, cx);
                 this.write_in_field(&e.0, window, cx);
+            },
+        ));
+        subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, e: &search::Learn, cx| {
+                this.learn_steps(e, cx);
+            }),
+        );
+        subs.push(cx.subscribe_in(
+            &search,
+            window,
+            |this: &mut Self, _, _: &search::Alone, window, cx| {
+                this.follow_alone(window, cx);
             },
         ));
         subs.push(cx.subscribe_in(
@@ -651,6 +695,8 @@ impl Shell {
                     && !this.canvas.read(cx).touched()
                 {
                     this.frame_map(cx);
+                } else {
+                    this.rest_again(false, cx);
                 }
                 this.keep_answer_clear(cx)
             },
@@ -660,6 +706,8 @@ impl Shell {
                 this.map_reopened(e.0, cx);
                 if e.0.is_some() {
                     this.show_search(cx);
+                } else {
+                    this.show_folded(cx);
                 }
             }),
         );
@@ -676,7 +724,10 @@ impl Shell {
         );
         subs.push(
             cx.subscribe(&search, |this: &mut Self, _, e: &search::Reveal, cx| {
-                let to = camera::reveal(this.canvas.read(cx).camera(), e.0, this.area());
+                let Some(part) = e.0 else {
+                    return this.come_to(Asked::Search, None, cx);
+                };
+                let to = camera::reveal(this.canvas.read(cx).camera(), part, this.area());
                 this.canvas.update(cx, |c, cx| c.glide(to, cx));
             }),
         );
@@ -694,6 +745,10 @@ impl Shell {
             let canvas = canvas.clone();
             cx.new(|cx| answer::AnswerLayer::new(canvas, cx))
         };
+        // Its last height is known once nothing in it moves any more.
+        subs.push(cx.observe(&answer_layer, |this: &mut Self, _, cx| {
+            this.rest_again(false, cx)
+        }));
         subs.push(cx.subscribe(
             &answer_layer,
             |this: &mut Self, _, e: &answer::AnswerIntent, cx| {
@@ -712,6 +767,22 @@ impl Shell {
                     _ => cx.emit(e.clone()),
                 }
             },
+        ));
+        let session_layer = {
+            let canvas = canvas.clone();
+            cx.new(|cx| sessions::SessionLayer::new(canvas, cx))
+        };
+        subs.push(cx.subscribe_in(
+            &session_layer,
+            window,
+            |this: &mut Self, _, e: &sessions::SessionIntent, window, cx| {
+                this.session_intent(e, window, cx)
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &answer_layer,
+            window,
+            |this: &mut Self, _, _: &answer::Seats, window, cx| this.seat_pages(window, cx),
         ));
         let day_layer = {
             let (shell, canvas) = (cx.weak_entity(), canvas.clone());
@@ -750,6 +821,7 @@ impl Shell {
             },
         ));
         let empty = store.state.canvas.cards.is_empty();
+        let typing = typing::Typing::new(canvas.read(cx).focus_handle(cx));
         let mut shell = Self {
             hiding: None,
             services: Default::default(),
@@ -759,7 +831,9 @@ impl Shell {
             reads: Default::default(),
             captures: Default::default(),
             decoding: Default::default(),
+            pressed: None,
             visible: Vec::new(),
+            unlaid: Default::default(),
             window_visible: window.is_visible(),
             details_at_rest: None,
             details: Vec::new(),
@@ -775,6 +849,7 @@ impl Shell {
             chrome,
             focus: cx.focus_handle(),
             field,
+            blank: blank::Blank::default(),
             side,
             tools: tools::Tools::new(hidden, &pins),
             dock: Spring::new(if empty { 0. } else { 1. }),
@@ -786,14 +861,20 @@ impl Shell {
             island_bounds: None,
             side_aside: false,
             followed: None,
+            rests: None,
+            looks_again: None,
             cleared: gpui::px(0.),
+            held: Default::default(),
             island: Default::default(),
+            companion: Default::default(),
+            layers: vec![],
             voice: Default::default(),
             top: Spring::new(0.),
             place: Place::Canvas,
             front: Default::default(),
             screen: Default::default(),
             remove_after: None,
+            returning: None,
 
             notes: HashMap::new(),
             titled: String::new(),
@@ -816,8 +897,12 @@ impl Shell {
             downloads: Vec::new(),
             downloads_place: Default::default(),
             notices: Default::default(),
+            heard: Default::default(),
+            typing,
             flow_layer,
             answer_layer,
+            session_layer,
+            working: Default::default(),
             day_layer,
             work: Default::default(),
             sight: None,
@@ -831,8 +916,14 @@ impl Shell {
         shell.observe_voice_window(window, cx);
         shell.sync(None, window, cx);
         shell.frame_cards(window, cx);
+        // From here on somebody in the window always has the keyboard: the
+        // canvas, until a page that comes back takes it.
+        shell.focus_canvas(window, cx);
         shell.listen(window, cx);
         shell.connect(window, cx);
+        if shell.store.link.private {
+            shell.wait_in_field(window, cx);
+        }
         if !shell.store.link.private && shell.pages.borrow().main.is_some() {
             shell.browse(
                 zephium_host::contract::Ask::Extension(
@@ -849,9 +940,6 @@ impl Shell {
                 shell.board.borrow_mut().media.set_site_icon(site, mark, cx);
             }
             shell.pages.borrow_mut().fetch_icon(&app.url);
-        }
-        if empty {
-            shell.focus_canvas(window, cx);
         }
         shell
     }
@@ -877,6 +965,7 @@ impl Shell {
         self.search.update(cx, |_, cx| cx.notify());
         self.flow_layer.update(cx, |s, cx| s.set_look(look, cx));
         self.answer_layer.update(cx, |_, cx| cx.notify());
+        self.session_layer.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 
@@ -923,7 +1012,7 @@ impl Shell {
         let rate = rate.filter(|(words, _)| words.trim() == s.query.trim());
         let said = rate.map(|(words, answer)| zephium_search::Said::of(answer, words));
         let origin = self.column_origin(cx);
-        let room = self.area().free.size;
+        let room = self.room();
         self.search
             .update(cx, |l, cx| l.resume(s, said, card, origin, room, cx));
         if self.search.read(cx).unseen() {
@@ -959,38 +1048,53 @@ impl Shell {
         Point::new(0., below)
     }
 
-    /// The view a search opens in: all of its width, its top at the top.
-    fn map_camera(&self, cx: &gpui::App) -> Option<Camera> {
-        let first = self.search.read(cx).first_view()?;
+    /// The view that shows `first` from its first line, in all its width.
+    fn at_its_top(&self, first: Rect) -> Camera {
         let area = self.area();
         let free = area.free;
         let air = f32::from(zephium_ui::tokens::space::s24());
         let z = (free.size.x / first.size.x).clamp(0.5, 1.);
         let left = free.origin.x + (free.size.x - first.size.x * z) / 2.;
         let from = area.view.center() - Point::new(left, free.origin.y + air);
-        Some(Camera::new(first.origin + from.scaled(1. / z), z))
+        Camera::new(first.origin + from.scaled(1. / z), z)
+    }
+
+    /// Where little more than folded searches is left, it is shown at a size
+    /// that can be read. Among other things the view stays as it was.
+    fn show_folded(&mut self, cx: &mut Context<Self>) {
+        let is_alone = self.run_cards().is_empty()
+            && self.answer_layer.read(cx).is_empty()
+            && self.flow_layer.read(cx).is_empty();
+        if self.place != Place::Canvas || !is_alone {
+            return;
+        }
+        let free = self.area().free.size;
+        let high = free.y - f32::from(zephium_ui::tokens::space::s24());
+        let Some(folded) = self.search.read(cx).folded_view(high) else {
+            return;
+        };
+        let cards = self.cards().iter();
+        let others = cards.filter(|c| !matches!(c.kind, CardKind::Search(_)));
+        let all = others.fold(folded, |all, c| join(all, c.bounds.rect()));
+        let has_room = all.size.x <= free.x.max(folded.size.x) && all.size.y <= high;
+        if all == folded || has_room {
+            let to = self.at_its_top(all);
+            self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
+        }
     }
 
     fn frame_map(&mut self, cx: &mut Context<Self>) {
-        let Some(to) = self.map_camera(cx) else {
-            return;
-        };
-        if matches!(self.place, Place::Canvas | Place::Closing(_)) {
-            // The first engine results and their camera appear together.
-            let duration = if self
-                .search
-                .read(cx)
-                .subject()
-                .is_some_and(|subject| subject.engine().is_some() && !subject.hits().is_empty())
-            {
-                std::time::Duration::ZERO
-            } else {
-                motion::lead()
-            };
-            self.canvas
-                .update(cx, |c, cx| c.frame_view(to, duration, cx));
+        if !matches!(self.place, Place::Canvas | Place::Closing(_)) {
+            return cx.notify();
         }
-        cx.notify();
+        // The first engine results and their camera appear together.
+        let subject = self.search.read(cx).subject();
+        let is_there = subject.is_some_and(|s| s.engine().is_some() && !s.hits().is_empty());
+        let within = match is_there {
+            true => std::time::Duration::ZERO,
+            false => motion::lead(),
+        };
+        self.come_to(Asked::Search, Some(within), cx);
     }
 
     /// Tells the searches which pages were opened from them, and what else
@@ -1051,6 +1155,7 @@ impl Shell {
             l.keep_only(there, cx);
             l.set_cards(opened, taken, pairs, notes, cx)
         });
+        self.link_note(cx);
     }
 
     /// The search a page was opened from, straight or over other pages, and
@@ -1069,16 +1174,28 @@ impl Shell {
 
     /// Lays the pages of the searches where the column has room for them.
     fn seat_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let clear = self.search.read(cx).clearing();
-        if std::mem::replace(&mut self.board.borrow_mut().clear, clear) != clear {
+        let read: Vec<(CardId, Rect)> = self.answer_layer.read(cx).seats().to_vec();
+        self.answer_layer.update(cx, |l, cx| l.have_seats(cx));
+        let clear: Vec<Rect> = (self.search.read(cx).clearing().into_iter())
+            .chain(self.answer_layer.read(cx).clearing())
+            .collect();
+        if self.board.borrow().clear != clear {
+            self.board.borrow_mut().clear = clear;
             self.canvas.update(cx, |_, cx| cx.notify());
         }
-        self.board.borrow_mut().seated = self.search.read(cx).seated();
+        self.board.borrow_mut().seated = (self.search.read(cx).seated().into_iter())
+            .chain((self.answer_layer.read(cx).seated_pages()).map(|card| (card, board::READ_WIDE)))
+            .collect();
+        if self.board.borrow().unread != *self.answer_layer.read(cx).unread() {
+            (self.board.borrow_mut().unread).clone_from(self.answer_layer.read(cx).unread());
+            self.canvas.update(cx, |_, cx| cx.notify());
+        }
         let seats: HashMap<CardId, Bounds> = self
             .search
             .read(cx)
             .seats()
             .into_iter()
+            .chain(read)
             .map(|(card, r)| (card, Bounds::from_rect(r)))
             .collect();
         if seats == self.store.seats {
@@ -1096,15 +1213,14 @@ impl Shell {
         if self.place != Place::Canvas {
             return;
         }
-        if let Some(to) = self.map_camera(cx) {
-            self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
-        }
+        self.come_to(Asked::Search, None, cx);
     }
 
     /// A free place on the canvas to the right of every card, for something
     /// new that should sit beside them: a search, pieces, a run's board.
     pub fn free_spot(&self) -> Point {
-        match self.cards().iter().map(|c| c.bounds.rect()).reduce(join) {
+        let laid = self.cards().iter().filter(|c| self.laid(c));
+        match laid.map(|c| c.bounds.rect()).reduce(join) {
             Some(all) => Point::new(all.end().x + 160., all.origin.y),
             None => Point::new(0., 0.),
         }
@@ -1312,11 +1428,19 @@ impl Shell {
         let ws = &self.store.state.canvas.workspace;
         if ws.day.is_none() && ws.name.is_empty() && ws.hint.is_none() {
             self.switch_workspace(ws.id, window, cx);
-            return;
+            return self.wait_in_field(window, cx);
         }
         let name = String::new();
+        let old = self.workspace();
         self.leave_workspace(window, cx);
-        self.then(m::Ask::Edit(Intent::CreateWorkspace(name)), Self::switched);
+        self.field_for_new(window, cx);
+        self.then(
+            m::Ask::Edit(Intent::CreateWorkspace(name)),
+            move |this, done, window, cx| {
+                this.switched(done, window, cx);
+                this.field_in_new(old, window, cx);
+            },
+        );
     }
     fn select_space(&mut self, space: m::SpaceId, window: &mut Window, cx: &mut Context<Self>) {
         if space == self.store.state.places.space {
@@ -1341,8 +1465,18 @@ impl Shell {
 
     // Cards ---------------------------------------------------------------------
 
+    fn open_document(&self, path: std::path::PathBuf, center: (i32, i32)) {
+        self.then(m::Ask::Document(path, center, None), |s, done, w, cx| {
+            if let Some(id) = done.and_then(|d| d.card) {
+                s.open_card(id, w, cx)
+            } else {
+                s.notice("Couldn’t open this PDF.", cx)
+            }
+        });
+    }
+
     fn open_page(&self, url: String, origin: Origin) {
-        self.then(
+        self.then_page(
             m::Ask::Edit(Intent::Open {
                 content: Open::Page {
                     url,
@@ -1350,6 +1484,7 @@ impl Shell {
                 },
                 origin,
             }),
+            origin == Origin::Field || self.place != Place::Canvas,
             move |this, d, w, cx| this.page_saved(origin, None, d, w, cx),
         );
     }
@@ -1365,9 +1500,13 @@ impl Shell {
 
     /// Opens what a card holds: pages and pictures fill the view, notes take the keyboard.
     fn open_card(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.link.sealed() {
+            return;
+        }
         self.show_panel(None, cx);
         let product = &self.store;
-        if product.state.canvas.bindings.anonymous.contains(&id)
+        if !product.state.canvas.documents.contains_key(&id)
+            && product.state.canvas.bindings.anonymous.contains(&id)
             && let Some(changed) = product.state.canvas.bindings.cards.get(&id)
         {
             self.then(m::Ask::Visit(id, *changed), move |this, done, w, cx| {
@@ -1382,6 +1521,9 @@ impl Shell {
 
     // The canvas keeps its camera. An app has no rectangle to travel to.
     pub fn show_page(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.link.sealed() {
+            return;
+        }
         if !self
             .card(id)
             .is_some_and(|c| matches!(c.kind, CardKind::Page(_)))
@@ -1414,8 +1556,24 @@ impl Shell {
         self.arrived(Some(id), window, cx);
     }
 
+    /// An app's page, or one an agent only read: the canvas has nothing to
+    /// travel to or back from.
+    fn has_no_place(&self, id: CardId) -> bool {
+        self.store.state.canvas.app(id).is_some() || self.unlaid.contains(&id)
+    }
+
+    /// A page on its way may be left out of the canvas from now on. The way
+    /// to it then leads nowhere, and it is there at once.
+    fn open_without_way(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Place::Opening(id) = self.place
+            && self.unlaid.contains(&id)
+        {
+            self.show_page(id, window, cx);
+        }
+    }
+
     fn enter_card(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.store.state.canvas.app(id).is_some() {
+        if self.has_no_place(id) {
             return self.show_page(id, window, cx);
         }
 
@@ -1475,7 +1633,8 @@ impl Shell {
                     // Both sides are known at the end of the command. Queue the
                     // view before the canvas takes its first step.
                     cx.defer_in(window, move |s, w, cx| {
-                        if s.place == Place::Opening(id)
+                        if !s.store.link.sealed()
+                            && s.place == Place::Opening(id)
                             && w.is_visible()
                             && let Some((_, at)) = s.opening_page(w)
                         {
@@ -1523,7 +1682,7 @@ impl Shell {
             let mut pages = self.pages.borrow_mut();
             pages.blur(beside.card, &self.focus, window, cx);
         }
-        if immediately || self.store.state.canvas.app(id).is_some() {
+        if immediately || self.has_no_place(id) {
             self.canvas
                 .update(cx, |c, cx| c.set_camera(c.home().unwrap_or(c.camera()), cx));
             self.top.set(0., true);
@@ -1549,11 +1708,18 @@ impl Shell {
     }
 
     fn arrived(&mut self, entered: Option<CardId>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.link.sealed() {
+            return;
+        }
         match entered {
             Some(id) => {
                 let opening = self.place == Place::Opening(id);
                 self.place = Place::Open(id);
-                self.board.borrow_mut().open = Some(id);
+                let mut board = self.board.borrow_mut();
+                board.open = Some(id);
+                // It is read whole now, no longer used where it lay.
+                board.in_use = None;
+                drop(board);
                 self.top.set(1., self.reduce());
                 if self.open_page_id() == Some(id)
                     && !self.writes_aside(window, cx)
@@ -1585,11 +1751,12 @@ impl Shell {
                     self.remove(vec![id], window, cx);
                 }
                 // The view also moves by itself, and the map moves it to what
-                // its keys lead to: who has the keyboard then keeps it.
+                // its keys lead to: who has the keyboard then keeps it. So
+                // does a field opened while the page was still on its way.
                 let held = if left.is_some() {
                     window.focused(cx).is_some()
                         && !self.focus.is_focused(window)
-                        && !self.field.focused(window, cx)
+                        && (self.field.open || !self.field.focused(window, cx))
                 } else {
                     window.focused(cx).is_some()
                 };
@@ -1609,6 +1776,11 @@ impl Shell {
     }
 
     fn remove(&mut self, ids: Vec<CardId>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.warn_pdf_close(&ids, window, cx) {
+            self.remove_confirmed(ids, window, cx)
+        }
+    }
+    fn remove_confirmed(&mut self, ids: Vec<CardId>, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(windows)]
         if self.front_card().is_some_and(|id| ids.contains(&id)) {
             self.leave_voice_page(cx);
@@ -1640,7 +1812,7 @@ impl Shell {
         }
         match self.place {
             Place::Open(id) | Place::Opening(id) => {
-                if self.successor(&[id]).is_some() {
+                if self.is_pdf(id) || self.successor(&[id]).is_some() {
                     self.remove(vec![id], window, cx);
                     return;
                 }
@@ -1674,7 +1846,7 @@ impl Shell {
         }) {
             return self.restore_space(window, cx);
         }
-        if self.undo_in_sidebar(window, cx) {
+        if self.undo_in_sidebar(window, cx) || self.undo_by_hand(window, cx) {
             return;
         }
         if self.pages.borrow_mut().undo(false) {
@@ -1712,6 +1884,17 @@ impl Shell {
                     .iter()
                     .map(|(id, r)| (CardId::from(*id), Bounds::from_rect(*r)))
                     .collect();
+                // A card put down on an agent's work goes along with what is
+                // said to it, and stays where it lay.
+                if let [(id, bounds)] = moves.as_slice()
+                    && let Some(to) = self.session_layer.read(cx).under(bounds.rect().center())
+                    && let Some(was) = self.card(*id).map(|c| c.bounds.rect())
+                    && self.session_layer.read(cx).under(was.center()).is_none()
+                {
+                    self.update_shapes(&[(canvas_id(*id), was)], &[], cx);
+                    let given = self.given_card(*id);
+                    return self.give_session(to, given, window, cx);
+                }
                 let old = self.store.state.canvas.clone();
                 let ticket = self.enqueue(m::Ask::Place(moves.clone()));
                 for (id, bounds) in moves {
@@ -1727,6 +1910,9 @@ impl Shell {
                 let id = CardId::from(*id);
                 self.board.borrow_mut().in_use = Some(id);
                 self.pages.borrow_mut().focus(id, window, cx);
+            }
+            CanvasIntent::PressPage { id, at, high } => {
+                self.press_page(CardId::from(*id), *at, *high, window, cx);
             }
             CanvasIntent::Open(id) => {
                 self.board.borrow_mut().in_use = None;
@@ -1749,6 +1935,8 @@ impl Shell {
                 {
                     self.arrived(id, window, cx);
                 }
+                // Looked at once it has been drawn at the nearness it came to.
+                cx.on_next_frame(window, |this, _, cx| this.rest_arrived(cx));
             }
         }
     }
@@ -1759,13 +1947,29 @@ impl Shell {
     pub fn capture_host(&self) -> std::rc::Weak<RefCell<Surfaces>> {
         Rc::downgrade(&self.pages)
     }
-    pub(crate) fn prepare_pages(&self, wanted: &[CardId], w: &mut Window, cx: &mut gpui::App) {
-        let mut pages = self.pages.borrow_mut();
-        if self.canvas.read(cx).manipulating() {
-            pages.cancel_requests(wanted);
-        } else {
-            pages.prepare(&self.store.link, wanted, w, cx);
+    pub(crate) fn prepare_pages(
+        &self,
+        mut wanted: Vec<CardId>,
+        w: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        if self.store.link.sealed() {
+            return;
         }
+        let mut pages = self.pages.borrow_mut();
+        // An external launch is anonymous until Visit commits. A preview
+        // in that partition would be torn down again on the very next bind.
+        if self.canvas.read(cx).manipulating() {
+            pages.cancel_requests(&wanted);
+            return;
+        }
+        for waiting in self.waiting_edits.borrow().iter() {
+            if let Some(id) = waiting.asked.visiting() {
+                wanted.retain(|candidate| *candidate != id);
+                pages.cancel_requests(&[id]);
+            }
+        }
+        pages.prepare(&self.store.link, &wanted, w, cx);
     }
     pub(crate) fn give_keyboard(&self, w: &mut Window, cx: &mut gpui::App) {
         let front = self.open_page_id().filter(|id| {
@@ -1797,7 +2001,31 @@ impl Shell {
     }
     /// Receives what pages report.
     pub fn page_event(&mut self, event: PageEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.link.sealed() {
+            return;
+        }
         match event {
+            PageEvent::Document(id, serial, result) => {
+                let mut pages = self.pages.borrow_mut();
+                if pages
+                    .main
+                    .as_ref()
+                    .is_some_and(|main| main.borrow_mut().resolved(id, serial, result))
+                {
+                    pages.cancel_requests(&[id]);
+                    cx.notify();
+                }
+            }
+            PageEvent::Unopenable { id, navigation } => {
+                let pages = self.pages.borrow();
+                if pages
+                    .main
+                    .as_ref()
+                    .is_some_and(|main| main.borrow_mut().unopenable(id, navigation))
+                {
+                    cx.notify();
+                }
+            }
             PageEvent::ExtensionAccess(r) => self.extension_access(*r, window, cx),
             PageEvent::ExtensionOpen {
                 request,
@@ -1846,16 +2074,21 @@ impl Shell {
                 navigation,
                 stage,
             } => {
-                if !self.pages.borrow().matches_picture(id, stage, navigation) {
+                // Half loaded it is better than nothing, not than what was
+                // there. Some pages never finish.
+                let loading = self.page_state(id).is_some_and(|page| page.loading);
+                if !self.pages.borrow().matches_picture(id, stage, navigation)
+                    || loading && self.board.borrow().media.picture(id).is_some()
+                {
                     return;
                 }
                 // Supersede the last capture instead of queuing another encoded image.
                 self.decoding.remove(&id);
-                self.picture_kept(id, bytes.clone(), cx);
                 let limit = self.read_limit.clone();
+                let kept = bytes.clone();
                 let decode = cx.background_executor().spawn(async move {
                     let _permit = limit.acquire().await.ok()?;
-                    media::snapshot(bytes.as_ref())
+                    media::page_snapshot(bytes.as_ref())
                 });
                 let task = cx.spawn(async move |this, cx| {
                     let picture = decode.await;
@@ -1864,7 +2097,11 @@ impl Shell {
                         if !this.pages.borrow().matches_picture(id, stage, navigation) {
                             return;
                         }
+                        // A blank one replaces nothing and is not kept.
                         if let Some(picture) = picture {
+                            this.board.borrow_mut().media.set_clear(id, false);
+                            this.picture_kept(id, kept, cx);
+                            this.page_pictured(id, &picture.sharpest(), cx);
                             this.board.borrow_mut().media.set_snapshot(
                                 id,
                                 picture,
@@ -1878,8 +2115,13 @@ impl Shell {
                 self.decoding.insert(id, task);
                 return;
             }
-            PageEvent::Opened { opener, child, url } => {
-                self.adopt(opener, child, url, window, cx);
+            PageEvent::Opened {
+                opener,
+                child,
+                url,
+                foreground,
+            } => {
+                self.adopt(opener, child, url, foreground);
             }
             PageEvent::Closed { id } => self.remove(vec![id], window, cx),
             PageEvent::SiteIcon { url, icon } => {
@@ -1933,14 +2175,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn adopt(
-        &mut self,
-        opener: CardId,
-        child: Child,
-        url: String,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
+    fn adopt(&mut self, opener: CardId, child: Child, url: String, foreground: bool) {
         let origin = if self.card(opener).is_some() {
             Origin::Card(opener)
         } else {
@@ -1951,7 +2186,7 @@ impl Shell {
         } else {
             url
         };
-        self.then(
+        self.then_page(
             m::Ask::Edit(Intent::Open {
                 content: Open::Page {
                     url: page,
@@ -1959,6 +2194,7 @@ impl Shell {
                 },
                 origin,
             }),
+            foreground,
             move |this, d, w, cx| this.page_saved(origin, Some(child), d, w, cx),
         );
     }
@@ -1966,8 +2202,17 @@ impl Shell {
     // Commands ------------------------------------------------------------------
 
     pub fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.link.sealed() {
+            return;
+        }
         match command {
-            Command::Field => self.edit_field(window, cx),
+            Command::Field => {
+                self.edit_field(window, cx);
+                // By key all of it is taken, also words left there before.
+                self.field
+                    .input
+                    .update(cx, |s, cx| s.select_all(window, cx));
+            }
             Command::New => self.new_field(window, cx),
             Command::Close => self.close_card(window, cx),
             Command::Sidebar => self.toggle_sidebar(window, cx),
@@ -1976,10 +2221,7 @@ impl Shell {
             Command::Recent => self.cycle_recent(1, window, cx),
             Command::Reload => {
                 if let Some(id) = self.open_page_id() {
-                    self.board.borrow_mut().crashed.remove(&id);
-                    self.pages.borrow_mut().reload(id);
-                    self.canvas.update(cx, |_, cx| cx.notify());
-                    cx.notify();
+                    self.reload_page(id, false, window, cx);
                 }
             }
             Command::StopLoading => {
@@ -2031,104 +2273,6 @@ impl Shell {
         self.store.state.pages.cards.get(&id).map(|state| &**state)
     }
 
-    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.extension_key("escape", cx) || self.store_key("escape", cx) {
-            return;
-        }
-        if self.hiding.is_some() {
-            self.end_hiding(false, cx);
-            return;
-        }
-        if self.cancel_account(window, cx) || self.close_watch(window, cx) {
-            return;
-        }
-        if self.cancel_side_drag(cx) || cx.stop_active_drag(window) {
-            cx.notify();
-            return;
-        }
-        if self.side.renaming.is_none() {
-            if self.card_escape(window, cx) {
-                return;
-            }
-            if self.card_over() {
-                return self.leave_tool(window, cx);
-            }
-        }
-        if self.leave_screen(cx) {
-            return;
-        }
-        if self.start_escape(window, cx) {
-            return;
-        }
-        if let Some((id, _)) = self.outside.front() {
-            self.answer_outside(*id, false, cx);
-            return;
-        }
-        if std::mem::take(&mut self.island.focus_open) {
-            cx.notify();
-            return;
-        }
-        if self.places.open.is_none() && !self.shows_home() && self.card_writes(window, cx) {
-            self.return_focus(window, cx);
-            return;
-        }
-        if self.choosing(window, cx) {
-            return self.close_models(window, cx);
-        }
-        if self.places.open.is_some() {
-            if self.field.open || self.field.focused(window, cx) {
-                self.field_escape(window, cx);
-                return;
-            }
-            self.places_escape(window, cx);
-            return;
-        }
-        if self.flow_escape(cx) {
-            return;
-        }
-        if self.switcher.take().is_some() {
-            cx.notify();
-            return;
-        }
-        if self.dismiss_question(cx) {
-            return;
-        }
-        if self.board.borrow().in_use.is_some() {
-            self.use_here(None, window, cx);
-            return;
-        }
-        if std::mem::take(&mut self.island.open) {
-            cx.notify();
-            return;
-        }
-        if self.field.open || self.field.focused(window, cx) {
-            self.field_escape(window, cx);
-            return;
-        }
-        if self.side.renaming.is_some() {
-            self.side.renaming = None;
-            return;
-        }
-        if self.end_find(window, cx) || self.end_reading(cx) {
-            return;
-        }
-        if self.writes_aside(window, cx) {
-            return self.toggle_talk(window, cx);
-        }
-        if self.side.focus.is_focused(window) {
-            self.return_focus(window, cx);
-            return;
-        }
-        if self.place != Place::Canvas {
-            self.go_back(window, cx);
-        } else if !self.search.update(cx, |l, cx| l.step_back(window, cx)) {
-            self.canvas.update(cx, |c, cx| {
-                c.selection = Default::default();
-                cx.notify();
-            });
-        }
-    }
-
     pub(super) fn return_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.place, Place::Open(_))
             && let Some(id) = self.open_page_id()
@@ -2137,6 +2281,23 @@ impl Shell {
         } else {
             self.focus_canvas(window, cx)
         }
+    }
+
+    /// The window's shortcuts are heard only from somewhere within it. Who had
+    /// the keyboard and is not drawn any more, or never was, gives it back
+    /// here: to the page in front or the canvas while it is there, else to
+    /// the window itself.
+    fn keep_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let front = matches!(self.place, Place::Open(_))
+            .then(|| self.open_page_id())
+            .flatten();
+        let to = if self.place == Place::Canvas && self.places.open.is_none() {
+            self.canvas.read(cx).focus_handle(cx)
+        } else {
+            self.focus.clone()
+        };
+        let mut pages = self.pages.borrow_mut();
+        pages.keep_keyboard(front, &to, window, cx);
     }
 
     /// Opens the person's menu by key.
@@ -2262,6 +2423,22 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let world = self.drop_world(at, cx);
+        if self.place == Place::Canvas
+            && let Some(to) = self.session_layer.read(cx).under(world)
+        {
+            let files = paths.into_iter().map(sessions::Given::File).collect();
+            return self.give_session(to, files, window, cx);
+        }
+        self.drop_files_at(paths, world, window, cx);
+    }
+
+    fn drop_files_at(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        world: Point,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let scope = self.store.scope().0;
         let read = cx.background_executor().spawn(async move {
             use std::io::Read;
@@ -2270,6 +2447,9 @@ impl Shell {
                 .into_iter()
                 .take(16)
                 .filter_map(|path| {
+                    if zephium_host::documents::pdf(&path) {
+                        return Some(Ok(path));
+                    }
                     let meta = std::fs::symlink_metadata(&path).ok()?;
                     if !meta.is_file() {
                         return None;
@@ -2288,7 +2468,7 @@ impl Shell {
                         return None;
                     }
                     remaining -= meta.len();
-                    Some((name, bytes))
+                    Some(Err((name, bytes)))
                 })
                 .collect::<Vec<_>>()
         });
@@ -2296,13 +2476,15 @@ impl Shell {
             let files = read.await;
             let _ = this.update_in(cx, |this, _, _| {
                 let mut at = world;
-                for (name, bytes) in files {
+                for file in files {
                     if this.store.scope().0 == scope {
-                        this.enqueue(m::Ask::Media(
-                            name,
-                            bytes,
-                            (at.x.round() as i32, at.y.round() as i32),
-                        ));
+                        let center = (at.x.round() as i32, at.y.round() as i32);
+                        match file {
+                            Ok(path) => this.open_document(path, center),
+                            Err((name, bytes)) => {
+                                this.enqueue(m::Ask::Media(name, bytes, center));
+                            }
+                        }
                     }
                     at = Point::new(at.x + 28., at.y + 28.);
                 }
@@ -2345,6 +2527,11 @@ impl Shell {
             && self.places.open.is_none()
         {
             let at = self.drop_world(w.mouse_position(), cx);
+            let on = self.session_layer.read(cx).under(at);
+            if let Some(to) = on.filter(|to| *to != card.id) {
+                let given = self.given_card(card.id);
+                return self.give_session(to, given, w, cx);
+            }
             let mut bounds = card.bounds;
             bounds.x = (at.x - f32::from(bounds.width) / 2.).round() as i32;
             bounds.y = (at.y - f32::from(bounds.height) / 2.).round() as i32;

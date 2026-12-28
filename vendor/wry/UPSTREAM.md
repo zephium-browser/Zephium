@@ -10,7 +10,7 @@ reviewed native security adapter under active hardening, not an unmodified copy
 of the crates.io package and not yet an externally audited production boundary.
 Its security-relevant deltas currently enforce these invariants:
 
-- Windows notification permission has an optional, exclusive deferred handler.
+- Windows camera, microphone and notification permissions have an optional, exclusive deferred handler.
   As for geolocation, the request must be scoped to this decision and errors
   deny it before the native prompt can run.
 
@@ -221,6 +221,10 @@ cancellation (`NSURLErrorDomain`, -999) emit Cancelled rather than Failed. Neith
 outcome implies a committed document or completed download. The application keeps
 an uncommitted cancelled controller hidden/reusable so pending native download
 save sheets retain their owner. See Apple's [policy-interruption constant](https://developer.apple.com/documentation/webkit/webkiterrorframeloadinterruptedbypolicychange).
+
+`load_url` with a `file:` address on macOS uses
+`loadFileURL:allowingReadAccessToURL:` with the file itself as the read access,
+under the same navigation identity as a request.
 
 ### Native links and context-menu downloads
 

@@ -89,6 +89,7 @@ pub fn events() -> Vec<SessionEvent> {
             native: NativeId("reading-list".into()),
             parent: None,
             model: None,
+            mode: None,
             capabilities: Capabilities {
                 steer: true,
                 resume_after_restart: true,

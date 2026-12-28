@@ -101,6 +101,24 @@ pub(crate) fn clear(
     };
 }
 
+pub(crate) fn clear_passwords(target: &DataTarget, done: EngineDataCompletion) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE;
+    let handler = ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
+        done.finish(if result.is_ok() {
+            EngineDataReply::Cleared
+        } else {
+            failed()
+        });
+        Ok(())
+    }));
+    // SAFETY: the live STA profile retains the callback. Refusal drops it.
+    let _ = unsafe {
+        target
+            .profile
+            .ClearBrowsingData(COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE, &handler)
+    };
+}
+
 fn domain_of(
     cookie: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Cookie,
 ) -> String {

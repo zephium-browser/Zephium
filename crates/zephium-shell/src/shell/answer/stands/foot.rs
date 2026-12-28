@@ -1,10 +1,10 @@
 //! The foot of an answer: the pages it rests on, and at their end, where a
 //! search has its engine, the one who answered, with the way on from here.
 
-use gpui::prelude::FluentBuilder as _;
 use zephium_host::cards::runs::Span;
 use zephium_ui::material::{edge_layer, Reach, Relief};
-use zephium_ui::parts::found::{lines, PageCard, Shelf, Still, Whose};
+use zephium_ui::parts::answer::{rests, Origin, Rested};
+use zephium_ui::parts::found::{lines, PageCard};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{line, radius, size, Depth};
 
@@ -14,11 +14,12 @@ use crate::shell::creature::{small, State};
 /// How wide a page is here, how many stand in a row, and the least and, at
 /// work, the most the one who answered takes.
 pub(super) const LEAF: f32 = 176.;
-const LEAVES: usize = 3;
 const OWN: (f32, f32) = (330., 520.);
 /// From the edge of its card to what is in it.
 const IN: f32 = 16.;
 const ROW: f32 = 32.;
+/// What the line of pages leaves for the way to how it came about.
+const HOW: f32 = 140.;
 /// How many next steps it names.
 const NEXT: usize = 2;
 /// What an answer asks back is no longer than this.
@@ -35,20 +36,6 @@ pub(super) enum Go {
     Page(Cite),
     Found(AnswerIntent),
     Nowhere,
-}
-
-/// Its title, or where it is when that only repeats whose it is.
-fn titled(source: &Source) -> SharedString {
-    if !source.title.eq_ignore_ascii_case(&source.site) {
-        return source.title.clone();
-    }
-    let place = source.url.as_ref().and_then(|url| {
-        let (_, rest) = url.split_once("://")?;
-        let (_, path) = rest.split_once('/')?;
-        let path = path.split(['?', '#']).next()?.trim_matches('/');
-        (!path.is_empty()).then(|| path.to_owned().into())
-    });
-    place.unwrap_or_else(|| source.title.clone())
 }
 
 /// What stands for the one who answered.
@@ -74,6 +61,24 @@ impl AnswerLayer {
             _ => None,
         };
         card.shelf.over = self.at == Some(at) || cite.is_some() && self.hover == cite;
+        self.reads.went.insert(key);
+        let name = format!("{}, {}", card.title, card.whose.name);
+        let el = self.opens(at, name, go, sight, trace, cx).child(card);
+        let part = self.came(("leaf", key));
+        let el = div().opacity(part).child(el);
+        self.glide(key, wide, high, el, sight)
+    }
+
+    /// A place that leads to a page, pressed or from the keys.
+    pub(super) fn opens(
+        &mut self,
+        at: usize,
+        name: String,
+        go: Go,
+        sight: &Sight,
+        trace: &Trace,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let open: Option<zephium_ui::parts::Handler> = match go {
             Go::Page(n) => {
                 let open = trace.open.clone();
@@ -83,15 +88,14 @@ impl AnswerLayer {
             Go::Nowhere => None,
         };
         let (ring, corner) = (sight.look.focus, sight.scale.of(radius::card()));
-        let el = div()
+        div()
             .id(("leaf", at))
             .size_full()
             .rounded(corner)
             .when_some(open, |el, open| {
-                let title = format!("{}, {}", card.title, card.whose.name);
                 let pressed = open.clone();
                 el.role(gpui::Role::Link)
-                    .aria_label(title)
+                    .aria_label(name)
                     .cursor_pointer()
                     .tab_index(0)
                     .focus_visible(move |el| el.border(line::focus()).border_color(ring))
@@ -107,43 +111,24 @@ impl AnswerLayer {
                         }
                     })
             })
-            .child(card);
-        let part = self.came(("leaf", key));
-        let el = div().opacity(part).child(el);
-        self.glide(key, wide, high, el, sight)
     }
 
     pub(super) fn foot_of(
         &mut self,
-        reading: Option<Vec<Leaf>>,
+        cards: Option<Vec<Leaf>>,
         on: On,
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = on.sight.scale;
         let both = on.both();
-        let (large, stood) = (self.large.take(), std::mem::take(&mut self.stood));
-        let gathered = matches!(
-            on.doc.stands.as_deref(),
-            Some(Layout {
-                stands: Stands::Waits { .. },
-                ..
-            })
-        );
-        let mut leaves = reading.unwrap_or_else(|| {
-            let mut pages = self.plan_of(on.doc).leaves.clone();
-            // A thing is the way to its own page.
-            pages.retain(|n| !stood.contains(n));
-            pages.sort_by_key(|n| Some(*n) == large);
-            pages
-                .iter()
-                .take(LEAVES)
-                .filter_map(|n| self.page_leaf(*n, Some(*n) == large, on, cx))
-                .collect()
-        });
+        // What was looked through to say this stands above already, so only what
+        // there is besides is a card.
+        let mut leaves = cards.unwrap_or_default();
+        let rests = self.rests(on, cx);
+        let lined = rests.is_some();
         let room = if both { on.width - OWN.0 } else { on.width };
         let fit = (((room + NEAR) / (LEAF + NEAR)) as usize).clamp(1, waits::LATER);
-        let fit = if gathered { fit } else { fit.min(LEAVES) };
         let (fit, leaf) = if both {
             (fit, LEAF)
         } else {
@@ -159,7 +144,7 @@ impl AnswerLayer {
             (true, None) => left,
             _ => on.width,
         };
-        let own_high = self.own_high(on, wide, window.is_some(), cx);
+        let own_high = self.own_high(on, wide, (window.is_some(), lined), cx);
         let pages = leaves.iter().map(|l| l.card.height(leaf, cx));
         let pages = pages.fold(0., f32::max);
         let high = if both { pages.max(own_high) } else { pages };
@@ -168,8 +153,8 @@ impl AnswerLayer {
             .map(|l| self.leaf(l, (leaf, high), on.sight, on.trace, cx))
             .collect();
         let own = match (window, self.followed.clone()) {
-            (_, Some(words)) => Some(self.went_on(words, on, cx)),
-            (Some(window), None) => Some(self.own(on, window, cx)),
+            (_, Some(words)) => Some(self.went_on(words, lined, on, cx)),
+            (Some(window), None) => Some(self.own(on, lined, window, cx)),
             _ => None,
         };
         if let Some(own) = own {
@@ -179,49 +164,66 @@ impl AnswerLayer {
         }
         let way = self.way_open(on, cx);
         div()
+            .pt(s.at(if lined { NEAR } else { APART }))
             .flex()
             .flex_col()
+            .children(rests)
+            .children(way)
             .child(
                 div()
+                    .when(lined, |el| el.pt(s.at(NEAR)))
                     .flex()
                     .when(!both, |el| el.flex_wrap())
                     .gap(s.at(NEAR))
                     .children(row),
             )
-            .children(way)
             .into_any_element()
     }
 
-    /// A page in the row. One whose picture stands large already shows what was
-    /// found there, like one without a picture.
-    fn page_leaf(&mut self, n: Cite, seen: bool, on: On, cx: &mut Context<Self>) -> Option<Leaf> {
-        let source = on.doc.source(n)?.clone();
-        let words = self.plan_of(on.doc).found.get(&n).cloned();
-        let card = PageCard {
-            title: titled(&source),
-            picture: match seen {
-                true => Still::None,
-                false => self.page_look(Some(&source), cx),
-            },
-            whose: Whose {
-                icon: self.tuned(&source.icon, &on.sight.look),
-                name: source.site,
-            },
-            note: SharedString::default(),
-            words: words.unwrap_or_default(),
-            price: SharedString::default(),
-            wide: 0.,
-            high: None,
-            shelf: Shelf::default(),
-            scale: on.sight.scale,
-        };
-        // The page that stood large while it was read is this one.
-        let key = match &source.url {
-            Some(url) => key(("page", url.as_ref())),
-            None => key(("page", n)),
-        };
-        let go = Go::Page(n);
-        Some(Leaf { key, card, go })
+    /// The pages it rests on in one line, and how it came to them.
+    fn rests(&mut self, on: On, cx: &mut Context<Self>) -> Option<Div> {
+        let layout = on.doc.stands.as_deref()?;
+        // It looks finished under this, and is not before the last value.
+        if layout.open {
+            return None;
+        }
+        let plan = self.plan_of(on.doc);
+        let mut pages: Vec<Rested> = vec![];
+        for n in &plan.leaves {
+            let Some(source) = on.doc.source(*n) else {
+                continue;
+            };
+            if pages.iter().any(|p| p.page.site == source.site) {
+                continue;
+            }
+            let took = plan.found.get(n).unwrap_or(&source.title);
+            pages.push(Rested {
+                page: Origin {
+                    source: *n,
+                    icon: self.tuned(&source.icon, &on.sight.look),
+                    site: source.site.clone(),
+                    page: on.doc.apart(*n),
+                },
+                took: took.clone(),
+            });
+        }
+        if pages.is_empty() {
+            return None;
+        }
+        let (s, look) = (on.sight.scale, on.sight.look);
+        let line = rests(pages, on.width - HOW, on.trace, &look, s, cx);
+        let part = self.came("rests");
+        let how = on.doc.next.is_none().then(|| self.how(on, cx)).flatten();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(s.at(ROW))
+                .opacity(part)
+                .child(line)
+                .children(how),
+        )
     }
 
     /// What the answer asks back, if it does.
@@ -236,19 +238,42 @@ impl AnswerLayer {
         Some(asks)
     }
 
-    pub(super) fn own_high(&self, on: On, wide: f32, live: bool, cx: &gpui::App) -> f32 {
+    pub(super) fn own_high(
+        &self,
+        on: On,
+        wide: f32,
+        (live, lined): (bool, bool),
+        cx: &gpui::App,
+    ) -> f32 {
         let inner = wide - IN * 2. - ROW - f32::from(space::s8());
         let line = f32::from(text::reading().line);
         let said = |words: &str| lines(words, text::reading(), inner, ASKS, cx) as f32 * line + 10.;
         let own = match (&self.followed, &on.doc.next) {
+            (Some(words), _) if lined => said(words),
             (Some(words), _) => said(words) + ROW,
             _ if !live => return 0.,
-            (None, Some(_)) => ROW,
+            // How it ended is a line, and nothing to press.
+            _ if self
+                .question
+                .as_ref()
+                .and_then(|q| self.state(q, on.sight))
+                .is_some() =>
+            {
+                return ROW;
+            }
+            (None, Some(_)) => match &on.doc.said {
+                Some(words) => said(words) + ROW,
+                None => ROW,
+            },
             (None, None) => {
                 let asks = Self::asks_back(on)
                     .map_or(0., |words| said(&zephium_host::cards::runs::spoken(&words)));
                 let next = on.doc.next_asks().len().min(NEXT) as f32;
-                let foot = if self.has_way(on.doc) { 1. } else { 0. };
+                let foot = if !lined && self.has_way(on.doc) {
+                    1.
+                } else {
+                    0.
+                };
                 asks + ROW * (1. + next + foot)
             }
         };
@@ -276,14 +301,22 @@ impl AnswerLayer {
 
     /// The one who answered: what it does while more comes, and then the way
     /// on: a question, what it would do next, and how it came to this.
-    fn own(&mut self, on: On, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn own(&mut self, on: On, lined: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (s, look, doc) = (on.sight.scale, on.sight.look, on.doc);
         let state = self.question.as_ref().and_then(|q| self.state(q, on.sight));
+        if let Some(state) = state {
+            return div().flex().items_center().child(state);
+        }
         let card = self.own_card(on);
-        let card = match (&doc.next, state) {
-            (_, Some(state)) => card.child(state),
-            (Some(step), None) => card.child(self.doing(step.clone(), on)),
-            (None, None) => {
+        let card = match &doc.next {
+            Some(step) => {
+                let said = doc.said.clone().map(|said| {
+                    let words = look::words(said, text::reading(), ASKS, look.ink.primary, s);
+                    words.px(s.of(space::s8())).py(s.at(5.))
+                });
+                card.children(said).child(self.doing(step.clone(), on))
+            }
+            None => {
                 let (field, acts) = self.asking(doc, on.sight, window, cx);
                 // What it asks is answered in the line under it.
                 let asks = Self::asks_back(on).map(|words| Prose {
@@ -307,7 +340,7 @@ impl AnswerLayer {
                 };
                 // With nothing to tell of the way, what one does with the
                 // answer stands in the line itself.
-                let way = self.how(on, cx);
+                let way = (!lined).then(|| self.how(on, cx)).flatten();
                 let (acts, own) = match way.is_some() {
                     true => (acts, Vec::new()),
                     false => (Vec::new(), acts),
@@ -364,7 +397,13 @@ impl AnswerLayer {
     }
 
     /// Where they asked on from an earlier answer, their words stay.
-    pub(super) fn went_on(&mut self, words: SharedString, on: On, cx: &mut Context<Self>) -> Div {
+    pub(super) fn went_on(
+        &mut self,
+        words: SharedString,
+        lined: bool,
+        on: On,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (s, look) = (on.sight.scale, on.sight.look);
         self.own_card(on)
             .child(
@@ -372,14 +411,17 @@ impl AnswerLayer {
                     .px(s.of(space::s4()))
                     .py(s.at(5.)),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(s.at(ROW))
-                    .px(s.of(space::s4()))
-                    .children(self.how(on, cx)),
-            )
+            .when(!lined, |el| {
+                let how = self.how(on, cx);
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(s.at(ROW))
+                        .px(s.of(space::s4()))
+                        .children(how),
+                )
+            })
             .child(Self::own_edge(on))
     }
 

@@ -18,6 +18,12 @@ mod data_kinds;
 #[cfg(all(target_os = "macos", feature = "native-agentic-work-resource-probe"))]
 mod diagnostics;
 mod erasure;
+#[cfg(windows)]
+mod private_close;
+#[cfg(windows)]
+pub use private_close::PrivateClose;
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+pub mod erasure_check;
 #[cfg(target_os = "macos")]
 pub use platform::macos::content_filter::{
     compile_piped_rules, prepare_rule_list, use_rule_helper, RULE_HELPER,
@@ -33,8 +39,10 @@ mod host;
 pub use host::panels;
 #[cfg(windows)]
 pub use host::release_main_thread_host;
+mod view_construction;
 #[cfg(target_os = "macos")]
 pub use host::{extension_appearance, extension_window};
+pub use view_construction::ViewConstruction;
 /// Stop the preview worker on the STA before hiding the windows.
 #[cfg(windows)]
 pub fn stop_previews() {
@@ -42,14 +50,17 @@ pub fn stop_previews() {
     platform::windows::tab_preview::stop_previews();
 }
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub use host::{stage_screen_bounds, ResultsFrame, ResultsRegion};
+pub use host::{stage_screen_bounds, PagePicture, ResultsFrame, ResultsRegion};
 #[cfg(target_os = "windows")]
 pub use wry::WebView2CompositionHost;
+mod document;
 mod layout_queue;
 #[cfg(any(target_os = "windows", test))]
 mod motion_curve;
 mod navigation_epoch;
+pub use document::{Document, PdfInput};
 mod network;
+pub use network::recognise_system_proxy;
 #[cfg(any(target_os = "windows", test))]
 mod replay_witness;
 #[cfg(any(target_os = "windows", test))]
@@ -81,11 +92,8 @@ pub use platform::windows::{
 };
 #[cfg(all(feature = "agentic-browser", any(target_os = "windows", test)))]
 mod work_site_session;
-#[cfg(any(
-    target_os = "macos",
-    test,
-    all(target_os = "windows", feature = "agentic-browser")
-))]
+// Shared store validation also checks the Work folder without active Work views.
+#[cfg(any(target_os = "macos", windows, test))]
 mod work_website_data;
 
 pub use haptics::{haptic, Haptic};
@@ -625,9 +633,10 @@ pub fn run_macos_page_permission_probe() -> Result<(), String> {
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+mod website_data;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+pub use website_data::{SharedStores, WebsiteData};
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use raw_window_handle::RawWindowHandle;
@@ -656,11 +665,10 @@ use zephium_core::split::Pane;
 /// composition root over the event loop, so this crate stays Tauri-free.
 pub type MainThreadDispatch = Arc<dyn Fn(Box<dyn FnOnce() + Send + 'static>) -> bool + Send + Sync>;
 
-/// Renderer-layer guard for WebView2's currently un-interceptable
-/// page-initiated print surface. Install as the first document-start script
-/// in every raw and privileged WebView, including subframes. This does not
-/// replace packaged hostile testing or a future native cancellation API.
-pub const PAGE_PRINT_DENY_SCRIPT: &str = r#"(function(){
+// Use identical non-configurable descriptors and single command coercion
+// in both worlds. Only a human page gets the prompt callback.
+macro_rules! print_guard {
+    ($callback:expr) => {concat!(r#"(function(){
   'use strict';
   try {
     var apply = Reflect.apply;
@@ -669,7 +677,7 @@ pub const PAGE_PRINT_DENY_SCRIPT: &str = r#"(function(){
     var string = String;
     var trim = String.prototype.trim;
     var toLowerCase = String.prototype.toLowerCase;
-    var deny = function() {};
+    "#,$callback,r#"
     var descriptor = {value: deny, writable: false, configurable: false, enumerable: false};
     try { apply(defineProperty, Object, [Window.prototype, 'print', descriptor]); } catch (_) {}
     try { apply(defineProperty, Object, [globalThis, 'print', descriptor]); } catch (_) {}
@@ -685,7 +693,7 @@ pub const PAGE_PRINT_DENY_SCRIPT: &str = r#"(function(){
       } catch (_) {
         return false;
       }
-      if (normalized === 'print') return false;
+      if (normalized === 'print') { deny(); return false; }
       if (typeof execCommand !== 'function') return false;
       switch (arguments.length) {
         case 0: return apply(execCommand, this, []);
@@ -703,7 +711,25 @@ pub const PAGE_PRINT_DENY_SCRIPT: &str = r#"(function(){
     try { apply(defineProperty, Object, [Document.prototype, 'execCommand', execGuard]); } catch (_) {}
     try { apply(defineProperty, Object, [document, 'execCommand', execGuard]); } catch (_) {}
   } catch (_) {}
-})()"#;
+})()"#)};
+}
+
+/// Renderer-layer guard for WebView2's currently un-interceptable
+/// page-initiated print surface. Install as the first document-start script
+/// in every raw and privileged WebView, including subframes. This does not
+/// replace packaged hostile testing or a future native cancellation API.
+pub const PAGE_PRINT_DENY_SCRIPT: &str = print_guard!("var deny = function() {};");
+macro_rules! print_question {
+    () => {
+        "Open the system print dialog for this page?"
+    };
+}
+pub const PRINT_QUESTION: &str = print_question!();
+const PAGE_PRINT_ASK_SCRIPT: &str = print_guard!(concat!(
+    "var ask = globalThis.confirm; var deny = function() { try { apply(ask,globalThis,['",
+    print_question!(),
+    "']); } catch (_) {} };"
+));
 
 const MAX_TRACKED_ITEMS: usize = zephium_core::session::MAX_SESSION_ITEMS;
 // Deleting more profiles than there can be live items in one process is not a
@@ -1916,10 +1942,121 @@ impl InitialUserContent {
     }
 }
 
+/// Owned by one launch. Prepare before opening the first desktop window,
+/// then transfer the same generation (including its lease) to the page host.
+pub struct EngineStorage {
+    website_data: WebsiteData,
+    #[cfg(windows)]
+    private_runtime: zephium_core::webview2::RuntimeGeneration,
+    #[cfg(target_os = "macos")]
+    private_root: std::path::PathBuf,
+    cleanup_pending: bool,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+mod private_scratch;
+#[cfg(any(windows, target_os = "macos"))]
+pub use private_scratch::PrivateScratch;
+
+impl EngineStorage {
+    pub fn prepare(data: impl Into<WebsiteData>) -> std::io::Result<Self> {
+        let website_data = data.into();
+        #[cfg(any(windows, target_os = "macos"))]
+        let bound = std::time::Duration::from_secs(2);
+        #[cfg(windows)]
+        let private_runtime = zephium_core::webview2::RuntimeGeneration::prepare_private(
+            &website_data.root.join("private-runtime"),
+            platform::imp::WindowsLeftoverProcesses,
+            bound,
+        )?;
+        #[cfg(windows)]
+        let cleanup_pending = private_runtime.report().overdue.is_some();
+        #[cfg(target_os = "macos")]
+        let (private_root, cleanup_pending) =
+            host::prepare_private_scriptlets(&website_data.root, bound)?;
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let cleanup_pending = false;
+        Ok(Self {
+            website_data,
+            #[cfg(windows)]
+            private_runtime,
+            #[cfg(target_os = "macos")]
+            private_root,
+            cleanup_pending,
+        })
+    }
+
+    /// The profile registry opens after private recovery. Bind it without
+    /// changing the root or preparing another runtime generation.
+    pub fn with_shared_stores(mut self, shared: Arc<std::sync::OnceLock<SharedStores>>) -> Self {
+        self.website_data.shared = shared;
+        self
+    }
+
+    pub fn take_cleanup_notice(&mut self) -> Option<&'static str> {
+        std::mem::take(&mut self.cleanup_pending).then_some(
+            "Some private data could not be erased yet. Zephium will try again at the next start.",
+        )
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn private_root(&self) -> &std::path::Path {
+        #[cfg(windows)]
+        {
+            self.private_runtime.root()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            &self.private_root
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn private_cleanup_notice_is_shown_once_per_affected_launch() {
+    let temp = tempfile::tempdir().unwrap();
+    let launch = || EngineStorage::prepare(temp.path().to_owned()).unwrap();
+    let mut first = launch();
+    assert!(first.take_cleanup_notice().is_none());
+    let blocked = first.private_root().parent().unwrap().join("unowned");
+    drop(first);
+    std::fs::write(&blocked, b"unknown").unwrap();
+    for _ in 0..2 {
+        let mut next = launch();
+        assert_eq!(next.take_cleanup_notice(), Some("Some private data could not be erased yet. Zephium will try again at the next start."));
+        assert!(next.take_cleanup_notice().is_none());
+        assert!(blocked.is_file());
+    }
+    std::fs::remove_file(blocked).unwrap();
+    assert!(launch().take_cleanup_notice().is_none());
+}
+
 pub fn install(
     #[cfg(any(target_os = "macos", target_os = "windows"))] parent: RawWindowHandle,
     dispatch: MainThreadDispatch,
-    data_root: PathBuf,
+    data_root: impl Into<WebsiteData>,
+    runtime_security_advisories: RuntimeSecurityAdvisories,
+    initial_user_content: InitialUserContent,
+    sink: impl Fn(EngineEvent) + Send + Sync + 'static,
+    fatal_security_failure: impl Fn(&'static str) + Send + Sync + 'static,
+) -> Result<WebviewEngine, String> {
+    install_prepared(
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        parent,
+        dispatch,
+        EngineStorage::prepare(data_root).map_err(|_| "cannot prepare private storage")?,
+        runtime_security_advisories,
+        initial_user_content,
+        sink,
+        fatal_security_failure,
+    )
+}
+
+pub fn install_prepared(
+    #[cfg(any(target_os = "macos", target_os = "windows"))] parent: RawWindowHandle,
+    dispatch: MainThreadDispatch,
+    storage: EngineStorage,
     runtime_security_advisories: RuntimeSecurityAdvisories,
     initial_user_content: InitialUserContent,
     sink: impl Fn(EngineEvent) + Send + Sync + 'static,
@@ -1950,7 +2087,7 @@ pub fn install(
     let cleanup_advisory = host::install(
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         parent,
-        data_root,
+        storage,
         dispatch.clone(),
         initial_user_content.generation,
         initial_user_content.content,
@@ -2035,6 +2172,16 @@ impl WebviewEngine {
         let result = attached.clone();
         host::register_surface(move |host| result.set(host.attach_visual(id, page)));
         attached.get()
+    }
+
+    /// Only a page opened by the person may start using devices.
+    pub fn capture_surface(
+        &self,
+        id: ItemId,
+        nav: zephium_core::ports::engine::NavigationPresentationId,
+        access: Option<std::sync::Weak<()>>,
+    ) {
+        let _ = self.run_for_active_item(id, move |host| host.capture_surface(id, nav, access));
     }
 
     /// The browser window came back in front.
@@ -2316,6 +2463,48 @@ impl WebviewEngine {
         {
             let _ = (tab, epoch);
             done(None);
+        }
+    }
+
+    /// The words selected in `tab`'s document at `epoch` with what stands on
+    /// each side of them, as `[before, words, after]`.
+    #[cfg(feature = "agentic-browser")]
+    pub fn page_spot(
+        &self,
+        tab: ItemId,
+        epoch: u64,
+        done: impl FnOnce(Option<[String; 3]>) + Send + 'static,
+    ) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let _ = self.run(move || {
+            host::try_with(move |host| host.page_spot(tab, epoch, Box::new(done)));
+        });
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = (tab, epoch);
+            done(None);
+        }
+    }
+
+    /// Scrolls to and marks, of the places where the words of `spot` stand,
+    /// the one with its surroundings. `spot` is as [`Self::page_spot`] gives
+    /// it; `done` says whether one was found.
+    #[cfg(feature = "agentic-browser")]
+    pub fn page_mark_spot(
+        &self,
+        tab: ItemId,
+        epoch: u64,
+        spot: [String; 3],
+        done: impl FnOnce(bool) + Send + 'static,
+    ) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let _ = self.run(move || {
+            host::try_with(move |host| host.page_mark_spot(tab, epoch, spot, Box::new(done)));
+        });
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = (tab, epoch, spot);
+            done(false);
         }
     }
 
@@ -2923,25 +3112,39 @@ pub fn check_person(
     platform::imp::person::check(why, done)
 }
 
-/// Whether Zephium sees a site's own sign-in form here. WebView2 saves and
-/// fills passwords by itself and tells nobody.
-pub const SIGN_IN_FORMS: bool = cfg!(target_os = "macos");
+/// Whether Zephium can fill a site's own sign-in form.
+pub const SIGN_IN_FORMS: bool = cfg!(any(target_os = "macos", windows));
 
 /// The person's kept passwords, on the pages of profiles that keep them.
 impl WebviewEngine {
+    /// Only the original Windows store bound by migration can be cleared.
+    #[cfg(windows)]
+    pub fn clear_previous_passwords(
+        &self,
+        partition: Partition,
+        done: zephium_core::browsing_data::EngineDataCompletion,
+    ) {
+        let gate = self.retirement.clone();
+        let _ = self.run(move || {
+            if lock_retirement_gate(&gate).profile_is_active(partition.profile()) {
+                let _ = host::try_with(move |host| host.clear_previous_passwords(partition, done));
+            }
+        });
+    }
+
     /// Pages of `profile` made from now on can be filled in, and say when a
     /// sign-in was sent while `offers` is on. A private window never asks.
     pub fn keep_sign_ins(&self, profile: ProfileId, offers: bool) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let retirement = self.retirement.clone();
             let _ = self.run(move || {
                 if lock_retirement_gate(&retirement).profile_is_active(profile) {
-                    platform::macos::sign_in::set_keeping(profile, offers);
+                    platform::sign_in::set_keeping(profile, offers);
                 }
             });
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let _ = (profile, offers);
     }
 
@@ -2953,11 +3156,11 @@ impl WebviewEngine {
         sign_in: zephium_core::sign_in::SignIn,
         done: impl Fn(bool) + Send + 'static,
     ) -> NativeDispatch {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             self.run_for_active_item(id, move |h| h.fill_sign_in(id, document, &sign_in, done))
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = (id, document, sign_in, done);
             NativeDispatch::Unsupported
@@ -2970,11 +3173,11 @@ impl WebviewEngine {
         id: ItemId,
         done: impl Fn(bool) + Send + 'static,
     ) -> NativeDispatch {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             self.run_for_active_item(id, move |h| h.sign_in_stays(id, done))
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = (id, done);
             NativeDispatch::Unsupported
@@ -3732,20 +3935,23 @@ impl Engine for WebviewEngine {
         }
     }
 
+    fn mute_capture(
+        &self,
+        id: ItemId,
+        navigation: zephium_core::ports::engine::NavigationPresentationId,
+        device: zephium_core::ports::engine::CaptureDevice,
+        muted: bool,
+    ) -> NativeDispatch {
+        self.run_for_active_item(id, move |host| {
+            host.control_capture(id, navigation, Some((device, muted)))
+        })
+    }
     fn stop_media_capture(
         &self,
         id: ItemId,
         navigation: zephium_core::ports::engine::NavigationPresentationId,
     ) -> NativeDispatch {
-        #[cfg(target_os = "macos")]
-        {
-            self.run_for_active_item(id, move |host| host.stop_media_capture(id, navigation))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (id, navigation);
-            NativeDispatch::Unsupported
-        }
+        self.run_for_active_item(id, move |host| host.control_capture(id, navigation, None))
     }
 
     fn reload(&self, id: ItemId) -> NativeDispatch {
@@ -4451,6 +4657,48 @@ impl Engine for WebviewEngine {
         profile: ProfileId,
         done: Box<dyn FnOnce(ProfileDataErasureOutcome) + Send>,
     ) {
+        self.erase(profile, done, None);
+    }
+
+    fn shutdown(&self, done: Box<dyn FnOnce(bool) + Send>) {
+        self.shutdown_with_process_wait(done, |_| {});
+    }
+}
+
+struct PrivateErasure {
+    #[cfg(windows)]
+    settled: Option<std::sync::mpsc::Sender<ProfileId>>,
+    stop: Arc<dyn Fn() + Send + Sync>,
+    deadline: Option<std::time::Instant>,
+}
+
+impl WebviewEngine {
+    /// Only the desktop owner closing a private window grants this authority.
+    /// Ephemeral storage alone is insufficient (for example a temporary launch).
+    pub fn erase_private_profile_data(
+        &self,
+        profile: ProfileId,
+        done: Box<dyn FnOnce(ProfileDataErasureOutcome) + Send>,
+        stop: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        self.erase(
+            profile,
+            done,
+            Some(PrivateErasure {
+                #[cfg(windows)]
+                settled: None,
+                stop,
+                deadline: None,
+            }),
+        );
+    }
+
+    fn erase(
+        &self,
+        profile: ProfileId,
+        done: Box<dyn FnOnce(ProfileDataErasureOutcome) + Send>,
+        private: Option<PrivateErasure>,
+    ) {
         // This is the public retirement linearization point. It deliberately
         // waits for earlier event delivery, precedes completion allocation and
         // UI dispatch, and blocks later delivery behind the visible tombstone.
@@ -4491,33 +4739,39 @@ impl Engine for WebviewEngine {
         let timeout_delivery = self.event_delivery.clone();
         let timeout_fatal = self.fatal_security_failure.clone();
         let timeout_fatal_once = fatal_once.clone();
-        let completion = erasure::Completion::start(
-            Box::new(move |outcome| {
-                if outcome == ProfileDataErasureOutcome::TimedOut {
-                    // A bounded caller timeout cannot prove that existing
-                    // pages stopped. Seal content ingress behind the same
-                    // delivery barrier used by explicit retirement.
-                    if mutate_lifecycle_gate(&timeout_delivery, &timeout_retirement, |gate| {
-                        gate.seal_all_profiles()
-                    })
-                    .is_none()
-                    {
-                        seal_lifecycle_gate_terminally(&timeout_delivery, &timeout_retirement);
+        let private_deadline = private.as_ref().map(|close| {
+            close
+                .deadline
+                .unwrap_or_else(|| std::time::Instant::now() + erasure::ERASURE_TIMEOUT)
+        });
+        let report = Box::new(move |outcome| {
+            if outcome == ProfileDataErasureOutcome::TimedOut {
+                // Never wait behind a stalled main-thread event sink.
+                seal_lifecycle_gate_terminally(&timeout_delivery, &timeout_retirement);
+                dispatch_erasure_done(done, outcome);
+                if !timeout_fatal_once.swap(true, Ordering::AcqRel) {
+                    if let Some(close) = private {
+                        (close.stop)();
                     }
+                    timeout_fatal("profile erasure timed out with native content still unproven");
                 }
-                if outcome == ProfileDataErasureOutcome::TimedOut {
-                    dispatch_erasure_done(done, outcome);
-                    invoke_fatal_once(
-                        &timeout_fatal_once,
-                        timeout_fatal.as_ref(),
-                        "profile erasure timed out with native content still unproven",
-                    );
-                } else {
-                    done(outcome);
+            } else {
+                // On Windows a private native terminal follows process proof.
+                // A locked file still fails the close and needs a notice, but
+                // cannot justify stopping the other windows. Refusals before
+                // admission bypass this callback and never settle the watch.
+                #[cfg(windows)]
+                if let Some(settled) = private.and_then(|close| close.settled) {
+                    let _ = settled.send(profile);
                 }
-            }),
-            attempt,
-        );
+                done(outcome);
+            }
+        });
+        let completion = if let Some(deadline) = private_deadline {
+            erasure::Completion::start_until(report, attempt, deadline, true)
+        } else {
+            erasure::Completion::start(report, attempt)
+        };
         let dispatched = completion.clone();
         let dispatched_retirement = self.retirement.clone();
         let dispatched_delivery = self.event_delivery.clone();
@@ -4560,10 +4814,6 @@ impl Engine for WebviewEngine {
                 "profile erasure was not admitted by the main event loop",
             );
         }
-    }
-
-    fn shutdown(&self, done: Box<dyn FnOnce(bool) + Send>) {
-        self.shutdown_with_process_wait(done, |_| {});
     }
 }
 
@@ -5722,6 +5972,7 @@ mod tests {
             EngineEvent::PermissionRequested {
                 id,
                 profile,
+                require_prompt: false,
                 navigation: zephium_core::ports::engine::NavigationPresentationId::from_raw(1),
                 request: zephium_core::permissions::PagePermissionRequest {
                     id: zephium_core::permissions::PagePermissionRequestId::new(1).unwrap(),

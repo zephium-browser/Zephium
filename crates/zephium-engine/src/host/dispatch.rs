@@ -1,6 +1,5 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -335,7 +334,7 @@ static PENDING_OVERFLOW_LOGS_REMAINING: AtomicUsize = AtomicUsize::new(4);
 )]
 pub(crate) fn install(
     #[cfg(any(target_os = "macos", target_os = "windows"))] parent: RawWindowHandle,
-    data_root: PathBuf,
+    storage: crate::EngineStorage,
     main_dispatch: crate::MainThreadDispatch,
     initial_user_content_generation: UserContentGeneration,
     initial_user_content: UserContent,
@@ -346,6 +345,7 @@ pub(crate) fn install(
     native_terminal_failure: Arc<dyn Fn(&'static str) + Send + Sync>,
 ) -> Result<Option<zephium_core::runtime_security::RuntimeSecurityAdvisory>, String> {
     let _install_claim = HostInstallClaim::acquire()?;
+    let data_root = storage.website_data.root;
     let user_content = super::scripts::UserContentRegistry::with_initial_global(
         initial_user_content_generation,
         initial_user_content,
@@ -364,16 +364,9 @@ pub(crate) fn install(
     let scriptlet_root = crate::erasure::canonical_owned_root(&data_root.join("scriptlets"))
         .map_err(|error| format!("cannot secure scriptlet packages: {error}"))?;
     #[cfg(target_os = "macos")]
-    let private_scriptlet_root =
-        crate::erasure::canonical_owned_root(&data_root.join("private-scriptlets"))
-            .map_err(|error| format!("cannot secure private scriptlet packages: {error}"))?;
+    let private_scriptlet_root = storage.private_root.join("packages");
     #[cfg(target_os = "windows")]
-    let private_runtime = zephium_core::webview2::RuntimeGeneration::prepare(
-        &data_root.join("private-runtime"),
-        zephium_core::webview2::RuntimeGenerationKind::RawPrivate,
-        &crate::platform::imp::WindowsLeftoverProcesses,
-    )
-    .map_err(|error| format!("cannot create private WebView2 generation: {error}"))?;
+    let private_runtime = storage.private_runtime;
     #[cfg(target_os = "windows")]
     for line in crate::platform::imp::generation_report_lines("private", private_runtime.report()) {
         eprintln!("{line}");
@@ -426,6 +419,7 @@ pub(crate) fn install(
             parent_view:None,
             #[cfg(not(target_os = "macos"))]
             profiles_root,
+            shared_stores: storage.website_data.shared,
             #[cfg(not(target_os = "windows"))]
             content_rule_cache,
             #[cfg(target_os = "windows")]
@@ -595,6 +589,8 @@ pub(crate) fn install(
             unverifiable_browser_processes: HashSet::new(),
             #[cfg(target_os = "windows")]
             construction_unproven: HashSet::new(),
+            #[cfg(windows)]
+            failed_starts: HashMap::new(),
             #[cfg(target_os = "windows")]
             unproven_browser_processes: HashMap::new(),
             #[cfg(target_os = "windows")]
@@ -618,6 +614,32 @@ pub(crate) fn install(
 #[cfg(windows)]
 pub(crate) fn surface_busy() -> bool {
     HOST.with(|host| host.try_borrow_mut().is_err())
+}
+
+/// Snapshot only Rust-owned evidence. Never queue behind a native call or
+/// query a controller during close. Missing evidence leaves only the stop.
+#[cfg(windows)]
+pub(crate) fn private_browser(
+    profile: ProfileId,
+) -> Option<crate::platform::imp::BrowserProcessShutdownObligation> {
+    HOST.with(|slot| {
+        let host = slot.try_borrow().ok()?;
+        let host = host.as_ref()?;
+        if host.profile_persistence_classes.get(&profile)
+            != Some(&super::profiles::ProfilePersistenceClass::Ephemeral)
+            || host.unverifiable_browser_processes.contains(&profile)
+            || host.unproven_browser_processes.contains_key(&profile)
+            || host.unproven_environments.contains_key(&profile)
+            || host.construction_unproven.contains(&profile)
+            || host.windows_cleanup_invariant_failed
+        {
+            return None;
+        }
+        crate::platform::imp::BrowserProcessShutdownObligation::new(
+            host.browser_processes.get(&profile)?.clone(),
+            host.browser_process_exit_observers.get(&profile)?.proof(),
+        )
+    })
 }
 
 #[cfg(windows)]
@@ -1774,6 +1796,8 @@ pub(crate) fn shutdown(
     done: Box<dyn FnOnce(bool) + Send>,
     waiting: impl Fn(crate::ShutdownMilestone) + Send + 'static,
 ) {
+    #[cfg(windows)]
+    crate::ViewConstruction::current().stop();
     #[cfg(not(windows))]
     drop(waiting);
     // Keep completion in the host task itself: `with` may queue during a
@@ -1805,9 +1829,8 @@ pub(crate) fn shutdown(
             let private_runtime_cleanup = host.private_runtime.cleanup_ticket();
             let worker_completion = Arc::new(std::sync::Mutex::new(Some(done)));
             let spawn_failure = worker_completion.clone();
-            // Environment5, not the main process HANDLE alone, proves every
-            // child process and UDF resource has been released. Keep the app
-            // shutdown barrier open for one globally bounded proof wait.
+            // The worker needs the exact handle and group exit evidence
+            // for every profile, all under one deadline.
             let spawned = std::thread::Builder::new()
                 .name("zephium-webview2-shutdown".into())
                 .spawn(move || {
@@ -1861,11 +1884,8 @@ pub(crate) fn shutdown(
                     if let Some(notice)=download_exit.lock().unwrap_or_else(|error|error.into_inner()).take(){notice(true);}
                     let cleaned = match private_runtime_cleanup.cleanup_after_proven_exit() {
                         Ok(()) => true,
-                        Err(error) => {
-                            eprintln!(
-                                "privacy: could not remove private WebView2 runtime data at {}: {error}",
-                                private_runtime_cleanup.root().display()
-                            );
+                        Err(_) => {
+                            eprintln!("privacy: private runtime cleanup incomplete");
                             false
                         }
                     };
@@ -2063,7 +2083,7 @@ mod tests {
             Arc::new(|reason| panic!("unexpected terminal failure: {reason}"));
         install(
             parent,
-            root.path().to_owned(),
+            crate::EngineStorage::prepare(root.path().to_owned()).unwrap(),
             dispatch.clone(),
             UserContentGeneration::new(1).unwrap(),
             UserContent::default(),
@@ -2215,6 +2235,35 @@ mod tests {
             "an unavailable host must not admit close"
         )));
         assert!(PENDING.with(|pending| pending.borrow().is_empty()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn quit_inside_a_failed_build_drains_after_unwind_without_starting_queued_views() {
+        let _root = install_empty_host_for_release_test();
+        let (send, receive) = std::sync::mpsc::channel();
+        let refused = std::rc::Rc::new(Cell::new(false));
+        let queued = refused.clone();
+        let profile = ProfileId::generate();
+        assert!(try_with(move |host| {
+            let build = crate::ViewConstruction::begin().unwrap();
+            assert!(host.construction_unproven.insert(profile));
+            assert!(try_with(move |host| {
+                assert!(host.windows_view_admission_blocked(profile));
+                queued.set(crate::ViewConstruction::begin().is_none());
+            }));
+            shutdown(Box::new(move |clean| send.send(clean).unwrap()), |_| {});
+            assert!(crate::ViewConstruction::current().busy());
+            assert!(!release_main_thread_host());
+            // No proof arrived for this failed construction.
+            drop(build);
+        }));
+        assert!(refused.get());
+        assert!(!receive
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap());
+        assert!(release_main_thread_host());
+        make_unavailable_for_test();
     }
 
     #[cfg(windows)]

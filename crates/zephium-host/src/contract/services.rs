@@ -71,11 +71,17 @@ impl Services {
                 .upgrade()
                 .ok_or(owner::CLOSED)
                 .and_then(|d| d.ask(change.clone())),
-            Ask::History(ask) => self.history.ask(ask.clone()),
+            Ask::History(ask) => {
+                if matches!(ask, crate::history::HistoryAsk::Clear) {
+                    // Refused only when a read is waiting, which forgets too.
+                    let _ = self.memory.ask(MemoryAsk::Forget);
+                }
+                self.history.ask(ask.clone())
+            }
             Ask::Bookmarks(ask) => self.bookmarks.ask(ask.clone()),
             Ask::Profiles(ask) => self.profiles.ask(ask.clone()),
             Ask::Bring(ask) => self.bringing.ask(*ask),
-            Ask::Memory(ask) => self.memory.ask(*ask),
+            Ask::Memory(ask) => self.memory.ask(ask.clone()),
             Ask::CheckUpdates => {
                 let (tx, rx) = oneshot::channel();
                 self.check

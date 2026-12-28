@@ -41,6 +41,11 @@ fn flags() -> impl Iterator<Item = std::ffi::OsString> {
 }
 
 fn main() -> Result<()> {
+    // Started once more to look at a picture, it does that and nothing else.
+    if zephium_system::helper::run_if_asked() {
+        return Ok(());
+    }
+    zephium_system::helper::use_helper();
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == zephium_host::cards::PREPARE_BLOCKER)
@@ -126,13 +131,15 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let measuring = cfg!(feature = "measure") && flags().any(|a| a == "--measure");
+    let unseen = windows::walking();
     let background = measuring && flags().any(|a| a == "--measure-background");
     let temporary = checking
         || measuring
-        || flags()
-            .any(|arg| arg == "--temporary" || (cfg!(debug_assertions) && arg == "--agent-replay"));
+        || flags().any(|arg| {
+            arg == "--temporary" || unseen || (cfg!(debug_assertions) && arg == "--agent-replay")
+        });
     let Some(Instance {
-        profile: dir,
+        profile: mut dir,
         temp,
         requests,
         send,
@@ -143,7 +150,56 @@ fn main() -> Result<()> {
     else {
         return Ok(());
     };
+    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    if checking && check && std::env::var("ZEPHIUM_CHECK_REOPEN").as_deref() == Ok("second") {
+        // Check before opening even the first database. The old owner
+        // removes its marker only after closing the store and all writers.
+        for entry in std::fs::read_dir(&root)? {
+            anyhow::ensure!(
+                !entry?
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".session-"),
+                "previous session still open"
+            );
+        }
+        println!("PASS previous session closed");
+    }
+    // The instance owns the profile now. No window or page may precede
+    // recovery, including the opening frame of a temporary launch.
+    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    if checking && std::env::var("ZEPHIUM_CHECK_PART").as_deref() == Ok("erase") {
+        anyhow::ensure!(check && zephium_page_surface::erasure_check::arm());
+    }
+    let storage = zephium_host::cards::EngineStorage::prepare(root.join("web-content"))
+        .map_err(|_| anyhow::anyhow!("Could not secure private storage"))?;
+    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    if checking
+        && check
+        && let Ok(old) = std::env::var("ZEPHIUM_CHECK_LEFTOVER")
+    {
+        let id = zephium_core::ids::ProfileId::parse(&old)
+            .ok_or_else(|| anyhow::anyhow!("invalid check generation"))?;
+        let previous = storage.private_root().with_file_name(id.to_string());
+        anyhow::ensure!(previous != storage.private_root());
+        if previous.try_exists()? {
+            println!("PASS leftover retained before first window");
+        } else {
+            println!("PASS leftover erased before first window");
+        }
+    }
     let update_root = (!temporary && !cfg!(debug_assertions) && bundled()).then(|| root.clone());
+    let clipboard = windows::Kept::of(
+        update_root.clone().filter(|_| zephium_system::signed()),
+        flags(),
+    );
+    let (waiting, wait) = async_channel::bounded(1);
+    let (retry, again) = async_channel::bounded(1);
+    if update_root.is_some() {
+        dir.guard_upgrade(send.clone(), waiting, again);
+    } else {
+        drop(waiting);
+    }
     let (layout, initial) = tokio::sync::oneshot::channel();
     let fresh = temp.is_some() && !measuring;
     let startup = runtime.spawn(async move {
@@ -162,6 +218,20 @@ fn main() -> Result<()> {
         #[cfg(feature = "measure")]
         println!("MEASURE directory");
         let mut profile = Profile::prepare_for_shell(dir, layout).await?;
+        // The first download list is requested while mounting the shell.
+        // Name the isolated fixture before that read, including on restart.
+        #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+        if checking && std::env::var_os("ZEPHIUM_CHECK_REOPEN").is_some() {
+            anyhow::ensure!(
+                check
+                    && profile.temporary()
+                    && std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("quit")
+                    && zephium_page_surface::check_fixture(
+                        profile.id(),
+                        std::env::var("ZEPHIUM_CHECK_PORT")?.parse()?,
+                    )
+            );
+        }
         #[cfg(all(debug_assertions, feature = "check-app"))]
         if (checking
             && matches!(
@@ -194,6 +264,7 @@ fn main() -> Result<()> {
         product.launching = !interrupted;
         product.restore = first.as_ref().map(|v| v.front);
         Ok::<_, anyhow::Error>(Startup {
+            storage,
             saved,
             requests,
             updates,
@@ -204,6 +275,7 @@ fn main() -> Result<()> {
             interrupted,
             profile,
             temp,
+            clipboard,
             product,
             writer,
         })
@@ -212,7 +284,15 @@ fn main() -> Result<()> {
     let application = gpui_platform::application().with_assets(zephium_ui::Assets);
     let links = send.clone();
     application.on_open_urls(move |urls| {
-        let _ = links.try_send(zephium_host::launch::open(urls));
+        let request = zephium_host::launch::open(urls);
+        #[cfg(target_os = "macos")]
+        let request = match (request, link_sender()) {
+            (Request::Show(v), Some(app)) if !v.is_empty() => Request::FromApp(v, app),
+            (other, _) => other,
+        };
+        if links.try_send(request).is_err() {
+            eprintln!("Couldn’t accept more links.")
+        }
     });
     let reopen = send.clone();
     application.on_reopen(move |_| {
@@ -220,13 +300,15 @@ fn main() -> Result<()> {
     });
     application.run(move |cx| {
         #[cfg(windows)]
-        cx.set_app_identity(zephium_host::launch::identifier(), "Zephium");
+        cx.set_app_identity(zephium_host::launch::bundle_identifier(), "Zephium");
         #[cfg(feature = "measure")]
         println!("MEASURE launched");
         gpui_component::init(cx);
         let appearance = appearance(cx.window_appearance());
         zephium_ui::theme::install(appearance, cx);
         zephium_shell::system::watch(cx);
+        let (decimal, group) = zephium_system::figures();
+        zephium_search::write_figures_as(decimal, group);
         zephium_shell::bind_keys(cx);
         #[cfg(target_os = "macos")]
         zephium_shell::install_menus(cx);
@@ -238,7 +320,7 @@ fn main() -> Result<()> {
                 initial.await.unwrap_or_default()
             };
             let options = cx.update(|cx| {
-                let mut options = windows::options(frame.as_ref(), None, &[], probe, cx);
+                let mut options = windows::options(frame.as_ref(), None, &[], probe || unseen, cx);
                 options.focus &= !background;
                 options
             });
@@ -254,17 +336,34 @@ fn main() -> Result<()> {
                         window.on_next_frame(|_, _| println!("MEASURE frame"));
                         window.refresh();
                     });
-                    cx.new(|_| Opening)
+                    cx.new(|_| Opening::default())
                 })
                 .await;
             let Ok(handle) = handle else {
                 eprintln!("Cannot open the window");
                 std::process::exit(1)
             };
-            if !probe && !background {
+            #[cfg(feature = "measure")]
+            if unseen {
+                zephium_shell::launcher::Panel::lay_unseen(handle.into(), cx);
+            }
+            if !probe && !background && !unseen {
                 cx.update(|cx| cx.activate(true));
                 #[cfg(windows)]
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
+            if let Ok(message) = wait.recv().await
+                && !retry.is_closed()
+            {
+                let _ = handle.update(cx, |opening, _, cx| {
+                    opening.0 = Some((message, retry.clone()));
+                    cx.notify();
+                });
+                retry.closed().await;
+                let _ = handle.update(cx, |opening, _, cx| {
+                    opening.0 = None;
+                    cx.notify();
+                });
             }
             let Ok(Ok(start)) = startup.await else {
                 eprintln!("Could not open the Zephium profile");
@@ -292,11 +391,31 @@ fn appearance(a: WindowAppearance) -> Appearance {
     }
 }
 
-struct Opening;
+#[derive(Default)]
+struct Opening(Option<(&'static str, async_channel::Sender<()>)>);
 impl Render for Opening {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use zephium_ui::{
+            parts::{Button, ButtonKind},
+            tokens::space,
+        };
         let p = cx.look().palette;
+        let buttons = self.0.clone().map(|(_, retry)| {
+            gpui::div()
+                .flex()
+                .gap(space::s8())
+                .child(Button::new("upgrade-quit", "Quit").on_press(|_, cx| cx.quit()))
+                .child(
+                    Button::new("upgrade-retry", "Try again")
+                        .kind(ButtonKind::Main)
+                        .on_press(move |_, _| {
+                            let _ = retry.try_send(());
+                        }),
+                )
+        });
         gpui::div()
+            .flex_col()
+            .gap(space::s16())
             .size_full()
             .flex()
             .items_center()
@@ -305,11 +424,17 @@ impl Render for Opening {
             .font_family(text::family())
             .text_step(text::BODY)
             .text_color(p.text.secondary)
-            .child("Opening your workspace…")
+            .child(
+                self.0
+                    .as_ref()
+                    .map_or("Opening your workspace…", |(message, _)| *message),
+            )
+            .children(buttons)
     }
 }
 
 struct Startup {
+    storage: zephium_host::cards::EngineStorage,
     saved: Vec<SavedWindow>,
     requests: async_channel::Receiver<Request>,
     updates: Option<zephium_host::updates::Session>,
@@ -319,6 +444,7 @@ struct Startup {
     interrupted: bool,
     profile: Profile,
     temp: Option<tempfile::TempDir>,
+    clipboard: windows::Kept,
     product: Product,
     writer: Writer,
 }
@@ -403,6 +529,9 @@ impl App {
                     s.interrupted(cx);
                 }
                 s.set_look(look, cx);
+                if let Some(message) = core.profile().take_site_data_notice() {
+                    s.window_failed(message, cx);
+                }
             });
             if let Some(outside) = core.outside() {
                 shell.update(cx, |s, cx| s.connect_outside(outside, cx));
@@ -447,11 +576,13 @@ impl App {
             });
             let close = desktop.clone();
             window.on_window_should_close(cx, move |_window, cx| {
-                #[cfg(target_os = "macos")]
-                zephium_host::extensions::extension_window(_window, false);
-                close.close(id, cx);
-                #[cfg(target_os = "macos")]
-                host::platform::hide_on_close(_window);
+                if close.request_close(id, cx) {
+                    #[cfg(target_os = "macos")]
+                    {
+                        zephium_host::extensions::extension_window(_window, false);
+                        host::platform::hide_on_close(_window);
+                    }
+                }
                 false
             });
             let bounds = cx
@@ -501,6 +632,7 @@ impl App {
     fn sync_front(&mut self, desktop: &Desktop, window: &mut Window, cx: &mut Context<Self>) {
         let front = window.is_window_active() && window.is_visible();
         self.host.borrow_mut().set_active(front);
+        desktop.moved_front(window.window_handle(), cx);
         if front {
             #[cfg(target_os = "macos")]
             zephium_host::extensions::extension_window(window, true);
@@ -607,6 +739,8 @@ impl App {
         window.refresh();
         #[cfg(feature = "measure")]
         self.measure(window, cx);
+        #[cfg(windows)]
+        Desktop::launcher_after_ready(window, cx);
         #[cfg(debug_assertions)]
         self.try_replay(window, cx);
     }
@@ -632,11 +766,15 @@ impl App {
             Event::Expire => {
                 self.shell.update(cx, |s, cx| s.expire_outside(cx));
                 self.host.borrow_mut().core.expire();
+                self.host.borrow_mut().rest_documents(false);
                 return;
             }
             Event::Pressure(level) => {
                 self.host.borrow_mut().save_positions();
                 self.host.borrow_mut().core.pressure(level);
+                if level != zephium_core::ports::engine::MemoryPressure::Normal {
+                    self.host.borrow_mut().rest_documents(true);
+                }
                 return;
             }
             Event::Downloads(_, update) => {
@@ -678,6 +816,9 @@ impl App {
     }
 
     fn deliver(&mut self, events: Vec<PageEvent>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.live {
+            return;
+        }
         if self.shell.read(cx).has_page_notices() {
             self.shell.update(cx, |s, cx| s.prune_notices(cx));
         }
@@ -695,7 +836,35 @@ impl Render for App {
 
 gpui::actions!(application, [ShowWindow, MakeDefault, ShowLogs]);
 
+#[cfg(target_os = "macos")]
+fn link_sender() -> Option<zephium_host::profiles::LinkSource> {
+    use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
+    let event =
+        objc2_foundation::NSAppleEventManager::sharedAppleEventManager().currentAppleEvent()?;
+    // SAFETY: public NSAppleEventDescriptor selectors. AEEventID and
+    // AEKeyword are UInt32. keySenderPIDAttr is a read-only event attribute.
+    let sender: Option<objc2::rc::Retained<objc2_foundation::NSAppleEventDescriptor>> = unsafe {
+        let kind: u32 = objc2::msg_send![&*event, eventID];
+        if kind != u32::from_be_bytes(*b"GURL") {
+            return None;
+        }
+        objc2::msg_send![&*event,attributeDescriptorForKeyword:u32::from_be_bytes(*b"spid")]
+    };
+    let pid = sender?.int32Value();
+    if pid <= 0 || pid as u32 == std::process::id() {
+        return None;
+    }
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+    if app.activationPolicy() != NSApplicationActivationPolicy::Regular {
+        return None;
+    }
+    let bundle = app.bundleIdentifier()?.to_string();
+    let name = app.localizedName()?.to_string();
+    Some(zephium_host::profiles::LinkSource::App { bundle, name })
+}
+
 fn install_actions(cx: &mut gpui::App, send: async_channel::Sender<Request>, temporary: bool) {
+    Shell::install_links(send.clone(), cx);
     use gpui::MenuItem;
     use zephium_shell::actions::{
         CloseProfile, CloseWindow, NewWindow, OpenProfile, PrivateWindow, ProfileWindow,
@@ -806,7 +975,7 @@ fn bundled() -> bool {
     #[cfg(target_os = "macos")]
     return objc2_foundation::NSBundle::mainBundle()
         .bundleIdentifier()
-        .is_some_and(|s| s.to_string() == zephium_host::launch::identifier());
+        .is_some_and(|s| s.to_string() == zephium_host::launch::bundle_identifier());
     #[cfg(windows)]
     return std::env::current_exe()
         .is_ok_and(|exe| exe.with_file_name("zephium.identity").is_file());

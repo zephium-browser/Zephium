@@ -39,6 +39,8 @@ pub(in crate::shell) struct Row {
     pub time: i64,
     /// The marks of the first sites it found.
     pub marks: Vec<Arc<RenderImage>>,
+    /// The way to do it, where that was asked for.
+    pub(super) how: super::steps::How,
 }
 
 fn now() -> i64 {
@@ -89,6 +91,7 @@ impl Row {
             search,
             subject: None,
             marks: Vec::new(),
+            how: Default::default(),
         }
     }
 

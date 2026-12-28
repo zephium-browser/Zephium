@@ -8,7 +8,10 @@ mod field;
 pub mod formula;
 pub mod hours;
 mod instant;
-pub use instant::{answer_at, currency_query, instant, InstantAnswer, Quick, Rates};
+pub use instant::{
+    answer_at, currency_query, instant, is_sum, money, neighbours, write_figures_as, InstantAnswer,
+    Quick, Rates,
+};
 mod catalog;
 mod person;
 mod pictures;
@@ -53,6 +56,9 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// How something is done, as a page tells it.
+pub use zephium_map::doc::steps;
 
 /// Plain title for pages read through any transport.
 pub use zephium_public_fetch::page_title;
