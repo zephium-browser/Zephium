@@ -83,11 +83,19 @@ impl Walk<'_> {
             .at(0)
             .update(|s, w, cx| s.editing_find("Wherezx", w, cx))?);
         self.at(0).press_page(page, super::two::WORDS).await?;
-        self.pause(100).await;
-        ensure!(self.at(0).update(|s, w, cx| {
-            let pages = s.pages.borrow();
-            pages.has_keyboard(page, w, cx) && pages.native_keyboard(page)
-        })?);
+        // The page reports its keyboard after the press, not with it.
+        let mut entered = false;
+        for _ in 0..40 {
+            self.pause(50).await;
+            entered = self.at(0).update(|s, w, cx| {
+                let pages = s.pages.borrow();
+                pages.has_keyboard(page, w, cx) && pages.native_keyboard(page)
+            })?;
+            if entered {
+                break;
+            }
+        }
+        ensure!(entered, "a press did not give the page the keyboard");
         self.at(0).key("escape")?;
         ensure!(
             self.at(0)
