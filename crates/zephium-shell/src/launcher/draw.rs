@@ -643,8 +643,8 @@ impl Launcher {
                 keys: "Esc".into(),
                 press: self.press(cx, |this, window, cx| this.go_back(window, cx)),
             };
-            let more = || self.files_of().and_then(|_| self.more_deed(cx));
-            let right = self.told(cx).or_else(more);
+            let right = self.told(cx);
+            let right = right.or_else(|| self.files_of().and_then(|_| self.more_deed(cx)));
             return foot(vec![back.into_any_element()], right, cx);
         }
         if self.copied.level.is_some() {
