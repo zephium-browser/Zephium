@@ -387,6 +387,52 @@ fn git(root: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn copy_preserves_staged_and_working_bytes_before_the_first_commit() {
+    if crate::changes::repository::git::program().is_err() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap().join("Ångström project");
+    let shelf = Shelf::open(&root.join("profile")).unwrap();
+    for (value, staged) in [("true", "staged\n"), ("false", "staged\r\n")] {
+        // Populate a normal repository independently of the private command
+        // and its attributes. Override the runner's command-line default.
+        let folder = root.join(value);
+        fs::create_dir(&folder).unwrap();
+        git(&folder, &["init", "--quiet", "--template="]);
+        let config = format!("[core]\nautocrlf = {value}\n[private]\ntoken = local-only\n");
+        fs::write(folder.join(".git/config"), &config).unwrap();
+        let file = folder.join("notes");
+        fs::write(&file, b"staged\r\n").unwrap();
+        git(
+            &folder,
+            &[
+                "-c",
+                &format!("core.autocrlf={value}"),
+                "add",
+                "--",
+                "notes",
+            ],
+        );
+        let index = fs::read(folder.join(".git/index")).unwrap();
+        fs::write(&file, b"working\r\n").unwrap();
+        shelf.make(value, &folder, |_| true).unwrap();
+        let work = shelf.work(value).unwrap();
+        assert_eq!(git(&work, &["show", ":notes"]), staged);
+        assert_eq!(fs::read(work.join("notes")).unwrap(), b"working\r\n");
+        assert!(!fs::read_to_string(work.join(".git/config"))
+            .unwrap()
+            .contains("local-only"));
+        assert_eq!(fs::read(folder.join(".git/index")).unwrap(), index);
+        assert_eq!(
+            fs::read_to_string(folder.join(".git/config")).unwrap(),
+            config
+        );
+        assert_eq!(fs::read(&file).unwrap(), b"working\r\n");
+    }
+}
+
+#[test]
 fn linked_history_is_independent_and_has_no_local_secrets() {
     let (temp, shelf, folder) = project();
     if !repository::test_repository(&folder) {
