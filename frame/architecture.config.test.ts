@@ -7,7 +7,10 @@ async function violations(filePath: string, code: string) {
   return result?.messages.map((message) => message.ruleId) ?? [];
 }
 
-describe("frontend architecture enforcement", () => {
+// The first lint loads the Svelte and TypeScript parsers and builds the program,
+// which takes 5 to 9 seconds on a Windows laptop, longer than the default
+// timeout. Later lints reuse it and take milliseconds.
+describe("frontend architecture enforcement", { timeout: 30_000 }, () => {
   it("rejects upward imports and cross-feature dependencies through aliases", async () => {
     expect(
       await violations(
