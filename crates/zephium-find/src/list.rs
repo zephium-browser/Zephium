@@ -28,6 +28,8 @@ pub enum What {
     Note(ResourceId),
     Task(ResourceId),
     Workflow(ResourceId),
+    /// Work of an agent, and what came of it.
+    Run(ResourceId),
     Command(&'static str),
     /// A command that is on or off, put the way the words say.
     Turn(&'static str, bool),
@@ -42,6 +44,7 @@ pub enum What {
     Answer(Box<Quick>),
     Focus(u16),
     NewTask(String),
+    NewNote(String),
     /// Words that were typed before, to type them again.
     Again(String),
 }
@@ -66,7 +69,9 @@ impl What {
             | Self::Answer(_)
             | Self::Focus(_)
             | Self::Again(_)
-            | Self::NewTask(_) => return None,
+            | Self::NewTask(_)
+            | Self::NewNote(_)
+            | Self::Run(_) => return None,
         })
     }
     pub(crate) fn is_key(&self, key: &str) -> bool {

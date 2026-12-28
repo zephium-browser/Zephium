@@ -116,7 +116,7 @@ fn apart(name: &str) -> String {
     out
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Named(pub Vec<Thing>);
 
 impl Named {

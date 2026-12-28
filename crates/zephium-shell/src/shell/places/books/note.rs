@@ -21,10 +21,10 @@ pub(crate) struct Note {
     pub(super) error: Option<&'static str>,
 }
 
-pub(crate) type Kept = BoxFuture<'static, Result<Reply, p::Error>>;
+pub type Kept = BoxFuture<'static, Result<Reply, p::Error>>;
 
 /// What the person wrote and nothing has kept yet.
-pub(crate) struct Unsaved {
+pub struct Unsaved {
     pub previous: BoxFuture<'static, Option<NoteSummary>>,
     pub dirty: bool,
     pub body: Rope,
@@ -53,6 +53,10 @@ pub(crate) trait Desk: Sized + 'static {
     /// After trouble with something else than keeping it.
     fn try_again(&mut self, w: &mut Window, cx: &mut Context<Self>);
     fn say(&mut self, words: &'static str, cx: &mut Context<Self>);
+    /// How much room to press on there is below the last line.
+    fn room_below(&self) -> gpui::Pixels {
+        zephium_ui::tokens::size::menu_wide()
+    }
     fn still(&self) -> bool;
     fn day(&self) -> zephium_core::tasks::Date;
     fn room(&self) -> Option<p::WorkspaceId>;
@@ -191,7 +195,8 @@ impl Document {
         value: &str,
         typing: bool,
     ) -> bool {
-        if self.body.len() - range.len() + value.len() > MAX_NOTE_BYTES || value.contains('\0') {
+        let long = self.body.len() - range.len() + value.len() > MAX_NOTE_BYTES;
+        if long || value.contains('\0') || !self.summary.editable {
             return false;
         }
         let now = std::time::Instant::now();
@@ -283,10 +288,6 @@ impl Note {
         ResourceId::parse(&self.doc.as_ref()?.summary.id)
     }
 
-    pub(crate) fn is_open(&self) -> bool {
-        self.doc.is_some()
-    }
-
     /// Whether the last words are not kept yet.
     pub(crate) fn owes(&self) -> bool {
         self.saving.is_some() || self.doc.as_ref().is_some_and(|d| d.dirty)
@@ -308,10 +309,33 @@ impl Note {
         self.doc.as_ref().map(|d| &d.summary)
     }
 
-    /// All of it, as its file has it.
-    pub(crate) fn body(&self) -> String {
-        let body = self.doc.as_ref().map(|d| d.body.to_string());
-        body.unwrap_or_default()
+    /// Where its links lead.
+    pub(crate) fn links(&self) -> Vec<String> {
+        let mut links = Vec::new();
+        let Some(d) = &self.doc else { return links };
+        for row in 0..d.body.lines_len() {
+            // A picture is a very long line and leads nowhere.
+            if d.body.line_len(row) > 4096 {
+                continue;
+            }
+            let line = d.line(row);
+            let parts = line.split(['(', '<']).skip(1);
+            let parts = parts.filter_map(|part| part.split([')', '>', ' ']).next());
+            let leads = |part: &&str| part.starts_with("page:") || part.starts_with("http");
+            links.extend(parts.filter(leads).map(str::to_owned));
+        }
+        links
+    }
+
+    /// Nobody has written in it yet since it was opened.
+    pub(crate) fn is_untouched(&self) -> bool {
+        let new = |d: &Document| d.input.is_none() && d.row == 0 && d.caret == 0;
+        self.doc.as_ref().is_none_or(new)
+    }
+
+    pub(crate) fn is_composing(&self, cx: &gpui::App) -> bool {
+        let field = self.doc.as_ref().and_then(|d| d.input.as_ref());
+        field.is_some_and(|(field, _)| field.read(cx).is_composing())
     }
 
     pub(crate) fn list(&self) -> Option<ListState> {
@@ -328,6 +352,27 @@ impl Note {
             doc: Some(Document::new(record)),
             ..Self::default()
         };
+    }
+
+    /// Words to read that are nobody's note. When they go on, what is read
+    /// stays where it is.
+    pub(crate) fn read(&mut self, words: &str) {
+        let fixed = |d: &&mut Document| !d.summary.editable;
+        if self.doc.as_mut().filter(fixed).is_none() {
+            self.blank();
+        }
+        let Some(d) = &mut self.doc else { return };
+        d.summary.editable = false;
+        let same = d.body.to_string();
+        let same = same.bytes().zip(words.bytes()).take_while(|(a, b)| a == b);
+        let mut from = same.count();
+        while !words.is_char_boundary(from) {
+            from -= 1;
+        }
+        if from < d.body.len() || from < words.len() {
+            d.put(from..d.body.len(), &words[from..]);
+            d.dirty = false;
+        }
     }
 
     /// The same note as it is now. Whether it had changed; what is written
@@ -364,13 +409,23 @@ impl Note {
 
     /// A new note that begins with this heading, the caret under it.
     pub(crate) fn begin(&mut self, heading: &str) {
+        let heading = heading.trim();
+        self.begin_with(&if heading.is_empty() {
+            String::new()
+        } else {
+            format!("# {heading}\n")
+        });
+    }
+
+    /// A new note with this in it, the caret behind it.
+    pub(crate) fn begin_with(&mut self, body: &str) {
         *self = Self::default();
         self.blank();
-        let heading = heading.trim();
-        if let Some(d) = self.doc.as_mut().filter(|_| !heading.is_empty()) {
-            d.change(0..0, &format!("# {heading}\n"), false);
+        if let Some(d) = self.doc.as_mut().filter(|_| !body.is_empty()) {
+            d.change(0..0, body, false);
             d.undo.clear();
-            (d.row, d.caret) = (1, 0);
+            d.row = d.body.lines_len() - 1;
+            d.caret = d.body.line_len(d.row);
         }
     }
 
@@ -456,8 +511,16 @@ pub(super) fn literal(line: &str) -> String {
     out
 }
 
+/// A mention of something, as it is offered.
+pub(crate) fn piece(label: &str, kind: &'static str, id: &str) -> Offer {
+    let title = literal(label);
+    let mark = if kind == "image" { "!" } else { "" };
+    let source = format!("{mark}[{title}]({kind}:{id}) ");
+    (label.to_owned(), kind, source)
+}
+
 /// What can be put in at the caret: its name, its kind and what is written.
-pub(super) type Offer = (String, &'static str, String);
+pub(crate) type Offer = (String, &'static str, String);
 
 /// Keeping the note, and what goes into it besides words.
 pub(crate) trait Keeps: Desk {
@@ -531,10 +594,20 @@ pub(crate) trait Keeps: Desk {
     }
 
     /// Puts the caret where it was when the note was put down.
-    fn go_on(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn go_on_at_caret(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = &self.note().doc else { return };
         let (row, cell, at) = (d.row, d.writing.cell.unwrap_or(0), d.caret);
         self.write_in(row, cell, at..at, false, w, cx)
+    }
+
+    /// Leaves the address of a link as it was. Whether one was being written.
+    fn leave_link(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let link = self.note_mut().doc.as_mut().and_then(|d| d.linking.take());
+        let Some((_, range, _)) = link else {
+            return false;
+        };
+        self.end_link(range, w, cx);
+        true
     }
 
     fn drop_line(&mut self, row: usize, cx: &mut Context<Self>) {

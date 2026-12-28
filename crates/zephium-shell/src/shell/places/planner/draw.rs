@@ -6,9 +6,9 @@ use super::lines::{day, works};
 use super::*;
 use crate::shell::{creature::at_work, menu::Subject, work};
 use gpui::{
-    canvas, div, prelude::FluentBuilder as _, Animation, AnimationExt as _, AnyElement, Bounds,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderImage, SharedString,
-    StatefulInteractiveElement, Styled,
+    canvas, div, prelude::FluentBuilder as _, Animation, AnimationExt as _, AnyElement, App,
+    Bounds, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderImage,
+    SharedString, StatefulInteractiveElement, Styled,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 use zephium_ui::{
@@ -60,8 +60,68 @@ fn icon(id: &'static str, sign: Sign, name: &'static str) -> Button {
     Button::icon(id, sign, name).kind(ButtonKind::Bare)
 }
 
+/// How much it matters and when it is, at the end of a line.
+pub(crate) fn say_known(
+    priority: Priority,
+    when: String,
+    late: bool,
+    cx: &App,
+) -> Option<gpui::Div> {
+    let level = menus::level(priority);
+    let look = cx.look();
+    (level > 0 || !when.is_empty()).then(|| {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::s8())
+            .step(text::small())
+            .figures()
+            .text_color(if late {
+                look.status.bad.text
+            } else {
+                look.ink.tertiary
+            })
+            .when(level > 0, |el| el.child(Weight::new(level).quiet(late)))
+            .when(!when.is_empty(), |el| el.child(when))
+    })
+}
+
+/// What was understood of a task as it was written, `without` where it names
+/// no day.
+pub(crate) fn understood(w: &super::super::Written, without: &str, today: Date) -> String {
+    let when = match (w.due, &w.time) {
+        (Some(due), Some(time)) => format!("{} {time}", say_day(due, today)),
+        (Some(due), None) => say_day(due, today),
+        (None, _) if w.later => "Someday".into(),
+        (None, _) => without.into(),
+    };
+    let mut read = vec![when];
+    read.extend(w.repeat.as_ref().map(words::say_repeat));
+    read.extend(w.duration.map(menus::say_minutes));
+    read.extend(w.deadline.map(|d| format!("by {}", say_day(d, today))));
+    read.join("  ·  ")
+}
+
+/// What else is known of it by itself.
+pub(crate) fn facts(t: &p::TaskSummary, today: Date) -> Vec<String> {
+    let open = !t.state.closed();
+    let mut words = Vec::new();
+    if t.steps.1 > 0 {
+        words.push(format!("{} of {}", t.steps.0, t.steps.1));
+    }
+    if let Some(m) = t.duration.filter(|_| open) {
+        words.push(menus::say_minutes(m));
+    }
+    if let Some(d) = t.deadline.filter(|_| open && t.due.is_some()) {
+        words.push(format!("by {}", say_day(d, today)));
+    }
+    words.extend(t.labels.iter().take(3).map(|l| format!("#{l}")));
+    words
+}
+
 /// How a task stands, the way it is about to be when it was just pressed.
-pub(super) fn stand(state: p::TaskState, ticking: bool) -> Stand {
+pub(crate) fn stand(state: p::TaskState, ticking: bool) -> Stand {
     use p::TaskState::*;
     match state {
         _ if ticking && state.closed() => Stand::Todo,
@@ -127,7 +187,7 @@ pub(in crate::shell) fn page_mark(
     picture: Option<Arc<RenderImage>>,
     site: &str,
     side: Pixels,
-    cx: &gpui::App,
+    cx: &App,
 ) -> AnyElement {
     let look = cx.look();
     if picture.is_none() && site.is_empty() {
@@ -844,16 +904,7 @@ impl Shell {
         if let Some(project) = project {
             words.push(project.title.clone());
         }
-        if t.steps.1 > 0 {
-            words.push(format!("{} of {}", t.steps.0, t.steps.1));
-        }
-        if let Some(m) = t.duration.filter(|_| !t.state.closed()) {
-            words.push(menus::say_minutes(m));
-        }
-        if let Some(d) = t.deadline.filter(|_| !t.state.closed() && t.due.is_some()) {
-            words.push(format!("by {}", say_day(d, today)));
-        }
-        words.extend(t.labels.iter().take(3).map(|l| format!("#{l}")));
+        words.extend(facts(t, today));
         if two_lines {
             // The rest shows when it is open.
             words.truncate(match (t.page.is_some(), short) {
@@ -886,33 +937,6 @@ impl Shell {
                 .when(!words.is_empty(), |el| {
                     el.child(div().min_w_0().one_line().child(words.join("  ·  ")))
                 })
-        })
-    }
-
-    /// How much it matters and when it is, at the end of a line.
-    fn say_known(
-        &self,
-        level: u8,
-        when: String,
-        late: bool,
-        cx: &Context<Self>,
-    ) -> Option<gpui::Div> {
-        let look = cx.look();
-        (level > 0 || !when.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::s8())
-                .step(text::small())
-                .figures()
-                .text_color(if late {
-                    look.status.bad.text
-                } else {
-                    look.ink.tertiary
-                })
-                .when(level > 0, |el| el.child(Weight::new(level).quiet(late)))
-                .when(!when.is_empty(), |el| el.child(when))
         })
     }
 
@@ -988,10 +1012,10 @@ impl Shell {
         let facts = self
             .say_facts(t, two_lines, !when.is_empty(), cx)
             .filter(|_| !two_lines || doing.is_none());
-        let level = if over { 0 } else { menus::level(t.priority) };
+        let priority = if over { Default::default() } else { t.priority };
         // The name has its line to itself where there is another one.
         let below = two_lines && (doing.is_some() || facts.is_some());
-        let mut known = self.say_known(level, when, late, cx);
+        let mut known = say_known(priority, when, late, cx);
         let words = if two_lines {
             let second = below.then(|| {
                 div()
@@ -1265,14 +1289,14 @@ impl Shell {
         let mark = stand(t.state, false);
         let (when, late) = self.say_when(t);
         let closed = t.state.closed();
-        let level = if closed { 0 } else { menus::level(t.priority) };
+        let priority = if closed { Priority::None } else { t.priority };
         let doing = self.say_doing(t, true, cx);
         let facts = self
             .say_facts(t, true, !when.is_empty(), cx)
             .filter(|_| doing.is_none());
         // One line says it all; an icon never stands on a line of its own.
         let foot = !when.is_empty() || facts.is_some() || doing.is_some();
-        let mut known = self.say_known(level, when, late, cx);
+        let mut known = say_known(priority, when, late, cx);
         let foot = foot.then(|| {
             div()
                 .flex()
@@ -1378,28 +1402,19 @@ impl Shell {
             && let Some(w) = &self.places.hands.tasks.written
         {
             any = true;
-            let when = match (w.due, &w.time) {
-                (Some(due), Some(time)) => format!("{} {time}", say_day(due, today)),
-                (Some(due), None) => say_day(due, today),
-                (None, _) if w.later => "Someday".into(),
-                (None, _) if agent => "Now".into(),
-                (None, _) => match plan.list {
-                    List::Today => "Today",
-                    List::Upcoming => "Tomorrow",
-                    _ => "Any day",
-                }
-                .into(),
+            let without = match plan.list {
+                _ if agent => "Now",
+                List::Today => "Today",
+                List::Upcoming => "Tomorrow",
+                _ => "Any day",
             };
-            let mut read = vec![when];
-            read.extend(w.repeat.as_ref().map(words::say_repeat));
-            read.extend(w.duration.map(menus::say_minutes));
-            read.extend(w.deadline.map(|d| format!("by {}", say_day(d, today))));
+            let read = understood(w, without, today);
             // Where there is little room it stands above what can be pressed.
             let words = div()
                 .map(|el| if narrow { el.w_full() } else { el.flex_1() })
                 .min_w_0()
                 .one_line()
-                .child(read.join("  ·  "));
+                .child(read);
             let gives = (agent || self.others_help()).then(|| {
                 Button::new("to-agent", "Give to agent")
                     .sign(Sign::Agent)

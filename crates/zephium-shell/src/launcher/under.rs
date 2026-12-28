@@ -30,7 +30,7 @@ impl Launcher {
     /// The list is short, and its first row is something that was found.
     pub(super) fn is_few(&self) -> bool {
         self.with.is_none()
-            && self.copied.level.is_none()
+            && !self.is_turned()
             && (1..=FEW).contains(&self.rows.len())
             && self.rows.iter().any(|row| self.has_more(row))
     }

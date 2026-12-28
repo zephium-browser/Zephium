@@ -36,7 +36,7 @@ impl Doer {
         }
     }
     /// Who made it, where that is known.
-    fn maker(&self) -> Option<Maker> {
+    pub(super) fn maker(&self) -> Option<Maker> {
         let Self::Agent(name) = self else {
             return None;
         };
@@ -77,7 +77,7 @@ impl At {
             WorkState::Failed => Self::Failed,
         }
     }
-    fn run(self) -> RunState {
+    pub(super) fn run(self) -> RunState {
         match self {
             Self::Planned => RunState::Starting,
             Self::Working => RunState::Working(Turning::Going),

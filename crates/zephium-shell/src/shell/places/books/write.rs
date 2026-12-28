@@ -236,7 +236,7 @@ pub(crate) trait Writes: Desk {
     ) {
         let Some(d) = self.doc() else { return };
         let last = d.body.lines_len();
-        if row >= last {
+        if row >= last || !d.summary.editable {
             return;
         }
         // What has no words of its own is written beside.

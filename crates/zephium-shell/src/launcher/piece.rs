@@ -214,6 +214,7 @@ impl Launcher {
                     mark: self.piece_mark(id, size::control_s(), cx),
                     end,
                     chosen: self.at == At::Row(i),
+                    over: false,
                 })
                 .id(("copied-row", i))
                 .on_mouse_down(gpui::MouseButton::Right, move |_, w, cx| more(w, cx))

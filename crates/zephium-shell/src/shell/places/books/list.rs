@@ -112,10 +112,12 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.leave_link(w, cx) {
+            cx.notify();
+            return true;
+        }
         let b = &mut self.places.books;
-        if let Some((_, range, _)) = b.note.doc.as_mut().and_then(|d| d.linking.take()) {
-            self.end_link(range, w, cx);
-        } else if b.folder.is_some() {
+        if b.folder.is_some() {
             b.end_folder(&mut self.places.hands.notes.line);
             self.focus_at(At::Notes, w, cx);
         } else if b.trash || b.mentions.is_some() || b.narrow && !b.lists() {

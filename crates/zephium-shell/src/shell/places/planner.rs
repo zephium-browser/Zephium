@@ -22,6 +22,8 @@ pub(in crate::shell) mod who;
 
 pub(super) use calendar::{hour_from_now, now};
 pub(super) use draw::page_mark;
+pub(crate) use draw::{facts, say_known, stand, understood};
+pub(crate) use lines::{day, Group as Days};
 use lines::{Group, Line};
 pub(in crate::shell) use menus::TaskMenu;
 pub(super) use menus::{planner_month, week_letters};

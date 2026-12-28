@@ -19,7 +19,7 @@ impl Launcher {
     }
 
     fn in_front(&self, cx: &Context<Self>) -> SharedString {
-        if self.pastes.is_some() {
+        if self.pastes.is_some() || self.notes.is_wide() {
             return SharedString::default();
         }
         if let Some(none) = self.none_fits(cx) {
@@ -55,6 +55,8 @@ impl Launcher {
                 Some("Nothing yet. What you copy from now on is here.")
             }
             Some(_) => Some("Nothing you copied fits."),
+            None if self.notes.is_open() => Some("No notes yet. Type how the first one begins."),
+            None if self.tasks.is_open() => Some("Nothing is open. Type what is to be done."),
             None => words.then_some("Nothing fits these words."),
         }
     }

@@ -8,12 +8,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use futures_util::future::BoxFuture;
 use gpui::{
     point, px, size, AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, DisplayId, Pixels,
     Subscription, WeakEntity, Window, WindowBounds, WindowKind, WindowOptions,
 };
 use gpui_component::Root;
 use zephium_system::Front;
+use zephium_ui::parts::inline::Rope;
 use zephium_ui::tokens::{size as sizes, ActiveLook as _};
 
 use super::{Around, Asked, Computer, Launcher};
@@ -119,6 +121,18 @@ impl Panel {
         if turned != Some(true) {
             self.close(true, cx);
         }
+    }
+
+    /// Everything stops now. What was written here and isn't kept yet comes
+    /// back, each as a wait that ends in the words when they couldn't be kept.
+    pub fn finish(&self, cx: &mut App) -> Vec<BoxFuture<'static, Option<Rope>>> {
+        let shown = self.0.shown.borrow();
+        let launcher = shown.as_ref().map(|s| s.launcher.clone());
+        drop(shown);
+        if let Some(launcher) = launcher.filter(|_| !self.0.around.private()) {
+            let _ = launcher.update(cx, |launcher, cx| launcher.put_away(false, cx));
+        }
+        self.0.computer.owed()
     }
 
     /// The person's things were read again.
@@ -262,7 +276,7 @@ impl Panel {
         };
         self.private_clipboard(false, cx);
         if !self.0.around.private() {
-            let _ = shown.launcher.update(cx, |launcher, _| launcher.leave());
+            let _ = shown.launcher.update(cx, |launcher, cx| launcher.leave(cx));
         }
         if back {
             shown.front.give_back();

@@ -6,7 +6,7 @@
 //!
 //! With `clips` it is about a clipboard history as full as it gets instead,
 //! and with `windowless` that without any window. `windowless ten` copies ten
-//! large pictures instead.
+//! large pictures instead, and `windowless own` is about notes and tasks.
 //!
 //! `app` has another window open before, as in Zephium itself. Without it the
 //! launcher is the first thing the process ever draws.

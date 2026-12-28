@@ -11,10 +11,14 @@ mod front;
 mod hands;
 mod icons;
 mod key;
+mod leaf;
+mod notes;
 mod panel;
 #[cfg(test)]
 mod pictures;
 mod piece;
+mod talk;
+mod tasks;
 #[cfg(test)]
 mod tests;
 mod under;
@@ -26,16 +30,20 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use futures_util::future::BoxFuture;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, RenderImage, ScrollHandle, SharedString,
     Subscription, Task, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
+use zephium_core::notes::NoteSummary;
+use zephium_core::product::{CardId, ProfileId, ResourceId, Task as Todo, TaskChange};
 use zephium_find::doing::Doing;
 use zephium_find::everywhere::APP;
 use zephium_find::words::Reader;
 use zephium_find::{habits::Moment, Found, Named, Sources, Thing, What};
 use zephium_host::memory::Mind;
+use zephium_host::product::Book;
 use zephium_host::spot::Spot;
 use zephium_search::Quick;
 use zephium_system::Apps;
@@ -57,6 +65,10 @@ pub(crate) use piece::{said_days, said_size};
 #[cfg(test)]
 pub(crate) use tests::made_panel;
 
+pub use crate::shell::creature::leads;
+pub use crate::shell::places::books::{Kept, Unsaved};
+pub use tasks::summary;
+
 /// How long it says that something was done.
 const SAID: std::time::Duration = std::time::Duration::from_millis(900);
 /// The most that is offered before anything is typed.
@@ -74,6 +86,25 @@ pub trait Around {
     /// Reads the person's things again. What was known serves until then.
     fn refresh(&self, cx: &App);
     fn reader(&self) -> Option<Rc<Reader>>;
+    /// Whose things these are.
+    fn whose(&self) -> Option<ProfileId>;
+    /// Asks the notes for something, or to keep what was written.
+    fn book(&self, call: Book) -> Kept;
+    /// Keeps what was written last, when nobody is there to see to it.
+    fn keep_note(&self, left: Unsaved) -> BoxFuture<'static, Option<NoteSummary>>;
+    fn add_task(&self, task: Todo, cx: &mut App) -> Task<bool>;
+    fn change_task(&self, task: ResourceId, change: TaskChange, cx: &mut App) -> Task<bool>;
+    /// What agents do for the person, and what they are done with.
+    fn works(&self, cx: &App) -> Vec<Work>;
+    /// Asks an agent, and answers with the run it became. Nothing where only
+    /// a window can.
+    fn ask(&self, words: &str, cx: &mut App) -> Option<Task<Option<ResourceId>>>;
+    /// How far that run is. Nothing for one that isn't known here.
+    fn told(&self, run: ResourceId, cx: &App) -> Option<Told>;
+    /// Calls whenever something may have changed in what agents do.
+    fn hear(&self, news: Box<dyn Fn(&mut App)>, cx: &mut App) -> Option<Subscription>;
+    /// A page on a workspace, as it is known.
+    fn page(&self, card: CardId, cx: &App) -> Option<Found>;
     /// The name of a workspace that is there.
     fn room(&self, id: zephium_core::product::WorkspaceId) -> Option<String>;
     /// How what a command can change stands now.
@@ -118,6 +149,35 @@ pub struct Question {
     pub about: SharedString,
     /// The last one is the plain next step.
     pub answers: Vec<(SharedString, ButtonKind)>,
+}
+
+/// Something an agent does or did for the person.
+#[derive(Clone)]
+pub struct Work {
+    pub run: ResourceId,
+    pub title: SharedString,
+    /// What it does, or what came of it.
+    pub line: SharedString,
+    pub lead: Lead,
+    pub going: bool,
+}
+
+impl PartialEq for Work {
+    fn eq(&self, other: &Self) -> bool {
+        let of = |work: &Self| (work.run, work.going);
+        of(self) == of(other) && self.title == other.title && self.line == other.line
+    }
+}
+
+/// What an agent answered, as far as it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Told {
+    pub words: String,
+    /// What it does now, waits for or failed at.
+    pub line: SharedString,
+    pub going: bool,
+    /// The pages it read for it.
+    pub pages: Vec<Found>,
 }
 
 /// What Zephium does for the launcher.
@@ -181,6 +241,9 @@ pub struct Computer {
     named: RefCell<Arc<Named>>,
     /// The icons of what is offered first, so it opens with them.
     icons: RefCell<icons::Kept>,
+    /// The note they wrote in last, and words that aren't kept yet.
+    left: RefCell<Option<notes::Left>>,
+    owed: RefCell<Vec<notes::Owed>>,
     /// The apps that run, the one in front first.
     running: fn() -> Vec<String>,
     look: Look,
@@ -196,6 +259,8 @@ impl Computer {
             installed: RefCell::default(),
             named: RefCell::default(),
             icons: RefCell::default(),
+            left: RefCell::default(),
+            owed: RefCell::default(),
             running,
             look,
         }
@@ -239,6 +304,8 @@ enum At {
     Answer(usize),
     /// What was just copied, and then what is likely done with it.
     Just(usize),
+    /// Work of an agent, or the note one wrote in last.
+    Ongoing(usize),
     /// One of what is likely wanted now.
     Likely(usize),
     /// A task that is due.
@@ -297,6 +364,18 @@ pub struct Launcher {
     /// What the list is about, when it is about one thing.
     with: Option<with::With>,
     copied: copied::Copied,
+    notes: notes::Notes,
+    tasks: tasks::Tasks,
+    /// An agent's answer is read.
+    talk: Option<talk::Talk>,
+    works: Vec<Work>,
+    /// What goes on, before anything is typed: those, and the note one wrote
+    /// in last.
+    ongoing: Vec<Found>,
+    /// The person's things were changed here and not read again since.
+    stale: bool,
+    /// Nothing may move.
+    still: bool,
     /// The person is asked whether Zephium may paste for them.
     pastes: Option<copied::Pastes>,
     /// The part of history that was just cleared, by its command.
@@ -345,7 +424,12 @@ impl Launcher {
                 cx.stop_propagation();
             }
         });
-        let subs = vec![cx.subscribe_in(&input, window, Self::input_event), keys];
+        let mut subs = vec![cx.subscribe_in(&input, window, Self::input_event), keys];
+        let this = cx.weak_entity();
+        let news = move |cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.heard(cx));
+        };
+        subs.extend(around.hear(Box::new(news), cx));
         Self {
             here: around.here(cx),
             around,
@@ -370,6 +454,13 @@ impl Launcher {
             commands: Arc::default(),
             with: None,
             copied: copied::Copied::default(),
+            notes: notes::Notes::default(),
+            tasks: tasks::Tasks::default(),
+            talk: None,
+            works: Vec::new(),
+            ongoing: Vec::new(),
+            stale: false,
+            still: zephium_ui::tokens::ActiveLook::look(&**cx).reduce_motion,
             pastes: None,
             cleared: None,
             files: Named::default(),
@@ -402,12 +493,15 @@ impl Launcher {
         self.read_copied(cx);
         self.offer(cx);
         self.read_apps(cx);
+        self.go_on_writing(window, cx);
         cx.notify();
     }
 
-    /// It is closed: only the first icons are kept for the next time.
-    fn leave(&mut self) {
+    /// It is closed: the first icons are kept for the next time, and the note
+    /// that was written in.
+    fn leave(&mut self, cx: &mut Context<Self>) {
         self.keep_figure();
+        self.put_away(self.notes.is_wide(), cx);
         let first: Vec<_> = self.likely.iter().map(|one| one.what.clone()).collect();
         let kept = self.icons_of(&first);
         self.computer.icons.replace(kept);
@@ -437,6 +531,39 @@ impl Launcher {
         }
     }
 
+    /// What led here, for something else that takes the list. One level never
+    /// lies on another.
+    fn up_from_here(&mut self, cx: &mut Context<Self>) -> Was {
+        let mut was = self.with.take().and_then(with::With::led);
+        let talked = self.end_talk();
+        self.put_away(false, cx);
+        for led in [
+            talked,
+            self.copied.end(),
+            self.notes.end(),
+            self.tasks.end(),
+        ] {
+            was = led.or(was);
+        }
+        self.stop_looking();
+        was.unwrap_or_else(|| self.was())
+    }
+
+    /// The list is about the notes, the tasks or what was copied.
+    fn is_turned(&self) -> bool {
+        self.copied.level.is_some()
+            || self.notes.is_open()
+            || self.tasks.is_open()
+            || self.talk.is_some()
+    }
+
+    /// Reads what the person has, where it was changed here.
+    fn know_again(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.stale) {
+            self.around.refresh(cx);
+        }
+    }
+
     /// The words, the rows and the place among them are what they were.
     fn be_again(&mut self, was: Was, window: &mut Window, cx: &mut Context<Self>) {
         self.write(&was.typed, window, cx);
@@ -455,6 +582,12 @@ impl Launcher {
             self.choices();
         } else if self.copied.level.is_some() {
             self.pieces();
+        } else if self.notes.is_open() {
+            self.find_notes(cx);
+        } else if self.tasks.is_open() {
+            self.find_tasks();
+        } else if self.talk.is_some() {
+            // The words are the next question.
         } else if self.typed.trim().is_empty() {
             self.files = Named::default();
             self.offer(cx);
@@ -467,7 +600,10 @@ impl Launcher {
     /// The person's things were read again. What is on screen stays as it is
     /// under their finger; the next letter finds the new ones.
     pub fn news(&mut self, cx: &mut Context<Self>) {
-        if !self.knew && self.with.is_none() && self.copied.level.is_none() {
+        self.tasks_came(cx);
+        if self.notes.is_open() {
+            self.notes_came(cx);
+        } else if !self.knew && self.with.is_none() && !self.is_turned() {
             self.answer(cx);
         }
     }
@@ -507,7 +643,9 @@ impl Launcher {
         let new = |key: &Option<String>| {
             *key != front && key.as_ref().is_none_or(|key| !shown.contains(key))
         };
-        let many = self.free_rows().saturating_sub(self.dues_shown());
+        self.see_ongoing(cx);
+        let taken = self.dues_shown() + self.ongoing.len();
+        let many = self.free_rows().saturating_sub(taken);
         let many = many.min(LIKELY);
         let mut likely = self.sources(|s| s.likely(many + shown.len() + 1));
         likely.retain(|one| new(&one.key));
@@ -575,6 +713,7 @@ impl Launcher {
             return;
         }
         self.typed = typed;
+        self.typed_over_note(cx);
         // What was said is read, and it doesn't close while someone writes.
         if self.said.take().is_some() {
             self.doing = None;
@@ -598,6 +737,28 @@ impl Launcher {
             && self.said.as_ref().is_some_and(|said| said.0)
     }
 
+    /// What agents are done with, what they do, and the note one wrote in.
+    fn see_ongoing(&mut self, cx: &mut Context<Self>) {
+        self.ongoing.clear();
+        self.works.clear();
+        let room = if self.free_rows() > 4 { 2 } else { 1 };
+        let note = self.note_to_go_on(cx);
+        let mut works = self.around.works(cx);
+        works.sort_by_key(|work| work.going);
+        works.truncate(match note {
+            Some(_) => (room - 1).max(1),
+            None => room,
+        });
+        let found = |work: &Work| {
+            let thing = Thing::new(What::Run(work.run), work.title.to_string(), 0.);
+            Found::from(&thing.detail(work.line.to_string()))
+        };
+        self.ongoing.extend(works.iter().map(found));
+        self.ongoing.extend(note);
+        self.ongoing.truncate(room);
+        self.works = works;
+    }
+
     fn dues_shown(&self) -> usize {
         self.due.len().min(if self.free_rows() > 4 { 2 } else { 1 })
     }
@@ -610,6 +771,7 @@ impl Launcher {
     fn chosen(&self) -> Option<&Found> {
         match self.at {
             At::Row(i) => self.row(i),
+            At::Ongoing(i) => self.ongoing.get(i),
             At::Likely(i) => self.likely.get(i),
             At::Place(i) => self.places.get(i),
             At::Due(i) => self.due.get(i),
@@ -645,6 +807,10 @@ impl Launcher {
                 return;
             }
             What::Copied(id) => return self.paste(id, false, window, cx),
+            What::Task(id) => return self.tick_task(id, !self.is_ticked(id), cx),
+            What::Run(_) => return self.open_talk(&found, window, cx),
+            What::NewNote(words) => return self.begin_note(&words, window, cx),
+            What::NewTask(_) if self.tasks.is_open() => return self.add_written(window, cx),
             _ => {}
         }
         // A search says that nothing these words led to was meant.
@@ -678,6 +844,7 @@ impl Launcher {
             }
             What::Command(id) => return self.turn(id, None, window, cx),
             What::Turn(id, want) => return self.turn(id, Some(want), window, cx),
+            What::Note(id) => return self.open_note(id, window, cx),
             What::NewTask(words) => return self.deed(Deed::Task(words), window, cx),
             what => return self.deed(Deed::Go(what), window, cx),
         }
@@ -697,6 +864,8 @@ impl Launcher {
         let (done, failed) = said(&deed);
         // The words went into it; what else was typed was only to find it.
         let kept_words = matches!(deed, Deed::Note(_) | Deed::Task(_));
+        // Among notes or tasks one goes on with the next.
+        let goes_on = self.notes.is_open() || self.tasks.is_open();
         // Answering what waits takes nobody anywhere.
         let stays = matches!(deed, Deed::Answer(..));
         let Some(kept) = self.around.act(deed, cx) else {
@@ -706,6 +875,17 @@ impl Launcher {
         self.doing = Some(cx.spawn_in(window, async move |this, cx| {
             let kept = kept.await;
             let there = this.update_in(cx, |this, window, cx| {
+                if goes_on {
+                    this.doing = None;
+                    this.stale = true;
+                    if kept {
+                        this.go_back(window, cx);
+                    }
+                    this.said = Some((kept, if kept { done } else { failed.into() }));
+                    this.know_again(cx);
+                    cx.notify();
+                    return true;
+                }
                 this.said = Some((kept, if kept { done } else { failed.into() }));
                 if kept && kept_words {
                     // The list stays as it was for this last moment.
@@ -713,8 +893,9 @@ impl Launcher {
                     this.at = At::Nowhere;
                 }
                 cx.notify();
+                false
             });
-            if there.is_err() {
+            if there.unwrap_or(true) {
                 return;
             }
             cx.background_executor().timer(SAID).await;

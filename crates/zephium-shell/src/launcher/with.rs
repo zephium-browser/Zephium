@@ -36,6 +36,12 @@ pub(super) struct With {
     was: Option<Was>,
 }
 
+impl With {
+    pub fn led(self) -> Option<Was> {
+        self.was
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Asks {
     Write,
@@ -53,6 +59,8 @@ impl Launcher {
             What::Answer(_)
             | What::Focus(_)
             | What::NewTask(_)
+            | What::NewNote(_)
+            | What::Run(_)
             | What::Again(_)
             | What::Do(_)
             | What::Search { .. } => false,
@@ -94,6 +102,15 @@ impl Launcher {
     /// What the line says while nothing is typed.
     pub(super) fn hint(&self) -> SharedString {
         let Some(with) = &self.with else {
+            if self.talk.is_some() {
+                return "Ask something else".into();
+            } else if self.notes.is_wide() {
+                return "Find another note".into();
+            } else if self.notes.is_open() {
+                return "Find a note, or start one".into();
+            } else if self.tasks.is_open() {
+                return "Add a task, or find one".into();
+            }
             let level = self.copied.level.as_ref();
             let only = level.and_then(|level| level.sort).map(|n| SORTS[n].0);
             return match (level, self.taken().len()) {
@@ -223,6 +240,12 @@ impl Launcher {
             What::Answer(_) => "Copy",
             What::Focus(_) | What::Workflow(_) => "Start",
             What::NewTask(_) => "Add",
+            What::NewNote(_) => "Begin it",
+            What::Run(run) if self.works.iter().any(|w| w.run == *run && w.going) => "See",
+            What::Run(_) => "Read",
+            What::Note(_) => "Write",
+            What::Task(id) if self.is_ticked(*id) => "Not done",
+            What::Task(_) => "Done",
             What::Again(_) => "Use again",
             What::Turn(_, true) if self.is_so(what) => "On already",
             What::Turn(..) if self.is_so(what) => "Off already",
@@ -252,6 +275,17 @@ impl Launcher {
             return self.with_piece(id, doing, window, cx);
         }
         match doing {
+            Doing::Open if matches!(of.what, What::Task(_)) => {
+                self.deed(Deed::Go(of.what), window, cx);
+            }
+            Doing::Done | Doing::Day(_) if self.tasks.is_open() => {
+                let What::Task(id) = of.what else { return };
+                self.go_back(window, cx);
+                match doing {
+                    Doing::Day(day) => self.move_task(id, day, cx),
+                    _ => self.tick_task(id, true, cx),
+                }
+            }
             Doing::Open => {
                 self.go_back(window, cx);
                 self.pick(of, window, cx);
@@ -398,6 +432,9 @@ impl Launcher {
             return;
         }
         match commands::change(id, want, &self.here) {
+            Some(Change::Window("tool.notes")) => self.open_notes(window, cx),
+            Some(Change::Window("tool.tasks")) => self.open_tasks(window, cx),
+            Some(Change::Window("note.new")) => self.begin_note("", window, cx),
             Some(Change::Window(id)) => self.deed(Deed::Go(What::Command(id)), window, cx),
             Some(Change::Settings(group)) => self.deed(Deed::Settings(group), window, cx),
             Some(Change::Pane(id)) => {

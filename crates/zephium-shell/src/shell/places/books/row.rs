@@ -29,7 +29,7 @@ pub(crate) struct Place {
     active: bool,
 }
 
-pub(super) fn note_width() -> Pixels {
+pub(crate) fn note_width() -> Pixels {
     text::reading().size * 38.
 }
 
@@ -99,7 +99,7 @@ pub(crate) trait Draws: Desk {
                 .id("under-note")
                 .w_full()
                 .max_w(note_width())
-                .h(size::menu_wide())
+                .h(self.room_below())
                 .cursor_text()
                 .on_click(cx.listener(move |s, _, w, cx| s.write_on(w, cx)))
                 .into_any_element()

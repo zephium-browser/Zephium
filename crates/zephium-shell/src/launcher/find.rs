@@ -18,7 +18,7 @@ const PHRASES: usize = 5;
 /// Files are looked for from this many letters on.
 const FILES_FROM: usize = 2;
 /// The words rest when no letter came for so long.
-const RESTS: Duration = Duration::from_millis(240);
+pub(super) const RESTS: Duration = Duration::from_millis(240);
 
 impl Launcher {
     /// The words changed: the whole list is worked out before the next frame.

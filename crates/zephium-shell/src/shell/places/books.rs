@@ -23,8 +23,9 @@ mod row;
 mod write;
 
 pub(crate) use list::said;
-pub(crate) use note::{Desk, Keeps, Kept, Known, Note, Unsaved};
-pub(crate) use row::Draws;
+pub(crate) use note::{piece, Desk, Keeps, Known, Note};
+pub use note::{Kept, Unsaved};
+pub(crate) use row::{note_width, Draws};
 
 use commands::Forms as _;
 use note::{clean, command, literal, Document};
@@ -234,15 +235,8 @@ impl Desk for Shell {
     }
     fn pieces(&self) -> Vec<(String, &'static str, String)> {
         let mut pieces = vec![];
-        let mut push = |label: &str, kind: &'static str, id: String| {
-            let title = literal(label);
-            let mark = if kind == "image" { "!" } else { "" };
-            pieces.push((
-                label.to_owned(),
-                kind,
-                format!("{mark}[{title}]({kind}:{id}) "),
-            ));
-        };
+        let mut push =
+            |label: &str, kind: &'static str, id: String| pieces.push(piece(label, kind, &id));
         for c in self
             .cards()
             .iter()

@@ -7,22 +7,25 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use gpui::{App, AppContext as _, RenderImage, Task};
-use zephium_core::product::WorkspaceId;
+use futures_util::future::{BoxFuture, FutureExt as _};
+use gpui::{App, AppContext as _, RenderImage, Subscription, Task};
+use zephium_core::notes::NoteSummary;
+use zephium_core::product::{CardId, Error, ResourceId, Task as Todo, TaskChange, WorkspaceId};
 use zephium_find::doing::Doing;
 use zephium_find::words::Reader;
-use zephium_find::{habits::Moment, Found, Sources, What};
+use zephium_find::{habits::Moment, Found, Sources, Thing, What};
 use zephium_host::launch::Request;
 use zephium_host::memory::{MemoryAsk, Mind};
 use zephium_host::over::Over;
-use zephium_host::product::Scope;
+use zephium_host::product::{Book, Scope};
 use zephium_search::Quick;
 use zephium_shell::launcher::commands::{cleared, Change, Here, Round};
 use zephium_shell::launcher::{
-    due_today, reader, task_of, today, Around, Computer, Deed, Panel, Question,
+    due_today, reader, task_of, today, Around, Computer, Deed, Kept, Panel, Question, Told,
+    Unsaved, Work,
 };
 
-use super::{front, CardHost, Desktop, Link, State};
+use super::{front, CardHost, Closing, Desktop, Link, Rescue, State};
 
 #[cfg(feature = "measure")]
 mod walk;
@@ -116,21 +119,34 @@ impl Launch {
         self.core()?.profile().over()
     }
 
+    /// The same with the place it is for: where the last window was, or where
+    /// the person was last.
+    fn at(&self) -> impl Future<Output = Option<(Over, Scope)>> + Send + 'static {
+        let over = self.over();
+        let whose = self.core().map(|core| core.profile().id());
+        let scope = self.scope.get();
+        let scope = scope.filter(|scope| Some(scope.profile) == whose);
+        async move {
+            let over = over?;
+            let scope = match scope {
+                Some(scope) => scope,
+                None => over.scope().await?,
+            };
+            Some((over, scope))
+        }
+    }
+
     /// Does it where the person's things are, without a window.
     fn keep<F>(&self, cx: &App, does: impl FnOnce(Over, Scope) -> F + Send + 'static) -> Task<bool>
     where
         F: Future<Output = bool> + Send + 'static,
     {
-        let (Some(over), scope) = (self.over(), self.scope.get()) else {
-            return Task::ready(false);
-        };
+        let at = self.at();
         cx.background_spawn(async move {
-            let scope = match scope {
-                Some(scope) => Some(scope),
-                None => over.scope().await,
-            };
-            let Some(scope) = scope else { return false };
-            does(over, scope).await
+            match at.await {
+                Some((over, scope)) => does(over, scope).await,
+                None => false,
+            }
         })
     }
 
@@ -224,6 +240,75 @@ impl Around for Launch {
         if let (Some(core), Some(scope)) = (self.core(), self.scope.get()) {
             let _ = core.profile().memory.ask(MemoryAsk::Read(scope));
         }
+    }
+
+    fn whose(&self) -> Option<zephium_core::ids::ProfileId> {
+        Some(self.core()?.profile().id())
+    }
+
+    fn book(&self, call: Book) -> Kept {
+        let at = self.at();
+        async move {
+            let (over, scope) = at.await.ok_or(Error::Missing)?;
+            over.book(scope, call).await
+        }
+        .boxed()
+    }
+
+    fn keep_note(&self, left: Unsaved) -> BoxFuture<'static, Option<NoteSummary>> {
+        let at = self.at();
+        async move {
+            let (over, scope) = at.await?;
+            let body = left.body;
+            let kept = over.finish_note(scope, left.previous, left.dirty, move || body.to_string());
+            kept.await
+        }
+        .boxed()
+    }
+
+    fn add_task(&self, task: Todo, cx: &mut App) -> Task<bool> {
+        self.keep(cx, async move |over, scope| over.task(scope, task).await)
+    }
+
+    fn change_task(&self, task: ResourceId, change: TaskChange, cx: &mut App) -> Task<bool> {
+        self.keep(cx, async move |over, scope| {
+            over.change_task(scope, task, change).await
+        })
+    }
+
+    fn works(&self, cx: &App) -> Vec<Work> {
+        self.shell(cx, |shell| shell.over_works())
+            .unwrap_or_default()
+    }
+
+    fn ask(&self, words: &str, cx: &mut App) -> Option<Task<Option<ResourceId>>> {
+        self.shell(cx, |shell| shell.over_ask(words, cx))
+    }
+
+    fn told(&self, run: ResourceId, cx: &App) -> Option<Told> {
+        self.shell(cx, |shell| shell.over_told(run))?
+    }
+
+    fn hear(&self, news: Box<dyn Fn(&mut App)>, cx: &mut App) -> Option<Subscription> {
+        let app = self.window()?.app.upgrade()?;
+        let shell = app.read(cx).shell.clone();
+        Some(cx.observe(&shell, move |_, cx| news(cx)))
+    }
+
+    fn page(&self, card: CardId, cx: &App) -> Option<Found> {
+        if let Some(found) = self.shell(cx, |shell| shell.over_found(card)).flatten() {
+            return Some(found);
+        }
+        let mind = self.mind();
+        let mut rooms = mind.pages.rooms.iter();
+        rooms.find_map(|room| {
+            let mut pages = mind.pages.within(room.id);
+            let page = pages.find(|page| page.open.iter().any(|(_, there)| *there == card))?;
+            let of = Thing::new(What::Page(page.url.to_owned()), page.title.to_owned(), 0.);
+            let mut found = Found::from(&of);
+            found.url = Some(page.url.to_owned());
+            Some(found)
+        })
     }
 
     fn reader(&self) -> Option<Rc<Reader>> {
@@ -474,7 +559,6 @@ impl Around for Launch {
     }
 
     fn act(&self, deed: Deed, cx: &mut App) -> Option<Task<bool>> {
-        use zephium_core::product::TaskChange;
         if self.private() {
             if !deed.allowed_in_private() {
                 return Some(Task::ready(false));
@@ -578,12 +662,38 @@ fn follow(panel: &Panel, core: &CardHost, cx: &mut App) {
 }
 
 impl Desktop {
+    /// What was written in the launcher is kept before everything stops. What
+    /// can't be is there to copy, like the notes of a window.
+    pub(super) fn finish_launcher(&self, cx: &mut App) -> Option<Closing> {
+        let panel = self.0.borrow().launcher.clone()?;
+        let owed = panel.finish(cx);
+        let state = self.0.borrow();
+        let session = state.session.as_ref().filter(|_| !owed.is_empty())?;
+        let rescues = session.rescues.clone();
+        #[cfg(windows)]
+        let window = session.windows.first().map_or(0, |link| link.hwnd);
+        Some(Closing::new(async move {
+            let left = futures_util::future::join_all(owed).await;
+            let mut all = true;
+            for text in left.into_iter().flatten() {
+                all = false;
+                rescues.borrow_mut().push(Rescue {
+                    #[cfg(windows)]
+                    window,
+                    text,
+                });
+            }
+            all
+        }))
+    }
+
     pub(super) fn install_launcher(&self, core: &CardHost, cx: &mut App) {
         let launch = Rc::new(Launch::new(self));
         let panel = Panel::new(launch.clone(), Computer::default());
         follow(&panel, core, cx);
         // Keep the origin immutable through asynchronous clipboard actions and
         // a second shortcut that switches the already open panel to history.
+        self.0.borrow_mut().launcher = Some(panel.clone());
         let private = RefCell::new(None::<Panel>);
         zephium_shell::launcher::install(cx, move |command, cx| {
             let Some(desktop) = launch.desktop.upgrade() else {
