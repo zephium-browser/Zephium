@@ -714,12 +714,15 @@ pub enum FullscreenPresentation {
     FillHostWindow,
 }
 
-/// Exactly-once completion ownership for a per-profile native site snapshot.
-/// Dropping a refused or shutdown task reports failure rather than stranding
-/// an accepted caller. It carries no page data or native handles.
-pub struct BlockerSiteCompletion(Option<Box<dyn FnOnce(bool) + Send>>);
+/// Completion for a per-profile native site snapshot.
+pub type BlockerSiteCompletion = NativeDecisionCompletion;
 
-impl BlockerSiteCompletion {
+/// Reports whether the native host applied the requested decision. A refused
+/// or dropped task reports failure. Cleanup without an observer uses Default.
+#[derive(Default)]
+pub struct NativeDecisionCompletion(Option<Box<dyn FnOnce(bool) + Send>>);
+
+impl NativeDecisionCompletion {
     pub fn new(done: impl FnOnce(bool) + Send + 'static) -> Self {
         Self(Some(Box::new(done)))
     }
@@ -730,7 +733,7 @@ impl BlockerSiteCompletion {
     }
 }
 
-impl Drop for BlockerSiteCompletion {
+impl Drop for NativeDecisionCompletion {
     fn drop(&mut self) {
         if let Some(done) = self.0.take() {
             done(false);
@@ -1230,15 +1233,16 @@ pub trait Engine {
     /// The adapter must bind all four coordinates to the same live view and
     /// retained native request. Unknown, stale, navigated, retired, or already
     /// settled identities are rejected and can never target a replacement
-    /// view reusing the same logical item id.
+    /// view reusing the same logical item id. An Allow downgraded to a Deny
+    /// at settlement must report failure to the caller.
     fn settle_page_permission_request(
         &self,
         _profile: ProfileId,
         _item: ItemId,
         _request: PagePermissionRequestId,
         _settlement: PagePermissionRequestSettlement,
-    ) -> NativeDispatch {
-        NativeDispatch::Unsupported
+        _done: NativeDecisionCompletion,
+    ) {
     }
     /// The person chose to continue past the certificate the tab's engine
     /// refused at `url`. The engine accepts only an https address on a local
@@ -1253,14 +1257,15 @@ pub trait Engine {
     }
     /// Answers the tab's sign-in prompt with credentials, or cancels it with
     /// None. A stale or unknown request is ignored and its credentials are
-    /// dropped.
+    /// dropped. Success means a handoff to the matching native challenge,
+    /// not that the server accepted the credentials.
     fn answer_http_auth(
         &self,
         _item: ItemId,
         _request: u32,
         _credentials: Option<crate::http_auth::HttpCredentials>,
-    ) -> NativeDispatch {
-        NativeDispatch::Unsupported
+        _done: NativeDecisionCompletion,
+    ) {
     }
     /// Answers the download prompt `request` on `item`: true lets every
     /// download it holds continue, false cancels them. A stale or unknown

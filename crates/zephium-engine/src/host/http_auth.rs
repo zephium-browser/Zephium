@@ -21,6 +21,7 @@ use zephium_core::ports::engine::EngineEvent;
 
 use super::permits::{EventPermit, Sink};
 use super::EngineHost;
+use crate::prompt_focus::{can_answer_http_auth, SignIn};
 
 #[cfg(target_os = "macos")]
 pub(super) type NativeResponder = wry::HttpAuthResponder;
@@ -332,19 +333,23 @@ impl EngineHost {
         item: ItemId,
         request: u32,
         credentials: Option<HttpCredentials>,
-    ) {
-        if let Some(view) = self.views.get(&item) {
-            // A lost foreground cancels this exact challenge without recording
-            // a password attempt. Explicit cancellations always get through.
-            let credentials = credentials.filter(|_| {
-                self.auth_window_is_foreground(item)
-                    && view.event_permit.active_token().is_some()
-                    && view
-                        .navigation
-                        .can_answer_http_auth(&view.presentation_permit)
-            });
-            view.http_auth.answer(request, credentials);
+    ) -> bool {
+        let Some(view) = self.views.get(&item) else {
+            return false;
+        };
+        // A foreground or presentation change rejects this submission. Leave
+        // the challenge with its original timeout so the person can retry.
+        let submission = credentials.as_ref().map(|_| SignIn {
+            foreground: self.auth_window_is_foreground(item),
+            active: view.event_permit.active_token().is_some(),
+            can_answer: view
+                .navigation
+                .can_answer_http_auth(&view.presentation_permit),
+        });
+        if !can_answer_http_auth(submission) {
+            return false;
         }
+        view.http_auth.answer(request, credentials)
     }
 
     /// Offers a challenge to the tab profile's extensions, then settles it

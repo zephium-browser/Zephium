@@ -46,11 +46,6 @@ impl Shell {
                 request,
                 decision,
             } => self.operation_answer_page_request(id, request, decision),
-            Command::AnswerHttpAuth {
-                id,
-                request,
-                credentials,
-            } => self.operation_answer_http_auth(id, request, credentials),
             Command::ContinuePastCertificate(id) => self.operation_continue_past_certificate(id),
             Command::ContinuePastBlock { id, url } => self.operation_continue_past_block(id, &url),
             Command::LeaveBlockedPage(id) => self.operation_leave_blocked_page(id),

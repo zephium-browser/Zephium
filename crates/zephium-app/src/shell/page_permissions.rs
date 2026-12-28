@@ -72,10 +72,11 @@ struct PendingPagePermission {
     phase: PagePermissionPhase,
 }
 
-struct PagePermissionOperationCompletion {
-    operation_id: String,
-    outcome: OperationOutcome,
-    reason: OperationReason,
+struct PermissionAnswer {
+    native: NativeAnswer,
+    operation: OperationDisposition,
+    reconciled: bool,
+    once: Option<(PendingPagePermission, RememberedPagePermission)>,
 }
 
 /// "Allow this time" or "Don't allow" for one capability, held for the exact
@@ -94,6 +95,9 @@ struct DocumentDecision {
 #[derive(Default)]
 pub(super) struct PagePermissionPromptState {
     pending: Option<PendingPagePermission>,
+    /// A native Deny already sent while the store was still writing.
+    cancellation: Option<NativeAnswer>,
+    answer: Option<PermissionAnswer>,
     documents: Vec<DocumentDecision>,
     failed_until_restart: bool,
     card_host: bool,
@@ -103,6 +107,9 @@ pub(super) struct PagePermissionPromptState {
 impl PagePermissionPromptState {
     pub(super) fn visible(&self) -> Option<(ProfileId, ItemId, &PagePermissionRequest, bool)> {
         let pending = self.pending.as_ref()?;
+        if self.cancellation.is_some() {
+            return None;
+        }
         match pending.phase {
             PagePermissionPhase::Loading => None,
             PagePermissionPhase::Prompting { .. } => {
@@ -209,6 +216,12 @@ impl PagePermissionPromptState {
         }
     }
 
+    fn forget_pending_choice(&mut self, matches: impl FnOnce(&PendingPagePermission) -> bool) {
+        if let Some(answer) = &mut self.answer {
+            answer.once.take_if(|(pending, _)| matches(pending));
+        }
+    }
+
     pub(super) fn forget_documents_except(
         &mut self,
         item: ItemId,
@@ -216,14 +229,19 @@ impl PagePermissionPromptState {
     ) {
         self.documents
             .retain(|entry| entry.item != item || entry.navigation == navigation);
+        self.forget_pending_choice(|pending| {
+            pending.item == item && pending.navigation != navigation
+        });
     }
 
     pub(super) fn forget_documents_of_item(&mut self, item: ItemId) {
         self.documents.retain(|entry| entry.item != item);
+        self.forget_pending_choice(|pending| pending.item == item);
     }
 
     pub(super) fn forget_documents_of_profile(&mut self, profile: ProfileId) {
         self.documents.retain(|entry| entry.profile != profile);
+        self.forget_pending_choice(|pending| pending.profile == profile);
     }
 
     /// A change in Site settings replaces any one-time answer for the site.
@@ -235,6 +253,11 @@ impl PagePermissionPromptState {
     ) {
         self.documents.retain(|entry| {
             entry.profile != profile || entry.origin != *origin || entry.kind != kind
+        });
+        self.forget_pending_choice(|pending| {
+            pending.profile == profile
+                && pending.request.origin == *origin
+                && request_kinds(pending.request.kind).contains(&kind)
         });
     }
 }
@@ -415,12 +438,13 @@ impl Shell {
             || !PAGE_PERMISSION_PROMPTS_ENABLED
             || self.page_permissions.failed_until_restart
             || self.page_permissions.pending.is_some()
+            || self.page_permissions.answer.is_some()
             || profile_kind.is_none()
             || (rememberable && self.degraded_storage_profiles.contains(&profile))
             || request_kinds(request.kind).is_empty()
             || !self.page_permission_request_is_foreground(profile, item, navigation)
         {
-            let _ = self.settle_native_page_permission(
+            self.settle_native_page_permission(
                 profile,
                 item,
                 request.id,
@@ -460,7 +484,7 @@ impl Shell {
                     RememberedPagePermission::Allow => PagePermissionRequestSettlement::Allow,
                     RememberedPagePermission::Deny => PagePermissionRequestSettlement::Deny,
                 };
-                let _ = self.settle_native_page_permission(profile, item, request_id, settlement);
+                self.settle_native_page_permission(profile, item, request_id, settlement);
                 return;
             }
         }
@@ -535,9 +559,16 @@ impl Shell {
             self.on_page_permission_timeout(profile, item, request);
             return false;
         }
-        if !self.page_permission_request_is_foreground(profile, item, pending.navigation) {
+        if self.page_permissions.cancellation.is_none()
+            && !self.page_permission_request_is_foreground(profile, item, pending.navigation)
+        {
             self.cancel_page_permission_request(profile, item, request);
-            return false;
+            // A catalog read may still reconcile a decision accepted before
+            // the tab lost focus. It must not deliver that decision.
+            return self
+                .page_permissions
+                .exact(profile, item, request)
+                .is_some();
         }
         true
     }
@@ -600,8 +631,9 @@ impl Shell {
                 if let Some(decision) = decided(&authorities, |kind| {
                     self.page_permissions.document_decision(&pending, kind)
                 }) {
-                    let _ = self
-                        .complete_page_permission_request(profile, item, request, decision, None);
+                    self.complete_page_permission_request(
+                        profile, item, request, decision, None, false,
+                    );
                     return;
                 }
                 if let Some(pending) = self.page_permissions.pending.as_mut() {
@@ -642,16 +674,17 @@ impl Shell {
                             (OperationOutcome::Applied, OperationReason::MutationApplied)
                         }
                     };
-                    let _ = self.complete_page_permission_request(
+                    self.complete_page_permission_request(
                         profile,
                         item,
                         request,
                         desired,
-                        Some(PagePermissionOperationCompletion {
+                        Some(OperationDisposition {
                             operation_id,
                             outcome,
                             reason,
                         }),
+                        false,
                     );
                     return;
                 }
@@ -728,25 +761,19 @@ impl Shell {
             PagePermissionPromptDecision::AlwaysDeny => (RememberedPagePermission::Deny, true),
         };
         if !remember {
-            let answered = self
-                .page_permissions
-                .pending
-                .clone()
-                .filter(|_| decision != PagePermissionPromptDecision::Dismiss);
-            let native =
-                self.complete_page_permission_request(profile, item, request, desired, None);
-            if let Some(answered) = answered.filter(|_| native == NativeDispatch::Scheduled) {
-                self.page_permissions
-                    .remember_for_document(&answered, desired);
-            }
-            return Some(if native == NativeDispatch::Scheduled {
-                operation_result(OperationOutcome::Applied, OperationReason::MutationApplied)
-            } else {
-                operation_result(
-                    OperationOutcome::NativeAdmissionFailed,
-                    OperationReason::NativeDispatchRejected,
-                )
-            });
+            self.complete_page_permission_request(
+                profile,
+                item,
+                request,
+                desired,
+                Some(OperationDisposition {
+                    operation_id,
+                    outcome: OperationOutcome::Applied,
+                    reason: OperationReason::MutationApplied,
+                }),
+                decision != PagePermissionPromptDecision::Dismiss,
+            );
+            return None;
         }
 
         let Some(expected) = expected else {
@@ -903,30 +930,26 @@ impl Shell {
         item: ItemId,
         request: PagePermissionRequestId,
     ) {
-        if self
-            .page_permissions
-            .exact(profile, item, request)
-            .is_none()
-        {
+        let Some(pending) = self.page_permissions.exact(profile, item, request) else {
             return;
-        }
-        let operation_id =
-            self.page_permissions
-                .pending
-                .as_ref()
-                .and_then(|pending| match &pending.phase {
-                    PagePermissionPhase::Mutating { operation_id, .. }
-                    | PagePermissionPhase::Reconciling { operation_id, .. } => {
-                        Some(operation_id.clone())
-                    }
-                    _ => None,
-                });
-        self.fail_page_permission_request(
+        };
+        // Neither the watchdog nor shutdown can prove that an admitted write
+        // failed. Tell chrome that its result is unknown.
+        let operation = match &pending.phase {
+            PagePermissionPhase::Mutating { operation_id, .. }
+            | PagePermissionPhase::Reconciling { operation_id, .. } => Some(OperationDisposition {
+                operation_id: operation_id.clone(),
+                outcome: OperationOutcome::Deferred,
+                reason: OperationReason::StoreOutcomeUnknown,
+            }),
+            _ => None,
+        };
+        self.complete_page_permission_request(
             profile,
             item,
             request,
-            operation_id,
-            OperationReason::StoreAdmissionRejected,
+            RememberedPagePermission::Deny,
+            operation,
             false,
         );
     }
@@ -997,7 +1020,7 @@ impl Shell {
         let Some(pending) = self.page_permissions.pending.as_ref() else {
             return;
         };
-        self.cancel_page_permission_request(pending.profile, pending.item, pending.request.id);
+        self.on_page_permission_timeout(pending.profile, pending.item, pending.request.id);
     }
 
     fn cancel_page_permission_request(
@@ -1006,23 +1029,34 @@ impl Shell {
         item: ItemId,
         request: PagePermissionRequestId,
     ) {
-        let operation_id =
-            self.page_permissions
-                .pending
-                .as_ref()
-                .and_then(|pending| match &pending.phase {
-                    PagePermissionPhase::Mutating { operation_id, .. }
-                    | PagePermissionPhase::Reconciling { operation_id, .. } => {
-                        Some(operation_id.clone())
-                    }
-                    _ => None,
-                });
-        self.fail_page_permission_request(
+        let Some(pending) = self.page_permissions.exact(profile, item, request) else {
+            return;
+        };
+        if self.page_permissions.cancellation.is_some() {
+            return;
+        }
+        if matches!(
+            pending.phase,
+            PagePermissionPhase::Mutating { .. } | PagePermissionPhase::Reconciling { .. }
+        ) {
+            // The store owns this write. Deny the page now and leave the
+            // original callback and deadline responsible for its disposition.
+            self.page_permissions.cancellation = Some(self.submit_page_permission(
+                profile,
+                item,
+                request,
+                PagePermissionRequestSettlement::Deny,
+            ));
+            self.project_page_permission_prompt();
+            let _ = self.relayout();
+            return;
+        }
+        self.complete_page_permission_request(
             profile,
             item,
             request,
-            operation_id,
-            OperationReason::InvalidScope,
+            RememberedPagePermission::Deny,
+            None,
             false,
         );
     }
@@ -1033,16 +1067,13 @@ impl Shell {
         item: ItemId,
         request: PagePermissionRequestId,
         decision: RememberedPagePermission,
-        operation: Option<PagePermissionOperationCompletion>,
-    ) -> NativeDispatch {
+        operation: Option<OperationDisposition>,
+        once: bool,
+    ) {
         let was_visible = self.page_permissions.is_visible();
-        if self
-            .page_permissions
-            .take_exact(profile, item, request)
-            .is_none()
-        {
-            return NativeDispatch::Rejected;
-        }
+        let Some(pending) = self.page_permissions.take_exact(profile, item, request) else {
+            return;
+        };
         if let Some(queue) = &self.self_queue {
             queue.cancel_page_permission(profile, item, request);
         }
@@ -1050,27 +1081,100 @@ impl Shell {
             RememberedPagePermission::Allow => PagePermissionRequestSettlement::Allow,
             RememberedPagePermission::Deny => PagePermissionRequestSettlement::Deny,
         };
-        let native = self.settle_native_page_permission(profile, item, request, settlement);
-        if let Some(operation) = operation {
-            let (outcome, reason) = if native == NativeDispatch::Scheduled {
-                (operation.outcome, operation.reason)
-            } else {
-                (
-                    OperationOutcome::NativeAdmissionFailed,
-                    OperationReason::NativeDispatchRejected,
-                )
-            };
-            (self.emit)(Projection::OperationProcessed(OperationDisposition {
-                operation_id: operation.operation_id,
-                outcome,
-                reason,
-            }));
+        let cancellation = self.page_permissions.cancellation.take();
+        match operation {
+            Some(mut operation)
+                if cancellation.is_some() && decision == RememberedPagePermission::Allow =>
+            {
+                // A saved Allow did not reach this document. Keep the durable
+                // reason to distinguish a committed policy from a failed write.
+                operation.outcome = OperationOutcome::NativeAdmissionFailed;
+                (self.emit)(Projection::OperationProcessed(operation));
+            }
+            Some(operation)
+                if matches!(
+                    operation.outcome,
+                    OperationOutcome::Applied | OperationOutcome::NoOp
+                ) =>
+            {
+                let native = cancellation.unwrap_or_else(|| {
+                    self.submit_page_permission(profile, item, request, settlement)
+                });
+                self.page_permissions.answer = Some(PermissionAnswer {
+                    native,
+                    operation,
+                    reconciled: matches!(pending.phase, PagePermissionPhase::Reconciling { .. }),
+                    once: once.then_some((pending, decision)),
+                });
+                self.finish_page_permission_answer(false);
+            }
+            other => {
+                if cancellation.is_none() {
+                    self.settle_native_page_permission(profile, item, request, settlement);
+                }
+                if let Some(operation) = other {
+                    (self.emit)(Projection::OperationProcessed(operation));
+                }
+            }
         }
         if was_visible {
             self.project_page_permission_prompt();
             let _ = self.relayout();
         }
-        native
+    }
+
+    fn submit_page_permission(
+        &self,
+        profile: ProfileId,
+        item: ItemId,
+        request: PagePermissionRequestId,
+        settlement: PagePermissionRequestSettlement,
+    ) -> NativeAnswer {
+        NativeAnswer::submit(self.self_queue.as_ref(), |done| {
+            self.engine
+                .settle_page_permission_request(profile, item, request, settlement, done)
+        })
+    }
+
+    pub(super) fn finish_page_permission_answer(&mut self, shutdown: bool) {
+        let Some(PermissionAnswer {
+            native,
+            mut operation,
+            reconciled,
+            once,
+        }) = self
+            .page_permissions
+            .answer
+            .take_if(|a| shutdown || a.native.applied().is_some())
+        else {
+            return;
+        };
+        match native.applied() {
+            Some(true) => {
+                if let Some((pending, decision)) = once {
+                    if self.page_permission_request_is_foreground(
+                        pending.profile,
+                        pending.item,
+                        pending.navigation,
+                    ) {
+                        self.page_permissions
+                            .remember_for_document(&pending, decision);
+                    }
+                }
+            }
+            Some(false) => {
+                operation.outcome = OperationOutcome::NativeAdmissionFailed;
+                // A late Deny does not roll back a verified site setting.
+                if !reconciled {
+                    operation.reason = OperationReason::NativeDispatchRejected;
+                }
+            }
+            None => {
+                operation.outcome = OperationOutcome::Deferred;
+                operation.reason = OperationReason::NativeWorkPending;
+            }
+        }
+        (self.emit)(Projection::OperationProcessed(operation));
     }
 
     fn fail_page_permission_request(
@@ -1085,16 +1189,17 @@ impl Shell {
         if terminal {
             self.page_permissions.failed_until_restart = true;
         }
-        let _ = self.complete_page_permission_request(
+        self.complete_page_permission_request(
             profile,
             item,
             request,
             RememberedPagePermission::Deny,
-            operation_id.map(|operation_id| PagePermissionOperationCompletion {
+            operation_id.map(|operation_id| OperationDisposition {
                 operation_id,
                 outcome: OperationOutcome::Rejected,
                 reason,
             }),
+            false,
         );
     }
 
@@ -1104,9 +1209,14 @@ impl Shell {
         item: ItemId,
         request: PagePermissionRequestId,
         settlement: PagePermissionRequestSettlement,
-    ) -> NativeDispatch {
-        self.engine
-            .settle_page_permission_request(profile, item, request, settlement)
+    ) {
+        self.engine.settle_page_permission_request(
+            profile,
+            item,
+            request,
+            settlement,
+            Default::default(),
+        );
     }
 }
 

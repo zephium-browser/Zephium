@@ -348,10 +348,8 @@ impl EngineHost {
         item: ItemId,
         request: PagePermissionRequestId,
         settlement: PagePermissionRequestSettlement,
-    ) -> bool {
-        let Some(pending) = self.page_permissions.take(profile, item, request) else {
-            return false;
-        };
+    ) -> Option<PagePermissionRequestSettlement> {
+        let pending = self.page_permissions.take(profile, item, request)?;
         // The modal prompt takes the page off stage until after settlement.
         // Its home window must still own focus.
         let allow = settlement == PagePermissionRequestSettlement::Allow
@@ -365,15 +363,15 @@ impl EngineHost {
                 )
                 .and_then(|page| home_window(&page))
                 .is_some_and(|window| permission_owner_is_focused(self.parent.0, &window));
-        let response = if allow {
-            WryResponse::Allow
+        let (response, applied) = if allow {
+            (WryResponse::Allow, PagePermissionRequestSettlement::Allow)
         } else {
-            WryResponse::Deny
+            (WryResponse::Deny, PagePermissionRequestSettlement::Deny)
         };
         let resolved =
             self.resolve_native_page_permission(item, &pending.permit, request, response);
         self.refresh_page_permission_presence();
-        resolved
+        resolved.then_some(applied)
     }
 
     fn timeout_page_permission_request(&mut self, request: PagePermissionRequestId) {

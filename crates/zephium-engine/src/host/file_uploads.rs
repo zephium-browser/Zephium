@@ -193,14 +193,16 @@ fn owner_in_front(view: &WKWebView, owner: &NSWindow, panel: Option<&NSWindow>) 
         return false;
     };
     let app = NSApplication::sharedApplication(mtm);
-    if !app.isActive()
-        || !owner.isVisible()
-        || owner.isMiniaturized()
-        || view.isHiddenOrHasHiddenAncestor()
-        || view
-            .window()
-            .is_none_or(|window| !std::ptr::eq(&*window, owner))
-    {
+    let window = crate::prompt_focus::PromptWindow {
+        active: app.isActive(),
+        visible: owner.isVisible(),
+        miniaturized: owner.isMiniaturized(),
+    };
+    if !window.can_pick_files(
+        view.isHiddenOrHasHiddenAncestor(),
+        owner,
+        view.window().as_deref(),
+    ) {
         return false;
     }
     owns_panel_focus(

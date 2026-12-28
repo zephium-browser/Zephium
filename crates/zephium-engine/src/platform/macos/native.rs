@@ -456,13 +456,12 @@ pub(crate) fn permission_owner_is_focused(
     };
     // SAFETY: The host retains the parent handle until this stage is released.
     let view = unsafe { &*parent.ns_view.as_ptr().cast::<objc2_app_kit::NSView>() };
-    objc2_app_kit::NSApplication::sharedApplication(mtm).isActive()
-        && window.isKeyWindow()
-        && window.isVisible()
-        && !window.isMiniaturized()
-        && view
-            .window()
-            .is_some_and(|owner| std::ptr::eq(&*owner, window))
+    let owner = crate::prompt_focus::PromptWindow {
+        active: objc2_app_kit::NSApplication::sharedApplication(mtm).isActive(),
+        visible: window.isVisible(),
+        miniaturized: window.isMiniaturized(),
+    };
+    owner.can_prompt(window.isKeyWindow(), window, view.window().as_deref())
 }
 
 /// Cross-check renderer heuristics with WebKit's public media playback and

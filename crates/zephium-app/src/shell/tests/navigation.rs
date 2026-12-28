@@ -1432,3 +1432,75 @@ fn embedded_url_refusal_is_dismiss_only_and_preserves_top_level_https_authority(
         "child refusal did not revoke the independent top-level upgrade attempt"
     );
 }
+
+#[test]
+fn sign_in_waits_for_native_handoff_and_retries_the_same_challenge() {
+    use zephium_core::http_auth::{HttpAuthPrompt, HttpCredentials};
+    let (mut shell, engine, screen, answers) =
+        setup_with_operation_log(Arc::new(FakeStore::default()));
+    shell.handle(Command::Bootstrap);
+    shell.handle(Command::SetWindowFocused(true));
+    let id = active_id(&screen);
+    navigate_and_commit(&mut shell, id, "https://router.example/");
+    let queue = CommandQueue::new();
+    shell.attach_queue(queue.clone());
+    engine.hold_answers();
+    let ask = |shell: &mut Shell| {
+        shell.handle(Command::Engine(EngineEvent::HttpAuthRequested {
+            id,
+            prompt: HttpAuthPrompt {
+                request: 1,
+                host: "router.example".into(),
+                insecure: false,
+                proxy: false,
+                retry: false,
+            },
+        }))
+    };
+    let submit = |operation: &str| Command::Operation {
+        operation_id: operation.into(),
+        command: Box::new(Command::AnswerHttpAuth {
+            id,
+            request: 1,
+            credentials: HttpCredentials::new("user".into(), "test".into()),
+        }),
+    };
+    let shown = |shell: &Shell| shell.items.tab(id).unwrap().page_request.is_some();
+
+    ask(&mut shell);
+    shell.handle(submit("before-presentation"));
+    assert!(shown(&shell));
+    assert!(answers.lock().unwrap().is_empty());
+    engine.take_answer().finish(false);
+    shell.handle(queue.try_recv().unwrap());
+    assert!(shown(&shell));
+    assert_eq!(
+        answers.lock().unwrap().as_slice(),
+        [OperationDisposition {
+            operation_id: "before-presentation".into(),
+            outcome: OperationOutcome::Rejected,
+            reason: OperationReason::NativeDispatchRejected,
+        }]
+    );
+
+    shell.handle(submit("retry"));
+    engine.take_answer().finish(true);
+    shell.handle(queue.try_recv().unwrap());
+    assert!(!shown(&shell));
+    assert_eq!(
+        answers.lock().unwrap()[1].outcome,
+        OperationOutcome::Applied
+    );
+
+    // A replacement view can ask again with the same per-view number.
+    ask(&mut shell);
+    shell.handle(submit("older-view"));
+    shell.handle(Command::Engine(EngineEvent::HttpAuthEnded {
+        id,
+        request: 1,
+    }));
+    ask(&mut shell);
+    engine.take_answer().finish(true);
+    shell.handle(queue.try_recv().unwrap());
+    assert!(shown(&shell));
+}

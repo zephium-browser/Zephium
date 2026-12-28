@@ -398,7 +398,10 @@ The prompt offers Allow while visiting the site, Allow this time
 and Never allow. Only the first and last are written, per profile and origin, to the
 profile's revision-checked page-permission catalog; the catalog is loaded on demand
 for each request and a remembered Allow reaches WebKit only after the Shell re-observes
-the exact durable rows. A remembered Never allow for either capability denies a
+the exact durable rows. Losing focus during a write denies the current request
+immediately. The Shell still reconciles the saved choice without sending a second
+answer. A one-time choice takes effect only after the native host confirms it for
+the same document. A remembered Never allow for either capability denies a
 combined camera-and-microphone request; a pair is allowed without asking only when both
 are remembered as allowed. Private profiles offer only the one-time choices and never
 read or write the catalog. A remembered decision still applies only to the focused
@@ -527,8 +530,10 @@ navigation start, commit or failure, view close, discard, renderer exit and a
 five-minute deadline cancel it. After three wrong passwords the next challenge
 is cancelled without asking. Only the foreground tab in the focused window
 can send credentials. The first challenge may precede the first committed
-page. Cancellation remains available in the background. Credentials travel
-once from the card to the engine in memory wiped on drop. They are never
+page. If the host cannot hand off the credentials yet, the card stays available
+until the challenge ends. Retrying requires entering the credentials again and
+does not extend the deadline. Cancellation remains available in the background.
+Credentials travel once from the card to the engine in memory wiped on drop. They are never
 logged, persisted or projected. WebKit receives a session-only `NSURLCredential`.
 WebView2 receives a username and password. An empty username cancels the
 request so WebView2 cannot fall back to its own dialog.

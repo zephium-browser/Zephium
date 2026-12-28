@@ -1405,3 +1405,195 @@ fn a_location_request_macos_refuses_tells_chrome_so() {
     assert_eq!(prompt.kinds, [PagePermissionKindView::Geolocation]);
     assert!(prompt.blocked_by_system);
 }
+
+fn watch_answers(shell: &mut Shell) -> OperationLog {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let sink = log.clone();
+    shell.emit = Box::new(move |projection| {
+        if let Projection::OperationProcessed(result) = projection {
+            sink.lock().unwrap().push(result);
+        }
+    });
+    log
+}
+
+#[test]
+fn native_denial_never_caches_an_allow_or_reports_it_applied() {
+    let (mut shell, engine, _, queue, profile, item) = ready_shell(Arc::new(FakeStore::default()));
+    make_private(&mut shell, profile);
+    let answers = watch_answers(&mut shell);
+    engine.hold_answers();
+    ask(&mut shell, profile, item, &camera(301));
+    answer(
+        &mut shell,
+        profile,
+        item,
+        &camera(301),
+        PagePermissionPromptDecision::AllowOnce,
+    );
+    assert!(answers.lock().unwrap().is_empty());
+    assert_eq!(shell.page_permissions.remembered_documents(), 0);
+
+    engine.take_answer().finish(false);
+    shell.handle(queue.try_recv().unwrap());
+    assert_eq!(
+        answers.lock().unwrap().as_slice(),
+        [OperationDisposition {
+            operation_id: "answer-301".into(),
+            outcome: OperationOutcome::NativeAdmissionFailed,
+            reason: OperationReason::NativeDispatchRejected,
+        }]
+    );
+    ask(&mut shell, profile, item, &camera(302));
+    assert!(shell.page_permissions.is_visible());
+}
+
+#[test]
+fn late_native_success_never_grants_the_replacement_document() {
+    let (mut shell, engine, _, queue, profile, item) = ready_shell(Arc::new(FakeStore::default()));
+    make_private(&mut shell, profile);
+    engine.hold_answers();
+    ask(&mut shell, profile, item, &camera(303));
+    answer(
+        &mut shell,
+        profile,
+        item,
+        &camera(303),
+        PagePermissionPromptDecision::AllowOnce,
+    );
+    navigate_and_commit(&mut shell, item, "https://media.example/call");
+    engine.take_answer().finish(true);
+    shell.handle(queue.try_recv().unwrap());
+    assert_eq!(shell.page_permissions.remembered_documents(), 0);
+    ask(&mut shell, profile, item, &camera(304));
+    assert!(shell.page_permissions.is_visible());
+}
+
+fn begin_saved_allow(
+    request: &PagePermissionRequest,
+) -> (
+    Shell,
+    Arc<FakeEngine>,
+    OperationLog,
+    CommandQueue,
+    ProfileId,
+    ItemId,
+) {
+    let store = Arc::new(FakeStore::default());
+    store
+        .page_permission_load_outcomes
+        .lock()
+        .unwrap()
+        .push_back(PagePermissionCatalogLoadOutcome::Loaded(empty_catalog()));
+    store
+        .page_permission_mutation_outcomes
+        .lock()
+        .unwrap()
+        .push_back(applied_mutation_outcome());
+    let (mut shell, engine, _, queue, profile, item) = ready_shell(store.clone());
+    let answers = watch_answers(&mut shell);
+    ask(&mut shell, profile, item, request);
+    shell.handle(queue.try_recv().unwrap());
+    answer(
+        &mut shell,
+        profile,
+        item,
+        request,
+        PagePermissionPromptDecision::AlwaysAllow,
+    );
+
+    let patch = store.page_permission_mutation_calls.lock().unwrap()[0]
+        .2
+        .clone();
+    let (catalog, _, _) = empty_catalog().apply_patch(&patch).unwrap().into_parts();
+    store
+        .page_permission_load_outcomes
+        .lock()
+        .unwrap()
+        .push_back(PagePermissionCatalogLoadOutcome::Loaded(catalog));
+    (shell, engine, answers, queue, profile, item)
+}
+
+#[test]
+fn a_native_denial_does_not_reverse_a_saved_site_setting() {
+    let (mut shell, engine, answers, queue, _, _) = begin_saved_allow(&camera(307));
+    engine.hold_answers();
+    shell.handle(queue.try_recv().unwrap());
+    shell.handle(queue.try_recv().unwrap());
+    assert!(answers.lock().unwrap().is_empty());
+    assert_eq!(
+        settled(&engine),
+        [(307, PagePermissionRequestSettlement::Allow)]
+    );
+    engine.take_answer().finish(false);
+    shell.handle(queue.try_recv().unwrap());
+    assert_eq!(
+        answers.lock().unwrap().as_slice(),
+        [OperationDisposition {
+            operation_id: "answer-307".into(),
+            outcome: OperationOutcome::NativeAdmissionFailed,
+            reason: OperationReason::MutationApplied,
+        }]
+    );
+}
+
+#[test]
+fn focus_loss_denies_immediately_but_waits_for_the_saved_permission() {
+    for during_reload in [false, true] {
+        let (mut shell, engine, answers, queue, _, _) = begin_saved_allow(&camera(305));
+        if during_reload {
+            shell.handle(queue.try_recv().unwrap());
+        }
+        shell.handle(Command::SetWindowFocused(false));
+        assert!(!shell.page_permissions.is_visible());
+        assert_eq!(
+            settled(&engine),
+            [(305, PagePermissionRequestSettlement::Deny)]
+        );
+        assert!(answers.lock().unwrap().is_empty());
+        shell.handle(Command::SetWindowFocused(true));
+        if !during_reload {
+            shell.handle(queue.try_recv().unwrap());
+        }
+        shell.handle(queue.try_recv().unwrap());
+
+        assert!(!shell.page_permissions.has_pending());
+        assert_eq!(
+            settled(&engine),
+            [(305, PagePermissionRequestSettlement::Deny)]
+        );
+        assert_eq!(
+            answers.lock().unwrap().as_slice(),
+            [OperationDisposition {
+                operation_id: "answer-305".into(),
+                outcome: OperationOutcome::NativeAdmissionFailed,
+                reason: OperationReason::MutationApplied,
+            }]
+        );
+    }
+}
+
+#[test]
+fn a_write_past_the_prompt_deadline_is_indeterminate_and_never_resent() {
+    let request = camera(306);
+    let (mut shell, engine, answers, queue, profile, item) = begin_saved_allow(&request);
+    shell.handle(Command::SetWindowFocused(false));
+    shell.handle(Command::PagePermissionTimeout {
+        profile,
+        item,
+        request: request.id,
+    });
+    shell.handle(queue.try_recv().unwrap());
+    assert_eq!(
+        settled(&engine),
+        [(306, PagePermissionRequestSettlement::Deny)]
+    );
+    assert_eq!(
+        answers.lock().unwrap().as_slice(),
+        [OperationDisposition {
+            operation_id: "answer-306".into(),
+            outcome: OperationOutcome::Deferred,
+            reason: OperationReason::StoreOutcomeUnknown,
+        }]
+    );
+}

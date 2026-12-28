@@ -332,6 +332,8 @@ pub(crate) struct FakeEngine {
         )>,
     >,
     extension_browser_first_urls: Mutex<Vec<FirstUrlAfterReply>>,
+    hold_native_answers: std::sync::atomic::AtomicBool,
+    native_answers: Mutex<Vec<zephium_core::ports::engine::NativeDecisionCompletion>>,
     page_permission_settlements: Mutex<
         Vec<(
             ProfileId,
@@ -397,6 +399,26 @@ struct ChromeRaise {
 }
 
 impl FakeEngine {
+    fn complete_answer(&self, done: zephium_core::ports::engine::NativeDecisionCompletion) {
+        if self
+            .hold_native_answers
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.native_answers.lock().unwrap().push(done);
+        } else {
+            done.finish(self.native_admission() == NativeDispatch::Scheduled);
+        }
+    }
+
+    fn hold_answers(&self) {
+        self.hold_native_answers
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    fn take_answer(&self) -> zephium_core::ports::engine::NativeDecisionCompletion {
+        self.native_answers.lock().unwrap().pop().unwrap()
+    }
+
     fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
@@ -779,12 +801,13 @@ impl Engine for FakeEngine {
         item: ItemId,
         request: zephium_core::permissions::PagePermissionRequestId,
         settlement: zephium_core::permissions::PagePermissionRequestSettlement,
-    ) -> NativeDispatch {
+        done: zephium_core::ports::engine::NativeDecisionCompletion,
+    ) {
         self.page_permission_settlements
             .lock()
             .unwrap()
             .push((profile, item, request, settlement));
-        self.native_admission()
+        self.complete_answer(done);
     }
     fn fullscreen_presentation(&self) -> zephium_core::ports::engine::FullscreenPresentation {
         if self
@@ -1091,12 +1114,13 @@ impl Engine for FakeEngine {
         item: ItemId,
         request: u32,
         credentials: Option<zephium_core::http_auth::HttpCredentials>,
-    ) -> NativeDispatch {
+        done: zephium_core::ports::engine::NativeDecisionCompletion,
+    ) {
         let answer = credentials.map_or("cancel".to_owned(), |credentials| {
             format!("sign-in as {}", credentials.username())
         });
         self.log(format!("http-auth {item} {request} {answer}"));
-        self.native_admission()
+        self.complete_answer(done);
     }
     fn answer_download_permission(
         &self,

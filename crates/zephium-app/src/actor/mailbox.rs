@@ -1342,6 +1342,7 @@ fn command_is_critical(command: &Command) -> bool {
             | Command::SidebarResizeGuide(None)
             | Command::BlockerStoreReady(_)
             | Command::ProfileDeletionReady(_)
+            | Command::NativeAnswerReady
             | Command::PagePermissionCatalogLoaded { .. }
             | Command::PagePermissionCatalogMutated { .. }
             | Command::PagePermissionTimeout { .. }
