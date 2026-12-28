@@ -49,6 +49,7 @@ base64.workspace = true
 ring.workspace = true
 zeroize = { version = "=1.9.2", features = ["serde"] }
 tempfile.workspace = true
+same-file = "=1.0.6"
 zephium-webext = { path = "../zephium-webext", version = "=0.1.0" }
 
 [target.'cfg(target_os = "windows")'.dependencies]

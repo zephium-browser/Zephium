@@ -5,6 +5,8 @@
 pub mod clipboard;
 mod person;
 mod sealed;
+mod transfer;
+pub use transfer::{Counts, Review, Source};
 #[cfg(test)]
 mod tests;
 
@@ -34,6 +36,7 @@ pub struct Login {
     pub name: String,
     /// When it was last kept or filled, in seconds.
     pub used: i64,
+    pub variant: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,7 +70,7 @@ impl Passwords {
 pub enum Offer {
     Keep,
     /// This name is kept with another password.
-    Change,
+    Change(u64),
 }
 
 /// A password on its way into a page. Nobody reads it on the way.
@@ -78,9 +81,14 @@ pub struct Filling {
 pub enum PasswordAsk {
     /// Reads them. Nothing is opened before something needs it.
     Open,
+    Review(std::path::PathBuf, oneshot::Sender<Review>),
+    Import(Review, bool, oneshot::Sender<Source>),
+    Export(std::path::PathBuf, Proven, oneshot::Sender<bool>),
+    Bin(Source),
     /// Whether a sign-in that worked is worth a question.
     Consider(SignIn, oneshot::Sender<Option<Offer>>),
     Keep(SignIn),
+    Change(u64, SignIn),
     Never(SignInSite),
     /// The person may be asked about this site again.
     Allow(SignInSite),
@@ -89,7 +97,7 @@ pub enum PasswordAsk {
     /// Shown or copied, once the system knows who asks.
     Show(u64, Proven, oneshot::Sender<Secret>),
     Remove(u64),
-    Restore,
+    Restore(u64),
     /// Everything goes, also what can no longer be opened.
     Forget(Proven),
 }
@@ -106,6 +114,8 @@ struct One {
     site: SignInSite,
     name: String,
     password: Secret,
+    #[serde(default)]
+    changed: i64,
     used: i64,
 }
 impl Kept {
@@ -126,6 +136,7 @@ impl One {
             site: self.site.clone(),
             name: self.name.clone(),
             used: self.used,
+            variant: None,
         }
     }
 }
@@ -163,8 +174,9 @@ impl System {
 struct Service {
     file: sealed::File,
     kept: Option<Kept>,
-    removed: Option<One>,
+    removed: Option<(Login, sealed::Removed)>,
     order_changed: bool,
+    generation: Arc<()>,
 }
 
 fn words(fault: Fault) -> &'static str {
@@ -193,6 +205,7 @@ pub(crate) fn new(root: &Path, profile: ProfileId, keys: Arc<dyn Keys>) -> Passw
         kept: None,
         removed: None,
         order_changed: false,
+        generation: Arc::new(()),
     };
     let first = Passwords {
         lock,
@@ -217,6 +230,16 @@ impl Service {
             .flat_map(|kept| &kept.logins)
             .map(One::plain)
             .collect();
+        // Number same-name alternatives in storage order, before sorting by use.
+        let mut first = std::collections::HashMap::new();
+        for (i, one) in self.kept.iter().flat_map(|k| &k.logins).enumerate() {
+            let (index, count) = first.entry((&one.site, &one.name)).or_insert((i, 0));
+            *count += 1;
+            if *count > 1 {
+                logins[*index].variant = Some(1);
+                logins[i].variant = Some(*count);
+            }
+        }
         logins.sort_by(|a, b| b.used.cmp(&a.used).then(b.id.cmp(&a.id)));
         Passwords {
             lock,
@@ -227,7 +250,7 @@ impl Service {
                 .map(|kept| kept.never.clone())
                 .unwrap_or_default()
                 .into(),
-            removed: self.removed.as_ref().map(One::plain),
+            removed: self.removed.as_ref().map(|(login, ..)| login.clone()),
         }
     }
     fn open(&mut self) -> Result<&mut Kept> {
@@ -249,6 +272,18 @@ impl Service {
             self.file.write(kept).map_err(words)
         });
         if done.is_ok() {
+            // New saves and replacements both allocate a fresh id. Keep
+            // undo for unrelated changes, including imports and site rules.
+            if let Some((removed, _)) = &self.removed
+                && let Some(kept) = &self.kept
+                && (kept.logins.len() >= MAX_KEPT
+                    || kept.logins.iter().any(|l| {
+                        l.id > before.next && l.site == removed.site && l.name == removed.name
+                    }))
+            {
+                self.removed = None;
+            }
+            self.generation = Arc::new(());
             self.order_changed = false;
         } else {
             self.kept = Some(before);
@@ -258,6 +293,29 @@ impl Service {
     fn apply(&mut self, ask: PasswordAsk, old: &Passwords) -> Result<Passwords> {
         use PasswordAsk as A;
         match ask {
+            A::Review(path, to) => {
+                let _ = to.send(self.review(path)?);
+                if old.lock == Lock::Open {
+                    return Ok(old.clone());
+                }
+            }
+            A::Import(review, newer, to) => {
+                let _ = to.send(self.import(review, newer)?);
+            }
+            A::Bin(source) => {
+                source.bin()?;
+                return Ok(old.clone());
+            }
+            A::Export(path, proof, escaped) => {
+                if !proof.holds(PROVEN) {
+                    return Err(UNPROVEN);
+                }
+                let _ = escaped.send(transfer::export(self.open()?, path)?);
+                if old.lock == Lock::Open {
+                    return Ok(old.clone());
+                }
+            }
+            A::Open if self.kept.is_some() && old.lock == Lock::Open => return Ok(old.clone()),
             A::Open => match self.open() {
                 Ok(_) => {}
                 // Said where they are listed, not as something that failed.
@@ -274,15 +332,38 @@ impl Service {
                 let offer = if kept.never.contains(&sign_in.site) {
                     None
                 } else {
-                    let same = |l: &&One| l.site == sign_in.site && l.name == sign_in.name;
-                    match kept.logins.iter().find(same) {
-                        Some(l) if *l.password == *sign_in.password => None,
-                        Some(_) => Some(Offer::Change),
-                        None => Some(Offer::Keep),
+                    let mut matches = kept
+                        .logins
+                        .iter()
+                        .filter(|l| l.site == sign_in.site && l.name == sign_in.name);
+                    if matches.clone().any(|l| l.password == sign_in.password) {
+                        None
+                    } else if let (Some(one), None) = (matches.next(), matches.next()) {
+                        Some(Offer::Change(one.id))
+                    } else {
+                        Some(Offer::Keep)
                     }
                 };
                 let _ = to.send(offer);
+                if old.lock == Lock::Open {
+                    return Ok(old.clone());
+                }
             }
+            A::Change(id, sign_in) => self.change(|kept| {
+                let used = kept.next_use();
+                let one = kept
+                    .logins
+                    .iter_mut()
+                    .find(|l| l.id == id && l.site == sign_in.site && l.name == sign_in.name)
+                    .ok_or(STALE)?;
+                // Invalidate pending account choices and change offers for the old secret.
+                kept.next = kept.next.checked_add(1).ok_or(STALE)?;
+                one.id = kept.next;
+                one.changed = now() * 1000;
+                one.password = sign_in.password;
+                one.used = used;
+                Ok(())
+            })?,
             A::Keep(sign_in) => self.change(|kept| {
                 let used = kept.next_use();
                 let SignIn {
@@ -290,21 +371,23 @@ impl Service {
                     name,
                     password,
                 } = sign_in;
-                let same = |l: &&mut One| l.site == site && l.name == name;
-                if let Some(one) = kept.logins.iter_mut().find(same) {
-                    one.password = password;
-                    one.used = used;
+                if kept
+                    .logins
+                    .iter()
+                    .any(|l| l.site == site && l.name == name && l.password == password)
+                {
                     return Ok(());
                 }
                 if kept.logins.len() >= MAX_KEPT {
                     return Err("There is no room for more passwords.");
                 }
-                kept.next += 1;
+                kept.next = kept.next.checked_add(1).ok_or(STALE)?;
                 kept.logins.push(One {
                     id: kept.next,
                     site,
                     name,
                     password,
+                    changed: now() * 1000,
                     used,
                 });
                 Ok(())
@@ -346,29 +429,31 @@ impl Service {
                     return Err(STALE);
                 }
                 let _ = to.send(self.one(id)?.password.clone());
+                if old.lock == Lock::Open {
+                    return Ok(old.clone());
+                }
             }
             A::Remove(id) => {
                 let one = self.one(id)?.clone();
+                let sealed = self.file.seal_removed(&one).map_err(words)?;
                 self.change(|kept| {
                     kept.logins.retain(|l| l.id != id);
                     Ok(())
                 })?;
-                self.removed = Some(one);
+                self.removed = Some((one.plain(), sealed));
             }
-            A::Restore => {
-                let one = self.removed.take().ok_or(STALE)?;
-                let back = one.clone();
-                if let Err(said) = self.change(|kept| {
-                    let there = |l: &One| l.site == back.site && l.name == back.name;
-                    if kept.logins.iter().any(there) {
-                        return Err("A newer password for this site is kept.");
-                    }
+            A::Restore(id) => {
+                let (_, sealed) = self
+                    .removed
+                    .as_ref()
+                    .filter(|(l, _)| l.id == id)
+                    .ok_or(STALE)?;
+                let back = self.file.open_removed(sealed).map_err(words)?;
+                self.change(|kept| {
                     kept.logins.push(back);
                     Ok(())
-                }) {
-                    self.removed = Some(one);
-                    return Err(said);
-                }
+                })?;
+                self.removed = None;
             }
             A::Forget(proven) => {
                 if !proven.holds(PROVEN) {
@@ -376,6 +461,7 @@ impl Service {
                 }
                 let result = self.file.forget();
                 self.order_changed = false;
+                self.generation = Arc::new(());
                 self.kept = None;
                 self.removed = None;
                 result.map_err(words)?;

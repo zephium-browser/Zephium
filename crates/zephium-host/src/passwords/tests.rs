@@ -33,8 +33,11 @@ async fn what_is_kept_is_sealed_listed_without_secrets_and_read_again() {
         .unwrap();
     assert_eq!(offered(&owner, first).await, None);
     let next = typed(SHOP, "ana@shop.example", "another-secret");
-    assert_eq!(offered(&owner, next.clone()).await, Some(Offer::Change));
-    done(&owner, PasswordAsk::Keep(next)).await.unwrap();
+    assert_eq!(offered(&owner, next.clone()).await, Some(Offer::Change(1)));
+    done(&owner, PasswordAsk::Change(1, next.clone()))
+        .await
+        .unwrap();
+    assert!(done(&owner, PasswordAsk::Change(1, next)).await.is_err());
     let list = owner.latest();
     assert_eq!(list.value.logins.len(), 1);
     assert!(list.value.on(&site(SHOP)).next().is_some());
@@ -120,7 +123,8 @@ async fn one_is_shown_only_just_after_the_system_said_who_asks() {
     done(&owner, PasswordAsk::Keep(typed(SHOP, "ana", "two")))
         .await
         .unwrap();
-    assert!(done(&owner, PasswordAsk::Restore).await.is_err());
+    assert!(owner.latest().value.removed.is_none());
+    assert!(done(&owner, PasswordAsk::Restore(id)).await.is_err());
     assert_eq!(owner.latest().value.logins.len(), 1);
     assert!(owner.drain().await);
 }
@@ -240,4 +244,138 @@ async fn a_filled_password_never_reaches_diagnostics() {
         let report = std::fs::read_to_string(logs.join(name)).unwrap();
         assert!(report.contains(expected) && !report.contains(SECRET));
     }
+}
+
+async fn review(owner: &PasswordOwner, path: &Path) -> Result<Review> {
+    let (to, answer) = oneshot::channel();
+    done(owner, PasswordAsk::Review(path.to_owned(), to)).await?;
+    answer.await.map_err(|_| STALE)
+}
+async fn bring(owner: &PasswordOwner, review: Review, newer: bool) -> Result<Source> {
+    let (to, answer) = oneshot::channel();
+    done(owner, PasswordAsk::Import(review, newer, to)).await?;
+    answer.await.map_err(|_| STALE)
+}
+
+#[tokio::test]
+async fn review_is_exact_and_cannot_overwrite_a_later_save_or_cross_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = new(dir.path(), ProfileId::generate(), System::new(true).keys);
+    let other = new(dir.path(), ProfileId::generate(), System::new(true).keys);
+    let source = dir.path().join("chosen.csv");
+    std::fs::write(&source,"\u{feff}Title,URL,Username,Password,Notes,OTPAuth\r\nShop,https://shop.example/login,ana,\"=1,2\"\"3\n4\",note,\r\n").unwrap();
+    let first = review(&owner, &source).await.unwrap();
+    assert_eq!(first.counts.new, 1);
+    assert!(owner.latest().value.logins.is_empty());
+    assert!(bring(&other, first, false).await.is_err());
+    let saved = bring(&owner, review(&owner, &source).await.unwrap(), false)
+        .await
+        .unwrap();
+    let expected = typed(SHOP, "ana", "=1,2\"3\n4");
+    assert_eq!(offered(&owner, expected.clone()).await, None);
+    std::fs::rename(&source, dir.path().join("moved.csv")).unwrap();
+    std::fs::write(&source,"name,url,username,password,note\nShop,https://shop.example,ana,two,\nShop,https://shop.example,ana,two,\nShop,https://shop.example@else.example,ana,two,\nShop,http://else.example,ana,two,\n").unwrap();
+    assert!(done(&owner, PasswordAsk::Bin(saved)).await.is_err());
+    assert!(source.is_file());
+    let second = review(&owner, &source).await.unwrap();
+    let c = second.counts;
+    assert_eq!((c.new, c.different, c.same, c.unreadable), (0, 1, 1, 2));
+    done(&owner, PasswordAsk::Keep(typed(SHOP, "bob", "three")))
+        .await
+        .unwrap();
+    assert!(bring(&owner, second, true).await.is_err());
+    bring(&owner, review(&owner, &source).await.unwrap(), false)
+        .await
+        .unwrap();
+    assert_eq!(owner.latest().value.logins.len(), 3);
+    assert_eq!(offered(&owner, expected.clone()).await, None);
+    assert_eq!(offered(&owner, typed(SHOP, "ana", "two")).await, None);
+    let target = dir.path().join("out.csv");
+    let proof = System::new(true).prove("test").await.unwrap();
+    let (to, escaped) = oneshot::channel();
+    done(&owner, PasswordAsk::Export(target.clone(), proof, to))
+        .await
+        .unwrap();
+    assert!(escaped.await.unwrap());
+    let raw = std::fs::read_to_string(&target).unwrap();
+    assert!(raw.contains("\"'=1,2") && !raw.contains("\"=1,2"));
+    assert!(done(
+        &owner,
+        PasswordAsk::Export(target.clone(), proof, oneshot::channel().0)
+    )
+    .await
+    .is_err());
+    bring(&other, review(&other, &target).await.unwrap(), false)
+        .await
+        .unwrap();
+    assert_eq!(offered(&other, expected).await, None);
+    assert!(owner.drain().await && other.drain().await);
+}
+
+#[tokio::test]
+async fn only_a_known_newer_password_replaces_an_existing_one_by_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = new(dir.path(), ProfileId::generate(), System::new(true).keys);
+    for (n, date) in [200, 100, 300, 0].into_iter().enumerate() {
+        let path = dir.path().join(format!("{n}.csv"));
+        std::fs::write(&path,format!("\"url\",\"username\",\"password\",\"timePasswordChanged\"\n\"https://shop.example\",\"ana\",\"sample{n}\",\"{date}\"")).unwrap();
+        let check = review(&owner, &path).await.unwrap();
+        bring(&owner, check, true).await.unwrap();
+    }
+    assert_eq!(owner.latest().value.logins.len(), 2);
+    let id = owner.latest().value.logins[0].id;
+    done(&owner, PasswordAsk::Remove(id)).await.unwrap();
+    done(&owner, PasswordAsk::Restore(id)).await.unwrap();
+    for n in [2, 3] {
+        assert_eq!(
+            offered(&owner, typed(SHOP, "ana", &format!("sample{n}"))).await,
+            None
+        );
+    }
+    assert!(owner.drain().await);
+}
+
+#[tokio::test]
+async fn malformed_files_cannot_join_secrets_to_another_site_or_leave_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = new(dir.path(), ProfileId::generate(), System::new(true).keys);
+    let path = dir.path().join("in.csv");
+    let start = b"url,username,password\nhttps://shop.example,ana,";
+    for bad in [
+        b"\"fake\nhttps://other.example,b,other".as_slice(),
+        b"\"fake\"extra",
+        b"fake\xff",
+        b"fake\0",
+        &vec![b'f'; 16385],
+        &b"fake\n".repeat(10001),
+    ] {
+        std::fs::write(&path, [start.as_slice(), bad].concat()).unwrap();
+        assert!(review(&owner, &path)
+            .await
+            .is_err_and(|words| !words.contains("fake")));
+    }
+    assert!(owner.latest().value.logins.is_empty() && owner.drain().await);
+}
+
+#[tokio::test]
+async fn undo_survives_another_account_but_cannot_restore_another_windows_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = new(dir.path(), ProfileId::generate(), System::new(true).keys);
+    done(&owner, PasswordAsk::Keep(typed(SHOP, "ana", "one")))
+        .await
+        .unwrap();
+    done(&owner, PasswordAsk::Remove(1)).await.unwrap();
+    done(&owner, PasswordAsk::Keep(typed(SHOP, "bob", "two")))
+        .await
+        .unwrap();
+    done(&owner, PasswordAsk::Never(site(SHOP))).await.unwrap();
+    assert_eq!(owner.latest().value.removed.as_ref().map(|l| l.id), Some(1));
+    done(&owner, PasswordAsk::Restore(1)).await.unwrap();
+    assert_eq!(owner.latest().value.logins.len(), 2);
+    done(&owner, PasswordAsk::Remove(1)).await.unwrap();
+    done(&owner, PasswordAsk::Remove(2)).await.unwrap();
+    assert!(done(&owner, PasswordAsk::Restore(1)).await.is_err());
+    done(&owner, PasswordAsk::Restore(2)).await.unwrap();
+    assert_eq!(owner.latest().value.logins[0].name, "bob");
+    assert!(owner.drain().await);
 }

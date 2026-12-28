@@ -1300,6 +1300,22 @@ impl Window {
         }
         Ok(main)
     }
+    #[cfg(windows)]
+    pub fn clear_previous_passwords(
+        &self,
+        main: &MainThread,
+    ) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        let profile = self.issued.canvas.scope.profile;
+        (!self.private
+            && main.core.profile() == profile
+            && self.issued.profiles.value.shared.contains(&profile))
+        .then(|| main.core.clear_previous_passwords())
+    }
+    pub fn sign_in_document(&self, card: CardId) -> Option<NavigationPresentationId> {
+        self.sign_in_site(card)?;
+        self.issued.pages.cards.get(&card)?.navigation
+    }
+
     /// Only the focused native field receives suggestions. Recheck the
     /// document shown when the person asked, even if the card is unchanged.
     pub fn password_suggestions(
@@ -1329,12 +1345,13 @@ impl Window {
         &self,
         main: &mut MainThread,
         card: CardId,
+        expected: zephium_core::ports::engine::NavigationPresentationId,
         filling: crate::passwords::Filling,
     ) -> crate::owner::Result<tokio::sync::oneshot::Receiver<bool>> {
         if self.private || !self.owns(main, card) {
             return Err(crate::owner::STALE);
         }
-        main.core.fill(card, filling)
+        main.core.fill(card, expected, filling)
     }
     /// Whether this page can be signed in to, and where.
     pub fn sign_in_site(&self, card: CardId) -> Option<zephium_core::sign_in::SignInSite> {
