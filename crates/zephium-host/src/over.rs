@@ -61,6 +61,17 @@ impl Over {
         self.product.book(scope, call)
     }
 
+    /// Whether this note is there and not thrown away. Nothing when that
+    /// can't be read now.
+    pub async fn has_note(&self, scope: Scope, note: ResourceId) -> Option<bool> {
+        let id = note.to_string();
+        match self.book(scope, Book::Call(NoteCall::Get { id })).await {
+            Ok(NoteResponse::Record { record }) => Some(!record.summary.trashed),
+            Err(Error::Missing) => Some(false),
+            _ => None,
+        }
+    }
+
     /// Keeps what was written last, when nobody is there to see to it.
     pub async fn finish_note(
         &self,
