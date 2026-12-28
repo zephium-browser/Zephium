@@ -27,19 +27,16 @@ pub(crate) enum Kept {
 impl Kept {
     /// `installed` is where the signed and installed program keeps its things.
     /// A copy with a profile that is thrown away is used by a person like any
-    /// other. Every other run with a word on its line only checks something.
-    pub fn of(
-        installed: Option<PathBuf>,
-        debug: bool,
-        mut flags: impl Iterator<Item = OsString>,
-    ) -> Self {
+    /// other, also in a build with debug assertions. Every other run with a word
+    /// on its line only checks something.
+    pub fn of(installed: Option<PathBuf>, mut flags: impl Iterator<Item = OsString>) -> Self {
         let checks = |flag: OsString| {
             let flag = flag.to_string_lossy();
             flag.starts_with("--") && flag != "--temporary"
         };
         match installed {
             Some(root) => Self::Always(root),
-            None if debug || flags.any(checks) => Self::MadeUp,
+            None if flags.any(checks) => Self::MadeUp,
             None => Self::UntilQuit,
         }
     }
@@ -115,15 +112,14 @@ impl Desktop {
 
 #[test]
 fn a_temporary_copy_takes_the_key_and_a_check_never_does() {
-    let kept = |debug, flags: &[&str]| Kept::of(None, debug, flags.iter().map(Into::into));
+    let kept = |flags: &[&str]| Kept::of(None, flags.iter().map(Into::into));
     for person in [
         &["--temporary"][..],
         &["--temporary", "https://example.org/"],
     ] {
-        let kept = kept(false, person);
+        let kept = kept(person);
         assert!(kept.takes_keys());
         assert!(matches!(kept, Kept::UntilQuit));
-        assert!(!self::Kept::of(None, true, person.iter().map(Into::into)).takes_keys());
     }
     for check in [
         "--check-app",
@@ -132,6 +128,6 @@ fn a_temporary_copy_takes_the_key_and_a_check_never_does() {
         "--verify-start",
         "--verify-install",
     ] {
-        assert!(!kept(false, &["--temporary", check]).takes_keys());
+        assert!(!kept(&["--temporary", check]).takes_keys());
     }
 }
