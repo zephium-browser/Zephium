@@ -1,5 +1,6 @@
 //! Single-instance admission. A separate endpoint from the agent protocol.
 //! No command-line switches or page commands cross this channel.
+pub mod legacy;
 use crate::ProfileDirectory;
 use anyhow::{ensure, Context, Result};
 use async_channel::Sender;

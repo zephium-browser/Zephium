@@ -14,21 +14,25 @@ use zephium_store::SqliteStore;
 pub(crate) type Native = Arc<OnceLock<(Weak<WebviewEngine>, async_channel::Sender<Event>)>>;
 
 #[derive(Default, Clone)]
-pub(crate) struct OpenProfiles(Arc<std::sync::Mutex<std::collections::HashSet<ProfileId>>>);
+pub(crate) struct OpenProfiles {
+    ids: Arc<std::sync::Mutex<std::collections::HashSet<ProfileId>>>,
+    pub(crate) shared: Arc<OnceLock<zephium_engine::SharedStores>>,
+    pub(crate) fresh: Arc<std::sync::atomic::AtomicBool>,
+}
 pub(crate) struct Registration {
     pub profiles: OpenProfiles,
     id: ProfileId,
 }
 impl Drop for Registration {
     fn drop(&mut self) {
-        if let Ok(mut ids) = self.profiles.0.lock() {
+        if let Ok(mut ids) = self.profiles.ids.lock() {
             ids.remove(&self.id);
         }
     }
 }
 impl OpenProfiles {
     pub fn register(&self, id: ProfileId) -> Result<Registration> {
-        if !self.0.lock().map_err(|_| STALE)?.insert(id) {
+        if !self.ids.lock().map_err(|_| STALE)?.insert(id) {
             return Err("This profile is already open.");
         }
         Ok(Registration {
@@ -53,6 +57,7 @@ pub enum ProfileAsk {
 }
 pub struct ProfilesView {
     pub current: ProfileId,
+    pub shared: Vec<ProfileId>,
     pub selected: ProfileId,
     pub profiles: Vec<PersistedProfile>,
     pub avatars: Vec<(ProfileId, ProfileAvatar)>,
@@ -92,13 +97,21 @@ fn read(store: &SqliteStore) -> Result<SessionState> {
     }
     Ok(state)
 }
-fn view(store: &SqliteStore, current: ProfileId) -> Result<ProfilesView> {
+fn view(
+    store: &SqliteStore,
+    current: ProfileId,
+    shared: &OnceLock<zephium_engine::SharedStores>,
+) -> Result<ProfilesView> {
     let state = read(store)?;
     let ProfileDeletionLoad::Loaded(pending_removal) = store.pending_profile_deletions() else {
         return Err("Couldn’t check profile cleanup.");
     };
     Ok(ProfilesView {
         current,
+        shared: shared
+            .get()
+            .map(|s| s.profiles().to_vec())
+            .unwrap_or_default(),
         selected: selected(store, &state).ok_or(STALE)?.id,
         profiles: state.profiles,
         avatars: store.load_profile_avatars(),
@@ -111,10 +124,11 @@ fn settle(
     store: &SqliteStore,
     id: ProfileId,
     target: ProfileId,
+    shared: &OnceLock<zephium_engine::SharedStores>,
     native: &Native,
     forget: &dyn Fn(ProfileId) -> bool,
 ) -> Result<ProfilesView> {
-    let mut before = view(store, id)?;
+    let mut before = view(store, id, shared)?;
     let row = before
         .pending_removal
         .iter()
@@ -150,11 +164,11 @@ fn settle(
         || store.finalize_profile_deletion(target, Instant::now() + Duration::from_secs(8))
             != ProfileDeletionFinalizeOutcome::Completed
     {
-        before = view(store, id)?;
+        before = view(store, id, shared)?;
         before.cleanup_error = Some("Some profile files may remain. Retry removal.");
         return Ok(before);
     }
-    view(store, id)
+    view(store, id, shared)
 }
 
 /// A picture the person chose, small and square as it is kept.
@@ -191,10 +205,11 @@ pub(crate) fn new(
     open: OpenProfiles,
     forget: Box<dyn Fn(ProfileId) -> bool + Send>,
 ) -> Result<ProfileOwner> {
-    let initial = view(&store, id)?;
+    let shared = open.shared.clone();
+    let initial = view(&store, id, &shared)?;
     Ok(Owner::new(initial, move |ask, old| {
         // Serialize registry edits across profile owners and opening a sibling.
-        let open = open.0.lock().map_err(|_| STALE)?;
+        let open = open.ids.lock().map_err(|_| STALE)?;
         let mut state = read(&store)?;
         if state.profiles != old.profiles
             && !matches!(ask, ProfileAsk::Refresh | ProfileAsk::Publish(_))
@@ -218,6 +233,9 @@ pub(crate) fn new(
                 if rows.len() + ready.staged.profiles().len() > MAX_SESSION_PROFILES {
                     return Err("There isn’t room for that many profiles.");
                 }
+                if shared.get().is_some() {
+                    return Err(crate::migration::DUPLICATE);
+                }
                 if !store.publish_import(zephium_store::ImportPlan {
                     current: id,
                     default_apps: &crate::contract::DEFAULT_APPS,
@@ -226,9 +244,14 @@ pub(crate) fn new(
                 }) {
                     return Err("Couldn’t save the new profiles.");
                 }
-                return view(&store, id).map_err(|_| crate::migration::REGISTERED);
+                // No named profile can open between the registry commit and
+                // installing the shared stores while this gate is held.
+                shared
+                    .set(ready.shared)
+                    .map_err(|_| crate::migration::REGISTERED)?;
+                return view(&store, id, &shared).map_err(|_| crate::migration::REGISTERED);
             }
-            ProfileAsk::Refresh => return view(&store, id),
+            ProfileAsk::Refresh => return view(&store, id, &shared),
             ProfileAsk::Create(value) => {
                 if rows.len() >= MAX_SESSION_PROFILES {
                     return Err("The profile list is full.");
@@ -260,7 +283,7 @@ pub(crate) fn new(
                 if !store.set_app_setting(ACTIVE.into(), target.to_string()) || !store.flush() {
                     return Err(WRITE);
                 }
-                let current = view(&store, id)?;
+                let current = view(&store, id, &shared)?;
                 if current.selected != target {
                     return Err(WRITE);
                 }
@@ -268,7 +291,7 @@ pub(crate) fn new(
             }
             ProfileAsk::Photo(target, revision) => {
                 index(target)?;
-                let mut snapshot = view(&store, id)?;
+                let mut snapshot = view(&store, id, &shared)?;
                 if !snapshot.avatars.iter().any(|(p, a)| {
                     *p == target && a.revision == revision && a.style == ProfileAvatarStyle::Photo
                 }) {
@@ -319,10 +342,10 @@ pub(crate) fn new(
                 if rx.recv_timeout(std::time::Duration::from_secs(8)) != Ok(true) {
                     return Err(WRITE);
                 }
-                return view(&store, id);
+                return view(&store, id, &shared);
             }
             ProfileAsk::RetryRemoval(target) => {
-                return settle(&store, id, target, &native, &forget)
+                return settle(&store, id, target, &shared, &native, &forget)
             }
             ProfileAsk::Remove(target) => {
                 let i = index(target)?;
@@ -348,14 +371,14 @@ pub(crate) fn new(
                 ) {
                     return Err("Couldn’t confirm profile removal. Refresh profiles.");
                 }
-                return settle(&store, id, target, &native, &forget);
+                return settle(&store, id, target, &shared, &native, &forget);
             }
         }
         store.save_session(state.clone());
         if !store.flush() || read(&store)? != state {
             return Err(WRITE);
         }
-        view(&store, id)
+        view(&store, id, &shared)
     }))
 }
 

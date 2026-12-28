@@ -49,6 +49,13 @@ fn free(root: &Path) -> Result<u64> {
     Ok(available)
 }
 
+#[derive(Default)]
+struct Notebook {
+    notes: usize,
+    attachments: usize,
+    outside_library: usize,
+}
+
 struct Copy<'a> {
     progress: &'a Progress,
     files: u64,
@@ -56,8 +63,10 @@ struct Copy<'a> {
     total: Option<u64>,
     last: Instant,
     hidden: usize,
+    temporary_saves: usize,
+    unsupported_names: usize,
     stamp: u64,
-    files_by_profile: BTreeMap<ProfileId, (usize, usize)>,
+    files_by_profile: BTreeMap<ProfileId, Notebook>,
 }
 impl<'a> Copy<'a> {
     fn new(progress: &'a Progress, total: Option<u64>) -> Self {
@@ -68,6 +77,8 @@ impl<'a> Copy<'a> {
             total,
             last: Instant::now(),
             hidden: 0,
+            temporary_saves: 0,
+            unsupported_names: 0,
             stamp: 0,
             files_by_profile: BTreeMap::new(),
         }
@@ -201,7 +212,7 @@ impl<'a> Copy<'a> {
                 if name == "notes" {
                     let notes = item.path().join("Notes");
                     if notes.try_exists().map_err(|_| FAILED)? {
-                        self.notes(id, &notes, &dir.join("Notes"), 0)?;
+                        self.notes(id, &notes, &dir.join("Notes"), "", 0)?;
                         for file in ["index.sqlite", "index.sqlite-wal", "index.sqlite-journal"] {
                             let path = item.path().join(file);
                             if path.try_exists().map_err(|_| FAILED)? {
@@ -232,7 +243,14 @@ impl<'a> Copy<'a> {
         Ok(())
     }
 
-    fn notes(&mut self, id: ProfileId, root: &Path, to: &Path, depth: u8) -> Result<()> {
+    fn notes(
+        &mut self,
+        id: ProfileId,
+        root: &Path,
+        to: &Path,
+        prefix: &str,
+        depth: u8,
+    ) -> Result<()> {
         directory(root)?;
         if depth > 32 {
             return Err(LIMIT);
@@ -244,19 +262,26 @@ impl<'a> Copy<'a> {
             self.tick()?;
             let item = item.map_err(|_| FAILED)?;
             let name = item.file_name();
-            let text = name.to_string_lossy();
-            if (text.starts_with('.') && !(depth == 0 && name == ".trash"))
-                || text.ends_with(".zephium-save")
-                || text.contains(['\\', ':'])
-                || text.chars().any(char::is_control)
-            {
+            let Some(text) = name.to_str() else {
+                self.unsupported_names += 1;
+                continue;
+            };
+            if text.ends_with(".zephium-save") {
+                self.temporary_saves += 1;
+                continue;
+            }
+            if text.starts_with('.') && !(depth == 0 && name == ".trash") {
                 self.hidden += 1;
+                continue;
+            }
+            if text.contains(['\\', ':']) || text.chars().any(char::is_control) {
+                self.unsupported_names += 1;
                 continue;
             }
             let path = item.path();
             let target = to.join(&name);
             if item.file_type().map_err(|_| FAILED)?.is_dir() {
-                self.notes(id, &path, &target, depth + 1)?;
+                self.notes(id, &path, &target, &format!("{prefix}{text}/"), depth + 1)?;
             } else {
                 self.file(&path, &target, true)?;
                 let counts = self.files_by_profile.entry(id).or_default();
@@ -264,9 +289,13 @@ impl<'a> Copy<'a> {
                     .extension()
                     .is_some_and(|s| s.eq_ignore_ascii_case("md"))
                 {
-                    counts.0 += 1;
+                    if zephium_product::valid_note_path(&format!("{prefix}{text}")) {
+                        counts.notes += 1;
+                    } else {
+                        counts.outside_library += 1;
+                    }
                 } else {
-                    counts.1 += 1;
+                    counts.attachments += 1;
                 }
             }
         }
@@ -284,8 +313,13 @@ pub(super) fn build(
     source: &Path,
     stage: &Path,
     progress: &Arc<Progress>,
-) -> Result<(SavedMigration, zephium_store::StagedProfiles, File)> {
+) -> Result<(SavedMigration, zephium_store::StagedProfiles, Option<File>)> {
     directory(source)?;
+    let lock = zephium_store::lock_legacy_store(source).map_err(|e| match e {
+        StoreOpenError::AlreadyOpen => BUSY,
+        _ => INACCESSIBLE,
+    })?;
+    let identity = zephium_store::legacy_directory_id(source).ok_or(INACCESSIBLE)?;
     let copy = stage.join("copy");
     let ready = stage.join("ready");
     for path in [stage, &copy, &ready, &ready.join("product")] {
@@ -299,14 +333,9 @@ pub(super) fn build(
     }
     progress.show(MigrationPart::CopyBytes, 0, Some(scan.bytes))?;
     let mut transfer = Copy::new(progress, Some(scan.bytes));
-    let original_lists = {
-        let _lock = zephium_store::lock_legacy_store(source).map_err(|e| match e {
-            StoreOpenError::AlreadyOpen => BUSY,
-            _ => "Open Zephium 1.0 once and close it so the copy can be checked.",
-        })?;
-        transfer.scan(source, &copy)?;
-        extension_lists(source, progress)?
-    };
+    transfer.scan(source, &copy)?;
+    let original_lists = extension_lists(source, progress)?;
+    drop(lock);
     progress.show(MigrationPart::ReadProfiles, 0, None)?;
     let serialized = original_lists
         .iter()
@@ -334,6 +363,7 @@ pub(super) fn build(
     })
     .map_err(|_| FAILED)?;
     let mut report = Migration {
+        source_id: Some(identity.clone()),
         visits,
         bookmarks,
         notes,
@@ -349,6 +379,8 @@ pub(super) fn build(
         closed: state.recently_closed.len(),
         splits: usize::from(state.splits.is_some()),
         hidden: transfer.hidden,
+        temporary_saves: transfer.temporary_saves,
+        unsupported_names: transfer.unsupported_names,
         ..Default::default()
     };
     for item in &state.items {
@@ -387,11 +419,16 @@ pub(super) fn build(
             if folder.join("Notes").try_exists().map_err(|_| FAILED)? {
                 fs::rename(folder.join("Notes"), target.join("Notes")).map_err(|_| FAILED)?;
             }
-            let (count, attachments) = transfer.files_by_profile.remove(&p.id).unwrap_or_default();
-            report.attachments += attachments;
+            let files = transfer.files_by_profile.remove(&p.id).unwrap_or_default();
+            report.attachments += files.attachments;
+            report.outside_library += files.outside_library;
             let before = report.notes;
             import_notes(&mut product, &state, p.id, &ready, &mut report, progress)?;
-            report.skipped_notes += count.saturating_sub(report.notes - before);
+            let indexed = files.notes.min(zephium_core::notes::MAX_NOTES);
+            if report.notes - before != indexed {
+                return Err(FAILED);
+            }
+            report.over_limit += files.notes - indexed;
             #[cfg(unix)]
             File::open(target)
                 .and_then(|f| f.sync_all())
@@ -399,14 +436,15 @@ pub(super) fn build(
         }
         report.rounds += product.carry_activity(&copy, &state).map_err(|_| FAILED)?;
     }
-    for (notes, attachments) in transfer.files_by_profile.into_values() {
-        report.skipped_notes += notes;
-        report.hidden += attachments;
+    for files in transfer.files_by_profile.into_values() {
+        report.skipped_notes += files.notes + files.outside_library;
+        report.deleted_attachments += files.attachments;
     }
     // Discard the raw snapshot (including records deliberately not imported)
     // before making any profile visible.
     fs::remove_dir_all(copy).map_err(|_| FAILED)?;
     let saved = SavedMigration {
+        local_sites: 0,
         report,
         imported: state.profiles.iter().map(|p| p.id).collect(),
         display,
@@ -414,7 +452,8 @@ pub(super) fn build(
     let lock = zephium_store::lock_legacy_store(source).map_err(|_| BUSY)?;
     let mut current = Copy::new(progress, None);
     current.scan(source, stage)?;
-    if current.stamp != transfer.stamp
+    if zephium_store::legacy_directory_id(source).as_ref() != Some(&identity)
+        || current.stamp != transfer.stamp
         || current.files != transfer.files
         || extension_lists(source, progress)? != original_lists
     {

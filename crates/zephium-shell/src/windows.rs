@@ -653,7 +653,9 @@ impl Desktop {
         };
         let options = cx.update(|cx| options(saved.as_ref(), beside.as_ref(), &open, false, cx));
         // Show the same quiet first frame as launch, before any store or policy work.
-        let handle = cx.open_window(options, |_, cx| cx.new(|_| Opening)).await?;
+        let handle = cx
+            .open_window(options, |_, cx| cx.new(|_| Opening::default()))
+            .await?;
         handle.update(cx, |_, window, cx| {
             cx.activate(true);
             window.activate_window();

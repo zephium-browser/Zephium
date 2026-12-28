@@ -58,6 +58,7 @@ fn display_snapshot_accepts_only_valid_display_choices_for_the_imported_profiles
     };
     assert!(display(&serde_json::to_string(&report).unwrap(), id).is_none());
     let mut saved = SavedMigration {
+        local_sites: 0,
         report,
         imported: ids,
         display: BTreeMap::from([
@@ -237,6 +238,15 @@ async fn locked_interrupted_then_reopened() {
     ask(&owner, MigrationAsk::Bring).await.unwrap();
     assert!(matches!(&*owner.latest(), MigrationState::Review(m) if m.hidden == 0));
     fs::write(notes.join(".hidden"), "private").unwrap();
+    fs::write(notes.join("One.zephium-save"), "temporary").unwrap();
+    fs::write(notes.join("Upper.MD"), "preserved").unwrap();
+    let deleted = old
+        .join("notes")
+        .join(ProfileId::generate().to_string())
+        .join("Notes");
+    fs::create_dir_all(&deleted).unwrap();
+    fs::write(deleted.join("Old.md"), "removed").unwrap();
+    fs::write(deleted.join("File.jpg"), [1]).unwrap();
     ask(&owner, MigrationAsk::Bring).await.unwrap();
     assert!(matches!(&*owner.latest(), MigrationState::Review(m) if m.hidden == 1));
     assert_eq!(first.profiles.latest().value.profiles.len(), 1);
@@ -247,9 +257,22 @@ async fn locked_interrupted_then_reopened() {
     };
     assert_eq!(
         (report.pages, report.notes, report.skipped_notes),
-        (3, 2, 0)
+        (3, 2, 1)
+    );
+    assert_eq!(
+        (
+            report.temporary_saves,
+            report.outside_library,
+            report.deleted_attachments,
+            report.over_limit
+        ),
+        (1, 1, 1, 0)
     );
     let clips = root.join("notes").join(id.to_string()).join("Notes/Clips");
+    assert_eq!(
+        fs::read(clips.parent().unwrap().join("Upper.MD")).unwrap(),
+        b"preserved"
+    );
     assert_eq!(fs::read(clips.join("Large.md")).unwrap(), vec![b'a'; 65537]);
     assert_eq!(fs::read(clips.join("Photo.jpg")).unwrap(), [0, 1, 2]);
     assert_eq!(
@@ -452,10 +475,10 @@ async fn locked_interrupted_then_reopened() {
 }
 
 #[tokio::test]
-async fn interrupted_105_copy_resumes_without_transferring_private_state_or_code() {
+async fn interrupted_lock_aware_copy_resumes_without_transferring_private_state_or_code() {
     let (parent, _keep) = ProfileDirectory::throwaway().unwrap();
     let source = parent.path.join("legacy");
-    let id = zephium_store::legacy_fixture::create(&source).unwrap();
+    let id = zephium_store::legacy_fixture::create_with_lock(&source).unwrap();
     let browser = format!("profile-{id}.sqlite");
     let registry = format!("webext/profiles/{id}.json");
     let snapshot = || {
@@ -568,7 +591,7 @@ async fn interrupted_105_copy_resumes_without_transferring_private_state_or_code
     assert!(owner.drain().await);
 
     let other = parent.path.join("other");
-    let other_id = zephium_store::legacy_fixture::create(&other).unwrap();
+    let other_id = zephium_store::legacy_fixture::create_with_lock(&other).unwrap();
     assert_ne!(other_id, id);
     let store = profile.fixture_store();
     let stale = new(
@@ -703,15 +726,16 @@ async fn late_import_keeps_the_open_work_and_explicit_settings() {
     fs::remove_file(&lock).unwrap();
     ask(&owner, MigrationAsk::Check).await.unwrap();
     assert!(matches!(&*owner.latest(), MigrationState::Available));
-    assert!(ask(&owner, MigrationAsk::Bring).await.is_err());
+    ask(&owner, MigrationAsk::Review).await.unwrap();
+    assert!(matches!(&*owner.latest(), MigrationState::Review(_)));
     assert!(!lock.exists());
     assert_eq!(first.profiles.latest().value.profiles.len(), 1);
-    fs::File::create_new(lock).unwrap();
     let collision = root.join(format!("product/product-{}.sqlite", ids[1]));
     fs::write(&collision, b"existing").unwrap();
     assert!(ask(&owner, MigrationAsk::Bring).await.is_err());
     assert_eq!(fs::read(&collision).unwrap(), b"existing");
     assert_eq!(store.app_setting("search.suggestions"), None);
+    assert!(!lock.exists());
     assert!(!root.join(format!("profile-{}.sqlite", ids[0])).exists());
     fs::remove_file(collision).unwrap();
     ask(&owner, MigrationAsk::Review).await.unwrap();
@@ -767,7 +791,7 @@ async fn saved_window_reopens_the_original_profile_and_imported_zoom_stays_separ
     };
     let (parent, _keep) = ProfileDirectory::throwaway().unwrap();
     let source = parent.path.join("legacy");
-    let imported = zephium_store::legacy_fixture::create(&source).unwrap();
+    let imported = zephium_store::legacy_fixture::create_with_lock(&source).unwrap();
     let (destination, temp) = ProfileDirectory::throwaway().unwrap();
     let root = destination.path.clone();
     let mut first = Profile::prepare(destination).await.unwrap();
@@ -851,7 +875,7 @@ async fn saved_window_reopens_the_original_profile_and_imported_zoom_stays_separ
 async fn reopen_guidance_survives_checks_and_deferral_only_for_the_live_owner() {
     let (parent, _keep) = ProfileDirectory::throwaway().unwrap();
     let source = parent.path.join("legacy");
-    zephium_store::legacy_fixture::create(&source).unwrap();
+    zephium_store::legacy_fixture::create_with_lock(&source).unwrap();
     let (destination, temp) = ProfileDirectory::throwaway().unwrap();
     let root = destination.path.clone();
     let profile = Profile::prepare(destination).await.unwrap();
@@ -1082,4 +1106,106 @@ async fn empty_then_heavy_copy_retries_a_damaged_middle_profile() {
         .unwrap()
         .exists([])
         .unwrap());
+}
+
+#[tokio::test]
+async fn consent_binds_the_original_store_and_excludes_a_cooperating_writer_until_shutdown() {
+    use crate::profiles::OpenProfiles;
+    let (parent, _keep) = ProfileDirectory::throwaway().unwrap();
+    let source = parent.path.join("legacy");
+    let id = zephium_store::legacy_fixture::create(&source).unwrap();
+    let (destination, _dest) = ProfileDirectory::throwaway().unwrap();
+    let root = destination.path.clone();
+    let profile = Profile::prepare(destination).await.unwrap();
+    let owner = new(
+        root.clone(),
+        Some(source.clone()),
+        profile.fixture_store(),
+        &profile.profiles,
+        &profile.settings,
+    );
+    let path = source.join(".store-lock");
+    let web = source.join("web-content");
+    ask(&owner, MigrationAsk::Check).await.unwrap();
+    ask(&owner, MigrationAsk::NotNow).await.unwrap();
+    ask(&owner, MigrationAsk::Review).await.unwrap();
+    assert!(!path.exists() && !web.exists());
+    assert!(profile.profiles.latest().value.shared.is_empty());
+    let writer = fs::File::create_new(&path).unwrap();
+    ask(&owner, MigrationAsk::Review).await.unwrap();
+    assert!(!web.exists());
+    writer.try_lock().unwrap();
+    assert_eq!(ask(&owner, MigrationAsk::Bring).await, Err(BUSY));
+    assert!(!web.exists());
+    writer.unlock().unwrap();
+    ask(&owner, MigrationAsk::Review).await.unwrap();
+    ask(&owner, MigrationAsk::Bring).await.unwrap();
+    assert_eq!(profile.profiles.latest().value.shared, [id]);
+    assert!(owner.drain().await);
+    assert!(matches!(
+        writer.try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    assert!(profile.close().await);
+    writer.try_lock().unwrap();
+    let store = SqliteStore::open(root).unwrap();
+    let open = OpenProfiles::default();
+    assert_eq!(try_restore_shared(&store, Some(&source), &open), Err(BUSY));
+    writer.unlock().unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        let missing = OpenProfiles::default();
+        restore_shared(&store, None, &missing);
+        assert_eq!(missing.shared.get().unwrap().profiles(), [id]);
+    }
+    #[cfg(windows)]
+    fs::create_dir_all(web.join("profiles").join(id.to_string())).unwrap();
+    restore_shared(&store, Some(&source), &open);
+    assert_eq!(open.shared.get().unwrap().profiles(), [id]);
+    assert!(matches!(
+        writer.try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    drop(open);
+    writer.try_lock().unwrap();
+    drop(writer);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let local = OpenProfiles::default();
+    restore_shared(&store, Some(&source), &local);
+    assert!(local.shared.get().is_none());
+    assert!(local.register(id).is_ok());
+    assert!(store.set_app_setting(IMPORT_REPORT.into(), "{".into()));
+    assert!(store.flush());
+    restore_shared(&store, Some(&source), &local);
+    assert!(local.shared.get().is_none());
+    assert!(local.register(id).is_ok());
+    assert_eq!(
+        store.shutdown_until(Instant::now() + Duration::from_secs(30)),
+        StoreShutdownOutcome::Clean
+    );
+}
+
+#[test]
+fn missing_site_folder_warns_once_and_never_switches_a_working_profile_back() {
+    let store = SqliteStore::in_memory().unwrap();
+    let ids = (0..MAX_SESSION_PROFILES)
+        .map(|_| ProfileId::generate())
+        .collect::<Vec<_>>();
+    let mut saved = SavedMigration {
+        local_sites: 0,
+        report: Migration {
+            profiles: ids.len(),
+            ..Default::default()
+        },
+        imported: ids.clone(),
+        display: Default::default(),
+    };
+    let active = [ids[0], ids[ids.len() - 1]];
+    assert!(saved.detach(&store, &active, &[ids[0]]).unwrap());
+    let mut restored = saved_import(&store).unwrap().unwrap();
+    assert!(!restored.detach(&store, &active, &[ids[0]]).unwrap());
+    assert!(!restored.detach(&store, &active, &active).unwrap());
+    let shared = restored.shared_ids().collect::<Vec<_>>();
+    assert_eq!(&*shared, &ids[..ids.len() - 1]);
 }
