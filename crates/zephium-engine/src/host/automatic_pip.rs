@@ -1,37 +1,74 @@
-use super::EngineHost;
-use crate::fullscreen::NativeFullscreen;
-use crate::navigation_epoch::{NavigationEpoch, NavigationEpochTracker};
+use crate::navigation_epoch::{NavigationActivity, NavigationEpoch, NavigationEpochTracker};
 use std::cell::Cell;
 use std::rc::Rc;
-use zephium_core::ids::ItemId;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use {super::EngineHost, crate::fullscreen::NativeFullscreen, zephium_core::ids::ItemId};
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const SCRIPT: &str = include_str!("../platform/automatic_pip.js");
 
 #[derive(Default)]
-pub(super) struct PendingReturn(Cell<Option<NavigationEpoch>>);
+pub(super) struct PendingReturn {
+    document: Rc<Cell<Option<NavigationEpoch>>>,
+    attempt: Cell<Option<NavigationActivity>>,
+}
 
 impl PendingReturn {
     fn target(&self, navigation: &NavigationEpochTracker, background: bool) -> Option<String> {
-        self.0.set(None);
+        self.document.set(None);
+        self.attempt.set(None);
         if let Some((_, url)) = navigation.committed_snapshot() {
             return Some(url);
         }
         if !background {
-            self.0.set(navigation.resident_media_epoch());
+            self.document.set(navigation.resident_media_epoch());
         }
         None
     }
 
     pub(super) fn is_pending(&self) -> bool {
-        self.0.get().is_some()
+        self.document.get().is_some()
     }
 
-    pub(super) fn take_for(
+    // A provisional load invalidates the native callbacks even if the same
+    // document returns. Repeated ready events for one attempt do not.
+    pub(super) fn retry_for(
         &self,
         navigation: &NavigationEpochTracker,
         epoch: NavigationEpoch,
     ) -> bool {
-        navigation.current_committed() == Some(epoch) && self.0.take() == Some(epoch)
+        if navigation.current_committed() != Some(epoch) {
+            return false;
+        }
+        if self.document.get() != Some(epoch) {
+            self.document.set(None);
+            return false;
+        }
+        !self
+            .attempt
+            .get()
+            .is_some_and(|attempt| navigation.matches_activity(attempt))
+    }
+
+    // WebView2 prepares the isolated world asynchronously. Keep the return
+    // with its document until that same request reaches Runtime.evaluate.
+    #[cfg(any(test, target_os = "windows"))]
+    fn await_dispatch(
+        &self,
+        navigation: &NavigationEpochTracker,
+        background: bool,
+        current: Rc<dyn Fn() -> bool>,
+    ) -> impl FnOnce() + 'static {
+        if !background && current() {
+            self.document.set(navigation.current_committed());
+            self.attempt.set(navigation.activity_snapshot());
+        }
+        let document = self.document.clone();
+        move || {
+            if document.get().is_some() && current() {
+                document.set(None);
+            }
+        }
     }
 }
 
@@ -51,6 +88,7 @@ fn request_guard(
     }))
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl EngineHost {
     pub(crate) fn automatic_pip(&self, id: ItemId, background: bool) {
         let Some(view) = self.views.get(&id) else {
@@ -94,9 +132,22 @@ impl EngineHost {
         }
         let action = if background { "leave" } else { "return" };
         let url = serde_json::to_string(&url).expect("a string is serializable");
-        let script =
-            format!("location.href === {url} ? ({SCRIPT})('{action}', {sequence}) : false");
+        // The return action resolves to false. A mismatched URL must give
+        // WebView2 a distinct result so it cannot acknowledge that action.
+        let script = format!("location.href === {url} ? ({SCRIPT})('{action}', {sequence}) : null");
+        #[cfg(target_os = "macos")]
         crate::platform::imp::automatic_pip(&view.view, script, current);
+        #[cfg(target_os = "windows")]
+        {
+            let dispatched = view.automatic_pip_return.await_dispatch(
+                &view.navigation,
+                background,
+                current.clone(),
+            );
+            crate::platform::imp::automatic_pip_with_completion(
+                &view.view, script, current, dispatched,
+            );
+        }
     }
 
     /// `id` has left element fullscreen: offer its video now if its tab was
@@ -185,7 +236,7 @@ mod tests {
                 url: next.into(),
             });
             assert!(pending.target(&navigation, false).is_none());
-            assert!(!pending.take_for(&navigation, visible));
+            assert!(!pending.retry_for(&navigation, visible));
             assert!(pending.is_pending());
             navigation.observe_navigation(&NavigationEvent {
                 id: NavigationId::from_raw(2),
@@ -194,10 +245,57 @@ mod tests {
             });
             let restored = navigation.current_committed().unwrap();
             assert_eq!(restored, visible);
-            assert!(pending.take_for(&navigation, restored));
+            assert!(pending.retry_for(&navigation, restored));
             assert_eq!(pending.target(&navigation, false).as_deref(), Some(video));
-            assert!(!pending.take_for(&navigation, restored));
+            assert!(!pending.retry_for(&navigation, restored));
         }
+    }
+
+    #[test]
+    fn a_second_navigation_can_interrupt_a_return_before_native_dispatch() {
+        let token = Arc::new(AtomicBool::new(true));
+        let permit = super::super::permits::EventPermit::bound(&token);
+        let navigation = NavigationEpochTracker::new();
+        let sequence = Rc::new(Cell::new(1));
+        let pending = PendingReturn::default();
+        let video = "https://video.example/a";
+        let next = "https://other.example/b";
+        commit(&navigation, 1, video);
+        let visible = navigation.current_committed().unwrap();
+        let observe = |id, phase| {
+            navigation.observe_navigation(&NavigationEvent {
+                id: NavigationId::from_raw(id),
+                phase,
+                url: next.into(),
+            });
+        };
+        navigation.begin(next).unwrap();
+        observe(2, NavigationEventPhase::Started);
+        assert!(pending.target(&navigation, false).is_none());
+        observe(2, NavigationEventPhase::Cancelled);
+        assert!(pending.retry_for(&navigation, visible));
+        assert_eq!(pending.target(&navigation, false).as_deref(), Some(video));
+        let current = request_guard(permit.clone(), navigation.clone(), sequence.clone()).unwrap();
+        let first_dispatch = pending.await_dispatch(&navigation, false, current.clone());
+        assert!(current());
+        assert!(!pending.retry_for(&navigation, visible));
+
+        // WebView2 is still preparing the isolated world for the return.
+        navigation.begin(next).unwrap();
+        observe(3, NavigationEventPhase::Started);
+        assert!(!current());
+        observe(3, NavigationEventPhase::Failed);
+        assert!(!current());
+        assert!(pending.retry_for(&navigation, visible));
+        sequence.set(2);
+        assert_eq!(pending.target(&navigation, false).as_deref(), Some(video));
+        let retried = request_guard(permit, navigation.clone(), sequence).unwrap();
+        let second_dispatch = pending.await_dispatch(&navigation, false, retried);
+        first_dispatch();
+        assert!(pending.is_pending());
+        second_dispatch();
+        assert!(!pending.is_pending());
+        assert!(!pending.retry_for(&navigation, visible));
     }
 
     #[test]
@@ -219,7 +317,7 @@ mod tests {
             });
         }
         let replacement = navigation.current_committed().unwrap();
-        assert!(!pending.take_for(&navigation, replacement));
+        assert!(!pending.retry_for(&navigation, replacement));
         assert!(!pending.is_pending());
 
         let next = navigation.begin("https://other.example/b").unwrap();
@@ -228,7 +326,7 @@ mod tests {
         assert!(!pending.is_pending());
         assert!(navigation.fail_synchronous(next));
         assert_eq!(navigation.current_committed(), Some(replacement));
-        assert!(!pending.take_for(&navigation, replacement));
+        assert!(!pending.retry_for(&navigation, replacement));
     }
 
     #[test]

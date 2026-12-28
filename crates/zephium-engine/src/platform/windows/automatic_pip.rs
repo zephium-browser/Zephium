@@ -6,6 +6,15 @@ use windows::core::HSTRING;
 use wry::WebViewExtWindows;
 
 pub(crate) fn automatic_pip(view: &wry::WebView, script: String, current: Rc<dyn Fn() -> bool>) {
+    automatic_pip_with_completion(view, script, current, || {});
+}
+
+pub(crate) fn automatic_pip_with_completion(
+    view: &wry::WebView,
+    script: String,
+    current: Rc<dyn Fn() -> bool>,
+    dispatched: impl FnOnce() + 'static,
+) {
     let core = view.webview();
     let next = core.clone();
     call(
@@ -49,7 +58,16 @@ pub(crate) fn automatic_pip(view: &wry::WebView, script: String, current: Rc<dyn
                             "expression": script, "contextId": context,
                             "userGesture": true, "awaitPromise": true, "returnByValue": true,
                         }),
-                        |_| {},
+                        move |response| {
+                            if response.is_some_and(|reply| {
+                                reply.get("exceptionDetails").is_none()
+                                    && reply
+                                        .pointer("/result/value")
+                                        .is_some_and(serde_json::Value::is_boolean)
+                            }) {
+                                dispatched();
+                            }
+                        },
                     );
                 },
             );

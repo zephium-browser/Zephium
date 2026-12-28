@@ -501,7 +501,7 @@ impl EngineHost {
                     source_navigation,
                     epoch,
                 )
-                && view.automatic_pip_return.take_for(&view.navigation, epoch)
+                && view.automatic_pip_return.retry_for(&view.navigation, epoch)
         }) {
             self.automatic_pip(id, false);
         }
