@@ -541,6 +541,17 @@ async fn what_is_said_on_the_way_does_not_stay_on_the_page() {
 }
 
 #[tokio::test]
+async fn pausing_before_the_first_turn_cannot_start_a_model_on_a_late_poll() {
+    let (_dir, service, mut run, lead, script) = run(vec![]).await;
+    run.control().pause().unwrap();
+    run.advance(&lead).await.unwrap();
+    assert_eq!(run.status_now(), TaskState::Waiting);
+    assert!(run.advance(&lead).await.is_err());
+    assert!(script.1.lock().unwrap().is_empty());
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_new_direction_and_a_stop_take_effect_at_once_and_keep_what_was_read() {
     let (_dir, service, mut run, lead, script) = run(vec![look()]).await;
     while run.pages() < 3 || run.turn.is_none() {
@@ -1220,6 +1231,53 @@ async fn a_reply_to_what_it_asks_changes_the_answer_where_it_stands() {
     assert!(notes.len() == 1 && text.contains("Good morning.") && !text.contains("all of you"));
     run.state.answer.by_hand(&answer::Hand::Back).unwrap();
     assert!(*run.answer().blocks() == *first);
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn stopping_a_revision_does_not_replace_a_saved_note() {
+    let first = "# Talk\n\n```note Kettle talk\nGood morning.\n```";
+    let (_dir, service, mut run, lead, _) = run(vec![(0, vec![("say", json!(first))])]).await;
+    run.state.sources = vec![page("Kettle 1 costs $19.50.")];
+    through(&mut run, &lead).await;
+    let key = run.key();
+    let note = run
+        .state
+        .record
+        .iter()
+        .find_map(|a| match a {
+            Activity::Note(id) => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    let CardKind::Note(resource) = card(&service.product, key.scope(), note)
+        .await
+        .unwrap()
+        .kind
+    else {
+        panic!("missing note")
+    };
+    drop(run);
+    let mut revision = service.reply(key, "Make it shorter".into()).await.unwrap();
+    revision
+        .write("# Talk\n\n```note Kettle talk\nHi.\n```")
+        .await
+        .unwrap();
+    assert!(!revision.answer().unturned());
+    revision.control().stop().unwrap();
+    revision.advance(&lead).await.unwrap();
+    let View::Resource(saved) = service
+        .product
+        .read(key.scope(), Query::Resource(resource))
+        .await
+        .unwrap()
+    else {
+        panic!("missing resource")
+    };
+    let zephium_core::resources::ResourceContent::Note { document } = &saved.draft.content else {
+        panic!("no text")
+    };
+    assert!(document.plain_text().contains("Good morning."));
     service.product.close().await.unwrap();
 }
 

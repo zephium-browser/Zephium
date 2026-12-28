@@ -2397,11 +2397,7 @@ impl Replay {
                 let card = self.cards.values().next().copied().unwrap_or(1.into());
                 (3, 0, Now::NeedsPage(card))
             }
-            Moment::Stopped => (
-                4,
-                0,
-                Now::Stopped("Read 4 pages; nothing written yet".into()),
-            ),
+            Moment::Stopped => (4, 0, Now::Stopped("Stopped after 4 pages".into())),
             Moment::Failed => (
                 5,
                 0,
@@ -2927,6 +2923,8 @@ fn stop_view(k: u8) -> flow::StopView {
         step: step.into(),
         site: site.into(),
         kind,
+        page: None,
+        why: None,
         target: target.map(Into::into),
         always: None,
     }

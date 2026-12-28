@@ -176,7 +176,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     pub(super) async fn advance_inner(&mut self, model: &LeadModel) -> Result<()> {
-        if let Ok(command) = self.recv.try_recv() {
+        if let Some(command) = self.recv.try_recv() {
+            if self.control.stopping() {
+                self.halt();
+            }
             self.save().await?;
             return self.command(command).await;
         }
@@ -190,6 +193,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .map_err(|_| Error::Unavailable)?
             .ok_or(Error::Stale)?;
             self.waited += asked.elapsed();
+            if self.control.stopping() {
+                self.halt();
+            }
             self.save().await?;
             return self.command(command).await;
         }
@@ -216,7 +222,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return Err(Error::Stale);
         }
         self.state.revision = snapshot.revision;
+        if let Some(command) = self.recv.interruption() {
+            return self.command(command).await;
+        }
         self.start_reads().await?;
+        if let Some(command) = self.recv.interruption() {
+            return self.command(command).await;
+        }
         if let Some(search) = self.work.glance.take() {
             self.first_look(search, model);
         }
@@ -379,11 +391,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// Puts everything the journal names for reading to work.
     async fn start_reads(&mut self) -> Result<()> {
         for s in self.state.queue.clone() {
+            if self.control.stopping() {
+                return Ok(());
+            }
             if self.work.cards.contains(&s.card) {
                 continue;
             }
             match self.begin(s.clone()).await {
                 Ok(job) => {
+                    if self.control.stopping() {
+                        return Ok(());
+                    }
                     self.work.cards.insert(s.card);
                     self.work.jobs.spawn(job);
                 }
@@ -399,6 +417,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         let key = self.key();
         for (search, url) in self.state.fetches.clone() {
+            if self.control.stopping() {
+                return Ok(());
+            }
             if !self.work.urls.insert(url.clone()) {
                 continue;
             }
@@ -1018,6 +1039,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     async fn start_turn(&mut self, model: &LeadModel, canvas: &Canvas) -> Result<()> {
         self.conversation(canvas).await?;
+        if let Some(command) = self.recv.interruption() {
+            return self.command(command).await;
+        }
         let pages = self.pages();
         let near_limit = match self.budget() {
             Ok(near_limit) => near_limit,
@@ -1317,6 +1341,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .as_mut()
             .and_then(|t| t.model.calls.try_recv().ok())
         {
+            if let Some(command) = self.recv.interruption() {
+                return self.command(command).await;
+            }
             self.call(call).await?;
         }
         let Some(mut turn) = self.turn.take() else {
@@ -1445,6 +1472,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 .iter()
                 .any(|p| matches!(p,WorkModelPart::ToolCall(c) if c.id==r.id))
         });
+        if let Some(command) = self.recv.interruption() {
+            return self.command(command).await;
+        }
         if !parts.is_empty() {
             self.state
                 .chat
@@ -1517,6 +1547,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 request.max_output_tokens = 2048.min(writer.entry.max_output);
                 request.reasoning = request.reasoning.map(|_| WorkModelReasoning::Low);
 
+                if let Some(command) = self.recv.interruption() {
+                    return self.command(command).await;
+                }
                 self.log(Activity::Checking);
                 self.work.since = Some(Instant::now());
                 self.work

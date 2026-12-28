@@ -339,7 +339,7 @@ pub(crate) struct Offered {
     pub issued: Instant,
     pub effect: Effect,
     pub approved: bool,
-    pub cancel: Option<watch::Receiver<bool>>,
+    pub cancel: watch::Receiver<bool>,
 }
 
 impl Native {
@@ -386,9 +386,8 @@ impl Native {
         }
         let pages = self.pages.clone();
         let valid = move || {
-            cancel
-                .as_ref()
-                .is_none_or(|c| !*c.borrow() && c.has_changed().is_ok())
+            !*cancel.borrow()
+                && cancel.has_changed().is_ok()
                 && pages.current(
                     key.scope(),
                     card,

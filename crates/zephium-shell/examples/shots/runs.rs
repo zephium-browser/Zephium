@@ -177,10 +177,6 @@ impl Run {
             at: from,
             words: self.asked.clone().into(),
             plan: self.plan.clone(),
-            kept: match read {
-                0 => "Nothing read yet.".into(),
-                n => format!("Read {n} pages; nothing written yet.").into(),
-            },
             done,
         }
     }

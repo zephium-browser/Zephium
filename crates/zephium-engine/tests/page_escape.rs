@@ -7,7 +7,7 @@ mod escape;
 fn main() {
     #[cfg(target_os = "macos")]
     {
-        const NAME: &str = "an_escape_a_page_had_no_use_for_reaches_the_window";
+        const NAME: &str = "native_an_escape_a_page_had_no_use_for_reaches_the_window";
         let args: Vec<_> = std::env::args().skip(1).collect();
         if args.iter().any(|a| a == "--ignored") {
             return;
@@ -160,7 +160,7 @@ mod mac {
             stage.removeFromSuperview();
             window.close();
         }
-        println!("test an_escape_a_page_had_no_use_for_reaches_the_window ... ok");
+        println!("test native_an_escape_a_page_had_no_use_for_reaches_the_window ... ok");
     }
 
     fn strike(window: &NSWindow) {

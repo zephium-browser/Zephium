@@ -86,7 +86,7 @@ impl<H: Capture> Check<'_, H> {
                     };
                     self.picture(name, None).await?;
                 }
-                self.flow(FlowIntent::AllowOnce)?;
+                self.update(|s, _, cx| s.flow_intent(FlowIntent::AllowOnce(s.flow_serial()), cx))?;
             }
             // A page as the person sees it is read only where they see it.
             let wanted = self.update(|s, _, _| match s.running.as_ref().map(|r| &r.view.now) {

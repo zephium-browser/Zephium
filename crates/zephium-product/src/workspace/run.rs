@@ -602,12 +602,12 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
     }
 
     fn attach(&self, state: State) -> Run<H> {
-        let (send, recv) = mpsc::channel(8);
+        let (control, recv) = Control::bounded(8);
         Run {
             state,
             product: self.product.clone(),
             host: self.host.clone(),
-            send,
+            control,
             recv,
             actions: vec![],
             pending: None,
@@ -868,15 +868,80 @@ pub enum Command {
     Decide(ResourceId, bool),
 }
 #[derive(Clone)]
-pub struct Control(mpsc::Sender<Command>);
-impl Control {
-    /// For work that something other than a run carries out.
-    pub fn channel() -> (Self, mpsc::Receiver<Command>) {
-        let (send, asks) = mpsc::channel(16);
-        (Self(send), asks)
+pub struct Control {
+    send: mpsc::Sender<Command>,
+    interrupt: watch::Sender<Option<Halt>>,
+}
+
+#[derive(Clone, Copy)]
+enum Halt {
+    Pause,
+    Stop,
+}
+impl Halt {
+    fn command(self) -> Command {
+        match self {
+            Self::Pause => Command::Pause,
+            Self::Stop => Command::Stop,
+        }
     }
-    fn send(&self, c: Command) -> Result<()> {
-        self.0.try_send(c).map_err(|e| {
+}
+
+// Stopping has its own slot. It must outrank even a full queue of earlier
+// instructions, including an approval that has not been dispatched.
+pub struct Commands {
+    input: mpsc::Receiver<Command>,
+    halt: watch::Receiver<Option<Halt>>,
+}
+impl Commands {
+    fn interruption(&self) -> Option<Command> {
+        self.halt.borrow().map(Halt::command)
+    }
+    fn try_recv(&mut self) -> Option<Command> {
+        self.interruption().or_else(|| self.input.try_recv().ok())
+    }
+    pub(crate) async fn recv(&mut self) -> Option<Command> {
+        tokio::select! {
+            biased;
+            halt = self.halt.wait_for(Option::is_some) => halt.ok()?.map(Halt::command),
+            next = self.input.recv() => next,
+        }
+    }
+}
+impl Control {
+    /// Runs and outside programs must both hear Stop before any queued yes.
+    pub fn channel() -> (Self, Commands) {
+        Self::bounded(16)
+    }
+    fn bounded(capacity: usize) -> (Self, Commands) {
+        let (send, input) = mpsc::channel(capacity);
+        let (interrupt, halt) = watch::channel(None);
+        (Self { send, interrupt }, Commands { input, halt })
+    }
+    pub fn stopping(&self) -> bool {
+        self.interrupt.borrow().is_some()
+    }
+    fn halt(&self, halt: Halt) -> Result<()> {
+        if self.interrupt.is_closed() {
+            return Err(Error::Stale);
+        }
+        self.interrupt.send_if_modified(|current| {
+            if matches!(current, Some(Halt::Stop)) {
+                return false;
+            }
+            *current = Some(halt);
+            true
+        });
+        Ok(())
+    }
+    pub(crate) fn send(&self, c: Command) -> Result<()> {
+        match c {
+            Command::Pause => return self.halt(Halt::Pause),
+            Command::Stop => return self.halt(Halt::Stop),
+            _ if self.stopping() => return Err(Error::Stale),
+            _ => {}
+        }
+        self.send.try_send(c).map_err(|e| {
             if matches!(e, mpsc::error::TrySendError::Full(_)) {
                 Error::Capacity
             } else {
@@ -918,8 +983,8 @@ pub struct Run<H> {
     actions: Vec<Offer>,
     pending: Option<(ResourceId, Pending)>,
     events: Vec<Event>,
-    send: mpsc::Sender<Command>,
-    recv: mpsc::Receiver<Command>,
+    control: Control,
+    recv: Commands,
     failed: bool,
     /// How often the line to the model broke while it wrote.
     broken: u8,
@@ -957,7 +1022,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.state.key
     }
     pub fn control(&self) -> Control {
-        Control(self.send.clone())
+        self.control.clone()
     }
     pub fn answer(&self) -> &Answer {
         &self.state.answer
@@ -1180,10 +1245,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     pub async fn advance(&mut self, model: &LeadModel) -> Result<Vec<Event>> {
         require(!self.failed && !self.state.dispatching)?;
-        if !self.events.is_empty() {
+        if !self.events.is_empty() && self.recv.interruption().is_none() {
             return Ok(std::mem::take(&mut self.events));
         }
-        require(!self.state.status.closed())?;
+        require(!self.state.status.closed() && self.state.status != TaskState::Waiting)?;
         // A dropped future must be resumed from the journal, never re-polled
         // as a new call on the same live owner.
         self.failed = true;

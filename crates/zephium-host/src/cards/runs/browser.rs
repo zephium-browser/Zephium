@@ -471,6 +471,9 @@ impl Host {
         cancel: watch::Receiver<bool>,
     ) -> Result<String> {
         let o = consume(&self.offers, key, card, changed, &action)?;
+        if *cancel.borrow() || cancel.has_changed().is_err() {
+            return Err(Error::Stale);
+        }
         self.card(key, card, changed).await?;
         let page = o.page;
         let visible = self.runs.visible.clone();
@@ -488,12 +491,21 @@ impl Host {
         {
             return Err(Error::Stale);
         }
-        let step = StepRequest {
+        // The surrounding page can change the consequence of a press.
+        // Reclassify it, but never dispatch against the replacement read:
+        // the engine must still revalidate the original native node.
+        let current = StepRequest {
             read: fresh.read,
             ..o.step.clone()
         };
-        let (plan, effect) = plan(page.anonymous, page.item, page.epoch, &step)?;
-        if effect != o.effect || plan.resolved.label != o.preview {
+        let (now, consequence) = plan(page.anonymous, page.item, page.epoch, &current)?;
+        let step = &o.step;
+        let (plan, effect) = plan(page.anonymous, page.item, page.epoch, step)?;
+        if effect != o.effect
+            || consequence != effect
+            || now.resolved != plan.resolved
+            || plan.resolved.label != o.preview
+        {
             return Err(Error::Stale);
         }
         self.card(key, card, changed).await?;
@@ -523,7 +535,7 @@ impl Host {
                     issued: o.issued,
                     effect,
                     approved,
-                    cancel: Some(cancel),
+                    cancel,
                 },
                 &read,
                 plan.proposal,

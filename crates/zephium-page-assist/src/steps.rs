@@ -94,15 +94,7 @@ fn name(node: &SemanticNode) -> String {
         .or_else(|| node.text())
         .map(|text| text.as_str())
         .unwrap_or_default();
-    let mut name: String = raw
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_LABEL_CHARS)
-        .collect();
-    name = name.replace('"', "'");
+    let mut name = name_of(&raw.split_whitespace().collect::<Vec<_>>().join(" "));
     if raw.chars().count() > MAX_LABEL_CHARS {
         name.push('…');
     }
@@ -238,7 +230,7 @@ pub fn plan_for(
             SemanticActionIntent::Click { target },
             SemanticActionKind::Click,
             SemanticVerification::PageChanged,
-            format!("Click \"{label}\""),
+            format!("Press “{label}”"),
         ),
         Verb::Open if role == SemanticRole::Link => {
             let destination = node.link_destination().ok_or(StepFailure::Unsuitable)?;
@@ -252,7 +244,7 @@ pub fn plan_for(
                 SemanticActionIntent::Click { target },
                 SemanticActionKind::Click,
                 SemanticVerification::PageChanged,
-                format!("Open \"{label}\""),
+                format!("Open “{label}”"),
             )
         }
         Verb::Expand if clickable => (
@@ -262,7 +254,7 @@ pub fn plan_for(
                 state: SemanticState::Expanded,
                 present: true,
             },
-            format!("Expand \"{label}\""),
+            format!("Expand “{label}”"),
         ),
         Verb::Check | Verb::Uncheck
             if matches!(role, SemanticRole::Checkbox | SemanticRole::Radio) =>
@@ -275,7 +267,7 @@ pub fn plan_for(
                     state: SemanticState::Checked,
                     present,
                 },
-                format!("{} \"{label}\"", if present { "Check" } else { "Uncheck" }),
+                format!("{} “{label}”", if present { "Tick" } else { "Untick" }),
             )
         }
         Verb::Fill
@@ -293,7 +285,7 @@ pub fn plan_for(
                 SemanticActionIntent::Fill { target, value },
                 SemanticActionKind::Fill,
                 SemanticVerification::TargetValueMatchesInput,
-                format!("Type into \"{label}\""),
+                format!("Type into “{label}”"),
             )
         }
         Verb::Submit
@@ -309,7 +301,7 @@ pub fn plan_for(
                 },
                 SemanticActionKind::Press,
                 SemanticVerification::PageChanged,
-                format!("Press Return in \"{label}\""),
+                format!("Press Return in “{label}”"),
             )
         }
         Verb::Select if matches!(role, SemanticRole::Combobox | SemanticRole::Listbox) => {
@@ -322,7 +314,7 @@ pub fn plan_for(
                 },
                 SemanticActionKind::Select,
                 SemanticVerification::TargetSelectionMatchesOption,
-                format!("Choose \"{}\" in \"{label}\"", name_of(value)),
+                format!("Choose “{}” in “{label}”", name_of(value)),
             )
         }
         Verb::Scroll => (
@@ -366,10 +358,12 @@ pub fn plan_for(
 fn name_of(value: &str) -> String {
     value
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
         .take(MAX_LABEL_CHARS)
         .collect::<String>()
-        .replace('"', "'")
+        .replace(['"', '“', '”'], "'")
 }
 
 #[cfg(test)]
@@ -407,7 +401,7 @@ mod tests {
             &step(Verb::Click, None),
         )
         .expect("planned");
-        assert_eq!(planned.resolved.label, "Click \"Place order\"");
+        assert_eq!(planned.resolved.label, "Press “Place order”");
         assert_eq!(
             planned.resolved.effect,
             StepEffect::Commit(WorkConfirmCategoryV1::Purchase)
@@ -481,7 +475,7 @@ mod tests {
         )
         .expect("typed");
         assert_eq!(typed.resolved.effect, StepEffect::Draft);
-        assert_eq!(typed.resolved.label, "Type into \"Note\"");
+        assert_eq!(typed.resolved.label, "Type into “Note”");
         let scrolled = plan(
             &observation,
             &frame,

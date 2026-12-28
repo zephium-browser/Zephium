@@ -251,6 +251,15 @@ impl AnswerLayer {
             (Some(words), _) if lined => said(words),
             (Some(words), _) => said(words) + ROW,
             _ if !live => return 0.,
+            // How it ended is a line, and nothing to press.
+            _ if self
+                .question
+                .as_ref()
+                .and_then(|q| self.state(q, on.sight))
+                .is_some() =>
+            {
+                return ROW;
+            }
             (None, Some(_)) => match &on.doc.said {
                 Some(words) => said(words) + ROW,
                 None => ROW,
@@ -294,17 +303,19 @@ impl AnswerLayer {
     fn own(&mut self, on: On, lined: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (s, look, doc) = (on.sight.scale, on.sight.look, on.doc);
         let state = self.question.as_ref().and_then(|q| self.state(q, on.sight));
+        if let Some(state) = state {
+            return div().flex().items_center().child(state);
+        }
         let card = self.own_card(on);
-        let card = match (&doc.next, state) {
-            (_, Some(state)) => card.child(state),
-            (Some(step), None) => {
+        let card = match &doc.next {
+            Some(step) => {
                 let said = doc.said.clone().map(|said| {
                     let words = look::words(said, text::reading(), ASKS, look.ink.primary, s);
                     words.px(s.of(space::s8())).py(s.at(5.))
                 });
                 card.children(said).child(self.doing(step.clone(), on))
             }
-            (None, None) => {
+            None => {
                 let (field, acts) = self.asking(doc, on.sight, window, cx);
                 // What it asks is answered in the line under it.
                 let asks = Self::asks_back(on).map(|words| Prose {

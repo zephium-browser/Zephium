@@ -65,10 +65,13 @@ pub enum Fate {
 
 #[derive(Clone)]
 pub struct DecisionView {
+    pub card: Option<CardId>,
     pub id: ResourceId,
     pub effect: Effect,
     pub target: String,
     pub preview: String,
+    /// What the agent wants it for, in its own words.
+    pub why: String,
 }
 #[derive(Clone)]
 pub struct RunView {
@@ -351,8 +354,18 @@ impl Book {
                 let d = drivers.get_mut(&k.run).ok_or(Refusal::Stale)?;
                 let result = match command {
                     Steer(_, text) => d.control.correct(text),
-                    Pause(_) => d.control.pause(),
-                    Stop(_) => d.control.stop(),
+                    Pause(_) | Stop(_) => {
+                        let result = if matches!(command, Pause(_)) {
+                            d.control.pause()
+                        } else {
+                            d.control.stop()
+                        };
+                        if result.is_ok() {
+                            d.approval = None;
+                            d.workflow = None;
+                        }
+                        result
+                    }
                     Allow(_, id) | Refuse(_, id) => {
                         let allow = matches!(command, Allow(..));
                         if let Some((token, _)) = &d.workflow {
@@ -527,7 +540,7 @@ impl Book {
                 }
                 Update::Agent(Event::Permission(q)) => Some((
                     p::WorkState::NeedsYou,
-                    format!("Allow {}?", q.preview.chars().take(100).collect::<String>()),
+                    format!("{}?", q.preview.chars().take(100).collect::<String>()),
                 )),
                 Update::Agent(Event::Step(step)) if !matches!(step, Activity::Model(_)) => {
                     Some((p::WorkState::Working, step.words().to_string()))
@@ -558,12 +571,17 @@ impl Book {
                     if let Ok(mut drivers) = self.drivers.lock()
                         && let Some(d) = drivers.get_mut(&row.key.run)
                     {
+                        if d.control.stopping() {
+                            continue;
+                        }
                         d.workflow = Some((token, q));
                         row.permission = Some(Arc::new(DecisionView {
                             id: token,
+                            card: None,
                             effect: Effect::Irreversible,
                             target,
                             preview,
+                            why: String::new(),
                         }));
                         row.state = TaskState::NeedsYou;
                     }
@@ -585,6 +603,9 @@ impl Book {
                         && let Ok(mut drivers) = self.drivers.lock()
                         && let Some(d) = drivers.get_mut(&row.key.run)
                     {
+                        if d.control.stopping() {
+                            continue;
+                        }
                         d.approval = Some(q.id);
                     }
                     row.fold(other)
@@ -627,6 +648,12 @@ impl RunView {
             + self.words.capacity()
             + self.status.capacity()
             + self.streaming.len()
+            + self.permission.as_ref().map_or(0, |q| {
+                size_of::<DecisionView>()
+                    + q.target.capacity()
+                    + q.preview.capacity()
+                    + q.why.capacity()
+            })
             + self
                 .findings
                 .iter()
@@ -910,8 +937,10 @@ impl RunView {
                 self.acts = false;
                 self.permission = Some(Arc::new(DecisionView {
                     id: q.id,
+                    card: Some(q.card),
                     target: q.target,
                     preview: q.preview,
+                    why: q.why,
                     effect: q.effect,
                 }));
                 self.state = TaskState::NeedsYou;
@@ -987,6 +1016,7 @@ impl RunView {
                 self.permission = None;
                 self.acts = false;
                 self.needs_page = None;
+                self.waiting.clear();
                 self.reading = None;
                 self.show = None;
                 self.error = result.err();

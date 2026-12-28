@@ -115,7 +115,8 @@ pub(super) const KEPT: &str = "(c.kind ->> '$.Note' IS NOT NULL OR c.kind ->> '$
 /// The search a workspace began with. What was asked says better what it is
 /// about than the first page that was opened for it.
 pub(super) const BEGAN: &str = "(c.kind ->> '$.Search' IS NOT NULL AND c.id=(
-    SELECT min(f.card) FROM placements f WHERE f.workspace=p.workspace AND f.removed=0))";
+    SELECT f.card FROM placements f WHERE f.workspace=p.workspace AND f.removed=0
+    ORDER BY f.ordinal,f.card LIMIT 1))";
 pub(super) const RUN: &str = "EXISTS (SELECT 1 FROM runs r WHERE r.id=c.kind ->> '$.AgentSession'
     AND (r.state IN ('running','waiting','needs_you') OR r.review=1)
     AND NOT EXISTS (SELECT 1 FROM cards page WHERE page.id=c.origin ->> '$.Card'

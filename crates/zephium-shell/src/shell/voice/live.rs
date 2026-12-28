@@ -401,12 +401,10 @@ impl Shell {
                     }
                     self.remove(vec![id], w, cx)
                 } else {
-                    let bounds = c.bounds.rect();
                     if self.place != Place::Canvas {
                         self.go_back(w, cx)
                     }
-                    self.select(id, cx);
-                    self.face(bounds, cx);
+                    self.bring_into_view(id, cx);
                 }
             }
             Action::Search => {

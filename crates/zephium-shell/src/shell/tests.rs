@@ -727,6 +727,7 @@ fn a_press_on_a_picture_reaches_the_page_only_while_it_looks_the_same() -> anyho
             Arc::new(media::render(flat))
         };
         // The page is placed on the canvas before anyone can press it.
+        draw(b)?;
         b.settle(|_| true, |s| s.pages.borrow().stand_in(first).is_some())?;
         b.update(|s, w, cx| {
             let at = Point::new(0.5, 0.4);
@@ -785,7 +786,12 @@ fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
             s.open_page(url.into(), Origin::Field);
         }
     })?;
-    b.settle(|_| true, |s| s.cards().len() == 2)?;
+    // The cards can arrive before page_saved opens the second page.
+    // Leaving it earlier lets that callback take the canvas back.
+    b.settle(
+        |_| true,
+        |s| s.cards().len() == 2 && s.waiting_edits.borrow().is_empty(),
+    )?;
     Ok(b.read(|s| (s.cards()[0].id, s.cards()[1].id)))
 }
 
@@ -2504,7 +2510,6 @@ fn a_question_that_stands_there_again_is_seen_whole() -> anyhow::Result<()> {
             at: Point::new(0., 0.),
             words: "Which of these two should I take for long walks with a heavy bag?".into(),
             plan: vec![],
-            kept: "".into(),
             done: false,
         };
         let begun = AnswerView {
