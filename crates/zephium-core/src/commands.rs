@@ -870,7 +870,7 @@ fn resolve_on(overrides: &HashMap<String, String>, platform: Platform) -> Vec<Re
                     .and_then(|text| match text.as_str() {
                         "" => Some(None),
                         text => Accelerator::parse(text, platform)
-                            .filter(|a| a.bindable(platform).is_ok())
+                            .filter(|a| takes(c.id, a, platform).is_ok())
                             .map(|a| Some(a.format(platform))),
                     });
             ResolvedCommand {
@@ -906,6 +906,21 @@ pub fn validate_binding(
     validate_binding_on(resolved, id, accelerator, Platform::CURRENT)
 }
 
+/// The command that is heard over every app, and the key suggested for it.
+/// Nothing of the app has the key by itself.
+pub const LAUNCHER: &str = "launcher.toggle";
+pub const LAUNCHER_KEYS: &str = "Alt+Space";
+
+/// Whether this command can have these keys. Alt with Space writes a space
+/// nobody means to write, so it is free for the one command that is heard
+/// everywhere, though not for one of a window.
+pub fn takes(id: &str, keys: &Accelerator, platform: Platform) -> Result<(), AcceleratorError> {
+    if id == LAUNCHER && Accelerator::parse(LAUNCHER_KEYS, platform).as_ref() == Some(keys) {
+        return Ok(());
+    }
+    keys.bindable(platform)
+}
+
 fn validate_binding_on(
     resolved: &[ResolvedCommand],
     id: &str,
@@ -921,9 +936,7 @@ fn validate_binding_on(
     };
     let parsed = Accelerator::parse(text, platform)
         .ok_or(KeymapError::Accelerator(AcceleratorError::Invalid))?;
-    parsed
-        .bindable(platform)
-        .map_err(KeymapError::Accelerator)?;
+    takes(id, &parsed, platform).map_err(KeymapError::Accelerator)?;
     let canonical = parsed.format(platform);
     if let Some(other) = resolved
         .iter()

@@ -19,7 +19,7 @@ use zephium_core::{
 use zephium_engine::WebviewEngine;
 use zephium_store::SqliteStore;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Settings {
     rules: Arc<rules::Rules>,
     pub values: BTreeMap<Preference, PreferenceValue>,

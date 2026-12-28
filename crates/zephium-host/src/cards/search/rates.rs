@@ -46,18 +46,18 @@ fn reserve(path: &Path, day: u64) -> Option<Daily> {
 }
 
 impl Search {
-    async fn currency(&self, scope: Scope, input: &str) -> Option<InstantAnswer> {
+    /// `asks` says whether the person still waits for it where they typed.
+    pub(super) async fn currency(
+        &self,
+        asks: impl Fn() -> bool,
+        input: &str,
+    ) -> Option<InstantAnswer> {
         let generation = self.settings.borrow().revision;
         let allowed = || {
-            !self.private
-                && self.ready.load(Ordering::Acquire)
-                && scope.profile == self.partition.profile()
-                && self.visible.active_scope(scope)
-                && {
-                    let settings = self.settings.borrow();
-                    settings.revision == generation
-                        && settings.value.enabled(Preference::CurrencyRates)
-                }
+            !self.private && self.ready.load(Ordering::Acquire) && asks() && {
+                let settings = self.settings.borrow();
+                settings.revision == generation && settings.value.enabled(Preference::CurrencyRates)
+            }
         };
         if !allowed() {
             return None;
@@ -128,7 +128,8 @@ impl WorkspaceSearch {
         if zephium_search::currency_query(input) {
             return tokio::time::timeout(
                 Duration::from_secs(4),
-                self.search.currency(self.scope, input),
+                self.search
+                    .currency(|| self.search.visible.active_scope(self.scope), input),
             )
             .await
             .ok()?;

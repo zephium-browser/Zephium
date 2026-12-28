@@ -420,6 +420,15 @@ field_open = 640
 field_bar = 40
 # How high the picture of a place is among those under the field.
 glance = 82
+# The launcher over other apps: all of it, and the line one types in.
+launcher = 720
+launcher_high = 464
+launcher_line = 58
+# An app of the computer where a few of them are offered, and in the line.
+launcher_app = 44
+launcher_mark = 26
+# The picture of the first thing found, when it has one.
+launcher_picture = [168, 105]
 # The dots that say how hard a model thinks.
 thinking = 38
 grid = 24

@@ -94,7 +94,11 @@ pub struct FieldState {
     pub input: Entity<InputState>,
     pub target: Target,
     pub rows: Vec<Row>,
-    local: Option<(zephium_search::ProfileId, u64, zephium_search::Field)>,
+    reader: Option<(
+        zephium_search::ProfileId,
+        u64,
+        std::rc::Rc<zephium_find::words::Reader>,
+    )>,
     notes: Option<gpui::Task<()>>,
     pub(super) suggestions: Option<gpui::Task<()>>,
     /// What the last amount of money typed here comes to.
@@ -163,7 +167,7 @@ impl FieldState {
             input,
             target: Target::New,
             rows: Vec::new(),
-            local: None,
+            reader: None,
             notes: None,
             suggestions: None,
             rate: None,
@@ -248,7 +252,7 @@ impl FieldState {
         // What it found is drawn until it has closed.
         self.notes = None;
         self.suggestions = None;
-        self.local = None;
+        self.reader = None;
         self.open = false;
         self.tile = None;
         self.folded = false;
@@ -722,7 +726,7 @@ impl Shell {
     /// serves until then.
     pub(super) fn recall(&mut self) {
         use zephium_host::{contract::Ask, memory::MemoryAsk};
-        let ask = Ask::Memory(MemoryAsk(self.store.scope().0));
+        let ask = Ask::Memory(MemoryAsk::Read(self.store.scope().0));
         // A busy owner is already reading; the next opening asks again.
         let _ = self.store.link.ask(ask);
     }
@@ -827,6 +831,35 @@ impl Shell {
             )
     }
 
+    /// What was picked for which words comes first the next time.
+    fn learn(&mut self, pick: &Pick, spoken: bool, cx: &gpui::App) {
+        use zephium_find::What;
+        use zephium_host::{contract::Ask, memory::MemoryAsk};
+        let key = match pick {
+            Pick::Go(url) => What::Page(url.clone()).key(),
+            Pick::Card(card) | Pick::Away(_, card) => match self.card_url(*card) {
+                Some(url) => What::Page(url.to_string()).key(),
+                None => return,
+            },
+            Pick::App(id) => What::Own(*id).key(),
+            Pick::Workspace(id) => What::Workspace(*id).key(),
+            Pick::Notebook(id) => What::Note(*id).key(),
+            Pick::Workflow(id) => What::Workflow(*id).key(),
+            Pick::Search { .. } => Some(String::new()),
+            _ => return,
+        };
+        if let Some(key) = key.filter(|_| !self.store.link.private) {
+            let typed = if spoken {
+                String::new()
+            } else {
+                self.field.text(cx)
+            };
+            // Nothing is lost when the owner is busy: it is only a habit.
+            let picked = MemoryAsk::Picked { typed, key };
+            let _ = self.store.link.ask(Ask::Memory(picked));
+        }
+    }
+
     pub(super) fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         self.choose_field(pick, false, window, cx)
     }
@@ -847,6 +880,7 @@ impl Shell {
         };
         let Some(at) = self.field_place() else { return };
         self.show_panel(None, cx);
+        self.learn(&pick, spoken, cx);
         if let Pick::Agent(words) | Pick::Search { words, .. } = &pick
             && let Some(condition) = super::watch::request(words)
         {

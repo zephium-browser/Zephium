@@ -62,7 +62,7 @@ pub struct Feeds {
     pub bookmarks: Feed<owner::State<crate::bookmarks::BookmarkList>>,
     pub profiles: Feed<owner::State<crate::profiles::ProfilesView>>,
     pub bringing: Feed<crate::migration::MigrationState>,
-    pub memory: Feed<owner::State<crate::memory::Memory>>,
+    pub memory: Feed<owner::State<crate::memory::Mind>>,
 
     pub runs: Feed<RunsView>,
     pub searches: crate::cards::SearchFeed,
@@ -399,7 +399,7 @@ pub struct Frame {
     pub bookmarks: Arc<owner::State<crate::bookmarks::BookmarkList>>,
     pub profiles: Arc<owner::State<crate::profiles::ProfilesView>>,
     pub bringing: Arc<crate::migration::MigrationState>,
-    pub memory: Arc<owner::State<crate::memory::Memory>>,
+    pub memory: Arc<owner::State<crate::memory::Mind>>,
 
     pub(crate) window: zephium_core::ids::WindowId,
     pub runs: Arc<RunsView>,

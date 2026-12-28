@@ -1,5 +1,7 @@
 //! One launch listener, dispatcher and quit deadline across all profile windows.
 use super::*;
+
+mod launch;
 use futures_util::future::{FutureExt as _, LocalBoxFuture, Shared};
 use gpui::{AnyWindowHandle, AsyncApp, WeakEntity};
 use zephium_core::ids::ProfileId;
@@ -16,6 +18,8 @@ struct State {
     requests: async_channel::Receiver<Request>,
     opening: Option<Task<()>>,
     pending: Vec<Target>,
+    /// What the launcher was asked for while no window was open.
+    deeds: Vec<zephium_shell::launcher::Deed>,
 }
 type Draft = zephium_ui::parts::inline::Rope;
 
@@ -118,6 +122,20 @@ fn fit([x, y, w, h]: [f32; 4], area: [f32; 4], same: bool) -> [f32; 4] {
         (height - h) / 2.
     };
     [left + x, top + y, w, h]
+}
+
+/// A run that tries the launcher in the whole app while somebody works on this
+/// computer. Its windows can't be seen and never get the keyboard.
+pub(super) fn walking() -> bool {
+    cfg!(feature = "measure") && flags().any(|a| a == "--walk-launcher")
+}
+
+/// Brings this window before every other.
+fn front(window: &mut Window, cx: &mut gpui::App) {
+    if !walking() {
+        cx.activate(true);
+        window.activate_window();
+    }
 }
 
 /// How far a window stands down and to the right of the one it would cover.
@@ -239,6 +257,7 @@ impl Desktop {
             writer,
             saved,
         } = start;
+        let tries = temp.is_some();
         let (dispatcher, dispatch) = Dispatcher::new(cx);
         let (core, events) = CardHost::start(profile, window, dispatch, advisories)?;
         let core = Rc::new(core);
@@ -268,37 +287,16 @@ impl Desktop {
             requests: requests.clone(),
             opening: None,
             pending: Vec::new(),
+            deeds: Vec::new(),
         })));
-        let weak = Rc::downgrade(&desktop.0);
-        zephium_shell::launcher::install(cx, move |cx| {
-            let link = weak.upgrade().and_then(|state| {
-                let state = state.borrow();
-                #[cfg(windows)]
-                if state.shutdown.is_some() {
-                    return None;
-                }
-                state
-                    .session
-                    .as_ref()?
-                    .windows
-                    .iter()
-                    .rev()
-                    .find(|v| !v.private)
-                    .cloned()
-            });
-            if let Some(link) = link {
-                let _ = link.handle.update(cx, |_, window, cx| {
-                    cx.activate(true);
-                    window.activate_window();
-                    let _ = link.app.update(cx, |app, cx| {
-                        app.shell.update(cx, |s, cx| {
-                            s.show_panel(None, cx);
-                            s.command(zephium_shell::Command::New, window, cx);
-                        })
-                    });
-                });
-            }
-        });
+        // A run for trying things out never takes the person's key.
+        if !tries {
+            desktop.install_launcher(&core, cx);
+        }
+        #[cfg(feature = "measure")]
+        if walking() {
+            desktop.walk_launcher(&core, cx);
+        }
         desktop.mount(&core, product, &mut Some(writer), interrupted, window, cx)?;
         // The workspace can accept input before native page protection settles.
         // Keep the separate protected-frame measurement in App::ready.
@@ -577,8 +575,7 @@ impl Desktop {
             });
             if let Some(handle) = there {
                 return handle.update(cx, |_, window, cx| {
-                    cx.activate(true);
-                    window.activate_window();
+                    front(window, cx);
                 });
             }
         }
@@ -587,8 +584,7 @@ impl Desktop {
         if let Request::Show(targets) = request {
             if let Some(link) = last {
                 link.handle.update(cx, |_, window, cx| {
-                    cx.activate(true);
-                    window.activate_window();
+                    front(window, cx);
                     self.deliver_pending(cx);
                 })?;
                 return Ok(());
@@ -651,14 +647,14 @@ impl Desktop {
             let open = windows.iter().map(|w| w.frame.clone());
             (beside.map(|w| w.frame.clone()), open.collect::<Vec<_>>())
         };
-        let options = cx.update(|cx| options(saved.as_ref(), beside.as_ref(), &open, false, cx));
+        let options =
+            cx.update(|cx| options(saved.as_ref(), beside.as_ref(), &open, walking(), cx));
         // Show the same quiet first frame as launch, before any store or policy work.
         let handle = cx
             .open_window(options, |_, cx| cx.new(|_| Opening::default()))
             .await?;
         handle.update(cx, |_, window, cx| {
-            cx.activate(true);
-            window.activate_window();
+            front(window, cx);
         })?;
         let result = self.open_profile(id, private, saved, handle, cx).await;
         #[cfg(windows)]
@@ -871,7 +867,7 @@ impl Desktop {
     }
     fn deliver_pending(&self, cx: &mut gpui::App) {
         let mut state = self.0.borrow_mut();
-        if state.pending.is_empty() {
+        if state.pending.is_empty() && state.deeds.is_empty() {
             return;
         }
         let link = state
@@ -894,6 +890,8 @@ impl Desktop {
                     }
                 })
             });
+            drop(state);
+            self.deliver_deeds(&link, cx);
         }
     }
 
@@ -1187,8 +1185,7 @@ impl Desktop {
         // A close callback still holds its own window. Release it before activation.
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
-                cx.activate(true);
-                window.activate_window();
+                front(window, cx);
             });
         });
         true

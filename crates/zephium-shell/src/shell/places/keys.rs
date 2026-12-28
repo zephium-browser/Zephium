@@ -70,7 +70,7 @@ known! {
         "tool.tasks" OpenTasks "Tasks"
         "tool.time" OpenTime "Time"
         "tool.ai" AskField "Ask"
-        "launcher.toggle" NewPage "Open the field from anywhere"
+        "launcher.toggle" NewPage "Open the launcher over any app"
         "tool.history" OpenHistory "History"
         "tool.bookmarks" OpenBookmarks "Bookmarks"
         "tool.downloads" Downloads "Downloads"
@@ -216,7 +216,7 @@ impl Shell {
             && !crate::launcher::bind(entry.accelerator.as_deref(), cx)
         {
             self.notice(
-                "The system couldn’t use this shortcut. Choose another in Settings.",
+                "The launcher’s key belongs to another program. Settings › Shortcuts says more.",
                 cx,
             );
         }

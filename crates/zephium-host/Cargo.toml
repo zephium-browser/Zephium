@@ -36,6 +36,8 @@ zephium-agentic = { workspace = true, features = ["provider-transport"] }
 zephium-page-assist.workspace = true
 zephium-product.workspace = true
 zephium-engine.workspace = true
+jiff = { version = "=0.2.39", default-features = false, features = ["std", "tz-system"] }
+zephium-find.workspace = true
 zephium-workflows.workspace = true
 zephium-public-fetch = { version = "=0.1.0", path = "../zephium-public-fetch" }
 zephium-store.workspace = true
