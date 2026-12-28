@@ -14,6 +14,7 @@ use zephium_core::{
 #[derive(Default)]
 pub(super) struct Tracks {
     pub(super) epoch: Cell<Option<NavigationEpoch>>,
+    observed: Cell<Option<NavigationEpoch>>,
     grants: Cell<u8>,
     stopped: Cell<bool>,
     uncertain: Cell<u8>,
@@ -30,6 +31,13 @@ pub(super) const MICROPHONE: u8 = 2;
 pub(super) const SCREEN: u8 = 4;
 
 impl Tracks {
+    // On Windows a frame can ask between the native commit and presentation.
+    // Reset once at commit so the later presentation cannot erase its request.
+    pub(super) fn commit(&self, epoch: NavigationEpoch) {
+        if self.epoch.replace(Some(epoch)) != Some(epoch) {
+            self.reset();
+        }
+    }
     pub(super) fn granted(&self, mask: u8) -> bool {
         mask != 0 && self.grants.get() & mask == mask
     }
@@ -43,7 +51,7 @@ impl Tracks {
     pub(super) fn require_prompt(&self, mask: u8) -> bool {
         mask != 0 && self.stopped.get() && !self.granted(mask)
     }
-    fn revoke(&self) {
+    pub(super) fn revoke(&self) {
         self.stopped.set(true);
         self.grants.set(0);
         #[cfg(windows)]
@@ -60,6 +68,22 @@ impl Tracks {
 
     pub(super) fn allowed(&self) -> bool {
         self.access.borrow().upgrade().is_some()
+    }
+
+    #[cfg(windows)]
+    pub(super) fn leave(&self) {
+        self.access.take();
+        self.pending.clear();
+    }
+
+    pub(super) fn surface(self: &std::rc::Rc<Self>, access: Option<std::sync::Weak<()>>) {
+        #[cfg(windows)]
+        if access.is_none() {
+            return self.leave();
+        }
+        self.access.replace(access.unwrap_or_default());
+        #[cfg(windows)]
+        super::panels::resume(self);
     }
 
     #[cfg(target_os = "macos")]
@@ -134,9 +158,7 @@ impl EngineHost {
         {
             return;
         }
-        view.tracks.access.replace(access.unwrap_or_default());
-        #[cfg(windows)]
-        super::panels::resume(&view.tracks);
+        view.tracks.surface(access);
         let action = if view.tracks.allowed() {
             "open"
         } else {
@@ -188,10 +210,8 @@ impl EngineHost {
         else {
             return;
         };
-        let first = view.tracks.epoch.replace(Some(epoch)) != Some(epoch);
-        if first {
-            view.tracks.reset();
-        }
+        let first = view.tracks.observed.replace(Some(epoch)) != Some(epoch);
+        view.tracks.commit(epoch);
         self.publish_capture(id, view, epoch);
         if first && (url.starts_with("https://") || url.starts_with("http://")) {
             self.watch_tracks(id, epoch, "000");

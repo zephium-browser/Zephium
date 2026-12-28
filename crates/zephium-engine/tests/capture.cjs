@@ -1,7 +1,9 @@
 // Run from the workspace root with node. No WebView or physical devices.
 // Exercise the same protected document-start hooks used by both engines.
 const assert = require('node:assert/strict')
-const script = require('node:fs').readFileSync('crates/zephium-engine/src/host/scripts.rs','utf8').split('DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"')[1].split('"#;')[0]
+const source = require('node:fs').readFileSync('crates/zephium-engine/src/host/scripts.rs','utf8')
+const [, body, end] = source.match(/const DISCARD_SAFETY_BOOTSTRAP_JS: &str = (?:concat!\(\s*)?r#"([\s\S]*?)"#([,;])/)
+const script = end === ',' ? body + 'false)' : body
 new Function(script)
 const select = (a,b) => script.slice(script.indexOf(a),script.indexOf(b,script.indexOf(a)))
 class Document extends EventTarget {
@@ -43,11 +45,28 @@ ${select('function pruneTracked(', 'function wrapMediaMethod(')}
 ${select('function wrapMediaMethod(', "mediaHooks.push(wrapMediaMethod(MediaDevices.prototype, 'getDisplayMedia'));")}
 mediaHooks.push(wrapMediaMethod(MediaDevices.prototype, 'getDisplayMedia'));}
 `
-new Function("events", setup)(events)
+new Function("events", "nativeDeviceQueue", setup)(events, false)
 const act=globalThis.__zephium_tracks_v1__
 
 const deadline = setTimeout(() => { throw Error('A waiting request did not resume') }, 2000)
+async function unfocusedFrame() {
+  // An iframe never receives an open message. Only the native broker can
+  // decide when to ask. Its rejection must reach the original promise.
+  const frame = {Document, document: new Document(), EventTarget, Event, DOMException,
+    setTimeout, events: new EventTarget(), nativeDeviceQueue: true}
+  const pending = require('node:vm').runInNewContext(`
+    globalThis.MediaStreamTrack = ${MediaStreamTrack}
+    globalThis.MediaStream = ${MediaStream}
+    globalThis.MediaDevices = class {
+      async getUserMedia() { throw new DOMException('Refused', 'NotAllowedError') }
+    }
+    ${setup}
+    Promise.resolve().then(() => new MediaDevices().getUserMedia({audio:true}))
+  `, frame)
+  await assert.rejects(pending, {name:'NotAllowedError'})
+}
 async function exercise() {
+  await unfocusedFrame()
   const media = new MediaDevices()
   const audio = {audio:true}
   const camera = {video:true}

@@ -18,7 +18,8 @@ use super::EngineHost;
 // which vetoes discard. A discarded page reloads when shown again, so only
 // state a reload would lose is protected; ordinary scripted work (network,
 // workers, canvas, history API) is not, and is deliberately left unpatched.
-pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
+pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
+    r#"(function(nativeDeviceQueue){
   'use strict';
   var key = '__zephium_discard_safety_v1__';
   if (Object.prototype.hasOwnProperty.call(globalThis, key)) return;
@@ -459,6 +460,9 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
             throw aborted();
           });
         }
+        // Only the top document receives open/hide. A frame need never have
+        // keyboard focus. On Windows the native queue owns the entry gate.
+        if (!display && nativeDeviceQueue) return start();
         if (inFront() || (!display && canRepeat(args[0]))) return start();
         if (display) return TrackPromise.reject(new DOMException('Page is not in front', 'NotAllowedError'));
         if (waitingForFocus.length >= 8) return TrackPromise.reject(new DOMException('Too many requests', 'AbortError'));
@@ -669,7 +673,10 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
       value: report, writable: false, configurable: false, enumerable: false
     });
   } catch (_) { uncertain = true; }
-})()"#;
+})("#,
+    cfg!(windows),
+    ")"
+);
 
 #[cfg(any(not(target_os = "windows"), test))]
 pub(super) const DISCARD_SAFETY_QUERY_JS: &str = r#"(function(){

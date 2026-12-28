@@ -131,7 +131,7 @@ console.log("Semantic CDP action contracts passed: exact terminal, no replay, re
 // fixture, so this proves pruning rather than depending on garbage collection.
 {
   const rust = readFileSync(new URL("../crates/zephium-engine/src/host/scripts.rs", import.meta.url), "utf8");
-  const bootstrap = rust.match(/const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"([\s\S]*?)"#;/)[1];
+  const bootstrap = rust.match(/const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!\(\s*r#"([\s\S]*?)"#,/)[1] + "true)";
   const body = parse(bootstrap, {ecmaVersion:"latest"}).body[0].expression.callee.body.body;
   const wanted = new Set(["pruneTracked", "rememberTracked", "endedTrack", "closedContext", "rememberTrack", "changedTrack", "observeStream", "wrapAudioConstructor", "liveTrack"]);
   const found = body.filter(node => node.type === "FunctionDeclaration" && wanted.has(node.id.name));

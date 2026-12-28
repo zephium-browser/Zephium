@@ -2,6 +2,54 @@ use super::*;
 
 /// How long a question waits for the person.
 const ANSWER: Duration = Duration::from_secs(120);
+
+#[cfg(windows)]
+fn device_answer(
+    kind: PagePermissionRequestKind,
+    private: bool,
+    require_prompt: bool,
+    decision: impl Fn(PagePermissionKind) -> Option<RememberedPagePermission>,
+) -> Option<RememberedPagePermission> {
+    use PagePermissionKind::{Camera, Microphone};
+    use RememberedPagePermission::{Allow, Deny};
+    let mut allowed = 0;
+    for device in [Camera, Microphone]
+        .into_iter()
+        .filter(|d| kind.contains(*d))
+    {
+        match decision(device).and_then(|d| saved_answer(d, require_prompt)) {
+            Some(Deny) => return Some(Deny),
+            Some(Allow) if !private => allowed += 1,
+            _ => {}
+        }
+    }
+    (allowed == kind.len()).then_some(Allow)
+}
+
+#[cfg(windows)]
+#[test]
+fn both_devices_need_a_yes_and_either_can_block_the_call() {
+    use PagePermissionKind::Camera;
+    use PagePermissionRequestKind::CameraAndMicrophone;
+    use RememberedPagePermission::{Allow, Deny};
+    let answer = |camera, mic, private, stopped| {
+        device_answer(CameraAndMicrophone, private, stopped, |d| {
+            if d == Camera {
+                camera
+            } else {
+                mic
+            }
+        })
+    };
+    assert_eq!(answer(Some(Allow), None, false, false), None);
+    assert_eq!(answer(None, Some(Allow), false, false), None);
+    assert_eq!(answer(Some(Allow), Some(Allow), false, false), Some(Allow));
+    assert_eq!(answer(Some(Allow), Some(Allow), true, false), None);
+    assert_eq!(answer(Some(Allow), Some(Allow), false, true), None);
+    assert_eq!(answer(Some(Deny), Some(Allow), false, false), Some(Deny));
+    assert_eq!(answer(None, Some(Deny), true, true), Some(Deny));
+}
+
 impl Question {
     fn device(&self) -> bool {
         match self {
@@ -44,6 +92,16 @@ impl CardPages {
         let Ok(request) = self.panels.try_recv() else {
             return;
         };
+        // A frame may have navigated while its old card was on screen. The
+        // next live question can arrive before the expiry check removes it.
+        #[cfg(windows)]
+        if let Some((&card, _)) = self.live.iter().find(|(_, p)| {
+            p.panel
+                .as_ref()
+                .is_some_and(|r| matches!(r.panel, Panel::Device { .. }) && !r.current())
+        }) {
+            self.withdraw_device(card);
+        }
         if !self.active || !request.current() || self.live.values().any(|r| r.panel.is_some()) {
             return;
         }
@@ -74,7 +132,7 @@ impl CardPages {
         #[cfg(windows)]
         if let Panel::Device {
             origin,
-            camera,
+            kind,
             require_prompt,
         } = &request.panel
         {
@@ -85,16 +143,10 @@ impl CardPages {
             if p.anonymous || p.capture_access.is_none() {
                 return;
             }
-            let kind = if *camera {
-                PagePermissionKind::Camera
-            } else {
-                PagePermissionKind::Microphone
-            };
-            if let Some(decision) = catalog
-                .decision(origin, kind)
-                .and_then(|d| saved_answer(d, *require_prompt))
-            {
-                if !self.private && decision == RememberedPagePermission::Allow {
+            if let Some(decision) = device_answer(*kind, self.private, *require_prompt, |device| {
+                catalog.decision(origin, device)
+            }) {
+                if decision == RememberedPagePermission::Allow {
                     request.finish(Reply::Accept);
                 }
                 return;

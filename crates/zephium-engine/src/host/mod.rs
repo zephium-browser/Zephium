@@ -82,6 +82,8 @@ mod scriptlets;
 #[path = "scriptlets_windows.rs"]
 mod scriptlets;
 mod scripts;
+#[cfg(all(test, windows))]
+pub(crate) const DISCARD_BOOTSTRAP: &str = scripts::DISCARD_SAFETY_BOOTSTRAP_JS;
 mod site_permissions;
 mod stages;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -487,6 +489,7 @@ impl ObservedView {
         use wry::WebViewExtWindows;
         self.event_permit.revoke();
         self.navigation.revoke();
+        self.tracks.pending.clear();
         let policy_cleanup_failed = self
             .content_policy_registration
             .take()

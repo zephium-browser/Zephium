@@ -1622,14 +1622,10 @@ impl Window {
                 kind: r.kind,
             },
             #[cfg(windows)]
-            Question::Panel(crate::cards::Panel::Device { origin, camera, .. }) => Allowed {
+            Question::Panel(crate::cards::Panel::Device { origin, kind, .. }) => Allowed {
                 allow,
                 origin: origin.clone(),
-                kind: zephium_core::permissions::PagePermissionRequestKind::Single(if *camera {
-                    zephium_core::permissions::PagePermissionKind::Camera
-                } else {
-                    zephium_core::permissions::PagePermissionKind::Microphone
-                }),
+                kind: *kind,
             },
             #[cfg(windows)]
             Question::Panel(crate::cards::Panel::Notifications { origin }) => Allowed {
