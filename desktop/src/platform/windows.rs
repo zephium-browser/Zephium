@@ -10,11 +10,13 @@ pub(crate) mod renderer;
 #[path = "windows_sidebar_edge.rs"]
 mod sidebar_edge;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::{Manager, WebviewWindow};
 use windows::core::Interface;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 
 use crate::startup_alert::{runtime_failure, StartupFailure, StartupProblem};
 
@@ -151,6 +153,7 @@ pub fn init(
     expected_user_data_folder: &Path,
     on_runtime_update: RuntimeUpdateCallback,
 ) -> Result<(), StartupFailure> {
+    sync_chrome_scale(window);
     round_corners(window);
     if !menus::install(window) {
         crate::write_diagnostic(format_args!("chrome: using system menu rendering"));
@@ -182,6 +185,97 @@ fn middle_click_foreground_changed(owner: Option<windows::Win32::Foundation::HWN
 pub fn unwatch_middle_clicks(window: &WebviewWindow) {
     if let Ok(hwnd) = window.hwnd() {
         pointer::forget_buttons(hwnd, zephium_engine::record_middle_click);
+    }
+}
+
+/// Text scale as a multiplier: WebView2's rasterization scale is the monitor
+/// DPI scale times the system text scale, while Win32's DPI APIs report only
+/// the former. Layout logical pixels are chrome CSS pixels, so every native
+/// placement derived from them needs both factors.
+fn chrome_text_scale_for(hwnd: HWND, rasterization: f64) -> Option<f64> {
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    let dpi_scale = (f64::from(dpi) / 96.0).max(0.5);
+    (rasterization.is_finite() && rasterization > 0.0).then(|| rasterization / dpi_scale)
+}
+
+/// Reads the chrome WebView's rasterization scale once so the first layout is
+/// already in the same pixel space as the DOM.
+pub fn sync_chrome_scale(window: &WebviewWindow) {
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(hwnd.0);
+    let observed = Arc::new(AtomicU64::new(0));
+    let slot = observed.clone();
+    let scheduled = window.with_webview(move |webview| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller3;
+        let Ok(controller) = webview.controller().cast::<ICoreWebView2Controller3>() else {
+            return;
+        };
+        let mut scale = 0.0;
+        if unsafe { controller.RasterizationScale(&mut scale) }.is_ok() {
+            slot.store(scale.to_bits(), Ordering::Release);
+        }
+    });
+    let bits = observed.load(Ordering::Acquire);
+    if scheduled.is_err() || bits == 0 {
+        crate::write_diagnostic(format_args!(
+            "chrome: WebView2 rasterization scale could not be read"
+        ));
+        return;
+    }
+    if let Some(scale) = chrome_text_scale_for(hwnd, f64::from_bits(bits)) {
+        zephium_engine::set_chrome_text_scale(scale);
+    }
+}
+
+/// Follows text-scale and monitor-DPI changes in the chrome WebView. The
+/// callback runs on the UI thread after the shared scale has been updated.
+pub fn watch_chrome_scale(window: &WebviewWindow, on_change: impl Fn() + Send + 'static) {
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    let owner = hwnd.0 as isize;
+    let scheduled = window.with_webview(move |webview| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller3;
+        use webview2_com::RasterizationScaleChangedEventHandler;
+        let Ok(controller) = webview.controller().cast::<ICoreWebView2Controller3>() else {
+            crate::write_diagnostic(format_args!(
+                "chrome: WebView2 rasterization scale changes are unavailable"
+            ));
+            return;
+        };
+        let handler =
+            RasterizationScaleChangedEventHandler::create(Box::new(move |controller, _| {
+                let Some(controller) = controller else {
+                    return Ok(());
+                };
+                let Ok(controller) = controller.cast::<ICoreWebView2Controller3>() else {
+                    return Ok(());
+                };
+                let mut rasterization = 0.0;
+                unsafe { controller.RasterizationScale(&mut rasterization)? };
+                if let Some(scale) =
+                    chrome_text_scale_for(HWND(owner as *mut std::ffi::c_void), rasterization)
+                {
+                    zephium_engine::set_chrome_text_scale(scale);
+                    on_change();
+                }
+                Ok(())
+            }));
+        let mut token = 0i64;
+        if let Err(error) =
+            unsafe { controller.add_RasterizationScaleChanged(&handler, &mut token) }
+        {
+            crate::write_diagnostic(format_args!(
+                "chrome: WebView2 rasterization scale watch failed: {error}"
+            ));
+        }
+    });
+    if scheduled.is_err() {
+        crate::write_diagnostic(format_args!(
+            "chrome: WebView2 rasterization scale watch could not be scheduled"
+        ));
     }
 }
 

@@ -829,3 +829,360 @@ fn native_windows_runtime_recovery() {
     );
     println!("RUNTIME_EVIDENCE {}", root.display());
 }
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and installed WebView2; disposable InPrivate extension probe"]
+fn native_windows_inprivate_extension_probe() {
+    unsafe {
+        windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+        )
+        .ok()
+        .unwrap();
+    }
+    let window = Host::new();
+    let root = std::env::temp_dir().join(format!("zephium-inprivate-probe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let package = root.join("package");
+    let data = root.join("data");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        package.join("manifest.json"),
+        serde_json::to_vec(&json!({
+            "manifest_version": 3,
+            "name": "InPrivate probe",
+            "version": "1.0",
+            "content_scripts": [{
+                "matches": ["http://127.0.0.1/*"],
+                "js": ["content.js"],
+                "run_at": "document_end"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        package.join("content.js"),
+        "document.title = 'ext-ran'; document.documentElement.dataset.ext = 'ran';",
+    )
+    .unwrap();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let body = "<!doctype html><title>host-page</title><body>ok</body>";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let run = |label: &str, private: bool, data: PathBuf| {
+        let mut context = wry::WebContext::new(Some(data));
+        let view = WebViewBuilder::new_with_web_context(&mut context)
+            .with_url("about:blank")
+            .with_incognito(private)
+            .with_visible(false)
+            .with_browser_extension_startup_gate(|_, _| Ok(()))
+            .build(&window)
+            .unwrap();
+        let core = view.webview();
+        let profile = crate::platform::imp::extensions::profile(&core).unwrap();
+        let mut actual_private = windows::core::BOOL::default();
+        unsafe { profile.IsInPrivateModeEnabled(&mut actual_private).unwrap() };
+        println!("{label}_PRIVATE {}", actual_private.as_bool());
+        let item = crate::platform::imp::extensions::add(&profile, &package);
+        println!("{label}_ADD {item:?}");
+        let item = item.expect("AddBrowserExtension");
+        let id = crate::platform::imp::extensions::extension_id(&item).unwrap();
+        let listed = crate::platform::imp::extensions::list(&profile).unwrap();
+        println!("{label}_LIST count={} id={id}", listed.len());
+        assert!(listed.iter().any(|entry| {
+            crate::platform::imp::extensions::extension_id(entry)
+                .ok()
+                .as_deref()
+                == Some(id.as_str())
+        }));
+        crate::platform::imp::extensions::enable(&item, true).unwrap();
+        view.load_url(&format!("http://127.0.0.1:{port}/")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline {
+            pump();
+        }
+        let title = evaluate(&view, "document.title");
+        let marker = evaluate(&view, "document.documentElement?.dataset?.ext || ''");
+        println!("{label}_STATE title={title:?} marker={marker:?}");
+        crate::platform::imp::extensions::remove(&item).unwrap();
+        drop(view);
+        (
+            title.as_str().unwrap_or("").to_owned(),
+            marker.as_str().unwrap_or("").to_owned(),
+            actual_private.as_bool(),
+        )
+    };
+    let control = run("CONTROL", false, root.join("data-control"));
+    let private = run("INPRIVATE", true, data);
+    println!("PROBE_RESULT control={control:?} private={private:?}");
+    assert_eq!(control, ("ext-ran".into(), "ran".into(), false));
+    assert!(private.2, "InPrivate controller reported a durable profile");
+    // Verified with WebView2 159.0.4402.55: AddBrowserExtension, GetBrowserExtensions
+    // and Enable succeed on an InPrivate profile, but the extension's content
+    // scripts never run in its pages. Revisit private-window extension support
+    // only if this assertion starts failing.
+    assert_eq!(
+        private.1, "",
+        "WebView2 now executes extension scripts in InPrivate profiles; private/incognito support can be implemented"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and installed WebView2; disposable extension API probe"]
+fn native_windows_extension_api_probe() {
+    unsafe {
+        windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+        )
+        .ok()
+        .unwrap();
+    }
+    let window = Host::new();
+    let root = std::env::temp_dir().join(format!("zephium-api-probe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let package = root.join("package");
+    let data = root.join("data");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        package.join("manifest.json"),
+        serde_json::to_vec(&json!({
+            "manifest_version": 3,
+            "name": "API probe",
+            "version": "1.0",
+            "options_ui": {"page": "probe.html"},
+            "permissions": [
+                "identity", "sidePanel", "notifications", "contextMenus", "storage",
+                "alarms", "scripting", "declarativeNetRequest", "tabs", "webNavigation"
+            ],
+            "commands": {
+                "probe-command": {
+                    "suggested_key": {"default": "Ctrl+Shift+Y"},
+                    "description": "Probe command"
+                }
+            },
+            "omnibox": {"keyword": "probe"},
+            "side_panel": {"default_path": "probe.html"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        package.join("probe.html"),
+        "<!doctype html><title>probe</title><script src=\"probe.js\"></script>",
+    )
+    .unwrap();
+    std::fs::write(
+        package.join("probe.js"),
+        r#"(async () => {
+  const out = {namespaces: Object.keys(chrome).sort(), has: {}};
+  for (const name of ['runtime', 'commands', 'identity', 'sidePanel', 'omnibox', 'notifications',
+    'contextMenus', 'storage', 'alarms', 'scripting', 'declarativeNetRequest', 'tabs',
+    'windows', 'action', 'offscreen', 'devtools', 'management', 'privacy', 'proxy',
+    'tabGroups', 'readingList', 'userScripts', 'downloads', 'bookmarks', 'history',
+    'webRequest', 'webRequestBlocking']) {
+    out.has[name] = typeof chrome[name];
+  }
+  try { out.commands = await chrome.commands.getAll(); }
+  catch (error) { out.commandsError = String(error); }
+  out.identityMethods = chrome.identity ? Object.keys(chrome.identity) : null;
+  out.sidePanelMethods = chrome.sidePanel ? Object.keys(chrome.sidePanel) : null;
+  out.omniboxMethods = chrome.omnibox ? Object.keys(chrome.omnibox) : null;
+  window.__probe = out;
+})();"#,
+    )
+    .unwrap();
+
+    let mut context = wry::WebContext::new(Some(data));
+    let view = WebViewBuilder::new_with_web_context(&mut context)
+        .with_url("about:blank")
+        .with_visible(false)
+        .with_browser_extension_startup_gate(|_, _| Ok(()))
+        .build(&window)
+        .unwrap();
+    let core = view.webview();
+    let profile = crate::platform::imp::extensions::profile(&core).unwrap();
+    let item = crate::platform::imp::extensions::add(&profile, &package).unwrap();
+    let id = crate::platform::imp::extensions::extension_id(&item).unwrap();
+    crate::platform::imp::extensions::enable(&item, true).unwrap();
+    view.load_url(&format!("chrome-extension://{id}/probe.html"))
+        .unwrap();
+    let mut probe = Value::Null;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        pump();
+        probe = evaluate(&view, "window.__probe || null");
+        if !probe.is_null() {
+            break;
+        }
+    }
+    println!("API_PROBE {probe}");
+    assert_eq!(probe["has"]["storage"], "object");
+    assert_eq!(probe["has"]["runtime"], "object");
+    crate::platform::imp::extensions::remove(&item).unwrap();
+    drop(view);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and installed WebView2; disposable GPU path probe"]
+fn native_windows_gpu_probe() {
+    unsafe {
+        windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+        )
+        .ok()
+        .unwrap();
+    }
+    const SCRIPT: &str = r#"(() => {
+  const out = {};
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) { out.webgl = false; return out; }
+    out.webgl = true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    out.vendor = ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR);
+    out.renderer = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+    out.version = gl.getParameter(gl.VERSION);
+  } catch (error) {
+    out.error = String(error);
+  }
+  return out;
+})()"#;
+    let probe = |name: &str, transparent: bool, args: &str| {
+        let window = Host::new();
+        let root =
+            std::env::temp_dir().join(format!("zephium-gpu-probe-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut context = wry::WebContext::new(Some(root.clone()));
+        let mut builder = WebViewBuilder::new_with_web_context(&mut context)
+            .with_url("about:blank")
+            .with_visible(false)
+            .with_additional_browser_args(args);
+        if transparent {
+            builder = builder.with_transparent(true);
+        }
+        let view = builder.build(&window).unwrap();
+        let mut report = Value::Null;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            pump();
+            let value = evaluate(&view, SCRIPT);
+            if value.get("webgl").is_some() || value.get("error").is_some() {
+                report = value;
+                break;
+            }
+        }
+        drop(view);
+        let _ = std::fs::remove_dir_all(&root);
+        println!("GPU_PROBE {name} transparent={transparent} args={args:?} report={report}");
+        report
+    };
+    // Page views: opaque controller, engine network arguments.
+    let page = probe("page", false, &crate::network::browser_arguments());
+    // Privileged chrome: transparent controller, same arguments as the desktop
+    // shell installs for its main WebView.
+    let chrome = probe(
+        "chrome",
+        true,
+        "--disable-features=msWebOOUI,msPdfOOUI,SpareRendererForSitePerProcess --enable-features=NetworkServiceInProcess2 --disable-component-update",
+    );
+    assert_eq!(
+        page["webgl"], true,
+        "opaque page WebView could not create WebGL"
+    );
+    assert_eq!(
+        chrome["webgl"], true,
+        "transparent chrome WebView could not create WebGL"
+    );
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop, installed WebView2 and network; disposable store page probe"]
+fn native_windows_store_button_probe() {
+    unsafe {
+        windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+        )
+        .ok()
+        .unwrap();
+    }
+    const LISTING: &str = "https://chromewebstore.google.com/detail/ublock-origin/ddkjiahejlhfcafbddmgiahcphecmpfh?hl=en";
+    let window = Host::new();
+    let root = std::env::temp_dir().join(format!("zephium-store-probe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut context = wry::WebContext::new(Some(root.clone()));
+    let view = WebViewBuilder::new_with_web_context(&mut context)
+        .with_url(LISTING)
+        .with_visible(false)
+        .with_initialization_script_for_main_only(zephium_webext::store::PAGE_SCRIPT, true)
+        .build(&window)
+        .unwrap();
+    let mut report = Value::Null;
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while Instant::now() < deadline {
+        pump();
+        let state = evaluate(
+            &view,
+            "({ bridge: typeof window.__zephium_store_v1__, ready: document.readyState, url: location.href })",
+        );
+        if state["bridge"] == "object" && state["ready"] == "complete" {
+            let _ = view.evaluate_script(
+                "window.__zephium_store_v1__?.show({ id: 'ddkjiahejlhfcafbddmgiahcphecmpfh', kind: 'add', label: 'Add to Zephium' })",
+            );
+            pump();
+            pump();
+            report = evaluate(
+                &view,
+                r#"(() => {
+                  const host = document.querySelector('[data-zephium-store]');
+                  const anchor = [...document.querySelectorAll('[jscontroller="ri2s0b"]')]
+                    .find((node) => node.getClientRects().length > 0);
+                  const native = anchor?.firstElementChild;
+                  return {
+                    url: location.href,
+                    title: document.title,
+                    bridge: typeof window.__zephium_store_v1__,
+                    host: host ? { rects: host.getClientRects().length, hidden: host.hidden, parent: host.parentElement?.getAttribute('jscontroller') } : null,
+                    nativeDisplay: native ? getComputedStyle(native).display : null,
+                  };
+                })()"#,
+            );
+            break;
+        }
+    }
+    println!("STORE_PROBE {report}");
+    assert_eq!(report["bridge"], "object", "store script did not install");
+    assert_eq!(report["host"]["rects"], 1, "store button did not render");
+    assert_eq!(
+        report["nativeDisplay"], "none",
+        "store's own button still shown"
+    );
+    drop(view);
+    let _ = std::fs::remove_dir_all(&root);
+}

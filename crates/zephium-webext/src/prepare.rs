@@ -446,7 +446,7 @@ fn skip_trivia(src: &[u8], mut pos: usize) -> (usize, bool) {
     }
 }
 
-fn inject_html(html: &str, script_tag: &str) -> String {
+pub(crate) fn inject_html(html: &str, script_tag: &str) -> String {
     let at = html_insertion_point(html);
     [&html[..at], script_tag, &html[at..]].concat()
 }

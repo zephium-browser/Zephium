@@ -263,4 +263,46 @@ describe("Svelte tab state lifecycle", () => {
     expect(state.canSplitActive()).toBe(false);
     state.dispose();
   });
+
+  it("echoes a chosen tab until native confirms it and drops the echo otherwise", async () => {
+    vi.useFakeTimers();
+    try {
+      const state = await import("../tabs.svelte");
+      await state.init();
+      const snapshot = (value: number, active: string | null): ItemsState => ({
+        projection_revision: revision(value),
+        profile: { id: "profile-a", name: "Personal", kind: "default" },
+        spaces: [spaceFixture("space-a", "Main")],
+        active_space_id: "space-a",
+        nodes: [],
+        tabs: [tab("a", 2), tab("b", 2)],
+        active,
+        split_group: null,
+      });
+      harness.listeners.items?.({ payload: snapshot(2, "a") });
+      expect(state.shownActiveId()).toBe("a");
+
+      // The click shows at once, while the confirmed projection stays put.
+      state.activate("b");
+      expect(state.activeId()).toBe("a");
+      expect(state.pendingActiveId()).toBe("b");
+      expect(state.shownActiveId()).toBe("b");
+
+      // Native confirms: the echo leaves without a second visual change.
+      harness.listeners.items?.({ payload: snapshot(3, "b") });
+      expect(state.activeId()).toBe("b");
+      expect(state.pendingActiveId()).toBeNull();
+      expect(state.shownActiveId()).toBe("b");
+
+      // A choice native never confirms falls back to the confirmed tab.
+      state.activate("a");
+      expect(state.shownActiveId()).toBe("a");
+      vi.advanceTimersByTime(1500);
+      expect(state.pendingActiveId()).toBeNull();
+      expect(state.shownActiveId()).toBe("b");
+      state.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

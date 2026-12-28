@@ -8,7 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -533,7 +533,7 @@ impl Stage {
         visible: &[ItemId],
         active: Option<ItemId>,
     ) -> bool {
-        let (hide_now, cancelled_focus) = {
+        let (hide_now, immediate_swap, cancelled_focus) = {
             let Ok(mut s) = self.state.try_borrow_mut() else {
                 return false;
             };
@@ -603,6 +603,12 @@ impl Stage {
                 .symmetric_difference(&next_visible)
                 .copied()
                 .collect::<Vec<_>>();
+            // Switching tabs or spaces changes which panes are visible; the
+            // old pane must not survive behind the new tab, and the new pane
+            // must not wait a timer tick to appear. Geometry-only layouts
+            // (resize, divider drags, sidebar slides) keep the coalesced
+            // timer so a burst collapses into one native pass.
+            let immediate_swap = !changed.is_empty() || s.hidden != region.is_none();
             s.dirty.extend(changed);
             // Geometry/DPI/parent-position changes only affect the currently
             // visible split leaves, never every tab accumulated in the host.
@@ -625,7 +631,7 @@ impl Stage {
                 None
             };
             s.revision = s.revision.wrapping_add(1);
-            (hide_now, cancelled_focus)
+            (hide_now, immediate_swap, cancelled_focus)
         };
         // Preserve the old no-flash invariant: obsolete panes are hidden in
         // this call; positioning/showing the latest panes is coalesced.
@@ -636,7 +642,14 @@ impl Stage {
         if let Some(transition) = self.state.borrow().fullscreen_transition.clone() {
             transition.layout_changed();
         }
-        schedule_sync(&self.state);
+        if immediate_swap {
+            // A tab or space switch shows its replacement in the same UI
+            // turn the obsolete pane was hidden, so the compositor never
+            // presents a frame with neither page on screen.
+            sync(&self.state);
+        } else {
+            schedule_sync(&self.state);
+        }
         true
     }
 
@@ -1143,8 +1156,37 @@ impl Stage {
     }
 }
 
+/// WebView2 scales the chrome document by the monitor DPI and Windows' text
+/// scale together; Win32's DPI APIs report only the former. Layout logical
+/// pixels are chrome CSS pixels, so native placement must include both.
+static CHROME_TEXT_SCALE: AtomicU64 = AtomicU64::new(0);
+
+/// Records the text-scale part of the chrome WebView's rasterization scale.
+/// Zero (the unset sentinel) and malformed values fall back to no scaling.
+pub fn set_chrome_text_scale(scale: f64) {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale.clamp(0.5, 4.0)
+    } else {
+        1.0
+    };
+    CHROME_TEXT_SCALE.store(scale.to_bits(), Ordering::Release);
+}
+
+pub fn chrome_text_scale() -> f64 {
+    let bits = CHROME_TEXT_SCALE.load(Ordering::Acquire);
+    if bits == 0 {
+        1.0
+    } else {
+        f64::from_bits(bits)
+    }
+}
+
+pub(crate) fn effective_scale(dpi: u32, text_scale: f64) -> f64 {
+    (f64::from(dpi) / 96.0).max(0.5) * text_scale
+}
+
 fn scale_of(hwnd: HWND) -> f64 {
-    (unsafe { GetDpiForWindow(hwnd) } as f64 / 96.0).max(0.5)
+    effective_scale(unsafe { GetDpiForWindow(hwnd) }, chrome_text_scale())
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -2531,7 +2573,16 @@ mod focus_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{placement_delta, AppliedPlacement, PlacementDelta};
+    use super::{effective_scale, placement_delta, AppliedPlacement, PlacementDelta};
+
+    #[test]
+    fn native_scale_combines_monitor_dpi_and_text_scale() {
+        assert_eq!(effective_scale(96, 1.0), 1.0);
+        assert_eq!(effective_scale(96, 1.25), 1.25);
+        assert_eq!(effective_scale(120, 1.0), 1.25);
+        assert_eq!(effective_scale(120, 1.25), 1.5625);
+        assert_eq!(effective_scale(144, 1.0), 1.5);
+    }
 
     #[test]
     fn only_a_hidden_focused_page_in_the_foreground_returns_focus_to_chrome() {

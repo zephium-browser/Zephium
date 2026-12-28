@@ -21,8 +21,10 @@ enum Uses {
     Permission(&'static str),
     /// A dotted path into the manifest.
     Key(&'static str),
+    /// An explicit `incognito` mode that asks to run in Private windows.
+    PrivateWindows,
 }
-use Uses::{Key, Permission};
+use Uses::{Key, Permission, PrivateWindows};
 
 /// What each platform's runtime lacks today, in the order shown. A platform
 /// is left out of a row's mask when it supports the feature or has not been
@@ -52,11 +54,6 @@ const GAPS: &[(&[Uses], &str, u8)] = &[
         &[Key("chrome_url_overrides.bookmarks")],
         "Can't replace the bookmarks page",
         BOTH,
-    ),
-    (
-        &[Permission("nativeMessaging")],
-        "Can't talk to apps on your computer (native messaging)",
-        WIN,
     ),
     (
         &[Permission("webRequestBlocking")],
@@ -116,8 +113,10 @@ const GAPS: &[(&[Uses], &str, u8)] = &[
     (
         &[Key("oauth2")],
         "Can't sign in with a Google account (identity.getAuthToken)",
-        MAC,
+        BOTH,
     ),
+    (&[PrivateWindows], "Can't run in Private windows", BOTH),
+    (&[Key("omnibox")], "Can't add an address bar keyword", BOTH),
     (
         &[Permission("enterprise.")],
         "Enterprise features aren't available",
@@ -145,6 +144,14 @@ pub fn limitations(manifest: &Manifest, permissions: &[String], platform: Platfo
                         permission == name || (name.ends_with('.') && permission.starts_with(name))
                     }),
                     Key(path) => declares(manifest.raw(), path),
+                    PrivateWindows => manifest
+                        .raw()
+                        .get("incognito")
+                        .and_then(Value::as_str)
+                        .is_some_and(|mode| {
+                            mode.eq_ignore_ascii_case("split")
+                                || mode.eq_ignore_ascii_case("spanning")
+                        }),
                 })
         })
         .map(|(_, text, _)| (*text).to_owned())
@@ -196,10 +203,7 @@ mod tests {
             assess(raw.clone(), Platform::Macos),
             ["Can only change password and autofill privacy settings"]
         );
-        assert_eq!(
-            assess(raw, Platform::Windows),
-            ["Can't talk to apps on your computer (native messaging)"]
-        );
+        assert!(assess(raw, Platform::Windows).is_empty());
     }
 
     #[test]
@@ -273,7 +277,30 @@ mod tests {
             ["Can't sign in with a Google account (identity.getAuthToken)"]
         );
         assert!(assess(json!({"permissions": ["identity"]}), Platform::Macos).is_empty());
-        assert!(assess(raw, Platform::Windows).is_empty());
+        assert_eq!(
+            assess(raw, Platform::Windows),
+            ["Can't sign in with a Google account (identity.getAuthToken)"]
+        );
+    }
+
+    #[test]
+    fn private_window_modes_and_address_bar_keywords_are_named() {
+        for platform in [Platform::Macos, Platform::Windows] {
+            assert_eq!(
+                assess(json!({"incognito": "split"}), platform),
+                ["Can't run in Private windows"]
+            );
+            assert_eq!(
+                assess(json!({"incognito": "spanning"}), platform),
+                ["Can't run in Private windows"]
+            );
+            assert!(assess(json!({"incognito": "not_allowed"}), platform).is_empty());
+            assert!(assess(json!({}), platform).is_empty());
+            assert_eq!(
+                assess(json!({"omnibox": {"keyword": "kw"}}), platform),
+                ["Can't add an address bar keyword"]
+            );
+        }
     }
 
     #[test]

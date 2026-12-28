@@ -9,8 +9,12 @@ const READY_FILE: &str = "zephium-windows-prepared.txt";
 const OBSERVER: &str = include_str!("windows/action-observer.js");
 const WORKER_COMPAT: &str = include_str!("windows/worker-compat.js");
 const HOST_SCRIPT: &str = include_str!("windows/action-host.js");
+const NATIVE_SHIM: &str = include_str!("windows/native-shim.js");
+const NATIVE_BROKER: &str = include_str!("windows/native-broker.js");
 pub const POPUP_TARGET_SCRIPT: &str = include_str!("windows/popup-target.js");
 pub const POPUP_SIZE_SCRIPT: &str = include_str!("windows/popup-size.js");
+pub const NATIVE_SHIM_SCRIPT: &str = NATIVE_SHIM;
+const NATIVE_SHIM_URL: &str = "/zephium-windows-host/native-shim.js";
 
 pub fn prepare(dir: &Path, sites: Option<&[String]>) -> Result<(), String> {
     let manifest = crate::manifest::Manifest::load(dir).map_err(|e| e.to_string())?;
@@ -25,10 +29,15 @@ pub fn prepare(dir: &Path, sites: Option<&[String]>) -> Result<(), String> {
     fs::create_dir(&owned).map_err(|e| e.to_string())?;
     fs::write(
         owned.join("observer.js"),
-        format!("{WORKER_COMPAT}\n{OBSERVER}"),
+        format!("{WORKER_COMPAT}\n{OBSERVER}\n{NATIVE_SHIM}"),
     )
     .map_err(|e| e.to_string())?;
-    fs::write(owned.join("host.js"), HOST_SCRIPT).map_err(|e| e.to_string())?;
+    fs::write(
+        owned.join("host.js"),
+        format!("{NATIVE_BROKER}\n{HOST_SCRIPT}"),
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(owned.join("native-shim.js"), NATIVE_SHIM).map_err(|e| e.to_string())?;
     fs::write(
         owned.join("host.html"),
         "<!doctype html><meta charset=utf-8><script src=host.js></script>",
@@ -48,12 +57,80 @@ pub fn prepare(dir: &Path, sites: Option<&[String]>) -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
     }
+    if declares_native_messaging(&manifest) {
+        inject_native_shim(dir, &manifest)?;
+    }
     fs::write(
         dir.join("manifest.json"),
         serde_json::to_vec_pretty(&raw).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
     fs::write(dir.join(READY_FILE), access_revision(sites)).map_err(|e| e.to_string())
+}
+
+fn declares_native_messaging(manifest: &crate::manifest::Manifest) -> bool {
+    manifest
+        .permissions()
+        .into_iter()
+        .chain(manifest.optional_permissions())
+        .any(|permission| permission == "nativeMessaging")
+}
+
+/// Extension pages loaded in ordinary tabs (options, welcome pages) have no
+/// Zephium initialization script; add the bridge as an ordinary own-origin
+/// script so runtime.connectNative works there too.
+fn inject_native_shim(dir: &Path, manifest: &crate::manifest::Manifest) -> Result<(), String> {
+    let sandboxed: std::collections::HashSet<String> = manifest
+        .sandbox_pages()
+        .iter()
+        .map(|page| page.split(['?', '#']).next().unwrap_or(page).to_lowercase())
+        .collect();
+    let tag = format!("<script src=\"{NATIVE_SHIM_URL}\"></script>");
+    fn visit(
+        root: &Path,
+        directory: &Path,
+        sandboxed: &std::collections::HashSet<String>,
+        tag: &str,
+    ) -> Result<(), String> {
+        let mut entries: Vec<_> = fs::read_dir(directory)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            if kind.is_dir() {
+                if path.file_name().and_then(|name| name.to_str()) == Some(HOST_DIRECTORY) {
+                    continue;
+                }
+                visit(root, &path, sandboxed, tag)?;
+                continue;
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let lower = relative.to_lowercase();
+            if !(lower.ends_with(".html") || lower.ends_with(".htm")) || sandboxed.contains(&lower)
+            {
+                continue;
+            }
+            let Ok(html) = String::from_utf8(fs::read(&path).map_err(|e| e.to_string())?) else {
+                continue;
+            };
+            if html.contains(NATIVE_SHIM_URL) {
+                continue;
+            }
+            fs::write(&path, crate::prepare::inject_html(&html, tag)).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    visit(dir, dir, &sandboxed, &tag)
 }
 
 /// WebView2 reads an unpacked extension without long-path support, so every
@@ -104,10 +181,12 @@ pub fn is_prepared(dir: &Path, revision: &str) -> bool {
 
 pub fn access_revision(sites: Option<&[String]>) -> String {
     let mut hash = Sha256::new();
-    hash.update(b"zephium-windows-manifest-v2");
+    hash.update(b"zephium-windows-manifest-v3");
     hash.update(OBSERVER);
     hash.update(WORKER_COMPAT);
     hash.update(HOST_SCRIPT);
+    hash.update(NATIVE_SHIM);
+    hash.update(NATIVE_BROKER);
     hash.update(serde_json::to_vec(&sites).expect("string lists serialize"));
     format!("windows-{:x}", hash.finalize())[..40].to_owned()
 }
@@ -335,6 +414,58 @@ mod tests {
         assert!(fs::read_to_string(dir.join("worker.js"))
             .unwrap()
             .contains("observer.js"));
+    }
+
+    #[test]
+    fn native_messaging_pages_get_the_bridge_only_when_declared() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let manifest = json!({"manifest_version":3,"name":"Native","version":"1.0",
+            "permissions":["nativeMessaging"],
+            "background":{"service_worker":"worker.js"},
+            "sandbox":{"pages":["sandbox.html"]}});
+        fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        fs::write(dir.join("worker.js"), "self.fixture=true;").unwrap();
+        fs::write(
+            dir.join("popup.html"),
+            "<!doctype html><html><head><title>x</title></head><body></body></html>",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("sandbox.html"),
+            "<html><body>sandbox</body></html>",
+        )
+        .unwrap();
+        prepare(dir, None).unwrap();
+
+        let popup = fs::read_to_string(dir.join("popup.html")).unwrap();
+        assert!(popup.contains("<script src=\"/zephium-windows-host/native-shim.js\"></script>"));
+        let sandbox = fs::read_to_string(dir.join("sandbox.html")).unwrap();
+        assert!(!sandbox.contains("native-shim.js"));
+        let observer = fs::read_to_string(dir.join(HOST_DIRECTORY).join("observer.js")).unwrap();
+        assert!(observer.contains("connectNative"));
+        let host = fs::read_to_string(dir.join(HOST_DIRECTORY).join("host.js")).unwrap();
+        assert!(host.contains("__zephiumNative"));
+        assert!(
+            fs::read_to_string(dir.join(HOST_DIRECTORY).join("native-shim.js"))
+                .unwrap()
+                .contains("connectNative")
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let plain = json!({"manifest_version":3,"name":"Plain","version":"1.0",
+            "permissions":["storage"],"background":{"service_worker":"worker.js"}});
+        fs::write(dir.join("manifest.json"), plain.to_string()).unwrap();
+        fs::write(dir.join("worker.js"), "self.fixture=true;").unwrap();
+        fs::write(
+            dir.join("popup.html"),
+            "<html><head></head><body></body></html>",
+        )
+        .unwrap();
+        prepare(dir, None).unwrap();
+        let popup = fs::read_to_string(dir.join("popup.html")).unwrap();
+        assert!(!popup.contains("native-shim.js"));
     }
 }
 

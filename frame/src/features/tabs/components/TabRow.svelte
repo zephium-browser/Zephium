@@ -231,7 +231,6 @@
     overflow: hidden;
     white-space: nowrap;
     mask-image: var(--mask-fade-end);
-    transition: margin-inline-end var(--motion-fast) var(--ease-out);
   }
 
   .tab-label:dir(rtl) {

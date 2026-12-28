@@ -138,7 +138,8 @@ fn local_x(window: HWND, cursor: POINT) -> Option<f64> {
             return None;
         }
         let dpi = GetDpiForWindow(window);
+        let scale = (f64::from(dpi.max(96)) / 96.0) * zephium_engine::chrome_text_scale();
         (at.x >= 0 && at.y >= 0 && at.x < client.right && at.y < client.bottom && dpi != 0)
-            .then(|| f64::from(at.x) * 96.0 / f64::from(dpi))
+            .then(|| f64::from(at.x) / scale)
     }
 }

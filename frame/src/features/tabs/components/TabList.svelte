@@ -58,6 +58,9 @@
   let displayUnits = $derived(sidebarDisplayUnits(section, entries, tabs.splitGroup()));
   const folded = new SvelteSet<string>();
   let hiddenUnits = $derived(collapsedSidebarUnits(displayUnits, folded, tabs.activeId()));
+  // The row the person just chose lights up at once; the folder fold and
+  // selection anchor still follow the confirmed projection.
+  let shownActive = $derived(tabs.shownActiveId());
 
   const selectable = $derived(selection !== undefined && variant === "list" && !splitting);
   const selectedIds = $derived(selectable ? (selection?.value.ids ?? []) : []);
@@ -251,7 +254,7 @@
         <SplitGroupRow
           motionKey={unit.key}
           tabs={unit.tabs.map((entry) => entry.tab)}
-          activeId={tabs.activeId()}
+          activeId={shownActive}
           {selectedIds}
           {splitting}
           closable={section === "today"}
@@ -270,8 +273,8 @@
       {:else if variant === "essentials" && unit.depth === 0 && essentialTile}
         {@render essentialTile({
           tab: unit.tab,
-          active: unit.tab.id === tabs.activeId(),
-          splitCandidate: splitting && unit.tab.id !== tabs.activeId(),
+          active: unit.tab.id === shownActive,
+          splitCandidate: splitting && unit.tab.id !== shownActive,
           onSelect: select,
           onContextMenu: handleContextMenu,
           onPointerDown: handlePointerDown,
@@ -283,7 +286,7 @@
         <TabRow
           cascade={cascadeFrom + index}
           tab={unit.tab}
-          active={unit.tab.id === tabs.activeId()}
+          active={unit.tab.id === shownActive}
           selected={selectedIds.includes(unit.tab.id)}
           multiSelecting={selectedIds.length >= 2}
           depth={unit.depth}
@@ -292,7 +295,7 @@
             variant === "essentials" ? "col-span-full" : "",
             hiddenUnits.has(unit.key) ? "hidden" : "",
           ].join(" ")}
-          splitCandidate={splitting && unit.tab.id !== tabs.activeId()}
+          splitCandidate={splitting && unit.tab.id !== shownActive}
           onSelect={select}
           onClose={tabs.close}
           onContextMenu={handleContextMenu}
