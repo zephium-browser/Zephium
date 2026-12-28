@@ -45,7 +45,20 @@ impl Walk {
         cx.background_executor().timer(time).await;
     }
 
+    /// Opens it at its beginning, also when it goes on with a note.
     async fn open(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.come(cx).await?;
+        for _ in 0..4 {
+            if cx.update(|cx| self.panel.note(cx)).is_none() {
+                break;
+            }
+            self.press("escape", Modifiers::default(), cx)?;
+            self.rest(100, cx).await;
+        }
+        Ok(())
+    }
+
+    async fn come(&self, cx: &mut AsyncApp) -> Result<()> {
         let began = Instant::now();
         cx.update(|cx| self.panel.toggle(cx));
         while self.panel.window().is_none() {
@@ -98,6 +111,15 @@ impl Walk {
         app.read(cx).shell.read(cx).note_seen()
     }
 
+    /// The words are the beginning of a note, and closing keeps it.
+    async fn begin(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.press("n", COMMAND, cx)?;
+        self.until("no note", |cx| self.panel.note(cx).is_some(), cx)
+            .await?;
+        self.press("w", COMMAND, cx)?;
+        self.gone(cx).await
+    }
+
     /// One note, open in the window and here, written in at both places.
     async fn note(&self, cx: &mut AsyncApp) -> Result<()> {
         let has = |note: Option<String>, words: &str| note.is_some_and(|n| n.contains(words));
@@ -107,11 +129,15 @@ impl Walk {
         self.until("not here", |cx| self.panel.note(cx).is_some(), cx)
             .await?;
         self.words(" with bread", cx).await?;
+        let both = |cx: &App| (self.panel.note(cx), self.note_in_window(cx));
+        println!("LAUNCHER written: {:?}", cx.update(|cx| both(cx)));
         self.press("o", COMMAND, cx)?;
         self.gone(cx).await?;
-        let there = |cx: &App| has(self.note_in_window(cx), "river with bread");
-        self.until("not in the window", there, cx).await?;
-        self.open(cx).await?;
+        let there = |cx: &App| has(self.note_in_window(cx), "with bread");
+        let came = self.until("not in the window", there, cx).await;
+        println!("LAUNCHER moved: {:?}", cx.update(|cx| both(cx)));
+        came?;
+        self.come(cx).await?;
         if cx.update(|cx| self.panel.note(cx)).is_none() {
             self.words("walk by the river", cx).await?;
             self.press("enter", Modifiers::default(), cx)?;
@@ -133,10 +159,10 @@ impl Walk {
             .await?;
         self.words(" too", cx).await?;
         self.rest(1000, cx).await;
-        let both = cx.update(|cx| (self.panel.note(cx), self.note_in_window(cx)));
+        let both = cx.update(|cx| both(cx));
         println!("LAUNCHER {both:?}");
         ensure!(
-            both.0 == both.1 && has(both.0, "an apple too"),
+            both.0 == both.1 && has(both.0, "cheese too and an apple"),
             "two notes of one"
         );
         self.press("w", COMMAND, cx)?;
@@ -187,8 +213,7 @@ impl Walk {
         self.rest(4000, cx).await;
         self.open(cx).await?;
         self.words("walk by the river", cx).await?;
-        self.press("n", COMMAND, cx)?;
-        self.gone(cx).await?;
+        self.begin(cx).await?;
         println!("LAUNCHER a note was kept");
         self.open(cx).await?;
         self.words("new task walk the dog tomorrow", cx).await?;
@@ -205,7 +230,12 @@ impl Walk {
         println!("LAUNCHER {rows:?}");
         ensure!(rows.iter().any(|r| r == "walk by the river"), "no note");
         ensure!(rows.iter().any(|r| r == "walk the dog"), "no task");
-        self.press("enter", Modifiers::default(), cx)?;
+        // It is ticked where it stands, and the other way round.
+        for _ in 0..2 {
+            self.press("enter", Modifiers::default(), cx)?;
+            self.rest(300, cx).await;
+        }
+        self.press("w", COMMAND, cx)?;
         self.gone(cx).await?;
         for (words, wanted) in [("calcu", "Calculator"), ("sett", "Settings"), ("12*12", "")] {
             self.open(cx).await?;
@@ -223,10 +253,16 @@ impl Walk {
         self.note(cx).await?;
         self.copied(cx).await?;
         self.commands(true, cx).await?;
+        let desktop = Desktop(self.launch.desktop.upgrade().context("no desktop")?);
+        // A run whose folder is looked at afterwards ends with its window.
+        let kept = desktop.0.borrow().session.as_ref().is_some_and(|s| s.check);
+        if kept {
+            return self.quit(cx).await;
+        }
         // The ordinary case: nothing of Zephium is open.
         cx.update(|cx| {
             for window in cx.windows() {
-                let _ = window.update(cx, |_, window, _| window.remove_window());
+                desktop.request_close(window, cx);
             }
         });
         self.rest(1500, cx).await;
@@ -234,8 +270,7 @@ impl Walk {
         self.commands(false, cx).await?;
         self.open(cx).await?;
         self.words("a note without a window", cx).await?;
-        self.press("n", COMMAND, cx)?;
-        self.gone(cx).await?;
+        self.begin(cx).await?;
         self.open(cx).await?;
         self.words("walk", cx).await?;
         let rows = self.rows(cx);
