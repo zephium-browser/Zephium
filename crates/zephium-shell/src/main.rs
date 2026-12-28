@@ -41,6 +41,11 @@ fn flags() -> impl Iterator<Item = std::ffi::OsString> {
 }
 
 fn main() -> Result<()> {
+    // Started once more to look at a picture, it does that and nothing else.
+    if zephium_system::helper::run_if_asked() {
+        return Ok(());
+    }
+    zephium_system::helper::use_helper();
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == zephium_host::cards::PREPARE_BLOCKER)

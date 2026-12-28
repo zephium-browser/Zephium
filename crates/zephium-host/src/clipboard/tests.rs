@@ -44,6 +44,13 @@ fn text(words: &str) -> New {
         small: None,
         app: Some(("com.example.pens".into(), "Pens".into())),
         page: Some(("https://example.com/boots".into(), "Walking boots".into())),
+        spot: Some(Spot {
+            before: "for a".into(),
+            text: words.into(),
+            after: "walk".into(),
+        }),
+        shot: false,
+        far: false,
     }
 }
 
@@ -164,20 +171,66 @@ fn a_closed_vault_is_asked_once_and_nothing_is_kept() {
     assert!(history.keep(text("four")).is_some());
 }
 
-/// A run that ends with everything it had writes nothing and asks nobody.
+/// A copy that is thrown away asks nobody for a key, lies sealed on the disk
+/// and is gone when it quits, or at the next start when it couldn't.
 #[test]
-fn a_run_in_memory_has_no_vault_and_no_file() {
-    let history = History::in_memory();
-    assert!(history.kept.lock().unwrap().vault.is_none());
-    assert_eq!(history.folder(), None);
-    history.turn_on();
+fn a_passing_history_goes_with_the_program() {
+    let all = tempfile::tempdir().unwrap();
+    let history = History::passing_in(all.path());
+    assert!(history.passes() && history.turn_on());
     history.keep(text("a quiet room")).unwrap();
     assert_eq!(heads(&history.list()), ["a quiet room"]);
-    // Even there it lies sealed.
-    let Place::Memory(files) = &history.kept.lock().unwrap().place else {
-        panic!("a file");
+    let there = lies(all.path());
+    assert!(!says(&there, "quiet") && !says(&there, "walk"));
+    // Another start leaves alone what is still in use.
+    let other = History::passing_in(all.path());
+    assert_eq!(heads(&history.list()), ["a quiet room"]);
+    history.end();
+    assert!(!history.folder().exists());
+    assert_eq!(history.keep(text("after")), None);
+    drop(other);
+    assert_eq!(std::fs::read_dir(all.path()).unwrap().count(), 0);
+    // What a crash left has a lock that nobody holds.
+    let left = all.path().join("00ff");
+    std::fs::create_dir(&left).unwrap();
+    std::fs::write(left.join("2.body"), "x").unwrap();
+    std::fs::write(all.path().join("00ff.lock"), "").unwrap();
+    std::fs::create_dir(all.path().join("not ours")).unwrap();
+    safe::sweep(all.path());
+    assert!(!left.exists() && all.path().join("not ours").exists());
+}
+
+/// A picture comes back as it was, its words are read once, and it goes when
+/// there is no more room.
+#[test]
+fn pictures_come_back_whole_and_make_room() {
+    let folder = tempfile::tempdir().unwrap();
+    let history = History::at(folder.path(), Arc::new(MadeUp::default()));
+    history.turn_on();
+    assert!(history.keep_for(ALWAYS) && history.room_for(ROOMS[0]));
+    assert!(!history.room_for(1));
+    let picture = |n: u8| Big::from(vec![n; 100 << 20]);
+    let one = New {
+        small: Some((vec![1, 2], [40, 30])),
+        shot: true,
+        ..New::of(Content::Picture(picture(1)))
     };
-    assert!(files.values().all(|bytes| !says(bytes, "quiet")));
+    let one = history.keep_at(one, 1).unwrap();
+    assert_eq!(history.whole(one).unwrap().0, Content::Picture(picture(1)));
+    assert_eq!(&*history.small(one).unwrap(), [1, 2]);
+    assert_eq!(history.unread().unwrap().0, one);
+    assert!(history.has_words(one, "a menu".into()));
+    assert_eq!(history.unread(), None);
+    let two = history
+        .keep_at(New::of(Content::Picture(picture(2))), 2)
+        .unwrap();
+    assert_eq!(history.used(), (2, (200 << 20) + 2));
+    history
+        .keep_at(New::of(Content::Picture(picture(3))), 3)
+        .unwrap();
+    let left: Vec<u64> = history.list().iter().map(|entry| entry.id).collect();
+    assert_eq!(left, [two + 1, two]);
+    assert!(history.small(one).is_none() && history.whole(one).is_none());
 }
 
 #[test]
@@ -193,7 +246,7 @@ fn no_entry_can_stand_in_for_another() {
         other[at] ^= 1;
         assert!(!open(7, Part::Body, &other), "{at}");
     }
-    assert_ne!(sealed, safe::seal(&key, 7, Part::Body, b"words").unwrap());
+    assert_ne!(*sealed, *safe::seal(&key, 7, Part::Body, b"words").unwrap());
 }
 
 #[test]
@@ -201,6 +254,7 @@ fn old_things_go_and_pinned_ones_stay() {
     let folder = tempfile::tempdir().unwrap();
     let history = History::at(folder.path(), Arc::new(MadeUp::default()));
     history.turn_on();
+    history.keep_for(7);
     let pinned = history.keep_at(text("pinned"), 1000).unwrap();
     assert!(history.pin(pinned, true));
     let old = history.keep_at(text("old"), 1000).unwrap();
