@@ -37,6 +37,7 @@ const defaults = {
   "tabs.new-position": "end",
   "tabs.after-close": "next",
   "tabs.switch-to-open": "true",
+  "tabs.app-pip": "false",
   "tabs.automatic-pip": "true",
   "tabs.startup": "new-tab",
   "tabs.startup-pages": "",

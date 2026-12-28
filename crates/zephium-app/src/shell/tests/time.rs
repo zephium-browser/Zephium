@@ -23,17 +23,18 @@ fn pause() {
 }
 
 #[test]
-fn time_counts_while_zephium_is_in_front_and_reaches_the_store_on_the_tick() {
+fn time_stops_for_the_main_tab_while_a_mini_window_has_attention() {
     let store = Arc::new(FakeStore::default());
     let (mut shell, _engine, screen) = setup_with(store.clone());
     shell.handle(Command::Bootstrap);
     let id = active_id(&screen);
     navigate_and_commit(&mut shell, id, "https://m.youtube.com/watch");
 
-    let active = std::time::Instant::now();
     shell.handle(Command::SetAppActive(true));
+    let active = std::time::Instant::now();
+    shell.handle(Command::SetMainAttention(true));
     pause();
-    shell.handle(Command::SetAppActive(false));
+    shell.handle(Command::SetMainAttention(false));
     let active_ms = i64::try_from(active.elapsed().as_millis()).unwrap();
     // Far longer than the active window, so counting it could not hide in
     // a slow runner's scheduling slack.
@@ -59,6 +60,7 @@ fn sleep_stops_the_clock_and_work_counts_apart_from_sites() {
     let id = active_id(&screen);
     navigate_and_commit(&mut shell, id, "https://github.com/");
     shell.handle(Command::SetAppActive(true));
+    shell.handle(Command::SetMainAttention(true));
 
     shell.handle(Command::SetSystemAwake(false));
     pause();
@@ -95,6 +97,7 @@ fn turning_tracking_off_counts_nothing() {
     let id = active_id(&screen);
     navigate_and_commit(&mut shell, id, "https://github.com/");
     shell.handle(Command::SetAppActive(true));
+    shell.handle(Command::SetMainAttention(true));
     pause();
     shell.handle(Command::Tick);
     assert!(spent(&store).is_empty());
@@ -289,7 +292,9 @@ fn time_and_focus_off_records_nothing_ends_a_round_and_refuses_new_ones() {
     let id = active_id(&screen);
     navigate_and_commit(&mut shell, id, "https://github.com/");
     shell.handle(Command::SetAppActive(true));
+    shell.handle(Command::SetMainAttention(true));
     pause();
+    shell.handle(Command::SetMainAttention(false));
     shell.handle(Command::SetAppActive(false));
     shell.handle(Command::Tick);
     assert!(spent(&store).is_empty());
