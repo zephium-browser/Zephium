@@ -2467,6 +2467,7 @@ fn quit_keeps_the_foreground_executor_available_for_the_browser_reply() {
         link_ready: Default::default(),
         pending: Default::default(),
         deeds: Vec::new(),
+        launcher: None,
     })));
     let waiting = Rc::new(Cell::new(true));
     let views = zephium_host::cards::ViewConstruction::current();
