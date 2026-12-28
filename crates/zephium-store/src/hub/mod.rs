@@ -325,6 +325,7 @@ impl Hub {
             return Ok(hub);
         }
         hub.start_desk_generation();
+        filesystem::opened(&hub.meta);
         if authoritative && hub.reconcile_desk_inventory().is_err() {
             eprintln!("store: desk inventory reconciliation deferred");
         }
@@ -506,6 +507,9 @@ impl Hub {
         self.profiles.insert(id, conn);
         if !hold {
             self.maintain_open_profile(id, verification_resolved);
+        }
+        if let Some(conn) = self.profiles.get(&id) {
+            filesystem::opened(conn);
         }
         Ok(true)
     }

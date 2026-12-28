@@ -1,4 +1,7 @@
 use super::*;
+
+/// How long a question waits for the person.
+const ANSWER: Duration = Duration::from_secs(120);
 impl Question {
     fn device(&self) -> bool {
         match self {
@@ -146,18 +149,50 @@ impl CardPages {
             .values()
             .filter_map(|p| {
                 let (ticket, time, _) = p.prompt.as_ref()?;
-                (time.elapsed() >= Duration::from_secs(120)
-                    || p.panel.as_ref().is_some_and(|r| !r.current()))
-                .then_some(*ticket)
+                (time.elapsed() >= ANSWER || p.panel.as_ref().is_some_and(|r| !r.current()))
+                    .then_some(*ticket)
             })
             .collect::<Vec<_>>();
         let changed = !expired.is_empty();
         for ticket in expired {
             self.answer(ticket, Answer::Deny);
         }
+        self.look_when_due();
         changed
     }
+    /// Asks for `expire` when the next page may rest or the next question ends.
+    pub(super) fn look_when_due(&self) {
+        let settings = self.settings.borrow().value.clone();
+        let delay = settings.sleep_after();
+        let next = self
+            .live
+            .values()
+            .filter_map(|p| {
+                let ends = match &p.prompt {
+                    // The page can withdraw what a panel asks at any time.
+                    Some(_) if p.panel.is_some() => Some(Duration::from_secs(5)),
+                    Some((_, issued, _)) => Some(ANSWER.saturating_sub(issued.elapsed())),
+                    None => p.sign_in.as_ref().map(sign_in::Sent::left),
+                };
+                let rests = (!p.visible && !p.own && settings.may_sleep(&p.url)).then(|| {
+                    let hidden = p.hidden_since.elapsed();
+                    if hidden < delay {
+                        delay - hidden
+                    } else {
+                        // Something holds it awake. Try again, less and less often.
+                        (hidden - delay)
+                            .clamp(Duration::from_secs(30), Duration::from_secs(15 * 60))
+                    }
+                });
+                ends.into_iter().chain(rests).min()
+            })
+            .min();
+        if let Some(next) = next {
+            crate::moments::look_again(next.max(Duration::from_secs(1)));
+        }
+    }
     pub(super) fn publish_prompts(&self) {
+        self.look_when_due();
         let Some(publish) = &self.prompts else { return };
         let mut entries: Vec<_> = self
             .live
@@ -165,7 +200,7 @@ impl CardPages {
             .filter_map(|(&card, p)| {
                 let (ticket, issued, question) = p.prompt.as_ref()?;
                 (p.visible
-                    && issued.elapsed() < Duration::from_secs(120)
+                    && issued.elapsed() < ANSWER
                     && p.panel.as_ref().is_none_or(PanelRequest::current))
                 .then(|| Prompt {
                     card,

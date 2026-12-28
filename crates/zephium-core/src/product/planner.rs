@@ -131,6 +131,8 @@ pub struct Reminders {
     pub say: Option<String>,
     /// What came since yesterday and is not dealt with, the newest first.
     pub due: Vec<Due>,
+    /// When there is something to say again, if nothing changes.
+    pub next: Option<(Date, u16)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

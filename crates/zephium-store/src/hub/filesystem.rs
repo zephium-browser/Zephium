@@ -377,10 +377,16 @@ pub(super) fn configure(conn: &Connection) -> rusqlite::Result<()> {
          PRAGMA trusted_schema=OFF;
          PRAGMA cell_size_check=ON;
          PRAGMA temp_store=MEMORY;
+         PRAGMA cache_size=-1024;
          PRAGMA journal_size_limit=4194304;
          PRAGMA wal_autocheckpoint=1000;
          PRAGMA busy_timeout=5000;",
     )
+}
+
+/// Gives back the pages read while opening, checking and migrating.
+pub(super) fn opened(conn: &Connection) {
+    let _ = conn.execute_batch("PRAGMA shrink_memory;");
 }
 
 /// A profile database (history, icons, time, tasks) commits often. In WAL

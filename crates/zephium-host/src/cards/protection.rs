@@ -1,5 +1,4 @@
 use super::*;
-use tokio::sync::Notify;
 use zephium_core::blocker::{BlockerConfig, ContentRules};
 
 pub(super) struct Supply<F> {
@@ -152,7 +151,7 @@ async fn blocking<T: Send + 'static>(
 struct Protection {
     profiles: [ProfileId; 2],
     blocker: Arc<ManagedBlocker>,
-    changed: Arc<Notify>,
+    changed: tokio::sync::watch::Receiver<u64>,
     revision: u64,
     installed: Option<(BlockerConfig, Option<[u8; 32]>)>,
     lists: tokio::sync::watch::Sender<Arc<Option<crate::sites::Lists>>>,
@@ -165,11 +164,15 @@ impl Protection {
         lists: tokio::sync::watch::Sender<Arc<Option<crate::sites::Lists>>>,
         owner: bool,
     ) -> Self {
-        let changed = Arc::new(Notify::new());
+        // Profiles and private windows can share one blocker and its one waker,
+        // so a change is heard by all of them.
+        static CHANGED: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
+            std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(0));
+        let changed = CHANGED.subscribe();
         if owner {
-            let wake = changed.clone();
-            // notify_one keeps a permit if a worker finishes before we wait.
-            blocker.set_change_waker(Arc::new(move || wake.notify_one()));
+            blocker.set_change_waker(Arc::new(|| {
+                CHANGED.send_modify(|n| *n = n.wrapping_add(1));
+            }));
         }
         Self {
             profiles,
@@ -181,8 +184,12 @@ impl Protection {
         }
     }
 
-    async fn wait(&self) {
-        let _ = tokio::time::timeout(Duration::from_secs(10), self.changed.notified()).await;
+    async fn wait(&mut self) {
+        let next = self.blocker.next_upkeep_unix();
+        tokio::select! {
+            _ = self.changed.changed() => {}
+            _ = crate::moments::until(next.unwrap_or_default() as i64 * 1000), if next.is_some() => {}
+        }
     }
 
     async fn update(

@@ -218,6 +218,7 @@ impl ProductStore {
             tx.commit().map_err(error)?;
             drop(backup);
         }
+        filesystem::opened(&db);
         Ok(Self {
             #[cfg(feature = "measure")]
             write_timing: None,

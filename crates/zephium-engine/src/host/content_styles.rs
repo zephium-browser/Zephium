@@ -680,7 +680,7 @@ impl EngineHost {
             // exact URL-dependent plan, including generichide exceptions. A
             // same-document navigation or personal edit can then reuse the
             // installed subscription without encoding/copying its whole index.
-            delivery.generic_enabled = plan.generic_index.as_ref() != "[]";
+            delivery.generic_enabled = plan.generic;
             delivery.generic_fingerprint = fingerprint.clone();
             delivery.document_token = identity.token.clone();
             delivery.reuse =
@@ -785,14 +785,7 @@ fn document_style_script(
     page_style: &str,
     reuse: bool,
 ) -> String {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    let index = serde_json::json!(!reuse && plan.generic_index.as_ref() != "[]");
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let index = serde_json::json!(if reuse {
-        ""
-    } else {
-        plan.generic_index.as_ref()
-    });
+    let index = serde_json::json!(!reuse && plan.generic);
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let exceptions = "";
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -1049,10 +1042,8 @@ mod tests {
     fn reuse_does_not_encode_the_subscription_payload() {
         let plan = zephium_core::blocker::DocumentStylePlan {
             css: Arc::from(".site-ad{display:none!important}"),
-            generic_index: Arc::from("x".repeat(487_107)),
-            generic_index_digest: ContentRuleDigest::from_bytes(
-                Sha256::digest("x".repeat(487_107).as_bytes()).into(),
-            ),
+            generic: true,
+            generic_digest: ContentRuleDigest::from_bytes([1; 32]),
             actions: Arc::from("[]"),
             exceptions: Arc::from("[]"),
         };
@@ -1074,10 +1065,7 @@ mod tests {
         );
         assert!(reuse.contains("a.apply('page-style',p[0],p[1],p[2],p[9],p[10])"));
         assert!(reuse.contains("body{color:#eee}"));
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
         assert!(full.len() < 1024);
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        assert!(full.len() > 487_107);
         assert!(reuse.len() < 1024);
         assert!(!reuse.contains(".site-ad"));
         assert!(reuse.contains(".personal"));

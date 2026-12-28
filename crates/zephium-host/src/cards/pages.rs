@@ -630,6 +630,7 @@ impl CardPages {
         page.own = own;
         page.starting = starting;
         self.live.insert(card, page);
+        self.look_when_due();
     }
     pub fn adopt(
         &mut self,
@@ -759,6 +760,7 @@ impl CardPages {
             } else if p.prompt.is_some() {
                 self.publish_prompts();
             }
+            self.look_when_due();
             self.sleep_hidden();
         }
     }
@@ -890,6 +892,7 @@ impl CardPages {
         self.visible.revoke(item);
         self.publish_prompts();
         to.release_resting(card);
+        to.look_when_due();
         true
     }
     pub fn close(&mut self, card: CardId) {

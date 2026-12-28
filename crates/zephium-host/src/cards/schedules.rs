@@ -6,14 +6,13 @@ use super::{
     Profile,
 };
 use crate::contract::Refusal;
-use crate::door::Product;
+use crate::{door::Product, moments};
 use std::{
     collections::HashMap,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
 };
 use tokio::sync::watch;
 use zephium_core::{ports::engine::Partition, product::*};
@@ -208,15 +207,17 @@ impl Schedules {
         use tokio::sync::broadcast::error::RecvError;
         let mut stop = self.jobs.stopping.subscribe();
         let mut changes = self.service.subscribe();
-        let mut interval = tokio::time::interval(Duration::from_secs(30));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut clock = moments::clock();
+        let mut due = Some(0);
         let mut dirty = true;
         let mut schedules = Vec::new();
         loop {
             tokio::select! {
                 biased;
                 _ = stop.wait_for(|b| *b) => break,
-                _ = interval.tick(), if dirty || !schedules.is_empty() => {}
+                _ = moments::until(due.unwrap_or_default()), if due.is_some() => {}
+                // What was missed is caught up with, and the next time can be another.
+                _ = clock.changed() => {}
                 op = changes.recv() => {
                     match op {
                         Ok(op) => dirty |= op.changes.iter().any(|c| {
@@ -225,9 +226,15 @@ impl Schedules {
                         Err(RecvError::Lagged(_)) => dirty = true,
                         Err(RecvError::Closed) => break,
                     }
+                    if dirty {
+                        // Changes come in groups.
+                        let soon = moments::now_ms() + 1000;
+                        due = Some(due.map_or(soon, |at| at.min(soon)));
+                    }
                     continue;
                 }
             }
+            due = Some(moments::now_ms() + AGAIN_MS);
             if dirty {
                 let Ok(next) = self.list().await else {
                     continue;
@@ -236,10 +243,16 @@ impl Schedules {
                 dirty = false;
                 last_seen.retain(|id, _| schedules.iter().any(|(_, key, _)| key == id));
             }
-            if !schedules.is_empty()
-                && self.ready.load(Ordering::Acquire)
+            if schedules.is_empty() {
+                due = None;
+            } else if self.ready.load(Ordering::Acquire)
                 && let Ok(Ok(now)) = tokio::task::spawn_blocking(Clock::local_minute).await
             {
+                due = schedules
+                    .iter()
+                    .filter_map(|(_, _, schedule)| following(schedule, now))
+                    .min()
+                    .and_then(|(day, minute)| moments::local_ms(day, minute));
                 for (scope, id, schedule) in &schedules {
                     let last = last_seen.get(id).copied();
                     if last.is_some_and(|t| t >= now) {
@@ -252,6 +265,8 @@ impl Schedules {
                         if let Some(yesterday) = now.0.add_days(-1) {
                             last_seen.entry(*id).or_insert((yesterday, 1439));
                         }
+                        let again = moments::now_ms() + AGAIN_MS;
+                        due = Some(due.map_or(again, |at| at.min(again)));
                         continue;
                     }
                     last_seen.insert(*id, now);
@@ -348,6 +363,17 @@ impl Schedules {
         Ok(scope)
     }
 }
+/// How soon a schedule that could not start is tried again.
+const AGAIN_MS: i64 = 30_000;
+
+/// The first time after this minute.
+fn following(schedule: &Schedule, now: (Date, u16)) -> Option<(Date, u16)> {
+    let minute = u16::from(schedule.hour) * 60 + u16::from(schedule.minute);
+    (0..=7)
+        .filter_map(|days| now.0.add_days(days))
+        .map(|day| (day, minute))
+        .find(|&at| at > now && Clock::due_since(schedule, None, at))
+}
 fn occurrence(
     schedule: &Schedule,
     last: Option<(Date, u16)>,
@@ -374,6 +400,19 @@ mod tests {
             minute: 0,
             weekdays: vec![1, 3, 5],
         };
+        assert_eq!(following(&schedule, (monday, 479)), Some((monday, 480)));
+        assert_eq!(
+            following(&schedule, (monday, 480)),
+            Some((monday.add_days(2).unwrap(), 480))
+        );
+        let once = Schedule {
+            weekdays: vec![1],
+            ..schedule.clone()
+        };
+        assert_eq!(
+            following(&once, (monday, 480)),
+            Some((monday.add_days(7).unwrap(), 480))
+        );
         let wake = (monday.add_days(8).unwrap(), 5);
         assert_eq!(
             occurrence(&schedule, Some((monday, 479)), wake),

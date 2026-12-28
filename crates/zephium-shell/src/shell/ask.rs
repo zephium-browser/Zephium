@@ -919,6 +919,7 @@ impl Shell {
             self.question_serial += 1;
             self.stop_live(cx);
             self.outside.push_back((self.question_serial, request));
+            self.expire_outside(cx);
             cx.notify();
         }
     }
@@ -934,6 +935,10 @@ impl Shell {
         self.prune_outside();
         if self.outside.len() != before {
             cx.notify();
+        }
+        // The one who asked can give up at any time.
+        if !self.outside.is_empty() {
+            zephium_host::moments::look_again(std::time::Duration::from_secs(5));
         }
     }
 
