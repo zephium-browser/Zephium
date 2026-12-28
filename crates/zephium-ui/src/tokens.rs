@@ -315,9 +315,23 @@ impl Look {
         self.mode == Mode::Dark
     }
 
-    /// The keyboard's ring, for a shape that casts it itself. Where a child
-    /// can stand, `material::focus_ring` sets it off the shape.
+    /// The keyboard's ring, for a shape that can only restyle itself. It lies
+    /// just inside the edge: a shadow cast outwards fills a shape that has no
+    /// fill of its own. Where a child can stand, `material::focus_ring` sets
+    /// the ring off the shape instead.
     pub fn focus_shadow(&self) -> Vec<BoxShadow> {
+        vec![BoxShadow {
+            color: self.focus,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: line::focus(),
+            inset: true,
+        }]
+    }
+
+    /// The same ring cast outwards, for a shape whose fill or picture would
+    /// hide one inside its edge.
+    pub fn focus_halo(&self) -> Vec<BoxShadow> {
         vec![BoxShadow {
             color: self.focus,
             offset: point(px(0.), px(0.)),

@@ -896,7 +896,7 @@ impl Shell {
             .role(gpui::Role::Link)
             .aria_label(format!("{title}, {site}"))
             .tab_index(0)
-            .focus_visible(|el| el.shadow(look.focus_shadow()))
+            .focus_visible(|el| el.shadow(look.focus_halo()))
             .group("page-in-note")
             .my(space::s4())
             .relative()
