@@ -1,4 +1,5 @@
 //! Hands an application link the person allowed to the app macOS has for it.
+use crate::platform::app_links::AppLinkWindow;
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
 
@@ -22,8 +23,10 @@ pub(crate) fn open_external_app(view: &wry::WebView, url: &str) -> bool {
     let Some(window) = page.window() else {
         return false;
     };
-    if page.isHiddenOrHasHiddenAncestor() || !window.isVisible() || !window.isKeyWindow() {
-        return false;
+    AppLinkWindow {
+        view_visible: !page.isHiddenOrHasHiddenAncestor(),
+        window_visible: window.isVisible(),
+        foreground: window.isKeyWindow(),
     }
-    native(url).is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
+    .open(|| native(url).is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url)))
 }

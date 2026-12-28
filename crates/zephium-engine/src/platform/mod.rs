@@ -60,6 +60,8 @@ pub use windows as imp;
 pub mod linux;
 #[cfg(all(unix, not(target_os = "macos")))]
 pub use linux as imp;
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+pub(crate) mod app_links;
 pub(crate) mod content_pause;
 pub(crate) mod content_protection;
 pub(crate) mod top_document;

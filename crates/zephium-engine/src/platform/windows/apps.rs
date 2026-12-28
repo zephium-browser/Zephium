@@ -1,5 +1,6 @@
 //! Hands an application link the person allowed to the app Windows has
 //! registered for its scheme.
+use crate::platform::app_links::AppLinkWindow;
 use windows::core::PCWSTR;
 use windows::Win32::UI::Shell::{
     AssocQueryStringW, ShellExecuteW, ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_IS_PROTOCOL,
@@ -47,29 +48,30 @@ pub(crate) fn open_external_app(view: &wry::WebView, url: &str) -> bool {
     let child = view.hwnd();
     let mut visible = windows::core::BOOL::default();
     // SAFETY: the live view owns the child HWND and controller on this UI thread.
-    unsafe {
+    let owner = unsafe {
         let window = GetAncestor(child, GA_ROOT);
-        if window.is_invalid()
-            || view.controller().IsVisible(&mut visible).is_err()
-            || !visible.as_bool()
-            || !IsWindowVisible(child).as_bool()
-            || IsIconic(window).as_bool()
-            || GetForegroundWindow() != window
-        {
+        if window.is_invalid() || view.controller().IsVisible(&mut visible).is_err() {
             return false;
         }
-    }
-    // SAFETY: a validated link as the file argument of a plain "open" verb;
-    // ShellExecute reports success as any value above 32.
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            windows::core::w!("open"),
-            PCWSTR(target.as_ptr()),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        )
+        AppLinkWindow {
+            view_visible: visible.as_bool(),
+            window_visible: IsWindowVisible(child).as_bool() && !IsIconic(window).as_bool(),
+            foreground: GetForegroundWindow() == window,
+        }
     };
-    result.0 as isize > 32
+    owner.open(|| {
+        // SAFETY: a validated link as the file argument of a plain "open" verb;
+        // ShellExecute reports success as any value above 32.
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                windows::core::w!("open"),
+                PCWSTR(target.as_ptr()),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            )
+        };
+        result.0 as isize > 32
+    })
 }

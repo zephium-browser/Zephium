@@ -813,14 +813,14 @@ impl EngineHost {
         #[cfg(target_os = "macos")]
         let (frame_permit, frame_navigation) = (event_permit.clone(), navigation.clone());
         // A page's link for another application never loads; it becomes a
-        // request the person answers in chrome. One per second per view, so
+        // request the person answers in chrome. Limit repeated requests so
         // a page cannot flood it.
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let app_link = {
             let permit = event_permit.clone();
             let sink = self.sink.clone();
             let item = id.clone();
-            let last = Cell::new(None::<std::time::Instant>);
+            let last = Cell::new(None);
             let page_asked = std::cell::RefCell::new(std::collections::HashSet::new());
             let app_link_navigation = navigation.clone();
             Rc::new(
@@ -852,11 +852,12 @@ impl EngineHost {
                     if app_link_outcome(app.is_some(), user_gesture) == AppLinkOutcome::Silent {
                         return true;
                     }
-                    let now = std::time::Instant::now();
-                    if last.get().is_none_or(|old| {
-                        now.duration_since(old) >= std::time::Duration::from_secs(1)
-                    }) {
-                        last.set(Some(now));
+                    if admit_app_link_request(
+                        &last,
+                        std::time::Instant::now(),
+                        user_gesture,
+                        &initiator,
+                    ) {
                         permit.emit(
                             &sink,
                             EngineEvent::ExternalAppRequested {
@@ -1197,8 +1198,6 @@ impl EngineHost {
             raw_window_handle::RawWindowHandle::Win32(handle) => handle.hwnd.get(),
             _ => 0,
         };
-        #[cfg(target_os = "windows")]
-        let navigation_app_link = app_link.clone();
         let mut builder = builder
             .with_bounds(to_wry(bounds))
             // Construction itself may enter a native message loop. On
@@ -1240,16 +1239,8 @@ impl EngineHost {
                 zephium_core::blocker::PageActivity::shared().note_navigation();
                 let admitted = navigation_permit.allows_navigation(&target)
                     && policy_navigation.admits_target(&target);
-                // WebView2 may ask here before LaunchingExternalUriScheme; the
-                // shared one-per-second limit keeps that to one request.
-                #[cfg(target_os = "windows")]
-                if !admitted {
-                    navigation_app_link(
-                        &target,
-                        false,
-                        zephium_core::navigation::AppLinkSource::Page,
-                    );
-                }
+                // Leave external links cancelled. The Windows observer reads
+                // the gesture from the cancelled native event.
                 // WebView2 asks only about top-level loads here; WebKit asks
                 // about frames too, so focus is checked for it below, where
                 // the main frame is known.
@@ -1494,10 +1485,14 @@ impl EngineHost {
                         .as_ref()
                         .map(|(_, committed)| committed.as_str()),
                 );
-                // A new window does not say which frame asked, so no kept
-                // answer opens it.
+                // Permission to open popups is not a click. A new window also
+                // cannot identify the frame that asked, so no kept grant applies.
                 if features.user_initiated
-                    && popup_app_link(&url, true, zephium_core::navigation::AppLinkSource::Unknown)
+                    && popup_app_link(
+                        &url,
+                        clicked,
+                        zephium_core::navigation::AppLinkSource::Unknown,
+                    )
                 {
                     return wry::NewWindowResponse::Deny;
                 }
@@ -3378,6 +3373,26 @@ fn download_ask(
         site: committed_origin(navigation),
         opened_by_click: false,
     }
+}
+
+/// A request without an identified click cannot consume the next one.
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+fn admit_app_link_request(
+    last: &Cell<Option<(std::time::Instant, bool)>>,
+    now: std::time::Instant,
+    user_gesture: bool,
+    source: &zephium_core::navigation::AppLinkSource,
+) -> bool {
+    let identified_click =
+        user_gesture && !matches!(source, zephium_core::navigation::AppLinkSource::Unknown);
+    if last.get().is_some_and(|(at, was_click)| {
+        (was_click || !identified_click)
+            && now.duration_since(at) < std::time::Duration::from_secs(1)
+    }) {
+        return false;
+    }
+    last.set(Some((now, identified_click)));
+    true
 }
 
 #[cfg(any(test, target_os = "macos", target_os = "windows"))]

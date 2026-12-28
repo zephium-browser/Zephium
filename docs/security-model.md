@@ -317,13 +317,17 @@ checked again. Explicit forbidden URL-like input is rejected locally rather than
 to the configured search engine; search expansion is bounded before admission.
 Page-initiated top-level navigation uses the same allowlist. On Windows, raw subframe
 navigation also uses that allowlist, privileged subframes remain on the app origin, and
-WebView2's external-URI event is cancelled for every view. No blocked scheme is
-automatically opened through the OS shell. A link for another application, a scheme
+WebView2's external-URI event is cancelled for every view. When Wry already
+cancelled a top-level app link, Zephium reads the gesture from the cancelled
+`NavigationStarting` event. That event has no initiating origin, so a saved
+grant cannot apply. No blocked scheme is automatically opened through the OS
+shell. A link for another application, a scheme
 outside a fixed list that excludes content, script, file, share and handler schemes,
 never loads in a tab. Zephium accepts the request only from the active tab in a
 visible, focused window while its committed document is on screen. The card names
 the application. A saved answer skips the card only when the engine reports a user
-gesture and the application is registered. Redirects without a gesture still ask.
+gesture and the application is registered. Permission to open pop-ups does not
+count as a gesture. Redirects without a gesture still ask.
 With no registered application a click shows a dismissible notice and an automatic
 request is ignored. Each view looks up at most 32 distinct schemes without a click,
 once per scheme, until the next user gesture on an app link.

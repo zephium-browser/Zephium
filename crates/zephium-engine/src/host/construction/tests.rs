@@ -228,6 +228,26 @@ fn only_tabs_a_person_reads_sign_in_or_get_certificate_exceptions() {
 }
 
 #[test]
+fn an_unattributed_request_cannot_suppress_a_click_from_a_known_site() {
+    use zephium_core::navigation::AppLinkSource::{Page, Unknown};
+    let now = std::time::Instant::now();
+    for (gesture, source) in [(true, Unknown), (false, Page)] {
+        let last = Cell::new(None);
+        assert!(admit_app_link_request(&last, now, gesture, &source));
+        assert!(!admit_app_link_request(&last, now, gesture, &source));
+        assert!(admit_app_link_request(&last, now, true, &Page));
+        assert!(!admit_app_link_request(&last, now, true, &Page));
+        assert!(!admit_app_link_request(&last, now, false, &Unknown));
+        assert!(admit_app_link_request(
+            &last,
+            now + std::time::Duration::from_secs(1),
+            true,
+            &Page
+        ));
+    }
+}
+
+#[test]
 fn unattended_app_lookups_stay_bounded_until_a_click() {
     let mut asked = std::collections::HashSet::new();
     for index in 0..MAX_UNATTENDED_APP_SCHEMES {

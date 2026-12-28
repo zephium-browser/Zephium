@@ -323,6 +323,7 @@ fn configure_with_credential_denied(
         judged_frame_token: None,
         refused_frame_requests: None,
         external_token: None,
+        cancelled_link_token: None,
         basic_auth_token: None,
         client_certificate_token: None,
         certificate_error_token: None,
@@ -473,7 +474,7 @@ fn configure_with_credential_denied(
 
     // Never delegate custom URI schemes (including registered application
     // protocols) to the OS. Launching them is an out-of-sandbox side effect
-    // and WebView2 does not route this event through NavigationStarting.
+    // even if NavigationStarting already saw the URL.
     let external_uri = LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| {
         if let Some(args) = args {
             unsafe { args.SetCancel(true)? };
@@ -502,6 +503,7 @@ pub struct SecurityPolicy {
     judged_frame_token: Option<i64>,
     refused_frame_requests: Option<refused_frames::RefusedFrameRequests>,
     external_token: Option<i64>,
+    cancelled_link_token: Option<i64>,
     basic_auth_token: Option<i64>,
     client_certificate_token: Option<i64>,
     certificate_error_token: Option<i64>,
@@ -545,6 +547,39 @@ impl SecurityPolicy {
         &mut self,
         request: impl Fn(&str, bool, Option<&str>) + 'static,
     ) -> windows_core::Result<()> {
+        // Wry has already cancelled top-level app links here. Those may never
+        // reach LaunchingExternalUriScheme. Read the native gesture without
+        // reopening navigation. NavigationStarting cannot name the initiating
+        // frame, so a saved grant never applies to this fallback.
+        let request = Rc::new(request);
+        let cancelled = request.clone();
+        let observer = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            unsafe {
+                let mut denied = windows_core::BOOL::default();
+                args.Cancel(&mut denied)?;
+                if !denied.as_bool() {
+                    return Ok(());
+                }
+                let mut uri = PWSTR::null();
+                args.Uri(&mut uri)?;
+                if let Some(uri) =
+                    take_pwstr_bounded(uri, PAGE_URL_UTF16_LIMIT, PAGE_URL_UTF8_LIMIT)
+                        .filter(|uri| zephium_core::navigation::external_app_link(uri).is_some())
+                {
+                    let mut user_gesture = windows_core::BOOL::default();
+                    args.IsUserInitiated(&mut user_gesture)?;
+                    cancelled(&uri, user_gesture.as_bool(), None);
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0_i64;
+        unsafe { self.core.add_NavigationStarting(&observer, &mut token)? };
+        self.cancelled_link_token = Some(token);
+
         let handler = LaunchingExternalUriSchemeEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else {
                 return Ok(());
@@ -658,6 +693,9 @@ impl Drop for SecurityPolicy {
             let _ = unsafe { self.core.remove_FrameNavigationStarting(token) };
         }
         self.refused_frame_requests = None;
+        if let Some(token) = self.cancelled_link_token.take() {
+            let _ = unsafe { self.core.remove_NavigationStarting(token) };
+        }
         if let Some(token) = self.external_token.take() {
             let _ = unsafe { self.core18.remove_LaunchingExternalUriScheme(token) };
         }

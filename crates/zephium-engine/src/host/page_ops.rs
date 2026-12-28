@@ -32,6 +32,24 @@ fn saveable_source(read: Option<(String, bool)>) -> Option<String> {
     read.and_then(|(html, truncated)| (!truncated).then_some(html))
 }
 
+fn handoff_app_link(
+    presentable: bool,
+    presentation: &std::sync::atomic::AtomicBool,
+    navigation: &crate::navigation_epoch::NavigationEpochTracker,
+    approved: NavigationPresentationId,
+    open: impl FnOnce() -> bool,
+) {
+    if !presentable
+        || !presentation.load(std::sync::atomic::Ordering::Acquire)
+        || !navigation.matches_live_document(approved)
+    {
+        return;
+    }
+    if !open() {
+        eprintln!("engine: no application opened an allowed link");
+    }
+}
+
 impl EngineHost {
     pub(crate) fn zoom(&mut self, id: ItemId, scale: f64, request: ZoomRequestId) {
         let Some((permit, applied_scale, succeeded)) = self.views.get_mut(&id).map(|view| {
@@ -327,17 +345,13 @@ impl EngineHost {
         let Some(view) = self.views.get(&id) else {
             return;
         };
-        if !view.presentable
-            || !view
-                .presentation_permit
-                .load(std::sync::atomic::Ordering::Acquire)
-            || !view.navigation.matches_live_document(navigation)
-        {
-            return;
-        }
-        if !crate::platform::imp::open_external_app(view, link.as_str()) {
-            eprintln!("engine: no application opened an allowed link");
-        }
+        handoff_app_link(
+            view.presentable,
+            &view.presentation_permit,
+            &view.navigation,
+            navigation,
+            || crate::platform::imp::open_external_app(view, link.as_str()),
+        );
     }
 
     pub(crate) fn print(&self, id: ItemId) {
@@ -390,6 +404,52 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn queued_app_handoff_rechecks_the_presentation_and_document() {
+        use crate::navigation_epoch::NavigationEpochTracker;
+        use std::cell::Cell;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use wry::{NavigationEvent, NavigationEventPhase, NavigationId};
+
+        let tracker = NavigationEpochTracker::new();
+        let url = "https://meet.example/room";
+        let epoch = tracker.begin(url).unwrap();
+        for phase in [
+            NavigationEventPhase::Started,
+            NavigationEventPhase::Committed,
+        ] {
+            tracker.observe_navigation(&NavigationEvent {
+                id: NavigationId::from_raw(1),
+                phase,
+                url: url.into(),
+            });
+        }
+        let permit = AtomicBool::new(true);
+        let openings = Cell::new(0);
+        let handoff = |presentable| {
+            handoff_app_link(
+                presentable,
+                &permit,
+                &tracker,
+                epoch.presentation_id(),
+                || {
+                    openings.set(openings.get() + 1);
+                    true
+                },
+            );
+        };
+
+        handoff(true);
+        assert_eq!(openings.get(), 1);
+        handoff(false);
+        permit.store(false, Ordering::Release);
+        handoff(true);
+        permit.store(true, Ordering::Release);
+        assert!(tracker.mark_document_replaced(epoch));
+        handoff(true);
+        assert_eq!(openings.get(), 1);
+    }
 
     #[test]
     fn autofill_reaches_only_a_tabs_own_view() {
