@@ -321,6 +321,7 @@
       easing: curve,
       fill: "forwards",
     });
+    ghost?.remove();
     const clone = (ghost = copy(target));
     clone.style.opacity = "0";
     clone.animate([{ transform: at(target, liftRect()) }, { transform: at(target, rect) }], {
