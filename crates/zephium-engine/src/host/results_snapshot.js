@@ -264,7 +264,7 @@ function results(engine, tileLimit) {
     const message = words(modal, 2048);
     if (engine === "google" && (
       (apply(test, /rechazar todo/i, [message]) && apply(test, /aceptar todo/i, [message])) ||
-      apply(test, /before you continue|antes de continuar a google|avant de continuer|avant d['’]accéder à|tout accepter|accept all|zanim przejdziesz|zaakceptuj wszystko|alle akzeptieren/i, [message])))
+      apply(test, /before you continue|antes de (?:continuar|ir) a google|avant de continuer|avant d['’]accéder à|tout accepter|accept all|zanim przejdziesz|zaakceptuj wszystko|alle akzeptieren/i, [message])))
       return consent;
     if (apply(test, /sign in to continue|log in to continue/i, [message]))
       return "0<main><h1>Sign in</h1></main>";
