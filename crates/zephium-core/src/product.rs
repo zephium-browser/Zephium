@@ -212,8 +212,21 @@ pub struct Group {
     pub name: String,
 }
 
+/// Private to the local profile. Never serialize this into an address or history entry.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalPdf {
+    pub path: std::path::PathBuf,
+    pub bookmark: Option<String>,
+}
+impl std::fmt::Debug for LocalPdf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LocalPdf")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PageMetadata {
+    pub document: Option<LocalPdf>,
     pub url: String,
     pub position: PagePosition,
     pub anonymous: bool,
@@ -705,6 +718,7 @@ pub enum View {
         url: String,
         title: String,
         zoom: f64,
+        document: Option<LocalPdf>,
         scroll: i64,
     },
     Search {

@@ -10,6 +10,11 @@ pub(super) fn page(row: &Row<'_>, i: usize) -> Result<PageMetadata> {
             zoom_percent: zephium_core::zoom::percent(row.get(i + 2)?),
         },
         anonymous: row.get(i + 3)?,
+        document: row
+            .get::<_, Option<String>>(i + 4)?
+            .as_deref()
+            .map(decode)
+            .transpose()?,
     })
 }
 
@@ -33,7 +38,7 @@ pub(super) fn load(db: &Connection, space: SpaceId) -> Result<Home> {
         .unwrap_or_default();
     home.pages = db
         .prepare_cached(
-            "SELECT a.app,a.view_id,p.id,p.title,a.opened,a.muted,p.url,p.scroll,p.zoom,p.anonymous
+            "SELECT a.app,a.view_id,p.id,p.title,a.opened,a.muted,p.url,p.scroll,p.zoom,p.anonymous,p.local_pdf
         FROM app_pages a JOIN pages p ON p.id=a.page ORDER BY a.app",
         )?
         .query_map([], |r| {

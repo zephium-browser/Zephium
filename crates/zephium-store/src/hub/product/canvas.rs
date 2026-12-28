@@ -262,7 +262,7 @@ fn load_canvas(db: &Connection, id: WorkspaceId) -> Result<Canvas> {
     let mut cards = Vec::new();
     let mut stmt = db.prepare_cached(&format!(
         "SELECT c.id,c.kind,c.title,c.origin,p.grouping,p.bounds,p.personal,p.opened,p.changed,
-        u.url,u.scroll,u.zoom,u.anonymous,({} OR {})
+        u.url,u.scroll,u.zoom,u.anonymous,u.local_pdf,({} OR {})
         FROM placements p JOIN cards c ON c.id=p.card
         LEFT JOIN pages u ON u.id=c.kind ->> '$.Page'
         WHERE p.workspace=?1 AND p.removed=0 ORDER BY p.ordinal,c.id",
@@ -275,7 +275,7 @@ fn load_canvas(db: &Connection, id: WorkspaceId) -> Result<Canvas> {
         if matches!(c.kind, CardKind::Page(_)) {
             pages.insert(c.id, home::page(row, 9)?);
         }
-        if row.get(13)? {
+        if row.get(14)? {
             outline.push(c.id);
         }
         cards.push(c);
@@ -895,7 +895,7 @@ impl Edit<'_> {
                 };
                 found(
                     db.execute(
-                        "UPDATE pages SET url=?2,title=?3 WHERE id=?1",
+                        "UPDATE pages SET url=?2,title=?3 WHERE id=?1 AND local_pdf IS NULL",
                         params![page.to_string(), url, title,],
                     )? == 1,
                 )?;
