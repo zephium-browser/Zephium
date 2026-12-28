@@ -170,6 +170,14 @@ impl Panel {
         })
     }
 
+    /// The note that is open here, for the same run.
+    #[cfg(feature = "measure")]
+    pub fn note(&self, cx: &App) -> Option<String> {
+        let shown = self.0.shown.borrow();
+        let launcher = shown.as_ref().and_then(|s| s.launcher.upgrade())?;
+        launcher.read(cx).notes.note.body()
+    }
+
     /// The window, while there is one.
     pub fn window(&self) -> Option<AnyWindowHandle> {
         self.0.shown.borrow().as_ref()?.window

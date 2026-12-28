@@ -781,6 +781,26 @@ impl Shell {
     }
 }
 
+/// The open note, for a run that looks whether it is the launcher's too.
+#[cfg(feature = "measure")]
+impl Shell {
+    pub fn note_seen(&self) -> Option<String> {
+        self.places.books.note.body()
+    }
+
+    /// Writes at the end of the open note as somebody at its keys.
+    pub fn note_typed(&mut self, words: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let doc = self.places.books.note.doc.as_ref();
+        let last = doc.map_or(0, |d| d.body.lines_len() - 1);
+        self.paragraph(last, usize::MAX, w, cx);
+        let doc = self.places.books.note.doc.as_ref();
+        let input = doc.and_then(|d| Some(d.input.as_ref()?.0.clone()));
+        if let Some(input) = input {
+            input.update(cx, |input, cx| input.insert(words.to_owned(), w, cx));
+        }
+    }
+}
+
 #[cfg(feature = "measure")]
 pub(in crate::shell) fn cost() -> anyhow::Result<()> {
     use crate::shell::{bench, measure};

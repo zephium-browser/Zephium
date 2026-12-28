@@ -20,6 +20,23 @@ const COMMAND: Modifiers = Modifiers {
 
 struct Walk {
     panel: Panel,
+    launch: Rc<Launch>,
+}
+
+/// Files that nobody has: many of one name, as a computer full of projects
+/// has them, more than are read.
+fn files(words: &str) -> zephium_system::files::Read {
+    let file = |n: usize| zephium_system::File {
+        path: format!("/walk/project {n}/wiki"),
+        name: "wiki".to_owned(),
+        folder: true,
+        used: Some(n as u32),
+    };
+    let fits = "wiki".starts_with(words) && !words.is_empty();
+    zephium_system::files::Read {
+        files: (0..160).filter(|_| fits).map(file).collect(),
+        all: !fits,
+    }
 }
 
 impl Walk {
@@ -63,6 +80,97 @@ impl Walk {
 
     fn rows(&self, cx: &mut AsyncApp) -> Vec<String> {
         cx.update(|cx| self.panel.rows(cx))
+    }
+
+    /// Until it is so, or for as long as nobody would wait.
+    async fn until(&self, what: &str, so: impl Fn(&App) -> bool, cx: &mut AsyncApp) -> Result<()> {
+        let began = Instant::now();
+        while !cx.update(|cx| so(cx)) {
+            ensure!(began.elapsed() < Duration::from_secs(4), "{what}");
+            self.rest(10, cx).await;
+        }
+        println!("LAUNCHER {what} until {:?}", began.elapsed());
+        Ok(())
+    }
+
+    fn note_in_window(&self, cx: &App) -> Option<String> {
+        let app = self.launch.window()?.app.upgrade()?;
+        app.read(cx).shell.read(cx).note_seen()
+    }
+
+    /// One note, open in the window and here, written in at both places.
+    async fn note(&self, cx: &mut AsyncApp) -> Result<()> {
+        let has = |note: Option<String>, words: &str| note.is_some_and(|n| n.contains(words));
+        self.open(cx).await?;
+        self.words("walk by the river", cx).await?;
+        self.press("enter", Modifiers::default(), cx)?;
+        self.until("not here", |cx| self.panel.note(cx).is_some(), cx)
+            .await?;
+        self.words(" with bread", cx).await?;
+        self.press("o", COMMAND, cx)?;
+        self.gone(cx).await?;
+        let there = |cx: &App| has(self.note_in_window(cx), "river with bread");
+        self.until("not in the window", there, cx).await?;
+        self.open(cx).await?;
+        if cx.update(|cx| self.panel.note(cx)).is_none() {
+            self.words("walk by the river", cx).await?;
+            self.press("enter", Modifiers::default(), cx)?;
+        }
+        let here = |cx: &App| has(self.panel.note(cx), "with bread");
+        self.until("not here again", here, cx).await?;
+        self.words(" and cheese", cx).await?;
+        let there = |cx: &App| has(self.note_in_window(cx), "bread and cheese");
+        self.until("the window has the old words", there, cx)
+            .await?;
+        let link = self.launch.window().context("no window")?;
+        let app = link.app.upgrade().context("no app")?;
+        link.handle.update(cx, |_, window, cx| {
+            let shell = app.read(cx).shell.clone();
+            shell.update(cx, |s, cx| s.note_typed(" and an apple", window, cx));
+        })?;
+        let here = |cx: &App| has(self.panel.note(cx), "cheese and an apple");
+        self.until("the launcher has the old words", here, cx)
+            .await?;
+        self.words(" too", cx).await?;
+        self.rest(1000, cx).await;
+        let both = cx.update(|cx| (self.panel.note(cx), self.note_in_window(cx)));
+        println!("LAUNCHER {both:?}");
+        ensure!(
+            both.0 == both.1 && has(both.0, "an apple too"),
+            "two notes of one"
+        );
+        self.press("w", COMMAND, cx)?;
+        self.gone(cx).await
+    }
+
+    /// Letters as they come from a quick hand, and what the list costs then.
+    async fn files(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.open(cx).await?;
+        for (c, wait) in [("w", 40), ("i", 40), ("k", 600)] {
+            let began = Instant::now();
+            self.press(c, Modifiers::default(), cx)?;
+            println!("LAUNCHER {c}: {:?}", began.elapsed());
+            self.rest(wait, cx).await;
+        }
+        let rows = self.rows(cx);
+        println!("LAUNCHER wik: {rows:?}");
+        let folders = rows.iter().filter(|r| *r == "wiki").count();
+        ensure!((1..=3).contains(&folders), "{folders} of one name");
+        self.press("w", COMMAND, cx)?;
+        self.gone(cx).await
+    }
+
+    /// Everything stops in the middle of a word. Whether it was kept is seen
+    /// in what is left of this run.
+    async fn quit(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.open(cx).await?;
+        self.press("n", COMMAND, cx)?;
+        self.rest(300, cx).await;
+        for c in "The boat leaves at noo".chars() {
+            self.press(&c.to_string(), Modifiers::default(), cx)?;
+        }
+        println!("LAUNCHER quits in the middle of a word");
+        Ok(())
     }
 
     /// Once it was kept, the launcher goes by itself.
@@ -111,6 +219,8 @@ impl Walk {
             self.press("w", COMMAND, cx)?;
             self.gone(cx).await?;
         }
+        self.files(cx).await?;
+        self.note(cx).await?;
         self.copied(cx).await?;
         self.commands(true, cx).await?;
         // The ordinary case: nothing of Zephium is open.
@@ -149,7 +259,7 @@ impl Walk {
         }
         println!("LAUNCHER rests without it");
         self.rest(22_000, cx).await;
-        Ok(())
+        self.quit(cx).await
     }
 
     /// What was copied, on a clipboard of this run's own. It is turned on where
@@ -259,12 +369,15 @@ impl Desktop {
         let computer = Computer::new(
             Apps::within(vec!["/System/Applications".into()]),
             Vec::new,
-            Arc::new(|_| Default::default()),
+            Arc::new(files),
         );
-        let panel = Panel::unseen(Rc::new(Launch::new(self)), computer);
+        let launch = Rc::new(Launch::new(self));
+        let panel = Panel::unseen(launch.clone(), computer);
+        // It is what quitting looks at, as the person's own is.
+        self.0.borrow_mut().launcher = Some(panel.clone());
         follow(&panel, core, cx);
         cx.spawn(async move |cx| {
-            match (Walk { panel }).all(cx).await {
+            match (Walk { panel, launch }).all(cx).await {
                 Ok(()) => println!("LAUNCHER done"),
                 Err(error) => println!("LAUNCHER FAIL {error}"),
             }

@@ -343,6 +343,12 @@ impl Note {
     }
 
     /// Somebody writes in it.
+    /// All that is in it, for a run that looks at it from outside.
+    #[cfg(feature = "measure")]
+    pub(crate) fn body(&self) -> Option<String> {
+        Some(self.doc.as_ref()?.body.to_string())
+    }
+
     pub(crate) fn is_written_in(&self) -> bool {
         self.doc.as_ref().is_some_and(|d| d.input.is_some())
     }
