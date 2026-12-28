@@ -329,8 +329,10 @@ the application. A saved answer skips the card only when the engine reports a us
 gesture and the application is registered. Permission to open pop-ups does not
 count as a gesture. Redirects without a gesture still ask.
 With no registered application a click shows a dismissible notice and an automatic
-request is ignored. Each view looks up at most 32 distinct schemes without a click,
-once per scheme, until the next user gesture on an app link.
+request is ignored. Zephium looks up at most 32 schemes automatically per
+document, once per scheme between clicks on app links. Loading a new document
+resets this limit even at the same URL. The view still throttles repeated prompts
+for one second. A click can ask immediately after an automatic request.
 
 The shell checks the requesting document again before saving an answer or opening
 the application. The native task checks the tab lifetime, presentation permit and

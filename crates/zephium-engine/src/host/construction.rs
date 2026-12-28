@@ -33,6 +33,8 @@ use zephium_core::geometry::Rect;
 use zephium_core::ids::ItemId;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use zephium_core::ports::engine::NavigationFailureReason;
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+use zephium_core::ports::engine::NavigationPresentationId;
 use zephium_core::ports::engine::{EngineEvent, Partition, RunAt, UserScript, World};
 
 #[cfg(target_os = "macos")]
@@ -821,7 +823,7 @@ impl EngineHost {
             let sink = self.sink.clone();
             let item = id.clone();
             let last = Cell::new(None);
-            let page_asked = std::cell::RefCell::new(std::collections::HashSet::new());
+            let lookups = std::cell::RefCell::new(AppLinkLookups::default());
             let app_link_navigation = navigation.clone();
             Rc::new(
                 move |target: &str,
@@ -841,8 +843,8 @@ impl EngineHost {
                     else {
                         return true;
                     };
-                    if !admit_app_link_lookup(
-                        &mut page_asked.borrow_mut(),
+                    if !lookups.borrow_mut().admit(
+                        epoch.presentation_id(),
                         link.scheme(),
                         user_gesture,
                     ) {
@@ -3375,42 +3377,63 @@ fn download_ask(
     }
 }
 
-/// A request without an identified click cannot consume the next one.
+/// Repeated reports share the view's clock. A click can follow an automatic
+/// request, and only the native event that names a site can use a saved grant.
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum AppLinkTrigger {
+    Automatic,
+    AnonymousClick,
+    SiteClick,
+}
+
 #[cfg(any(test, target_os = "macos", target_os = "windows"))]
 fn admit_app_link_request(
-    last: &Cell<Option<(std::time::Instant, bool)>>,
+    last: &Cell<Option<(std::time::Instant, AppLinkTrigger)>>,
     now: std::time::Instant,
     user_gesture: bool,
     source: &zephium_core::navigation::AppLinkSource,
 ) -> bool {
-    let identified_click =
-        user_gesture && !matches!(source, zephium_core::navigation::AppLinkSource::Unknown);
-    if last.get().is_some_and(|(at, was_click)| {
-        (was_click || !identified_click)
-            && now.duration_since(at) < std::time::Duration::from_secs(1)
+    let trigger = match (user_gesture, source) {
+        (false, _) => AppLinkTrigger::Automatic,
+        (true, zephium_core::navigation::AppLinkSource::Unknown) => AppLinkTrigger::AnonymousClick,
+        (true, _) => AppLinkTrigger::SiteClick,
+    };
+    if last.get().is_some_and(|(at, previous)| {
+        trigger <= previous && now.duration_since(at) < std::time::Duration::from_secs(1)
     }) {
         return false;
     }
-    last.set(Some((now, identified_click)));
+    last.set(Some((now, trigger)));
     true
 }
 
 #[cfg(any(test, target_os = "macos", target_os = "windows"))]
 const MAX_UNATTENDED_APP_SCHEMES: usize = 32;
 
-/// A page gets one application lookup per scheme between clicks. Keep the
-/// first entries at capacity so a repeated scheme stays suppressed.
 #[cfg(any(test, target_os = "macos", target_os = "windows"))]
-fn admit_app_link_lookup(
-    asked: &mut std::collections::HashSet<String>,
-    scheme: &str,
-    user_gesture: bool,
-) -> bool {
-    if user_gesture {
-        asked.clear();
-        return true;
+#[derive(Default)]
+struct AppLinkLookups {
+    document: Option<NavigationPresentationId>,
+    schemes: std::collections::HashSet<String>,
+}
+
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+impl AppLinkLookups {
+    fn admit(
+        &mut self,
+        document: NavigationPresentationId,
+        scheme: &str,
+        user_gesture: bool,
+    ) -> bool {
+        if self.document != Some(document) || user_gesture {
+            self.document = Some(document);
+            self.schemes.clear();
+        }
+        user_gesture
+            || (self.schemes.len() < MAX_UNATTENDED_APP_SCHEMES
+                && self.schemes.insert(scheme.to_owned()))
     }
-    asked.len() < MAX_UNATTENDED_APP_SCHEMES && asked.insert(scheme.to_owned())
 }
 
 /// What the shell hears about an app link's source, or None when it is not

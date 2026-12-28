@@ -975,6 +975,27 @@ mod app_links {
     }
 
     #[test]
+    fn allowing_an_unsupported_app_link_reports_the_rejection() {
+        let store = Arc::new(FakeStore::default());
+        let (mut shell, engine, screen, _operations, _queue) = ready(store.clone());
+        let id = active_id(&screen);
+        navigate_and_commit(&mut shell, id, "https://meet.example/room");
+        ask(&mut shell, id, "zoommtg://zoom.us/join", None);
+        engine
+            .unsupported_app_links
+            .store(true, std::sync::atomic::Ordering::Release);
+        let result = shell.handle_operation(Command::AnswerPageRequest {
+            id,
+            request: shown_serial(&shell, id),
+            decision: crate::PageRequestDecision::Allow,
+        });
+        assert_eq!(result.outcome, OperationOutcome::Rejected);
+        assert_eq!(result.reason, OperationReason::NativeDispatchRejected);
+        assert!(store.app_link_sites.lock().unwrap().is_empty());
+        assert_eq!(opened(&engine), 0);
+    }
+
+    #[test]
     fn an_app_link_must_still_be_in_front_when_answered() {
         let store = Arc::new(FakeStore::default());
         let (mut shell, engine, screen, _operations, _queue) = ready(store.clone());

@@ -248,21 +248,36 @@ fn an_unattributed_request_cannot_suppress_a_click_from_a_known_site() {
 }
 
 #[test]
-fn unattended_app_lookups_stay_bounded_until_a_click() {
-    let mut asked = std::collections::HashSet::new();
-    for index in 0..MAX_UNATTENDED_APP_SCHEMES {
-        let scheme = format!("app{index}");
-        assert!(admit_app_link_lookup(&mut asked, &scheme, false));
-        assert!(!admit_app_link_lookup(&mut asked, &scheme, false));
-    }
-    assert!(!admit_app_link_lookup(&mut asked, "next", false));
-    assert_eq!(asked.len(), MAX_UNATTENDED_APP_SCHEMES);
-    assert!(asked.contains("app0"));
+fn a_cancelled_webview2_click_can_ask_once_after_an_automatic_request() {
+    let source = webview2_app_link_source(None);
+    assert_eq!(source, zephium_core::navigation::AppLinkSource::Unknown);
+    let last = Cell::new(None);
+    let now = std::time::Instant::now();
+    assert!(admit_app_link_request(&last, now, false, &source));
+    assert!(admit_app_link_request(&last, now, true, &source));
+    assert!(!admit_app_link_request(&last, now, true, &source));
+    assert!(!admit_app_link_request(&last, now, false, &source));
+}
 
-    assert!(admit_app_link_lookup(&mut asked, "app0", true));
-    assert!(asked.is_empty());
-    assert!(admit_app_link_lookup(&mut asked, "app0", false));
-    assert!(admit_app_link_lookup(&mut asked, "next", false));
+#[test]
+fn unattended_app_lookups_reset_on_a_new_document_or_click() {
+    let mut lookups = AppLinkLookups::default();
+    let first = NavigationPresentationId::from_raw(1);
+    let next = NavigationPresentationId::from_raw(2);
+    for document in [first, next] {
+        for index in 0..MAX_UNATTENDED_APP_SCHEMES {
+            let scheme = format!("app{index}");
+            assert!(lookups.admit(document, &scheme, false));
+            assert!(!lookups.admit(document, &scheme, false));
+        }
+        assert!(!lookups.admit(document, "overflow", false));
+        assert_eq!(lookups.schemes.len(), MAX_UNATTENDED_APP_SCHEMES);
+        assert!(lookups.schemes.contains("app0"));
+    }
+    assert!(lookups.admit(next, "app0", true));
+    assert!(lookups.schemes.is_empty());
+    assert!(lookups.admit(next, "app0", false));
+    assert!(lookups.admit(next, "overflow", false));
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]

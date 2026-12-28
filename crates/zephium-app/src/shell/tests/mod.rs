@@ -356,6 +356,7 @@ pub(crate) struct FakeEngine {
     reject_navigation_dispatch: std::sync::atomic::AtomicBool,
     reject_discard_dispatch: std::sync::atomic::AtomicBool,
     reject_native_dispatch: std::sync::atomic::AtomicBool,
+    unsupported_app_links: std::sync::atomic::AtomicBool,
     unsupported_chrome_raise: std::sync::atomic::AtomicBool,
     native_favicons: std::sync::atomic::AtomicBool,
     cannot_mute: std::sync::atomic::AtomicBool,
@@ -1076,6 +1077,12 @@ impl Engine for FakeEngine {
         navigation: NavigationPresentationId,
         url: &str,
     ) -> NativeDispatch {
+        if self
+            .unsupported_app_links
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return NativeDispatch::Unsupported;
+        }
         self.log(format!("open-app {id} {} {url}", navigation.into_raw()));
         self.native_admission()
     }
