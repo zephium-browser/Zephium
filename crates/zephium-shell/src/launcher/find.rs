@@ -3,17 +3,22 @@
 //! where nothing has to move for it.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use gpui::Context;
-use zephium_find::{everywhere, Found, Named, Sources, Thing, What};
+use zephium_find::{everywhere, steady, Found, Named, Sources, Thing, What};
 use zephium_search::Quick;
 
 use super::{At, Launcher};
 
-/// The most rows of one list.
-const MOST: usize = 40;
+/// The most rows of one list. Who has to read further types a letter more.
+const MOST: usize = 24;
+/// Phrases of the search engine, below everything else.
+const PHRASES: usize = 5;
 /// Files are looked for from this many letters on.
 const FILES_FROM: usize = 2;
+/// The words rest when no letter came for so long.
+const RESTS: Duration = Duration::from_millis(240);
 
 impl Launcher {
     /// The words changed: the whole list is worked out before the next frame.
@@ -21,16 +26,35 @@ impl Launcher {
         let Some(reader) = self.around.reader() else {
             return;
         };
+        let was = self.chosen().map(|found| found.what.clone());
         let list = self.sources(|s| everywhere(&self.typed, &reader, s, MOST));
-        self.rows = list.rows;
+        let words = self.typed.trim().to_lowercase();
+        let goes_on = words.starts_with(&self.before) || self.before.starts_with(&words);
+        self.rows = if goes_on && !self.before.is_empty() {
+            steady(&self.rows, list.rows)
+        } else {
+            list.rows
+        };
         let exchanged = self.exchange(cx);
         self.web = list.web;
         if !exchanged {
             self.add_pieces();
         }
-        self.phrases.clear();
+        // Phrases that go on with these words stay until better ones come.
+        self.phrases
+            .retain(|phrase| goes_on && phrase.name.to_lowercase().starts_with(&words));
+        self.before = words;
         self.at = At::Row(0);
         self.by_keys = true;
+        if self.rests.is_some() || self.chosen().map(|found| &found.what) != was.as_ref() {
+            self.rests = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(RESTS).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.rests = None;
+                    cx.notify();
+                });
+            }));
+        }
         self.scroll
             .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
         self.knew = !self.computer.named.borrow().0.is_empty();
@@ -184,6 +208,7 @@ impl Launcher {
             self.rows.first().map(|r| &r.what),
             Some(What::Search { .. })
         ) {
+            self.phrases.clear();
             return;
         }
         let words = self.typed.trim().to_owned();
@@ -206,7 +231,7 @@ impl Launcher {
         let phrases = phrases
             .into_iter()
             .filter(|p| !p.eq_ignore_ascii_case(words));
-        self.phrases = phrases
+        let phrases: Vec<_> = phrases
             .filter_map(|phrase| {
                 let url = reader.web(&phrase)?;
                 let search = What::Search {
@@ -215,7 +240,13 @@ impl Launcher {
                 };
                 Some(Found::from(&Thing::new(search, phrase, 0.)))
             })
+            .take(PHRASES)
             .collect();
+        // Those that are read already stay above the new ones.
+        self.phrases.retain(|there| phrases.contains(there));
+        let new = |phrase: &Found| !self.phrases.contains(phrase);
+        let new: Vec<_> = phrases.iter().filter(|p| new(p)).cloned().collect();
+        self.phrases.extend(new);
         cx.notify();
     }
 }

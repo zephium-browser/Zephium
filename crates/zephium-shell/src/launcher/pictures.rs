@@ -28,6 +28,8 @@ struct Desk {
     launcher: Entity<Launcher>,
     sharp: Option<Arc<RenderImage>>,
     soft: Option<Arc<RenderImage>>,
+    /// How much of it is seen, in the film that shows what it could do instead.
+    part: Rc<std::cell::Cell<Option<gpui::Pixels>>>,
 }
 
 const WIDE: f32 = 1100.;
@@ -37,7 +39,7 @@ impl Render for Desk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use zephium_ui::tokens::size;
         let look = cx.look();
-        let (wide, high) = (size::launcher(), self.launcher.read(cx).high.now());
+        let (wide, high) = (size::launcher(), size::launcher_high());
         let left = (px(WIDE) - wide) / 2.;
         let top = px(130.);
         let whole = |image: Option<Arc<RenderImage>>| {
@@ -61,7 +63,7 @@ impl Render for Desk {
                     .left(left)
                     .top(top)
                     .w(wide)
-                    .h(high)
+                    .h(self.part.get().unwrap_or(high))
                     .rounded(radius::window())
                     .shadow_xl()
                     .overflow_hidden()
@@ -76,10 +78,11 @@ impl Render for Desk {
                     .left(left)
                     .top(top)
                     .w(wide)
-                    .h(high)
+                    .h(self.part.get().unwrap_or(high))
                     .rounded(radius::window())
+                    .overflow_hidden()
                     .bg(cover)
-                    .child(self.launcher.clone()),
+                    .child(div().w(wide).h(high).child(self.launcher.clone())),
             )
     }
 }
@@ -89,6 +92,7 @@ pub(super) struct Shots {
     window: AnyWindowHandle,
     dir: PathBuf,
     name: String,
+    part: Rc<std::cell::Cell<Option<gpui::Pixels>>>,
 }
 
 impl Shots {
@@ -122,6 +126,16 @@ impl Shots {
             " " => Keystroke {
                 key: "space".into(),
                 key_char: Some(" ".into()),
+                ..Default::default()
+            },
+            "cmd-shift-v" => Keystroke {
+                key: "v".into(),
+                modifiers: gpui::Modifiers {
+                    platform: cfg!(target_os = "macos"),
+                    control: cfg!(not(target_os = "macos")),
+                    shift: true,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             key if key.starts_with("shift-") => Keystroke {
@@ -207,6 +221,8 @@ pub(super) fn staged(
         media::decode(&bytes, 1600).map(Arc::new)
     };
     let (sharp, soft) = (read("sharp"), read("soft"));
+    let part = Rc::new(std::cell::Cell::new(None));
+    let seen = part.clone();
     let window: AnyWindowHandle = cx
         .open_window(size(px(WIDE), px(HIGH)), |window, cx| {
             let computer = Rc::new(made::computer());
@@ -219,6 +235,7 @@ pub(super) fn staged(
                 launcher,
                 sharp,
                 soft,
+                part: seen,
             });
             cx.new(|cx| gpui_component::Root::new(desk, window, cx))
         })?
@@ -230,6 +247,7 @@ pub(super) fn staged(
         window,
         dir,
         name,
+        part,
     })
 }
 
@@ -254,8 +272,7 @@ fn copied() -> anyhow::Result<()> {
             })
         };
         let mut shots = stage(false)?;
-        shots.words("clipboard")?;
-        shots.press("enter")?;
+        shots.press("cmd-shift-v")?;
         shots.take("a-off")?;
         let mut shots = stage(true)?;
         shots.take("b-empty")?;
@@ -270,21 +287,32 @@ fn copied() -> anyhow::Result<()> {
             "d-secret",
             "e-long",
             "f-picture",
-            "g-code",
-            "h-colour",
-            "i-table",
-            "j-link",
+            "g-picture",
+            "h-code",
+            "i-colour",
+            "j-table",
+            "k-link",
             "k-files",
+            "k-other-device",
         ] {
             shots.press("down")?;
             shots.take(name)?;
         }
+        for _ in 0..8 {
+            shots.press("up")?;
+        }
+        shots.take("k-up-again")?;
         let level = || -> anyhow::Result<Shots> {
             let mut shots = stage(true)?;
             shots.words("clipboard")?;
             shots.press("enter")?;
             Ok(shots)
         };
+        let mut shots = level()?;
+        for _ in 0..3 {
+            shots.press("right")?;
+        }
+        shots.take("l-kind")?;
         for (name, words) in [
             ("l-yesterday", "link from yesterday"),
             ("m-picture", "picture"),
@@ -351,10 +379,10 @@ fn launcher() -> anyhow::Result<()> {
         shots.take("3-empty")?;
         for (name, words) in [
             ("4-app", "cal"),
-            ("5-page", "whip"),
-            ("6-everything", "lisbon"),
+            ("5-page", "chorus"),
+            ("6-everything", "coast"),
             ("7-figure", "1200 usd in eur"),
-            ("8-web", "moving to portugal"),
+            ("8-web", "moving to the coast"),
             ("9-long", "annual report"),
             ("a-sum", "48*31.5"),
             ("b-named", "code"),
@@ -362,7 +390,7 @@ fn launcher() -> anyhow::Result<()> {
             shots.words(words)?;
             shots.take(name)?;
         }
-        shots.words("lisbon")?;
+        shots.words("coast")?;
         for _ in 0..3 {
             shots.press("down")?;
         }
@@ -396,14 +424,14 @@ fn launcher() -> anyhow::Result<()> {
         shots.press("enter")?;
         shots.take("p-choices")?;
         for (name, thing, words) in [
-            ("q-with-page", "whip", ""),
-            ("r-with-page-typed", "whip", "cop"),
+            ("q-with-page", "chorus", ""),
+            ("r-with-page-typed", "chorus", "cop"),
             ("s-with-note", "what to pack", ""),
             ("t-with-note-typed", "what to pack", "sun cream"),
             ("u-with-task", "send maya", ""),
             ("v-with-task-typed", "send maya", "friday"),
             ("w-with-app", "music", ""),
-            ("x-with-file", "lisbon tickets", ""),
+            ("x-with-file", "coast tickets", ""),
             ("y-with-place", "trip to", ""),
         ] {
             shots.words(thing)?;
@@ -413,7 +441,7 @@ fn launcher() -> anyhow::Result<()> {
             }
             shots.take(name)?;
         }
-        for (n, c) in "whip".chars().enumerate() {
+        for (n, c) in "chorus".chars().enumerate() {
             shots.press(&c.to_string())?;
             let took = shots.frame()?;
             println!("{word} letter {n}: {took:?}");
@@ -432,10 +460,10 @@ fn lengths() -> anyhow::Result<()> {
     anyhow::ensure!(dir.is_dir(), "ZEPHIUM_PICTURES names no directory");
     let only = std::env::var("ZEPHIUM_LOOK").unwrap_or_default();
     let texts = [
-        ("a-word", "Lisboa"),
+        ("a-word", "Harbour"),
         ("b-line", "Leather upper, size 38 to 46, 139,95 €"),
-        ("c-longer-line", "The ferry leaves from Cais do Sodré at ten past nine, platform two"),
-        ("d-three-lines", "Rua do Ouro 12\n1100-063 Lisboa\nPortugal"),
+        ("c-longer-line", "The ferry leaves from the old harbour gate at ten past nine, platform two"),
+        ("d-three-lines", "Harbour Row 12\n4410 Farpost\nSecond bell"),
         ("e-long-word", "Donaudampfschifffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaftsvorstandswahlergebnis"),
         ("f-from-right", "המעבורת יוצאת בעשרה אחרי תשע"),
         ("g-from-right-long", "تغادر العبارة من الرصيف الثاني في التاسعة وعشر دقائق، ويمكن شراء التذاكر من المكتب بجانب المدخل أو على متن العبارة نفسها قبل المغادرة بقليل"),
@@ -465,105 +493,92 @@ fn lengths() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Letters that find nothing, in a window that is as high as the launcher asked
-/// for in the picture before: sixty pictures a second, each saved. There is
-/// nothing to begin with, so it starts as low as it gets.
+/// Films, sixty pictures a second: what somebody sees who types, and how often
+/// it was drawn for it.
 #[test]
 #[ignore = "draws pictures to look at"]
 fn film() -> anyhow::Result<()> {
     use zephium_ui::tokens::{motion, size as sizes};
     const TICK: std::time::Duration = std::time::Duration::from_nanos(16_666_667);
-    let dir = PathBuf::from(std::env::var("ZEPHIUM_PICTURES").unwrap_or_default());
+    /// Between two letters of somebody quick, and so long one reads.
+    const LETTER: usize = 6;
+    const REST: usize = 45;
+    let asked = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_default());
+    let (dir, desk) = (asked("ZEPHIUM_PICTURES"), asked("ZEPHIUM_DESK"));
     anyhow::ensure!(dir.is_dir(), "ZEPHIUM_PICTURES names no directory");
-    let mut cx = HeadlessAppContext::with_platform(
-        gpui_platform::current_text_system(),
-        Arc::new(zephium_ui::Assets),
-        gpui_platform::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        zephium_ui::theme::install(Appearance::Dark, cx);
-    });
-    let wants = Rc::new(std::cell::Cell::new(None));
-    let asks = wants.clone();
-    let (wide, line) = (sizes::launcher(), sizes::launcher_line());
-    let window: AnyWindowHandle = cx
-        .open_window(size(wide, line), |window, cx| {
-            let made = Rc::new(Made::new(&PathBuf::new(), false, true));
-            let apps = zephium_system::Apps::within(Vec::new());
-            let computer = Rc::new(Computer::new(apps, Vec::new, Arc::new(|_| Vec::new())));
-            let launcher = cx.new(|cx| {
-                let mut launcher = Launcher::new(made, computer, window, cx);
-                launcher.come(window, cx);
-                launcher
-            });
-            cx.new(|cx| {
-                cx.subscribe(&launcher, move |_, _, asked: &Asked, _| {
-                    if let Asked::High(high, softly) = asked {
-                        asks.set(Some((*high, *softly)));
-                    }
-                })
-                .detach();
-                gpui_component::Root::new(launcher, window, cx)
-            })
-        })?
-        .into();
-    cx.update_window(window, |_, w, _| w.activate_window())?;
-    let keys = [
-        "", "z", "z", "q", "q", "", "escape", "", "x", "", "escape", "j", "7", "k", "",
+    let only = std::env::var("ZEPHIUM_LOOK").unwrap_or_default();
+    // A dot rests.
+    let films = [
+        (
+            "word",
+            ". c h o r u s . backspace backspace backspace . escape .",
+        ),
+        ("few", ". h a n d b . down . backspace backspace . escape ."),
+        ("sizes", ". c h o r u s . escape . ."),
+        (
+            "clipboard",
+            ". cmd-shift-v . down . down . down . down . down . right . right . escape .",
+        ),
     ];
-    let mut keys = keys.iter().flat_map(|key| {
-        let rests = if key.is_empty() { 20 } else { 5 };
-        std::iter::once(*key).chain(std::iter::repeat_n("", rests))
-    });
-    let (mut high, mut way) = (line, None);
-    let mut n = 0;
-    loop {
-        let Some(key) = keys.next() else {
-            return Ok(());
-        };
-        if !key.is_empty() {
-            let key = Keystroke {
-                key: key.into(),
-                key_char: (key.len() == 1).then(|| key.into()),
-                ..Default::default()
-            };
-            cx.update_window(window, |_, w, cx| {
-                w.dispatch_keystroke(key, cx);
+    for (word, look) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        if !word.contains(only.as_str()) {
+            continue;
+        }
+        for (film, keys) in films {
+            let own = dir.join(format!("{word}-{film}"));
+            std::fs::create_dir(&own)?;
+            let clips = desk.clone();
+            let made = Made::new(&desk, false, false);
+            let mut shots = staged(look, &desk, made, own, "f".into(), move |cx| {
+                made::clips(&clips, true, cx);
+                // Its blinking isn't what is counted.
+                zephium_ui::theme::set_caret_live(false, cx);
             })?;
-        }
-        cx.advance_clock(TICK);
-        cx.run_until_parked();
-        cx.update_window(window, |_, w, cx| {
-            w.simulate_next_frame(cx);
-            w.refresh();
-            w.draw(cx).clear(cx);
-        })?;
-        let drawn = cx.capture_screenshot(window)?;
-        let scale = drawn.width() as f32 / f32::from(wide);
-        let mut whole = image::RgbaImage::from_pixel(
-            drawn.width(),
-            (f32::from(sizes::launcher_high()) * scale) as u32,
-            image::Rgba([120, 120, 124, 255]),
-        );
-        image::imageops::overlay(&mut whole, &drawn, 0, 0);
-        whole.save(dir.join(format!("film-{n:04}.png")))?;
-        n += 1;
-        // The window follows once the picture is drawn, as the real one does.
-        cx.run_until_parked();
-        if let Some((to, softly)) = wants.take() {
-            way = softly.then_some((high, to, std::time::Duration::ZERO));
-            if !softly {
-                high = to;
+            let (line, whole) = (sizes::launcher_line(), sizes::launcher_high());
+            let grows = film == "sizes";
+            let mut since = None;
+            if grows {
+                shots.part.set(Some(line));
             }
+            let (mut n, mut drawn, mut last) = (0, 0, None);
+            for key in keys.split(' ') {
+                if key != "." {
+                    shots.press(key)?;
+                    since.get_or_insert(n);
+                }
+                for _ in 0..if key == "." { REST } else { LETTER } {
+                    shots.cx.advance_clock(TICK);
+                    shots.cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    shots.cx.run_until_parked();
+                    if let (true, Some(since)) = (grows, since) {
+                        let part = TICK.as_secs_f32() * (n - since) as f32;
+                        let part = (part / motion::lead().as_secs_f32()).min(1.);
+                        let part = zephium_ui::motion::ease_out(part);
+                        shots.part.set(Some(line + (whole - line) * part));
+                        shots
+                            .cx
+                            .update_window(shots.window, |_, w, _| w.refresh())?;
+                    }
+                    shots.cx.update_window(shots.window, |_, w, cx| {
+                        w.simulate_next_frame(cx);
+                    })?;
+                    // Nothing is asked to draw here: only what draws by itself
+                    // is counted.
+                    let now = shots.cx.capture_screenshot(shots.window)?;
+                    let own = |n: usize| shots.dir.join(format!("f-{n:04}.png"));
+                    if last.as_ref() == Some(&now) {
+                        std::fs::hard_link(own(n - 1), own(n))?;
+                    } else {
+                        drawn += 1;
+                        now.save(own(n))?;
+                        last = Some(now);
+                    }
+                    n += 1;
+                }
+            }
+            println!("{word} {film}: {drawn} of {n} pictures differ from the one before");
         }
-        if let Some((from, to, took)) = way {
-            let took = took + TICK;
-            let part = (took.as_secs_f32() / motion::lead().as_secs_f32()).min(1.);
-            high = from + (to - from) * zephium_ui::motion::ease_out(part);
-            way = (part < 1.).then_some((from, to, took));
-        }
-        cx.update_window(window, |_, w, _| w.resize(size(wide, high.round())))?;
-        cx.simulate_window_scale_factor_change(window, scale);
     }
+    Ok(())
 }

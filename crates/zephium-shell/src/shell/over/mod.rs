@@ -269,6 +269,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<Task<bool>> {
         let pick = match deed {
+            Deed::Return {
+                url,
+                spot: Some(spot),
+            } => {
+                self.over_go_to_spot(url, spot, window, cx);
+                return None;
+            }
+            Deed::Return { url, spot: None } => Pick::Go(url),
             Deed::Go(what) => match what {
                 What::Page(url) | What::Site(url) => Pick::Go(url),
                 What::Card(room, card) if Some(room) == self.workspace() => Pick::Card(card),

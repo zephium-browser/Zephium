@@ -25,88 +25,115 @@ use crate::media;
 
 const PAGES: [(&str, &str, &str, &str); 4] = [
     (
-        "https://en.wikipedia.org/wiki/Whiplash_(2014_film)",
-        "Whiplash (2014 film)",
+        "https://screenlight.example/films/the-last-chorus",
+        "The Last Chorus (film)",
         "film",
         "Films",
     ),
     (
-        "https://doc.rust-lang.org/book/ch04-01.html",
-        "What Is Ownership? - The Rust Programming Language",
+        "https://handbook.example/ownership",
+        "What is ownership? - The language handbook",
         "docs",
         "Learning",
     ),
     (
-        "https://www.lonelyplanet.com/lisbon-in-four-days",
-        "Lisbon in four days",
-        "lisbon",
-        "Trip to Lisbon",
+        "https://farpost.example/four-days-on-the-coast",
+        "Four days on the coast",
+        "coast",
+        "Trip to the coast",
     ),
     (
-        "https://www.zalando.com/walking-boots-low",
+        "https://northfield.example/walking-boots-low",
         "Walking boots, low",
-        "chair",
-        "Trip to Lisbon",
+        "boots",
+        "Trip to the coast",
     ),
 ];
 
 const HISTORY: [(&str, &str); 26] = [
-    ("https://github.com/", "GitHub"),
-    ("https://github.com/rust-lang/rust", "rust-lang/rust"),
-    ("https://www.figma.com/files", "Figma"),
-    ("https://linear.app/", "Linear"),
-    ("https://www.youtube.com/", "YouTube"),
-    ("https://mail.google.com/mail/", "Inbox"),
-    ("https://calendar.google.com/", "Google Calendar"),
+    ("https://patchwork.example/", "Patchwork"),
     (
-        "https://www.themoviedb.org/movie/244786",
-        "Whiplash: cast and crew",
+        "https://patchwork.example/maya/reviews",
+        "Code reviews waiting for you",
+    ),
+    ("https://sketchroom.example/files", "Sketchroom"),
+    ("https://postroom.example/inbox", "Inbox"),
+    ("https://daybook.example/", "Daybook Calendar"),
+    (
+        "https://cinedex.example/films/the-last-chorus",
+        "The Last Chorus: cast and crew",
     ),
     (
-        "https://www.rottentomatoes.com/m/whiplash_2014",
-        "Whiplash, reviews",
+        "https://twothumbs.example/the-last-chorus",
+        "The Last Chorus, reviews",
     ),
     (
-        "https://www.notion.so/lisbon-budget",
-        "Lisbon, what it costs",
+        "https://tallysheet.example/coast-budget",
+        "The coast, what it costs",
     ),
-    ("https://www.booking.com/lisbon", "Hotels in Lisbon"),
     (
-        "https://doc.rust-lang.org/std/pin/",
+        "https://roomfinder.example/coast",
+        "Places to stay on the coast",
+    ),
+    (
+        "https://handbook.example/std/pin",
         "std::pin, pinned pointers",
     ),
-    ("https://news.ycombinator.com/", "Hacker News"),
     (
-        "https://stackoverflow.com/questions/54383",
+        "https://ferrytimes.example/coast",
+        "Coast ferry, times and fares",
+    ),
+    (
+        "https://askaround.example/questions/54383",
         "What does Pin really do",
     ),
-    ("https://caldigit.com/ts5", "CalDigit TS5 Plus dock"),
-    ("https://calnewport.com/blog", "Cal Newport, blog"),
-    ("https://www.calm.com/sleep", "Calm, sleep stories"),
-    ("https://cal.com/maya/30min", "30 minutes with Maya"),
     (
-        "https://www.imdb.com/title/tt2582802",
-        "Whiplash, full cast",
+        "https://calder.example/docks/ten",
+        "Calder dock, ten ports in one",
+    ),
+    ("https://callumreed.example/blog", "Callum Reed, blog"),
+    (
+        "https://calmnights.example/sleep",
+        "Calm nights, sleep stories",
     ),
     (
-        "https://open.spotify.com/album/whiplash",
-        "Whiplash, the soundtrack",
+        "https://meetslot.example/maya/30min",
+        "Call with Maya, 30 minutes",
     ),
     (
-        "https://www.youtube.com/watch?v=caravan",
-        "Caravan, the last nine minutes of Whiplash",
+        "https://cinedex.example/films/the-last-chorus/cast",
+        "The Last Chorus, full cast",
     ),
     (
-        "https://www.nytimes.com/whiplash-review",
-        "Drums, Blood and Whiplash",
+        "https://needle.example/albums/the-last-chorus",
+        "The Last Chorus, the soundtrack",
     ),
     (
-        "https://code.visualstudio.com/docs",
-        "Visual Studio Code, documentation",
+        "https://reelbox.example/watch?v=encore",
+        "Encore, the last nine minutes of The Last Chorus",
     ),
-    ("https://www.codewars.com/kata", "Codewars"),
-    ("https://adventofcode.com/2026", "Advent of Code 2026"),
-    ("https://www.codecademy.com/rust", "Learn Rust, Codecademy"),
+    (
+        "https://eveningledger.example/reviews/the-last-chorus",
+        "Brass, Sweat and The Last Chorus",
+    ),
+    (
+        "https://sheetmusic.example/the-last-chorus",
+        "The Last Chorus, the piano score",
+    ),
+    (
+        "https://quillpad.example/docs",
+        "Quillpad code editor, documentation",
+    ),
+    ("https://codekata.example/", "Codekata"),
+    (
+        "https://winterpuzzles.example/2026",
+        "Code Puzzles of Winter 2026",
+    ),
+    ("https://codeschool.example/tern", "Learn Tern, Codeschool"),
+    (
+        "https://skyline-weather.example/coast",
+        "Weather on the coast this week",
+    ),
 ];
 
 pub struct Made {
@@ -158,11 +185,11 @@ impl Made {
         }
         let id = ResourceId::generate;
         let mut named = vec![
-            Thing::new(What::Note(id()), "Lisbon, what to pack", 10.)
+            Thing::new(What::Note(id()), "The coast, what to pack", 10.)
                 .detail("Adapter, the small bag, rain jacket"),
             Thing::new(What::Note(id()), "Questions for Maya", 10.),
             Thing::new(What::Task(id()), "Send Maya the contract", 14.),
-            Thing::new(What::Task(id()), "Book the flight to Lisbon", 14.),
+            Thing::new(What::Task(id()), "Book the train to the coast", 14.),
         ];
         for (id, name) in &rooms {
             named.push(Thing::new(What::Workspace(*id), name.clone(), 20.));
@@ -179,13 +206,13 @@ impl Made {
                     habits.learn("", &format!("app:{key}"), now);
                 }
             }
-            for page in ["github.com", "figma.com/files"] {
+            for page in ["patchwork.example", "sketchroom.example/files"] {
                 for _ in 0..9 {
                     habits.learn("", &format!("page:{page}"), now);
                 }
             }
         }
-        let engine = SearchEngine::DuckDuckGo;
+        let engine = SearchEngine::default();
         let shortcuts = ShortcutRegistry::default();
         Self {
             mind: Arc::new(Mind {
@@ -226,8 +253,8 @@ impl Made {
     #[allow(dead_code)]
     pub fn with(mut self, pages: usize) -> Self {
         let words = [
-            "lisbon", "budget", "whisper", "calendar", "review", "rust", "album", "recipe",
-            "whale", "night", "train", "photo", "market", "guide", "history", "calcium",
+            "coast", "budget", "chorus", "calendar", "review", "tern", "album", "recipe",
+            "harbour", "night", "train", "photo", "market", "guide", "history", "calcium",
         ];
         let rows = (0..pages).map(|i| {
             let word = |n: usize| words[(i / n + i * n) % words.len()];
@@ -338,9 +365,10 @@ impl Around for Made {
         let question = Question {
             key: "stop-1".into(),
             lead: Lead::Sign(zephium_ui::sign::Sign::Agent),
-            asks: "Send this message to Hotel Mundial?".into(),
-            means: "booking.com · “Two nights from 14 March, a quiet room if you have one.”".into(),
-            about: "Trip to Lisbon".into(),
+            asks: "Send this message to the guest house?".into(),
+            means: "farpost.example · “Two nights from 14 March, a quiet room if you have one.”"
+                .into(),
+            about: "Trip to the coast".into(),
             answers: vec![
                 ("Stop".into(), ButtonKind::Bare),
                 ("I’ll do it".into(), ButtonKind::Usual),
@@ -363,7 +391,7 @@ impl Around for Made {
         };
         vec![
             task("Send Maya the contract", "11:00"),
-            task("Book the flight to Lisbon", ""),
+            task("Book the train to the coast", ""),
             task("Call the bank about the card", "16:30"),
             task("Water the plants", ""),
         ]
@@ -399,16 +427,13 @@ impl Around for Made {
 #[cfg(test)]
 pub fn texts(texts: &[&str], cx: &mut App) {
     use zephium_host::clipboard::{Content, History, New};
-    let history = History::in_memory();
+    let history = History::passing();
     history.turn_on();
     let now = jiff::Timestamp::now().as_millisecond();
     for (n, text) in texts.iter().enumerate() {
         let new = New {
-            content: Content::Text((*text).to_owned()),
-            dress: Vec::new(),
-            small: None,
             app: Some((made_app("Notes"), "Notes".to_owned())),
-            page: None,
+            ..New::of(Content::Text((*text).to_owned()))
         };
         history.keep_at(new, now - (n as i64 + 1) * 60_000);
     }
@@ -420,81 +445,131 @@ pub fn texts(texts: &[&str], cx: &mut App) {
 /// is held in memory; the one of this computer isn't touched.
 #[allow(dead_code)]
 pub fn clips(desk: &std::path::Path, on: bool, cx: &mut App) -> Rc<Clips> {
-    use zephium_host::clipboard::{Content, History, New};
-    let history = History::in_memory();
+    use zephium_host::clipboard::{Content, History, New, ALWAYS};
+    use zephium_host::spot::Spot;
+    const LEATHER: &str = "Leather upper, size 38 to 46";
+    const PARAGRAPH: &str = "Every value in a program has exactly one owner. When the owner goes out of scope, the value is dropped and its memory is given back, with nothing to call and no collector to wait for. Handing the value to another name moves it, and the old name can no longer be used. To let other code look without taking it, you lend a reference.";
+    let history = History::passing();
     if on {
         history.turn_on();
-        let picture = std::fs::read(desk.join("lisbon.png")).ok();
-        let words = |words: &str| Some(Content::Text(words.to_owned()));
-        let boots = (
-            "https://www.zalando.com/walking-boots-low",
-            "Walking boots, low",
-        );
-        let rust = (PAGES[1].0, PAGES[1].1);
-        let none = ("", "");
+        history.keep_for(ALWAYS);
+        let words = |words: &str| New::of(Content::Text(words.to_owned()));
+        let picture = |name: &str| {
+            let bytes = std::fs::read(desk.join(name)).ok()?;
+            let small = zephium_system::look(&bytes, 960, false).map(|l| (l.small, l.sides));
+            Some(New {
+                small,
+                ..New::of(Content::Picture(bytes.into()))
+            })
+        };
+        let from = |new: New, app: &str| New {
+            app: Some((made_app(app), app.to_owned())),
+            ..new
+        };
+        let on_page = |new: New, app: &str, page: usize| New {
+            page: Some((PAGES[page].0.to_owned(), PAGES[page].1.to_owned())),
+            ..from(new, app)
+        };
+        let spot = |before: &str, text: &str, after: &str| {
+            Some(Spot {
+                before: before.to_owned(),
+                text: text.to_owned(),
+                after: after.to_owned(),
+            })
+        };
         let minute = 60_000;
         let day = 24 * 60 * minute;
+        let files = [
+            "Coast tickets.pdf",
+            "Coast budget.numbers",
+            "The harbour at night.jpg",
+            "Map.pdf",
+        ]
+        .map(|name| format!("/Users/maya/Documents/Coast/{name}"));
         let all = [
-            (9 * day, words("Rua do Ouro 12, 1100-063 Lisboa"), "Maps", none),
-            (4 * day, words("+351 21 884 2000"), "Mail", none),
+            (9 * day, Some(from(words("Harbour Row 12, second bell"), "Maps"))),
+            (4 * day, Some(from(words("+00 21 884 2000"), "Mail"))),
+            (
+                2 * day + 90 * minute,
+                Some(New {
+                    far: true,
+                    ..words("Meet at the harbour gate, ten past nine")
+                }),
+            ),
             (
                 2 * day,
-                Some(Content::Files(vec![
-                    "/Users/maya/Documents/Lisbon/Lisbon tickets.pdf".into(),
-                    "/Users/maya/Documents/Lisbon/Lisbon budget.numbers".into(),
-                    "/Users/maya/Documents/Lisbon/Alfama at night.jpg".into(),
-                    "/Users/maya/Documents/Lisbon/Map.pdf".into(),
-                ])),
-                "Finder",
-                none,
+                Some(from(New::of(Content::Files(files.into())), "Finder")),
             ),
-            (day, words(PAGES[2].0), "Messages", none),
+            (day, Some(from(words(PAGES[2].0), "Messages"))),
             (
                 200 * minute,
-                words("Item\tShop\tPrice\nWalking boots\tZalando\t139.95\nRain jacket\tArket\t119.00\nAdapter\tFnac\t12.99"),
-                "Numbers",
-                none,
+                Some(from(
+                    words("Item\tShop\tPrice\nWalking boots\tNorthfield\t139.95\nRain jacket\tThread & Tide\t119.00\nAdapter\tLamplight Supply\t12.99"),
+                    "Notes",
+                )),
             ),
-            (95 * minute, words("#E4572E"), "Preview", none),
+            (95 * minute, Some(from(words("#E4572E"), "Preview"))),
             (
                 48 * minute,
-                words("fn main() {\n    let s1 = String::from(\"hello\");\n    let s2 = s1;\n\n    println!(\"{s2}, world!\");\n}"),
-                "Zephium",
-                rust,
+                Some(on_page(
+                    words("fn main() {\n    let s1 = String::from(\"hello\");\n    let s2 = s1;\n\n    println!(\"{s2}, world!\");\n}"),
+                    "Zephium",
+                    1,
+                )),
             ),
-            (31 * minute, picture.map(Content::Picture), "Preview", none),
+            (
+                31 * minute,
+                picture("boots-photo.png").map(|new| on_page(new, "Preview", 3)),
+            ),
+            (
+                14 * minute,
+                picture("shot.png").map(|new| New { shot: true, ..new }),
+            ),
             (
                 6 * minute,
-                words("Ownership is a set of rules that govern how a Rust program manages memory. All programs have to manage the way they use a computer’s memory while running. Some languages have garbage collection that regularly looks for no-longer-used memory as the program runs; in other languages, the programmer must explicitly allocate and free the memory."),
-                "Zephium",
-                rust,
+                Some(New {
+                    spot: spot(
+                        "What the handbook says first: ",
+                        PARAGRAPH,
+                        " The next chapter shows it.",
+                    ),
+                    ..on_page(words(PARAGRAPH), "Zephium", 1)
+                }),
             ),
-            (3 * minute, words("Vx7$kq!2Lm-made-up"), "Terminal", none),
-            (minute, words("Leather upper, size 38 to 46, 139,95 €"), "Zephium", boots),
+            (
+                3 * minute,
+                Some(from(words("Vx7$kq!2Lm-made-up"), "Terminal")),
+            ),
+            (
+                minute,
+                Some(New {
+                    spot: spot(
+                        "Low walking boots with a stitched sole. ",
+                        LEATHER,
+                        ". Resoled for free in the first two years.",
+                    ),
+                    ..on_page(words(LEATHER), "Zephium", 3)
+                }),
+            ),
         ];
         let now = jiff::Timestamp::now().as_millisecond();
-        for (ago, content, app, page) in all {
-            let Some(content) = content else { continue };
-            let small = match &content {
-                Content::Picture(bytes) => zephium_system::clipboard::small(bytes, 480),
-                _ => None,
-            };
-            let dress = match &content {
-                Content::Text(text) if text.len() > 200 => {
-                    vec![("public.html".to_owned(), text.clone().into_bytes())]
-                }
-                _ => Vec::new(),
-            };
-            let new = New {
-                content,
-                dress,
-                small,
-                app: Some((made_app(app), app.to_owned())),
-                page: (!page.0.is_empty()).then(|| (page.0.to_owned(), page.1.to_owned())),
-            };
-            let id = history.keep_at(new, now - ago);
+        for (ago, new) in all {
+            let Some(mut new) = new else { continue };
+            if let Content::Text(text) = &new.content
+                && text.len() > 200
+            {
+                new.dress = vec![("public.html".to_owned(), text.clone().into_bytes())];
+            }
+            let shot = new.shot;
+            let id = history.keep_at(new, now - ago).unwrap_or_default();
+            if shot {
+                history.has_words(
+                    id,
+                    "Walking boots, low\nLeather upper\nAdd to basket".into(),
+                );
+            }
             if ago == 9 * day {
-                history.pin(id.unwrap_or_default(), true);
+                history.pin(id, true);
             }
         }
     }
@@ -502,9 +577,7 @@ pub fn clips(desk: &std::path::Path, on: bool, cx: &mut App) -> Rc<Clips> {
     let clips = Clips::new(board, history, Hands::none(), |_| Front::default(), cx);
     clips.share(cx);
     if on {
-        clips
-            .copy("Leather upper, size 38 to 46, 139,95 €".into(), cx)
-            .detach();
+        clips.copy(LEATHER.into(), cx).detach();
     }
     clips
 }
@@ -512,10 +585,10 @@ pub fn clips(desk: &std::path::Path, on: bool, cx: &mut App) -> Rc<Clips> {
 fn made_files(words: &str) -> Vec<zephium_system::File> {
     let home = "/Users/maya";
     let files = [
-        ("Documents/Lisbon/Lisbon tickets.pdf", false, 1),
-        ("Documents/Lisbon/Lisbon budget.numbers", false, 4),
-        ("Documents/Lisbon", true, 4),
-        ("Pictures/Lisbon 2024/Alfama at night.jpg", false, 300),
+        ("Documents/Coast/Coast tickets.pdf", false, 1),
+        ("Documents/Coast/Coast budget.numbers", false, 4),
+        ("Documents/Coast", true, 4),
+        ("Documents/Coast/The harbour at night.jpg", false, 300),
         ("Documents/Work/Contract Maya, signed.pdf", false, 9),
         ("Developer/pin-notes.md", false, 20),
         (

@@ -1,0 +1,59 @@
+//! What is in front, in words, for who listens to the screen: the keyboard
+//! stays in the line, so nothing says it by itself.
+
+use gpui::{Context, SharedString};
+
+use super::{At, Launcher};
+
+impl Launcher {
+    /// The one place that knows that another row came to the front, or that
+    /// nothing was found. It runs before every drawing.
+    pub(super) fn front_came(&mut self, cx: &Context<Self>) {
+        let front = self.in_front(cx);
+        if front != self.front {
+            // An announcer says it from here.
+            self.front = front;
+        }
+    }
+
+    fn in_front(&self, cx: &Context<Self>) -> SharedString {
+        if self.pastes.is_some() {
+            return SharedString::default();
+        }
+        if let Some(none) = self.none_fits(cx) {
+            return none.into();
+        }
+        match self.at {
+            At::Answer(i) => {
+                let question = self.waits.first();
+                let answer = question.and_then(|q| Some((&q.asks, &q.answers.get(i)?.0)));
+                answer.map(|(asks, words)| format!("{asks} {words}").into())
+            }
+            At::Just(0) => Some("What you just copied".into()),
+            At::Just(i) => self.just_does().get(i - 1).map(|does| (*does).into()),
+            _ => self.chosen().map(|found| {
+                let parts = [found.name.as_str(), found.detail.as_str()];
+                let said = parts.into_iter().filter(|part| !part.is_empty());
+                said.collect::<Vec<_>>().join(", ").into()
+            }),
+        }
+        .unwrap_or_default()
+    }
+
+    /// Why there is no row, when there could be some.
+    pub(super) fn none_fits(&self, cx: &Context<Self>) -> Option<&'static str> {
+        let words = !self.typed.trim().is_empty();
+        if self.many() > 0 || self.is_done() {
+            return None;
+        }
+        match &self.copied.level {
+            _ if self.with.is_some() => Some("Nothing fits these words."),
+            Some(_) if !self.keeps_copies(cx) => None,
+            Some(level) if !words && level.sort.is_none() => {
+                Some("Nothing yet. What you copy from now on is here.")
+            }
+            Some(_) => Some("Nothing you copied fits."),
+            None => words.then_some("Nothing fits these words."),
+        }
+    }
+}

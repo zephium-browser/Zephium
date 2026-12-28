@@ -1,37 +1,43 @@
-//! What was copied, in the same line and the same list: found by its words,
-//! by what it is and by where it is from, and put back where the person was.
-//! It is read when the launcher opens and gone when it closes.
+//! What was copied: found by its words, by what it is and by where it is
+//! from, and put back where the person was. It is read when the launcher opens
+//! and gone when it closes; of a long text or a picture only the chosen one is
+//! held.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{AppContext as _, Context, RenderImage, SharedString, Task, Window};
+use gpui::{
+    App, AppContext as _, Context, RenderImage, ScrollHandle, ScrollStrategy, SharedString, Task,
+    UniformListScrollHandle, Window,
+};
 use zephium_core::product::Date;
 use zephium_find::copied::{Asked, Piece};
 use zephium_find::doing::Doing;
 use zephium_find::{Found, Thing, What};
 use zephium_host::clipboard::{colour, Content, Entry, Kind, Stand, DAYS};
 
-use super::{today, Asked as Asks, At, Deed, Launcher};
+use super::{today, Asked as Asks, At, Deed, Launcher, Was};
 use crate::clips::{kinds, Clips, Just};
 use crate::shell::places::words;
+use zephium_ui::parts::field::under::Hit;
+use zephium_ui::sign::Sign;
 
-/// Rows at first, and more as somebody goes down.
-const MANY: usize = 40;
 /// Among other things, only a few.
 const FEW: usize = 3;
 /// Words somebody types on purpose, not on the way to something else.
 const LETTERS: usize = 3;
-/// How wide a picture is held for a row, and for the piece above them.
+/// How wide a picture is held for a row, and for the chosen thing.
 const ROW: u32 = 96;
-const WHOLE: u32 = 480;
+const WHOLE: u32 = crate::clips::SMALL;
+/// A text is shown as far as somebody reads it here.
+const READ: usize = 12_000;
 /// So long the person reads that it was copied.
 const SAID: std::time::Duration = std::time::Duration::from_millis(1600);
 
 /// Everything the launcher knows of what was copied.
 #[derive(Default)]
 pub(super) struct Copied {
-    pub all: Arc<[Entry]>,
+    pub all: Arc<[Known]>,
     /// What was copied a moment ago. Its place is held until it was read.
     pub just: Option<Option<u64>>,
     /// The list is about these and nothing else.
@@ -39,19 +45,56 @@ pub(super) struct Copied {
     /// The days that are said before it is turned on.
     pub days: usize,
     pictures: HashMap<(u64, u32), Option<Arc<RenderImage>>>,
+    /// Pictures nobody sees any more, until the next one is drawn.
+    pub gone: Vec<Arc<RenderImage>>,
     reads: Option<Task<()>>,
+    pub list: UniformListScrollHandle,
+    /// Where one is in the chosen thing.
+    pub reading: ScrollHandle,
+}
+
+/// One of them, and its row. Rows are made once, before the list is shown, so
+/// that a letter only has to choose among them.
+pub(super) struct Known {
+    entry: Entry,
+    row: Found,
+    day: Option<Date>,
+}
+
+/// Its name, its sign and what belongs to it.
+type Sort = (&'static str, Sign, fn(&Entry) -> bool);
+/// The kinds the list can be narrowed to, as they stand in the line.
+pub(super) const SORTS: [Sort; 7] = [
+    ("Texts", Sign::Answer, |e| {
+        matches!(e.kind, Kind::Text | Kind::Table | Kind::Secret)
+    }),
+    ("Links", Sign::Link, |e| e.kind == Kind::Link),
+    ("Pictures", Sign::Picture, |e| e.kind == Kind::Picture),
+    ("Code", Sign::Code, |e| e.kind == Kind::Code),
+    ("Colours", Sign::Palette, |e| e.kind == Kind::Colour),
+    ("Files", Sign::File, |e| e.kind == Kind::Files),
+    ("Pinned", Sign::Pushpin, |e| e.pinned),
+];
+
+/// One line of the list.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Line {
+    Day(SharedString),
+    /// By its place among the rows.
+    Row(usize),
 }
 
 pub(super) struct Level {
-    /// The words and the row that led here.
-    was: (String, At),
+    /// What led here.
+    was: Option<Was>,
     /// Chosen to come out one after the other.
     pub taken: Vec<u64>,
-    /// All that fit, of which some are rows.
-    fit: Vec<u64>,
-    many: usize,
-    /// A secret the person wanted to see.
-    pub seen: Option<(u64, SharedString)>,
+    /// Only these, of [`SORTS`].
+    pub sort: Option<usize>,
+    pub lines: Vec<Line>,
+    /// The one that is shown large, and all of its words once they were read.
+    /// A secret's only when the person wanted to see it.
+    pub shown: Option<(u64, Option<SharedString>)>,
 }
 
 /// Waits until the person said whether Zephium may paste for them.
@@ -106,6 +149,12 @@ fn line(text: &str) -> String {
 
 const DOTS: &str = "••••••••••••";
 
+/// It is a picture with words in it.
+pub(super) fn is_written(entry: &Entry) -> bool {
+    let some = |words: &String| !words.trim().is_empty();
+    entry.kind == Kind::Picture && entry.words.as_ref().is_some_and(some)
+}
+
 /// A secret isn't said, but a link says where it goes.
 fn secret(entry: &Entry) -> String {
     if entry.head.is_empty() {
@@ -121,9 +170,103 @@ fn file(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+impl Copied {
+    /// Only these pictures stay.
+    fn hold(&mut self, stays: impl Fn(u64, u32) -> bool) {
+        let gone = &mut self.gone;
+        self.pictures.retain(|(id, side), picture| {
+            let stays = stays(*id, *side);
+            if !stays {
+                gone.extend(picture.take());
+            }
+            stays
+        });
+    }
+
+    /// Only these rows are seen.
+    pub fn seen(&mut self, ids: &[u64]) {
+        self.hold(|id, side| side != ROW || ids.contains(&id));
+    }
+}
+
+/// The page's title, without the name of its site.
+pub(super) fn own_title(url: &str, title: &str) -> String {
+    let address = zephium_find::pages::address(url).unwrap_or_default();
+    let host = address.split(['/', '?', ':']).next();
+    zephium_core::item::title_without_site(title, host.unwrap_or_default()).to_owned()
+}
+
+/// All that was copied, the last one first, with their rows.
+fn known(clips: &Clips, cx: &App) -> Task<Arc<[Known]>> {
+    let all = clips.list(cx);
+    cx.background_spawn(async move {
+        let known = |entry: Entry| Known {
+            row: row(&entry),
+            day: day(entry.at),
+            entry,
+        };
+        all.await.into_iter().map(known).collect()
+    })
+}
+
+fn row(entry: &Entry) -> Found {
+    let from = entry
+        .page
+        .as_ref()
+        .map(|(url, title)| match title.is_empty() {
+            true => zephium_find::pages::address(url).unwrap_or_default(),
+            false => own_title(url, title),
+        })
+        .filter(|page| !page.is_empty())
+        .or_else(|| entry.app.as_ref().map(|app| app.1.clone()))
+        .unwrap_or_default();
+    let name = match entry.kind {
+        Kind::Secret => secret(entry),
+        Kind::Link => {
+            let address = entry.head.trim();
+            zephium_find::pages::address(address).unwrap_or_else(|| address.to_owned())
+        }
+        Kind::Picture => {
+            let kind = if entry.shot { "Screenshot" } else { "Picture" };
+            let words = entry.words.as_deref().map(line).unwrap_or_default();
+            match (words.is_empty(), from.is_empty()) {
+                (false, _) => format!("{kind}: {words}"),
+                (true, false) => format!("{kind} from {from}"),
+                (true, true) => kind.to_owned(),
+            }
+        }
+        Kind::Files => {
+            let first = file(entry.head.lines().next().unwrap_or_default());
+            match entry.many {
+                0 | 1 => first.to_owned(),
+                many => format!("{first} and {} more", many - 1),
+            }
+        }
+        Kind::Table => {
+            let row = entry.head.lines().find(|line| !line.trim().is_empty());
+            let cells = row.unwrap_or_default().split('\t').map(str::trim);
+            cells.collect::<Vec<_>>().join(" · ")
+        }
+        Kind::Text | Kind::Colour | Kind::Code => line(&entry.head),
+    };
+    let what = What::Copied(entry.id);
+    Found {
+        key: what.key(),
+        what,
+        name,
+        detail: from,
+        tag: Some("Copied".into()),
+        url: None,
+        score: 0.,
+        goes: false,
+        leads: true,
+    }
+}
+
 impl Launcher {
     pub(super) fn entry(&self, id: u64) -> Option<&Entry> {
-        self.copied.all.iter().find(|entry| entry.id == id)
+        let mut all = self.copied.all.iter().map(|known| &known.entry);
+        all.find(|entry| entry.id == id)
     }
 
     pub(super) fn is_secret(&self, id: u64) -> bool {
@@ -150,9 +293,9 @@ impl Launcher {
             }
         };
         self.copied.reads = Some(cx.spawn(async move |this, cx| {
-            let known = cx.update(|cx| clips.list(cx)).await;
-            let came = |this: &mut Self, all: Vec<Entry>, cx: &mut Context<Self>| {
-                this.copied.all = all.into();
+            let known = cx.update(|cx| known(&clips, cx)).await;
+            let came = |this: &mut Self, all, cx: &mut Context<Self>| {
+                this.copied.all = all;
                 this.copied_came(cx);
             };
             if this.update(cx, |this, cx| came(this, known, cx)).is_err() {
@@ -160,7 +303,7 @@ impl Launcher {
             }
             let Some(coming) = coming else { return };
             let id = coming.await;
-            let all = cx.update(|cx| clips.list(cx)).await;
+            let all = cx.update(|cx| self::known(&clips, cx)).await;
             let _ = this.update(cx, |this, cx| {
                 this.copied.just = id.map(Some);
                 came(this, all, cx);
@@ -171,13 +314,19 @@ impl Launcher {
     /// The rows are made anew where they are only about what was copied.
     fn copied_came(&mut self, cx: &mut Context<Self>) {
         if self.copied.level.is_some() && self.with.is_none() {
-            let at = self.at;
-            self.pieces();
-            if let At::Row(i) = at
-                && i < self.rows.len()
-            {
-                self.at = at;
-            }
+            let chosen = self.chosen().map(|row| row.what.clone());
+            let now = self.at;
+            self.list_pieces();
+            // The same one, wherever it is now; if it is gone, its neighbour.
+            let there = self
+                .rows
+                .iter()
+                .position(|row| Some(&row.what) == chosen.as_ref());
+            self.at = match (there, now) {
+                (Some(at), _) => At::Row(at),
+                (None, At::Row(at)) => At::Row(at.min(self.rows.len().saturating_sub(1))),
+                _ => At::Row(0),
+            };
         }
         cx.notify();
     }
@@ -186,9 +335,9 @@ impl Launcher {
     pub(super) fn reread_copied(&mut self, cx: &mut Context<Self>) {
         let Some(clips) = Clips::of(cx) else { return };
         self.copied.reads = Some(cx.spawn(async move |this, cx| {
-            let all = cx.update(|cx| clips.list(cx)).await;
+            let all = cx.update(|cx| known(&clips, cx)).await;
             let _ = this.update(cx, |this, cx| {
-                this.copied.all = all.into();
+                this.copied.all = all;
                 this.copied_came(cx);
             });
         }));
@@ -204,11 +353,11 @@ impl Launcher {
         let days = Clips::of(cx).map_or(DAYS[1], |clips| clips.rules().days);
         self.copied.days = DAYS.iter().position(|d| *d == days).unwrap_or(1);
         self.copied.level = Some(Level {
-            was: (self.typed.clone(), self.at),
+            was: Some(self.was()),
             taken: Vec::new(),
-            fit: Vec::new(),
-            many: MANY,
-            seen: None,
+            sort: None,
+            lines: Vec::new(),
+            shown: None,
         });
         self.with = None;
         self.stop_looking();
@@ -217,6 +366,7 @@ impl Launcher {
         let is = |row: &Found| on.is_some_and(|id| row.what == What::Copied(id));
         if let Some(at) = self.rows.iter().position(is) {
             self.at = At::Row(at);
+            self.scroll_to_chosen();
         }
     }
 
@@ -238,18 +388,16 @@ impl Launcher {
             level.taken.clear();
             return cx.notify();
         }
-        let (typed, at) = level.was.clone();
+        let was = level.was.take();
         self.copied.level = None;
-        self.write(&typed, window, cx);
-        self.answer(cx);
-        if self.typed.trim().is_empty() || matches!(at, At::Row(i) if i < self.many()) {
-            self.at = at;
+        if let Some(was) = was {
+            self.be_again(was, window, cx);
         }
-        self.scroll_to_chosen();
     }
 
     /// Those that fit the words, the last one first unless the words say more.
-    fn fitting(&self, typed: &str) -> Vec<(f32, &Entry)> {
+    /// Whether they lie by day is told as well.
+    fn fitting(&self, typed: &str) -> (Vec<(f32, &Known)>, bool) {
         let start = crate::shell::places::week_start();
         let days = words::past(typed, today(), start);
         let (rest, days) = match days {
@@ -257,16 +405,17 @@ impl Launcher {
             None => (typed.to_owned(), None),
         };
         let asked = Asked::new(&rest);
-        let within = |entry: &&Entry| {
-            days.is_none_or(|(first, last)| {
-                day(entry.at).is_some_and(|day| first <= day && day <= last)
-            })
+        let sort = self.copied.level.as_ref().and_then(|level| level.sort);
+        let sorted = |one: &&Known| sort.is_none_or(|sort| SORTS[sort].2(&one.entry));
+        let within = |one: &&Known| {
+            days.is_none_or(|(first, last)| one.day.is_some_and(|day| first <= day && day <= last))
         };
-        let fit = |entry| {
+        let fit = |one| {
             if asked.is_empty() {
-                return Some((0., entry));
+                return Some((0., one));
             }
-            let entry: &Entry = entry;
+            let one: &Known = one;
+            let entry = &one.entry;
             let mut called = kinds(entry.kind).to_vec();
             if entry.kind == Kind::Secret && !entry.head.is_empty() {
                 called.extend(kinds(Kind::Link));
@@ -274,27 +423,38 @@ impl Launcher {
             if entry.pinned {
                 called.push("pinned");
             }
+            if entry.shot {
+                called.push("screenshot");
+            }
+            if entry.far {
+                called.extend(["phone", "device"]);
+            }
             let (url, title) = entry.page.clone().unwrap_or_default();
             let own = self.title_of(entry).unwrap_or_default();
             let fits = asked.fits(&Piece {
-                text: &format!("{}\n{own}", entry.head),
+                text: &format!(
+                    "{}\n{own}\n{}",
+                    entry.head,
+                    entry.words.as_deref().unwrap_or_default()
+                ),
                 kinds: &called,
                 app: entry.app.as_ref().map_or("", |app| &app.1),
                 page: &title,
                 address: &url,
             })?;
-            Some((fits, entry))
+            Some((fits, one))
         };
         let mut found: Vec<_> = self
             .copied
             .all
             .iter()
+            .filter(sorted)
             .filter(within)
             .filter_map(fit)
             .collect();
         // Only a much better one comes before a later one.
         found.sort_by_key(|(fit, _)| *fit < 60. && !asked.is_empty());
-        found
+        (found, asked.is_empty())
     }
 
     /// What a copied link is called, if the person was there.
@@ -308,90 +468,163 @@ impl Launcher {
     }
 
     /// One of them as a row.
-    fn piece(&self, entry: &Entry) -> Found {
-        let from = entry
-            .page
-            .as_ref()
-            .map(|(url, title)| match title.is_empty() {
-                true => zephium_find::pages::address(url).unwrap_or_default(),
-                false => title.clone(),
-            })
-            .filter(|page| !page.is_empty())
-            .or_else(|| entry.app.as_ref().map(|app| app.1.clone()))
-            .unwrap_or_default();
-        let name = match entry.kind {
-            Kind::Secret => secret(entry),
-            Kind::Link => self.title_of(entry).unwrap_or_else(|| {
-                let address = entry.head.trim();
-                zephium_find::pages::address(address).unwrap_or_else(|| address.to_owned())
-            }),
-            Kind::Picture => match entry.sides {
-                Some([wide, high]) => format!("Picture, {wide} × {high}"),
-                None => "Picture".to_owned(),
-            },
-            Kind::Files => {
-                let first = file(entry.head.lines().next().unwrap_or_default());
-                match entry.many {
-                    0 | 1 => first.to_owned(),
-                    many => format!("{first} and {} more", many - 1),
-                }
-            }
-            Kind::Table => {
-                let row = entry.head.lines().find(|line| !line.trim().is_empty());
-                let cells = row.unwrap_or_default().split('\t').map(str::trim);
-                cells.collect::<Vec<_>>().join(" · ")
-            }
-            Kind::Text | Kind::Colour | Kind::Code => line(&entry.head),
-        };
-        let mut found = Found::from(&Thing::new(What::Copied(entry.id), name, 0.).detail(from));
-        found.tag = Some("Copied".into());
-        found
+    fn piece(&self, one: &Known) -> Found {
+        let mut row = one.row.clone();
+        if let Some(title) = self.title_of(&one.entry) {
+            row.name = title;
+        }
+        row
     }
 
-    pub(super) fn name_of(&self, entry: &Entry) -> String {
-        self.piece(entry).name
+    pub(super) fn name_of(&self, id: u64) -> String {
+        let one = self.copied.all.iter().find(|one| one.entry.id == id);
+        one.map(|one| self.piece(one).name).unwrap_or_default()
     }
 
     /// The rows of the list that is about them.
     pub(super) fn pieces(&mut self) {
-        let fit: Vec<u64> = {
-            let found = self.fitting(self.typed.trim());
-            found.iter().map(|(_, entry)| entry.id).collect()
-        };
-        if let Some(level) = &mut self.copied.level {
-            level.fit = fit;
-            level.many = MANY;
-        }
         self.phrases.clear();
         self.web = None;
-        self.show_pieces();
+        self.list_pieces();
         self.at = At::Row(0);
         self.by_keys = true;
-        self.scroll
-            .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+        self.copied.list.scroll_to_item(0, ScrollStrategy::Top);
     }
 
-    fn show_pieces(&mut self) {
-        let Some(level) = &self.copied.level else {
+    fn list_pieces(&mut self) {
+        let (found, by_day) = self.fitting(self.typed.trim());
+        let mut lines = Vec::with_capacity(found.len() + 8);
+        let mut last = None;
+        for (i, (_, one)) in found.iter().enumerate() {
+            let day = one.day.filter(|_| by_day);
+            if let Some(day) = day.filter(|day| last != Some(*day)) {
+                lines.push(Line::Day(words::say_day(day, today()).into()));
+                last = Some(day);
+            }
+            lines.push(Line::Row(i));
+        }
+        self.rows = found.iter().map(|(_, one)| self.piece(one)).collect();
+        if let Some(level) = &mut self.copied.level {
+            level.lines = lines;
+        }
+    }
+
+    /// The chosen one is in sight, and so is the day above the first one.
+    pub(super) fn scroll_in_copied(&self) {
+        let (At::Row(at), Some(level)) = (self.at, &self.copied.level) else {
             return;
         };
-        let shown = level.fit.iter().take(level.many);
-        self.rows = shown
-            .filter_map(|id| Some(self.piece(self.entry(*id)?)))
-            .collect();
+        let line = level.lines.iter().position(|line| *line == Line::Row(at));
+        let line = if at == 0 { Some(0) } else { line };
+        if let Some(line) = line {
+            let list = &self.copied.list;
+            let above = -list.0.borrow().base_handle.offset().y;
+            // The list begins a little above where it is seen: what is the
+            // first one there shows whole when the one before it is there too.
+            let first = Hit::height() * line as f32 <= above;
+            let line = line.saturating_sub(usize::from(first));
+            list.scroll_to_item(line, ScrollStrategy::Nearest);
+        }
     }
 
-    /// Somebody is near the last row, and there are more.
-    pub(super) fn more_pieces(&mut self) -> bool {
-        let Some(level) = &mut self.copied.level else {
-            return false;
-        };
-        if self.with.is_some() || level.fit.len() <= level.many {
-            return false;
+    /// The kinds there are any of.
+    pub(super) fn sorts(&self) -> Vec<usize> {
+        let all = &self.copied.all;
+        let there = |sort: &usize| all.iter().any(|one| SORTS[*sort].2(&one.entry));
+        (0..SORTS.len()).filter(there).collect()
+    }
+
+    pub(super) fn only_sort(&mut self, sort: Option<usize>) {
+        if let Some(level) = &mut self.copied.level {
+            level.sort = sort;
+            self.pieces();
         }
-        level.many += MANY;
-        self.show_pieces();
-        true
+    }
+
+    /// The next kind, or all of them again.
+    pub(super) fn next_sort(&mut self, on: bool) {
+        let mut all = vec![None];
+        all.extend(self.sorts().into_iter().map(Some));
+        let now = self.copied.level.as_ref().and_then(|level| level.sort);
+        let at = all.iter().position(|sort| *sort == now).unwrap_or_default();
+        let many = all.len();
+        let step = if on { 1 } else { many - 1 };
+        self.only_sort(all[(at + step) % many]);
+    }
+
+    /// The app it would be pasted to.
+    pub(super) fn target(&self) -> Option<String> {
+        let front = self.running.first()?;
+        let installed = self.computer.installed.borrow();
+        let app = installed.iter().find(|app| app.id == *front)?;
+        Some(app.name.clone())
+    }
+
+    /// All of its words, once they were read. The beginning is there already.
+    pub(super) fn whole_of(&mut self, entry: &Entry, cx: &mut Context<Self>) -> SharedString {
+        let id = entry.id;
+        let Some(level) = &mut self.copied.level else {
+            return entry.head.clone().into();
+        };
+        match &level.shown {
+            Some((shown, words)) if *shown == id => {
+                return words.clone().unwrap_or_else(|| entry.head.clone().into());
+            }
+            _ => level.shown = Some((id, None)),
+        }
+        self.copied.reading = ScrollHandle::new();
+        if !entry.is_short() && entry.kind != Kind::Secret {
+            self.read_whole(id, cx);
+        }
+        entry.head.clone().into()
+    }
+
+    fn read_whole(&self, id: u64, cx: &mut Context<Self>) {
+        let Some(clips) = Clips::of(cx) else { return };
+        let whole = clips.whole(id, cx);
+        cx.spawn(async move |this, cx| {
+            let Some(Content::Text(mut words)) = whole.await else {
+                return;
+            };
+            if let Some((cut, _)) = words.char_indices().nth(READ) {
+                words.truncate(cut);
+                words.push('…');
+            }
+            let _ = this.update(cx, |this, cx| {
+                if let Some(level) = &mut this.copied.level
+                    && let Some((shown, whole)) = &mut level.shown
+                    && *shown == id
+                {
+                    *whole = Some(words.into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Back to where it was copied: to the page, and there to the very words
+    /// if they are still there.
+    pub(super) fn back_there(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((url, _, spot)) = self.entry(id).and_then(|entry| {
+            let (url, title) = entry.page.clone()?;
+            Some((url, title, entry.spot.clone()))
+        }) else {
+            return;
+        };
+        let deed = match self.sources(|s| s.place(&url)) {
+            Some(there) if spot.is_none() => Deed::Go(there.what),
+            _ => Deed::Return { url, spot },
+        };
+        self.deed(deed, window, cx);
+    }
+
+    pub(super) fn follow(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let link = |entry: &&Entry| entry.kind == Kind::Link;
+        if let Some(entry) = self.entry(id).filter(link) {
+            let page = What::Page(entry.head.trim().to_owned());
+            self.deed(Deed::Go(page), window, cx);
+        }
     }
 
     /// A few of them below everything else that was found, or right after
@@ -401,13 +634,13 @@ impl Launcher {
         if typed.chars().count() < LETTERS {
             return;
         }
-        let found = self.fitting(typed);
-        let ordinary = |(fit, entry): &&(f32, &Entry)| *fit >= 60. && entry.kind != Kind::Secret;
+        let (found, _) = self.fitting(typed);
+        let ordinary = |(fit, one): &&(f32, &Known)| *fit >= 60. && one.entry.kind != Kind::Secret;
         let rows: Vec<_> = found
             .iter()
             .filter(ordinary)
             .take(FEW)
-            .map(|(_, entry)| self.piece(entry))
+            .map(|(_, one)| self.piece(one))
             .collect();
         let searches = matches!(
             self.rows.first().map(|row| &row.what),
@@ -512,7 +745,6 @@ impl Launcher {
                 if put {
                     this.with = None;
                     this.write("", window, cx);
-                    this.fold(cx);
                 }
                 this.said = Some((
                     put,
@@ -586,8 +818,7 @@ impl Launcher {
         let clips = Clips::of(cx)?;
         if large {
             // One is enough: the others are only seen in their rows.
-            let own = |(_, held): &(u64, u32), _: &mut Option<_>| *held != WHOLE;
-            self.copied.pictures.retain(own);
+            self.copied.hold(|_, side| side != WHOLE);
         }
         self.copied.pictures.insert((id, side), None);
         let small = clips.small(id, cx);
@@ -622,10 +853,11 @@ impl Launcher {
             secret: entry.kind == Kind::Secret,
             words,
             dressed: entry.dressed,
+            written: is_written(entry),
             link: entry.kind == Kind::Link,
             file: entry.kind == Kind::Files,
             pinned: entry.pinned,
-            page: entry.page.as_ref().map(|page| page.1.as_str()),
+            page: entry.page.is_some(),
             app: entry.app.as_ref().map(|app| app.1.as_str()),
             note: self.here.note.as_ref().map(|note| note.1.as_str()),
             ways,
@@ -667,7 +899,6 @@ impl Launcher {
         let Some(entry) = self.entry(id).cloned() else {
             return;
         };
-        let Some(clips) = Clips::of(cx) else { return };
         match doing {
             Doing::Plain => {
                 self.go_back(window, cx);
@@ -677,17 +908,8 @@ impl Launcher {
                 self.go_back(window, cx);
                 self.put(vec![id], false, false, window, cx);
             }
-            Doing::Follow => {
-                let page = What::Page(entry.head.trim().to_owned());
-                self.deed(Deed::Go(page), window, cx);
-            }
-            Doing::Page => {
-                if let Some((url, _)) = entry.page {
-                    let there = self.sources(|s| s.place(&url));
-                    let what = there.map_or(What::Page(url), |found| found.what);
-                    self.deed(Deed::Go(what), window, cx);
-                }
-            }
+            Doing::Follow => self.follow(id, window, cx),
+            Doing::Page => self.back_there(id, window, cx),
             Doing::MakeNote => self.words_of(id, Deed::Note, window, cx),
             // A task is one line; the rest of it would never be read.
             Doing::MakeTask => self.words_of(id, |words| Deed::Task(line(&words)), window, cx),
@@ -706,20 +928,8 @@ impl Launcher {
                 }
             }
             Doing::Show => {
-                let whole = clips.whole(id, cx);
                 self.go_back(window, cx);
-                cx.spawn(async move |this, cx| {
-                    let Some(Content::Text(words)) = whole.await else {
-                        return;
-                    };
-                    let _ = this.update(cx, |this, cx| {
-                        if let Some(level) = &mut this.copied.level {
-                            level.seen = Some((id, words.into()));
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
+                self.read_whole(id, cx);
             }
             Doing::Keep => {
                 self.go_back(window, cx);

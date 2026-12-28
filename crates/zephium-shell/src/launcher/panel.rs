@@ -1,8 +1,11 @@
 //! The launcher's window. It is made when the key is pressed and gone when
 //! the person is done, so a launcher nobody looks at draws nothing and holds
 //! no drawing memory. What it knows of the computer outlives it.
+//!
+//! It has one size from the first frame to the last: nothing under the eye
+//! moves because something else was found.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
@@ -11,13 +14,11 @@ use gpui::{
 };
 use gpui_component::Root;
 use zephium_system::Front;
-use zephium_ui::tokens::{motion, size as sizes, ActiveLook as _};
+use zephium_ui::tokens::{size as sizes, ActiveLook as _};
 
 use super::{Around, Asked, Computer, Launcher};
 use crate::material::Material;
 
-/// Between two steps on the way to another height.
-const FRAME: std::time::Duration = std::time::Duration::from_millis(8);
 /// How far down the free part of the screen it begins.
 const DOWN: f32 = 0.2;
 
@@ -29,9 +30,6 @@ struct State {
     around: Rc<dyn Around>,
     computer: Rc<Computer>,
     shown: RefCell<Option<Shown>>,
-    /// How high it was when it opened the last time, before anything was
-    /// typed. It mostly is the same again.
-    high: Cell<Option<Pixels>>,
     /// A run nobody should notice: it takes no keyboard and can't be seen.
     unseen: bool,
 }
@@ -41,8 +39,6 @@ struct Shown {
     launcher: WeakEntity<Launcher>,
     front: Front,
     material: Option<Material>,
-    /// Its way to another height.
-    grows: Option<gpui::Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -74,7 +70,6 @@ impl Panel {
             around,
             computer: Rc::new(computer),
             shown: RefCell::new(None),
-            high: Cell::new(None),
             unseen,
         }))
     }
@@ -166,7 +161,7 @@ impl Panel {
         let front = Front::now();
         let screen = front.screen().map(DisplayId::new);
         let this = self.clone();
-        let mut options = options(screen, self.0.high.get(), cx);
+        let mut options = options(screen, cx);
         if self.0.unseen {
             // It is never the active one, and has to be as quick as if it were.
             options.inactive_frame_interval = None;
@@ -193,7 +188,6 @@ impl Panel {
                 move |_, asked_for: &Asked, cx| match *asked_for {
                     Asked::Back => asked.close(true, cx),
                     Asked::Away => asked.close(false, cx),
-                    Asked::High(high, softly) => asked.fit(high, softly, cx),
                     Asked::Look(dark) => {
                         let shown = asked.0.shown.borrow();
                         let material = shown.as_ref().and_then(|s| s.material.as_ref());
@@ -228,7 +222,6 @@ impl Panel {
             launcher: WeakEntity::new_invalid(),
             front,
             material: None,
-            grows: None,
             _subs: Vec::new(),
         }));
         let this = self.clone();
@@ -261,39 +254,6 @@ impl Panel {
         .detach();
     }
 
-    /// Takes this height. Its first line stays where it is.
-    fn fit(&self, high: Pixels, softly: bool, cx: &mut App) {
-        if !softly {
-            self.0.high.set(Some(high));
-        }
-        let softly = softly && !zephium_ui::theme::prefers_reduced_motion(cx);
-        let this = self.clone();
-        let grows = cx.spawn(async move |cx| {
-            // Nothing of the app is held here, so the system can draw it
-            // within the same change.
-            let window = cx.update(|cx| {
-                let window = this.window()?;
-                window.update(cx, |_, window, _| Laid::of(window)).ok()
-            });
-            let Some(window) = window else { return };
-            let from = window.high(cx);
-            let took = std::time::Instant::now();
-            loop {
-                let part = took.elapsed().as_secs_f32() / motion::lead().as_secs_f32();
-                if !softly || part >= 1. {
-                    break;
-                }
-                let part = zephium_ui::motion::ease_out(part);
-                window.fit(from + (high - from) * part, cx);
-                cx.background_executor().timer(FRAME).await;
-            }
-            window.fit(high, cx);
-        });
-        if let Some(shown) = self.0.shown.borrow_mut().as_mut() {
-            shown.grows = Some(grows);
-        }
-    }
-
     /// `back` puts the person where they were. Without it they already are
     /// somewhere else.
     fn close(&self, back: bool, cx: &mut App) {
@@ -315,21 +275,17 @@ impl Panel {
     }
 }
 
-fn options(screen: Option<DisplayId>, high: Option<Pixels>, cx: &App) -> WindowOptions {
+fn options(screen: Option<DisplayId>, cx: &App) -> WindowOptions {
     let displays = cx.displays();
     let display = displays
         .into_iter()
         .find(|d| Some(d.id()) == screen)
         .or_else(|| cx.primary_display());
     let whole = size(sizes::launcher(), sizes::launcher_high());
-    let mut bounds = display.as_ref().map_or_else(
+    let bounds = display.as_ref().map_or_else(
         || Bounds::centered(None, whole, cx),
         |display| place(display.visible_bounds(), whole),
     );
-    // It lies where all of it has room, however little it shows now.
-    if let Some(high) = high {
-        bounds.size.height = high.min(bounds.size.height);
-    }
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
@@ -421,41 +377,6 @@ impl Laid {
     }
 
     #[cfg(target_os = "macos")]
-    fn high(&self, _: &mut AsyncApp) -> Pixels {
-        let window = self.window.as_ref();
-        window.map_or(Pixels::ZERO, |window| px(window.frame().size.height as f32))
-    }
-
-    /// The top stays: a window of this system is held at its bottom.
-    #[cfg(target_os = "macos")]
-    fn fit(&self, high: Pixels, _: &mut AsyncApp) {
-        let Some(window) = &self.window else { return };
-        let mut frame = window.frame();
-        let high = f64::from(f32::from(high.round()));
-        if frame.size.height == high {
-            return;
-        }
-        frame.origin.y += frame.size.height - high;
-        frame.size.height = high;
-        window.setFrame_display(frame, true);
-    }
-
-    #[cfg(target_os = "windows")]
-    fn high(&self, cx: &mut AsyncApp) -> Pixels {
-        let high = self
-            .window
-            .update(cx, |_, window, _| window.viewport_size().height);
-        high.unwrap_or_default()
-    }
-
-    #[cfg(target_os = "windows")]
-    fn fit(&self, high: Pixels, cx: &mut AsyncApp) {
-        let _ = self.window.update(cx, |_, window, _| {
-            window.resize(size(window.viewport_size().width, high.round()));
-        });
-    }
-
-    #[cfg(target_os = "macos")]
     fn show(self, unseen: bool, _: &mut AsyncApp) {
         let Some(window) = self.window else { return };
         if let Some(content) = window.contentView() {
@@ -487,7 +408,7 @@ mod tests {
     /// It stays whole on the smallest screen and beside a tall dock.
     #[test]
     fn lies_on_the_screen() {
-        let wanted = size(px(720.), px(464.));
+        let wanted = size(px(768.), px(484.));
         for (x, y, wide, high) in [
             (0., 25., 1512., 944.),
             (-1920., 0., 1920., 1080.),

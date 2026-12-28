@@ -5,7 +5,8 @@
 //! `cargo run --profile app -p zephium-shell --features measure --example launcher -- <pages> <hidden seconds> [app] [clips] [windowless]`
 //!
 //! With `clips` it is about a clipboard history as full as it gets instead,
-//! and with `windowless` that without any window.
+//! and with `windowless` that without any window. `windowless ten` copies ten
+//! large pictures instead.
 //!
 //! `app` has another window open before, as in Zephium itself. Without it the
 //! launcher is the first thing the process ever draws.
@@ -247,6 +248,10 @@ fn ready_with(pages: usize, cx: &mut gpui::App) -> launcher::Panel {
 }
 
 fn main() {
+    if zephium_system::helper::run_if_asked() {
+        return;
+    }
+    zephium_system::helper::use_helper();
     let mut asked = std::env::args().skip(1).map(|a| a.parse().unwrap_or(0));
     let (pages, rest) = (asked.next().unwrap_or(20_000), asked.next().unwrap_or(60));
     let app = std::env::args().any(|a| a == "app");

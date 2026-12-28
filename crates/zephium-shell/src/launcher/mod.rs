@@ -7,8 +7,8 @@ mod copied;
 mod draw;
 mod find;
 mod first;
+mod front;
 mod hands;
-mod high;
 mod icons;
 mod key;
 mod panel;
@@ -26,8 +26,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Pixels, RenderImage, ScrollHandle,
-    SharedString, Subscription, Task, Window,
+    App, AppContext as _, Context, Entity, EventEmitter, RenderImage, ScrollHandle, SharedString,
+    Subscription, Task, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use zephium_find::doing::Doing;
@@ -35,9 +35,9 @@ use zephium_find::everywhere::APP;
 use zephium_find::words::Reader;
 use zephium_find::{habits::Moment, Found, Named, Sources, Thing, What};
 use zephium_host::memory::Mind;
+use zephium_host::spot::Spot;
 use zephium_search::Quick;
 use zephium_system::Apps;
-use zephium_ui::parts::launcher::Tiles;
 use zephium_ui::parts::{ButtonKind, Lead};
 
 use commands::{Change, Here};
@@ -52,12 +52,14 @@ pub(crate) use key::{pretend, show};
 pub use panel::Panel;
 #[cfg(test)]
 pub(crate) use pictures::made_clips;
-pub(crate) use piece::said_days;
+pub(crate) use piece::{said_days, said_size};
 #[cfg(test)]
 pub(crate) use tests::made_panel;
 
 /// How long it says that something was done.
 const SAID: std::time::Duration = std::time::Duration::from_millis(900);
+/// The most that is offered before anything is typed.
+const LIKELY: usize = 5;
 /// How many files are remembered between two letters.
 const FILES: usize = 40;
 
@@ -124,6 +126,11 @@ pub enum Deed {
     Ask(String),
     Note(String),
     Task(String),
+    /// Back to a page, and there to where these words stood.
+    Return {
+        url: String,
+        spot: Option<Spot>,
+    },
     /// Something else than opening it.
     With(Box<Found>, Doing),
     Settings(commands::Group),
@@ -139,6 +146,7 @@ impl Deed {
         matches!(
             self,
             Self::Behind(_)
+                | Self::Return { .. }
                 | Self::Go(
                     What::Page(_)
                         | What::Site(_)
@@ -228,11 +236,19 @@ enum At {
     Answer(usize),
     /// What was just copied, and then what is likely done with it.
     Just(usize),
-    Tile(usize),
-    Place(usize),
+    /// One of what is likely wanted now.
+    Likely(usize),
     /// A task that is due.
     Due(usize),
+    Place(usize),
     Row(usize),
+}
+
+/// Where somebody was in the launcher before the list was about one thing.
+struct Was {
+    typed: String,
+    at: At,
+    rows: Vec<Found>,
 }
 
 #[derive(Debug)]
@@ -241,8 +257,6 @@ pub enum Asked {
     Back,
     /// What they asked for takes them somewhere else.
     Away,
-    /// It has another height now. Softly, unless nobody saw it yet.
-    High(Pixels, bool),
     /// It is light now, or dark.
     Look(bool),
 }
@@ -253,6 +267,8 @@ pub struct Launcher {
     input: Entity<InputState>,
     /// The words the rows are for.
     typed: String,
+    /// The words before the last letter, while the list goes on from them.
+    before: String,
     rows: Vec<Found>,
     /// Phrases that came for these words, below everything else.
     phrases: Vec<Found>,
@@ -261,7 +277,7 @@ pub struct Launcher {
     at: At,
     by_keys: bool,
     scroll: ScrollHandle,
-    tiles: Vec<Found>,
+    likely: Vec<Found>,
     places: Vec<Found>,
     waits: Vec<Question>,
     /// Since when the question is on screen.
@@ -284,13 +300,17 @@ pub struct Launcher {
     /// The words files are being looked for with, and the ones to go on with.
     looks_for: Option<(String, Option<String>)>,
     coming: Option<Task<()>>,
+    /// Runs until the words rest. The chosen page is shown only then, so that
+    /// nobody sees it come and go while they type.
+    rests: Option<Task<()>>,
     /// Looks how something stands that was just asked for.
     settles: Option<Task<()>>,
     /// Something on its way, and what is said about it.
     doing: Option<Task<()>>,
     said: Option<(bool, SharedString)>,
+    /// What is in front, as it is said to who listens to the screen.
+    front: SharedString,
     icons: icons::Icons,
-    high: high::High,
     dark: bool,
     /// Whether the list may still change by itself: nothing was typed since
     /// it opened without knowing anything.
@@ -323,13 +343,14 @@ impl Launcher {
             around,
             input,
             typed: String::new(),
+            before: String::new(),
             rows: Vec::new(),
             phrases: Vec::new(),
             web: None,
             at: At::Nowhere,
             by_keys: true,
             scroll: ScrollHandle::new(),
-            tiles: Vec::new(),
+            likely: Vec::new(),
             places: Vec::new(),
             waits: Vec::new(),
             asked: cx.background_executor().now(),
@@ -347,10 +368,11 @@ impl Launcher {
             looks_for: None,
             coming: None,
             doing: None,
+            rests: None,
             settles: None,
             said: None,
+            front: SharedString::default(),
             icons,
-            high: high::High::default(),
             dark: zephium_ui::tokens::ActiveLook::look(&**cx).is_dark(),
             knew: false,
             _subs: subs,
@@ -374,7 +396,7 @@ impl Launcher {
 
     /// It is closed: only the first icons are kept for the next time.
     fn leave(&mut self) {
-        let first: Vec<_> = self.tiles.iter().map(|tile| tile.what.clone()).collect();
+        let first: Vec<_> = self.likely.iter().map(|one| one.what.clone()).collect();
         let kept = self.icons_of(&first);
         self.computer.icons.replace(kept);
     }
@@ -393,6 +415,26 @@ impl Launcher {
                 input.set_value(words.to_owned(), window, cx);
             }
         });
+    }
+
+    fn was(&self) -> Was {
+        Was {
+            typed: self.typed.clone(),
+            at: self.at,
+            rows: self.rows.clone(),
+        }
+    }
+
+    /// The words, the rows and the place among them are what they were.
+    fn be_again(&mut self, was: Was, window: &mut Window, cx: &mut Context<Self>) {
+        self.write(&was.typed, window, cx);
+        self.rows = was.rows;
+        self.before = was.typed.trim().to_lowercase();
+        self.answer(cx);
+        if self.typed.trim().is_empty() || matches!(was.at, At::Row(i) if i < self.many()) {
+            self.at = was.at;
+        }
+        self.scroll_to_chosen();
     }
 
     /// The list for the words as they are.
@@ -436,18 +478,28 @@ impl Launcher {
     fn offer(&mut self, cx: &mut Context<Self>) {
         self.rows.clear();
         self.phrases.clear();
+        self.before.clear();
         self.web = None;
         self.stop_looking();
         self.waits = self.around.waits(cx);
         self.asked = cx.background_executor().now();
         self.due = self.around.due(cx);
+        self.places = self.around.places(cx);
+        self.places
+            .truncate(zephium_ui::parts::field::under::Glances::MANY);
+        let shown: HashSet<_> = self.places.iter().filter_map(|p| p.key.clone()).collect();
         // The app they came from is where they are already.
         let front = self.running.first().map(|id| format!("app:{id}"));
-        let mut tiles = self.sources(|s| s.likely(Tiles::MANY + 1));
-        tiles.retain(|t| t.key != front);
-        if tiles.len() < Tiles::MANY {
+        let new = |key: &Option<String>| {
+            *key != front && key.as_ref().is_none_or(|key| !shown.contains(key))
+        };
+        let many = self.free_rows().saturating_sub(self.dues_shown());
+        let many = many.min(LIKELY);
+        let mut likely = self.sources(|s| s.likely(many + shown.len() + 1));
+        likely.retain(|one| new(&one.key));
+        if likely.len() < many {
             // Until habits are known: what runs, then what was used last.
-            let there: HashSet<_> = tiles.iter().filter_map(|t| t.key.clone()).collect();
+            let there: HashSet<_> = likely.iter().filter_map(|t| t.key.clone()).collect();
             let installed = self.computer.installed.borrow().clone();
             let named = self.computer.named.borrow().clone();
             let mut used: Vec<_> = installed
@@ -463,20 +515,14 @@ impl Launcher {
                     let thing = named.at(&key).filter(|_| !there.contains(&key))?;
                     Some(Found::from(thing))
                 });
-            tiles.extend(more.take(Tiles::MANY));
+            likely.extend(more.take(many));
         }
-        tiles.truncate(Tiles::MANY);
-        let shown: HashSet<_> = tiles.iter().filter_map(|t| t.key.clone()).collect();
-        self.places = self.around.places(cx);
-        self.places
-            .retain(|p| p.key.as_ref().is_none_or(|key| !shown.contains(key)));
-        self.places
-            .truncate(zephium_ui::parts::field::under::Glances::MANY);
-        self.tiles = tiles;
-        self.knew = !self.tiles.is_empty();
+        likely.truncate(many);
+        self.likely = likely;
+        self.knew = !self.likely.is_empty();
         // Never on an answer: a yes is only given by who went to it.
-        self.at = if !self.tiles.is_empty() {
-            At::Tile(0)
+        self.at = if !self.likely.is_empty() {
+            At::Likely(0)
         } else if !self.places.is_empty() {
             At::Place(0)
         } else {
@@ -515,7 +561,6 @@ impl Launcher {
             return;
         }
         self.typed = typed;
-        self.high.wait();
         // What was said is read, and it doesn't close while someone writes.
         if self.said.take().is_some() {
             self.doing = None;
@@ -537,15 +582,8 @@ impl Launcher {
             && self.said.as_ref().is_some_and(|said| said.0)
     }
 
-    /// How many due tasks there is room for below the rest.
     fn dues_shown(&self) -> usize {
-        let most = match (self.waits.is_empty(), self.copied.just.is_none()) {
-            (true, true) => 3,
-            (true, false) => 2,
-            (false, true) => 1,
-            (false, false) => 0,
-        };
-        self.due.len().min(most)
+        self.due.len().min(if self.free_rows() > 4 { 2 } else { 1 })
     }
 
     fn many(&self) -> usize {
@@ -556,7 +594,7 @@ impl Launcher {
     fn chosen(&self) -> Option<&Found> {
         match self.at {
             At::Row(i) => self.row(i),
-            At::Tile(i) => self.tiles.get(i),
+            At::Likely(i) => self.likely.get(i),
             At::Place(i) => self.places.get(i),
             At::Due(i) => self.due.get(i),
             At::Answer(_) | At::Just(_) | At::Nowhere => None,
@@ -643,11 +681,9 @@ impl Launcher {
             let there = this.update_in(cx, |this, window, cx| {
                 this.said = Some((kept, if kept { done } else { failed.into() }));
                 if kept && kept_words {
+                    // The list stays as it was for this last moment.
                     this.write("", window, cx);
-                    this.rows.clear();
-                    this.phrases.clear();
                     this.at = At::Nowhere;
-                    this.fold(cx);
                 }
                 cx.notify();
             });
