@@ -987,7 +987,7 @@ impl MainThread {
         };
         let native = document
             .as_ref()
-            .map(|f| zephium_engine::Document::new(f.file.clone(), f.len));
+            .map(|f| zephium_engine::Document::new(f.file.clone(), f.len, &f.path));
         let native_url = native.as_ref().map(|d| d.url().to_owned());
         let Some(item) = self.core.open_with_document(id, url, viewport, native) else {
             return false;

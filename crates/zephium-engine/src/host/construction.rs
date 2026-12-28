@@ -1447,10 +1447,7 @@ impl EngineHost {
                             }
                         };
                     if local_pdf {
-                        crate::platform::imp::document::install(
-                            &configuration,
-                            event_permit.clone(),
-                        );
+                        crate::platform::imp::document::install(&configuration);
                     } else if crate::store_allows_extensions(partition) {
                         self.webext.attach_check(profile, &store, &configuration)?;
                     } else {
@@ -3532,15 +3529,21 @@ impl EngineHost {
             self.webext
                 .await_extensions(partition, &view, &event_permit);
         }
+        // A document is opened by the request that may read it, never from a
+        // kept session.
         #[cfg(target_os = "macos")]
-        let restored = self.restore_discarded_state(
-            id.get(),
-            partition,
-            url,
-            &view,
-            &event_permit,
-            &navigation,
-        );
+        let restored = (!local_pdf)
+            .then(|| {
+                self.restore_discarded_state(
+                    id.get(),
+                    partition,
+                    url,
+                    &view,
+                    &event_permit,
+                    &navigation,
+                )
+            })
+            .flatten();
         #[cfg(not(target_os = "macos"))]
         let restored: Option<bool> = None;
         #[cfg(any(windows, target_os = "macos"))]

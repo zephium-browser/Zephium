@@ -222,6 +222,10 @@ outcome implies a committed document or completed download. The application keep
 an uncommitted cancelled controller hidden/reusable so pending native download
 save sheets retain their owner. See Apple's [policy-interruption constant](https://developer.apple.com/documentation/webkit/webkiterrorframeloadinterruptedbypolicychange).
 
+`load_url` with a `file:` address on macOS uses
+`loadFileURL:allowingReadAccessToURL:` with the file itself as the read access,
+under the same navigation identity as a request.
+
 ### Native links and context-menu downloads
 
 The native new-window hook carries user-activation evidence and foreground intent.

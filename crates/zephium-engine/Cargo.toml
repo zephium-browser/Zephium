@@ -215,8 +215,6 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "WKNavigationDelegate",
     "WKSecurityOrigin",
     "WKUIDelegate",
-    "WKURLSchemeHandler",
-    "WKURLSchemeTask",
     "WKWindowFeatures",
     "WKPreferences",
     "WKFrameInfo",

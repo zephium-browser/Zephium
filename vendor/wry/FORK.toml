@@ -89,6 +89,10 @@ paths = ["src/lib.rs", "src/wkwebview/mod.rs", "src/wkwebview/download.rs", "src
 name = "bounded opt-in native WebKit file-drop fallback"
 paths = ["src/wkwebview/drag_drop.rs"]
 
+[[patch_sets]]
+name = "a file address is loaded with that one file as its read access"
+paths = ["src/wkwebview/mod.rs"]
+
 [release_gates]
 standalone_fmt = "cargo fmt --manifest-path vendor/wry/Cargo.toml -- --check"
 standalone_check = "cargo check --manifest-path vendor/wry/Cargo.toml --locked --all-targets"

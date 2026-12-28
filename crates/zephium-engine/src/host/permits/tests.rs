@@ -219,13 +219,26 @@ fn extension_frame_requires_granted_extension_document_and_live_view() {
 #[test]
 fn documents_require_the_exact_live_view_and_target() {
     let token = Arc::new(AtomicBool::new(true));
-    let make = || crate::Document::new(Arc::new(tempfile::tempfile().unwrap()), 12);
+    let folder = tempfile::tempdir().unwrap();
+    let make = |name: &str| {
+        let file = Arc::new(tempfile::tempfile().unwrap());
+        crate::Document::new(file, 12, &folder.path().join(name))
+    };
     let mut first = EventPermit::bound(&token);
     let mut second = EventPermit::bound(&token);
-    let doc = make();
+    let doc = make("Über [1] #2 %20?.pdf");
     first.document = Some(doc.clone());
-    second.document = Some(make());
+    let other = make("Other.pdf");
+    second.document = Some(other.clone());
     assert!(crate::document::observed(doc.url()));
+    // What the navigation tracker reads back is the address as it was made.
+    assert_eq!(url::Url::parse(doc.url()).unwrap().as_str(), doc.url());
+    // An address is a page's only while a viewer is showing that file.
+    let gone = make("Gone.pdf").url().to_owned();
+    #[cfg(target_os = "macos")]
+    assert!(!crate::document::observed(&gone));
+    assert!(!first.allows_navigation(&gone));
+    assert!(!first.allows_navigation(other.url()));
     assert!(first.allows_navigation(doc.url()));
     assert!(!second.allows_navigation(doc.url()));
     assert!(!first.allows_navigation(&format!("{}?other", doc.url())));

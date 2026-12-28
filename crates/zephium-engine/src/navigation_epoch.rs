@@ -814,6 +814,7 @@ fn same_document_origin(current: &str, observed: &str) -> bool {
         return current.as_str() == observed.as_str();
     }
     current.scheme() == observed.scheme()
+        && (current.scheme() != "file" || current.path() == observed.path())
         && current.host() == observed.host()
         && current.port_or_known_default() == observed.port_or_known_default()
 }
