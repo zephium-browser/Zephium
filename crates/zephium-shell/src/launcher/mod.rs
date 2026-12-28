@@ -71,6 +71,8 @@ pub use tasks::summary;
 
 /// How long it says that something was done.
 const SAID: std::time::Duration = std::time::Duration::from_millis(900);
+/// And for how long while it stays open.
+const TOLD: std::time::Duration = std::time::Duration::from_millis(2400);
 /// The most that is offered before anything is typed.
 const LIKELY: usize = 5;
 /// How many files are remembered between two letters.
@@ -394,6 +396,8 @@ pub struct Launcher {
     /// Something on its way, and what is said about it.
     doing: Option<Task<()>>,
     said: Option<(bool, SharedString)>,
+    /// Until what was done needs no more words.
+    saying: Option<Task<()>>,
     /// What is in front, as it is said to who listens to the screen.
     front: SharedString,
     announcer: Announcer,
@@ -472,6 +476,7 @@ impl Launcher {
             rests: None,
             settles: None,
             said: None,
+            saying: None,
             front: SharedString::default(),
             announcer: Announcer::default(),
             icons,
@@ -759,17 +764,17 @@ impl Launcher {
         self.works = works;
     }
 
-    fn dues_shown(&self) -> usize {
-        self.due.len().min(if self.free_rows() > 4 { 2 } else { 1 })
-    }
-
-    fn many(&self) -> usize {
     /// How many are due today and not ticked.
     fn due_today(&self) -> usize {
         let open = |row: &&Found| !matches!(row.what, What::Task(id) if self.is_ticked(id));
         self.due.iter().filter(open).count()
     }
 
+    fn dues_shown(&self) -> usize {
+        self.due.len().min(if self.free_rows() > 4 { 2 } else { 1 })
+    }
+
+    fn many(&self) -> usize {
         self.rows.len() + self.under.len() + self.phrases.len()
     }
 
@@ -888,7 +893,11 @@ impl Launcher {
                     if kept {
                         this.go_back(window, cx);
                     }
-                    this.said = Some((kept, if kept { done } else { failed.into() }));
+                    if kept {
+                        this.tell(done.to_string(), cx);
+                    } else {
+                        this.said = Some((false, failed.into()));
+                    }
                     this.know_again(cx);
                     cx.notify();
                     return true;

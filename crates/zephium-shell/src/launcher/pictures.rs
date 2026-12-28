@@ -337,10 +337,16 @@ fn own() -> anyhow::Result<()> {
         shots.press("cmd-t")?;
         shots.take("b-none")?;
 
+        // A program, our own place and files with the same name.
+        let mut shots = stage(false, false)?;
+        for words in ["notes", "tasks", "clipboard", "calendar"] {
+            shots.words(words)?;
+            shots.take(&format!("f-{words}"))?;
+        }
+
         let mut shots = stage(false, false)?;
         shots.words("notes")?;
         shots.take("c-found")?;
-        shots.press("down")?;
         shots.press("down")?;
         shots.press("enter")?;
         shots.take("c-notes")?;

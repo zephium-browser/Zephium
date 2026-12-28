@@ -552,9 +552,21 @@ impl Launcher {
         })
     }
 
-    /// Says something for as long as nobody types.
+    /// Says for a moment what was done.
     pub(super) fn tell(&mut self, words: String, cx: &mut Context<Self>) {
-        self.said = Some((true, words.into()));
+        let words = SharedString::from(words);
+        self.announcer.say(&words);
+        self.said = Some((true, words));
+        self.saying = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(super::TOLD).await;
+            let _ = this.update(cx, |this, cx| {
+                // What couldn't be done stays until they go on.
+                if this.said.as_ref().is_some_and(|said| said.0) {
+                    this.said = None;
+                    cx.notify();
+                }
+            });
+        }));
         cx.notify();
     }
 

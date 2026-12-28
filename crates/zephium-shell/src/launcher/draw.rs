@@ -232,22 +232,21 @@ impl Launcher {
             Some(f) => rest(&self.typed, &f.name),
             None => String::new(),
         };
-        // What was just kept is said where it was written.
-        let said = self.said.clone().filter(|_| self.typed.is_empty());
-        let sign = match &said {
-            Some((true, _)) => Sign::Tick,
-            Some((false, _)) => Sign::Warning,
-            None => Sign::Search,
-        };
-        let mark = Glyph::new(sign)
-            .size(size::icon_l())
-            .color(if said.is_some() {
-                look.ink.primary
-            } else {
-                look.ink.secondary
-            });
-        let said_so = said.is_some();
-        let hint = said.map_or_else(|| self.hint(), |(_, words)| words);
+        // Before it closes there is nothing left to type.
+        let last = self.said.clone().filter(|_| self.is_done());
+        let mark = Glyph::new(if last.is_some() {
+            Sign::Tick
+        } else {
+            Sign::Search
+        })
+        .size(size::icon_l())
+        .color(if last.is_some() {
+            look.ink.primary
+        } else {
+            look.ink.secondary
+        });
+        let last_words = last.is_some();
+        let hint = last.map_or_else(|| self.hint(), |(_, words)| words);
         let chip = about.map(|of| Chip {
             mark: self.mark(&of, size::icon_m(), cx),
             name: of.name.into(),
@@ -285,7 +284,7 @@ impl Launcher {
         Line::new(self.input.clone(), mark)
             .words(self.typed.clone(), rest)
             .hint(hint)
-            .says(said_so)
+            .says(last_words)
             .about(chip)
             .end(self.choices_of_kind(cx))
     }
@@ -597,9 +596,11 @@ impl Launcher {
             .set_offset(gpui::point(offset.x, -y.max(Pixels::ZERO)));
     }
 
+    /// What was done or couldn't be, at the end of the foot. The line is only
+    /// for what is typed.
     pub(super) fn told(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let look = cx.look();
-        let (done, words) = self.said.clone().filter(|_| !self.typed.is_empty())?;
+        let (done, words) = self.said.clone()?;
         let sign = if done { Sign::Tick } else { Sign::Warning };
         Some(
             div()
@@ -680,11 +681,15 @@ impl Launcher {
                 keys: keys("⌘N", "Ctrl N"),
                 press: self.press(cx, |this, window, cx| this.begin_note("", window, cx)),
             };
-            let tasks = Do {
             // Those that don't stand above are counted where all of them are.
             let due = self.due_today();
+            let tasks = Do {
                 id: "do-tasks",
-                name: "Tasks".into(),
+                name: if due > self.dues_shown() {
+                    format!("Tasks · {due} today").into()
+                } else {
+                    "Tasks".into()
+                },
                 sign: Sign::Task,
                 keys: keys("⌘T", "Ctrl T"),
                 press: self.press(cx, |this, window, cx| this.open_tasks(window, cx)),

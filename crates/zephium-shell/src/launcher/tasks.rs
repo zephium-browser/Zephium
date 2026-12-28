@@ -6,20 +6,20 @@ use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, uniform_list, AnyElement, Context, InteractiveElement as _, IntoElement as _, Keystroke,
-    ParentElement as _, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    UniformListScrollHandle, Window,
+    div, uniform_list, Animation, AnimationExt as _, AnyElement, Context, InteractiveElement as _,
+    IntoElement as _, Keystroke, ParentElement as _, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window,
 };
 use zephium_core::product::{
     ResourceId, Task as Todo, TaskChange, TaskState as State, TaskSummary,
 };
 use zephium_core::tasks::Date;
 use zephium_find::{Found, Named, Sources, Thing, What};
-use zephium_ui::parts::field::under::pad;
+use zephium_ui::parts::field::under::{corner, pad};
 use zephium_ui::parts::launcher::{act, foot, Deed as Do, Kept as Row, KeptDay};
 use zephium_ui::parts::{StandButton, Typed as _};
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{space, text, ActiveLook as _};
+use zephium_ui::tokens::{motion, space, text, ActiveLook as _};
 
 use super::draw::keys;
 use super::{today, At, Deed, Launcher, Was};
@@ -56,7 +56,19 @@ pub(super) struct Tasks {
     level: Option<Level>,
     ticks: HashMap<ResourceId, Tick>,
     pub list: UniformListScrollHandle,
+    /// The one that was just written.
+    fresh: Option<Fresh>,
 }
+
+struct Fresh {
+    id: ResourceId,
+    /// Its mark is on its way out.
+    fades: bool,
+    _until: gpui::Task<()>,
+}
+
+/// For how long a new one is marked.
+const FRESH: std::time::Duration = std::time::Duration::from_millis(1800);
 
 impl Tasks {
     pub fn is_open(&self) -> bool {
@@ -326,7 +338,6 @@ impl Launcher {
         let Some(task) = super::task_of(&words, today(), None) else {
             return;
         };
-        let when = understood(&words::read(&words, today()), "Today", today());
         let new = summary(&task);
         let kept = self.around.add_task(task, cx);
         self.write("", window, cx);
@@ -338,7 +349,6 @@ impl Launcher {
                 if kept {
                     this.stale = true;
                     this.added(new, cx);
-                    this.tell(format!("Added: {}", super::in_words(&when)), cx);
                 } else {
                     // The words are there again to try once more.
                     if this.typed.is_empty() && this.tasks.is_open() {
@@ -352,10 +362,26 @@ impl Launcher {
         .detach();
     }
 
-    /// It is there at once, and in sight. Nothing is chosen: Return pressed
-    /// twice never ticks what was only just written.
+    /// It is there at once, in sight and marked for a moment. Nothing is
+    /// chosen: Return pressed twice never ticks what was only just written.
     fn added(&mut self, new: TaskSummary, cx: &mut Context<Self>) {
         let what = What::Task(new.id);
+        self.tasks.fresh = Some(Fresh {
+            id: new.id,
+            fades: false,
+            _until: cx.spawn(async move |this, cx| {
+                for (time, fades) in [(FRESH, true), (motion::close(), false)] {
+                    cx.background_executor().timer(time).await;
+                    let _ = this.update(cx, |this, cx| {
+                        match &mut this.tasks.fresh {
+                            Some(fresh) if fades => fresh.fades = true,
+                            fresh => *fresh = None,
+                        }
+                        cx.notify();
+                    });
+                }
+            }),
+        });
         let Some(level) = &mut self.tasks.level else {
             return;
         };
@@ -365,12 +391,21 @@ impl Launcher {
         }
         let (at, chosen) = (self.at, self.chosen().map(|row| row.what.clone()));
         self.list_tasks();
+        if let Some(row) = self.rows.iter().find(|row| row.what == what) {
+            let said = format!("Added: {}, {}", row.name, row.detail);
+            self.announcer.say(&said);
+        }
         let find = |what: &What| self.rows.iter().position(|row| row.what == *what);
         let there = find(&what);
         let still = chosen.as_ref().and_then(find).map(At::Row);
-        if let Some(there) = there {
-            self.at = At::Row(there);
-            self.scroll_in_tasks();
+        // Where it is in sight already, nothing moves.
+        let line = there.and_then(|there| {
+            let lines = &self.tasks.level.as_ref()?.lines;
+            lines.iter().position(|line| *line == Line::Row(there))
+        });
+        if let Some(line) = line {
+            let list = &self.tasks.list;
+            list.scroll_to_item(line, ScrollStrategy::Nearest);
         }
         self.at = still.unwrap_or(match at {
             At::Row(_) => At::Row(0),
@@ -514,13 +549,13 @@ impl Launcher {
                 )
             }
             _ => {
-                let said = div()
-                    .step(text::small())
-                    .figures()
-                    .text_color(cx.look().ink.secondary)
-                    .child(found.detail.clone());
+                let weight = match &found.what {
+                    What::NewTask(words) => words::read(words, today()).priority,
+                    _ => Default::default(),
+                };
+                let said = say_known(weight, found.detail.clone(), false, cx);
                 let mark = self.mark(&found, zephium_ui::tokens::size::control_s(), cx);
-                (mark, Some(said.into_any_element()), false)
+                (mark, said.map(gpui::IntoElement::into_any_element), false)
             }
         };
         let end = div()
@@ -540,9 +575,29 @@ impl Launcher {
         });
         let over_it = cx.weak_entity();
         let name = self.rows[i].name.clone();
+        let fresh = self.tasks.fresh.as_ref();
+        let fresh = fresh.filter(|fresh| !chosen && self.rows[i].what == What::Task(fresh.id));
+        let still = self.still;
+        let fresh = fresh.map(|fresh| {
+            let ground = div()
+                .absolute()
+                .inset_0()
+                .rounded(corner())
+                .bg(cx.look().fill.quiet);
+            if fresh.fades && !still {
+                let out = Animation::new(motion::close());
+                ground
+                    .with_animation("fresh-out", out, |el, t| el.opacity(1. - t))
+                    .into_any_element()
+            } else {
+                ground.into_any_element()
+            }
+        });
         Some(
             div()
+                .relative()
                 .w_full()
+                .children(fresh)
                 .child(Row {
                     id: ("task", i).into(),
                     name: name.into(),

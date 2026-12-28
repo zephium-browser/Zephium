@@ -347,6 +347,12 @@ fn a_task_is_added_once_and_stays_open() -> anyhow::Result<()> {
     shots.cx.run_until_parked();
     shots.cx.update(|cx| shots.made.refresh(cx));
     assert_eq!(open(&shots), before + 1);
+    // The line is free for the next one, with no words of ours in it.
+    let this = shots.launcher.clone();
+    shots.cx.update(|cx| {
+        let this = this.read(cx);
+        assert!(this.typed.is_empty() && this.said.is_none());
+    });
     Ok(())
 }
 
