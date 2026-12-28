@@ -163,9 +163,9 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_FAILED, COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP,
-    COREWEBVIEW2_PDF_TOOLBAR_ITEMS_PRINT, COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE,
-    COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE_AS, COREWEBVIEW2_PROCESS_FAILED_KIND,
-    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PDF_TOOLBAR_ITEMS, COREWEBVIEW2_PDF_TOOLBAR_ITEMS_PRINT,
+    COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE, COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE_AS,
+    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
@@ -452,11 +452,17 @@ fn configure_with_credential_denied(
         // Native modal dialogs are likewise disabled until browser chrome has
         // an origin-labelled, rate-limited dialog broker.
         settings.SetAreDefaultScriptDialogsEnabled(false)?;
-        settings7.SetHiddenPdfToolbarItems(
-            COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE
-                | COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE_AS
-                | COREWEBVIEW2_PDF_TOOLBAR_ITEMS_PRINT,
-        )?;
+        let required = COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE
+            | COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE_AS
+            | COREWEBVIEW2_PDF_TOOLBAR_ITEMS_PRINT;
+        settings7.SetHiddenPdfToolbarItems(required)?;
+        let mut hidden = COREWEBVIEW2_PDF_TOOLBAR_ITEMS::default();
+        settings7.HiddenPdfToolbarItems(&mut hidden)?;
+        if !hidden.contains(required) {
+            return Err(windows_core::Error::from_hresult(
+                windows::Win32::Foundation::E_ACCESSDENIED,
+            ));
+        }
     }
 
     // Wry's navigation callback covers top-level navigations. WebView2 has a
