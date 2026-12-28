@@ -23,7 +23,7 @@ mod row;
 mod write;
 
 pub(crate) use list::said;
-pub(crate) use note::{piece, Desk, Keeps, Known, Note, Offer};
+pub(crate) use note::{piece, Desk, Keeps, Known, Note, Offer, Written};
 pub use note::{Kept, Unsaved};
 pub(crate) use row::{note_width, Draws};
 
@@ -37,6 +37,7 @@ pub(super) struct Books {
     trash: bool,
     mentions: Option<String>,
     pub(super) watching: Option<gpui::Task<()>>,
+    hears: Option<gpui::Subscription>,
     next: Option<String>,
     search: String,
     loaded: bool,
@@ -267,7 +268,22 @@ impl Desk for Shell {
 }
 
 impl Shell {
+    /// Something else here kept a note. The next drawing reads again what is
+    /// old by that.
+    fn note_written(&mut self, cx: &mut Context<Self>) {
+        let note = &cx.global::<Written>().0;
+        let b = &mut self.places.books;
+        let listed = b.items.iter().find(|item| item.id == note.id);
+        let whole = !b.trash && b.mentions.is_none();
+        let old = listed.map_or(whole, |item| item.revision != note.revision);
+        if old || b.note.is_older(note) {
+            b.loaded = false;
+            cx.notify();
+        }
+    }
+
     fn watch_notes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.places.books.hears = Some(cx.observe_global::<Written>(Self::note_written));
         let scope = self.store.scope().0;
         let profile = scope.profile;
         self.places.books.watching = Some(cx.spawn_in(w, async move |weak, cx| {
@@ -1453,6 +1469,49 @@ mod tests {
                 "# Proof\n\ntwo"
             );
             Ok(())
+        })
+    }
+
+    /// Our own writing doesn't count as a change of the folder, so whoever has
+    /// the note open too has to be told.
+    #[test]
+    fn a_note_written_in_somewhere_else_is_read_again() -> anyhow::Result<()> {
+        use crate::shell::bench;
+        let body = |s: &Shell| {
+            let doc = s.places.books.note.doc.as_ref();
+            doc.map(|d| d.body.to_string()).unwrap_or_default()
+        };
+        bench::run(|b| {
+            b.update(|s, w, cx| {
+                s.show_panel(Some(Panel::Notes), cx);
+                s.read_note(command("# Boat\n\nrope".into()), w, cx);
+            })?;
+            b.settle(
+                |s| s.places.books.note.error.is_none(),
+                |s| s.places.books.note.doc.is_some() && s.places.books.loaded,
+            )?;
+            // As the launcher keeps it.
+            let kept = b.update(|s, _, _| {
+                let known = &s.places.books.note.doc.as_ref().unwrap().summary;
+                s.store.link.book(Book::Call(Call::Write {
+                    request_id: ResourceId::generate().to_string(),
+                    id: known.id.clone(),
+                    base_revision: known.revision.clone(),
+                    markdown: "# Boat\n\nrope and oars".into(),
+                    settle: true,
+                }))
+            })?;
+            let kept = std::rc::Rc::new(std::cell::RefCell::new(Some(kept)));
+            b.update(move |_, _, cx| {
+                cx.spawn(async move |_, cx| {
+                    let kept = kept.borrow_mut().take().unwrap();
+                    if let Ok(Reply::Applied { summary, .. }) = kept.await {
+                        cx.update(|cx| cx.set_global(Written(summary)));
+                    }
+                })
+                .detach()
+            })?;
+            b.settle(|_| true, |s| body(s).ends_with("rope and oars"))
         })
     }
 

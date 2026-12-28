@@ -49,6 +49,7 @@ use zephium_search::Quick;
 use zephium_system::Apps;
 use zephium_ui::parts::{Announcer, ButtonKind, Lead};
 
+use crate::shell::places::books::Written;
 use commands::{Change, Here};
 
 pub use crate::shell::over::{
@@ -463,6 +464,7 @@ impl Launcher {
             let _ = this.update(cx, |this, cx| this.heard(cx));
         };
         subs.extend(around.hear(Box::new(news), cx));
+        subs.push(cx.observe_global_in::<Written>(window, Self::note_written));
         Self {
             here: around.here(cx),
             around,

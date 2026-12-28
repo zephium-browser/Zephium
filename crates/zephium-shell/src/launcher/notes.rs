@@ -21,7 +21,9 @@ use zephium_ui::parts::Lead;
 use zephium_ui::tokens::space;
 
 use super::{At, Deed, Kept, Launcher, Was};
-use crate::shell::places::books::{piece, said, Desk, Draws as _, Keeps as _, Known, Note, Offer};
+use crate::shell::places::books::{
+    piece, said, Desk, Draws as _, Keeps as _, Known, Note, Offer, Written,
+};
 use crate::shell::places::TaskState;
 
 /// Whoever comes back so soon goes on where they wrote.
@@ -356,8 +358,9 @@ impl Launcher {
             });
             // It is kept as well when the launcher is gone before.
             let (computer, done) = (self.computer.clone(), kept.clone());
-            cx.spawn(async move |_, _| {
-                if done.clone().await.is_some() {
+            cx.spawn(async move |_, cx| {
+                if let Some(note) = done.clone().await {
+                    cx.update(|cx| cx.set_global(Written(note)));
                     let mut owed = computer.owed.borrow_mut();
                     owed.retain(|one| !one.kept.ptr_eq(&done));
                 }
@@ -395,17 +398,37 @@ impl Launcher {
             };
             self.wait_for(answer.boxed().shared(), id.is_none(), cx);
         }
-        let Some(id) = id else { return };
+        if let Some(id) = id {
+            self.read_anew(id, left.kept, window, cx);
+        }
+    }
+
+    /// The note was written in somewhere else.
+    pub(super) fn note_written(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let note = &cx.global::<Written>().0;
+        let older = self.notes.note.is_older(note) && !self.notes.note.owes();
+        if let Some(id) = ResourceId::parse(&note.id).filter(|_| older) {
+            self.read_anew(id, None, window, cx);
+        }
+    }
+
+    fn read_anew(
+        &mut self,
+        id: ResourceId,
+        after: Option<Shared<BoxFuture<'static, Option<NoteSummary>>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let around = self.around.clone();
         self.notes.opening = Some(cx.spawn_in(window, async move |this, cx| {
-            if let Some(kept) = left.kept {
+            if let Some(kept) = after {
                 kept.await;
             }
             let Ok(NoteResponse::Record { record }) = around.book(get(id)).await else {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.notes.note.renew(record) {
+                if this.notes.note.renew(record, cx) {
                     if this.notes.is_wide() {
                         this.go_on_at_caret(window, cx);
                     }

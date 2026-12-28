@@ -23,6 +23,11 @@ pub(crate) struct Note {
 
 pub type Kept = BoxFuture<'static, Result<Reply, p::Error>>;
 
+/// A note that was just kept. Whoever has it open too shows the new words.
+pub(crate) struct Written(pub NoteSummary);
+
+impl gpui::Global for Written {}
+
 /// What the person wrote and nothing has kept yet.
 pub struct Unsaved {
     pub previous: BoxFuture<'static, Option<NoteSummary>>,
@@ -289,6 +294,12 @@ impl Note {
     }
 
     /// Whether the last words are not kept yet.
+    /// Whether it is this one, as it was before.
+    pub(crate) fn is_older(&self, than: &NoteSummary) -> bool {
+        let d = self.doc.as_ref().map(|d| &d.summary);
+        d.is_some_and(|d| d.id == than.id && d.revision != than.revision)
+    }
+
     pub(crate) fn owes(&self) -> bool {
         self.saving.is_some() || self.doc.as_ref().is_some_and(|d| d.dirty)
     }
@@ -383,7 +394,7 @@ impl Note {
 
     /// The same note as it is now. Whether it had changed; what is written
     /// here and not kept yet is never replaced by it.
-    pub(crate) fn renew(&mut self, record: NoteRecord) -> bool {
+    pub(crate) fn renew(&mut self, record: NoteRecord, cx: &gpui::App) -> bool {
         let owes = self.owes();
         let Some(d) = &mut self.doc else { return false };
         if owes || d.summary.id != record.summary.id {
@@ -393,7 +404,9 @@ impl Note {
             d.summary = record.summary;
             return false;
         }
-        let (row, caret) = (d.row, d.caret);
+        let input = d.input.as_ref();
+        let caret = input.map_or(d.caret, |(input, _)| input.read(cx).cursor());
+        let row = d.row;
         *d = Document::new(record);
         d.row = row.min(d.body.lines_len() - 1);
         d.caret = caret;
@@ -579,7 +592,8 @@ pub(crate) trait Keeps: Desk {
                         b.copy = false;
                         let again = d.dirty;
                         d.summary = summary.clone();
-                        s.saved(summary, new, cx);
+                        s.saved(summary.clone(), new, cx);
+                        cx.set_global(Written(summary));
                         if again {
                             s.save_note(cx)
                         }
