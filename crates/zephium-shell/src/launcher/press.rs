@@ -64,8 +64,6 @@ impl Launcher {
         if self.with.is_some() && !matches!(to, To::Command(_)) {
             return false;
         }
-        // What was said was about where they were.
-        self.said = None;
         match to {
             To::Start | To::Gone(_) => false,
             To::Copied => self.copied.level.is_some(),
@@ -89,6 +87,8 @@ impl Launcher {
         if self.is_at(to) {
             return false;
         }
+        // What was said was about where they were.
+        self.said = None;
         match to {
             To::Start => return true,
             To::Copied => self.open_copied(None, window, cx),
