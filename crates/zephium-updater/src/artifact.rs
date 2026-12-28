@@ -338,6 +338,17 @@ mod tests {
     }
 
     #[test]
+    fn another_key_or_an_altered_signature_is_refused() {
+        let key = PublicKey::decode(KEY).unwrap();
+        let other = PublicKey::decode(&KEY.replace("vWucNSCh", "vWucNSCg")).unwrap();
+        let altered = Signature::decode(&SIGNATURE.replace("file:test", "file:evil")).unwrap();
+        let signature = Signature::decode(SIGNATURE).unwrap();
+        for (key, signature) in [(&other, &signature), (&key, &altered)] {
+            assert!(verify_staged(&mut &b"test"[..], 4, key, signature).is_err());
+        }
+    }
+
+    #[test]
     fn installer_copy_is_checked_independently_of_the_download() {
         let artifact = fixture();
         let mut file = tempfile::tempfile().unwrap();
