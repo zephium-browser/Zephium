@@ -950,9 +950,11 @@ fn a_session_has_a_short_name() {
 async fn beside_keys_a_session_never_edits_freely() {
     use zephium_agents::{ConfigChange, HostConfig, Launch, ModeId, Provider, StartSpec};
     let (dir, p, s) = setup().await;
+    // The usual temporary folder is under AppData on Windows, which no session may edit freely.
+    let projects = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let mut agents = outside::Sessions::new(p.clone(), HostConfig::Fake);
     let mut start = async |name: &str, key: bool| {
-        let folder = dir.path().join(name);
+        let folder = projects.path().join(name);
         std::fs::create_dir(&folder).unwrap();
         if key {
             std::fs::write(folder.join("server.pem"), "").unwrap();
