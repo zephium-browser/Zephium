@@ -661,6 +661,18 @@ literals, and keeps temporary storage in memory. The complete restorable non-pri
 session is committed as one meta-database transaction. History is capped at 50,000 rows
 per profile and the favicon cache at 1,024 origins per profile.
 
+**Upgrade from 1.0.** Stable keeps the OS registration. Data, control and
+credential names stay separate. Browser and Work use versioned WebKit store
+identifiers on macOS and separate data roots on Windows. Do not copy website
+stores, saved credentials, extension code or extension grants.
+
+Review and confirmation each take a fresh snapshot under the 1.0 store lock.
+Open databases only in private staging. Check for changes under the lock again
+before publication. The journal tracks file identities including the notes
+directory. The registry, report and extension suggestions commit together.
+Download history cannot authorize cleanup of a 1.0 transfer. Returning to 1.0
+requires its signed app and sees only its original data.
+
 `user_version` is not treated as sufficient schema identity. Before migration DML and
 after every committed migration step, the store compares a bounded inventory of every
 `sqlite_schema` object (including indexes, triggers, FTS shadow objects, and their DDL)

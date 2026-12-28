@@ -729,3 +729,126 @@ fn import_loose_notes(db: &Connection) -> Result<()> {
     }
     Ok(())
 }
+
+impl ProductStore {
+    /// Finish the private conversion after the time and undo tables exist.
+    /// 1.0 recorded focus globally. Keep it once with the selected profile.
+    pub fn carry_activity(
+        &mut self,
+        copy: &Path,
+        state: &SessionState,
+    ) -> std::result::Result<usize, Error> {
+        let stage = copy.parent().ok_or(Error::Invalid)?;
+        if copy.file_name() != Some("copy".as_ref())
+            || stage.file_name() != Some(".carry-stage".as_ref())
+            || self
+                .db
+                .path()
+                .and_then(|path| Path::new(path).canonicalize().ok())
+                != Some(
+                    stage
+                        .join("ready/product")
+                        .join(format!("product-{}.sqlite", self.profile)),
+                )
+        {
+            return Err(Error::Invalid);
+        }
+        let profile = self.profile;
+        let selected = state
+            .spaces
+            .iter()
+            .find(|space| Some(space.id) == state.active_space)
+            .map(|space| space.profile)
+            .or_else(|| state.profiles.first().map(|p| p.id));
+        let mut rounds = 0;
+        if selected == Some(profile) {
+            let path = copy.join("meta.sqlite");
+            self.db
+                .execute(
+                    "ATTACH DATABASE ? AS legacy",
+                    [path.to_str().ok_or(Error::Invalid)?],
+                )
+                .map_err(error)?;
+            self.db
+                .execute_batch(
+                    "INSERT INTO focus_sessions SELECT *,NULL,NULL FROM legacy.focus_sessions;
+                DETACH DATABASE legacy;",
+                )
+                .map_err(error)?;
+            rounds = self
+                .db
+                .query_row(
+                    "SELECT coalesce(sum(rounds),0) FROM focus_sessions",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(error)?;
+        }
+        self.carry_closed(state).map_err(error)?;
+        Ok(rounds)
+    }
+
+    fn carry_closed(&mut self, state: &SessionState) -> Result<()> {
+        let tx = self.db.transaction()?;
+        // Staging file references is not an edit by the person. Undo must
+        // never make imported notes vanish on the first keystroke.
+        tx.execute_batch("DELETE FROM opened_cards; DELETE FROM canvas_undo;")?;
+        let mut rev = revision(&tx, self.profile)?;
+        for (index, page) in state
+            .recently_closed
+            .iter()
+            .filter(|p| p.profile == self.profile)
+            .enumerate()
+        {
+            let space = page.space.to_string();
+            let existing = tx
+                .query_row(
+                    "SELECT id FROM live_workspaces WHERE space_id=?1 AND name='Imported'
+                 ORDER BY created_ms,id LIMIT 1",
+                    [&space],
+                    |r| parse(r.get(0)?),
+                )
+                .optional()?;
+            let workspace = match existing {
+                Some(id) => id,
+                None => {
+                    let id = WorkspaceId::generate();
+                    tx.execute(
+                        "INSERT INTO workspaces(id,space_id,name,created_ms) VALUES(?1,?2,'Imported',0)",
+                        params![id.to_string(),space]
+                    )?;
+                    id
+                }
+            };
+            let id = ItemId::generate();
+            tx.execute(
+                "INSERT INTO pages(id,url,title,zoom) VALUES(?,?,?,?)",
+                params![id.to_string(), page.url, page.title, page.zoom],
+            )?;
+            let mut card = seed(
+                CardKind::Page(id),
+                page.title.clone(),
+                state.items.len() + index,
+            );
+            rev += 1;
+            card.changed = rev;
+            canvas::group(&tx, workspace, card.group, &card.title)?;
+            canvas::insert(&tx, workspace, &card)?;
+            tx.execute(
+                "UPDATE placements SET removed=1,kept=1 WHERE card=?",
+                [card.id.to_string()],
+            )?;
+            tx.execute(
+                "INSERT INTO canvas_undo(workspace,revision,step,at) VALUES(?,?,?,?)",
+                params![
+                    workspace.to_string(),
+                    rev,
+                    json(&window::Step::Removed(vec![card.id]))?,
+                    page.closed_at_ms.unwrap_or_default() / 1000
+                ],
+            )?;
+        }
+        tx.execute("UPDATE product SET revision=?", [rev])?;
+        tx.commit()
+    }
+}

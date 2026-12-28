@@ -191,7 +191,17 @@ async fn locked_interrupted_then_reopened() {
     let notes = old.join("notes").join(id.to_string()).join("Notes");
     fs::create_dir_all(&notes).unwrap();
     fs::write(notes.join("One.md"), "A short note").unwrap();
-    fs::write(notes.join("Too large.md"), vec![b'a'; 65537]).unwrap();
+    let pinned = ResourceId::generate().to_string();
+    {
+        let db = rusqlite::Connection::open(notes.parent().unwrap().join("index.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE notes(id TEXT,path TEXT,pinned INTEGER);")
+            .unwrap();
+        db.execute("INSERT INTO notes VALUES(?,'One.md',1)", [&pinned])
+            .unwrap();
+    }
+    fs::create_dir(notes.join("Clips")).unwrap();
+    fs::write(notes.join("Clips/Large.md"), vec![b'a'; 65537]).unwrap();
+    fs::write(notes.join("Clips/Photo.jpg"), [0, 1, 2]).unwrap();
     let before = fs::read(old.join("meta.sqlite")).unwrap();
     let interrupted = root.join(".carry-stage/ready/product");
     fs::create_dir_all(&interrupted).unwrap();
@@ -223,6 +233,13 @@ async fn locked_interrupted_then_reopened() {
     assert!(!root.join(".carry-stage").exists());
     drop(exclusive);
     assert_eq!(first.profiles.latest().value.profiles.len(), 1);
+    // Neither a direct request nor a stale confirmation can bypass review.
+    ask(&owner, MigrationAsk::Bring).await.unwrap();
+    assert!(matches!(&*owner.latest(), MigrationState::Review(m) if m.hidden == 0));
+    fs::write(notes.join(".hidden"), "private").unwrap();
+    ask(&owner, MigrationAsk::Bring).await.unwrap();
+    assert!(matches!(&*owner.latest(), MigrationState::Review(m) if m.hidden == 1));
+    assert_eq!(first.profiles.latest().value.profiles.len(), 1);
     ask(&owner, MigrationAsk::Bring).await.unwrap();
     let value = owner.latest();
     let MigrationState::Done(report) = &*value else {
@@ -230,8 +247,30 @@ async fn locked_interrupted_then_reopened() {
     };
     assert_eq!(
         (report.pages, report.notes, report.skipped_notes),
-        (3, 1, 1)
+        (3, 2, 0)
     );
+    let clips = root.join("notes").join(id.to_string()).join("Notes/Clips");
+    assert_eq!(fs::read(clips.join("Large.md")).unwrap(), vec![b'a'; 65537]);
+    assert_eq!(fs::read(clips.join("Photo.jpg")).unwrap(), [0, 1, 2]);
+    assert_eq!(
+        (report.attachments, report.hidden, report.damaged_indexes),
+        (1, 1, 0)
+    );
+    {
+        let db = rusqlite::Connection::open(
+            root.join("notes").join(id.to_string()).join("index.sqlite"),
+        )
+        .unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT id FROM notes WHERE pinned=1 AND path='One.md'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            pinned
+        );
+    }
     assert_eq!((report.visits, report.bookmarks), (1, 1));
     assert_eq!(fs::read(old.join("meta.sqlite")).unwrap(), before);
     assert!(!root.join(".carry-stage").exists());
@@ -325,7 +364,7 @@ async fn locked_interrupted_then_reopened() {
         &profile.settings,
     );
     ask(&owner, MigrationAsk::Check).await.unwrap();
-    assert!(matches!(&*owner.latest(),MigrationState::Done(m) if m.notes==1));
+    assert!(matches!(&*owner.latest(),MigrationState::Done(m) if m.notes==2));
     assert!(owner.drain().await);
     let snap = profile
         .product()
@@ -499,6 +538,8 @@ async fn interrupted_105_copy_resumes_without_transferring_private_state_or_code
         fs::remove_file(&main).unwrap();
     }
     fs::rename(saved, &main).unwrap();
+    ask(&owner, MigrationAsk::Review).await.unwrap();
+    assert!(matches!(&*owner.latest(), MigrationState::Review(_)));
     ask(&owner, MigrationAsk::Bring).await.unwrap();
     assert!(matches!(&*owner.latest(), MigrationState::Done(m)
         if (m.profiles, m.bookmarks, m.visits, m.pages, m.extensions_to_reinstall) == (1, 2, 1, 2, 1)));
@@ -519,7 +560,10 @@ async fn interrupted_105_copy_resumes_without_transferring_private_state_or_code
 
     fs::create_dir_all(stage.join("ready")).unwrap();
     ask(&owner, MigrationAsk::Check).await.unwrap();
-    assert!(matches!(&*owner.latest(), MigrationState::Done(m) if m.profiles == 1));
+    assert!(
+        matches!(&*owner.latest(), MigrationState::Done(m) if m.profiles == 1
+        && m.extensions.len()==1 && m.extensions[&id].len()==1)
+    );
     assert!(!stage.exists());
     assert!(owner.drain().await);
 
@@ -670,8 +714,12 @@ async fn late_import_keeps_the_open_work_and_explicit_settings() {
     assert_eq!(store.app_setting("search.suggestions"), None);
     assert!(!root.join(format!("profile-{}.sqlite", ids[0])).exists());
     fs::remove_file(collision).unwrap();
+    ask(&owner, MigrationAsk::Review).await.unwrap();
+    assert!(matches!(&*owner.latest(), MigrationState::Review(_)));
     ask(&owner, MigrationAsk::Bring).await.unwrap();
-    assert!(matches!(&*owner.latest(), MigrationState::Done(m) if m.extensions_to_reinstall == 0));
+    assert!(
+        matches!(&*owner.latest(), MigrationState::Done(m) if m.extensions_to_reinstall == 0 && m.unreadable_lists == 2 && m.skipped_settings>=2)
+    );
     assert_eq!(fs::read_to_string(&linked).unwrap(), valid);
     for id in ids {
         assert!(!root.join(format!("webext/profiles/{id}.json")).exists());
@@ -739,6 +787,7 @@ async fn saved_window_reopens_the_original_profile_and_imported_zoom_stays_separ
             Preference::Zoom,
             PreferenceValue::Number(150),
         )),
+        Ask::Bring(MigrationAsk::Review),
         Ask::Bring(MigrationAsk::Bring),
     ] {
         assert!(matches!(
@@ -822,6 +871,8 @@ async fn reopen_guidance_survives_checks_and_deferral_only_for_the_live_owner() 
         StoreShutdownOutcome::Clean
     );
     let owner = migration(&profile, &settings);
+    ask(&owner, MigrationAsk::Review).await.unwrap();
+    assert!(matches!(&*owner.latest(), MigrationState::Review(_)));
     ask(&owner, MigrationAsk::Bring).await.unwrap();
     let saved = profile.fixture_store().app_setting(IMPORT_REPORT).unwrap();
     for request in [MigrationAsk::Check, MigrationAsk::NotNow] {
@@ -846,4 +897,189 @@ async fn reopen_guidance_survives_checks_and_deferral_only_for_the_live_owner() 
     assert_eq!(profile.profiles.latest().value.profiles.len(), 2);
     assert!(reopened.drain().await);
     assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn a_new_legacy_profile_without_a_browser_database_is_still_a_profile() {
+    let (source, _keep) = ProfileDirectory::throwaway().unwrap();
+    let (destination, _dest) = ProfileDirectory::throwaway().unwrap();
+    let id = ProfileId::generate();
+    let old = SqliteStore::open(&source.path).unwrap();
+    old.save_session(SessionState {
+        profiles: vec![PersistedProfile {
+            id,
+            name: "Empty".into(),
+            kind: ProfileKind::Default,
+        }],
+        ..Default::default()
+    });
+    assert!(old.flush());
+    assert_eq!(
+        old.shutdown_until(Instant::now() + Duration::from_secs(30)),
+        StoreShutdownOutcome::Clean
+    );
+    drop(old);
+    let path = source.path.join(format!("profile-{id}.sqlite"));
+    assert!(!path.exists());
+    let root = destination.path.clone();
+    let profile = Profile::prepare(destination).await.unwrap();
+    let owner = new(
+        root,
+        Some(source.path),
+        profile.fixture_store(),
+        &profile.profiles,
+        &profile.settings,
+    );
+    ask(&owner, MigrationAsk::Review).await.unwrap();
+    ask(&owner, MigrationAsk::Bring).await.unwrap();
+    assert!(
+        matches!(&*owner.latest(),MigrationState::Done(n) if (n.profiles,n.notes,n.visits,n.pages)==(1,0,0,0))
+    );
+    assert!(!path.exists());
+    assert!(owner.drain().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn empty_then_heavy_copy_retries_a_damaged_middle_profile() {
+    use rusqlite::Connection;
+    let (source, _keep) = ProfileDirectory::throwaway().unwrap();
+    let (destination, _dest) = ProfileDirectory::throwaway().unwrap();
+    let root = destination.path.clone();
+    let profile = Profile::prepare(destination).await.unwrap();
+    let owner = new(
+        root.clone(),
+        Some(source.path.clone()),
+        profile.fixture_store(),
+        &profile.profiles,
+        &profile.settings,
+    );
+    ask(&owner, MigrationAsk::Check).await.unwrap();
+    assert!(matches!(&*owner.latest(), MigrationState::Absent));
+    let ids = [
+        ProfileId::generate(),
+        ProfileId::generate(),
+        ProfileId::generate(),
+    ];
+    let space = SpaceId::generate();
+    let old = SqliteStore::open(&source.path).unwrap();
+    old.save_session(SessionState {
+        profiles: ids
+            .iter()
+            .map(|&id| PersistedProfile {
+                id,
+                name: "Mine".into(),
+                kind: ProfileKind::Named,
+            })
+            .collect(),
+        spaces: vec![PersistedSpace {
+            profile: ids[1],
+            id: space,
+            name: "Reading".into(),
+            look: Default::default(),
+        }],
+        active_space: Some(space),
+        recently_closed: vec![PersistedClosedTab {
+            profile: ids[1],
+            space,
+            url: "https://example.org/".into(),
+            title: "Article".into(),
+            zoom: 1.,
+            session_id: None,
+            closed_at_ms: None,
+            position: None,
+        }],
+        ..Default::default()
+    });
+    assert!(old.flush());
+    for id in ids {
+        old.record_visit(id, "https://example.org/".into(), "Article".into());
+        assert!(old.flush());
+    }
+    assert_eq!(
+        old.shutdown_until(Instant::now() + Duration::from_secs(30)),
+        StoreShutdownOutcome::Clean
+    );
+    drop(old);
+    let path = |id| source.path.join(format!("profile-{id}.sqlite"));
+    let middle = path(ids[1]);
+    let backup = source.path.join("backup");
+    fs::rename(&middle, &backup).unwrap();
+    fs::write(&middle, b"broken").unwrap();
+    assert!(ask(&owner, MigrationAsk::Review).await.is_err());
+    assert_eq!(profile.profiles.latest().value.profiles.len(), 1);
+    assert!(!root.join(".carry-stage").exists());
+    assert_eq!(fs::read(&middle).unwrap(), b"broken");
+    fs::remove_file(&middle).unwrap();
+    fs::rename(&backup, &middle).unwrap();
+    let meta = source.path.join("meta.sqlite");
+    let db = Connection::open(&meta).unwrap();
+    db.execute_batch("INSERT INTO focus_sessions VALUES(100,300,1,200,2,1); UPDATE profile_blocker_settings SET enabled=0;").unwrap();
+    db.execute(
+        "UPDATE profile_blocker_settings SET enabled=1 WHERE profile_id=?",
+        [ids[1].to_string()],
+    )
+    .unwrap();
+    drop(db);
+    let db = Connection::open(path(ids[0])).unwrap();
+    db.execute_batch("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<99997)
+        INSERT INTO history(url,title,visited_at) SELECT 'https://example.org/'||i,'Read',1790000000 FROM n;
+        INSERT INTO downloads VALUES('00000000000000000000000001','00000000000000000000000002',1,1,'{}');").unwrap();
+    let payload = serde_json::json!({"id":"00000000000000000000000003","session":"00000000000000000000000002","revision":1,"state":"receiving","created_at":1,"received":1,"filename":"part.txt","source":"https://example.org","staging":source.path.join("private")});
+    db.execute("INSERT INTO downloads VALUES('00000000000000000000000003','00000000000000000000000002',1,0,?)",[payload.to_string()]).unwrap();
+    drop(db);
+    let notes = PathBuf::from("notes")
+        .join(ids[2].to_string())
+        .join("Notes/Folder");
+    fs::create_dir_all(source.path.join(&notes)).unwrap();
+    for i in 0..3000 {
+        fs::write(
+            source.path.join(&notes).join(format!("{i}.md")),
+            format!("# Note {i}"),
+        )
+        .unwrap();
+    }
+    let before = fs::read(&meta).unwrap();
+    ask(&owner, MigrationAsk::Review).await.unwrap();
+    assert!(
+        matches!(&*owner.latest(),MigrationState::Review(n) if (n.notes,n.visits,n.skipped_downloads,n.unfinished)==(3000,100000,1,1))
+    );
+    assert_eq!(profile.profiles.latest().value.profiles.len(), 1);
+    ask(&owner, MigrationAsk::Bring).await.unwrap();
+    assert!(
+        matches!(&*owner.latest(),MigrationState::Done(n) if (n.profiles,n.notes,n.visits,n.rounds,n.closed)==(3,3000,100000,2,1))
+    );
+    assert!(owner.drain().await);
+    assert!(profile.close().await);
+    assert!(before == fs::read(meta).unwrap());
+    assert_eq!(fs::read_dir(root.join(notes)).unwrap().count(), 3000);
+    let db = Connection::open(root.join("meta.sqlite")).unwrap();
+    for (i, id) in ids.iter().enumerate() {
+        assert_eq!(
+            db.query_row(
+                "SELECT enabled FROM profile_blocker_settings WHERE profile_id=?",
+                [id.to_string()],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap(),
+            i == 1
+        );
+        let product = Connection::open(root.join(format!("product/product-{id}.sqlite"))).unwrap();
+        for table in ["focus_sessions", "canvas_undo"] {
+            assert_eq!(
+                product
+                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                        .get::<_, usize>(0))
+                    .unwrap(),
+                usize::from(i == 1)
+            );
+        }
+    }
+    let db = Connection::open(root.join(format!("profile-{}.sqlite", ids[0]))).unwrap();
+    assert_eq!(db.query_row("SELECT count(*) FROM downloads WHERE terminal=1 AND payload->>'$.state'='interrupted' AND payload->>'$.staging' IS NULL",[],|r|r.get::<_,usize>(0)).unwrap(),1);
+    assert!(!db
+        .prepare("SELECT 1 FROM download_cleanup")
+        .unwrap()
+        .exists([])
+        .unwrap());
 }

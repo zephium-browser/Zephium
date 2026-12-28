@@ -3,7 +3,7 @@
 mod admission;
 mod books;
 mod hours;
-pub use books::{Book, NoteWatch};
+pub use books::{index_import, Book, NoteWatch};
 pub use hours::Clock;
 pub mod authority;
 pub mod connected;

@@ -301,7 +301,7 @@ impl Hub {
     }
 }
 
-fn decode_record(value: &str) -> rusqlite::Result<DownloadRecord> {
+pub(super) fn decode_record(value: &str) -> rusqlite::Result<DownloadRecord> {
     if value.len() > MAX_DOWNLOAD_RECORD_BYTES {
         return Err(invalid_data("oversized download record"));
     }

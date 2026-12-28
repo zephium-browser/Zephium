@@ -589,12 +589,6 @@ impl Shell {
                 .on_press(act(cx, move |this, _, cx| this.browse(Ask::Bring(ask), cx)))
                 .into_any_element()
         };
-        let tick = || {
-            Glyph::new(Sign::Tick)
-                .size(size::icon_m())
-                .color(cx.look().status.good.text)
-                .into_any_element()
-        };
         let (about, next) = Self::import_status(
             &view.bringing,
             view.profiles.value.selected,
@@ -602,7 +596,7 @@ impl Shell {
         )?;
         let mut under = None;
         let end = match next {
-            ImportStatus::Bring(name) => vec![ask("bring-before", name, MigrationAsk::Bring)],
+            ImportStatus::Bring(name) => vec![ask("bring-before", name, MigrationAsk::Review)],
             ImportStatus::Progress(progress, can_cancel) => {
                 under = Some(Progress::new(progress).into_any_element());
                 if can_cancel {
@@ -619,9 +613,29 @@ impl Shell {
                         .child(help)
                         .into_any_element(),
                 );
-                vec![tick()]
+                if matches!(view.bringing.as_ref(), MigrationState::Review(_)) {
+                    vec![ask("confirm-before", "Bring", MigrationAsk::Bring)]
+                } else {
+                    Vec::new()
+                }
             }
         };
+        if let Some(path) = zephium_host::migration::original_folder() {
+            under = Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(space::s8())
+                    .children(under)
+                    .child(
+                        Button::new("source-before", "Show 1.0 folder")
+                            .size(ButtonSize::Small)
+                            .on_press(act(cx, move |_, _, cx| cx.reveal_path(&path))),
+                    )
+                    .into_any_element(),
+            );
+        }
         let start = self.everyday.start.as_ref();
         let mine = start.and_then(|s| s.greeting.mark());
         Some(self.source_row(999, ("Zephium 1.0", mine), about, end, under, cx))
@@ -635,8 +649,8 @@ impl Shell {
         Some(match state {
             MigrationState::Absent => return None,
             MigrationState::Available | MigrationState::NotNow => (
-                "Spaces, pages, notes, bookmarks, history and settings".to_owned(),
-                ImportStatus::Bring("Bring"),
+                "Review your profiles first. You’ll need to sign in again. Passwords and passkeys aren’t copied.".to_owned(),
+                ImportStatus::Bring("Review"),
             ),
             MigrationState::Interrupted => (
                 "The copy stopped. Your Zephium 1.0 data is intact.".to_owned(),
@@ -660,8 +674,11 @@ impl Shell {
                     *can_cancel,
                 ),
             ),
-            MigrationState::Done(n) => {
+            MigrationState::Review(n) | MigrationState::Done(n) => {
+                let reviewing = matches!(state, MigrationState::Review(_));
                 let mut details = vec![
+                    many(n.profiles, "profile", "profiles"),
+                    many(n.spaces, "space", "spaces"),
                     many(n.pages, "page", "pages"),
                     many(n.bookmarks, "bookmark", "bookmarks"),
                     many(n.visits, "visit", "visits"),
@@ -669,22 +686,98 @@ impl Shell {
                 if n.notes > 0 {
                     details.push(many(n.notes, "note", "notes"));
                 }
+                for (count, one, more) in [
+                    (n.attachments, "attachment", "attachments"),
+                    (n.downloads, "download record", "download records"),
+                    (n.rounds, "focus round", "focus rounds"),
+                    (n.closed, "closed page", "closed pages"),
+                ] {
+                    if count > 0 {
+                        details.push(many(count, one, more));
+                    }
+                }
                 let mut help = String::new();
-                if n.reopen_for_changes {
+                if reviewing {
+                    help.push_str("Check what will come over. ");
+                } else if n.reopen_for_changes {
                     help.push_str("Reopen Zephium to refresh your profiles and settings. ");
                 } else if selected != current {
                     help.push_str("In Settings, choose Profiles to open your imported profile. ");
                 }
                 if n.extensions_to_reinstall > 0 {
                     help.push_str(&format!(
-                        "Reinstall {} to review access. ",
+                        "Reinstall {} in Extensions to review access. ",
                         many(n.extensions_to_reinstall, "extension", "extensions")
                     ));
                 }
-                // Version 1.0 kept its web data apart, and on Windows the
-                // saved passwords were inside it.
+                let mut left = Vec::new();
+                if n.damaged_indexes > 0 {
+                    left.push(many(
+                        n.damaged_indexes,
+                        "damaged note index with pins",
+                        "damaged note indexes with pins",
+                    ));
+                }
+                for (count, one, more) in [
+                    (n.skipped_notes, "unlisted note", "unlisted notes"),
+                    (
+                        n.hidden,
+                        "hidden or unsupported item",
+                        "hidden or unsupported items",
+                    ),
+                    (n.skipped_pages, "internal page", "internal pages"),
+                    (
+                        n.skipped_downloads,
+                        "unavailable download record",
+                        "unavailable download records",
+                    ),
+                    (n.download_preferences, "download preference", "download preferences"),
+                    (n.skipped_settings, "unsupported setting", "unsupported settings"),
+                    (n.unfinished, "unfinished transfer", "unfinished transfers"),
+                    (n.scripts, "user script", "user scripts"),
+                    (n.splits, "split layout", "split layouts"),
+                    (
+                        n.unreadable_lists,
+                        "unreadable extension list",
+                        "unreadable extension lists",
+                    ),
+                    (
+                        n.extensions_to_reinstall,
+                        "extension’s data and access",
+                        "extensions’ data and access",
+                    ),
+                ] {
+                    if count > 0 {
+                        left.push(many(count, one, more));
+                    }
+                }
+                if !left.is_empty() {
+                    help.push_str(&format!("Left in 1.0 — {}. ", left.join(", ")));
+                }
+                if n.folders > 0 {
+                    help.push_str(&format!(
+                        "Pages from {} lose their folder hierarchy. ",
+                        many(n.folders, "folder", "folders")
+                    ));
+                }
+                if n.read_only > 0 {
+                    help.push_str(&format!(
+                        "Read-only in Notes — {}. ",
+                        many(n.read_only, "file", "files")
+                    ));
+                }
+                if n.rich_notes > 0 {
+                    help.push_str(&format!(
+                        "Plain text in Notes — {}. ",
+                        many(n.rich_notes, "older note", "older notes")
+                    ));
+                }
+                if n.rounds > 0 && n.profiles > 1 {
+                    help.push_str("Focus history goes to the last active 1.0 profile. ");
+                }
+                help.push_str("Your current settings and shortcuts take priority. You may need to allow system access again. ");
                 help.push_str(if cfg!(windows) {
-                    "Sites will ask you to sign in again. Passwords saved in Zephium 1.0 are not copied."
+                    "Sites will ask you to sign in again. Passwords and forms saved in Zephium 1.0 are not copied."
                 } else {
                     "Sites will ask you to sign in again. Passwords and passkeys stay with the system."
                 });

@@ -55,7 +55,9 @@ struct Copy<'a> {
     bytes: u64,
     total: Option<u64>,
     last: Instant,
-    skipped_notes: usize,
+    hidden: usize,
+    stamp: u64,
+    files_by_profile: BTreeMap<ProfileId, (usize, usize)>,
 }
 impl<'a> Copy<'a> {
     fn new(progress: &'a Progress, total: Option<u64>) -> Self {
@@ -65,7 +67,9 @@ impl<'a> Copy<'a> {
             bytes: 0,
             total,
             last: Instant::now(),
-            skipped_notes: 0,
+            hidden: 0,
+            stamp: 0,
+            files_by_profile: BTreeMap::new(),
         }
     }
     fn tick(&mut self) -> Result<()> {
@@ -86,11 +90,13 @@ impl<'a> Copy<'a> {
         if !meta.is_file() {
             return Err(FAILED);
         }
+        // Directory iteration order is unspecified. Compare the set of file
+        // names, sizes and write times when we reacquire the 1.0 lock.
+        use std::hash::{DefaultHasher, Hash, Hasher};
         let len = meta.len();
-        if note && len > 64 << 10 {
-            self.skipped_notes += 1;
-            return Ok(());
-        }
+        let mut hash = DefaultHasher::new();
+        (from, len, meta.modified().map_err(|_| FAILED)?).hash(&mut hash);
+        self.stamp ^= hash.finish();
         let end = self
             .bytes
             .checked_add(len)
@@ -116,12 +122,17 @@ impl<'a> Copy<'a> {
             if self.bytes > end {
                 return Err(FAILED);
             }
-            out.write_all(&buf[..n]).map_err(|_| FAILED)?;
+            out.write_all(&buf[..n]).map_err(|_| SPACE)?;
             if self.last.elapsed() >= Duration::from_millis(100) {
                 self.progress
                     .show(MigrationPart::CopyBytes, self.bytes, Some(total))?;
                 self.last = Instant::now();
             }
+        }
+        if note {
+            out.set_modified(meta.modified().map_err(|_| FAILED)?)
+                .map_err(|_| FAILED)?;
+            out.sync_all().map_err(|_| SPACE)?;
         }
         if self.bytes != end {
             return Err(FAILED);
@@ -179,9 +190,9 @@ impl<'a> Copy<'a> {
             for item in fs::read_dir(folder).map_err(|_| FAILED)? {
                 self.tick()?;
                 let item = item.map_err(|_| FAILED)?;
-                if ProfileId::parse(&item.file_name().to_string_lossy()).is_none() {
+                let Some(id) = ProfileId::parse(&item.file_name().to_string_lossy()) else {
                     continue;
-                }
+                };
                 directory(&item.path())?;
                 let dir = target.join(item.file_name());
                 if self.total.is_some() {
@@ -190,7 +201,13 @@ impl<'a> Copy<'a> {
                 if name == "notes" {
                     let notes = item.path().join("Notes");
                     if notes.try_exists().map_err(|_| FAILED)? {
-                        self.notes(&notes, &dir, 0)?;
+                        self.notes(id, &notes, &dir.join("Notes"), 0)?;
+                        for file in ["index.sqlite", "index.sqlite-wal", "index.sqlite-journal"] {
+                            let path = item.path().join(file);
+                            if path.try_exists().map_err(|_| FAILED)? {
+                                self.file(&path, &dir.join(file), false)?;
+                            }
+                        }
                     }
                 } else {
                     for blob in fs::read_dir(item.path()).map_err(|_| FAILED)? {
@@ -215,27 +232,49 @@ impl<'a> Copy<'a> {
         Ok(())
     }
 
-    // Only the text becomes a note. Numeric names keep untrusted paths out of staging.
-    fn notes(&mut self, root: &Path, to: &Path, depth: u8) -> Result<()> {
+    fn notes(&mut self, id: ProfileId, root: &Path, to: &Path, depth: u8) -> Result<()> {
         directory(root)?;
         if depth > 32 {
             return Err(LIMIT);
         }
+        if self.total.is_some() {
+            fs::create_dir(to).map_err(|_| FAILED)?;
+        }
         for item in fs::read_dir(root).map_err(|_| FAILED)? {
             self.tick()?;
             let item = item.map_err(|_| FAILED)?;
-            if item.file_name().to_string_lossy().starts_with('.') {
+            let name = item.file_name();
+            let text = name.to_string_lossy();
+            if (text.starts_with('.') && !(depth == 0 && name == ".trash"))
+                || text.ends_with(".zephium-save")
+                || text.contains(['\\', ':'])
+                || text.chars().any(char::is_control)
+            {
+                self.hidden += 1;
                 continue;
             }
             let path = item.path();
+            let target = to.join(&name);
             if item.file_type().map_err(|_| FAILED)?.is_dir() {
-                self.notes(&path, to, depth + 1)?;
-            } else if path
-                .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("md"))
-            {
-                self.file(&path, &to.join(format!("{}.md", self.files)), true)?;
+                self.notes(id, &path, &target, depth + 1)?;
+            } else {
+                self.file(&path, &target, true)?;
+                let counts = self.files_by_profile.entry(id).or_default();
+                if path
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("md"))
+                {
+                    counts.0 += 1;
+                } else {
+                    counts.1 += 1;
+                }
             }
+        }
+        #[cfg(unix)]
+        if self.total.is_some() {
+            File::open(to)
+                .and_then(|f| f.sync_all())
+                .map_err(|_| SPACE)?;
         }
         Ok(())
     }
@@ -245,7 +284,7 @@ pub(super) fn build(
     source: &Path,
     stage: &Path,
     progress: &Arc<Progress>,
-) -> Result<(SavedMigration, zephium_store::StagedProfiles)> {
+) -> Result<(SavedMigration, zephium_store::StagedProfiles, File)> {
     directory(source)?;
     let copy = stage.join("copy");
     let ready = stage.join("ready");
@@ -260,15 +299,23 @@ pub(super) fn build(
     }
     progress.show(MigrationPart::CopyBytes, 0, Some(scan.bytes))?;
     let mut transfer = Copy::new(progress, Some(scan.bytes));
-    let extensions = {
+    let original_lists = {
         let _lock = zephium_store::lock_legacy_store(source).map_err(|e| match e {
             StoreOpenError::AlreadyOpen => BUSY,
             _ => "Open Zephium 1.0 once and close it so the copy can be checked.",
         })?;
         transfer.scan(source, &copy)?;
-        extension_counts(source, progress)?
+        extension_lists(source, progress)?
     };
     progress.show(MigrationPart::ReadProfiles, 0, None)?;
+    let serialized = original_lists
+        .iter()
+        .filter_map(|(&id, list)| {
+            let list = list.as_ref().filter(|l| !l.is_empty())?;
+            Some(serde_json::to_string(list).map(|s| (id, s)))
+        })
+        .collect::<std::result::Result<BTreeMap<_, _>, _>>()
+        .map_err(|_| FAILED)?;
     let zephium_store::BrowserImport {
         display,
         staged,
@@ -276,7 +323,13 @@ pub(super) fn build(
         visits,
         bookmarks,
         notes,
-    } = zephium_store::import_browser(&copy, &ready, progress.callback(), |i, n| {
+        downloads,
+        unfinished,
+        skipped_downloads,
+        scripts,
+        download_preferences,
+        skipped_settings,
+    } = zephium_store::import_browser(&copy, &ready, progress.callback(), &serialized, |i, n| {
         let _ = progress.show(MigrationPart::Browser, i as u64, Some(n as u64));
     })
     .map_err(|_| FAILED)?;
@@ -286,18 +339,35 @@ pub(super) fn build(
         notes,
         profiles: state.profiles.len(),
         spaces: state.spaces.len(),
-        skipped_notes: transfer.skipped_notes,
+        downloads,
+        unfinished,
+        skipped_downloads,
+        scripts,
+        download_preferences,
+        skipped_settings,
+        rich_notes: notes,
+        closed: state.recently_closed.len(),
+        splits: usize::from(state.splits.is_some()),
+        hidden: transfer.hidden,
         ..Default::default()
     };
     for item in &state.items {
         match item.kind {
             PersistedKind::Tab { .. } => report.pages += 1,
             PersistedKind::BrowserTab { .. } => report.skipped_pages += 1,
-            PersistedKind::Folder { .. } => {}
+            PersistedKind::Folder { .. } => report.folders += 1,
         }
     }
+    fs::create_dir(ready.join("notes")).map_err(|_| FAILED)?;
     for (i, p) in state.profiles.iter().enumerate() {
-        report.extensions_to_reinstall += extensions.get(&p.id).copied().unwrap_or_default();
+        match original_lists.get(&p.id) {
+            Some(Some(list)) => {
+                report.extensions_to_reinstall += list.len();
+                report.extensions.insert(p.id, list.clone());
+            }
+            Some(None) => report.unreadable_lists += 1,
+            None => {}
+        }
         progress.show(
             MigrationPart::Workspaces,
             i as u64,
@@ -312,8 +382,26 @@ pub(super) fn build(
         .map_err(|_| FAILED)?;
         let folder = copy.join("notes").join(p.id.to_string());
         if folder.try_exists().map_err(|_| FAILED)? {
-            import_notes(&mut product, &state, p.id, &folder, &mut report, progress)?;
+            let target = ready.join("notes").join(p.id.to_string());
+            fs::create_dir(&target).map_err(|_| FAILED)?;
+            if folder.join("Notes").try_exists().map_err(|_| FAILED)? {
+                fs::rename(folder.join("Notes"), target.join("Notes")).map_err(|_| FAILED)?;
+            }
+            let (count, attachments) = transfer.files_by_profile.remove(&p.id).unwrap_or_default();
+            report.attachments += attachments;
+            let before = report.notes;
+            import_notes(&mut product, &state, p.id, &ready, &mut report, progress)?;
+            report.skipped_notes += count.saturating_sub(report.notes - before);
+            #[cfg(unix)]
+            File::open(target)
+                .and_then(|f| f.sync_all())
+                .map_err(|_| SPACE)?;
         }
+        report.rounds += product.carry_activity(&copy, &state).map_err(|_| FAILED)?;
+    }
+    for (notes, attachments) in transfer.files_by_profile.into_values() {
+        report.skipped_notes += notes;
+        report.hidden += attachments;
     }
     // Discard the raw snapshot (including records deliberately not imported)
     // before making any profile visible.
@@ -323,13 +411,22 @@ pub(super) fn build(
         imported: state.profiles.iter().map(|p| p.id).collect(),
         display,
     };
-    Ok((saved, staged))
+    let lock = zephium_store::lock_legacy_store(source).map_err(|_| BUSY)?;
+    let mut current = Copy::new(progress, None);
+    current.scan(source, stage)?;
+    if current.stamp != transfer.stamp
+        || current.files != transfer.files
+        || extension_lists(source, progress)? != original_lists
+    {
+        return Err("Zephium 1.0 changed during the copy. Review your profiles again.");
+    }
+    Ok((saved, staged, lock))
 }
 
-fn extension_counts(
+fn extension_lists(
     source: &Path,
     progress: &Progress,
-) -> Result<std::collections::HashMap<ProfileId, usize>> {
+) -> Result<BTreeMap<ProfileId, Option<Vec<PreviousExtension>>>> {
     #[derive(serde::Deserialize)]
     struct Registry {
         extensions: Vec<Registration>,
@@ -337,41 +434,64 @@ fn extension_counts(
     #[derive(serde::Deserialize)]
     struct Registration {
         id: zephium_webext::ExtensionId,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        sideloaded: bool,
     }
-    let mut counts = std::collections::HashMap::new();
+    let mut lists = BTreeMap::new();
     let base = source.join("webext");
     let profiles = base.join("profiles");
-    if directory(&base).is_err() || directory(&profiles).is_err() {
-        return Ok(counts);
+    for folder in [&base, &profiles] {
+        if !folder.try_exists().map_err(|_| FAILED)? {
+            return Ok(lists);
+        }
+        directory(folder)?;
     }
-    let Ok(files) = fs::read_dir(profiles) else {
-        return Ok(counts);
-    };
-    for file in files
-        .take(zephium_core::session::MAX_SESSION_PROFILES)
-        .flatten()
-    {
+    for (n, file) in fs::read_dir(profiles).map_err(|_| FAILED)?.enumerate() {
+        if n >= 1024 {
+            return Err(LIMIT);
+        }
         progress.tick()?;
-        let path = file.path();
-        let Some(id) = path
+        let file = file.map_err(|_| FAILED)?;
+        let Some(id) = file
             .file_name()
-            .and_then(|f| f.to_str())
+            .to_str()
             .and_then(|s| s.strip_suffix(".json"))
             .and_then(ProfileId::parse)
         else {
             continue;
         };
-        if let Ok(bytes) = read_file(&path, 1 << 20)
-            && let Ok(registry) = serde_json::from_slice::<Registry>(&bytes)
-            && registry.extensions.len()
-                <= zephium_core::extensions::MAX_EXTENSION_INSTALLS_PER_PROFILE
-        {
-            let installed: std::collections::HashSet<_> =
-                registry.extensions.into_iter().map(|e| e.id).collect();
-            counts.insert(id, installed.len());
-        }
+        let list = read_file(&file.path(), 1 << 20)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Registry>(&bytes).ok())
+            .filter(|r| {
+                r.extensions.len() <= zephium_core::extensions::MAX_EXTENSION_INSTALLS_PER_PROFILE
+            })
+            .map(|registry| {
+                let mut seen = std::collections::HashSet::new();
+                registry
+                    .extensions
+                    .into_iter()
+                    .filter(|e| seen.insert(e.id.clone()))
+                    .map(|e| {
+                        let name = e
+                            .name
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(80)
+                            .collect();
+                        PreviousExtension {
+                            id: e.id,
+                            name,
+                            sideloaded: e.sideloaded,
+                        }
+                    })
+                    .collect()
+            });
+        lists.insert(id, list);
     }
-    Ok(counts)
+    Ok(lists)
 }
 
 pub(super) fn directory(path: &Path) -> Result<()> {
@@ -474,19 +594,44 @@ fn import_notes(
         .map_err(|_| FAILED)?
         .as_millis() as i64;
     let mut rev = 0;
-    for (i, file) in fs::read_dir(root).map_err(|_| FAILED)?.enumerate() {
+    progress.show(MigrationPart::Notes, report.notes as u64, None)?;
+    // Keep a screen of references on the canvas. Notes holds the full library.
+    let mut cards = Vec::new();
+    let mut imported = 0;
+    let index = root
+        .with_file_name("copy")
+        .join("notes")
+        .join(id.to_string())
+        .join("index.sqlite");
+    let mut last = Instant::now();
+    let damaged =
+        zephium_product::index_import(root, &index, id, now, |note, title, editable, trashed| {
+            imported += 1;
+            if !editable {
+                report.read_only += 1;
+            }
+            if editable && !trashed && cards.len() < 32 {
+                let title: String = title
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(240)
+                    .collect();
+                if !title.trim().is_empty() {
+                    cards.push((note, title));
+                }
+            }
+            if last.elapsed() >= Duration::from_millis(100) {
+                last = Instant::now();
+                return progress
+                    .show(MigrationPart::Notes, (report.notes + imported) as u64, None)
+                    .is_ok();
+            }
+            progress.tick().is_ok()
+        })
+        .map_err(|_| FAILED)?;
+    report.damaged_indexes += usize::from(damaged);
+    for (note, title) in cards {
         progress.tick()?;
-        if i % 32 == 0 {
-            progress.show(MigrationPart::Notes, report.notes as u64, None)?;
-        }
-        let path = file.map_err(|_| FAILED)?.path();
-        let Some(text) = String::from_utf8(read_file(&path, 64 << 10)?)
-            .ok()
-            .filter(|s| !s.contains('\0'))
-        else {
-            report.skipped_notes += 1;
-            continue;
-        };
         if scope.workspace.is_none() {
             if !state.spaces.iter().any(|s| s.profile == id) {
                 rev = product
@@ -518,18 +663,24 @@ fn import_notes(
             scope.workspace = op.workspace;
             rev = op.revision;
         }
-        match product.edit(scope, rev, day, now, CanvasEdit::Note { note: None, text }) {
+        match product.edit(
+            scope,
+            rev,
+            day,
+            now,
+            CanvasEdit::FileNote(note, title, true),
+        ) {
             Ok(op) => {
                 rev = op.revision;
-                report.notes += 1
             }
-            Err(Error::Invalid) => report.skipped_notes += 1,
+            Err(Error::Invalid) => return Err(FAILED),
             // Capacity includes SQLITE_FULL. Never commit a partial import
             // and then refuse a second attempt after space is freed.
             Err(Error::Capacity) => return Err(SPACE),
             _ => return Err(FAILED),
         }
     }
+    report.notes += imported;
     Ok(())
 }
 
@@ -579,10 +730,11 @@ fn the_locked_snapshot_refuses_a_source_that_grew_or_shrank_after_preflight() {
 #[test]
 fn a_full_destination_does_not_turn_into_a_skipped_note() {
     let (dir, _keep) = ProfileDirectory::throwaway().unwrap();
-    let notes = dir.path.join("notes");
-    fs::create_dir(&notes).unwrap();
-    fs::write(notes.join("one.md"), "bring me over").unwrap();
     let id = ProfileId::generate();
+    let ready = dir.path.join("ready");
+    let notes = ready.join("notes").join(id.to_string()).join("Notes");
+    fs::create_dir_all(&notes).unwrap();
+    fs::write(notes.join("one.md"), "bring me over").unwrap();
     let mut store = ProductStore::open(&dir.path, id, None).unwrap();
     let db = rusqlite::Connection::open(dir.path.join(format!("product-{id}.sqlite"))).unwrap();
     db.execute_batch(
@@ -602,7 +754,7 @@ fn a_full_destination_does_not_turn_into_a_skipped_note() {
             &mut store,
             &SessionState::default(),
             id,
-            &notes,
+            &ready,
             &mut report,
             &progress
         ),

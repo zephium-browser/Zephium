@@ -28,8 +28,49 @@ use zephium_core::{
 };
 use zephium_store::{BrowserImport, SqliteStore, IMPORT_REPORT};
 
-#[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PreviousExtension {
+    pub id: zephium_webext::ExtensionId,
+    pub name: String,
+    pub sideloaded: bool,
+}
+
+#[derive(Default, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Migration {
+    #[serde(default)]
+    pub downloads: usize,
+    #[serde(default)]
+    pub unfinished: usize,
+    #[serde(default)]
+    pub skipped_downloads: usize,
+    #[serde(default)]
+    pub download_preferences: usize,
+    #[serde(default)]
+    pub skipped_settings: usize,
+    #[serde(default)]
+    pub scripts: usize,
+    #[serde(default)]
+    pub rounds: usize,
+    #[serde(default)]
+    pub closed: usize,
+    #[serde(default)]
+    pub folders: usize,
+    #[serde(default)]
+    pub splits: usize,
+    #[serde(default)]
+    pub attachments: usize,
+    #[serde(default)]
+    pub read_only: usize,
+    #[serde(default)]
+    pub rich_notes: usize,
+    #[serde(default)]
+    pub hidden: usize,
+    #[serde(default)]
+    pub damaged_indexes: usize,
+    #[serde(default)]
+    pub unreadable_lists: usize,
+    #[serde(skip)]
+    pub extensions: BTreeMap<ProfileId, Vec<PreviousExtension>>,
     pub profiles: usize,
     pub visits: usize,
     pub bookmarks: usize,
@@ -84,15 +125,17 @@ pub const INCLUDED: &[&str] = &[
     "Settings and shortcuts you haven’t set here",
     "Pinned apps",
     "Spaces and open pages",
-    "Notes",
+    "Notes, folders and attachments",
+    "Focus rounds and download history",
+    "Recently closed pages and blocker settings",
     "Site permissions and zoom",
 ];
 pub const EXCLUDED: &[&str] = &[
-    "Passwords and passkeys stay with the system",
+    "Saved passwords and passkeys",
     "Site sign-ins",
     "System permissions",
-    "Extensions and downloads",
-    "Internal and closed pages",
+    "Extension access, scripts and unfinished downloads",
+    "Internal pages",
     "Split layouts",
 ];
 const FAILED: &str = "Couldn’t bring over your Zephium 1.0 profiles.";
@@ -145,6 +188,7 @@ pub enum MigrationState {
         completed: u64,
         total: Option<u64>,
     },
+    Review(Migration),
     Done(Migration),
     Failed {
         message: &'static str,
@@ -155,6 +199,7 @@ pub enum MigrationState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MigrationAsk {
     Check,
+    Review,
     Bring,
     NotNow,
     Cancel,
@@ -189,7 +234,7 @@ impl Admission {
                 .map_err(|_| "There’s no copy to cancel.")?;
             *slot = Some(done);
         } else {
-            let next = if ask == MigrationAsk::Bring {
+            let next = if matches!(ask, MigrationAsk::Bring | MigrationAsk::Review) {
                 COPYING
             } else {
                 CHECKING
@@ -248,6 +293,17 @@ impl MigrationOwner {
     }
 }
 
+pub fn original_folder() -> Option<PathBuf> {
+    if cfg!(any(test, debug_assertions)) {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    let parent = std::env::home_dir()?.join("Library/Application Support");
+    #[cfg(windows)]
+    let parent = PathBuf::from(std::env::var_os("APPDATA")?);
+    parent.is_absolute().then(|| parent.join("app.zephium"))
+}
+
 pub(crate) fn installed(
     dir: &ProfileDirectory,
     store: Arc<SqliteStore>,
@@ -260,14 +316,7 @@ pub(crate) fn installed(
     {
         None
     } else {
-        #[cfg(target_os = "macos")]
-        let path = Some(dir.path.with_file_name("app.zephium"));
-        #[cfg(windows)]
-        let path = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .map(|p| p.join("app.zephium"));
-        path
+        original_folder()
     };
     #[cfg(all(debug_assertions, feature = "migration-check"))]
     let source = if dir.temporary
@@ -389,7 +438,37 @@ impl Context {
             AppSettingReadback::Value(s) if s == DEFERRED => MigrationState::NotNow,
             AppSettingReadback::Value(s) if s == INTERRUPTED => MigrationState::Interrupted,
             AppSettingReadback::Value(s) => {
-                MigrationState::Done(serde_json::from_str(&s).map_err(|_| FAILED)?)
+                let Ok(saved) = serde_json::from_str::<SavedMigration>(&s) else {
+                    // Early imports saved only the counts. They still own their profiles.
+                    let counts: Migration = serde_json::from_str(&s).map_err(|_| FAILED)?;
+                    return Ok(MigrationState::Done(counts));
+                };
+                let mut report = saved.report;
+                if saved.imported.len() != report.profiles
+                    || report.profiles > zephium_core::session::MAX_SESSION_PROFILES
+                {
+                    return Err(FAILED);
+                }
+                for id in saved.imported {
+                    match self
+                        .store
+                        .app_setting_readback(&BrowserImport::extension_key(id))
+                    {
+                        AppSettingReadback::Missing => continue,
+                        AppSettingReadback::Value(json) => {
+                            if let Ok(list) = serde_json::from_str::<Vec<PreviousExtension>>(&json)
+                                && list.len()
+                                    <= zephium_core::extensions::MAX_EXTENSION_INSTALLS_PER_PROFILE
+                            {
+                                report.extensions.insert(id, list);
+                            } else {
+                                report.unreadable_lists += 1;
+                            }
+                        }
+                        AppSettingReadback::Unavailable => report.unreadable_lists += 1,
+                    }
+                }
+                MigrationState::Done(report)
             }
             AppSettingReadback::Missing => MigrationState::Available,
             AppSettingReadback::Unavailable => return Err(FAILED),
@@ -409,8 +488,8 @@ impl Context {
             zephium_store::legacy_fixture::create(source).map_err(|_| FAILED)?;
             fs::create_dir(self.root.join(".carry-stage")).map_err(|_| FAILED)?;
         }
-        if ask == MigrationAsk::Bring {
-            return self.bring(source);
+        if matches!(ask, MigrationAsk::Bring | MigrationAsk::Review) {
+            return self.bring(source, ask);
         }
         let stage = self.root.join(".carry-stage");
         let destination =
@@ -468,7 +547,8 @@ impl Context {
         })
     }
 
-    fn bring(&self, source: &Path) -> Result<MigrationState> {
+    fn bring(&self, source: &Path, ask: MigrationAsk) -> Result<MigrationState> {
+        let previous = self.publish.borrow().clone();
         let progress = Progress::new(self);
         progress.show(MigrationPart::CheckFiles, 0, None)?;
         let _destination = zephium_store::lock_import_destination(&self.root)
@@ -482,9 +562,20 @@ impl Context {
             return Err(DUPLICATE);
         }
         let result = (|| {
-            let (saved, staged) = copy::build(source, &stage, &progress)?;
+            let (saved, staged, _legacy_lock) = copy::build(source, &stage, &progress)?;
+            if !staged.destination_clear(&self.root) {
+                return Err(DUPLICATE);
+            }
             let json = serde_json::to_string(&saved).map_err(|_| FAILED)?;
+            if json.len() > 4096 {
+                return Err("The import report is too large to save safely.");
+            }
             let mut report = saved.report;
+            if ask == MigrationAsk::Review
+                || !matches!(&*previous, MigrationState::Review(before) if before == &report)
+            {
+                return Ok(MigrationState::Review(report));
+            }
             progress.tick()?;
             self.admission
                 .phase
