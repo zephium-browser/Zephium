@@ -494,6 +494,7 @@ impl Around for Launch {
 
 /// The launcher hears when the person's things were read again.
 fn follow(panel: &Panel, core: &CardHost, cx: &mut App) {
+    #[cfg(not(windows))]
     panel.ready(cx);
     let mut read = core.profile().memory.feed();
     let news = panel.clone();
@@ -505,10 +506,38 @@ fn follow(panel: &Panel, core: &CardHost, cx: &mut App) {
     .detach();
 }
 
+#[cfg(windows)]
+struct PendingLauncher {
+    first: gpui::AnyWindowHandle,
+    read: Box<dyn FnOnce(&mut App)>,
+}
+
+#[cfg(windows)]
+impl gpui::Global for PendingLauncher {}
+
 impl Desktop {
-    pub(super) fn install_launcher(&self, core: &CardHost, cx: &mut App) {
+    pub(super) fn install_launcher(
+        &self,
+        core: &CardHost,
+        first: gpui::AnyWindowHandle,
+        keys: bool,
+        cx: &mut App,
+    ) {
         let panel = Panel::new(Rc::new(Launch::new(self)), Computer::default());
         follow(&panel, core, cx);
+        #[cfg(windows)]
+        {
+            let warm = panel.clone();
+            cx.set_global(PendingLauncher {
+                first,
+                read: Box::new(move |cx| warm.ready(cx)),
+            });
+        }
+        #[cfg(not(windows))]
+        let _ = first;
+        if !keys {
+            return;
+        }
         zephium_shell::launcher::install(cx, move |command, cx| {
             if command == zephium_core::commands::CLIPBOARD {
                 panel.toggle_copied(cx);
@@ -516,6 +545,21 @@ impl Desktop {
                 panel.toggle(cx);
             }
         });
+    }
+
+    /// Only the first window can consume this, and only once. Frame callbacks
+    /// run before draw, so the second follows the frame requested by ready.
+    #[cfg(windows)]
+    pub(crate) fn launcher_after_ready(window: &gpui::Window, cx: &mut App) {
+        if cx
+            .try_global::<PendingLauncher>()
+            .is_some_and(|p| p.first == window.window_handle())
+        {
+            let pending = cx.remove_global::<PendingLauncher>();
+            window.on_next_frame(move |w, _| {
+                w.on_next_frame(move |_, cx| (pending.read)(cx));
+            });
+        }
     }
 
     /// Does it in this window, and brings the window if that is where the
@@ -549,4 +593,44 @@ impl Desktop {
             }
         });
     }
+}
+
+#[cfg(all(test, windows))]
+#[gpui::test]
+fn only_the_first_protected_frame_starts_the_launcher(cx: &mut gpui::TestAppContext) {
+    let window = |cx: &mut gpui::TestAppContext| {
+        cx.open_window(gpui::size(gpui::px(800.), gpui::px(600.)), |_, _| {
+            gpui::EmptyView
+        })
+    };
+    let first = window(cx);
+    let other = window(cx);
+    let reads = Rc::new(Cell::new(0));
+    let count = reads.clone();
+    cx.update(|cx| {
+        cx.set_global(PendingLauncher {
+            first: first.into(),
+            read: Box::new(move |_| count.set(count.get() + 1)),
+        })
+    });
+    other
+        .update(cx, |_, w, cx| {
+            Desktop::launcher_after_ready(w, cx);
+            w.simulate_next_frame(cx);
+            w.simulate_next_frame(cx);
+        })
+        .unwrap();
+    first
+        .update(cx, |_, w, cx| {
+            w.simulate_next_frame(cx);
+            w.simulate_next_frame(cx);
+            assert_eq!(reads.get(), 0);
+            Desktop::launcher_after_ready(w, cx);
+            Desktop::launcher_after_ready(w, cx);
+            w.simulate_next_frame(cx);
+            assert_eq!(reads.get(), 0);
+            w.simulate_next_frame(cx);
+            assert_eq!(reads.get(), 1);
+        })
+        .unwrap();
 }

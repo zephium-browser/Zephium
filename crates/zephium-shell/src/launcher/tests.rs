@@ -19,6 +19,25 @@ pub(crate) fn made_panel() -> Panel {
     Panel::new(Rc::new(made), computer)
 }
 
+#[cfg(windows)]
+#[gpui::test]
+async fn opening_during_the_first_read_gets_the_same_apps(cx: &mut gpui::TestAppContext) {
+    let cold = Computer::default();
+    assert!(cold.apps.borrow().is_none() && cold.reading.borrow().is_none());
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("Paper Boat.exe"), "").unwrap();
+    let computer = Rc::new(Computer::new(
+        Apps::within(vec![folder.path().to_owned()]),
+        Vec::new,
+        Arc::new(|_| Vec::new()),
+    ));
+    let (warm, opened) = cx.update(|cx| (computer.read_again(cx), computer.read_again(cx)));
+    assert!(opened.await);
+    assert!(warm.await);
+    assert_eq!(computer.installed.borrow()[0].name, "Paper Boat");
+    assert!(!cx.update(|cx| computer.read_again(cx)).await);
+}
+
 /// The window gets its height only after a frame was drawn. In none of them
 /// the row at the bottom is cut, whatever is typed first, and it is there with
 /// the next one.
