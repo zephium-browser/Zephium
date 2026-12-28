@@ -83,3 +83,16 @@ assert.equal(notice.dispatchEvent(new Event("click", {cancelable: true})), false
 assert.equal(notice.dispatchEvent(new Event("click")), true);
 notice.onclick = () => 0;
 assert.equal(notice.dispatchEvent(new Event("click", {cancelable: true})), true);
+
+// Clicks delivered through the native bridge are cancelable, unlike show events.
+const bridge = documentWith(true).env;
+bridge.__zephiumNoticeResult(0, "granted");
+const delivered = new bridge.Notification("Delivery");
+await Promise.resolve();
+const received = [];
+for (const kind of ["show", "click"]) {
+    delivered["on" + kind] = () => false;
+    delivered.addEventListener(kind, event => received.push([event.type, event.defaultPrevented]));
+    bridge.__zephiumNoticeResult(1, kind);
+}
+assert.deepEqual(received, [["show", false], ["click", true]]);

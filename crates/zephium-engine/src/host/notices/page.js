@@ -82,7 +82,7 @@
         if (id === 0) { decide(kind); return; }
         if (next !== id || !current) return;
         if (kind === "close") finish(current);
-        else current.dispatchEvent(new Event(kind));
+        else current.dispatchEvent(new Event(kind, {cancelable: kind === "click"}));
     }});
     Object.defineProperty(window, "Notification", {value: Notification, configurable:true});
 })();
