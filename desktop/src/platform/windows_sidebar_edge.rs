@@ -4,6 +4,11 @@
 //! the shared pointer watch instead, and the chrome is told the moment the
 //! pointer reaches the window's left edge, or is plainly about to, and
 //! whether it is over the card the column comes out as.
+//!
+//! The edge is followed whichever window is in front, as macOS's is: coming
+//! back to Zephium from another app needs no click first. A pointer over
+//! another application reaches no edge here, since `local_x` reads the window
+//! under the pointer.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -13,8 +18,8 @@ use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow, IsIconic, IsWindow,
-    WindowFromPoint, GA_ROOTOWNER,
+    GetAncestor, GetClientRect, GetCursorPos, IsIconic, IsWindow, IsWindowVisible, WindowFromPoint,
+    GA_ROOTOWNER,
 };
 
 use super::pointer;
@@ -60,7 +65,7 @@ pub fn watch(window: &WebviewWindow, on: bool) {
         }
     });
     if on {
-        pointer::listen(hwnd, moved);
+        pointer::listen_behind(hwnd, moved);
     } else {
         pointer::forget(hwnd, moved);
     }
@@ -70,8 +75,6 @@ fn moved(_: HWND) {
     let mut cursor = POINT::default();
     // SAFETY: a plain read of the pointer's screen position.
     let cursor = unsafe { GetCursorPos(&mut cursor) }.ok().map(|()| cursor);
-    // SAFETY: a plain read of the window in front.
-    let front = unsafe { GetForegroundWindow() };
     let mut changes = Vec::new();
     EDGES.with(|edges| {
         let Ok(mut edges) = edges.try_borrow_mut() else {
@@ -81,7 +84,7 @@ fn moved(_: HWND) {
         edges.retain(|edge| unsafe { IsWindow(Some(edge.hwnd)) }.as_bool());
         for edge in edges.iter_mut() {
             let x = cursor
-                .filter(|_| is_front(edge.hwnd, front))
+                .filter(|_| reachable(edge.hwnd))
                 .and_then(|cursor| local_x(edge.hwnd, cursor));
             let (near, over) = match x {
                 Some(x) => {
@@ -114,13 +117,13 @@ fn moved(_: HWND) {
     }
 }
 
-fn is_front(window: HWND, front: HWND) -> bool {
-    // SAFETY: plain reads of live windows' owners.
-    unsafe {
-        !front.0.is_null()
-            && GetAncestor(front, GA_ROOTOWNER) == window
-            && !IsIconic(window).as_bool()
-    }
+/// Whether a pointer can reach the window's edge at all: on screen, not
+/// minimized. Which window is in front decides nothing here — `local_x` reads
+/// the window under the pointer, so another application in front keeps its
+/// own edge, and the card stays away.
+fn reachable(window: HWND) -> bool {
+    // SAFETY: plain reads of a live window's state.
+    unsafe { IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() }
 }
 
 /// The pointer's distance from the window's left edge in DIPs, when it is

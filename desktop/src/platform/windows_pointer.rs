@@ -1,9 +1,13 @@
 //! Pointer moves over this process's windows, pages included. A page's
 //! WebView2 belongs to another process, so none of its moves reach this
 //! thread; raw mouse input does. It is registered only while a listening
-//! window is in front. Move listeners run at most once a frame. Button
-//! listeners keep registration alive between frames so a quick press and
-//! release cannot be lost.
+//! window is in front: a sink receives every move on the desktop, which is
+//! not held open for a window someone else is working in. A listener that
+//! asks to be read behind the window in front is instead read by a frame
+//! timer, which costs one pointer read rather than the whole desktop's
+//! moves. Move listeners run at most once a frame. Button listeners keep
+//! registration alive between frames so a quick press and release cannot be
+//! lost.
 //!
 //! Raw input rather than a low-level mouse hook: the hook would sit in the
 //! path of every move on the desktop, and the system drops one that is slow
@@ -23,16 +27,17 @@ use windows::Win32::UI::Input::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetAncestor, GetForegroundWindow, GetMessagePos,
-    GetMessageTime, IsIconic, IsWindow, KillTimer, SetTimer, EVENT_SYSTEM_FOREGROUND,
-    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GA_ROOTOWNER, HWND_MESSAGE,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_INPUT, WM_TIMER,
+    CreateWindowExW, DestroyWindow, GetAncestor, GetCursorPos, GetForegroundWindow, GetMessagePos,
+    GetMessageTime, IsIconic, IsWindow, IsWindowVisible, KillTimer, SetTimer,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GA_ROOTOWNER,
+    HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_INPUT, WM_TIMER,
 };
 
 /// About a display frame, as often as the pointer was read while it moved.
 const FRAME_MS: u32 = 16;
 const SUBCLASS: usize = 0x5a50_4e54;
 const SETTLE: usize = 1;
+const POLL: usize = 2;
 const HID_USAGE_PAGE_GENERIC: u16 = 0x01;
 const HID_USAGE_GENERIC_MOUSE: u16 = 0x02;
 /// A sink or registration that failed is tried again a second later, this many
@@ -53,11 +58,31 @@ struct Sink {
     hooks: [HWINEVENTHOOK; 2],
 }
 
+/// A move listener and how far it is followed.
+#[derive(Clone, Copy)]
+struct Watch {
+    window: HWND,
+    listener: Listener,
+    /// Read while another window is in front too: the sidebar's edge is
+    /// reached by hover, so coming back from another app needs no click.
+    behind: bool,
+}
+
+/// Whether an entry is this window's listener. A function pointer is compared
+/// by address, since two merged functions can share an address.
+fn is_listener(entry: &Watch, window: HWND, listener: Listener) -> bool {
+    entry.window == window && std::ptr::fn_addr_eq(entry.listener, listener)
+}
+
 thread_local! {
-    static LISTENERS: RefCell<Vec<(HWND, Listener)>> = const { RefCell::new(Vec::new()) };
+    static LISTENERS: RefCell<Vec<Watch>> = const { RefCell::new(Vec::new()) };
     static BUTTON_LISTENERS: RefCell<Vec<(HWND, ButtonListener)>> = const { RefCell::new(Vec::new()) };
     static SINK: Cell<Option<Sink>> = const { Cell::new(None) };
     static REGISTERED: Cell<bool> = const { Cell::new(false) };
+    static POLLING: Cell<bool> = const { Cell::new(false) };
+    /// Where the last frame timer found the pointer and the window in front,
+    /// so a still pointer over a still window costs one read and nothing else.
+    static POLLED: Cell<Option<(POINT, Option<HWND>)>> = const { Cell::new(None) };
     static SETTLING: Cell<bool> = const { Cell::new(false) };
     static RETRY: Cell<usize> = const { Cell::new(0) };
     static RETRIES: Cell<u8> = const { Cell::new(0) };
@@ -66,12 +91,37 @@ thread_local! {
 /// Calls `listener` with `window` on pointer moves while it is in front.
 /// Runs on the UI thread.
 pub fn listen(window: HWND, listener: Listener) {
+    watch(Watch {
+        window,
+        listener,
+        behind: false,
+    });
+}
+
+/// Calls `listener` with `window` on pointer moves while it is on screen,
+/// whichever window is in front. Runs on the UI thread.
+pub fn listen_behind(window: HWND, listener: Listener) {
+    watch(Watch {
+        window,
+        listener,
+        behind: true,
+    });
+}
+
+fn watch(entry: Watch) {
     LISTENERS.with(|listeners| {
         let mut listeners = listeners.borrow_mut();
-        if !listeners.contains(&(window, listener)) {
-            listeners.push((window, listener));
+        match listeners
+            .iter_mut()
+            .find(|held| is_listener(held, entry.window, entry.listener))
+        {
+            Some(held) => held.behind = entry.behind,
+            None => listeners.push(entry),
         }
     });
+    // A listener added while the timer already runs reads the pointer on its
+    // next tick, not only once it moves.
+    POLLED.with(|polled| polled.set(None));
     if ensure_sink() {
         follow_front();
     } else {
@@ -84,8 +134,9 @@ pub fn forget(window: HWND, listener: Listener) {
     LISTENERS.with(|listeners| {
         listeners
             .borrow_mut()
-            .retain(|entry| *entry != (window, listener))
+            .retain(|held| !is_listener(held, window, listener))
     });
+    POLLED.with(|polled| polled.set(None));
     follow_front();
 }
 
@@ -196,23 +247,51 @@ fn sink_hwnd() -> Option<HWND> {
     Some(hwnd)
 }
 
+/// The window a handle stands in front as: its root owner, when there is one.
+fn front_root(front: HWND) -> Option<HWND> {
+    // SAFETY: a plain read of the window in front and its owner.
+    unsafe { (!front.0.is_null()).then(|| GetAncestor(front, GA_ROOTOWNER)) }
+}
+
 /// Whether a listening window is in front and not minimized.
-fn listening_in_front(front: HWND) -> bool {
-    // SAFETY: plain reads of the window in front and its owner.
-    let front = unsafe { (!front.0.is_null()).then(|| GetAncestor(front, GA_ROOTOWNER)) };
+fn listening_in_front(front: Option<HWND>) -> bool {
     let Some(front) = front else {
         return false;
     };
     LISTENERS.with(|listeners| {
-        listeners.borrow_mut().retain(|(window, _)| {
+        listeners.borrow_mut().retain(|entry| {
             // SAFETY: a plain query of a handle value.
-            unsafe { IsWindow(Some(*window)) }.as_bool()
+            unsafe { IsWindow(Some(entry.window)) }.as_bool()
         });
-        listeners.borrow().iter().any(|(window, _)| {
-            // SAFETY: a plain read of a live window's state.
-            *window == front && !unsafe { IsIconic(*window) }.as_bool()
-        })
+        listeners
+            .borrow()
+            .iter()
+            .any(|entry| entry.window == front && on_screen(entry.window))
     })
+}
+
+/// Whether a listener asks for moves behind the window in front, and its
+/// window is on screen to be read there.
+fn listening_behind(front: Option<HWND>) -> bool {
+    LISTENERS.with(|listeners| {
+        listeners
+            .borrow()
+            .iter()
+            .any(|entry| polls(entry.window, front, entry.behind, on_screen(entry.window)))
+    })
+}
+
+/// Whether `window`'s moves must be read by the timer instead of raw input:
+/// only a window that asked for moves behind the window in front, and that a
+/// hover can reach, needs it.
+fn polls(window: HWND, front: Option<HWND>, behind: bool, on_screen: bool) -> bool {
+    behind && on_screen && Some(window) != front
+}
+
+/// Whether `window` is on screen for a hover to reach it.
+fn on_screen(window: HWND) -> bool {
+    // SAFETY: plain reads of a live window's state.
+    unsafe { IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() }
 }
 
 fn follow_front() {
@@ -220,9 +299,33 @@ fn follow_front() {
     let front = unsafe { GetForegroundWindow() };
     let owner = button_owner(front);
     super::middle_click_foreground_changed(owner);
-    let wanted = wants_registration(owner, SETTLING.get(), || listening_in_front(front));
+    let root = front_root(front);
+    let wanted = wants_registration(owner, SETTLING.get(), || listening_in_front(root));
     if wanted != REGISTERED.get() {
         register(wanted);
+    }
+    poll(listening_behind(root));
+}
+
+/// Reads the pointer on a frame timer while a listener asks for moves behind
+/// the window in front, or stops once none does.
+fn poll(on: bool) {
+    if POLLING.get() == on {
+        return;
+    }
+    let Some(sink) = sink_hwnd() else {
+        return;
+    };
+    // SAFETY: a timer on this thread's own message-only window.
+    if on {
+        if unsafe { SetTimer(Some(sink), POLL, FRAME_MS, None) } != 0 {
+            POLLING.set(true);
+            POLLED.with(|polled| polled.set(None));
+        }
+    } else {
+        let _ = unsafe { KillTimer(Some(sink), POLL) };
+        POLLING.set(false);
+        POLLED.with(|polled| polled.set(None));
     }
 }
 
@@ -298,8 +401,44 @@ unsafe extern "system" fn retry(_: HWND, _: u32, id: usize, _: u32) {
 
 fn notify() {
     let listeners = LISTENERS.with(|listeners| listeners.borrow().clone());
-    for (window, listener) in listeners {
-        listener(window);
+    for entry in listeners {
+        (entry.listener)(entry.window);
+    }
+}
+
+/// Reads the pointer for the listeners that asked for moves behind the window
+/// in front. The frame timer runs while one of their windows is on screen and
+/// another window is in front of it, so nothing else is called from here.
+///
+/// A pointer that has not moved over a window that has not changed the window
+/// in front of it tells those listeners nothing, so a tick that finds both
+/// unchanged calls no one: the timer stays cheap while someone works in
+/// another application. Their windows are still read, since one that leaves
+/// the screen takes the timer's work with it.
+fn notify_behind() {
+    // SAFETY: plain reads of the pointer and of the window in front.
+    let (cursor, front) = unsafe {
+        let mut cursor = POINT::default();
+        if GetCursorPos(&mut cursor).is_err() {
+            return;
+        }
+        (cursor, front_root(GetForegroundWindow()))
+    };
+    let moved =
+        POLLED.with(|polled| polled.replace(Some((cursor, front)))) != Some((cursor, front));
+    let listeners = LISTENERS.with(|listeners| listeners.borrow().clone());
+    let mut served = false;
+    for entry in listeners {
+        if polls(entry.window, front, entry.behind, on_screen(entry.window)) {
+            served = true;
+            if moved {
+                (entry.listener)(entry.window);
+            }
+        }
+    }
+    // No window left to read behind the one in front: the timer has no work.
+    if !served {
+        poll(false);
     }
 }
 
@@ -352,6 +491,12 @@ unsafe extern "system" fn sink_proc(
             SETTLING.set(false);
             follow_front();
             let _ = std::panic::catch_unwind(notify);
+            return LRESULT(0);
+        }
+        // A window that is on screen but behind another is read here: raw
+        // input follows only the window in front.
+        WM_TIMER if w.0 == POLL => {
+            let _ = std::panic::catch_unwind(notify_behind);
             return LRESULT(0);
         }
         _ => {}
@@ -510,5 +655,21 @@ mod tests {
         assert!(!wants_registration(None, true, || true));
         assert!(wants_registration(None, false, || true));
         assert!(!wants_registration(None, false, || false));
+    }
+
+    #[test]
+    fn only_a_listener_behind_the_window_in_front_is_polled() {
+        let behind = HWND(std::ptr::dangling_mut());
+        let front = HWND(2_usize as *mut _);
+        // The window in front is followed by raw input, not by the timer.
+        assert!(!polls(behind, Some(behind), true, true));
+        // Nothing on screen is reached, whichever window is in front.
+        assert!(!polls(behind, Some(front), true, false));
+        assert!(!polls(behind, None, true, false));
+        // A listener that only wants the window in front is never polled.
+        assert!(!polls(behind, Some(front), false, true));
+        assert!(!polls(behind, None, false, true));
+        assert!(polls(behind, Some(front), true, true));
+        assert!(polls(behind, None, true, true));
     }
 }
