@@ -55,7 +55,8 @@ use crate::shell::places::books::Written;
 use commands::{Change, Here};
 
 pub use crate::shell::over::{
-    commands, due as due_today, reader, task as task_of, today, waiting, wear,
+    commands, due as due_today, reader, task as task_of, today, told as told_of, waiting, wear,
+    work as work_of,
 };
 pub(crate) use key::{
     again, all as all_keys, give, hear, key_of, left, look_after, shown_with, stands, take_away,
@@ -111,6 +112,10 @@ pub trait Around {
     /// How far that run is. Nothing for one that isn't known here.
     fn told(&self, run: ResourceId, cx: &App) -> Option<Told>;
     /// Calls whenever something may have changed in what agents do.
+    /// No window is open that would show what an agent waits for.
+    fn alone(&self) -> bool {
+        false
+    }
     fn hear(&self, news: Box<dyn Fn(&mut App)>, cx: &mut App) -> Option<Subscription>;
     /// A page on a workspace, as it is known.
     fn page(&self, card: CardId, cx: &App) -> Option<Found>;
@@ -185,6 +190,8 @@ pub struct Told {
     /// What it does now, waits for or failed at.
     pub line: SharedString,
     pub going: bool,
+    /// It goes on once the person did something that a window shows.
+    pub waits: bool,
     /// The pages it read for it.
     pub pages: Vec<Found>,
 }
@@ -468,6 +475,12 @@ impl Launcher {
         let this = cx.weak_entity();
         let news = move |cx: &mut App| {
             let _ = this.update(cx, |this, cx| this.heard(cx));
+            let needs = this.read_with(cx, |this, _| this.needs_window());
+            if needs.unwrap_or_default() {
+                let _ = here.update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| this.show_what_waits(window, cx))
+                });
+            }
         };
         subs.extend(around.hear(Box::new(news), cx));
         subs.push(cx.observe_global_in::<Written>(window, Self::note_written));

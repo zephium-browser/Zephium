@@ -396,9 +396,13 @@ impl AnswerView {
 
     /// The whole answer in words, for a note.
     pub(in crate::shell) fn kept(&self) -> String {
-        let parts: Vec<String> = self.blocks.iter().filter_map(|b| b.part.kept()).collect();
-        parts.join("\n\n")
+        in_words(&self.blocks)
     }
+}
+
+pub(in crate::shell) fn in_words(blocks: &[super::Block]) -> String {
+    let parts: Vec<String> = blocks.iter().filter_map(|b| b.part.kept()).collect();
+    parts.join("\n\n")
 }
 
 /// What was asked, without what an earlier question added to it.

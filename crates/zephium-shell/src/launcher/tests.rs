@@ -408,3 +408,37 @@ fn a_tick_that_failed_is_taken_back() -> anyhow::Result<()> {
     assert!(!ticked(&mut shots));
     Ok(())
 }
+
+/// An answer is read here with every window closed. What it needs a window
+/// for opens one, once, and never when one is there already.
+#[test]
+fn an_answer_that_needs_a_window_opens_it_at_the_answer() -> anyhow::Result<()> {
+    for alone in [false, true] {
+        let (mut shots, acts) = asked()?;
+        shots.made.alone.set(alone);
+        shots.words("who was here")?;
+        shots.press(if cfg!(target_os = "macos") {
+            "cmd-enter"
+        } else {
+            "ctrl-enter"
+        })?;
+        shots.cx.run_until_parked();
+        assert!(acts.borrow().is_empty(), "it only began");
+        shots.made.says(0.5);
+        for _ in 0..2 {
+            shots.news();
+        }
+        let window = shots.window();
+        let launcher = shots.launcher.clone();
+        shots.cx.update_window(window, |_, window, cx| {
+            launcher.update(cx, |launcher, cx| {
+                assert_eq!(launcher.needs_window(), alone);
+                launcher.show_what_waits(window, cx);
+            })
+        })?;
+        let went = acts.borrow();
+        let went = went.iter().filter(|a| matches!(a, Deed::Go(What::Run(_))));
+        assert_eq!(went.count(), usize::from(alone));
+    }
+    Ok(())
+}

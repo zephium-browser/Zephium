@@ -329,23 +329,7 @@ impl Shell {
 
     /// How far a run is, and what it answered.
     pub fn over_told(&self, run: ResourceId) -> Option<Told> {
-        let row = self.store.state.runs.entries.get(&run)?;
-        let answer = row.answer.zip(row.document.as_ref());
-        let words = answer.map(|(card, doc)| self.answer_view(card, doc).kept());
-        let read = row.document.iter().flat_map(|doc| &doc.sources);
-        let pages = read.filter_map(|source| {
-            let (url, title) = source.page.as_ref()?;
-            let page = Thing::new(What::Page(url.clone()), title.clone(), 0.);
-            let mut page = Found::from(&page);
-            page.url = Some(url.clone());
-            Some(page)
-        });
-        Some(Told {
-            words: words.unwrap_or_else(|| row.streaming.to_string()),
-            line: super::connect::agent::said_of(row),
-            going: row.live,
-            pages: pages.collect(),
-        })
+        self.store.state.runs.entries.get(&run).map(|row| told(row))
     }
 
     /// A page of this window's workspace.
@@ -587,4 +571,47 @@ pub fn today() -> zephium_core::tasks::Date {
     })();
     own.or(Date::new(2000, 1, 1))
         .unwrap_or_else(|| unreachable!("the first of January is a day"))
+}
+
+/// How far a run is, and what it answered. No window is needed for it.
+pub fn told(row: &zephium_host::cards::runs::RunView) -> Told {
+    let words = row.answer.and(row.document.as_ref());
+    let words = words.map(|doc| super::connect::agent::words_of(doc));
+    let read = row.document.iter().flat_map(|doc| &doc.sources);
+    let pages = read.filter_map(|source| {
+        let (url, title) = source.page.as_ref()?;
+        let page = Thing::new(What::Page(url.clone()), title.clone(), 0.);
+        let mut page = Found::from(&page);
+        page.url = Some(url.clone());
+        Some(page)
+    });
+    Told {
+        words: words.unwrap_or_else(|| row.streaming.to_string()),
+        line: super::connect::agent::said_of(row),
+        going: row.live,
+        waits: row.live && (row.permission.is_some() || row.needs_page.is_some()),
+        pages: pages.collect(),
+    }
+}
+
+/// A run in a line, for where no window tells of it.
+pub fn work(row: &zephium_host::cards::runs::RunView) -> Work {
+    let told = super::connect::agent::said_of(row);
+    let failed = !row.live && row.error.is_some();
+    Work {
+        run: row.key.run,
+        title: row
+            .words
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+            .into(),
+        going: row.live,
+        line: match row.live || failed {
+            true => told,
+            false => "Ready to read".into(),
+        },
+        lead: Lead::Sign(if failed { Sign::Warning } else { Sign::Agent }),
+    }
 }

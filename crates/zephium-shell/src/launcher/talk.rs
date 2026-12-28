@@ -54,6 +54,7 @@ impl Launcher {
                     talk.run = Some(run);
                 }
                 this.heard(cx);
+                this.show_what_waits(window, cx);
             });
         }));
     }
@@ -79,6 +80,21 @@ impl Launcher {
         }
         self.turn_to_talk(run.name.clone().into(), Some(id), window, cx);
         self.heard(cx);
+        self.show_what_waits(window, cx);
+    }
+
+    /// The answer waits for a page or a yes, and no window is there for it.
+    pub(super) fn needs_window(&self) -> bool {
+        let waits = self.talk.as_ref().is_some_and(|talk| talk.told.waits);
+        waits && self.doing.is_none() && self.around.alone()
+    }
+
+    /// Opens the window at this answer, which says what it waits for. Nobody
+    /// who is somewhere else is taken there: then it waits in the launcher.
+    pub(super) fn show_what_waits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.needs_window() {
+            self.talk_there(window, cx);
+        }
     }
 
     fn turn_to_talk(
