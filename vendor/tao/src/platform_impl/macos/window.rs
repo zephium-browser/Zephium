@@ -421,6 +421,10 @@ static WINDOW_CLASS: Lazy<WindowClass> = Lazy::new(|| unsafe {
     is_focusable as extern "C" fn(_, _) -> _,
   );
   decl.add_method(sel!(sendEvent:), send_event as extern "C" fn(_, _, _));
+  decl.add_method(
+    sel!(doCommandBySelector:),
+    do_command_by_selector as extern "C" fn(_, _, _),
+  );
   // progress bar states, follows ProgressState
   decl.add_ivar::<Bool>(CStr::from_bytes_with_nul(b"focusable\0").unwrap());
   WindowClass(decl.register())
@@ -446,6 +450,44 @@ extern "C" fn send_event(this: &Object, _sel: Sel, event: &NSEvent) {
     }
     let superclass = util::superclass(this);
     let _: () = msg_send![super(this, superclass), sendEvent: event];
+  }
+}
+
+fn suppress_fullscreen_cancel(command: Sel, style: NSWindowStyleMask) -> bool {
+  style.contains(NSWindowStyleMask::FullScreen)
+    && (command == sel!(cancel:) || command == sel!(cancelOperation:))
+}
+
+extern "C" fn do_command_by_selector(this: &Object, _sel: Sel, command: Sel) {
+  // By the time Escape reaches the window as a cancel command, the focused
+  // responder has already seen the key. NSWindow's fallback exits fullscreen.
+  // WebKit handles Escape in its own element-fullscreen window.
+  unsafe {
+    let style: NSWindowStyleMask = msg_send![this, styleMask];
+    if !suppress_fullscreen_cancel(command, style) {
+      let superclass = util::superclass(this);
+      let _: () = msg_send![super(this, superclass), doCommandBySelector: command];
+    }
+  }
+}
+
+#[cfg(test)]
+mod fullscreen_cancel_tests {
+  use super::*;
+
+  #[test]
+  fn cancel_commands_cannot_exit_the_fullscreen_window() {
+    for command in [sel!(cancel:), sel!(cancelOperation:)] {
+      assert!(suppress_fullscreen_cancel(command, NSWindowStyleMask::FullScreen));
+      assert!(!suppress_fullscreen_cancel(command, NSWindowStyleMask::Titled));
+    }
+  }
+
+  #[test]
+  fn other_commands_still_reach_appkit_in_fullscreen() {
+    for command in [sel!(toggleFullScreen:), sel!(insertNewline:)] {
+      assert!(!suppress_fullscreen_cancel(command, NSWindowStyleMask::FullScreen));
+    }
   }
 }
 
