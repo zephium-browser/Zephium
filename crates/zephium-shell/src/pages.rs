@@ -374,6 +374,13 @@ impl Surfaces {
     ) -> Option<tokio::sync::oneshot::Receiver<Option<String>>> {
         link.task_selection(&self.main.as_ref()?.borrow(), id)
     }
+    pub fn task_spot(
+        &self,
+        link: &Link,
+        id: CardId,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<zephium_host::spot::Spot>>> {
+        link.task_spot(&self.main.as_ref()?.borrow(), id)
+    }
     #[cfg(windows)]
     pub fn clear_previous_passwords(
         &self,

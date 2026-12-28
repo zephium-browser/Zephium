@@ -1,12 +1,12 @@
 //! Pictures made small, or kept as another kind of file, by the system's own
 //! reader.
 
-use windows::core::Interface as _;
+use windows::core::{Interface as _, GUID};
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
-    IWICBitmapFrameDecode, IWICBitmapSource, IWICImagingFactory, WICBitmapDitherTypeNone,
-    WICBitmapEncoderNoCache, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
-    WICDecodeMetadataCacheOnDemand,
+    CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_ContainerFormatPng,
+    GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat32bppBGRA, IWICBitmapFrameDecode,
+    IWICBitmapSource, IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapEncoderNoCache,
+    WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, IStream, CLSCTX_INPROC_SERVER, STATFLAG_NONAME, STREAM_SEEK_SET,
@@ -33,31 +33,66 @@ fn open(bytes: &[u8]) -> Option<(IWICImagingFactory, IWICBitmapFrameDecode, [u32
     }
 }
 
-/// A picture as a file every app reads, no side longer than `side`, and how
-/// large it was.
-pub fn convert(bytes: &[u8], side: Option<u32>) -> Option<(Vec<u8>, [u32; 2])> {
+/// A picture of more points than this is not decoded.
+const MOST_POINTS: u64 = 128 << 20;
+
+fn fit(sides: [u32; 2], side: u32) -> [u32; 2] {
+    let longest = sides[0].max(sides[1]);
+    if longest <= side {
+        return sides;
+    }
+    sides.map(|own| (u64::from(own) * u64::from(side) / u64::from(longest)).max(1) as u32)
+}
+
+/// Its points, no side longer than `side`, four bytes each: blue, green, red
+/// and how much of it covers. Also how wide and high these and the picture
+/// itself are.
+pub(super) fn points(bytes: &[u8], side: u32) -> Option<(Vec<u8>, [u32; 2], [u32; 2])> {
     let _com = Com::enter();
     let (maker, frame, sides) = open(bytes)?;
-    // SAFETY: every argument lives through its call.
+    if u64::from(sides[0]) * u64::from(sides[1]) > MOST_POINTS {
+        return None;
+    }
+    let to @ [wide, high] = fit(sides, side);
+    let row = wide.checked_mul(4)?;
+    let mut points = vec![0u8; row.checked_mul(high)? as usize];
+    // SAFETY: every argument lives through its call, and the points are as
+    // many as the shape has.
     unsafe {
         let mut image: IWICBitmapSource = frame.cast().ok()?;
-        let longest = sides[0].max(sides[1]);
-        if let Some(side) = side.filter(|side| longest > *side) {
-            let own = |of: u32| {
-                let part = u64::from(of) * u64::from(side) / u64::from(longest);
-                part.max(1) as u32
-            };
+        if to != sides {
             let small = maker.CreateBitmapScaler().ok()?;
             let how = WICBitmapInterpolationModeFant;
-            small
-                .Initialize(&image, own(sides[0]), own(sides[1]), how)
-                .ok()?;
+            small.Initialize(&image, wide, high, how).ok()?;
             image = small.cast().ok()?;
         }
-        let out: IStream = SHCreateMemStream(None)?;
-        let writer = maker
-            .CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())
+        let plain = as_kind(&maker, &image, &GUID_WICPixelFormat32bppBGRA)?;
+        plain.CopyPixels(std::ptr::null(), row, &mut points).ok()?;
+    }
+    Some((points, to, sides))
+}
+
+fn as_kind(
+    maker: &IWICImagingFactory,
+    image: &IWICBitmapSource,
+    kind: &GUID,
+) -> Option<IWICBitmapSource> {
+    // SAFETY: every argument lives through its call.
+    unsafe {
+        let other = maker.CreateFormatConverter().ok()?;
+        let dither = WICBitmapDitherTypeNone;
+        other
+            .Initialize(image, kind, dither, None, 0., WICBitmapPaletteTypeCustom)
             .ok()?;
+        other.cast().ok()
+    }
+}
+
+fn packed(maker: &IWICImagingFactory, image: &IWICBitmapSource, kind: &GUID) -> Option<Vec<u8>> {
+    // SAFETY: every argument lives through its call.
+    unsafe {
+        let out: IStream = SHCreateMemStream(None)?;
+        let writer = maker.CreateEncoder(kind, std::ptr::null()).ok()?;
         writer.Initialize(&out, WICBitmapEncoderNoCache).ok()?;
         let mut page = None;
         writer
@@ -65,7 +100,7 @@ pub fn convert(bytes: &[u8], side: Option<u32>) -> Option<(Vec<u8>, [u32; 2])> {
             .ok()?;
         let page = page?;
         page.Initialize(None).ok()?;
-        page.WriteSource(&image, std::ptr::null()).ok()?;
+        page.WriteSource(image, std::ptr::null()).ok()?;
         page.Commit().ok()?;
         writer.Commit().ok()?;
         let mut told = Default::default();
@@ -77,7 +112,59 @@ pub fn convert(bytes: &[u8], side: Option<u32>) -> Option<(Vec<u8>, [u32; 2])> {
         out.Read(file.as_mut_ptr().cast(), room, Some(&mut read))
             .ok()
             .ok()?;
-        (read == room).then_some((file, sides))
+        (read == room).then_some(file)
+    }
+}
+
+/// A picture as a PNG, which every app reads, no side longer than `side`, and
+/// how large it was.
+pub fn convert(bytes: &[u8], side: Option<u32>) -> Option<(Vec<u8>, [u32; 2])> {
+    let _com = Com::enter();
+    let (maker, frame, sides) = open(bytes)?;
+    // SAFETY: every argument lives through its call.
+    unsafe {
+        let mut image: IWICBitmapSource = frame.cast().ok()?;
+        let to = side.map_or(sides, |side| fit(sides, side));
+        if to != sides {
+            let small = maker.CreateBitmapScaler().ok()?;
+            let how = WICBitmapInterpolationModeFant;
+            small.Initialize(&image, to[0], to[1], how).ok()?;
+            image = small.cast().ok()?;
+        }
+        Some((packed(&maker, &image, &GUID_ContainerFormatPng)?, sides))
+    }
+}
+
+/// A picture made small for showing: a PNG, or a JPEG where that is much the
+/// smaller of the two and nothing shines through.
+pub fn shrink(bytes: &[u8], side: u32) -> Option<(Vec<u8>, [u32; 2])> {
+    let _com = Com::enter();
+    let (points, [wide, high], sides) = points(bytes, side)?;
+    // SAFETY: every argument lives through its call, and the points are as
+    // many as the shape has; the bitmap keeps its own copy.
+    unsafe {
+        let maker: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let kind = &GUID_WICPixelFormat32bppBGRA;
+        let small = maker
+            .CreateBitmapFromMemory(wide, high, kind, wide * 4, &points)
+            .ok()?;
+        let small: IWICBitmapSource = small.cast().ok()?;
+        let mut file = packed(&maker, &small, &GUID_ContainerFormatPng)?;
+        if points
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|point| point[3] == 255)
+        {
+            let solid = as_kind(&maker, &small, &GUID_WICPixelFormat24bppBGR)?;
+            let other = packed(&maker, &solid, &GUID_ContainerFormatJpeg);
+            // Screens of text stay exact; photographs are a fraction as large.
+            if let Some(other) = other.filter(|other| other.len() * 3 < file.len() * 2) {
+                file = other;
+            }
+        }
+        Some((file, sides))
     }
 }
 

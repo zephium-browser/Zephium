@@ -1,6 +1,8 @@
 //! Things found by their name alone: apps, workspaces, notes, tasks,
 //! commands. Few enough to be read for every letter.
 
+use zephium_core::product::WorkspaceId;
+
 use crate::fit::{self, Letters, Sure, Typed};
 use crate::list::What;
 
@@ -15,6 +17,8 @@ pub struct Thing {
     pub worth: f32,
     /// It is on or off, and words may say which.
     pub turns: bool,
+    /// The workspace it belongs to, where that is known.
+    pub room: Option<WorkspaceId>,
     /// The name and its other names, folded, one after the other.
     plain: Vec<String>,
     letters: Letters,
@@ -29,6 +33,7 @@ impl Thing {
             detail: String::new(),
             worth,
             turns: false,
+            room: None,
             plain: Vec::with_capacity(1),
             letters: Letters::default(),
             first: Letters::default(),
@@ -49,6 +54,10 @@ impl Thing {
     /// Another name people know it by.
     pub fn also(mut self, name: &str) -> Self {
         self.call(name);
+        self
+    }
+    pub fn within(mut self, room: Option<WorkspaceId>) -> Self {
+        self.room = room;
         self
     }
     pub fn turns(mut self, turns: bool) -> Self {
@@ -80,6 +89,11 @@ impl Thing {
             Some(fit::name(&typed.plain, name)? - if i > 0 { 2. } else { 0. })
         };
         names.by_ref().filter_map(fit).max_by(f32::total_cmp)
+    }
+    /// Its own name begins with what was typed.
+    pub(crate) fn begins(&self, typed: &Typed) -> bool {
+        let own = self.plain.first();
+        own.is_some_and(|name| name.starts_with(&typed.plain))
     }
     pub(crate) fn nearly(&self, typed: &Typed) -> bool {
         self.plain

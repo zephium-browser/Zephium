@@ -217,6 +217,16 @@ fn id(window: HWND) -> Option<String> {
     }
 }
 
+/// Whether this window is of a program that takes pictures of the screen.
+pub(super) fn takes_shots(window: HWND) -> bool {
+    let program = process(window).1.unwrap_or_default().to_lowercase();
+    let file = program.rsplit('\\').next().unwrap_or_default();
+    matches!(
+        file,
+        "snippingtool.exe" | "screenclippinghost.exe" | "screensketch.exe"
+    )
+}
+
 /// The package id of a window's process, and its program.
 fn process(window: HWND) -> (Option<String>, Option<String>) {
     let mut number = 0;

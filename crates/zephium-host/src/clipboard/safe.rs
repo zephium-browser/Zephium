@@ -4,10 +4,13 @@
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305, NONCE_LEN};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::{
-    collections::HashMap,
+    fs::File,
     io::Write as _,
+    ops::Deref,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
+use zephium_system::Big;
 use zeroize::Zeroizing;
 
 const MAGIC: &[u8; 8] = b"ZEPHCB01";
@@ -68,6 +71,29 @@ impl Vault for SystemVault {
     }
 }
 
+/// For a copy of the program whose things are gone when it quits: its key is
+/// only ever in memory, and nobody is asked for it.
+#[derive(Default)]
+pub struct OwnVault(Mutex<Option<Key>>);
+
+impl Vault for OwnVault {
+    fn read(&self) -> Result<Option<Key>, Closed> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone())
+    }
+    fn write(&self, key: &Key) -> Result<(), Closed> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(key.clone());
+        Ok(())
+    }
+    fn remove(&self) -> Result<(), Closed> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        Ok(())
+    }
+}
+
 pub fn new_key() -> Option<Key> {
     let mut key = Zeroizing::new([0; KEY_LEN]);
     SystemRandom::new().fill(&mut key[..]).ok()?;
@@ -107,15 +133,21 @@ fn bound(id: u64, part: Part) -> Aad<[u8; 17]> {
     Aad::from(said)
 }
 
-pub fn seal(key: &Key, id: u64, part: Part, plain: &[u8]) -> Option<Vec<u8>> {
+/// Seals what `fill` writes, which is `long` bytes, where it is written: a
+/// large picture is there once and never twice.
+pub fn seal_with(
+    key: &Key,
+    id: u64,
+    part: Part,
+    long: usize,
+    fill: impl FnOnce(&mut Big),
+) -> Option<Big> {
     let mut nonce = [0; NONCE_LEN];
     SystemRandom::new().fill(&mut nonce).ok()?;
     let sealer = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &key[..]).ok()?);
-    // As much room as it needs, so nothing readable is left by growing.
-    let room = NONCE_LEN + plain.len() + CHACHA20_POLY1305.tag_len();
-    let mut out = Vec::with_capacity(room);
+    let mut out = Big::room(NONCE_LEN + long + CHACHA20_POLY1305.tag_len());
     out.extend_from_slice(&nonce);
-    out.extend_from_slice(plain);
+    fill(&mut out);
     let nonce = Nonce::assume_unique_for_key(nonce);
     let tag = sealer
         .seal_in_place_separate_tag(nonce, bound(id, part), &mut out[NONCE_LEN..])
@@ -124,57 +156,75 @@ pub fn seal(key: &Key, id: u64, part: Part, plain: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-pub fn open(key: &Key, id: u64, part: Part, sealed: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-    let (nonce, sealed) = sealed.split_at_checked(NONCE_LEN)?;
+pub fn seal(key: &Key, id: u64, part: Part, plain: &[u8]) -> Option<Big> {
+    seal_with(key, id, part, plain.len(), |out| {
+        out.extend_from_slice(plain)
+    })
+}
+
+/// Opens it where it lies, and says how long it is after the nonce.
+fn open_within(key: &Key, id: u64, part: Part, all: &mut [u8]) -> Option<usize> {
+    let (nonce, sealed) = all.split_at_mut_checked(NONCE_LEN)?;
     let nonce = Nonce::try_assume_unique_for_key(nonce).ok()?;
     let sealer = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &key[..]).ok()?);
+    let plain = sealer.open_in_place(nonce, bound(id, part), sealed).ok()?;
+    Some(plain.len())
+}
+
+pub fn open(key: &Key, id: u64, part: Part, sealed: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     let mut plain = Zeroizing::new(sealed.to_vec());
-    let long = sealer
-        .open_in_place(nonce, bound(id, part), &mut plain)
-        .ok()?
-        .len();
+    let long = open_within(key, id, part, &mut plain)?;
+    plain.drain(..NONCE_LEN);
     plain.truncate(long);
     Some(plain)
 }
 
-/// A folder of its own, or nothing but memory.
-pub enum Place {
-    Folder(PathBuf),
-    Memory(HashMap<String, Vec<u8>>),
+/// One part, opened in the memory it was read into.
+pub struct Opened {
+    all: Big,
+    long: usize,
 }
 
+impl Deref for Opened {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.all[NONCE_LEN..NONCE_LEN + self.long]
+    }
+}
+
+/// The folder everything lies in.
+pub struct Place(pub PathBuf);
+
 impl Place {
-    fn read(&self, name: &str) -> Option<Vec<u8>> {
-        match self {
-            Self::Folder(folder) => std::fs::read(folder.join(name)).ok(),
-            Self::Memory(files) => files.get(name).cloned(),
-        }
+    fn write(&self, name: &str, bytes: &[u8]) -> bool {
+        replace(&self.0.join(name), bytes).is_ok()
     }
 
-    fn write(&mut self, name: &str, bytes: Vec<u8>) -> std::io::Result<()> {
-        match self {
-            Self::Folder(folder) => replace(&folder.join(name), &bytes),
-            Self::Memory(files) => {
-                files.insert(name.to_owned(), bytes);
-                Ok(())
-            }
-        }
-    }
-
-    /// The heads that open with this key.
+    /// The heads that open with this key, in no order. Somebody waits for the
+    /// list, so many files are read by several hands.
     pub fn heads(&self, key: &Key) -> Vec<(u64, Zeroizing<Vec<u8>>)> {
-        let names: Vec<String> = match self {
-            Self::Folder(folder) => {
-                let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
-                files
-                    .filter_map(|file| file.file_name().into_string().ok())
-                    .collect()
-            }
-            Self::Memory(files) => files.keys().cloned().collect(),
-        };
+        const HANDS: usize = 4;
+        let files = std::fs::read_dir(&self.0).into_iter().flatten().flatten();
+        let names = files.filter_map(|file| file.file_name().into_string().ok());
+        let names: Vec<_> = names.filter(|name| name.starts_with(HEADS)).collect();
+        if names.len() < HANDS * 4 {
+            return self.heads_in(&names, key);
+        }
+        std::thread::scope(|scope| {
+            let parts = names.chunks(names.len().div_ceil(HANDS));
+            let hands: Vec<_> = parts
+                .map(|part| scope.spawn(|| self.heads_in(part, key)))
+                .collect();
+            let read = hands.into_iter().filter_map(|hand| hand.join().ok());
+            read.flatten().collect()
+        })
+    }
+
+    fn heads_in(&self, names: &[String], key: &Key) -> Vec<(u64, Zeroizing<Vec<u8>>)> {
         let mut heads = Vec::new();
-        for name in names.iter().filter(|name| name.starts_with(HEADS)) {
-            let all = self.read(name).unwrap_or_default();
+        for name in names {
+            let all = std::fs::read(self.0.join(name)).unwrap_or_default();
             let mut rest = all.as_slice();
             while let Some((frame, after)) = rest.split_at_checked(FRAME) {
                 let (id, long) = frame.split_at(8);
@@ -193,7 +243,7 @@ impl Place {
     /// Writes the files these `changed` ones are in. `heads` are all that
     /// belong there, see [`together`].
     pub fn set_heads(
-        &mut self,
+        &self,
         key: &Key,
         heads: &[(u64, Zeroizing<Vec<u8>>)],
         changed: &[u64],
@@ -216,49 +266,106 @@ impl Place {
                 self.remove(&name);
                 return true;
             }
-            self.write(&name, all).is_ok()
+            self.write(&name, &all)
         })
     }
 
-    fn remove(&mut self, name: &str) {
-        match self {
-            Self::Folder(folder) => {
-                let _ = std::fs::remove_file(folder.join(name));
-            }
-            Self::Memory(files) => {
-                files.remove(name);
-            }
-        }
+    fn remove(&self, name: &str) {
+        let _ = std::fs::remove_file(self.0.join(name));
     }
 
-    pub fn part(&self, key: &Key, id: u64, part: Part) -> Option<Zeroizing<Vec<u8>>> {
-        open(key, id, part, &self.read(&part.file(id))?)
+    pub fn part(&self, key: &Key, id: u64, part: Part) -> Option<Opened> {
+        let mut file = File::open(self.0.join(part.file(id))).ok()?;
+        let long = usize::try_from(file.metadata().ok()?.len()).ok()?;
+        let mut all = Big::read_from(&mut file, long)?;
+        let long = open_within(key, id, part, &mut all)?;
+        Some(Opened { all, long })
     }
 
-    pub fn set_part(&mut self, key: &Key, id: u64, part: Part, plain: &[u8]) -> bool {
-        seal(key, id, part, plain).is_some_and(|sealed| self.write(&part.file(id), sealed).is_ok())
+    /// Writes what [`seal`] made of this part.
+    pub fn set_part(&self, id: u64, part: Part, sealed: Option<Big>) -> bool {
+        sealed.is_some_and(|sealed| self.write(&part.file(id), &sealed))
     }
 
-    pub fn forget(&mut self, id: u64) {
+    pub fn forget(&self, id: u64) {
         for part in [Part::Body, Part::Small] {
             self.remove(&part.file(id));
         }
     }
 
     /// Everything goes, and an empty folder is there again.
-    pub fn wipe(&mut self) -> std::io::Result<()> {
-        match self {
-            Self::Folder(folder) => {
-                match std::fs::remove_dir_all(&*folder) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-                    _ => {}
-                }
-                make(folder)
+    pub fn wipe(&self) -> std::io::Result<()> {
+        gone(&self.0)?;
+        make(&self.0)
+    }
+}
+
+fn gone(folder: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(folder) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// A folder that goes with the program. Whoever made it holds its lock, so
+/// one that nobody holds was left behind by a crash, and goes at the next
+/// start. Its key was only in memory: nobody could open it any more.
+pub struct Passing {
+    pub folder: PathBuf,
+    lock: PathBuf,
+    held: Option<File>,
+}
+
+impl Passing {
+    pub fn new(all: &Path) -> std::io::Result<Self> {
+        make(all)?;
+        sweep(all);
+        loop {
+            let mut number = [0; 8];
+            SystemRandom::new()
+                .fill(&mut number)
+                .map_err(|_| std::io::ErrorKind::Other)?;
+            let folder = all.join(format!("{:016x}", u64::from_le_bytes(number)));
+            let lock = folder.with_extension("lock");
+            let held = File::create_new(&lock)?;
+            // Another start may have taken it for one that was left behind.
+            if held.try_lock().is_err() || !lock.exists() {
+                continue;
             }
-            Self::Memory(files) => {
-                files.clear();
-                Ok(())
-            }
+            make(&folder)?;
+            let held = Some(held);
+            return Ok(Self { folder, lock, held });
+        }
+    }
+
+    pub fn end(&mut self) {
+        if let Some(held) = self.held.take() {
+            let _ = gone(&self.folder);
+            drop(held);
+            let _ = std::fs::remove_file(&self.lock);
+        }
+    }
+}
+
+impl Drop for Passing {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// Clears away what a program left behind that is gone.
+pub fn sweep(all: &Path) {
+    for file in std::fs::read_dir(all).into_iter().flatten().flatten() {
+        let lock = file.path();
+        if lock.extension().is_none_or(|end| end != "lock") {
+            continue;
+        }
+        let Ok(held) = File::open(&lock) else {
+            continue;
+        };
+        if held.try_lock().is_ok() && gone(&lock.with_extension("")).is_ok() {
+            drop(held);
+            let _ = std::fs::remove_file(&lock);
         }
     }
 }

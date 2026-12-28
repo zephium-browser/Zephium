@@ -35,6 +35,9 @@ pub enum MemoryAsk {
         key: String,
         name: String,
     },
+    /// They worked this out, and it came to that. Never sent from a private
+    /// window.
+    WorkedOut { words: String, value: String },
     /// Their history is gone, and what they picked from it goes with it.
     Forget,
 }
@@ -43,6 +46,8 @@ pub enum MemoryAsk {
 pub struct Mind {
     pub pages: Arc<Memory>,
     pub named: Arc<Named>,
+    /// What lies in the workspaces besides pages, only looked through there.
+    pub inside: Arc<Named>,
     pub habits: Arc<Habits>,
     pub now: Arc<Now>,
 }
@@ -141,7 +146,8 @@ async fn things(product: &Product, scope: Scope, into: &mut Vec<Thing>) {
         let open = page.rows.into_iter().filter(|task| !task.state.closed());
         into.extend(open.map(|task| {
             let due = task.due.map(|day| day.to_string()).unwrap_or_default();
-            Thing::new(What::Task(task.id), task.title, 12.).detail(due)
+            let thing = Thing::new(What::Task(task.id), task.title, 12.);
+            thing.detail(due).within(task.workspace)
         }));
         if !page.more {
             break;
@@ -185,6 +191,7 @@ struct Pages {
     scope: Scope,
     written: Option<i64>,
     pages: Arc<Memory>,
+    inside: Arc<Named>,
     places: Vec<String>,
 }
 
@@ -223,6 +230,14 @@ impl Reads {
             let mut pages = Reading::default();
             // The workspaces' own rows hold no history; its store does. Without
             // it, the bookmarks or the notes the rest is still worth having.
+            let inside = rows.iter().filter_map(|row| match row.target {
+                FieldTarget::Card(_, room, card) if row.address.is_empty() => {
+                    let thing = Thing::new(What::Card(room, card), row.title.clone(), 12.);
+                    (!row.title.is_empty()).then(|| thing.within(Some(room)))
+                }
+                _ => None,
+            });
+            let inside = Arc::new(Named(inside.collect()));
             pages.take(
                 rows.into_iter()
                     .filter(|row| row.target != FieldTarget::History),
@@ -236,6 +251,7 @@ impl Reads {
                 scope,
                 written,
                 pages: Arc::new(pages.done()),
+                inside,
                 places,
             });
         }
@@ -245,6 +261,7 @@ impl Reads {
     fn mind(&mut self, scope: Scope) -> crate::owner::Result<Mind> {
         let kept = self.pages(scope)?;
         let (pages, places) = (kept.pages.clone(), kept.places.clone());
+        let inside = kept.inside.clone();
         let today = jiff::Zoned::now().date();
         let rooms = pages.rooms.iter();
         let mut named: Vec<Thing> = rooms.filter_map(|r| room(r, today)).collect();
@@ -259,6 +276,7 @@ impl Reads {
         Ok(Mind {
             pages,
             named: Arc::new(Named(named)),
+            inside,
             habits: Arc::default(),
             now: Arc::new(now.unwrap_or_default()),
         })
@@ -314,7 +332,12 @@ pub(crate) fn new(
                 save = true;
                 old.clone()
             }
-            MemoryAsk::Picked { .. } => old.clone(),
+            MemoryAsk::WorkedOut { words, value } if !private => {
+                known.worked_out(&words, &value);
+                save = true;
+                old.clone()
+            }
+            MemoryAsk::Picked { .. } | MemoryAsk::WorkedOut { .. } => old.clone(),
             MemoryAsk::Give { word, key, name } => {
                 if private || !known.give(&word, &key, &name) {
                     return Err("This word can’t be kept.");
@@ -323,7 +346,7 @@ pub(crate) fn new(
                 old.clone()
             }
             MemoryAsk::Forget => {
-                save = known.forget(is_page);
+                save = known.forget(is_page) | known.forget_figures();
                 old.clone()
             }
         };

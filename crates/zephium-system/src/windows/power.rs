@@ -5,12 +5,21 @@ use windows::Win32::Security::{
     AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
     SE_SHUTDOWN_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
 };
-use windows::Win32::System::Power::SetSuspendState;
+use windows::Win32::System::Power::{GetSystemPowerStatus, SetSuspendState, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, HWND_BROADCAST, SC_MONITORPOWER, WM_SYSCOMMAND,
 };
+
+/// Plugged in, or the system can't tell, as without a battery.
+pub fn on_mains() -> bool {
+    let mut power = SYSTEM_POWER_STATUS::default();
+    // SAFETY: the answer lives through the call.
+    let asked = unsafe { GetSystemPowerStatus(&mut power) };
+    // 0 is the only answer that says it runs off its battery.
+    asked.is_err() || power.ACLineStatus != 0
+}
 
 /// Comes back only when the computer wakes again.
 pub fn sleep() -> bool {

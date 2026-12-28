@@ -472,6 +472,7 @@ pub struct Shell {
     front: page::Front,
     screen: page::screen::Screen,
     remove_after: Option<CardId>,
+    returning: Option<over::Returning>,
 
     notes: HashMap<CardId, (Entity<NoteView>, Subscription)>,
     /// The title the system has for this window.
@@ -873,6 +874,7 @@ impl Shell {
             front: Default::default(),
             screen: Default::default(),
             remove_after: None,
+            returning: None,
 
             notes: HashMap::new(),
             titled: String::new(),

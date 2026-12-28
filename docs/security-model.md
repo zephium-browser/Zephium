@@ -786,6 +786,16 @@ its press-to-fill guarantee. A successful sign-in can offer a copy. Only a
 confirmed action in an admitted shared profile clears PASSWORD_AUTOSAVE.
 Private and agent stores keep both switches off.
 
+**What was copied.** With the clipboard history on, everything kept is sealed on
+disk and only what is on screen is in memory. The key is in the system's password
+store. A profile that is thrown away keeps its key in memory only, and its folder
+goes when it quits, or at the next start after a crash. What an app marks as secret
+or passing is never kept, and what looks like a secret is held in memory for ten
+minutes. Pictures are read off the clipboard, made small and searched for words by
+a helper process of ours on this computer; it asks the system for no permission.
+A few words on each side of text copied from a page are sealed with it, so that the
+place can be found again.
+
 **Password forms.** Only a person's own site views in enrolled profiles
 receive the form observer. A submission and disappearance of the form are
 hints for a question, never authorization. A fill requires a choice in

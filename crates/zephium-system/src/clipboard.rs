@@ -1,7 +1,7 @@
 //! What lies on the clipboard. The person's own is only touched where they
 //! turned that on; everything that tries this out brings a board of its own.
 
-use crate::system;
+use crate::{system, Big};
 
 /// A text beyond this is somebody's work, not something to come back to.
 pub const LONGEST_TEXT: usize = 1 << 20;
@@ -17,7 +17,7 @@ const MOST_FILES: usize = 200;
 pub enum Content {
     Text(String),
     /// A picture file, as its app gave it.
-    Picture(Vec<u8>),
+    Picture(Big),
     /// Where the files lie. They are never opened.
     Files(Vec<String>),
 }
@@ -37,6 +37,10 @@ pub struct Copied {
     pub page: Option<String>,
     /// The app it says it came from, by its [`crate::App::id`].
     pub app: Option<String>,
+    /// It is a picture of the screen.
+    pub shot: bool,
+    /// It was copied on another of the person's devices.
+    pub far: bool,
 }
 
 /// Why something that was copied is not looked at, or not kept.
@@ -51,6 +55,8 @@ pub enum Left {
     Nothing,
     /// Something else was copied meanwhile.
     Changed,
+    /// A picture or files of another device, which aren't fetched.
+    Far,
 }
 
 /// What the system says about reading it without being asked to paste.
@@ -156,7 +162,7 @@ pub(crate) fn text(text: String) -> Result<Content, Left> {
     }
 }
 
-pub(crate) fn picture(bytes: Vec<u8>) -> Result<Content, Left> {
+pub(crate) fn picture(bytes: Big) -> Result<Content, Left> {
     match bytes.len() {
         0 => Err(Left::Nothing),
         1..=LARGEST_PICTURE => Ok(Content::Picture(bytes)),

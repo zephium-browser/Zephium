@@ -2,13 +2,14 @@
 //! something new was copied, has it kept, and puts things back where the
 //! person pastes them. It does nothing at all until they turn it on.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext as _, AsyncApp, Global, Task};
-use zephium_host::clipboard::{kind_of, Content, Entry, History, Kind, New, Rules, Stand};
+use zephium_host::clipboard::{kind_of, Content, Entry, History, Kind, New, Opened, Rules, Stand};
+use zephium_host::spot::Spot;
 use zephium_system::clipboard as board;
 use zephium_system::clipboard::May;
 use zephium_system::Clipboard;
@@ -20,8 +21,15 @@ const SELDOM: Duration = Duration::from_secs(2);
 const RARELY: Duration = Duration::from_secs(10);
 /// A private window's things are its own a little longer than it is in front.
 const AFTER_PRIVATE: Duration = Duration::from_secs(1);
-/// The longest side of a picture in the list, twice as large as it is drawn.
-const SMALL: u32 = 480;
+/// The longest side of a picture as it is shown, in the points of a fine
+/// screen.
+pub(crate) const SMALL: u32 = 960;
+/// What is kept isn't counted more often than this.
+const COUNTS: Duration = Duration::from_secs(5);
+/// A page that doesn't say soon where the words stood isn't waited for.
+const SAYS: Duration = Duration::from_secs(1);
+/// Nobody waits for anything when nobody touched the computer for so long.
+const RESTS: Duration = Duration::from_secs(20);
 /// So long something was just copied.
 const JUST: Duration = Duration::from_secs(120);
 /// The app a person came from needs this long to have its keyboard back.
@@ -78,6 +86,9 @@ struct Seen {
 }
 
 type AsksFront = Box<dyn Fn(&App) -> Front>;
+/// The address of the page in front, and where the words chosen in it stand.
+type Spots = (String, tokio::sync::oneshot::Receiver<Option<Spot>>);
+type AsksSpot = Box<dyn Fn(&App) -> Option<Spots>>;
 
 pub struct Clips {
     board: Clipboard,
@@ -85,6 +96,7 @@ pub struct Clips {
     /// Asked while things are drawn, when the history may be busy.
     passing: bool,
     front: AsksFront,
+    spot: OnceCell<AsksSpot>,
     hands: Hands,
     seen: RefCell<Seen>,
     /// A private window was in front then.
@@ -92,6 +104,12 @@ pub struct Clips {
     private_panel: Cell<bool>,
     last: Cell<Option<(u64, Instant)>>,
     watches: RefCell<Option<Task<()>>>,
+    /// There may be pictures whose words nobody has read.
+    unread: Cell<bool>,
+    reads: RefCell<Option<Task<()>>>,
+    /// How much is kept, and when that was counted.
+    counted: Rc<Cell<Option<(usize, u64)>>>,
+    counted_at: Cell<Option<Instant>>,
 }
 
 struct Shared(Rc<Clips>);
@@ -120,21 +138,38 @@ impl Clips {
         };
         Rc::new(Self {
             board,
-            passing: history.folder().is_none(),
+            passing: history.passes(),
             history: Arc::new(history),
             front: Box::new(front),
+            spot: OnceCell::new(),
             hands,
             seen: RefCell::new(seen),
             private: Cell::new(None),
             private_panel: Cell::new(false),
             last: Cell::new(None),
             watches: RefCell::new(None),
+            unread: Cell::new(true),
+            reads: RefCell::new(None),
+            counted: Rc::default(),
+            counted_at: Cell::new(None),
         })
+    }
+
+    /// Who knows where the words stand that were just copied from a page.
+    pub fn with_spots(self: Rc<Self>, ask: impl Fn(&App) -> Option<Spots> + 'static) -> Rc<Self> {
+        let _ = self.spot.set(Box::new(ask));
+        self
     }
 
     /// The one everything in this program asks from now on.
     pub fn share(self: &Rc<Self>, cx: &mut App) {
         cx.set_global(Shared(self.clone()));
+        let history = self.history.clone();
+        cx.on_app_quit(move |_| {
+            history.end();
+            async {}
+        })
+        .detach();
         self.watch(cx);
     }
 
@@ -217,9 +252,41 @@ impl Clips {
             }
             if let Some(read) = cx.update(|cx| this.look(cx)) {
                 read.await;
+            } else if this.unread.get() && (this.hands.untouched)() >= RESTS {
+                cx.update(|cx| this.read_words(cx));
             }
         });
         self.watches.replace(Some(watches));
+    }
+
+    /// Reads what is written in a picture, one at a time, while nobody works
+    /// here and the battery isn't asked for it.
+    fn read_words(self: &Rc<Self>, cx: &mut App) {
+        if self.reads.borrow().is_some() {
+            return;
+        }
+        let history = self.history.clone();
+        let read = cx.background_spawn(async move {
+            if !zephium_system::power::on_mains() {
+                return true;
+            }
+            let Some((id, picture)) = history.unread() else {
+                return false;
+            };
+            let looked = zephium_system::look(&picture, 1, true);
+            let words = looked.and_then(|looked| looked.words);
+            history.has_words(id, words.unwrap_or_default());
+            true
+        });
+        let this = Rc::downgrade(self);
+        let reads = cx.spawn(async move |_| {
+            let more = read.await;
+            if let Some(this) = this.upgrade() {
+                this.unread.set(more);
+                this.reads.take();
+            }
+        });
+        self.reads.replace(Some(reads));
     }
 
     /// Reads what is new on it, unless it isn't ours to keep.
@@ -258,9 +325,23 @@ impl Clips {
         let soon = now - seen.at < SELDOM;
         let app = seen.front.filter(|_| soon).or(front);
         let page = ours.page.filter(|_| ours.ours);
+        // Asked now, while what was copied is still what is chosen there.
+        let spots = page.as_ref().and_then(|_| self.spot.get()?(cx));
         let (history, board) = (self.history.clone(), self.board.clone());
+        let late = cx.background_executor().timer(SAYS);
         let read = cx.background_spawn(async move {
-            let new = read(&board, count, app, page)?;
+            let mut new = read(&board, count, app, page)?;
+            if let Some((address, says)) = spots
+                && new.page.as_ref().is_some_and(|page| page.0 == address)
+                && let Content::Text(words) = &new.content
+            {
+                use futures_util::future::{select, Either};
+                let spot = match select(says, std::pin::pin!(late)).await {
+                    Either::Left((says, _)) => says.ok().flatten(),
+                    Either::Right(_) => None,
+                };
+                new.spot = spot.filter(|spot| is_of(words, spot));
+            }
             history.keep(new)
         });
         let this = Rc::downgrade(self);
@@ -268,6 +349,7 @@ impl Clips {
             let id = read.await;
             if let (Some(id), Some(this)) = (id, this.upgrade()) {
                 this.last.set(Some((id, now)));
+                this.unread.set(true);
                 this.tidy(cx);
             }
             id
@@ -308,8 +390,29 @@ impl Clips {
         self.ask(cx, move |history| Some(history.whole(id)?.0))
     }
 
+    /// How many things are kept, and how many bytes they take, as it was when
+    /// it was counted last.
+    pub fn counted(&self) -> Option<(usize, u64)> {
+        self.counted.get()
+    }
+
+    /// Counts it again, unless that was only just done.
+    pub fn count(&self, cx: &App) -> Option<Task<bool>> {
+        let now = cx.background_executor().now();
+        let fresh = |at: Instant| now - at < COUNTS;
+        if self.counted_at.get().is_some_and(fresh) {
+            return None;
+        }
+        self.counted_at.set(Some(now));
+        let (counted, used) = (self.counted.clone(), self.ask(cx, History::used));
+        Some(cx.spawn(async move |_| {
+            counted.set(Some(used.await));
+            true
+        }))
+    }
+
     /// Its picture, small.
-    pub fn small(&self, id: u64, cx: &App) -> Task<Option<Vec<u8>>> {
+    pub fn small(&self, id: u64, cx: &App) -> Task<Option<Opened>> {
         self.ask(cx, move |history| history.small(id))
     }
 
@@ -391,11 +494,8 @@ impl Clips {
             let content = board::Content::Text(words.clone());
             let count = board.put(&[content], &[], concealed);
             let id = history.keep(New {
-                content: Content::Text(words),
-                dress: Vec::new(),
-                small: None,
                 app: Some((own(), "Zephium".to_owned())),
-                page: None,
+                ..New::of(Content::Text(words))
             });
             (count, id)
         });
@@ -411,12 +511,21 @@ impl Clips {
     }
 
     /// Puts these on the clipboard, in this order. Words become one text, a
-    /// line each.
+    /// line each. `plain` leaves only words, where there are any.
     pub fn take(self: &Rc<Self>, ids: Vec<u64>, plain: bool, cx: &App) -> Task<bool> {
         let (history, board) = (self.history.clone(), self.board.clone());
         let private = self.private_panel.get();
         let put = cx.background_spawn(async move {
-            let all: Option<Vec<_>> = ids.into_iter().map(|id| history.whole(id)).collect();
+            let all = ids.into_iter().map(|id| {
+                let whole = history.whole(id)?;
+                // Of a picture, plain, are the words in it.
+                let words = matches!(whole.0, Content::Picture(_)).then(|| history.words_in(id));
+                Some(match words.flatten().filter(|_| plain) {
+                    Some(words) => (Content::Text(words), Vec::new()),
+                    None => whole,
+                })
+            });
+            let all: Option<Vec<_>> = all.collect();
             let all = all?;
             // Whatever looked like a secret once is one for other programs too.
             let concealed = all.iter().any(|(content, _)| {
@@ -459,9 +568,15 @@ fn own() -> String {
 }
 
 fn leave_out(history: &History) {
-    if let Some(folder) = history.folder() {
-        board::keep_out_of_backups(&folder);
-    }
+    board::keep_out_of_backups(&history.folder());
+}
+
+/// Whether this is where these words stood: a page writes its spaces and lines
+/// otherwise than what was copied from it.
+fn is_of(words: &str, spot: &Spot) -> bool {
+    let bare = |text: &str| -> Vec<char> { text.chars().filter(|c| !c.is_whitespace()).collect() };
+    let (words, there) = (bare(words), bare(&spot.text));
+    !there.is_empty() && words.starts_with(&there)
 }
 
 fn read(
@@ -489,13 +604,19 @@ fn read(
         }
         _ => app,
     };
+    // The app in front didn't make a picture of the screen, nor what came from
+    // another device.
+    let elsewhere = copied.shot || copied.far;
+    let (app, page) = if elsewhere { (None, None) } else { (app, page) };
     let page = match (copied.page, page) {
         (Some(url), Some(page)) if page.0 == url => Some(page),
         (Some(url), None) => Some((url, String::new())),
         (_, page) => page,
     };
     let small = match &copied.content {
-        board::Content::Picture(bytes) => board::small(bytes, SMALL),
+        board::Content::Picture(bytes) => {
+            zephium_system::look(bytes, SMALL, false).map(|looked| (looked.small, looked.sides))
+        }
         _ => None,
     };
     Some(New {
@@ -512,6 +633,9 @@ fn read(
         small,
         app,
         page,
+        spot: None,
+        shot: copied.shot,
+        far: copied.far,
     })
 }
 
@@ -554,7 +678,7 @@ pub fn kinds(kind: Kind) -> &'static [&'static str] {
         Kind::Colour => &["colour", "color"],
         Kind::Code => &["code", "snippet"],
         Kind::Table => &["table", "cells"],
-        Kind::Picture => &["picture", "image", "photo", "screenshot"],
+        Kind::Picture => &["picture", "image", "photo"],
         Kind::Files => &["file", "folder", "document"],
         Kind::Secret => &["secret", "password", "key"],
     }
@@ -588,7 +712,7 @@ mod tests {
         let own = board.clone();
         let clips = cx.update(|cx| {
             let front = |_: &App| OURS.with_borrow(Clone::clone);
-            let clips = Clips::new(board, History::in_memory(), hands(), front, cx);
+            let clips = Clips::new(board, History::passing(), hands(), front, cx);
             clips.share(cx);
             clips
         });
@@ -673,6 +797,55 @@ mod tests {
         // What we put there ourselves is nothing new.
         rest(cx);
         assert_eq!(heads(&clips, cx).await, ["three", "two", "one"]);
+    }
+
+    /// Words from a page of ours know where they stood, and only then: not when
+    /// the page says something else, and not when it was another page.
+    #[gpui::test]
+    async fn words_know_where_they_stood(cx: &mut TestAppContext) {
+        let (clips, board) = clips(cx);
+        cx.update(|cx| clips.turn_on(7, cx)).await;
+        let page = "https://example.com/boots".to_owned();
+        OURS.set(Front {
+            ours: true,
+            private: false,
+            page: Some((page.clone(), "Boots".into())),
+        });
+        thread_local! {
+            static SAYS: RefCell<Option<(String, String)>> = RefCell::default();
+        }
+        let clips = clips.with_spots(|_| {
+            let (page, text) = SAYS.with_borrow(Clone::clone)?;
+            let (send, says) = tokio::sync::oneshot::channel();
+            let (before, after) = ("a pair of".into(), "for winter".into());
+            let _ = send.send(Some(Spot {
+                before,
+                text,
+                after,
+            }));
+            Some((page, says))
+        });
+        let mut knows = Vec::new();
+        for (says, words) in [
+            (
+                Some((page.clone(), "warm boots, dry")),
+                "warm boots,\n  dry",
+            ),
+            (Some((page.clone(), "something else")), "other boots"),
+            (
+                Some(("https://example.com/".into(), "red boots")),
+                "red boots",
+            ),
+            (None, "no boots"),
+        ] {
+            SAYS.set(says.map(|(page, text): (String, &str)| (page, text.into())));
+            copy(&board, words, cx);
+            let list = cx.update(|cx| clips.list(cx)).await;
+            assert_eq!(list[0].page.as_ref().unwrap().0, page);
+            knows.push(list[0].spot.is_some());
+        }
+        OURS.set(Front::default());
+        assert_eq!(knows, [true, false, false, false]);
     }
 
     /// What looked like a secret has the mark that other programs heed, alone

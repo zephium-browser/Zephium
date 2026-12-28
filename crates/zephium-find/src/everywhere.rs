@@ -4,7 +4,7 @@
 
 use zephium_search::{Action, Suggestion};
 
-use crate::fit::{Sure, Typed};
+use crate::fit::{fold, Sure, Typed, BEGINS};
 use crate::list::{Found, Sources, What};
 use crate::pages;
 use crate::words::{self, Meant, Reader};
@@ -29,6 +29,26 @@ fn plain(what: What, name: impl Into<String>, detail: impl Into<String>) -> Foun
         score: f32::MAX,
         goes: false,
         leads: true,
+    }
+}
+
+/// So few letters begin a name. Anything else that has them is an accident.
+const FEW: usize = 2;
+/// What was picked for the very same words comes before all that fits.
+const PICKED: f32 = 1000.;
+
+fn few(typed: &Typed) -> bool {
+    typed.plain.chars().count() <= FEW
+}
+
+/// Whether the words can mean this at all. One of our own commands is only
+/// meant by its own words.
+fn meant(thing: &Thing, fit: f32, typed: &Typed) -> bool {
+    let lately = || thing.worth > APP && fit >= BEGINS;
+    match thing.what {
+        What::Command(_) => !few(typed) && fit >= BEGINS,
+        What::App(_) if few(typed) => thing.begins(typed) || lately(),
+        _ => !few(typed) || thing.begins(typed),
     }
 }
 
@@ -65,7 +85,7 @@ pub const APP: f32 = 84.;
 /// The most that a page counts for having been read often.
 const READ: f32 = 48.;
 
-fn weigh(page: &mut Found, typed: &Typed) {
+fn weigh(page: &mut Found, typed: &Typed) -> bool {
     if matches!(page.what, What::Card(..)) {
         let named = Thing::new(page.what.clone(), &*page.name, 0.).sure(typed);
         let well = page.goes || named > Sure::No;
@@ -74,13 +94,19 @@ fn weigh(page: &mut Found, typed: &Typed) {
     } else {
         page.score = page.score.min(102. + READ);
     }
+    let open = matches!(page.what, What::Card(..));
+    page.goes || open || !few(typed) || fold(&page.name).starts_with(&typed.plain)
 }
 
 fn found(words: &str, sources: &Sources, many: usize) -> Vec<Found> {
+    let typed = Typed::new(words);
+    let worth = |thing: &Thing, fit: f32, sure: Sure| {
+        meant(thing, fit, &typed).then(|| worth(thing, fit, sure))
+    };
     // "turn off blocking" is about a command that can be turned, and nothing
     // else: the rest of the words say which.
     if let Some((on, rest)) = words::turned(words) {
-        let mut turned = sources.ranked(rest, many, worth, weigh);
+        let mut turned = sources.ranked(rest, many, |t, fit, sure| worth(t, fit, sure), weigh);
         turned.retain(|row| matches!(row.what, What::Command(id) if sources.turns(id)));
         for row in &mut turned {
             if let What::Command(id) = row.what {
@@ -104,6 +130,11 @@ fn found(words: &str, sources: &Sources, many: usize) -> Vec<Found> {
             leaning.meant.iter().position(|meant| *meant == key)
         };
         rows.sort_by_key(|row| meant(row).unwrap_or(usize::MAX));
+        for row in &mut rows {
+            if let Some(at) = meant(row) {
+                row.score += PICKED - at as f32;
+            }
+        }
     }
     rows
 }
@@ -170,7 +201,9 @@ pub fn everywhere(input: &str, reader: &Reader, sources: &Sources, many: usize) 
     let site = words::site(&sites);
     // A site they have never been to doesn't come before what is theirs.
     let alone = rows.is_empty();
-    for site in &sites {
+    // One or two letters don't bring it at all while anything of theirs fits.
+    let short = few(&Typed::new(words));
+    for site in sites.iter().filter(|_| alone || !short) {
         add_site(site, alone, &mut rows);
     }
     // A site named first and searched with the rest comes after the search
@@ -189,7 +222,13 @@ pub fn everywhere(input: &str, reader: &Reader, sources: &Sources, many: usize) 
     }
     if let Some(given) = sources.given(words) {
         rows.retain(|row| row.key != given.key);
-        rows.insert(0, given);
+        rows.insert(
+            0,
+            Found {
+                score: f32::MAX,
+                ..given
+            },
+        );
     }
     let leads = rows.first().is_some_and(|r| r.leads);
     match web {

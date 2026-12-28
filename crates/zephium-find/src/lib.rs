@@ -11,6 +11,7 @@ pub mod habits;
 pub mod list;
 pub mod named;
 pub mod pages;
+pub mod steady;
 pub mod words;
 
 pub use everywhere::{everywhere, List};
@@ -18,3 +19,4 @@ pub use habits::Habits;
 pub use list::{Found, Sources, What};
 pub use named::{Named, Thing};
 pub use pages::Memory;
+pub use steady::steady;
