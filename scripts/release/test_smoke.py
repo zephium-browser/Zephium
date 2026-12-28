@@ -2,6 +2,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import tempfile
@@ -76,11 +77,13 @@ class Diagnostics(unittest.TestCase):
         out, err = StringIO(), StringIO()
         with self.assertRaisesRegex(RuntimeError, "ended with 1"):
             self.exercise(1, out, err)
-        steps = [line for line in out.getvalue().splitlines() if line.startswith("STEP ")]
-        self.assertEqual(len(steps), 7)
-        self.assertEqual(err.getvalue().splitlines(), [
-            "launch 1", steps[0], steps[1], "launch 2", steps[2], steps[3], steps[4],
-            "quit requested", steps[5], "Browser shutdown timed out during engine processes", steps[6],
+        log = [re.sub(r"^STEP +[\d.]+ s  ", "- ", line) for line in err.getvalue().splitlines()]
+        self.assertEqual(log, [
+            "launch 1", "- first launch started", "- 1 of 2 cards stored",
+            "launch 2", "- second launch handed over", "- 2 of 2 cards stored",
+            "- quit asked", "quit requested", "- quit handed over",
+            "Browser shutdown timed out during engine processes",
+            "- first instance ended with 1",
         ])
         self.assertRegex(out.getvalue(), r"Quit wait \d+ ms")
 

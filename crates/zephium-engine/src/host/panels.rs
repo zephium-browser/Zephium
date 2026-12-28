@@ -110,7 +110,7 @@ impl Panels {
             source.item.get() == item
                 && source.permit.active_token().is_some()
                 && source.visible.load(Ordering::Acquire)
-                && source.navigation.is_current(epoch)
+                && source.navigation.current_committed() == Some(epoch)
                 && source.navigation.matches_activity(activity)
                 && issued.elapsed() < Duration::from_secs(120)
         })

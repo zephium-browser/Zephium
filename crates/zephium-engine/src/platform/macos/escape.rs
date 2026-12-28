@@ -7,12 +7,14 @@
 use std::cell::Cell;
 use std::panic::AssertUnwindSafe;
 
-use dispatch2::{DispatchQueue, MainThreadBound};
+use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{NSObject, ProtocolObject};
+use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
 use objc2::{define_class, msg_send, MainThreadOnly};
-use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSView};
-use objc2_foundation::{MainThreadMarker, NSObjectProtocol, NSPoint, NSProcessInfo, NSString};
+use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSView, NSWindow};
+use objc2_foundation::{
+    MainThreadMarker, NSError, NSObjectProtocol, NSPoint, NSProcessInfo, NSString,
+};
 use objc2_web_kit::{
     WKContentWorld, WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKUserScript,
     WKUserScriptInjectionTime, WKWebView,
@@ -88,28 +90,50 @@ pub(crate) fn install(page: &WKWebView) {
 /// A press came back to the stage of a page. Unless the page used it, the
 /// window hears it as any other Escape.
 pub(super) fn came_back(stage: &NSView) {
-    if USED.replace(false) {
-        return;
-    }
     let Some(window) = stage.window() else {
         return;
     };
-    let from_page = window
+    let held = window
         .firstResponder()
         .and_then(|held| held.downcast::<NSView>().ok())
-        .is_some_and(|held| held.isDescendantOf(stage));
-    let Some(mtm) = MainThreadMarker::new().filter(|_| from_page) else {
+        .filter(|held| held.isDescendantOf(stage));
+    let Some((mtm, page)) = MainThreadMarker::new().zip(held.and_then(page_of)) else {
         return;
     };
-    let window = MainThreadBound::new(window, mtm);
-    // WebKit is still in the middle of the press.
-    DispatchQueue::main().exec_async(move || {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return;
+    // Older systems hand the key back before the page's word about it has
+    // arrived. Whatever the page said earlier is here once it answers this.
+    let answered = RcBlock::new(move |_: *mut AnyObject, _: *mut NSError| {
+        if !USED.replace(false) {
+            press(&window);
+        }
+    });
+    // SAFETY: a live view and a block that copies what it needs, both on the
+    // main thread, where WebKit also calls it.
+    unsafe {
+        let world = WKContentWorld::worldWithName(&NSString::from_str(NAME), mtm);
+        page.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+            &NSString::from_str("0"),
+            None,
+            &world,
+            Some(&answered),
+        );
+    }
+}
+
+/// The page a view of it belongs to.
+fn page_of(mut view: Retained<NSView>) -> Option<Retained<WKWebView>> {
+    loop {
+        view = match view.downcast::<WKWebView>() {
+            Ok(page) => return Some(page),
+            // SAFETY: the view above it, on the main thread.
+            Err(view) => unsafe { view.superview() }?,
         };
-        let window = window.get(mtm);
-        let text = NSString::from_str("\u{1b}");
-        let press = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+    }
+}
+
+fn press(window: &NSWindow) {
+    let text = NSString::from_str("\u{1b}");
+    let press = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
             NSEventType::KeyDown,
             NSPoint::ZERO,
             NSEventModifierFlags::empty(),
@@ -121,9 +145,8 @@ pub(super) fn came_back(stage: &NSView) {
             false,
             ESCAPE,
         );
-        if let Some(press) = press {
-            // Straight to the window: the page has had its turn.
-            window.keyDown(&press);
-        }
-    });
+    if let Some(press) = press {
+        // Straight to the window: the page has had its turn.
+        window.keyDown(&press);
+    }
 }

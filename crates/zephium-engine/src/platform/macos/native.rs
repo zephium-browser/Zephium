@@ -458,7 +458,9 @@ pub(crate) fn permission_owner_is_focused(stage: &super::ContentStage) -> bool {
         return false;
     };
     objc2_app_kit::NSApplication::sharedApplication(mtm).isActive()
-        && stage.window().is_some_and(|window| window.isKeyWindow())
+        && stage.window().is_some_and(|window| {
+            window.isKeyWindow() && window.isVisible() && !window.isMiniaturized()
+        })
 }
 
 /// Cross-check renderer heuristics with WebKit's public media playback and
