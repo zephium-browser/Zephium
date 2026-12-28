@@ -426,6 +426,36 @@ fn an_address_the_open_page_refuses_opens_a_page_of_its_own() -> anyhow::Result<
     })
 }
 
+/// The address key takes all that is in the field, also what was left there,
+/// and takes it again when it is pressed again.
+#[test]
+fn the_address_key_selects_what_is_left_in_the_field() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        for page in [true, false] {
+            b.update(|s, w, cx| {
+                if page {
+                    s.show_page(first, w, cx);
+                } else {
+                    s.leave_card(true, w, cx);
+                }
+                s.command(Command::Field, w, cx);
+                s.write_in_field("left here", w, cx);
+                s.field.close(w, cx);
+                for _ in 0..2 {
+                    s.command(Command::Field, w, cx);
+                    s.field.input.update(cx, |input, cx| {
+                        assert_eq!(input.value().as_ref(), "left here", "page {page}");
+                        assert_eq!(input.selected_range(), 0..9, "page {page}");
+                        input.set_selected_range_with_direction(4..4, false, cx);
+                    });
+                }
+            })?;
+        }
+        Ok(())
+    })
+}
+
 /// A search tells of its card before the workspace does.
 #[test]
 fn a_search_stays_open_until_its_card_is_there() -> anyhow::Result<()> {
