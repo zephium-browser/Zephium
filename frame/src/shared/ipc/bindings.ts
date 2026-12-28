@@ -3751,6 +3751,11 @@ export type WebExtensionView = {
 	sites: string[],
 	/**  Whether the extension asked for access to websites at all. */
 	site_scoped: boolean,
+	/**
+	 *  Whether native can open an options page for it now, which only a
+	 *  running extension with a page it resolved offers: not merely one its
+	 *  manifest names.
+	 */
 	has_options: boolean,
 	held_update: string | null,
 	sideloaded: boolean,

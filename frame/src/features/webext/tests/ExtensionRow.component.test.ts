@@ -75,6 +75,30 @@ test("a failed extension offers a retry", async () => {
   );
 });
 
+test("Options opens the extension's own page while it runs", async () => {
+  render(ExtensionRow, { extension: extension() });
+  await userEvent.click(page.getByRole("button", { name: "More for Dark Reader" }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Options" }));
+  expect(actions.openOptions).toHaveBeenCalledExactlyOnceWith("eimadpbcbfnmbkopoojfekhnkhdbieeh");
+});
+
+test("a failed extension says why and offers no options page", async () => {
+  // Windows runs Manifest V3 only, so Violentmonkey fails to load: the view
+  // reports no options page for it, and the entry that used to be drawn only
+  // left the choice doing nothing.
+  render(ExtensionRow, {
+    extension: extension({
+      state: "failed",
+      has_options: false,
+      error: "Windows currently supports Manifest V3 extensions.",
+    }),
+  });
+  await expect.element(page.getByText(/Manifest V3 extensions/)).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "More for Dark Reader" }));
+  expect(page.getByRole("menuitem", { name: "Options" }).query()).toBeNull();
+  expect(actions.openOptions).not.toHaveBeenCalled();
+});
+
 test("an update waiting for approval can be reviewed", async () => {
   render(ExtensionRow, { extension: extension({ held_update: "4.10.0" }) });
   await expect.element(page.getByText(/Version 4\.10\.0 needs your approval/)).toBeVisible();
