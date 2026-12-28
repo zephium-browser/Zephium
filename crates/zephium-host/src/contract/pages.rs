@@ -802,11 +802,7 @@ impl MainThread {
             if let Some((expected, position)) = p.restore.take()
                 && expected == url
             {
-                let _ = self.engine.zoom(
-                    p.item,
-                    zephium_core::zoom::scale(position.zoom_percent),
-                    zephium_core::ports::engine::ZoomRequestId(navigation.into_raw()),
-                );
+                self.core.restore_zoom(page, position.zoom_percent);
                 if position.scroll > 0 {
                     self.engine.restore_map_scroll(
                         p.item,

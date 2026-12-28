@@ -512,6 +512,12 @@ impl CardPages {
         }
         page.tools.ask(&self.engine, ask)
     }
+
+    pub fn restore_zoom(&mut self, card: CardId, percent: u16) {
+        if let Some(page) = self.live.get_mut(&card) {
+            page.tools.restore_zoom(&self.engine, percent);
+        }
+    }
     pub fn may_notify(&self, origin: &PageOrigin) -> bool {
         !(cfg!(windows) && self.private)
             && self.permissions.borrow().as_ref().is_some_and(|catalog| {
