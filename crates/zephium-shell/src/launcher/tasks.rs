@@ -113,6 +113,8 @@ impl Launcher {
 
     pub(super) fn leave_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.know_again(cx);
+        // What was said is about the list that is left.
+        self.said = None;
         if let Some(was) = self.tasks.end() {
             self.be_again(was, window, cx);
         }
