@@ -26,20 +26,16 @@ impl Shell {
             return;
         }
         let lower = words.to_lowercase();
-        if lower.starts_with("new task ") {
-            let title = words["new task ".len()..].trim();
-            if !title.is_empty() {
-                rows.clear();
-                self.field.other = None;
-                rows.push(Row {
-                    pick: Pick::Task(title.into()),
-                    lead: Lead::Sign(Sign::Task),
-                    name: title.to_owned().into(),
-                    detail: "New task".into(),
-                    tag: None,
-                });
-                return;
-            }
+        if let Some(title) = zephium_find::words::task(words) {
+            self.field.other = None;
+            *rows = vec![Row {
+                pick: Pick::Task(title.clone()),
+                lead: Lead::Sign(Sign::Task),
+                name: title.into(),
+                detail: "New task".into(),
+                tag: None,
+            }];
+            return;
         }
         let closed = lower.is_empty() || lower.len() >= 3 && "recently closed".starts_with(&lower);
         if closed || lower.len() >= 2 {

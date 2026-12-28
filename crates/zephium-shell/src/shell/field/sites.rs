@@ -3,6 +3,7 @@
 
 use gpui::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, Window};
 use zephium_core::search::SearchShortcut;
+use zephium_find::words::owns;
 use zephium_ui::parts::field::sites::{Site, Sites, Token};
 use zephium_ui::parts::{Body, Button, Menu, MenuItem, Opens};
 use zephium_ui::sign::Sign;
@@ -228,14 +229,4 @@ impl Shell {
             })
             .map(|s| s.id)
     }
-}
-
-/// A key nobody types as the first word of something else. A site's whole
-/// name is one: "github copilot price" is a search.
-pub(in crate::shell) fn owns(words: &str) -> bool {
-    let mut words = words.split_whitespace();
-    words
-        .next()
-        .is_some_and(|key| key.len() <= 4 || key.starts_with('!'))
-        || words.any(|word| word.starts_with('!'))
 }

@@ -432,7 +432,10 @@ fn a_search_stays_open_until_its_card_is_there() -> anyhow::Result<()> {
 fn late_memory_keeps_the_selected_site_or_search() -> anyhow::Result<()> {
     use super::field::Pick;
     use zephium_core::product::{FieldEntry, FieldTarget};
-    use zephium_host::{memory::Memory, owner::State};
+    use zephium_host::{
+        memory::{Memory, Mind},
+        owner::State,
+    };
 
     const HOME: &str = "https://www.amazon.com/";
     run(|b| {
@@ -450,11 +453,14 @@ fn late_memory_keeps_the_selected_site_or_search() -> anyhow::Result<()> {
                             address: address.to_owned(),
                             target: target.clone(),
                         })
-                        .collect();
+                        .collect::<Vec<_>>();
                     let revision = frame.memory.revision + 1;
                     Arc::make_mut(&mut frame).memory = Arc::new(State {
                         revision,
-                        value: Arc::new(Memory::new(rows, vec![])),
+                        value: Arc::new(Mind {
+                            pages: Arc::new(Memory::new(rows, vec![])),
+                            ..Default::default()
+                        }),
                         error: None,
                     });
                     s.browser_changed(&frame, w, cx);
@@ -479,7 +485,7 @@ fn late_memory_keeps_the_selected_site_or_search() -> anyhow::Result<()> {
 #[test]
 fn refreshing_the_field_keeps_return_on_the_visible_destination() -> anyhow::Result<()> {
     use super::field::Pick;
-    use zephium_host::{memory::Memory, owner::State};
+    use zephium_host::{memory::Mind, owner::State};
     run(|b| {
         b.update(|s, w, cx| {
             // Start before the app matches arrive, even when the real reader
@@ -488,7 +494,7 @@ fn refreshing_the_field_keeps_return_on_the_visible_destination() -> anyhow::Res
             let mut initial = latest.clone();
             Arc::make_mut(&mut initial).memory = Arc::new(State {
                 revision: 0,
-                value: Arc::new(Memory::default()),
+                value: Arc::new(Mind::default()),
                 error: None,
             });
             s.browser_changed(&initial, w, cx);

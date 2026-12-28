@@ -525,7 +525,7 @@ impl Profile {
         });
         let system = crate::passwords::System::new(dir.temporary);
         let temporary = dir.temporary;
-        let (settings, keys, zoom, profiles) = tokio::task::spawn_blocking({
+        let (settings, keys, zoom, profiles, own) = tokio::task::spawn_blocking({
             let root = dir.path.clone();
             let passwords = system.keys.clone();
             let store = store.clone();
@@ -554,9 +554,11 @@ impl Profile {
                         keys,
                         Arc::new(crate::page_tools::levels(store, partition.profile())),
                         profiles,
+                        String::new(),
                     ));
                 }
                 let prefix = Self::settings_prefix(&store, partition.profile(), shared_store)?;
+                let own = prefix.clone();
                 crate::settings::load_scoped(
                     store.clone(),
                     validator,
@@ -570,6 +572,7 @@ impl Profile {
                         keys,
                         Arc::new(crate::page_tools::levels(store, partition.profile())),
                         profiles,
+                        own,
                     )
                 })
             }
@@ -623,7 +626,7 @@ impl Profile {
             policy,
             controls,
             bookmarks: crate::bookmarks::new(store.clone(), partition.profile()),
-            memory: crate::memory::new(store.clone(), product.clone()),
+            memory: crate::memory::new(store.clone(), product.clone(), &own, private),
             jobs: Arc::new(workflows::Jobs::new(settings.feed())),
             settings,
             keys,

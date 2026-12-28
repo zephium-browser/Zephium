@@ -5420,6 +5420,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7902ac02859fc1f7045f8b598c63f1ae0cc7efeaa06a9bc9f3d9a3c955974fa4"
 dependencies = [
+ "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
 ]
@@ -10347,6 +10348,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "zephium-find"
+version = "0.1.0"
+dependencies = [
+ "jiff 0.2.39",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+ "url",
+ "zephium-core",
+ "zephium-search",
+]
+
+[[package]]
 name = "zephium-host"
 version = "0.1.0"
 dependencies = [
@@ -10359,6 +10373,7 @@ dependencies = [
  "html5ever 0.39.0",
  "image",
  "indexmap",
+ "jiff 0.2.39",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -10387,6 +10402,7 @@ dependencies = [
  "zephium-core",
  "zephium-credentials",
  "zephium-engine",
+ "zephium-find",
  "zephium-import",
  "zephium-page-assist",
  "zephium-product",
@@ -10628,9 +10644,11 @@ dependencies = [
  "zephium-canvas",
  "zephium-canvas-model",
  "zephium-core",
+ "zephium-find",
  "zephium-host",
  "zephium-page-surface",
  "zephium-search",
+ "zephium-system",
  "zephium-ui",
 ]
 
@@ -10655,6 +10673,22 @@ dependencies = [
  "zephium-core",
  "zephium-private-fs",
  "zephium-session-records",
+]
+
+[[package]]
+name = "zephium-system"
+version = "0.1.0"
+dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-services",
+ "objc2-foundation 0.3.2",
+ "objc2-uniform-type-identifiers",
+ "tempfile",
+ "windows 0.61.3",
 ]
 
 [[package]]
