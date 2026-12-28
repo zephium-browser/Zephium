@@ -75,6 +75,8 @@ mod style_worker;
 #[cfg(target_os = "macos")]
 mod webext;
 #[cfg(target_os = "macos")]
+pub use webext::dismiss_extension_popup;
+#[cfg(target_os = "macos")]
 mod webext_downloads;
 #[cfg(target_os = "windows")]
 mod webext_windows;
