@@ -29,6 +29,30 @@ pub fn open_pane(id: &str) {
     }
 }
 
+/// Something only the system's own settings can allow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Allows {
+    /// Reading what is copied.
+    Clipboard,
+    /// Pressing keys in other apps.
+    Keys,
+}
+
+/// Opens where the person allows it, or takes it back.
+pub fn open_allows(what: Allows) {
+    #[cfg(target_os = "macos")]
+    system::open_address(match what {
+        Allows::Clipboard => {
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Pasteboard"
+        }
+        Allows::Keys => {
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
+        }
+    });
+    #[cfg(not(target_os = "macos"))]
+    let _ = what;
+}
+
 /// Puts the computer to sleep, and says whether the system took that.
 pub fn sleep() -> bool {
     system::sleep()

@@ -1,7 +1,9 @@
 //! One launch listener, dispatcher and quit deadline across all profile windows.
 use super::*;
 
+mod clipboard;
 mod launch;
+pub(super) use clipboard::Kept;
 use futures_util::future::{FutureExt as _, LocalBoxFuture, Shared};
 use gpui::{AnyWindowHandle, AsyncApp, WeakEntity};
 use zephium_core::ids::ProfileId;
@@ -132,27 +134,6 @@ pub(super) fn walking() -> bool {
     cfg!(feature = "measure") && flags().any(|a| a == "--walk-launcher")
 }
 
-/// Whether this run only checks something. A copy with a profile that is thrown
-/// away is used by a person like any other.
-fn only_tries(mut flags: impl Iterator<Item = std::ffi::OsString>) -> bool {
-    flags.any(|flag| flag.to_string_lossy().starts_with("--") && flag != "--temporary")
-}
-
-#[test]
-fn a_temporary_copy_takes_the_key_and_a_check_never_does() {
-    let tries = |flags: &[&str]| only_tries(flags.iter().map(Into::into));
-    assert!(!tries(&["--temporary"]));
-    assert!(!tries(&["--temporary", "https://example.org/"]));
-    for check in [
-        "--check-app",
-        "--measure",
-        "--walk-launcher",
-        "--verify-start",
-    ] {
-        assert!(tries(&["--temporary", check]));
-    }
-}
-
 /// Brings this window before every other.
 fn front(window: &mut Window, cx: &mut gpui::App) {
     if !walking() {
@@ -275,12 +256,13 @@ impl Desktop {
             marker,
             interrupted,
             temp,
+            clipboard,
             profile,
             product,
             writer,
             saved,
         } = start;
-        let tries = temp.is_some() && only_tries(flags());
+        let keys = clipboard.takes_keys();
         let (dispatcher, dispatch) = Dispatcher::new(cx);
         let (core, events) = CardHost::start(profile, window, dispatch, advisories)?;
         let core = Rc::new(core);
@@ -312,8 +294,8 @@ impl Desktop {
             pending: Vec::new(),
             deeds: Vec::new(),
         })));
-        // A run that only checks something never takes the person's key.
-        if !tries {
+        desktop.share_clipboard(clipboard, cx);
+        if keys {
             desktop.install_launcher(&core, cx);
         }
         #[cfg(feature = "measure")]

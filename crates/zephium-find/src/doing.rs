@@ -45,6 +45,47 @@ pub enum Doing {
     Choose(String, bool),
     /// The key of a command.
     Keys,
+    /// What was copied, without how it looked.
+    Plain,
+    /// Puts it on the clipboard and nothing more.
+    Take,
+    /// Opens the link it is.
+    Follow,
+    /// Goes to the page it is from.
+    Page,
+    MakeNote,
+    MakeTask,
+    /// Adds it to the note that is open.
+    ToNote,
+    Ask,
+    /// Shows what looks like a secret.
+    Show,
+    /// Makes an ordinary thing of it.
+    Keep,
+    Pin(bool),
+    Remove,
+    /// Nothing is kept from its app any more.
+    Never,
+}
+
+/// What is known of something that was copied.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Piece<'a> {
+    pub secret: bool,
+    /// It has words that can go somewhere else.
+    pub words: bool,
+    /// It looks like something as well.
+    pub dressed: bool,
+    pub link: bool,
+    pub file: bool,
+    pub pinned: bool,
+    /// The title of its page.
+    pub page: Option<&'a str>,
+    pub app: Option<&'a str>,
+    /// The name of the note that is open.
+    pub note: Option<&'a str>,
+    /// Other ways to write a colour.
+    pub ways: &'a [String],
 }
 
 /// The thing, and what is known of it now.
@@ -59,6 +100,7 @@ pub struct With<'a> {
     pub day: Option<(Date, String)>,
     /// Where the words are searched on this site, if it can be.
     pub search: Option<String>,
+    pub piece: Option<Piece<'a>>,
 }
 
 fn row(does: Doing, name: impl Into<String>, also: &[&str]) -> Thing {
@@ -85,9 +127,14 @@ impl With<'_> {
             What::Workflow(_) => "Start it",
             What::Command(_) | What::Turn(..) => "Do it",
             What::Search { .. } => "Search",
+            What::Copied(_) => "Paste it",
             _ => "Open",
         };
         all.push(row(Doing::Open, open, &["open", "go"]));
+        if let Some(piece) = &self.piece {
+            self.copied(piece, &mut all);
+            return all;
+        }
         match &of.what {
             What::Page(_) | What::Site(_) | What::Card(..) | What::Own(_) | What::Search { .. } => {
                 self.page(&mut all);
@@ -153,6 +200,66 @@ impl With<'_> {
             });
         }
         all
+    }
+
+    fn copied(&self, piece: &Piece, all: &mut Vec<Thing>) {
+        if piece.dressed {
+            all.push(row(
+                Doing::Plain,
+                "Paste as plain text",
+                &["without its look", "unformatted"],
+            ));
+        }
+        all.push(row(Doing::Take, "Only copy it", &["clipboard", "again"]));
+        for way in piece.ways {
+            all.push(row(Doing::Copy(way.clone()), format!("Copy {way}"), &[]));
+        }
+        if piece.secret {
+            all.push(row(Doing::Show, "Show it", &["reveal", "see"]));
+            all.push(row(
+                Doing::Keep,
+                "Keep it like the others",
+                &["save", "not a secret"],
+            ));
+        }
+        if piece.link {
+            all.push(row(Doing::Follow, "Open the link", &["visit", "go"]));
+        }
+        if piece.file {
+            all.push(self.reveal());
+        }
+        if let Some(page) = piece.page {
+            let name = if page.is_empty() {
+                "Go to the page".to_owned()
+            } else {
+                format!("Go to “{}”", said(page))
+            };
+            all.push(row(Doing::Page, name, &["page", "source", "where"]));
+        }
+        if piece.words && !piece.secret {
+            all.push(row(Doing::MakeNote, "Make a note of it", &["new note"]));
+            all.push(row(Doing::MakeTask, "Make a task of it", &["to do"]));
+            if let Some(note) = piece.note {
+                let name = format!("Add it to “{}”", said(note));
+                all.push(row(Doing::ToNote, name, &["note", "append"]));
+            }
+            all.push(row(Doing::Ask, "Ask about it", &["agent", "explain"]));
+        }
+        if !piece.secret {
+            all.push(if piece.pinned {
+                row(Doing::Pin(false), "Let it go in time", &["unpin"])
+            } else {
+                row(Doing::Pin(true), "Keep it for good", &["pin", "favourite"])
+            });
+        }
+        all.push(row(Doing::Remove, "Take it out", &["delete", "remove"]));
+        if let Some(app) = piece.app {
+            all.push(row(
+                Doing::Never,
+                format!("Never keep from {app}"),
+                &["exclude", "ignore"],
+            ));
+        }
     }
 
     fn reveal(&self) -> Thing {
@@ -273,6 +380,7 @@ mod tests {
             today: Date::new(2026, 12, 30).unwrap(),
             day: None,
             search: None,
+            piece: None,
         };
         let rows = with(&note).list("ask about the ferry");
         assert_eq!(rows.len(), 1);

@@ -161,6 +161,11 @@ fn main() -> Result<()> {
         println!("PASS previous session closed");
     }
     let update_root = (!temporary && !cfg!(debug_assertions) && bundled()).then(|| root.clone());
+    let clipboard = windows::Kept::of(
+        update_root.clone().filter(|_| zephium_system::signed()),
+        cfg!(debug_assertions),
+        flags(),
+    );
     let (waiting, wait) = async_channel::bounded(1);
     let (retry, again) = async_channel::bounded(1);
     if update_root.is_some() {
@@ -242,6 +247,7 @@ fn main() -> Result<()> {
             interrupted,
             profile,
             temp,
+            clipboard,
             product,
             writer,
         })
@@ -401,6 +407,7 @@ struct Startup {
     interrupted: bool,
     profile: Profile,
     temp: Option<tempfile::TempDir>,
+    clipboard: windows::Kept,
     product: Product,
     writer: Writer,
 }
@@ -586,6 +593,7 @@ impl App {
     fn sync_front(&mut self, desktop: &Desktop, window: &mut Window, cx: &mut Context<Self>) {
         let front = window.is_window_active() && window.is_visible();
         self.host.borrow_mut().set_active(front);
+        desktop.moved_front(window.window_handle(), cx);
         if front {
             #[cfg(target_os = "macos")]
             zephium_host::extensions::extension_window(window, true);

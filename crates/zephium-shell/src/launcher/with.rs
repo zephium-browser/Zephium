@@ -93,7 +93,12 @@ impl Launcher {
     /// What the line says while nothing is typed.
     pub(super) fn hint(&self) -> SharedString {
         let Some(with) = &self.with else {
-            return "Search, open or ask".into();
+            return match (&self.copied.level, self.taken().len()) {
+                (None, _) => "Search, open or ask".into(),
+                (_, 0) => "Search what you copied".into(),
+                (_, 1) => "1 taken, choose the next".into(),
+                (_, many) => format!("{many} taken, in this order").into(),
+            };
         };
         match (with.asks, &with.of.what) {
             (Some(Asks::Write), _) => "What to add",
@@ -151,6 +156,12 @@ impl Launcher {
                     .collect();
             }
         }
+        let copied = match of.what {
+            What::Copied(id) => Some(id),
+            _ => None,
+        };
+        let ways = copied.map(|id| self.ways(id)).unwrap_or_default();
+        let piece = copied.and_then(|id| self.about_piece(id, &ways));
         let mind = self.around.mind();
         let own = of.key.as_deref().and_then(|key| mind.habits.word_of(key));
         let kept = of.url.as_deref().and_then(|url| mind.pages.at(url));
@@ -169,6 +180,7 @@ impl Launcher {
             } else {
                 self.on_site(words)
             },
+            piece,
         };
         let mut rows = things.list(words);
         if let What::Command(id) | What::Turn(id, _) = of.what {
@@ -211,6 +223,7 @@ impl Launcher {
                 Stand::None => commands::verb(id),
             },
             What::Do(_) => "",
+            What::Copied(_) => "Paste",
             _ => "Open",
         }
     }
@@ -218,6 +231,11 @@ impl Launcher {
     pub(super) fn does(&mut self, doing: Doing, window: &mut Window, cx: &mut Context<Self>) {
         let Some(with) = &mut self.with else { return };
         let of = with.of.clone();
+        if let What::Copied(id) = of.what
+            && !matches!(doing, Doing::Open | Doing::Copy(_))
+        {
+            return self.with_piece(id, doing, window, cx);
+        }
         match doing {
             Doing::Open => {
                 self.go_back(window, cx);
@@ -239,15 +257,16 @@ impl Launcher {
                 self.tell(said, cx);
             }
             Doing::Choose(value, _) => {
-                if let What::Command(id) | What::Turn(id, _) = of.what
-                    && let Some(change) = commands::choose(id, &value)
-                {
+                if let What::Command(id) | What::Turn(id, _) = of.what {
+                    let change = commands::choose(id, &value);
                     self.go_back(window, cx);
-                    self.change(id, change, window, cx);
+                    if let Some(change) = change {
+                        self.change(id, change, window, cx);
+                    }
                 }
             }
             Doing::Copy(text) => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                super::copy(text, cx);
                 self.close(cx);
             }
             Doing::Search { url, words } => {
@@ -300,6 +319,20 @@ impl Launcher {
             | Doing::Write(_)
             | Doing::Task(_)
             | Doing::Place) => self.deed(Deed::With(Box::new(of), doing), window, cx),
+            // Those are only for what was copied.
+            Doing::Plain
+            | Doing::Take
+            | Doing::Follow
+            | Doing::Page
+            | Doing::MakeNote
+            | Doing::MakeTask
+            | Doing::ToNote
+            | Doing::Ask
+            | Doing::Show
+            | Doing::Keep
+            | Doing::Pin(_)
+            | Doing::Remove
+            | Doing::Never => {}
         }
     }
 
@@ -363,6 +396,7 @@ impl Launcher {
                 })
                 .detach();
             }
+            Some(Change::Copied) => self.open_copied(None, window, cx),
             Some(change) => self.change(id, change, window, cx),
             None => {}
         }
@@ -382,7 +416,13 @@ impl Launcher {
         let clears = matches!(change, Change::Clear(_));
         let restores = matches!(change, Change::Restore);
         let round = matches!(change, Change::Focus(_));
-        let Some(done) = self.around.change(change, cx) else {
+        let copied = matches!(change, Change::ClearCopied);
+        let done = if copied {
+            crate::clips::Clips::of(cx).map(|clips| clips.clear(cx))
+        } else {
+            self.around.change(change, cx)
+        };
+        let Some(done) = done else {
             cx.emit(Asked::Away);
             return;
         };
@@ -393,6 +433,10 @@ impl Launcher {
                 this.look_around(cx);
                 if !done {
                     this.tell_failed(cx);
+                } else if copied {
+                    this.copied.just = None;
+                    this.reread_copied(cx);
+                    this.tell("Cleared for good".to_owned(), cx);
                 } else if clears || restores {
                     this.cleared = clears.then_some(id);
                     this.around.refresh(cx);
@@ -424,12 +468,12 @@ impl Launcher {
     }
 
     /// Says something for as long as nobody types.
-    fn tell(&mut self, words: String, cx: &mut Context<Self>) {
+    pub(super) fn tell(&mut self, words: String, cx: &mut Context<Self>) {
         self.said = Some((true, words.into()));
         cx.notify();
     }
 
-    fn tell_failed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn tell_failed(&mut self, cx: &mut Context<Self>) {
         self.said = Some((false, "That couldn’t be changed. Try again.".into()));
         cx.notify();
     }

@@ -25,6 +25,9 @@ impl Launcher {
         self.rows = list.rows;
         let exchanged = self.exchange(cx);
         self.web = list.web;
+        if !exchanged {
+            self.add_pieces();
+        }
         self.phrases.clear();
         self.at = At::Row(0);
         self.by_keys = true;

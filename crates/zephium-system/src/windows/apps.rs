@@ -24,6 +24,8 @@ pub(super) struct Known {
     pub ids: HashSet<String>,
     /// The id of an app by its program, in small letters.
     pub programs: HashMap<String, String>,
+    /// What each one is called.
+    pub names: HashMap<String, String>,
 }
 
 pub(super) static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
@@ -69,6 +71,7 @@ fn all() -> Option<Vec<App>> {
         }
         let id = text(&entry, &PKEY_AppUserModel_ID).unwrap_or_else(|| parsed.clone());
         known.ids.insert(id.clone());
+        known.names.insert(id.clone(), name.clone());
         if let Some(target) = &target {
             let target = target.to_lowercase();
             known.programs.entry(target).or_insert_with(|| id.clone());

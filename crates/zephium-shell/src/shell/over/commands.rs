@@ -29,6 +29,8 @@ pub struct Here {
     pub space: Option<SpaceId>,
     /// The address of the page in front of the last window.
     pub page: Option<String>,
+    /// The note that is open in the last window.
+    pub note: Option<(zephium_core::product::ResourceId, String)>,
     /// The minutes that are left of a focus round, and whether it rests.
     pub focus: Option<(i64, bool)>,
 }
@@ -60,6 +62,10 @@ pub enum Change {
     Settings(Group),
     Computer(fn() -> bool),
     Pane(&'static str),
+    /// Shows what was copied.
+    Copied,
+    /// Throws all of that away.
+    ClearCopied,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +92,8 @@ enum Does {
     Clear(i64),
     Settings(Group),
     Computer(fn() -> bool),
+    Copied,
+    ClearCopied,
 }
 
 struct Own {
@@ -213,6 +221,26 @@ const OWN: &[Own] = &[
             "forget today",
             "clear history",
         ],
+    ),
+    own(
+        "copied",
+        "Clipboard",
+        Sign::Copy,
+        Does::Copied,
+        &[
+            "clipboard history",
+            "what i copied",
+            "copied",
+            "paste",
+            "copy history",
+        ],
+    ),
+    own(
+        "copied.clear",
+        "Clear the clipboard history",
+        Sign::Delete,
+        Does::ClearCopied,
+        &["delete what i copied", "forget what i copied"],
     ),
     own(
         "agent",
@@ -709,6 +737,7 @@ pub fn commands(here: &Here) -> Named {
             Does::Switch([P::Protection]) if !cfg!(windows) => continue,
             Does::Clear(_) => "History".to_owned(),
             Does::Focus => "A round without distractions".to_owned(),
+            Does::Copied => "What you copied before".to_owned(),
             _ => String::new(),
         };
         let turns = matches!(stand(own.id, here), Stand::On(_)) || matches!(own.does, Does::Focus);
@@ -771,14 +800,30 @@ pub fn stand(id: &str, here: &Here) -> Stand {
             Some((minutes, rests)) => Stand::Left(minutes, rests),
             None => Stand::None,
         },
-        Does::FocusEnd | Does::Clear(_) | Does::Settings(_) | Does::Computer(_) => Stand::None,
+        Does::FocusEnd
+        | Does::Clear(_)
+        | Does::Settings(_)
+        | Does::Computer(_)
+        | Does::Copied
+        | Does::ClearCopied => Stand::None,
     }
 }
 
 /// The values one can choose from, each with its name and whether it is so.
 pub fn choices(id: &str, here: &Here) -> Vec<(String, String, bool)> {
-    let Some(Does::Value(p)) = find(id).map(|own| own.does) else {
-        return Vec::new();
+    let p = match find(id).map(|own| own.does) {
+        Some(Does::Value(p)) => p,
+        // It can't be brought back, so it is asked once.
+        Some(Does::ClearCopied) => {
+            let leave = ("no".to_owned(), "Leave it".to_owned(), false);
+            let clear = (
+                "yes".to_owned(),
+                "Clear all of it for good".to_owned(),
+                false,
+            );
+            return vec![leave, clear];
+        }
+        _ => return Vec::new(),
     };
     let now = text(here, p);
     let all = values(here, p).into_iter();
@@ -791,6 +836,9 @@ pub fn choices(id: &str, here: &Here) -> Vec<(String, String, bool)> {
 }
 
 pub fn choose(id: &str, value: &str) -> Option<Change> {
+    if matches!(find(id)?.does, Does::ClearCopied) {
+        return (value == "yes").then_some(Change::ClearCopied);
+    }
     let Some(Does::Value(p)) = find(id).map(|own| own.does) else {
         return None;
     };
@@ -829,7 +877,8 @@ pub fn change(id: &str, want: Option<bool>, here: &Here) -> Option<Change> {
             let set = all.iter().map(|p| (*p, V::Switch(turned)));
             Change::Set(set.collect())
         }
-        Does::Value(_) => return None,
+        Does::Value(_) | Does::ClearCopied => return None,
+        Does::Copied => Change::Copied,
         Does::Map => word(P::Map, "on", "off"),
         Does::Sidebar => word(P::Sidebar, "default", "hidden"),
         Does::Block => Change::Site(SiteAsk::Blocking(turned)),
@@ -863,8 +912,9 @@ pub fn has_keys(id: &str) -> bool {
 /// What Return does with one that only is done.
 pub fn verb(id: &str) -> &'static str {
     match find(id).map(|own| own.does) {
-        Some(Does::Settings(_)) => "Open",
+        Some(Does::Settings(_) | Does::Copied) => "Open",
         Some(Does::Clear(_)) => "Clear",
+        Some(Does::ClearCopied) => "Clear…",
         Some(Does::Focus) => "Start",
         Some(Does::FocusEnd) => "End it",
         None if !has_keys(id) => "Open",
@@ -899,6 +949,7 @@ mod tests {
             paused: Arc::new([]),
             space: None,
             page: Some("https://news.example/today".into()),
+            note: None,
             focus: None,
         }
     }

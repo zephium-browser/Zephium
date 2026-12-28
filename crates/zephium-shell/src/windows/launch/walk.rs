@@ -111,6 +111,7 @@ impl Walk {
             self.press("w", COMMAND, cx)?;
             self.gone(cx).await?;
         }
+        self.copied(cx).await?;
         self.commands(true, cx).await?;
         // The ordinary case: nothing of Zephium is open.
         cx.update(|cx| {
@@ -138,6 +139,69 @@ impl Walk {
         println!("LAUNCHER {rows:?}");
         ensure!(rows.iter().any(|r| r.starts_with("a note")), "no new note");
         ensure!(cx.update(|cx| cx.windows().len()) == 1, "it opened Zephium");
+        self.press("w", COMMAND, cx)?;
+        self.gone(cx).await?;
+        // Long enough to count from outside how often it wakes.
+        println!("LAUNCHER rests and looks at the clipboard");
+        self.rest(22_000, cx).await;
+        if let Some(clips) = cx.update(|cx| zephium_shell::clips::Clips::of(cx)) {
+            cx.update(|cx| clips.turn_off(cx)).await;
+        }
+        println!("LAUNCHER rests without it");
+        self.rest(22_000, cx).await;
+        Ok(())
+    }
+
+    /// What was copied, on a clipboard of this run's own. It is turned on where
+    /// it is found, and what was typed and chosen lies on that clipboard.
+    async fn copied(&self, cx: &mut AsyncApp) -> Result<()> {
+        use zephium_shell::clips::Clips;
+        let clips = cx.update(|cx| Clips::of(cx)).context("no clipboard")?;
+        ensure!(clips.is_passing(), "it would be written down");
+        self.open(cx).await?;
+        self.words("clipboard", cx).await?;
+        println!("LAUNCHER {:?}", self.rows(cx));
+        self.press("enter", Modifiers::default(), cx)?;
+        self.rest(200, cx).await;
+        self.press("enter", Modifiers::default(), cx)?;
+        self.rest(500, cx).await;
+        for words in [
+            "Rua do Ouro 12",
+            "#E4572E",
+            "https://example.com/walk",
+            "12 pencils",
+        ] {
+            let copied = cx.update(|cx| clips.copy(words.to_owned(), cx));
+            ensure!(copied.await, "{words} wasn't copied");
+        }
+        self.press("w", COMMAND, cx)?;
+        self.gone(cx).await?;
+        self.open(cx).await?;
+        self.words("clipboard", cx).await?;
+        self.press("enter", Modifiers::default(), cx)?;
+        self.rest(300, cx).await;
+        let rows = self.rows(cx);
+        println!("LAUNCHER copied: {rows:?}");
+        ensure!(
+            rows.first().is_some_and(|r| r == "12 pencils"),
+            "not the last"
+        );
+        self.words("ouro", cx).await?;
+        println!("LAUNCHER ouro: {:?}", self.rows(cx));
+        // The first time it is asked whether Zephium may press keys.
+        self.press("enter", Modifiers::default(), cx)?;
+        self.rest(700, cx).await;
+        self.press("left", Modifiers::default(), cx)?;
+        self.press("enter", Modifiers::default(), cx)?;
+        self.gone(cx).await?;
+        self.open(cx).await?;
+        self.words("ouro", cx).await?;
+        let rows = self.rows(cx);
+        println!("LAUNCHER among everything: {rows:?}");
+        ensure!(
+            rows.iter().any(|r| r == "Rua do Ouro 12"),
+            "not in the list"
+        );
         self.press("w", COMMAND, cx)?;
         self.gone(cx).await
     }

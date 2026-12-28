@@ -13,6 +13,7 @@ use zephium_core::ports::engine::PAGE_ESCAPE;
 pub(super) use super::keyboard::shown;
 use super::keyboard::{self, written};
 use super::Panel;
+use crate::launcher::Stands;
 use crate::shell::{actions::*, page::PageAsk, Command, Shell};
 
 pub(in crate::shell) struct Known {
@@ -71,6 +72,7 @@ known! {
         "tool.time" OpenTime "Time"
         "tool.ai" AskField "Ask"
         "launcher.toggle" NewPage "Open the launcher over any app"
+        "launcher.clipboard" NewPage "Open what you copied over any app"
         "tool.history" OpenHistory "History"
         "tool.bookmarks" OpenBookmarks "Bookmarks"
         "tool.downloads" Downloads "Downloads"
@@ -142,7 +144,7 @@ fn rebind(want: impl Iterator<Item = (&'static str, Option<String>)>, cx: &mut A
     let mut bound = std::mem::take(&mut cx.default_global::<Bound>().0);
     let (mut off, mut on) = (Vec::new(), Vec::new());
     for (id, accelerator) in want {
-        if id == "launcher.toggle" {
+        if [commands::LAUNCHER, commands::CLIPBOARD].contains(&id) {
             continue;
         }
         let Some(known) = known(id) else {
@@ -211,14 +213,21 @@ impl Shell {
         if keymap.is_empty() {
             return;
         }
-        if !self.store.link.private
-            && let Some(entry) = keymap.iter().find(|e| e.id == "launcher.toggle")
-            && !crate::launcher::bind(entry.accelerator.as_deref(), cx)
-        {
-            self.notice(
-                "The launcher’s key belongs to another program. Settings › Shortcuts says more.",
-                cx,
-            );
+        let everywhere = [commands::LAUNCHER, commands::CLIPBOARD];
+        let private = self.store.link.private;
+        for command in everywhere.into_iter().filter(|_| !private) {
+            let Some(entry) = keymap.iter().find(|e| e.id == command) else {
+                continue;
+            };
+            let was = crate::launcher::stands(command, cx);
+            let heard = crate::launcher::bind(command, entry.accelerator.as_deref(), cx);
+            // Where nothing listens at all, Settings says so.
+            if !heard && was != Stands::Refused && was != Stands::Deaf {
+                self.notice(
+                    "The launcher’s key belongs to another program. Settings › Shortcuts says more.",
+                    cx,
+                );
+            }
         }
         let changed = rebind(
             keymap.iter().filter_map(|e| {
