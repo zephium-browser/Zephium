@@ -2,8 +2,9 @@
 //! of them opens, and how it stands with the system. What is seen in the
 //! launcher and in Settings is this one table.
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use gpui::{App, AppContext as _, Global, SharedString, Task};
@@ -11,6 +12,7 @@ use zephium_core::accelerator::{Accelerator, AcceleratorError, Platform};
 use zephium_core::commands;
 use zephium_host::keymap::KeymapEntry;
 use zephium_host::own_keys::OwnKey;
+use zephium_system::keyboard::Held as Together;
 
 use crate::shell::places::keyboard::{held_with, shown, shown_everywhere, written_on};
 use crate::shell::places::keys::name_of;
@@ -40,6 +42,8 @@ struct Taken {
 }
 /// Takes a key from the system, if it can be had.
 type Take = Box<dyn Fn(&Accelerator) -> Option<Taken>>;
+/// Whether these are held right now, and a window of ours has the keyboard.
+type Holds = Rc<dyn Fn(Together) -> bool>;
 
 struct Held {
     own: OwnKey,
@@ -52,6 +56,7 @@ type There = Rc<dyn Fn(&OwnKey, &mut App) -> Task<Option<bool>>>;
 
 struct Keys {
     take: Take,
+    holds: Holds,
     there: There,
     /// It was said that another program has one of them.
     warned: bool,
@@ -61,6 +66,8 @@ struct Keys {
     unsaved: bool,
     /// Somebody gives a key right now, and hears all of them.
     hears: Weak<Hears>,
+    /// Until it was said long enough that one works.
+    said: Option<Task<()>>,
 }
 impl Global for Keys {}
 
@@ -70,6 +77,8 @@ struct Hears {
     told: Told,
     /// Keys that are only taken while they could be the one that is given.
     lent: RefCell<Vec<(String, Taken)>>,
+    /// Gives them back, also when nobody says that the others were let go.
+    back: Cell<Option<Task<()>>>,
     #[cfg(windows)]
     _ear: Option<zephium_system::Ear>,
 }
@@ -136,7 +145,8 @@ pub fn install(
     there: impl Fn(&OwnKey, &mut App) -> Task<Option<bool>> + 'static,
     open: impl Fn(&OwnKey, &mut App) + 'static,
 ) {
-    let pressed = listen(of_the_system(), kept, save, Rc::new(there), cx, open);
+    let holds: Holds = Rc::new(|held| zephium_system::keyboard::holding() == Some(held));
+    let pressed = listen(of_the_system(), holds, kept, save, Rc::new(there), cx, open);
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
         if event.state == HotKeyState::Pressed {
             let _ = pressed.try_send(event.id);
@@ -164,6 +174,7 @@ pub fn install(
 /// The same with keys that `take` gives. What is pressed is sent to it.
 fn listen(
     take: Take,
+    holds: Holds,
     kept: Vec<OwnKey>,
     save: impl Fn(&[OwnKey]) -> bool + Send + Sync + 'static,
     there: There,
@@ -185,12 +196,14 @@ fn listen(
     let (send_all, to_save) = async_channel::unbounded::<Vec<OwnKey>>();
     cx.set_global(Keys {
         take,
+        holds,
         there,
         warned: false,
         all,
         save: send_all,
         unsaved: false,
         hears: Weak::new(),
+        said: None,
     });
     let save = std::sync::Arc::new(save);
     cx.spawn(async move |cx| {
@@ -291,9 +304,9 @@ fn opens(keys: &str, cx: &App) -> Option<OwnKey> {
 
 /// Why these can't be heard everywhere, if they can't.
 pub(crate) fn never(keys: &str) -> Option<&'static str> {
-    const WRITES: &str = "These keys write or move in text. Choose others.";
+    const WRITES: &str = "This shortcut writes or moves in text. Choose another.";
     let Some(keys) = read(keys) else {
-        return Some("This key can’t be used. Choose another.");
+        return Some("This shortcut can’t be used. Choose another.");
     };
     let held = [keys.meta, keys.shift, keys.alt, keys.ctrl];
     let key = keys.key.token();
@@ -302,7 +315,7 @@ pub(crate) fn never(keys: &str) -> Option<&'static str> {
     match said.unwrap_or(keys).everywhere(Platform::CURRENT) {
         Ok(()) => {}
         Err(AcceleratorError::Reserved) => {
-            return Some("Every app needs these keys. Choose others.")
+            return Some("Every app needs this shortcut. Choose another.")
         }
         Err(_) if cfg!(target_os = "macos") => {
             return Some("This would write a letter. Hold ⌘, ⌥ or ⌃ with it.")
@@ -315,8 +328,31 @@ pub(crate) fn never(keys: &str) -> Option<&'static str> {
     }
     let _ = WRITES;
     zephium_system::keyboard::is_kept(&key, held).then_some(
-        "macOS uses these keys itself. Turn them off in System Settings, or choose others.",
+        "macOS uses this shortcut itself. Turn it off in System Settings, or choose another.",
     )
+}
+
+/// Somebody sees now that a key works. In a moment nothing says so any more.
+pub(crate) fn seen_to_work(cx: &mut App) {
+    const LONG: Duration = Duration::from_secs(3);
+    let works = |keys: &Keys| keys.all.iter().any(|held| held.stands == Stands::Proven);
+    if !keys(cx).is_some_and(|keys| keys.said.is_none() && works(keys)) {
+        return;
+    }
+    let said = cx.spawn(async move |cx| {
+        cx.background_executor().timer(LONG).await;
+        cx.update(|cx| {
+            let keys = cx.global_mut::<Keys>();
+            keys.said = None;
+            for held in &mut keys.all {
+                if held.stands == Stands::Proven {
+                    held.stands = Stands::Taken;
+                }
+            }
+            cx.refresh_windows();
+        });
+    });
+    cx.global_mut::<Keys>().said = Some(said);
 }
 
 /// Changes the table, and has it kept.
@@ -380,13 +416,13 @@ pub(crate) fn try_give(own: OwnKey, keymap: &[KeymapEntry], cx: &mut App) -> Res
 }
 
 /// What a person reads when a key can't be had.
-pub(crate) const REFUSED: &str = "Another program keeps these keys to itself. Choose others.";
+pub(crate) const REFUSED: &str = "Another program keeps this shortcut to itself. Choose another.";
 
 /// Gives this a key, and takes it from whatever had it. Nothing is changed
 /// when the system refuses it.
 pub(crate) fn give(own: OwnKey, cx: &mut App) -> bool {
     if let Some(hears) = keys(cx).and_then(|keys| keys.hears.upgrade()) {
-        hears.lent.borrow_mut().clear();
+        hears.give_back();
     }
     let given = change(cx, |take, all| {
         let keys = read(&own.keys)?;
@@ -521,6 +557,7 @@ pub(crate) fn hear(told: impl Fn(String, &mut App) + 'static, cx: &mut App) -> O
     let hears = Rc::new(Hears {
         told,
         lent: RefCell::default(),
+        back: Cell::default(),
         #[cfg(windows)]
         _ear: ear,
     });
@@ -528,20 +565,45 @@ pub(crate) fn hear(told: impl Fn(String, &mut App) + 'static, cx: &mut App) -> O
     Some(Hearing(hears))
 }
 
+impl Hears {
+    /// Every other program has its keys again.
+    fn give_back(&self) {
+        self.back.take();
+        self.lent.borrow_mut().clear();
+    }
+}
+
 impl Hearing {
     /// These are held now. On a Mac another program that has the key would
     /// get the press, so for this moment all that could follow are ours.
-    pub fn hold(&self, held: zephium_system::keyboard::Held, cx: &App) {
+    pub fn hold(&self, held: Together, cx: &App) {
+        /// A display that sleeps or a locked screen may keep it from us that
+        /// the keys were let go. So it is looked after, and only meanwhile.
+        const LOOKS: Duration = Duration::from_millis(250);
+        /// Nobody needs longer for the last key.
+        const MOST: usize = 40;
         if !cfg!(target_os = "macos") {
             return;
         }
-        let mut lent = self.0.lent.borrow_mut();
-        lent.clear();
+        self.0.give_back();
         let [command, _, option, control] = held;
         if !(command || option || control) {
             return;
         }
         let Some(own) = keys(cx) else { return };
+        let (hears, holds) = (Rc::downgrade(&self.0), own.holds.clone());
+        self.0.back.set(Some(cx.spawn(async move |cx| {
+            for _ in 0..MOST {
+                cx.background_executor().timer(LOOKS).await;
+                if !holds(held) {
+                    break;
+                }
+            }
+            if let Some(hears) = hears.upgrade() {
+                hears.lent.borrow_mut().clear();
+            }
+        })));
+        let mut lent = self.0.lent.borrow_mut();
         for key in zephium_system::keyboard::keys() {
             let Some(text) = held_with(key, held) else {
                 continue;
@@ -571,6 +633,7 @@ pub(crate) fn pretend<Open: Fn(&OwnKey, &mut App) + 'static>(
     });
     let pressed = listen(
         take,
+        Rc::new(|_| true),
         kept,
         |_| true,
         Rc::new(|_, _| Task::ready(None)),
@@ -578,6 +641,13 @@ pub(crate) fn pretend<Open: Fn(&OwnKey, &mut App) + 'static>(
         open,
     );
     move |keys| pressed.try_send(number(&read(keys).unwrap())).unwrap()
+}
+
+/// How many keys are ours only for the moment in which one is given.
+#[cfg(test)]
+pub(crate) fn lent(cx: &App) -> usize {
+    let hears = keys(cx).and_then(|keys| keys.hears.upgrade());
+    hears.map_or(0, |hears| hears.lent.borrow().len())
 }
 
 /// These keys as the table has them.

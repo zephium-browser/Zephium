@@ -217,7 +217,7 @@ impl Shell {
             && let Some(name) = crate::launcher::warns(cx)
         {
             let words = format!(
-                "The key of {name} belongs to another program. Settings › Shortcuts says more."
+                "The shortcut for {name} belongs to another program. Settings › Shortcuts says more."
             );
             self.say_once(words.into(), zephium_ui::sign::Sign::Wrong, cx);
         }

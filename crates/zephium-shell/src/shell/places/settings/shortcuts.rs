@@ -67,7 +67,7 @@ impl Shell {
                 let Some(keys) = pressed(k, cx) else {
                     self.everyday.settings.refused = Some((
                         command,
-                        "This key can’t be used on your keyboard. Choose another.",
+                        "This shortcut can’t be used on your keyboard. Choose another.",
                     ));
                     cx.notify();
                     return true;
@@ -87,9 +87,9 @@ impl Shell {
             self.everyday.settings.refused = Some((
                 command,
                 if cfg!(target_os = "macos") {
-                    "These keys belong to the system or to writing. Add ⌘ or ⌃ to them."
+                    "This shortcut belongs to the system or to writing. Add ⌘ or ⌃ to it."
                 } else {
-                    "These keys belong to the system or to writing. Add Ctrl to them."
+                    "This shortcut belongs to the system or to writing. Add Ctrl to it."
                 },
             ));
             return;
@@ -180,14 +180,14 @@ impl Shell {
         );
     }
 
-    pub(super) fn key_parts(&mut self, cx: &mut Context<Self>) -> Vec<Part> {
+    pub(super) fn key_parts(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<Part> {
         let keymap = self
             .everyday
             .view
             .as_ref()
             .map(|v| v.settings.value.keymap.clone())
             .unwrap_or_default();
-        let mut parts = vec![self.everywhere_part(cx)];
+        let mut parts = vec![self.everywhere_part(window, cx)];
         let place = &self.everyday.settings;
         for (n, known) in KNOWN.iter().enumerate() {
             if parts.last().is_none_or(|part| part.title != known.group) {
@@ -211,6 +211,7 @@ impl Shell {
                 }
             }));
             let customized = entry.is_some_and(|e| e.customized);
+            let has = clash.is_some() || keys.is_some();
             let still = clash.is_none() && !listening;
             let control = div()
                 .flex()
@@ -219,7 +220,7 @@ impl Shell {
                 .when(customized && still, |el| {
                     let default = entry.and_then(|e| e.default_accelerator.clone());
                     el.child(
-                        Button::icon(("reset-keys", n), Sign::Reload, "Use the usual keys")
+                        Button::icon(("reset-keys", n), Sign::Reload, "Use the usual shortcut")
                             .size(ButtonSize::Small)
                             .on_press(act(cx, move |this, _, cx| {
                                 this.bind(id, default.clone(), None, cx)
@@ -252,7 +253,7 @@ impl Shell {
                 // The keys end where the line under them does.
                 .child(
                     div()
-                        .when(!listening, |el| el.mr(-space::s8()))
+                        .when(!listening && has, |el| el.mr(-space::s8()))
                         .child(plate),
                 );
             let mut row = SettingRow::new(("command", n), known.name).control(control);
@@ -263,7 +264,7 @@ impl Shell {
                     clash.with
                 ));
             } else if listening {
-                row = row.about("Escape leaves it as it is. Delete takes the keys away.");
+                row = row.about("Escape leaves it as it is. Delete removes the shortcut.");
             }
             row = row.error(
                 place

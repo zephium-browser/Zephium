@@ -616,7 +616,7 @@ impl Shell {
             .position(|(_, value)| *value == selected)
             .unwrap_or_default();
         let shortcut = self.keys_of("work.dictate").map_or_else(
-            || "Choose a key in Shortcuts.".to_owned(),
+            || "Choose a shortcut for it in Shortcuts.".to_owned(),
             |keys| format!("Hold {keys} to speak, or tap to start and tap again to finish."),
         );
         rows.push((
@@ -803,7 +803,7 @@ impl Shell {
             }
             Group::General => self.general_parts(window, cx),
             Group::Look => self.look_parts(columns, window, cx),
-            Group::Keys => self.key_parts(cx),
+            Group::Keys => self.key_parts(window, cx),
             Group::Search => self.search_parts(window, cx),
             Group::Privacy => self.privacy_parts(window, cx),
             Group::Sites => self.site_parts(window, cx),
@@ -1168,7 +1168,7 @@ impl Shell {
     fn turned_to(&mut self, group: Group, cx: &mut Context<Self>) {
         use zephium_host::settings::account::Request;
         self.everyday.passwords.leave();
-        self.everyday.settings.account.leave();
+        self.leave_account();
         match group {
             Group::Account => self.read_account(Request::Read, cx),
             Group::Agent => {

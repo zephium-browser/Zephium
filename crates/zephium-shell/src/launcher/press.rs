@@ -107,7 +107,7 @@ impl Launcher {
             To::Gone(name) => {
                 self.said = Some((
                     false,
-                    format!("{name} isn’t there any more. Its key is free.").into(),
+                    format!("{name} isn’t there any more. Its shortcut is free.").into(),
                 ));
             }
         }

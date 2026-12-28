@@ -130,7 +130,7 @@ impl Launcher {
     /// What the line says while nothing is typed.
     pub(super) fn hint(&self) -> SharedString {
         if self.gives.is_some() {
-            return "Give it a key".into();
+            return "Give it a shortcut".into();
         }
         let Some(with) = &self.with else {
             if self.asks_first() {
@@ -379,7 +379,7 @@ impl Launcher {
                 let Some(own) = self.owned(&of) else { return };
                 self.go_back(window, cx);
                 super::take_away(&own.of, cx);
-                self.tell(format!("{} has no key now", own.name), cx);
+                self.tell(format!("{} has no shortcut now", own.name), cx);
             }
             Doing::Hide | Doing::Quit => {
                 let What::App(id) = of.what else { return };

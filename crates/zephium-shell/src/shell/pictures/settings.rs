@@ -99,6 +99,11 @@ pub(super) fn everywhere(shots: &mut Shots) -> anyhow::Result<()> {
         cx.notify();
     })?;
     shots.take("b-table")?;
+    // Over the row of a program.
+    let whole = shots.bench.update(|_, w, _| w.viewport_size())?;
+    shots.point(gpui::point(whole.width * 0.6, whole.height * 0.55))?;
+    shots.take("b-pointed")?;
+    shots.point(gpui::Point::default())?;
     shots.bench.update(|s, w, cx| {
         s.give_everywhere("do:tool.tasks", w, cx);
     })?;

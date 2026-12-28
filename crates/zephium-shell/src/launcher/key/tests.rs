@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::launcher::Launcher;
 
 const HELD: &str = if cfg!(target_os = "macos") {
     "Cmd"
@@ -29,6 +30,13 @@ type Opened = Rc<RefCell<Vec<String>>>;
 
 /// Another program keeps Alt with K. Each key that is held counts.
 fn table(cx: &mut gpui::TestAppContext) -> (Saved, Opened, Rc<Cell<i32>>, impl Fn(&str) + use<>) {
+    table_with(cx, Rc::new(|_| true))
+}
+
+fn table_with(
+    cx: &mut gpui::TestAppContext,
+    holds: Holds,
+) -> (Saved, Opened, Rc<Cell<i32>>, impl Fn(&str) + use<>) {
     struct Counts(Rc<Cell<i32>>);
     impl Drop for Counts {
         fn drop(&mut self) {
@@ -57,7 +65,7 @@ fn table(cx: &mut gpui::TestAppContext) -> (Saved, Opened, Rc<Cell<i32>>, impl F
             true
         };
         let there: There = Rc::new(|_, _| Task::ready(None));
-        listen(take, Vec::new(), save, there, cx, move |own, _| {
+        listen(take, holds, Vec::new(), save, there, cx, move |own, _| {
             open.borrow_mut().push(own.of.clone());
         })
     });
@@ -195,4 +203,126 @@ fn while_a_key_is_given_none_opens_anything(cx: &mut gpui::TestAppContext) {
     press("Mod+Alt+S");
     cx.run_until_parked();
     assert_eq!(*opened.borrow(), ["app:one"]);
+}
+
+/// A combination that stayed with us would do nothing in any other app.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn what_was_borrowed_goes_back_in_every_case(cx: &mut gpui::TestAppContext) {
+    const HOLD: Together = [true, false, true, false];
+    let really = Rc::new(Cell::new(true));
+    let holds = really.clone();
+    let (_, _, many, _) = table_with(cx, Rc::new(move |held| held == HOLD && holds.get()));
+    let second = |cx: &mut gpui::TestAppContext, many: u64| {
+        cx.executor().advance_clock(Duration::from_secs(many));
+        cx.run_until_parked();
+    };
+    let hearing = cx.update(|cx| hear(|_, _| {}, cx).unwrap());
+    let hold = |cx: &mut gpui::TestAppContext, held| cx.update(|cx| hearing.hold(held, cx));
+    hold(cx, HOLD);
+    assert!(many.get() > 40);
+    second(cx, 1);
+    assert!(many.get() > 40, "they are still held");
+    // Let go where we aren't told: another app, a dark or a locked screen.
+    really.set(false);
+    second(cx, 1);
+    assert_eq!(many.get(), 0);
+    // The system goes on saying that they are held.
+    really.set(true);
+    hold(cx, HOLD);
+    assert!(many.get() > 40, "held again, they are borrowed again");
+    second(cx, 11);
+    assert_eq!(many.get(), 0);
+    hold(cx, HOLD);
+    hold(cx, [false; 4]);
+    assert_eq!(many.get(), 0);
+    hold(cx, HOLD);
+    cx.update(|cx| assert!(give(own("app:one", "Mod+Alt+S"), cx)));
+    assert_eq!(many.get(), 1, "only the one that was given");
+    hold(cx, HOLD);
+    drop(hearing);
+    assert_eq!(many.get(), 1);
+}
+
+#[gpui::test]
+fn that_it_works_is_said_for_a_moment_once_it_is_seen(cx: &mut gpui::TestAppContext) {
+    let (_, _, _, press) = table(cx);
+    cx.update(|cx| assert!(give(own("app:one", "Mod+Alt+S"), cx)));
+    press("Mod+Alt+S");
+    let later = |cx: &mut gpui::TestAppContext| {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(4));
+        cx.run_until_parked();
+        cx.update(|cx| stands("app:one", cx))
+    };
+    assert_eq!(later(cx), Stands::Proven, "nobody saw it yet");
+    cx.update(seen_to_work);
+    assert_eq!(later(cx), Stands::Taken);
+}
+
+type Does<'a> = &'a dyn Fn(&mut Launcher, &mut gpui::Window, &mut gpui::Context<Launcher>);
+
+/// However giving ends in the launcher, with the others still held down.
+#[gpui::test]
+fn a_launcher_that_is_left_gives_everything_back(cx: &mut gpui::TestAppContext) {
+    let keys = cx.update(|cx| {
+        gpui_component::init(cx);
+        zephium_ui::theme::install(zephium_ui::Appearance::Dark, cx);
+        pretend(cx, Vec::new(), |_, _| {})
+    });
+    let other = cx.add_window(|_, _| gpui::Empty);
+    for end in ["another app", "closed", "escape", "given", "another place"] {
+        let panel = crate::launcher::made_panel();
+        cx.update(|cx| panel.toggle(cx));
+        cx.run_until_parked();
+        let (window, launcher) = (panel.window().unwrap(), panel.launcher().unwrap());
+        let on = |cx: &mut gpui::TestAppContext, does: Does| {
+            let done = window.update(cx, |_, window, cx| {
+                launcher.update(cx, |launcher, cx| does(launcher, window, cx))
+            });
+            done.unwrap();
+        };
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        let held = gpui::Modifiers {
+            platform: true,
+            alt: true,
+            ..Default::default()
+        };
+        on(cx, &|launcher, window, cx| {
+            launcher.begin_giving(own(end, ""), window, cx);
+            launcher.hold(&held, cx);
+        });
+        let many = cx.update(|cx| lent(cx));
+        assert_eq!(many > 40, cfg!(target_os = "macos"), "{end}");
+        match end {
+            "another app" => other
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap(),
+            "closed" => cx.update(|cx| panel.put_away(cx)),
+            "escape" => on(cx, &|launcher, window, cx| {
+                let escape = gpui::Keystroke::parse("escape").unwrap();
+                assert!(launcher.key_give(&escape, window, cx));
+            }),
+            // On a PC the ear hears it, and that one is the system's.
+            "given" if cfg!(target_os = "macos") => keys(&own("", "Mod+Alt+S").keys),
+            _ => on(cx, &|launcher, window, cx| {
+                assert!(launcher.go_to(&crate::launcher::To::Copied, window, cx));
+            }),
+        }
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(lent(cx), 0, "{end}");
+            assert!(keys_are_free(cx), "{end}");
+            panel.put_away(cx);
+        });
+        cx.run_until_parked();
+    }
+}
+
+/// Nobody hears them any more, so each opens what it is for.
+fn keys_are_free(cx: &App) -> bool {
+    keys(cx).unwrap().hears.upgrade().is_none()
 }

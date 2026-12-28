@@ -193,17 +193,17 @@ impl With<'_> {
             _ => {}
         }
         if let Some(key) = &self.keys {
-            let also = &["shortcut", "hotkey", "keyboard"];
+            let also = &["key", "hotkey", "keyboard"];
             let does = Doing::Keys(key.clone());
             if let Some(key) = key {
-                all.push(row(does, "Change its key", also).detail(key.clone()));
+                all.push(row(does, "Change its shortcut", also).detail(key.clone()));
                 all.push(row(
                     Doing::NoKeys,
-                    "Take its key away",
-                    &["remove shortcut"],
+                    "Remove its shortcut",
+                    &["take away key hotkey"],
                 ));
             } else {
-                all.push(row(does, "Give it a key", also));
+                all.push(row(does, "Give it a shortcut", also));
             }
         }
         if of.key.is_some() {

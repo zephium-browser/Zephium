@@ -23,6 +23,7 @@ pub struct SettingRow {
     about: Option<SharedString>,
     error: Option<SharedString>,
     control: Option<AnyElement>,
+    quiet: Option<AnyElement>,
     under: Option<AnyElement>,
 }
 
@@ -35,6 +36,7 @@ impl SettingRow {
             about: None,
             error: None,
             control: None,
+            quiet: None,
             under: None,
         }
     }
@@ -56,6 +58,12 @@ impl SettingRow {
         self.control = Some(control.into_any_element());
         self
     }
+    /// Before the control, and only seen while the row is pointed at or the
+    /// keyboard is in it. It has its room all the time, so nothing moves.
+    pub fn quiet(mut self, quiet: impl IntoElement) -> Self {
+        self.quiet = Some(quiet.into_any_element());
+        self
+    }
     /// Something that needs the whole width, under the words.
     pub fn under(mut self, under: impl IntoElement) -> Self {
         self.under = Some(under.into_any_element());
@@ -64,8 +72,23 @@ impl SettingRow {
 }
 
 impl RenderOnce for SettingRow {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
+        let row = self.quiet.is_some().then(|| {
+            let id = (self.id.clone(), "row");
+            let row = window.use_keyed_state(id, cx, |_, cx| cx.focus_handle());
+            row.read(cx).clone()
+        });
+        let quiet = self.quiet.map(|quiet| {
+            let within = row.as_ref().is_some_and(|r| r.contains_focused(window, cx));
+            let within = within && window.last_input_was_keyboard();
+            div()
+                .flex_none()
+                .when(!within, |el| {
+                    el.opacity(0.).group_hover("setting", |el| el.opacity(1.))
+                })
+                .child(quiet)
+        });
         let (about, ink) = match self.error {
             Some(error) => (Some(error), look.status.bad.text),
             None => (self.about, look.ink.tertiary),
@@ -79,6 +102,7 @@ impl RenderOnce for SettingRow {
             .flex_none()
             .gap(space::s8())
             .px(space::s12())
+            .when_some(row, |el, row| el.group("setting").track_focus(&row))
             .child(
                 div()
                     .flex()
@@ -110,7 +134,15 @@ impl RenderOnce for SettingRow {
                                     .child(about)
                             })),
                     )
-                    .children(self.control.map(|control| div().flex_none().child(control))),
+                    .children(self.control.map(|control| {
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(space::s4())
+                            .children(quiet)
+                            .child(control)
+                    })),
             )
             .children(self.under)
     }
@@ -159,6 +191,11 @@ impl RenderOnce for KeyPlate {
         let none = gpui::transparent_black();
         let tone = match (self.listening, changes) {
             (true, _) => look.fill.paper,
+            (false, true) if self.keys.is_none() => warm.tone(
+                look.fill.quiet,
+                look.fill.quiet_hover,
+                look.fill.quiet_pressed,
+            ),
             (false, true) => warm.tone(none, look.fill.quiet, look.fill.quiet_pressed),
             (false, false) => none,
         };
@@ -176,13 +213,14 @@ impl RenderOnce for KeyPlate {
                 .into_any_element()
         };
         let inside = match (self.listening, self.keys.clone()) {
-            (true, _) => words("Press the new keys", look.ink.secondary),
+            (true, _) => words("Press the shortcut", look.ink.secondary),
             (false, Some(keys)) => KeyHint(keys).into_any_element(),
-            (false, None) => words("No keys", look.ink.tertiary),
+            (false, None) if changes => words("Add", look.ink.primary),
+            (false, None) => words("None", look.ink.tertiary),
         };
         let spoken = match &self.keys {
             Some(keys) => format!("{}, {keys}", self.name),
-            None => format!("{}, no keys", self.name),
+            None => format!("{}, add a shortcut", self.name),
         };
         let el = div()
             .id(self.id)

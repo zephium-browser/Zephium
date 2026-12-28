@@ -70,7 +70,7 @@ impl Launcher {
         let Some(hearing) = super::hear(told, cx) else {
             self.said = Some((
                 false,
-                "This copy of Zephium doesn’t listen for keys in other apps.".into(),
+                "This copy of Zephium doesn’t listen for shortcuts in other apps.".into(),
             ));
             return cx.notify();
         };
@@ -85,7 +85,7 @@ impl Launcher {
             hearing,
         });
         self.announcer
-            .say("Press the key for it. Escape leaves it as it is.");
+            .say("Press the shortcut for it. Escape leaves it as it is.");
         cx.notify();
     }
 
@@ -93,12 +93,12 @@ impl Launcher {
     /// for.
     pub(super) fn hold(&mut self, held: &Modifiers, cx: &mut Context<Self>) {
         let Some(gives) = &mut self.gives else { return };
+        let all = [held.platform, held.shift, held.alt, held.control];
+        gives.hearing.hold(all, cx);
         if gives.held == *held {
             return;
         }
         gives.held = *held;
-        let all = [held.platform, held.shift, held.alt, held.control];
-        gives.hearing.hold(all, cx);
         if held.modified() {
             gives.no = None;
             gives.own.keys.clear();
@@ -127,7 +127,7 @@ impl Launcher {
                 Some(keys) => self.try_key(keys, false, window, cx),
                 None => {
                     if let Some(gives) = &mut self.gives {
-                        let why = "This key can’t be used. Choose another.";
+                        let why = "This shortcut can’t be used. Choose another.";
                         gives.no = Some(No::Never(why));
                     }
                 }
@@ -186,7 +186,7 @@ impl Launcher {
         let shown = caps(&gives.held, &gives.own.keys);
         let title = match &gives.no {
             Some(no) => told(no, &gives.own),
-            None => format!("Press the key for {}", gives.own.name).into(),
+            None => format!("Press the shortcut for {}", gives.own.name).into(),
         };
         div()
             .flex()
@@ -218,7 +218,9 @@ impl Launcher {
                             .child(match &gives.no {
                                 Some(No::Has(_)) => "Move it here, or press another one.",
                                 Some(_) => "Nothing was changed.",
-                                None => "Other apps won’t get this key while Zephium is running.",
+                                None => {
+                                    "Other apps won’t get this shortcut while Zephium is running."
+                                }
                             }),
                     ),
             )

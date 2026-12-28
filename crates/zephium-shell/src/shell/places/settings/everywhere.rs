@@ -92,13 +92,13 @@ impl Shell {
         let Some(gives) = &mut self.everyday.settings.gives else {
             return;
         };
+        if let Some(hearing) = &gives.hearing {
+            hearing.hold([held.platform, held.shift, held.alt, held.control], cx);
+        }
         if gives.held == *held {
             return;
         }
         gives.held = *held;
-        if let Some(hearing) = &gives.hearing {
-            hearing.hold([held.platform, held.shift, held.alt, held.control], cx);
-        }
         cx.notify();
     }
 
@@ -121,7 +121,7 @@ impl Shell {
                 Some(keys) => self.use_everywhere(keys, cx),
                 None => {
                     if let Some(gives) = &mut self.everyday.settings.gives {
-                        gives.no = Some(No::Never("This key can’t be used. Choose another."));
+                        gives.no = Some(No::Never("This shortcut can’t be used. Choose another."));
                     }
                 }
             },
@@ -172,7 +172,10 @@ impl Shell {
     }
 
     /// What our own places and the person's things are opened with.
-    pub(super) fn everywhere_part(&self, cx: &mut Context<Self>) -> Part {
+    pub(super) fn everywhere_part(&self, window: &Window, cx: &mut Context<Self>) -> Part {
+        if window.is_window_active() {
+            launcher::seen_to_work(cx);
+        }
         let given = launcher::all_keys(cx);
         let ours = OURS.iter().map(|(of, name)| {
             let there = given.iter().find(|(own, _)| own.of == *of);
@@ -211,7 +214,8 @@ impl Shell {
         };
         let (name, of) = (SharedString::from(own.name.clone()), own.of.clone());
         let listen = own.clone();
-        let deaf = stands == Key::Deaf;
+        let (deaf, gone) = (stands == Key::Deaf, stands == Key::Gone);
+        let has = shown.is_some();
         let plate = KeyPlate::new(("own-keys", n), name.clone(), shown).listening(listening);
         let plate = if deaf {
             plate
@@ -227,9 +231,13 @@ impl Shell {
         let small = |id: &'static str, name: &'static str| {
             Button::new((id, n), name).size(ButtonSize::Small)
         };
-        let ours = OURS.iter().any(|(ours, _)| *ours == own.of);
         let still = gives.is_none();
         let (again, away) = (of.clone(), of.clone());
+        let take_away = act(cx, move |_, _, cx| {
+            launcher::take_away(&away, cx);
+            cx.notify();
+        });
+        let mut take_away = Some(take_away);
         let offers = of == own_keys::LAUNCHER && stands == Key::Without && still;
         let first = own.clone();
         let control = div()
@@ -265,20 +273,6 @@ impl Shell {
                     })),
                 )
             })
-            .when(stands == Key::Proven && still, |el| {
-                let colour = cx.look().ink.secondary;
-                el.child(Glyph::new(Sign::Tick).size(size::icon_m()).color(colour))
-            })
-            .when(still && (keys.is_some() || !ours && !deaf), |el| {
-                el.child(
-                    Button::icon(("own-away", n), Sign::Close, "Take its key away")
-                        .size(ButtonSize::Small)
-                        .on_press(act(cx, move |_, _, cx| {
-                            launcher::take_away(&away, cx);
-                            cx.notify();
-                        })),
-                )
-            })
             .when(asks, |el| {
                 el.child(
                     small("own-leave", "Leave it")
@@ -292,12 +286,23 @@ impl Shell {
                         .on_press(act(cx, |this, _, cx| this.move_everywhere(cx))),
                 )
             })
-            .child(
-                div()
-                    .when(!listening, |el| el.mr(-space::s8()))
-                    .child(plate),
-            );
+            // Nothing opens what isn't there, so it only can go.
+            .when(!gone, |el| {
+                let bare = !listening && has;
+                el.child(div().when(bare, |el| el.mr(-space::s8())).child(plate))
+            })
+            .when_some(take_away.take_if(|_| gone), |el, away| {
+                el.child(small("own-gone", "Remove").on_press(away))
+            });
         let mut row = SettingRow::new(("own-key", n), name.clone()).control(control);
+        let removes = still && !deaf && keys.is_some();
+        if let Some(take_away) = take_away.filter(|_| removes) {
+            row = row.quiet(
+                Button::icon(("own-away", n), Sign::Close, "Remove its shortcut")
+                    .size(ButtonSize::Small)
+                    .on_press(take_away),
+            );
+        }
         let said = match gives {
             Some(gives) => match &gives.no {
                 Some(No::Has(has)) => {
@@ -307,15 +312,18 @@ impl Shell {
                         Has::Window(_, name) => format!("{keys} is “{name}” in Zephium."),
                     })
                 }
-                _ => Some("Other apps won’t get this key while Zephium is running.".to_owned()),
+                _ => {
+                    Some("Other apps won’t get this shortcut while Zephium is running.".to_owned())
+                }
             },
             None if deaf && n == 0 => {
-                Some("This copy of Zephium doesn’t listen for keys in other apps.".to_owned())
+                Some("This copy of Zephium doesn’t listen for shortcuts in other apps.".to_owned())
             }
             None => match (stands, &keys) {
-                (Key::Gone, _) => Some("It isn’t there any more. The key is free.".to_owned()),
+                (Key::Gone, _) => Some("It isn’t there any more. Its shortcut is free.".to_owned()),
                 // Whether they get here can only be known from a press.
                 (Key::Waiting, Some(keys)) => Some(format!("Press {keys} to try it.")),
+                (Key::Proven, _) => Some("Works".to_owned()),
                 _ => Some(kind(&own).to_owned()).filter(|kind| !kind.is_empty()),
             },
         };
@@ -327,7 +335,7 @@ impl Shell {
             Some(No::Refused) => Some(launcher::REFUSED),
             _ if stands == Key::Refused && still => Some(launcher::REFUSED),
             _ if n == 0 && launcher::unsaved(cx) => {
-                Some("The keys couldn’t be saved. They last until Zephium quits.")
+                Some("The shortcuts couldn’t be saved. They last until Zephium quits.")
             }
             _ => None,
         };
@@ -364,6 +372,53 @@ impl Shell {
     pub(in crate::shell) fn hear_everywhere(&mut self, keys: &str, cx: &mut Context<Self>) {
         self.use_everywhere(keys.to_owned(), cx);
     }
+}
+
+/// However choosing ends, with the others still held down, every other app
+/// has all of its keys again.
+#[test]
+fn settings_that_are_left_give_everything_back() -> anyhow::Result<()> {
+    use crate::launcher::{lent, pretend};
+    crate::shell::bench::run(|b| {
+        b.cx.update(|cx| drop(pretend(cx, Vec::new(), |_, _| {})));
+        b.update(|s, _, cx| s.show_settings(Group::Keys, cx))?;
+        b.settle(|_| true, |s| s.everyday.view.is_some())?;
+        let other =
+            b.cx.open_window(gpui::size(gpui::px(200.), gpui::px(200.)), |_, cx| {
+                cx.new(|_| gpui::Empty)
+            })?;
+        let held = gpui::Modifiers {
+            platform: true,
+            alt: true,
+            ..Default::default()
+        };
+        for end in ["another app", "escape", "given", "group", "place"] {
+            let own = b.window;
+            b.cx.update_window(own, |_, w, _| w.activate_window())?;
+            b.cx.run_until_parked();
+            b.update(|s, w, cx| {
+                s.show_settings(Group::Keys, cx);
+                s.give_everywhere("do:tool.tasks", w, cx);
+                s.hold_everywhere(&held, cx);
+                assert_eq!(lent(cx) > 40, cfg!(target_os = "macos"), "{end}");
+            })?;
+            match end {
+                "another app" => {
+                    b.cx.update_window(other.into(), |_, w, _| w.activate_window())?
+                }
+                "escape" => b.update(|s, _, cx| assert!(s.settings_escape(cx)))?,
+                "given" => b.update(|s, _, cx| s.hear_everywhere("Ctrl+Alt+S", cx))?,
+                "group" => b.update(|s, _, cx| s.show_settings(Group::Look, cx))?,
+                _ => b.update(|s, _, cx| s.show_panel(None, cx))?,
+            }
+            b.cx.run_until_parked();
+            b.update(|s, _, cx| {
+                assert_eq!(lent(cx), 0, "{end}");
+                assert!(s.everyday.settings.gives.is_none(), "{end}");
+            })?;
+        }
+        Ok(())
+    })
 }
 
 /// From the button in Settings to the launcher over another app. No key is

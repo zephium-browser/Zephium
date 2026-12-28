@@ -210,6 +210,11 @@ impl Panel {
         launcher.read(cx).notes.note.body()
     }
 
+    #[cfg(test)]
+    pub fn launcher(&self) -> Option<gpui::Entity<Launcher>> {
+        self.0.shown.borrow().as_ref()?.launcher.upgrade()
+    }
+
     /// The window, while there is one.
     pub fn window(&self) -> Option<AnyWindowHandle> {
         self.0.shown.borrow().as_ref()?.window

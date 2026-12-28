@@ -47,7 +47,7 @@ impl Shots {
     fn begin_giving(&mut self, words: &str) -> anyhow::Result<()> {
         self.words(words)?;
         self.press("tab")?;
-        self.types("key")?;
+        self.types("shortcut")?;
         self.press("enter")?;
         self.frame()?;
         Ok(())
@@ -180,7 +180,7 @@ fn giving() -> anyhow::Result<()> {
         shots.words("trip")?;
         shots.press("tab")?;
         shots.take("a-more")?;
-        shots.types("key")?;
+        shots.types("shortcut")?;
         shots.press("enter")?;
         shots.take("b-give")?;
         shots.hold(held(true, false, true))?;
@@ -282,7 +282,7 @@ fn film() -> anyhow::Result<()> {
             run(&mut shots, 25)?;
             shots.press("tab")?;
             run(&mut shots, 30)?;
-            typed(&mut shots, "key", &mut run)?;
+            typed(&mut shots, "shortcut", &mut run)?;
             run(&mut shots, 15)?;
             shots.press("enter")?;
             run(&mut shots, 45)?;
