@@ -3070,6 +3070,7 @@ impl Engine for WebviewEngine {
         item: ItemId,
         request: PagePermissionRequestId,
         settlement: PagePermissionRequestSettlement,
+        owner: std::sync::Weak<zephium_core::ports::engine::PagePermissionOwner>,
         done: zephium_core::ports::engine::NativeDecisionCompletion,
     ) {
         #[cfg(target_os = "macos")]
@@ -3079,15 +3080,15 @@ impl Engine for WebviewEngine {
             // generation before an Allow can reach WebKit.
             let _ = self.run(move || {
                 let _ = host::with_page_permission_terminal(move |host| {
-                    let applied =
-                        host.settle_page_permission_request(profile, item, request, settlement);
+                    let applied = host
+                        .settle_page_permission_request(profile, item, request, settlement, owner);
                     done.finish(applied == Some(settlement));
                 });
             });
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (profile, item, request, settlement, done);
+            let _ = (profile, item, request, settlement, owner, done);
         }
     }
 
@@ -4300,6 +4301,7 @@ mod tests {
             id,
             PagePermissionRequestId::new(1).unwrap(),
             PagePermissionRequestSettlement::Allow,
+            std::sync::Weak::new(),
             done("permission"),
         );
         assert_eq!(

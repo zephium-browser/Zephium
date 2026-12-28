@@ -334,6 +334,7 @@ pub(crate) struct FakeEngine {
     extension_browser_first_urls: Mutex<Vec<FirstUrlAfterReply>>,
     hold_native_answers: std::sync::atomic::AtomicBool,
     native_answers: Mutex<Vec<zephium_core::ports::engine::NativeDecisionCompletion>>,
+    permission_owner: Mutex<std::sync::Weak<zephium_core::ports::engine::PagePermissionOwner>>,
     page_permission_settlements: Mutex<
         Vec<(
             ProfileId,
@@ -801,8 +802,10 @@ impl Engine for FakeEngine {
         item: ItemId,
         request: zephium_core::permissions::PagePermissionRequestId,
         settlement: zephium_core::permissions::PagePermissionRequestSettlement,
+        owner: std::sync::Weak<zephium_core::ports::engine::PagePermissionOwner>,
         done: zephium_core::ports::engine::NativeDecisionCompletion,
     ) {
+        *self.permission_owner.lock().unwrap() = owner;
         self.page_permission_settlements
             .lock()
             .unwrap()
@@ -1308,6 +1311,7 @@ pub(crate) struct FakeStore {
     page_permission_load_outcomes: Mutex<VecDeque<PagePermissionCatalogLoadOutcome>>,
     page_permission_mutation_outcomes: Mutex<VecDeque<PagePermissionCatalogMutationOutcome>>,
     page_permission_load_calls: Mutex<Vec<ProfileId>>,
+    refuse_next_permission_load: std::sync::atomic::AtomicBool,
     page_permission_mutation_calls: Mutex<
         Vec<(
             ProfileId,
@@ -1539,6 +1543,12 @@ impl Store for FakeStore {
             .lock()
             .unwrap()
             .push(profile);
+        if self
+            .refuse_next_permission_load
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return false;
+        }
         let outcome = self
             .page_permission_load_outcomes
             .lock()

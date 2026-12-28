@@ -14,6 +14,7 @@ use zephium_core::permissions::{
     PagePermissionRequestId, PagePermissionRequestKind, PagePermissionRequestSettlement,
     RememberedPagePermission,
 };
+use zephium_core::ports::engine::PagePermissionOwner;
 use zephium_core::ports::store::{
     PagePermissionCatalogLoadOutcome, PagePermissionCatalogMutationOutcome,
 };
@@ -98,13 +99,26 @@ pub(super) struct PagePermissionPromptState {
     /// A native Deny already sent while the store was still writing.
     cancellation: Option<NativeAnswer>,
     answer: Option<PermissionAnswer>,
+    foreground: Option<Arc<PagePermissionOwner>>,
     documents: Vec<DocumentDecision>,
     failed_until_restart: bool,
+    refused_reloads: std::collections::HashSet<ProfileId>,
     card_host: bool,
     projected_in_sidebar: std::cell::Cell<Option<bool>>,
 }
 
 impl PagePermissionPromptState {
+    fn owner(&self) -> std::sync::Weak<PagePermissionOwner> {
+        self.foreground
+            .as_ref()
+            .map(Arc::downgrade)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn will_focus(&mut self, item: ItemId) {
+        self.foreground.take_if(|owner| owner.item != item);
+    }
+
     pub(super) fn visible(&self) -> Option<(ProfileId, ItemId, &PagePermissionRequest, bool)> {
         let pending = self.pending.as_ref()?;
         if self.cancellation.is_some() {
@@ -437,6 +451,7 @@ impl Shell {
         if !self.bootstrapped
             || !PAGE_PERMISSION_PROMPTS_ENABLED
             || self.page_permissions.failed_until_restart
+            || self.page_permissions.refused_reloads.contains(&profile)
             || self.page_permissions.pending.is_some()
             || self.page_permissions.answer.is_some()
             || profile_kind.is_none()
@@ -453,6 +468,14 @@ impl Shell {
             return;
         }
 
+        let owner = PagePermissionOwner {
+            profile,
+            item,
+            navigation,
+        };
+        if self.page_permissions.foreground.as_deref() != Some(&owner) {
+            self.page_permissions.foreground = Some(Arc::new(owner));
+        }
         let now = std::time::Instant::now();
         let deadline = now
             .checked_add(PAGE_PERMISSION_SHELL_TIMEOUT)
@@ -918,13 +941,21 @@ impl Shell {
                 }
                 _ => None,
             };
+            // The store can refuse a reload when its queue fills. Block
+            // further use of that profile's unverified policy until restart.
+            self.page_permissions
+                .refused_reloads
+                .retain(|id| self.profiles.get(*id).is_some());
+            if self.profiles.get(profile).is_some() {
+                self.page_permissions.refused_reloads.insert(profile);
+            }
             self.fail_page_permission_request(
                 profile,
                 item,
                 request,
                 operation_id,
                 OperationReason::StoreAdmissionRejected,
-                true,
+                false,
             );
         }
     }
@@ -960,6 +991,20 @@ impl Shell {
     }
 
     pub(super) fn cancel_page_permission_if_not_foreground(&mut self) {
+        if self
+            .page_permissions
+            .foreground
+            .as_ref()
+            .is_some_and(|owner| {
+                !self.page_permission_request_is_foreground(
+                    owner.profile,
+                    owner.item,
+                    owner.navigation,
+                )
+            })
+        {
+            self.page_permissions.foreground = None;
+        }
         let Some(pending) = self.page_permissions.pending.as_ref() else {
             return;
         };
@@ -974,6 +1019,9 @@ impl Shell {
     }
 
     pub(super) fn cancel_page_permission_for_item(&mut self, item: ItemId) {
+        self.page_permissions
+            .foreground
+            .take_if(|owner| owner.item == item);
         let Some(pending) = self
             .page_permissions
             .pending
@@ -993,6 +1041,9 @@ impl Shell {
         navigation: NavigationPresentationId,
     ) {
         self.page_permissions
+            .foreground
+            .take_if(|owner| owner.item == item && owner.navigation != navigation);
+        self.page_permissions
             .forget_documents_except(item, navigation);
         if let Some(pending) = self
             .page_permissions
@@ -1009,6 +1060,9 @@ impl Shell {
     }
 
     pub(super) fn cancel_page_permission_for_profile(&mut self, profile: ProfileId) {
+        self.page_permissions
+            .foreground
+            .take_if(|owner| owner.profile == profile);
         self.page_permissions.forget_documents_of_profile(profile);
         let Some(pending) = self
             .page_permissions
@@ -1022,6 +1076,7 @@ impl Shell {
     }
 
     pub(super) fn cancel_pending_page_permission_for_shutdown(&mut self) {
+        self.page_permissions.foreground = None;
         let Some(pending) = self.page_permissions.pending.as_ref() else {
             return;
         };
@@ -1136,8 +1191,14 @@ impl Shell {
         settlement: PagePermissionRequestSettlement,
     ) -> NativeAnswer {
         NativeAnswer::submit(self.self_queue.as_ref(), |done| {
-            self.engine
-                .settle_page_permission_request(profile, item, request, settlement, done)
+            self.engine.settle_page_permission_request(
+                profile,
+                item,
+                request,
+                settlement,
+                self.page_permissions.owner(),
+                done,
+            )
         })
     }
 
@@ -1220,6 +1281,7 @@ impl Shell {
             item,
             request,
             settlement,
+            self.page_permissions.owner(),
             Default::default(),
         );
     }

@@ -75,6 +75,7 @@ impl Shell {
                     *id,
                     request.id,
                     zephium_core::permissions::PagePermissionRequestSettlement::Deny,
+                    std::sync::Weak::new(),
                     Default::default(),
                 );
             }

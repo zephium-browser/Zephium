@@ -275,6 +275,7 @@ impl Shell {
         let Some(win) = self.windows.focused_mut() else {
             return Vec::new();
         };
+        self.page_permissions.will_focus(id);
         let prev = win.active.replace(id).filter(|p| *p != id);
         let remains_visible = prev.is_some_and(|previous| {
             win.splits

@@ -388,7 +388,10 @@ person answers. Reloading the same URL changes the token. Same-document History
 API changes preserve it. At admission and before granting access, Zephium must
 be active and the owning window must be visible, key and not minimized. A modal
 prompt deliberately detaches the page, so the broker checks its home window
-when the person answers. The Shell times out after 120 seconds. An independent
+when the person answers. Just before WebKit receives an Allow, the broker
+checks that the same document still owns focus. Switching tabs invalidates
+the queued answer even if the person switches back.
+The Shell times out after 120 seconds. An independent
 native watchdog denies outstanding requests after 125 seconds. Malformed origin
 data, unsupported capabilities, overflow, stale identities, callback panic,
 navigation to another document, focus loss, hiding the window, tab closure,
@@ -401,8 +404,10 @@ for each request and a remembered Allow reaches WebKit only after the Shell re-o
 the exact durable rows. Losing focus during a write denies the current request
 immediately. The Shell still reconciles the saved choice without sending a second
 answer. If profile deletion removes the catalog before that check, the request
-fails and other profiles can still ask. A one-time choice takes effect only
-after the native host confirms it for the same document. A remembered Never allow for either capability denies a
+fails and other profiles can still ask. If the store cannot queue that check,
+only that profile stops accepting permission requests until restart. A one-time
+choice takes effect only after the native host confirms it for the same document.
+A remembered Never allow for either capability denies a
 combined camera-and-microphone request; a pair is allowed without asking only when both
 are remembered as allowed. Private profiles offer only the one-time choices and never
 read or write the catalog. A remembered decision still applies only to the focused

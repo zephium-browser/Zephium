@@ -1776,3 +1776,105 @@ fn shutdown_defers_each_unfinished_native_answer_exactly_once() {
     assert_eq!(answers.lock().unwrap().as_slice(), expected);
     assert_eq!(shell.page_permissions.remembered_documents(), 0);
 }
+
+#[test]
+fn returning_to_a_tab_cannot_revive_a_queued_allow() {
+    let (mut shell, engine, _, queue, profile, item) = ready_shell(Arc::new(FakeStore::default()));
+    make_private(&mut shell, profile);
+    let answers = watch_answers(&mut shell);
+    engine.hold_answers();
+    let target = zephium_core::ports::engine::PagePermissionOwner {
+        profile,
+        item,
+        navigation: document(&shell, item),
+    };
+    ask(&mut shell, profile, item, &camera(406));
+    answer(
+        &mut shell,
+        profile,
+        item,
+        &camera(406),
+        PagePermissionPromptDecision::AllowOnce,
+    );
+    let owner = engine.permission_owner.lock().unwrap().clone();
+    assert_eq!(
+        target.resolve(&owner, true),
+        PagePermissionRequestSettlement::Allow
+    );
+
+    shell.handle(Command::Open);
+    assert_eq!(
+        target.resolve(&owner, true),
+        PagePermissionRequestSettlement::Deny
+    );
+    shell.handle(Command::Activate(item));
+    // The same document and key window are still live when WebKit responds.
+    assert_eq!(document(&shell, item), target.navigation);
+    let applied = target.resolve(&owner, true);
+    assert_eq!(applied, PagePermissionRequestSettlement::Deny);
+    engine
+        .take_answer()
+        .finish(applied == PagePermissionRequestSettlement::Allow);
+    while let Some(command) = queue.try_recv() {
+        shell.handle(command);
+    }
+    assert_eq!(
+        answers.lock().unwrap().as_slice(),
+        [OperationDisposition {
+            operation_id: "answer-406".into(),
+            outcome: OperationOutcome::NativeAdmissionFailed,
+            reason: OperationReason::NativeDispatchRejected,
+        }]
+    );
+    assert_eq!(shell.page_permissions.remembered_documents(), 0);
+}
+
+#[test]
+fn a_refused_reload_blocks_only_the_profile_that_was_writing() {
+    let store = Arc::new(FakeStore::default());
+    store.page_permission_load_outcomes.lock().unwrap().extend([
+        PagePermissionCatalogLoadOutcome::Loaded(empty_catalog()),
+        PagePermissionCatalogLoadOutcome::Loaded(empty_catalog()),
+    ]);
+    store
+        .page_permission_mutation_outcomes
+        .lock()
+        .unwrap()
+        .push_back(applied_mutation_outcome());
+    let (mut shell, engine, _, queue, profile, item) = ready_shell(store.clone());
+    let answers = watch_answers(&mut shell);
+    ask(&mut shell, profile, item, &camera(407));
+    shell.handle(queue.try_recv().unwrap());
+    answer(
+        &mut shell,
+        profile,
+        item,
+        &camera(407),
+        PagePermissionPromptDecision::AlwaysAllow,
+    );
+    store
+        .refuse_next_permission_load
+        .store(true, std::sync::atomic::Ordering::Release);
+    shell.handle(queue.try_recv().unwrap());
+    assert_eq!(
+        answers.lock().unwrap().as_slice(),
+        [OperationDisposition {
+            operation_id: "answer-407".into(),
+            outcome: OperationOutcome::Rejected,
+            reason: OperationReason::StoreAdmissionRejected,
+        }]
+    );
+
+    ask(&mut shell, profile, item, &camera(408));
+    assert_eq!(
+        settled(&engine),
+        [
+            (407, PagePermissionRequestSettlement::Deny),
+            (408, PagePermissionRequestSettlement::Deny)
+        ]
+    );
+    let (other, tab) = open_named_profile(&mut shell, &queue);
+    ask(&mut shell, other, tab, &camera(409));
+    shell.handle(queue.try_recv().unwrap());
+    assert!(shell.page_permissions.is_visible());
+}

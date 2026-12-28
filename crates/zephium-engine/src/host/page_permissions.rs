@@ -22,7 +22,7 @@ use zephium_core::permissions::{
     PageOrigin, PagePermissionKind, PagePermissionRequest, PagePermissionRequestId,
     PagePermissionRequestKind, PagePermissionRequestSettlement,
 };
-use zephium_core::ports::engine::EngineEvent;
+use zephium_core::ports::engine::{EngineEvent, PagePermissionOwner};
 
 use crate::navigation_epoch::{NavigationEpoch, NavigationEpochTracker};
 use crate::platform::imp::{home_window, native_webview, permission_owner_is_focused};
@@ -348,10 +348,17 @@ impl EngineHost {
         item: ItemId,
         request: PagePermissionRequestId,
         settlement: PagePermissionRequestSettlement,
+        owner: std::sync::Weak<PagePermissionOwner>,
     ) -> Option<PagePermissionRequestSettlement> {
         let pending = self.page_permissions.take(profile, item, request)?;
         // The modal prompt takes the page off stage until after settlement.
-        // Its home window must still own focus.
+        // Its home window must still own focus. Check shell ownership last,
+        // since a tab switch can leave the same native window focused.
+        let target = PagePermissionOwner {
+            profile,
+            item,
+            navigation: pending.epoch.presentation_id(),
+        };
         let allow = settlement == PagePermissionRequestSettlement::Allow
             && self
                 .permission_page(
@@ -363,10 +370,10 @@ impl EngineHost {
                 )
                 .and_then(|page| home_window(&page))
                 .is_some_and(|window| permission_owner_is_focused(self.parent.0, &window));
-        let (response, applied) = if allow {
-            (WryResponse::Allow, PagePermissionRequestSettlement::Allow)
-        } else {
-            (WryResponse::Deny, PagePermissionRequestSettlement::Deny)
+        let applied = target.resolve(&owner, allow);
+        let response = match applied {
+            PagePermissionRequestSettlement::Allow => WryResponse::Allow,
+            PagePermissionRequestSettlement::Deny => WryResponse::Deny,
         };
         let resolved =
             self.resolve_native_page_permission(item, &pending.permit, request, response);

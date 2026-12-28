@@ -714,6 +714,29 @@ pub enum FullscreenPresentation {
     FillHostWindow,
 }
 
+/// Only the shell retains a strong reference. Leaving this document or
+/// selecting another tab invalidates even a response already queued for WebKit.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PagePermissionOwner {
+    pub profile: ProfileId,
+    pub item: ItemId,
+    pub navigation: NavigationPresentationId,
+}
+
+impl PagePermissionOwner {
+    pub fn resolve(
+        &self,
+        owner: &std::sync::Weak<Self>,
+        allow: bool,
+    ) -> PagePermissionRequestSettlement {
+        if allow && owner.upgrade().as_deref() == Some(self) {
+            PagePermissionRequestSettlement::Allow
+        } else {
+            PagePermissionRequestSettlement::Deny
+        }
+    }
+}
+
 /// Completion for a per-profile native site snapshot.
 pub type BlockerSiteCompletion = NativeDecisionCompletion;
 
@@ -1234,13 +1257,15 @@ pub trait Engine {
     /// retained native request. Unknown, stale, navigated, retired, or already
     /// settled identities are rejected and can never target a replacement
     /// view reusing the same logical item id. An Allow downgraded to a Deny
-    /// at settlement must report failure to the caller.
+    /// at settlement must report failure to the caller. Check the weak
+    /// foreground owner at the point of delivery, after native focus checks.
     fn settle_page_permission_request(
         &self,
         _profile: ProfileId,
         _item: ItemId,
         _request: PagePermissionRequestId,
         _settlement: PagePermissionRequestSettlement,
+        _owner: std::sync::Weak<PagePermissionOwner>,
         _done: NativeDecisionCompletion,
     ) {
     }
