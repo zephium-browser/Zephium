@@ -446,8 +446,13 @@ impl Launcher {
                 .child(top)
         });
         let (drawn, is_topped, foot) = (cx.weak_entity(), top.is_some(), self.foot_high());
+        // A window that is still too low for one row shows none, not a part
+        // of it: it has its height with the next picture.
+        let least = Hit::height() * if is_topped { 2. } else { 1. } + space::s8();
+        let is_low = self.high.window < size::launcher_line() + fixed + least + foot;
         div()
             .id("launcher-list")
+            .when(is_low, |el| el.opacity(0.))
             .flex_1()
             .min_h_0()
             // Outside what is scrolled, so no part of a row shows there.
@@ -693,7 +698,8 @@ impl Render for Launcher {
         }
         // The window gets its height after this is drawn, so the row at the
         // bottom is only there when all of it is.
-        let has_room = window.viewport_size().height >= size::launcher_line() + foot_high();
+        self.high.window = window.viewport_size().height;
+        let has_room = self.high.window >= size::launcher_line() + foot_high();
         let line = self.line(cx);
         let body = if self.is_done() {
             div().into_any_element()

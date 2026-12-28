@@ -19,6 +19,8 @@ pub(super) struct High {
     now: Option<Pixels>,
     wants: Pixels,
     waits: Option<Task<()>>,
+    /// What the window has in this picture. It follows a picture later.
+    pub window: Pixels,
 }
 
 impl High {
@@ -71,6 +73,7 @@ impl Launcher {
             now: Some(line),
             wants: line,
             waits: None,
+            window: self.high.window,
         };
         cx.emit(Asked::High(line, true));
     }
