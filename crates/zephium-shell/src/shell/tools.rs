@@ -20,7 +20,7 @@ use gpui::{
 use zephium_core::preferences::{Preference, PreferenceValue};
 use zephium_host::contract::SettingChange;
 use zephium_ui::material::Sheet;
-use zephium_ui::movement::Opening;
+use zephium_ui::movement::{pointer_when, Opening};
 use zephium_ui::parts::ground::Layout;
 use zephium_ui::parts::tools::{self as kit, ToolButton};
 use zephium_ui::parts::{menus_open, Avatar, Body, Button, Ground, Menu, Opens, Place, Slip};
@@ -232,11 +232,11 @@ fn pinned(kept: &PreferenceValue) -> Vec<Tool> {
     pins
 }
 
-/// Whether a side is on its way: a press would meet whatever just comes by.
+/// While a side comes in, a press would meet whatever just comes by.
 /// Nearly there, it is where the eye expects it.
 pub(super) fn passes(way: &Opening) -> bool {
     const THERE: f32 = 0.9;
-    !way.heads_open() || way.part() < THERE
+    way.heads_open() && way.part() < THERE
 }
 
 /// Lies over what passes and takes its presses.
@@ -354,6 +354,9 @@ impl Shell {
 
     /// Keeps the card beside the page, or hides it.
     pub(super) fn keep_card(&mut self, keep: bool, cx: &mut Context<Self>) {
+        if !keep {
+            self.cancel_side_drag(cx);
+        }
         let reduce = self.reduce();
         let before = self.settled_well().size.width;
         self.tools.kept.turn(keep, reduce);
@@ -401,6 +404,7 @@ impl Shell {
         if !std::mem::take(&mut self.tools.over) {
             return false;
         }
+        self.cancel_side_drag(cx);
         let reduce = self.reduce();
         self.tools.out.turn(false, reduce);
         self.moves(cx);
@@ -923,7 +927,7 @@ impl Shell {
             .children(passes(&self.tools.out).then(untouched));
         let mut parts = vec![
             kit::ground(sheet).into_any_element(),
-            slot.into_any_element(),
+            pointer_when(self.card_out(), slot),
         ];
         if seen.size.width < card.size.width {
             parts.push(kit::corner(sheet).into_any_element());

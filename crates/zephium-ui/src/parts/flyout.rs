@@ -17,7 +17,7 @@ use gpui_base::{popups_beyond_window, Align, Placement, Positioner, POPUP_PRIORI
 use super::menu::Menu;
 use super::{Handler, Release};
 use crate::material::{Lit, Reach, Relief};
-use crate::movement::{Arrival, Shown};
+use crate::movement::{pointer_when, takes_pointer, Arrival, Shown};
 use crate::tokens::{motion, radius, size, space, ActiveLook, Depth};
 
 /// A submenu that is open beside one of its menu's lines.
@@ -78,13 +78,8 @@ pub(super) fn opener(id: &ElementId, window: &mut Window, cx: &mut App) -> (Spot
         })
         .read(cx)
         .clone();
-    let out = spot.clone();
-    let records = canvas(move |bounds, _, _| out.set(bounds), |_, (), _, _| {})
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
-    (spot, records.into_any_element())
+    let records = record(spot.clone());
+    (spot, records)
 }
 
 /// Runs `open` as that control's, so what it opens closes on a press there.
@@ -132,11 +127,26 @@ pub fn covers(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> An
         })
         .read(cx)
         .clone();
-    canvas(move |bounds, _, _| spot.set(bounds), |_, (), _, _| {})
-        .absolute()
-        .inset_0()
-        .size_full()
-        .into_any_element()
+    record(spot)
+}
+
+fn record(spot: Spot) -> AnyElement {
+    canvas(
+        move |bounds, window, _| record_input(&spot, bounds, window),
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+    .into_any_element()
+}
+
+fn record_input(spot: &Spot, bounds: Bounds<Pixels>, window: &Window) {
+    spot.set(if takes_pointer(window) {
+        bounds
+    } else {
+        Bounds::default()
+    });
 }
 
 /// Where the lines of a menu lie, as they were last laid out.
@@ -167,8 +177,8 @@ pub struct Flyout {
     beside_release: Armed,
     /// The control it was opened from, where that is not its own button.
     opener: Option<Lent>,
-    /// The button has been laid out, so `trigger` is where it is.
-    seen: Rc<Cell<bool>>,
+    /// Where to draw from, even when the button itself is sliding away.
+    anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The side of its button it last came out on.
     side: Rc<Cell<Option<Placement>>>,
 }
@@ -199,7 +209,7 @@ impl Flyout {
             release: Armed::default(),
             beside_release: Armed::default(),
             opener: None,
-            seen: Rc::default(),
+            anchor: Rc::default(),
             side: Rc::default(),
         }
     }
@@ -217,6 +227,9 @@ impl Flyout {
             self.opening.turn(open, reduce);
         }
         if !open {
+            // The native pages and sidebar follow these spots independently
+            // of GPUI's hitboxes.
+            self.out.set(Bounds::default());
             let mine = Rc::downgrade(&self.trigger);
             CLOSED.with_borrow_mut(|closed| *closed = Some((now, mine)));
             self.let_go(reduce);
@@ -250,6 +263,7 @@ impl Flyout {
     /// Lets the submenu fade away.
     fn let_go(&mut self, reduce: bool) {
         if let Some(mut beside) = self.beside.take() {
+            self.submenu.set(Bounds::default());
             beside.opening.turn(false, reduce);
             self.gone = Some(beside);
         }
@@ -372,6 +386,10 @@ fn next(lines: &[Line], from: Option<usize>, forward: bool) -> Option<usize> {
 
 /// Uses a line: opens what it holds, or does it and closes the menu.
 fn pick(flyout: &Entity<Flyout>, lines: &[Line], at: usize, window: &mut Window, cx: &mut App) {
+    // A release can arrive before the first frame after dismissal.
+    if !flyout.read(cx).open {
+        return;
+    }
     let Some(line) = lines.get(at).filter(|line| !line.disabled) else {
         return;
     };
@@ -539,6 +557,7 @@ fn surface(
     flyout: &Entity<Flyout>,
     body: Body,
     from: From,
+    interactive: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
@@ -559,11 +578,13 @@ fn surface(
     if moving {
         window.request_animation_frame();
     }
-    if beside.is_none() {
+    if !interactive || beside.is_none() {
         flyout.read(cx).submenu.set(Bounds::default());
     }
-    if !there {
+    if !interactive {
         flyout.read(cx).out.set(Bounds::default());
+    }
+    if !there {
         return None;
     }
     let (shown, active, at_once, focus, trigger, submenu) = {
@@ -618,7 +639,9 @@ fn surface(
                             });
                         })
                         .picked(beside_release, move |at, window, cx| {
-                            pick(&leave, &inside, at, window, cx)
+                            if leave.read(cx).beside.is_some_and(|b| b.line == beside.line) {
+                                pick(&leave, &inside, at, window, cx)
+                            }
                         });
                     (menu, place(beside.line))
                 });
@@ -657,7 +680,7 @@ fn surface(
             })
             .on_mouse_down_out(move |event, window, cx| {
                 let on = |bounds: &Cell<Bounds<Pixels>>| bounds.get().contains(&event.position);
-                if !out.read(cx).open || on(&trigger) || on(&seen) {
+                if !interactive || !out.read(cx).open || on(&trigger) || on(&seen) {
                     return;
                 }
                 // A press outside only closes the menu, unless it is meant
@@ -672,24 +695,22 @@ fn surface(
                 close(&out, window, cx);
             })
             .child(content)
-            .child(
-                canvas(move |at, _, _| out_at.set(at), |_, _, _, _| ())
-                    .absolute()
-                    .inset_0()
-                    .size_full(),
-            )
+            .when(interactive, |el| el.child(record(out_at)))
             .when_some(going, |el, (menu, row)| {
-                el.child(deferred(at_line(row).child(menu)).with_priority(POPUP_PRIORITY))
+                let placed = at_line(row).child(menu);
+                el.child(deferred(pointer_when(false, placed)).with_priority(POPUP_PRIORITY))
             })
             .when_some(inner, |el, (menu, row)| {
+                let placed = at_line(row)
+                    .occlude()
+                    .on_position(move |at| {
+                        if interactive {
+                            submenu.set(at.bounds);
+                        }
+                    })
+                    .child(menu);
                 el.child(
-                    deferred(
-                        at_line(row)
-                            .occlude()
-                            .on_position(move |at| submenu.set(at.bounds))
-                            .child(menu),
-                    )
-                    .with_priority(POPUP_PRIORITY + 1),
+                    deferred(pointer_when(interactive, placed)).with_priority(POPUP_PRIORITY + 1),
                 )
             })
             .into_any_element(),
@@ -797,15 +818,15 @@ impl RenderOnce for Opens {
                 cx.stop_propagation();
                 toggle(&press, window, cx)
             });
-        let (place, seen, side) = {
+        let (place, anchor, side) = {
             let flyout = flyout.read(cx);
             (
                 flyout.trigger.clone(),
-                flyout.seen.clone(),
+                flyout.anchor.clone(),
                 flyout.side.clone(),
             )
         };
-        let (at, known) = (place.get(), seen.get());
+        let at = anchor.get();
         let (wanted, align) = match self.beside {
             Some(align) => (Placement::Right, align),
             None => beneath(self.anchor),
@@ -815,8 +836,9 @@ impl RenderOnce for Opens {
             Placement::Top => From::Below,
             Placement::Left | Placement::Right => From::Beside,
         };
-        let content = surface(&flyout, self.body, from, window, cx);
-        if content.is_some() && !known {
+        let interactive = open && takes_pointer(window);
+        let content = surface(&flyout, self.body, from, interactive, window, cx);
+        if content.is_some() && at.is_none() {
             window.request_animation_frame();
         }
         let leaves = self.beside.is_none() && popups_beyond_window(cx);
@@ -829,10 +851,10 @@ impl RenderOnce for Opens {
                 canvas(
                     move |bounds, window, _| {
                         // What is out follows a button that moves.
-                        if (!seen.replace(true) || place.get() != bounds) && there {
+                        if anchor.replace(Some(bounds)) != Some(bounds) && there {
                             window.request_animation_frame();
                         }
-                        place.set(bounds);
+                        record_input(&place, bounds, window);
                     },
                     |_, _, _, _| (),
                 )
@@ -841,7 +863,7 @@ impl RenderOnce for Opens {
                 .left_0()
                 .size_full(),
             )
-            .children(content.filter(|_| known).map(|content| {
+            .children(content.zip(at).map(|(content, at)| {
                 let placed = Positioner::side(at)
                     .placement(wanted)
                     .align(align)
@@ -850,7 +872,7 @@ impl RenderOnce for Opens {
                     .on_position(move |position| side.set(position.placement))
                     .occlude()
                     .child(content);
-                let out = deferred(placed).with_priority(POPUP_PRIORITY);
+                let out = deferred(pointer_when(interactive, placed)).with_priority(POPUP_PRIORITY);
                 // A menu under its button may reach past the window.
                 if leaves {
                     out.beyond_window()
@@ -900,16 +922,16 @@ pub fn menu_at(
         (true, true) => Anchor::BottomRight,
     };
     let comes = if up { From::Below } else { From::Above };
-    let content = surface(flyout, Body::Menu(menu), comes, window, cx)?;
+    let interactive = flyout.read(cx).open && takes_pointer(window);
+    let content = surface(flyout, Body::Menu(menu), comes, interactive, window, cx)?;
+    let placed = Positioner::corner(anchor, from)
+        .margin(margin)
+        .occlude()
+        .child(content);
     Some(
-        deferred(
-            Positioner::corner(anchor, from)
-                .margin(margin)
-                .occlude()
-                .child(content),
-        )
-        .with_priority(POPUP_PRIORITY)
-        .into_any_element(),
+        deferred(pointer_when(interactive, placed))
+            .with_priority(POPUP_PRIORITY)
+            .into_any_element(),
     )
 }
 

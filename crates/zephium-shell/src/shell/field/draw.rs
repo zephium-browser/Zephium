@@ -168,6 +168,7 @@ impl Shell {
             (None, end) => end,
         };
         let mut field = Field::new(hang, rest, writing)
+            .closing(!opens && open > 0.)
             .children(parts)
             .on_open(self.on_shell(cx, |this, window, cx| this.press_field(window, cx)));
         if whole {
@@ -197,12 +198,18 @@ impl Shell {
             below: below.as_ref().map_or(gpui::px(0.), |b| b.high * b.shown),
             ..hang
         };
-        let under = below.map(|b| under(&hang, &settled, b.shown, b.content, window, cx));
+        let under = below.map(|b| {
+            let sheet = under(&hang, &settled, b.shown, b.content, window, cx);
+            movement::pointer_when(self.field.under.heads_open(), sheet)
+        });
         if moving {
             window.request_animation_frame();
         }
         let light = self.page_coming(window, cx);
-        let covers = hang.bounds();
+        let mut covers = hang.bounds();
+        if !opens {
+            covers.size.height = size::field_bar();
+        }
         let on = self.lies_on(hang.sheet(), window, cx);
         #[cfg(feature = "measure")]
         super::super::measure::field(covers, cx);

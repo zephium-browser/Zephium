@@ -13,7 +13,7 @@ use gpui::{
 
 use super::{held, Changed, Held, Touch, Warm};
 use crate::material::{focus_ring, mix, Edge, Outline, Reach, Relief};
-use crate::movement::Slab;
+use crate::movement::{takes_pointer, Slab};
 use crate::tokens::{line, motion, opacity, size, ActiveLook, Depth, Look};
 
 /// Moves the slab of the control `id` toward `left`, `width` and says where it
@@ -160,6 +160,14 @@ impl RenderOnce for Switch {
             part: f32::from(on),
             ..Default::default()
         });
+        // A drag listens across the window and can otherwise commit on an
+        // outside release after the panel has closed.
+        if !takes_pointer(window) && thumb.read(cx).grab.is_some() {
+            thumb.update(cx, |v, _| {
+                v.grab = None;
+                v.drag = None;
+            });
+        }
         let state = thumb.clone();
         let change = self.change.filter(|_| !self.held.disabled);
         let active = change.is_some();
@@ -420,6 +428,9 @@ impl RenderOnce for Slider {
         let grab = window.use_keyed_state((self.id.clone(), "slide-drag"), cx, |_, _| {
             None::<Bounds<Pixels>>
         });
+        if !takes_pointer(window) && grab.read(cx).is_some() {
+            grab.update(cx, |value, _| *value = None);
+        }
         let pick = move |b: Bounds<Pixels>, x: Pixels| {
             let run = f32::from(b.size.width - slab.width).max(1.);
             snap((f32::from(x - b.left() - slab.width / 2.) / run).clamp(0., 1.))

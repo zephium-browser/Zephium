@@ -258,11 +258,16 @@ impl Shell {
 
     pub(super) fn track_pointer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let owner = cx.weak_entity();
+        let out = self.card_out();
         let held = self.side.drag.is_some();
         let targets = self.side.targets.clone();
         gpui::canvas(
             move |_, _, _| targets.clear(),
             move |bounds, _, window, _| {
+                // These listeners follow the hand beyond the card's hitboxes.
+                if !out {
+                    return;
+                }
                 // A touchpad reports the lift at the current pointer position.
                 let swipe = owner.clone();
                 window.on_mouse_event(move |e: &gpui::ScrollEvent, phase, w, cx| {
