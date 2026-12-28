@@ -98,6 +98,20 @@ async function shoot(screen: Awaited<ReturnType<typeof stage>>, name: string) {
   document.documentElement.dataset.theme = "dark";
 }
 
+test("the sign-in button clears the search field when the pane gets narrow", async () => {
+  const screen = await stage(accountFixture());
+  const account = screen.getByRole("button", { name: "Sign in", exact: true });
+  const input = screen.getByRole("combobox");
+  await expect.element(input).toBeVisible();
+  screen.container.style.inlineSize = "540px";
+  await expect
+    .poll(() => input.element().getBoundingClientRect().top)
+    .toBeGreaterThan(account.element().getBoundingClientRect().bottom);
+  expect(input.element().getBoundingClientRect().width).toBeGreaterThan(100);
+  await account.click();
+  expect(onaccount).toHaveBeenCalledExactlyOnceWith("account");
+});
+
 test("signed out, the corner offers a calm way in", async () => {
   const screen = await stage(accountFixture());
   const button = screen.getByRole("button", { name: "Sign in", exact: true });

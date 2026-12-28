@@ -23,25 +23,24 @@ const DICTIONARIES: &[(&str, &str)] = &[
 static SHOWN: RwLock<Option<(&'static str, HashMap<String, String>)>> = RwLock::new(None);
 
 fn translated(tag: &str) -> Option<&'static str> {
-    // Apple names Chinese by script; the dictionaries are named by region.
-    let lower = tag.to_ascii_lowercase();
-    if lower.starts_with("zh-hant") {
-        return Some("zh-TW");
+    let normalized = tag.to_ascii_lowercase().replace('_', "-");
+    let mut tag = normalized.as_str();
+    loop {
+        match tag {
+            // English ends the search even though it has no menu dictionary.
+            "en" => return Some("en"),
+            "zh-hant" => return Some("zh-TW"),
+            "zh-hans" => return Some("zh-CN"),
+            _ => {}
+        }
+        if let Some((locale, _)) = DICTIONARIES
+            .iter()
+            .find(|(locale, _)| locale.eq_ignore_ascii_case(tag))
+        {
+            return Some(*locale);
+        }
+        tag = tag.rsplit_once('-')?.0;
     }
-    if lower.starts_with("zh-hans") {
-        return Some("zh-CN");
-    }
-    let base = tag.split(['-', '_']).next().unwrap_or(tag);
-    DICTIONARIES
-        .iter()
-        .map(|(locale, _)| *locale)
-        .find(|locale| locale.eq_ignore_ascii_case(tag))
-        .or_else(|| {
-            DICTIONARIES
-                .iter()
-                .map(|(locale, _)| *locale)
-                .find(|locale| locale.eq_ignore_ascii_case(base))
-        })
 }
 
 /// Follows `ui.language`, resolving "system" the way the frame does: the
@@ -52,13 +51,9 @@ pub(crate) fn set_language(preference: Option<&str>) -> bool {
         Some(tag) if tag != "system" => translated(tag),
         _ => zephium_voice::preferred_languages()
             .iter()
-            .find_map(|tag| {
-                translated(tag)
-                    .map(Some)
-                    .or(tag.starts_with("en").then_some(None))
-            })
-            .flatten(),
-    };
+            .find_map(|tag| translated(tag)),
+    }
+    .filter(|locale| *locale != "en");
     let mut shown = SHOWN
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -120,6 +115,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn system_language_uses_the_first_matching_tag() {
+        for (tags, expected) in [
+            (["pt-br", "fr"], "pt-BR"),
+            (["pt-BR-u-nu-latn", "fr"], "pt-BR"),
+            (["zh-cn", "de"], "zh-CN"),
+            (["ZH_hAnT_HK", "it"], "zh-TW"),
+            (["zh-Hans-SG", "en"], "zh-CN"),
+            (["DE-at", "fr"], "de"),
+            (["EN-us", "fr"], "en"),
+            (["enochian", "uk"], "uk"),
+            (["pt-PT", "fr-CA"], "fr"),
+            (["zh-Hantish", "fr"], "fr"),
+            (["es-419", "en"], "es"),
+        ] {
+            assert_eq!(
+                tags.into_iter().find_map(translated),
+                Some(expected),
+                "{tags:?}"
+            );
+        }
+    }
+
+    #[test]
     fn every_shipped_language_is_embedded_and_parses() {
         for (locale, text) in DICTIONARIES {
             let strings: HashMap<String, String> = serde_json::from_str(text).unwrap();
@@ -145,12 +163,20 @@ mod tests {
     }
 
     #[test]
-    fn the_unsaved_changes_dialog_is_translated_into_every_language() {
+    fn shutdown_and_update_prompts_are_translated_into_every_language() {
         for (locale, text) in DICTIONARIES {
             let strings: HashMap<String, String> = serde_json::from_str(text).unwrap();
             for key in [
                 "native_unsaved_changes",
                 "native_unsaved_changes_message",
+                "shutdown_saving_session",
+                "native_relaunch_to_update",
+                "native_relaunch",
+                "native_relaunch_stops_downloads_work",
+                "native_relaunch_stops_downloads",
+                "native_relaunch_stops_work",
+                "native_zephium_update_postponed",
+                "native_update_postponed_message",
                 "native_quit_anyway",
                 "native_cancel",
                 "native_recently_closed",

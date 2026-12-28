@@ -13,6 +13,7 @@ const native = vi.hoisted(() => ({
   set: vi.fn(async (..._args: unknown[]) => true),
   commands: [] as string[],
 }));
+vi.mock("$domain/tabs", () => ({ tabs: { profile: () => ({ id: "profile" }) } }));
 vi.mock("$domain/permissions", () => ({
   sitePermissions: { list: native.list, set: native.set },
 }));
@@ -271,7 +272,11 @@ test("a row at the default zoom opens with no zoom row, and one zoomed meanwhile
 test("Clear data asks the existing confirmation for this site", async () => {
   const screen = await details();
   await screen.getByRole("button", { name: "Clear data for this site…" }).click();
-  expect(clearRequest.pending()).toEqual({ url: MEET, host: "meet.example" });
+  expect(clearRequest.pending()).toEqual({
+    origin: "https://meet.example",
+    host: "meet.example",
+    profile: "profile",
+  });
 });
 
 test("there is no link to Site settings and no explanatory text", async () => {

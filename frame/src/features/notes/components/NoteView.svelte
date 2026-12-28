@@ -69,6 +69,18 @@
           >
         </div>
       </div>
+    {:else if note.id && session.trashUnconfirmed === note.id}
+      <div class="note-banner" role="alert">
+        <Icon icon={Alert02Icon} size={16} />
+        <div class="banner-text"><strong>{m.note_trash_unconfirmed()}</strong></div>
+        <div class="banner-actions">
+          <button
+            type="button"
+            class="banner-button"
+            onclick={() => (session.trashUnconfirmed = null)}>{m.note_dismiss()}</button
+          >
+        </div>
+      </div>
     {:else if !note.editable && !blocked && session.openError === null}
       <div class="note-banner quiet">
         <div class="banner-text">
@@ -106,7 +118,9 @@
         retryLabel={m.surface_retry()}
         >{#snippet children(NoteEditor)}{#key note.version}<NoteEditor
               source={note.source}
-              editable={note.editable && session.saveState !== "conflict"}
+              editable={note.editable &&
+                !session.trashPending(note.id) &&
+                session.saveState !== "conflict"}
               {density}
               autofocus={autofocus && note.id === null}
               linksRevision={session.linksRevision}

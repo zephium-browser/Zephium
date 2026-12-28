@@ -7,6 +7,8 @@
   import Icon from "$shared/ui/Icon";
   import SettingsGroup from "$shared/ui/SettingsGroup";
   import Plug01Icon from "@hugeicons/core-free-icons/Plug01Icon";
+  import { PRESETS } from "../../lib/connections";
+  import { highlighted } from "../../lib/settings-state.svelte";
   import CliRow from "../connections/CliRow.svelte";
   import ServerEditor from "../connections/ServerEditor.svelte";
   import ServerRow from "../connections/ServerRow.svelte";
@@ -28,6 +30,27 @@
   const TOOLS = ["gh", "git", "codex", "claude"] as const;
   const servers = $derived(session?.servers ?? []);
   const taken = $derived(servers.map((row) => row.server.id));
+
+  const requested = $derived(highlighted());
+  const match = $derived.by(() => {
+    if (!requested?.startsWith("connection.")) return;
+    const key = requested.slice("connection.".length);
+    const preset = PRESETS.find(({ name }) => name.toLowerCase() === key);
+    const endpoint = preset && new URL(preset.url).href;
+    return (
+      servers.find(({ server }) => {
+        if (!endpoint || server.transport.kind !== "http") return false;
+        try {
+          return new URL(server.transport.url).href === endpoint;
+        } catch {
+          return false;
+        }
+      }) ??
+      servers.find(
+        ({ server }) => server.id.toLowerCase() === key || server.name.toLowerCase() === key,
+      )
+    );
+  });
   let adding = $state(false);
 
   async function add(draft: WorkServerDraftV1) {
@@ -36,9 +59,11 @@
 </script>
 
 {#if !profile || profile.kind === "incognito"}
-  <p class="connections-note">{m.work_regular_profile()}</p>
+  <p class="connections-note" data-setting={requested}>{m.work_regular_profile()}</p>
 {:else if session?.unavailable}
-  <p class="connections-note" role="alert">{m.connections_unavailable()}</p>
+  <p class="connections-note" role="alert" data-setting={requested}>
+    {m.connections_unavailable()}
+  </p>
 {:else}
   <SettingsGroup title={m.connections_mac_group()} description={m.connections_mac_note()}>
     {#each TOOLS as id (id)}<CliRow
@@ -51,9 +76,14 @@
     {#if session}{#each servers as row (row.server.id)}<ServerRow
           {session}
           {row}
+          setting={row === match ? requested : null}
           {taken}
         />{/each}{/if}
-    <div class="server-add" data-open={adding}>
+    <div
+      class="server-add"
+      data-setting={session?.servers && !match ? requested : null}
+      data-open={adding}
+    >
       <div class="head">
         <span class="tile" aria-hidden="true"
           ><Icon icon={Plug01Icon} size={17} strokeWidth={1.5} /></span
@@ -62,8 +92,10 @@
           <h3>{m.connections_add_title()}</h3>
           <p>{m.connections_add_desc()}</p>
         </div>
-        {#if !adding}<Button size="compact" disabled={!session} onclick={() => (adding = true)}
-            >{m.connections_add()}</Button
+        {#if !adding}<Button
+            size="compact"
+            disabled={!session?.servers}
+            onclick={() => (adding = true)}>{m.connections_add()}</Button
           >{/if}
       </div>
       {#if adding}<ServerEditor

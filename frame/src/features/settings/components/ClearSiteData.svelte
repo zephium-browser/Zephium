@@ -8,17 +8,27 @@
 
   let request = $derived(clearRequest.pending());
   let host = $derived(request?.host ?? "");
-  let pending = $state(false);
-  let failure = $state<"failed" | "private" | null>(null);
+  type Target = NonNullable<typeof request>;
+  let attempt = $state.raw<{ target: Target; status: "pending" | "failed" | "private" } | null>(
+    null,
+  );
+  let status = $derived(attempt?.target === request ? attempt.status : null);
+  let pending = $derived(status === "pending");
+
+  function current(target: Target) {
+    if (clearRequest.pending() !== target) return false;
+    if (tabs.profile()?.id === target.profile) return true;
+    clearRequest.dismiss();
+    return false;
+  }
 
   async function clear() {
     const target = request;
-    const profile = tabs.profile()?.id;
-    if (!target || !profile || pending) return;
-    pending = true;
-    failure = null;
-    const outcome = await clearDataForPage(profile, target.url);
-    pending = false;
+    if (!target || pending || !current(target)) return;
+    attempt = { target, status: "pending" };
+    const outcome = await clearDataForPage(target.profile, target.origin);
+    if (!current(target)) return;
+    attempt = null;
     if (outcome === "cleared") {
       clearRequest.dismiss();
       notices.show(m.site_data_cleared({ site: target.host }), "data");
@@ -26,7 +36,7 @@
       clearRequest.dismiss();
       notices.show(m.site_data_cleared_partly({ site: target.host }), "data");
     } else {
-      failure = outcome;
+      attempt = { target, status: outcome };
     }
   }
 </script>
@@ -36,7 +46,7 @@
     () => request !== null,
     (open) => {
       if (open || pending) return;
-      failure = null;
+      attempt = null;
       clearRequest.dismiss();
     }
   }
@@ -49,8 +59,8 @@
       void clear();
     }}
   >
-    {#if failure}<p class="error" role="alert">
-        {failure === "private"
+    {#if status === "private" || status === "failed"}<p class="error" role="alert">
+        {status === "private"
           ? m.privacy_clear_private()
           : m.site_data_clear_failed({ site: host })}
       </p>{/if}

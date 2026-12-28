@@ -1609,7 +1609,7 @@ fn spawn_suspended_with_worker_spawner<Agent: PendingAgentLifecycle>(
         let ports = ports.with_agent_lifecycle(agent_lifecycle.into_shell_lifecycle());
         #[cfg(not(feature = "agentic-browser"))]
         drop(agent_lifecycle);
-        let shell = Shell::with_store_reads_deferred_blocker_catalog(
+        let shell = Shell::new_suspended(
             ports,
             shell_store_reads,
             #[cfg(test)]
@@ -1630,10 +1630,9 @@ fn spawn_suspended_with_worker_spawner<Agent: PendingAgentLifecycle>(
             }
             return;
         }
-        // A panic in the initial blocker snapshot now runs only after the
-        // composition root can route the early terminal signal to this exact
-        // managed Shell.
-        shell.initialize_blocker_catalog();
+        // A panic in a settings read or the blocker catalog now reaches
+        // the owner that published this Shell.
+        shell.initialize_after_admission();
         shell.attach_queue(actor_queue.clone());
         while let Some(command) = actor_queue.recv() {
             shell.handle(command);

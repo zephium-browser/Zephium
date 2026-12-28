@@ -341,6 +341,73 @@ fn a_modal_prompt_removes_the_pane_page_from_the_stage_but_keeps_the_pane() {
 }
 
 #[test]
+fn returning_to_browse_projects_only_the_tabs_that_survive_the_work_pane() {
+    for owned in [false, true] {
+        let (mut shell, engine, screen) = setup();
+        shell.handle(Command::Bootstrap);
+        let page = active_id(&screen);
+        navigate_and_commit(&mut shell, page, "example.com");
+        enter_work(&mut shell);
+
+        let target = if owned {
+            WorkPaneTarget::Url("https://docs.example/page".into())
+        } else {
+            WorkPaneTarget::Tab(page)
+        };
+        shell.operation_work_pane_show(target, rect());
+        let shown = shell.work_pane_tab().unwrap();
+        assert_eq!(shown != page, owned);
+        assert!(last(&screen)
+            .tabs
+            .iter()
+            .any(|tab| tab.id == shown.to_string()));
+
+        // Only the return is asynchronous. The original page is already presented.
+        let chrome = Arc::new(AsyncChrome::default());
+        shell.chrome = chrome.clone();
+        shell.handle(Command::ShowBrowserPage(None));
+        let (revision, items) = chrome.complete_browser_return(true);
+        assert_eq!(items.tabs.len(), 1);
+        assert_eq!(items.tabs[0].id, page.to_string());
+        assert_eq!(items.active, Some(page.to_string()));
+        shell.browser_chrome_restored(revision, true);
+
+        assert_eq!(shell.active_browser_page(), None);
+        assert_eq!(active_id(&screen), page);
+        assert_eq!(engine.last_layout(), vec![page.to_string()]);
+    }
+}
+
+#[test]
+fn closing_another_tab_during_return_still_cancels_the_queued_open() {
+    let (mut shell, _, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let other = active_id(&screen);
+    navigate_and_commit(&mut shell, other, "https://example.com/first");
+    shell.handle(Command::Open);
+    let page = active_id(&screen);
+    navigate_and_commit(&mut shell, page, "https://example.com/second");
+    enter_work(&mut shell);
+    shell.operation_work_pane_show(
+        WorkPaneTarget::Url("https://docs.example/page".into()),
+        rect(),
+    );
+
+    let chrome = Arc::new(AsyncChrome::default());
+    shell.chrome = chrome.clone();
+    shell.handle(Command::Open);
+    let (revision, items) = chrome.complete_browser_return(true);
+    assert_eq!(items.tabs.len(), 2);
+    let _ = shell.close(other);
+    shell.browser_chrome_restored(revision, true);
+
+    assert_eq!(shell.active_browser_page(), Some(crate::BrowserPage::Work));
+    assert!(shell.browser_after_return.is_none());
+    assert_eq!(active_id(&screen), page);
+    assert_eq!(last(&screen).tabs.len(), 1);
+}
+
+#[test]
 fn a_new_tab_asked_for_in_work_waits_for_chrome_and_then_fills_the_window() {
     let (mut shell, engine, chrome, screen) = setup_with_async_chrome();
     shell.handle(Command::Bootstrap);

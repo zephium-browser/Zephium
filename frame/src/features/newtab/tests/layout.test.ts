@@ -16,6 +16,7 @@ describe("layout", () => {
   it("gives each control its own round button in the top corner", () => {
     const page = layout(700, 800, FULL);
     expect(page.notch.width).toBe(480);
+    expect(page.fieldTop).toBe(0);
     expect(page.controls).toEqual([
       { x: 700 - 14 - 32 - 38, y: 9, w: 32, h: 32 },
       { x: 700 - 14 - 32, y: 9, w: 32, h: 32 },
@@ -30,6 +31,25 @@ describe("layout", () => {
       { x: 700 - 14 - 32 - 6 - 64, y: 9, w: 64, h: 32 },
       { x: 700 - 14 - 32, y: 9, w: 32, h: 32 },
     ]);
+  });
+
+  it.each([
+    [196, 32],
+    [320, 32],
+    [420, 88],
+  ])("keeps the search field usable at %ipx with a %ipx account button", (width, account) => {
+    const page = layout(width, 458, { ...FULL, controls: [account, 32] });
+    expect(page.notch.height - page.fieldTop).toBe(50);
+    expect(page.notch.width).toBeGreaterThanOrEqual(150);
+    expect(page.notch.width).toBeLessThan(width);
+    for (const control of page.controls) {
+      expect(control.x).toBeGreaterThanOrEqual(0);
+      expect(control.x + control.w).toBeLessThanOrEqual(width);
+      // The Windows caption can occupy the first 32px after mount.
+      expect(Math.max(32, control.y) + control.h).toBeLessThanOrEqual(page.fieldTop);
+    }
+    expect(page.mark.x).toBeGreaterThanOrEqual(0);
+    expect(page.mark.y).toBeGreaterThan(page.notch.height);
   });
 
   it("closes up around what is not shown", () => {

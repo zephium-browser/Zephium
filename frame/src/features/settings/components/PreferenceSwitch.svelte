@@ -9,7 +9,13 @@
     id,
     preference,
     description,
-  }: { id: FieldId; preference: PreferenceKey; description?: string } = $props();
+    disabled = false,
+  }: {
+    id: FieldId;
+    preference: PreferenceKey;
+    description?: string;
+    disabled?: boolean;
+  } = $props();
   let field = $derived(fields[id]);
 </script>
 
@@ -18,7 +24,7 @@
     label={field.label()}
     labelHidden
     checked={preferences.value(preference) === "true"}
-    disabled={preferences.saving()}
+    disabled={disabled || preferences.saving()}
     onchange={(value) => void preferences.set(preference, String(value))}
   /></SettingsRow
 >

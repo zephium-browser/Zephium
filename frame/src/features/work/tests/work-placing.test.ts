@@ -97,4 +97,28 @@ describe("CanvasPlacing", () => {
     expect(await placing.addLink("tel:1234")).toBe(false);
     expect(edits).toEqual([]);
   });
+
+  it("checks the serialized address and title before submitting an edit", async () => {
+    const { edits, placing } = setup();
+    for (const raw of [
+      "http://example.com",
+      "https://user@example.com/",
+      "https://example.com/#",
+      "https://example.com/#topic",
+      `https://${"a".repeat(513)}/`,
+      `https://example.com/${"é".repeat(700)}`,
+    ])
+      expect(await placing.addLink(raw)).toBe(false);
+    expect(edits).toEqual([]);
+  });
+
+  it("keeps an encoded hash at the exact URL limit", async () => {
+    const { edits, placing } = setup();
+    const url = "https://www.example.com/a%23b?".padEnd(4096, "a");
+    expect(await placing.addLink(url + "a")).toBe(false);
+    expect(await placing.addLink(url)).toBe(true);
+    expect(edits).toEqual([
+      { kind: "add", reference: { kind: "link", url, title: "example.com" }, area: null },
+    ]);
+  });
 });

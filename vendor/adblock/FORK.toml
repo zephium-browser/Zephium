@@ -97,6 +97,7 @@ name = "fallible WebKit content-rule conversion"
 paths = ["src/content_blocking.rs", "tests/unit/content_blocking.rs"]
 invariants = [
   "network domain options use the parser's final option boundary",
+  "trailing separator detection follows the parser's single trailing wildcard removal",
   "domains are normalized to bounded lowercase ASCII IDNA and invalid domains fail conversion",
   "ABP separators use WebKit-supported explicit byte classes and final separators split into bounded separator-byte and end-of-URL rules",
   "unsupported or lossy native conversion never widens a blocking rule",
