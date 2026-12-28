@@ -1,5 +1,5 @@
 //! Both paths are private staging directories. Import only browser records,
-//! never download paths, API clients, application sessions or their grants.
+//! never pending transfers, API clients, application sessions or their grants.
 use super::*;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -27,9 +27,19 @@ pub struct BrowserImport {
     pub visits: usize,
     pub bookmarks: usize,
     pub notes: usize,
+    pub downloads: usize,
+    pub unfinished: usize,
+    pub skipped_downloads: usize,
+    pub scripts: usize,
+    pub download_preferences: usize,
+    pub skipped_settings: usize,
     pub display: BTreeMap<String, String>,
 }
 impl BrowserImport {
+    pub fn extension_key(id: ProfileId) -> String {
+        format!("migration.extensions.{id}")
+    }
+
     pub const DISPLAY: [Preference; 9] = [
         Preference::Appearance,
         Preference::Motion,
@@ -46,6 +56,7 @@ pub fn import_browser(
     copy: &Path,
     destination: &Path,
     progress: ImportProgress,
+    extensions: &BTreeMap<ProfileId, String>,
     mut profile: impl FnMut(usize, usize),
 ) -> Result<BrowserImport, StoreOpenError> {
     if copy.file_name() != Some(std::ffi::OsStr::new("copy"))
@@ -58,6 +69,8 @@ pub fn import_browser(
     let mut visits = 0;
     let mut bookmarks = 0;
     let mut notes = 0;
+    let (mut downloads, mut unfinished, mut skipped_downloads, mut scripts, mut preferences) =
+        (0, 0, 0, 0, 0);
     let mut source = Hub::open(copy.to_owned())?;
     let state = source.load()?.ok_or(rusqlite::Error::InvalidQuery)?;
     if !source.degraded_profile_ids().is_empty()
@@ -74,6 +87,7 @@ pub fn import_browser(
         profiles: state.profiles.clone(),
         ..Default::default()
     })?;
+    let original_settings = source.app_setting_keys()?;
     for (name, value) in zephium_core::preferences::migrations(|key| source.app_setting(key)) {
         if !source.set_app_setting(name, &value)? {
             return Err(rusqlite::Error::InvalidQuery.into());
@@ -103,6 +117,9 @@ pub fn import_browser(
             return Err(rusqlite::Error::InvalidQuery.into());
         }
     }
+    let skipped_settings = original_settings
+        .difference(&target.app_setting_keys()?)
+        .count();
     let selected = state
         .spaces
         .iter()
@@ -114,6 +131,11 @@ pub fn import_browser(
             return Err(rusqlite::Error::InvalidQuery.into());
         }
         let id = p.id;
+        if let Some(list) = extensions.get(&id)
+            && !target.set_app_setting(&BrowserImport::extension_key(id), list)?
+        {
+            return Err(rusqlite::Error::InvalidQuery.into());
+        }
         let previous = source.profile_conn(id)?;
         notes += previous.query_row(
             "SELECT count(*) FROM user_resources WHERE kind='note' AND trashed=0",
@@ -142,6 +164,18 @@ pub fn import_browser(
             INSERT INTO app_link_sites SELECT * FROM previous.app_link_sites;
             UPDATE page_permission_catalog SET revision=(SELECT revision FROM previous.page_permission_catalog WHERE id=1) WHERE id=1;
             INSERT INTO page_permission_grants SELECT * FROM previous.page_permission_grants;")?;
+        scripts += tx.query_row("SELECT count(*) FROM previous.userscripts", [], |r| {
+            r.get::<_, usize>(0)
+        })?;
+        preferences += tx.query_row(
+            "SELECT count(*) FROM previous.download_preferences",
+            [],
+            |r| r.get::<_, usize>(0),
+        )?;
+        let (saved, stopped, skipped) = download_list(&tx, &progress)?;
+        downloads += saved;
+        unfinished += stopped;
+        skipped_downloads += skipped;
         visits += tx.query_row("SELECT count(*) FROM history", [], |row| {
             row.get::<_, usize>(0)
         })?;
@@ -165,7 +199,8 @@ pub fn import_browser(
             .ok_or(rusqlite::Error::InvalidQuery)?],
     )?;
     target.meta.execute_batch(
-        "INSERT OR REPLACE INTO profile_blocker_sites SELECT * FROM previous.profile_blocker_sites;
+        "INSERT OR REPLACE INTO profile_blocker_settings SELECT * FROM previous.profile_blocker_settings;
+        INSERT OR REPLACE INTO profile_blocker_sites SELECT * FROM previous.profile_blocker_sites;
         INSERT OR REPLACE INTO profile_avatars SELECT * FROM previous.profile_avatars;
         DETACH DATABASE previous;",
     )?;
@@ -177,8 +212,69 @@ pub fn import_browser(
             keys: target.app_setting_keys()?,
         },
         state,
+        downloads,
+        unfinished,
+        skipped_downloads,
+        scripts,
+        download_preferences: preferences,
+        skipped_settings,
         visits,
         bookmarks,
         notes,
     })
+}
+
+// History only. In particular a carried record must never authorize cleanup
+// of a file in a running or restored 1.0 installation.
+fn download_list(
+    tx: &Connection,
+    progress: &ImportProgress,
+) -> rusqlite::Result<(usize, usize, usize)> {
+    use zephium_core::downloads::*;
+    let total: usize = tx.query_row("SELECT count(*) FROM previous.downloads", [], |r| r.get(0))?;
+    let mut query = tx.prepare("SELECT id,session,revision,terminal,payload FROM previous.downloads ORDER BY id DESC LIMIT ?")?;
+    let mut rows = query.query([MAX_DOWNLOAD_HISTORY])?;
+    let mut insert = tx
+        .prepare("INSERT INTO downloads(id,session,revision,terminal,payload) VALUES(?,?,?,1,?)")?;
+    let (mut saved, mut stopped) = (0, 0);
+    while let Some(row) = rows.next()? {
+        if !progress() {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let Ok(payload) = row.get_ref(4)?.as_str() else {
+            continue;
+        };
+        let Ok(mut record) = super::downloads::decode_record(payload) else {
+            continue;
+        };
+        if row.get::<_, String>(0)? != record.id.to_string()
+            || row.get::<_, String>(1)? != record.session.to_string()
+            || row.get::<_, i64>(2)? != i64::from(record.revision)
+            || row.get::<_, bool>(3)? != record.state.terminal()
+        {
+            continue;
+        }
+        if !record.state.terminal() {
+            record.state = DownloadState::Interrupted;
+            record.error = Some(DownloadError::Unavailable);
+            stopped += 1;
+        }
+        if record.state != DownloadState::Completed {
+            record.destination = None;
+            record.identity = None;
+        }
+        record.staging = None;
+        record.staging_identity = None;
+        record.writer = None;
+        record.writer_released = true;
+        let payload = serde_json::to_string(&record).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        insert.execute(params![
+            record.id.to_string(),
+            record.session.to_string(),
+            record.revision,
+            payload
+        ])?;
+        saved += 1;
+    }
+    Ok((saved, stopped, total - saved))
 }

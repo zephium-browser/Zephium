@@ -972,6 +972,7 @@ impl EngineHost {
         ) {
             return;
         }
+        completion.stores.get_or_init(|| self.shared_stores.clone());
         self.forget_discarded_state(profile, None);
         #[cfg(all(
             feature = "agentic-browser",
@@ -988,7 +989,12 @@ impl EngineHost {
         #[cfg(all(target_os = "windows", feature = "agentic-browser"))]
         let completion = self.prepare_windows_anonymous_erasure(profile, completion);
         #[cfg(all(target_os = "windows", feature = "agentic-browser"))]
-        let completion = self.prepare_windows_work_store_erasure(profile, completion);
+        let completion = if completion.private_window {
+            // Private windows can have anonymous sessions, never a named Work store.
+            completion
+        } else {
+            self.prepare_windows_work_store_erasure(profile, completion)
+        };
         #[cfg(all(target_os = "windows", feature = "agentic-browser"))]
         self.work_site_stores
             .retain(|(selected, _), _| *selected != profile);
@@ -1153,10 +1159,14 @@ impl EngineHost {
             browser_process,
             browser_process_exit_proof,
             process_provenance_valid,
-            vec![
-                self.profiles_root.clone(),
-                self.private_runtime.root().to_owned(),
-            ],
+            if completion.private_window {
+                vec![self.private_runtime.root().to_owned()]
+            } else {
+                vec![
+                    self.profile_root(profile).clone(),
+                    self.private_runtime.root().to_owned(),
+                ]
+            },
             profile,
             completion,
         );
@@ -1617,4 +1627,14 @@ pub(super) fn withdraw_private_browser(
 #[cfg(target_os = "windows")]
 pub(super) fn bootstrap_starts_browser(existing_environment: bool, browser_running: bool) -> bool {
     !existing_environment || !browser_running
+}
+
+#[cfg(windows)]
+impl EngineHost {
+    pub(super) fn profile_root(&self, profile: ProfileId) -> &std::path::PathBuf {
+        self.shared_stores
+            .get()
+            .and_then(|stores| stores.root(profile))
+            .unwrap_or(&self.profiles_root)
+    }
 }

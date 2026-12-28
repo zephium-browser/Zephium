@@ -162,6 +162,43 @@ fn describe(id: &str, path: &str, contents: &Contents) -> Description {
     }
 }
 
+fn import_hints(path: &std::path::Path) -> rusqlite::Result<HashMap<String, (ResourceId, bool)>> {
+    use rusqlite::{Connection, Error, OpenFlags};
+    let mut db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
+    let mut calls = 0;
+    db.progress_handler(
+        10000,
+        Some(move || {
+            calls += 1;
+            calls > 500
+        }),
+    )?;
+    if !db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE name='notes' AND type='table' AND rootpage>0")?
+        .exists([])?
+    {
+        return Err(Error::InvalidQuery);
+    }
+    let mut query = db.prepare("SELECT id,path,pinned FROM notes LIMIT ?")?;
+    let mut rows = query.query([MAX_NOTES + 1])?;
+    let mut hints = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let path = row.get_ref(1)?.as_str()?;
+        let id = ResourceId::parse(row.get_ref(0)?.as_str()?).ok_or(Error::InvalidQuery)?;
+        if hints.len() >= MAX_NOTES
+            || !names::valid_path(path)
+            || hints.insert(path.to_owned(), (id, row.get(2)?)).is_some()
+        {
+            return Err(Error::InvalidQuery);
+        }
+    }
+    Ok(hints)
+}
+
 fn unchanged(row: &Row, meta: &FileMeta) -> bool {
     row.size == meta.size as i64
         && row.modified == meta.modified
@@ -260,6 +297,58 @@ impl Library {
                 _ => true,
             }
         })
+    }
+
+    /// Rebuild a new notebook from files, accepting only identity and pin
+    /// hints from a disposable copy of the old index. Never reuse its schema.
+    pub fn import_folder(
+        &mut self,
+        old_index: &std::path::Path,
+        now: i64,
+        mut visit: impl FnMut(ResourceId, String, bool, bool) -> bool,
+    ) -> Result<bool> {
+        if self.index.count()? != 0 {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
+        }
+        let (mut hints, mut damaged) = if old_index.try_exists()? {
+            match import_hints(old_index) {
+                Ok(hints) => (hints, false),
+                Err(_) => (HashMap::new(), true),
+            }
+        } else {
+            (HashMap::new(), false)
+        };
+        let (files, trash) = self.folder.scan()?;
+        let mut ids = HashSet::new();
+        for (entry, trashed) in files
+            .into_iter()
+            .map(|e| (e, false))
+            .chain(trash.into_iter().map(|e| (e, true)))
+            .take(MAX_NOTES)
+        {
+            let contents = self.folder.read(&entry.path)?;
+            let (mut id, pinned) = hints
+                .remove(&entry.path)
+                .unwrap_or_else(|| (ResourceId::generate(), false));
+            if !ids.insert(id) {
+                damaged = true;
+                id = ResourceId::generate();
+                ids.insert(id);
+            }
+            let mut description = describe(&id.to_string(), &entry.path, &contents);
+            let row = &mut description.row;
+            row.pinned = pinned;
+            if trashed {
+                row.trashed_at = Some(now);
+                row.origin = entry.path.strip_prefix(".trash/").map(str::to_owned);
+            }
+            self.index.put(row, &description.text, &description.links)?;
+            if !visit(id, std::mem::take(&mut row.title), row.editable, trashed) {
+                return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+            }
+        }
+        self.index.set_setting("direct-links", "1")?;
+        Ok(damaged || !hints.is_empty())
     }
 
     /// Brings the index in line with the folder: new, edited, moved and

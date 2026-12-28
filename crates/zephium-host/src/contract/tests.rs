@@ -311,7 +311,7 @@ async fn handed_over_pages_and_last_edit_survive_quit_without_another_frame() {
     );
     let (saved, selected) = tokio::join!(writer.save_before_close(), final_page);
     let (scope, front) = selected.unwrap().unwrap();
-    assert!(saved && writer.finish().await);
+    assert!(saved.clean && writer.finish().await);
     drop(link);
     assert!(profile.close().await);
 
@@ -411,7 +411,7 @@ async fn a_submission_after_handoff_is_refused_and_makes_the_close_unclean() {
         .await
         .unwrap()
         .is_none());
-    assert!(writer.save_before_close().await);
+    assert!(writer.save_before_close().await.clean);
     assert!(matches!(
         link.ask(page()).settled.await,
         Ok(Outcome::Failed(Error::Unavailable))
@@ -430,7 +430,7 @@ async fn a_refused_position_or_edit_after_the_save_barrier_fails_close() {
     let card = done(&mut link, page()).await.card.unwrap();
     let (page, at) = link.current().canvas.positions[&card];
     let url = link.current().canvas.addresses[&card].clone();
-    assert!(writer.save_before_close().await);
+    assert!(writer.save_before_close().await.clean);
     // Reproduce a callback arriving between queue closure and the worker's
     // final clean check. No yield until both requests have been submitted.
     writer.queue.close();
@@ -2243,6 +2243,46 @@ async fn a_removed_space_restores_its_order_and_workspaces_once() {
 }
 
 #[tokio::test]
+async fn failed_rescue_returns_the_exact_edit_before_teardown() {
+    let (temp, profile, mut first, writer) = open().await;
+    let (_, id) = note(&mut first, "original").await;
+    let scope = first.current().canvas.scope;
+    let (mut second, other) = Window::restore(&profile, None, Some(scope), None)
+        .await
+        .unwrap();
+    let saved = done(&mut second, change(id, "second")).await;
+    first
+        .feeds()
+        .canvas
+        .clone()
+        .wait_for(|v| v.revision >= saved.revision)
+        .await
+        .unwrap();
+    let stale = first.ask(change(id, "first"));
+    assert!(matches!(
+        stale.settled.await,
+        Ok(Outcome::Refused(Refusal::Stale))
+    ));
+    let notes = temp
+        .path()
+        .join("notes")
+        .join(profile.id().to_string())
+        .join("Notes");
+    // Make the already indexed notebook unwritable without changing permissions.
+    let moved = notes.with_file_name("original");
+    std::fs::rename(&notes, &moved).unwrap();
+    std::fs::write(&notes, b"blocked").unwrap();
+    let result = writer.save_before_close().await;
+    assert!(!result.clean);
+    assert_eq!(result.unsaved.len(), 1);
+    assert_eq!(result.unsaved[0].to_string(), "first");
+    std::fs::remove_file(&notes).unwrap();
+    std::fs::rename(moved, notes).unwrap();
+    assert!(!writer.finish().await);
+    assert!(other.finish().await && profile.close().await);
+}
+
+#[tokio::test]
 async fn a_stale_canvas_cannot_replace_a_second_windows_note() {
     let (temp, profile, mut first, writer) = open().await;
     let (card, id) = note(&mut first, "original").await;
@@ -2263,7 +2303,8 @@ async fn a_stale_canvas_cannot_replace_a_second_windows_note() {
         stale.settled.await,
         Ok(Outcome::Refused(Refusal::Stale))
     ));
-    assert!(!writer.save_before_close().await);
+    let saved = writer.save_before_close().await;
+    assert!(!saved.clean && saved.unsaved.is_empty());
     let notes = temp
         .path()
         .join("notes")

@@ -189,3 +189,27 @@ pub fn hide_on_close(window: &gpui::Window) {
         }
     }
 }
+
+pub fn rescue_question(message: &str, discard: bool) -> bool {
+    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSApplication};
+    let Some(main) = objc2::MainThreadMarker::new() else {
+        return false;
+    };
+    let app = NSApplication::sharedApplication(main);
+    app.unhide(None);
+    app.activate();
+    let alert = NSAlert::new(main);
+    alert.setMessageText(ns_string!("Zephium couldn’t save your note"));
+    alert.setInformativeText(&NSString::from_str(message));
+    alert.addButtonWithTitle(if discard {
+        ns_string!("Keep trying")
+    } else {
+        ns_string!("Copy text")
+    });
+    alert.addButtonWithTitle(if discard {
+        ns_string!("Discard text")
+    } else {
+        ns_string!("Don’t copy")
+    });
+    alert.runModal() == NSAlertFirstButtonReturn
+}

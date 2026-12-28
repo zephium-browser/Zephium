@@ -3181,7 +3181,7 @@ impl EngineHost {
         }
 
         let storage_root = match request.profile_lease().storage_class() {
-            ContextProfileStorageClass::Durable => self.profiles_root.clone(),
+            ContextProfileStorageClass::Durable => self.profile_root(profile).clone(),
             ContextProfileStorageClass::Ephemeral => self.private_runtime.root().to_owned(),
         };
         let expected_user_data_folder =

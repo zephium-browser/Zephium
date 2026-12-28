@@ -358,7 +358,7 @@ jobs:
           $installer = Start-Process -FilePath $setup -ArgumentList "/S /D=$install" -Wait -PassThru
           if ($installer.ExitCode -ne 0) { throw "NSIS install returned $($installer.ExitCode)" }
           try {
-            if (!(Test-Path -LiteralPath "$install/zephium-shell.exe")) { throw "Missing application" }
+            if (!(Test-Path -LiteralPath "$install/zephium-desktop.exe")) { throw "Missing application" }
             cargo run --locked -p xtask -- check-cli-bundle "$install"
             if ($LASTEXITCODE -ne 0) { throw "The installed CLI is missing." }
             $actual = (Get-FileHash -LiteralPath "$install/bin/zephium.exe").Hash

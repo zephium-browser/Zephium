@@ -647,6 +647,11 @@ fn clear_and_verify_ephemeral_store(
 }
 
 fn erase_named_profile_data(erasure: ProfileErasure) {
+    // Private windows own only the anonymous stores just verified above.
+    if erasure.completion.private_window {
+        erasure.finish(zephium_core::ports::engine::ProfileDataErasureOutcome::Verified);
+        return;
+    }
     if initialize_data_store_enumeration().is_err() {
         erasure.finish(zephium_core::ports::engine::ProfileDataErasureOutcome::Failed);
         return;

@@ -126,13 +126,15 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let measuring = cfg!(feature = "measure") && flags().any(|a| a == "--measure");
+    let unseen = windows::walking();
     let background = measuring && flags().any(|a| a == "--measure-background");
     let temporary = checking
         || measuring
-        || flags()
-            .any(|arg| arg == "--temporary" || (cfg!(debug_assertions) && arg == "--agent-replay"));
+        || flags().any(|arg| {
+            arg == "--temporary" || unseen || (cfg!(debug_assertions) && arg == "--agent-replay")
+        });
     let Some(Instance {
-        profile: dir,
+        profile: mut dir,
         temp,
         requests,
         send,
@@ -182,6 +184,13 @@ fn main() -> Result<()> {
         }
     }
     let update_root = (!temporary && !cfg!(debug_assertions) && bundled()).then(|| root.clone());
+    let (waiting, wait) = async_channel::bounded(1);
+    let (retry, again) = async_channel::bounded(1);
+    if update_root.is_some() {
+        dir.guard_upgrade(send.clone(), waiting, again);
+    } else {
+        drop(waiting);
+    }
     let (layout, initial) = tokio::sync::oneshot::channel();
     let fresh = temp.is_some() && !measuring;
     let startup = runtime.spawn(async move {
@@ -273,13 +282,15 @@ fn main() -> Result<()> {
     });
     application.run(move |cx| {
         #[cfg(windows)]
-        cx.set_app_identity(zephium_host::launch::identifier(), "Zephium");
+        cx.set_app_identity(zephium_host::launch::bundle_identifier(), "Zephium");
         #[cfg(feature = "measure")]
         println!("MEASURE launched");
         gpui_component::init(cx);
         let appearance = appearance(cx.window_appearance());
         zephium_ui::theme::install(appearance, cx);
         zephium_shell::system::watch(cx);
+        let (decimal, group) = zephium_system::figures();
+        zephium_search::write_figures_as(decimal, group);
         zephium_shell::bind_keys(cx);
         #[cfg(target_os = "macos")]
         zephium_shell::install_menus(cx);
@@ -291,7 +302,7 @@ fn main() -> Result<()> {
                 initial.await.unwrap_or_default()
             };
             let options = cx.update(|cx| {
-                let mut options = windows::options(frame.as_ref(), None, &[], probe, cx);
+                let mut options = windows::options(frame.as_ref(), None, &[], probe || unseen, cx);
                 options.focus &= !background;
                 options
             });
@@ -307,17 +318,34 @@ fn main() -> Result<()> {
                         window.on_next_frame(|_, _| println!("MEASURE frame"));
                         window.refresh();
                     });
-                    cx.new(|_| Opening)
+                    cx.new(|_| Opening::default())
                 })
                 .await;
             let Ok(handle) = handle else {
                 eprintln!("Cannot open the window");
                 std::process::exit(1)
             };
-            if !probe && !background {
+            #[cfg(feature = "measure")]
+            if unseen {
+                zephium_shell::launcher::Panel::lay_unseen(handle.into(), cx);
+            }
+            if !probe && !background && !unseen {
                 cx.update(|cx| cx.activate(true));
                 #[cfg(windows)]
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
+            if let Ok(message) = wait.recv().await
+                && !retry.is_closed()
+            {
+                let _ = handle.update(cx, |opening, _, cx| {
+                    opening.0 = Some((message, retry.clone()));
+                    cx.notify();
+                });
+                retry.closed().await;
+                let _ = handle.update(cx, |opening, _, cx| {
+                    opening.0 = None;
+                    cx.notify();
+                });
             }
             let Ok(Ok(start)) = startup.await else {
                 eprintln!("Could not open the Zephium profile");
@@ -345,11 +373,31 @@ fn appearance(a: WindowAppearance) -> Appearance {
     }
 }
 
-struct Opening;
+#[derive(Default)]
+struct Opening(Option<(&'static str, async_channel::Sender<()>)>);
 impl Render for Opening {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use zephium_ui::{
+            parts::{Button, ButtonKind},
+            tokens::space,
+        };
         let p = cx.look().palette;
+        let buttons = self.0.clone().map(|(_, retry)| {
+            gpui::div()
+                .flex()
+                .gap(space::s8())
+                .child(Button::new("upgrade-quit", "Quit").on_press(|_, cx| cx.quit()))
+                .child(
+                    Button::new("upgrade-retry", "Try again")
+                        .kind(ButtonKind::Main)
+                        .on_press(move |_, _| {
+                            let _ = retry.try_send(());
+                        }),
+                )
+        });
         gpui::div()
+            .flex_col()
+            .gap(space::s16())
             .size_full()
             .flex()
             .items_center()
@@ -358,7 +406,12 @@ impl Render for Opening {
             .font_family(text::family())
             .text_step(text::BODY)
             .text_color(p.text.secondary)
-            .child("Opening your workspace…")
+            .child(
+                self.0
+                    .as_ref()
+                    .map_or("Opening your workspace…", |(message, _)| *message),
+            )
+            .children(buttons)
     }
 }
 
@@ -457,6 +510,9 @@ impl App {
                     s.interrupted(cx);
                 }
                 s.set_look(look, cx);
+                if let Some(message) = core.profile().take_site_data_notice() {
+                    s.window_failed(message, cx);
+                }
             });
             if let Some(outside) = core.outside() {
                 shell.update(cx, |s, cx| s.connect_outside(outside, cx));
@@ -863,7 +919,7 @@ fn bundled() -> bool {
     #[cfg(target_os = "macos")]
     return objc2_foundation::NSBundle::mainBundle()
         .bundleIdentifier()
-        .is_some_and(|s| s.to_string() == zephium_host::launch::identifier());
+        .is_some_and(|s| s.to_string() == zephium_host::launch::bundle_identifier());
     #[cfg(windows)]
     return std::env::current_exe()
         .is_ok_and(|exe| exe.with_file_name("zephium.identity").is_file());

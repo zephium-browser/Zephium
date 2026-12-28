@@ -19,7 +19,7 @@ use zephium_core::{
 use zephium_engine::WebviewEngine;
 use zephium_store::SqliteStore;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Settings {
     rules: Arc<rules::Rules>,
     pub values: BTreeMap<Preference, PreferenceValue>,
@@ -274,7 +274,7 @@ pub(crate) fn load_scoped(
     let imported = if prefix.is_empty() {
         BTreeMap::new()
     } else {
-        imported_display(&store, profile)?
+        imported_display(&store, profile).unwrap_or_default()
     };
     let values = read_values(&store, &prefix, &imported)?;
     let initial = Settings {

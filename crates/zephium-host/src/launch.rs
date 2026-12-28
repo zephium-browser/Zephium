@@ -1,5 +1,6 @@
 //! Single-instance admission. A separate endpoint from the agent protocol.
 //! No command-line switches or page commands cross this channel.
+pub mod legacy;
 use crate::ProfileDirectory;
 use anyhow::{ensure, Context, Result};
 use async_channel::Sender;
@@ -17,6 +18,16 @@ use zephium_core::navigation::{external_target, MAX_EXTERNAL_TARGETS, MAX_URL_BY
 static VERSION: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 pub(crate) fn version() -> Option<&'static str> {
     VERSION.get().copied()
+}
+
+/// The OS registration follows the installed app. Control, credentials and
+/// profile directories stay in the 2.0 namespace, including on rollback.
+pub fn bundle_identifier() -> &'static str {
+    if cfg!(debug_assertions) {
+        Identity::DEV.identifier()
+    } else {
+        "app.zephium"
+    }
 }
 
 pub fn identifier() -> &'static str {
@@ -123,7 +134,7 @@ impl Instance {
                 crate::default_browser::windows::claim(if cfg!(debug_assertions) {
                     "Zephium2Dev"
                 } else {
-                    "Zephium2"
+                    "Zephium"
                 });
                 tokio::task::spawn_blocking(crate::default_browser::windows::repair);
             }
@@ -749,10 +760,14 @@ mod tests {
         launches.quit_check().await;
     }
     #[test]
-    fn bundle_and_storage_use_the_same_isolated_identities() {
+    fn stable_bundle_continues_one_but_storage_and_credentials_stay_isolated() {
         let settings: serde_json::Value =
             serde_json::from_str(include_str!("../../../packaging/release.json")).unwrap();
-        assert_eq!(settings["identifier"], Identity::STABLE.identifier());
+        assert_eq!(
+            settings["identifier"],
+            zephium_credentials::RELEASE_IDENTITY
+        );
+        assert_eq!(settings["storageIdentifier"], Identity::STABLE.identifier());
         assert_eq!(
             settings["developmentIdentifier"],
             Identity::DEV.identifier()

@@ -1,4 +1,6 @@
 //! One registration for the desktop, owned by the UI thread.
+#[cfg(target_os = "macos")]
+use global_hotkey::hotkey::{Code, Modifiers};
 use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use gpui::{App, Global};
 
@@ -6,9 +8,33 @@ use gpui::{App, Global};
 struct Launcher {
     manager: Option<GlobalHotKeyManager>,
     current: Option<HotKey>,
+    /// Space with another key, which no other program hears meanwhile.
+    #[cfg(target_os = "macos")]
+    alone: Option<zephium_system::SpaceKey>,
     refused: Option<String>,
 }
 impl Global for Launcher {}
+
+impl Launcher {
+    fn take(&mut self, key: HotKey) -> bool {
+        let Some(manager) = &self.manager else {
+            return false;
+        };
+        #[cfg(target_os = "macos")]
+        if key.key == Code::Space {
+            let mods = key.mods;
+            let held = [
+                mods.intersects(Modifiers::SUPER | Modifiers::META),
+                mods.contains(Modifiers::SHIFT),
+                mods.contains(Modifiers::ALT),
+                mods.contains(Modifiers::CONTROL),
+            ];
+            self.alone = zephium_system::SpaceKey::take(held, key.id());
+            return self.alone.is_some();
+        }
+        manager.register(key).is_ok()
+    }
+}
 
 pub fn install(cx: &mut App, open: impl Fn(&mut App) + 'static) {
     cx.set_global(Launcher::default());
@@ -39,6 +65,16 @@ pub(crate) fn refused(cx: &App) -> bool {
         .is_some_and(|state| state.refused.is_some())
 }
 
+/// Tries keys again that couldn't be had before.
+pub(crate) fn again(keys: &str, cx: &mut App) -> bool {
+    if cx.try_global::<Launcher>().is_some() {
+        cx.global_mut::<Launcher>().refused = None;
+    }
+    bind(Some(keys), cx)
+}
+
+/// Takes these keys, or gives back the ones it had. Only ever what the person
+/// chose: nothing is taken by itself.
 pub(crate) fn bind(keys: Option<&str>, cx: &mut App) -> bool {
     if cx.try_global::<Launcher>().is_none() {
         return true;
@@ -52,9 +88,10 @@ pub(crate) fn bind(keys: Option<&str>, cx: &mut App) -> bool {
         state.refused = None;
         return true;
     }
-    if let Some(old) = state.current.take()
-        && let Some(manager) = &state.manager
-    {
+    let old = state.current.take();
+    #[cfg(target_os = "macos")]
+    let old = old.filter(|_| state.alone.take().is_none());
+    if let (Some(old), Some(manager)) = (old, &state.manager) {
         let _ = manager.unregister(old);
     }
     state.refused = None;
@@ -62,8 +99,8 @@ pub(crate) fn bind(keys: Option<&str>, cx: &mut App) -> bool {
     if state.manager.is_none() {
         state.manager = GlobalHotKeyManager::new().ok();
     }
-    if let (Some(k), Some(manager)) = (want, &state.manager)
-        && manager.register(k).is_ok()
+    if let Some(k) = want
+        && state.take(k)
     {
         state.current = Some(k);
         true

@@ -112,7 +112,7 @@ impl EngineHost {
         let work = completions.remove(0);
         self.erase_windows_native_environment(
             crate::work_website_data::native_profile(profile),
-            self.profiles_root.clone(),
+            self.profile_root(profile).clone(),
             work,
         );
         selected
@@ -151,10 +151,12 @@ impl EngineHost {
             let _ = reply.send(false);
             return;
         }
-        let root = self.profiles_root.clone();
+        let root = self.profile_root(profile).clone();
+        let stores = self.shared_stores.clone();
         let spawned = std::thread::Builder::new()
             .name("work-website-data-clear".into())
             .spawn(move || {
+                let _guard = stores;
                 let _ = reply.send(crate::erasure::remove_profile_directories_verified(
                     &[root],
                     native,
@@ -172,7 +174,9 @@ impl EngineHost {
         self.browser_version_observers.remove(&native_profile);
         self.retry_windows_cleanup_debts(3);
         let clean = !self.construction_unproven.contains(&native_profile)
-            && !self.unproven_browser_processes.contains_key(&native_profile)
+            && !self
+                .unproven_browser_processes
+                .contains_key(&native_profile)
             && !self.unproven_environments.contains_key(&native_profile)
             && !self.windows_cleanup_debts.contains_key(&native_profile)
             && !self
@@ -277,7 +281,7 @@ impl EngineHost {
             return Err(());
         }
         *remaining_constructions -= 1;
-        let path = crate::erasure::prepare_profile_directory(&self.profiles_root, profile)
+        let path = crate::erasure::prepare_profile_directory(self.profile_root(profile), profile)
             .map_err(|_| ())?;
         let bootstrap = self
             .begin_windows_work_profile_environment(profile, deadline, path.clone(), true)
@@ -464,7 +468,7 @@ impl EngineHost {
             let _ = writeln!(std::io::stderr().lock(), "windows-work-construction: stage=storage storage={storage:?} isolated={} anonymous={} native_matches_logical={}; content=redacted", guard.isolated_public(), guard.anonymous_session().is_some(), native_profile == profile);
         }
         let storage_root = if storage == ContextProfileStorageClass::Durable {
-            &self.profiles_root
+            self.profile_root(profile)
         } else {
             self.private_runtime.root()
         };
@@ -751,7 +755,7 @@ impl EngineHost {
             Ok(manager) => (manager, None),
             Err(_) => {
                 let bootstrap =
-                    crate::erasure::prepare_profile_directory(&self.profiles_root, profile)
+                    crate::erasure::prepare_profile_directory(self.profile_root(profile), profile)
                         .ok()
                         .and_then(|path| {
                             self.begin_windows_work_profile_environment(

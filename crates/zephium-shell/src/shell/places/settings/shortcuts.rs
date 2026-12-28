@@ -1,5 +1,7 @@
 //! The keys of every command: seen, searched, and changed by pressing them.
 
+use zephium_core::commands;
+
 use super::*;
 
 /// Its keys as people write them when they look for a key: "cmd shift t".
@@ -80,7 +82,7 @@ impl Shell {
     fn use_keys(&mut self, command: &'static str, keys: String, cx: &mut Context<Self>) {
         use zephium_core::accelerator::{Accelerator, Platform};
         if Accelerator::parse(&keys, Platform::CURRENT)
-            .is_none_or(|a| a.bindable(Platform::CURRENT).is_err())
+            .is_none_or(|a| commands::takes(command, &a, Platform::CURRENT).is_err())
         {
             self.everyday.settings.refused = Some((
                 command,
@@ -96,7 +98,6 @@ impl Shell {
     }
 
     fn key_clash(&self, command: &'static str, keys: &str) -> Option<Clash> {
-        use zephium_core::commands;
         let map = &self.everyday.view.as_ref()?.settings.value.keymap;
         let other = map.iter().find(|e| {
             e.customizable && e.id != command && e.accelerator.as_deref() == Some(keys)
@@ -126,7 +127,7 @@ impl Shell {
         if replace.is_none()
             && let Some(clash) = keys.as_deref().and_then(|k| self.key_clash(command, k))
         {
-            let runs = zephium_core::commands::runs_as(clash.owner);
+            let runs = commands::runs_as(clash.owner);
             if KNOWN.iter().any(|k| k.id == runs) {
                 self.everyday.settings.clash = Some(clash);
                 cx.notify();
@@ -196,10 +197,39 @@ impl Shell {
                 }
             }));
             let customized = entry.is_some_and(|e| e.customized);
+            let launcher = id == commands::LAUNCHER;
+            let refused = launcher && crate::launcher::refused(cx);
+            let offers = launcher && keys.is_none() && !listening;
             let control = div()
                 .flex()
                 .items_center()
                 .gap(space::s4())
+                // Offered, and only taken by this press.
+                .when(offers, |el| {
+                    let words = format!("Use {}", shown(commands::LAUNCHER_KEYS));
+                    el.child(
+                        Button::new("launcher-keys", words)
+                            .size(ButtonSize::Small)
+                            .on_press(act(cx, move |this, _, cx| {
+                                this.bind(id, Some(commands::LAUNCHER_KEYS.into()), None, cx);
+                            })),
+                    )
+                })
+                .when_some(
+                    entry
+                        .and_then(|e| e.accelerator.clone())
+                        .filter(|_| refused),
+                    |el, keys| {
+                        el.child(
+                            Button::new("launcher-again", "Try again")
+                                .size(ButtonSize::Small)
+                                .on_press(act(cx, move |_, _, cx| {
+                                    crate::launcher::again(&keys, cx);
+                                    cx.notify();
+                                })),
+                        )
+                    },
+                )
                 .when(customized && clash.is_none() && !listening, |el| {
                     let default = entry.and_then(|e| e.default_accelerator.clone());
                     el.child(
@@ -244,10 +274,15 @@ impl Shell {
                 ));
             } else if listening {
                 row = row.about("Escape leaves it as it is. Delete takes the keys away.");
-            } else if id == "launcher.toggle" {
-                row = row.about(
-                    "While Zephium is running. Press Delete while recording to turn it off.",
-                );
+            } else if launcher {
+                row = row.about(match keys.is_some() {
+                    false => "It has no key until you choose one.",
+                    // Only there can a key be had alone.
+                    true if cfg!(target_os = "macos") => {
+                        "While Zephium runs, no other program hears these keys."
+                    }
+                    true => "While Zephium runs, also with every window closed.",
+                });
             }
             row = row.error(
                 place
@@ -255,8 +290,9 @@ impl Shell {
                     .filter(|(refused, _)| *refused == id)
                     .map(|(_, why)| why)
                     .or_else(|| {
-                        (id == "launcher.toggle" && crate::launcher::refused(cx))
-                            .then_some("The system refused this shortcut. Choose another.")
+                        refused.then_some(
+                            "Another program keeps these keys. Turn them off there and try again, or choose others.",
+                        )
                     }),
             );
             let part = parts.len() - 1;
@@ -295,6 +331,21 @@ impl Shell {
             parts.push(Part::new("", vec![row]));
         }
         parts
+    }
+}
+
+impl Shell {
+    /// Opens the keys of a command and waits for new ones.
+    pub(in crate::shell) fn show_keys_of(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_settings(Group::Keys, cx);
+        if let Some(known) = KNOWN.iter().find(|k| k.id == id) {
+            self.listen_for_keys(known.id, window, cx);
+        }
     }
 }
 
@@ -379,7 +430,7 @@ fn a_command_that_does_nothing_here_gives_up_its_keys_unasked() -> anyhow::Resul
                 .keymap
                 .iter()
                 .find_map(|e| {
-                    let runs = zephium_core::commands::runs_as(&e.id);
+                    let runs = commands::runs_as(&e.id);
                     let here = KNOWN.iter().any(|k| k.id == runs);
                     let keys = e.accelerator.clone()?;
                     (e.customizable && !here).then(|| (e.id.clone(), keys))

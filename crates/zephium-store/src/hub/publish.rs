@@ -15,47 +15,87 @@ pub struct ImportPlan {
     pub report: String,
 }
 
-fn paths(id: ProfileId) -> [PathBuf; 3] {
+fn paths(id: ProfileId) -> [PathBuf; 4] {
     [
         format!("profile-{id}.sqlite").into(),
         format!("product/product-{id}.sqlite").into(),
         format!("product/media/{id}").into(),
+        format!("notes/{id}").into(),
     ]
+}
+
+impl StagedProfiles {
+    /// Review must catch a collision even when no profile claims the files.
+    /// The final moves still refuse replacement if a file appears later.
+    pub fn destination_clear(&self, root: &Path) -> bool {
+        let missing = |path: &Path| {
+            path.symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        };
+        for sub in ["product", "product/media", "notes"] {
+            let folder = root.join(sub);
+            if !missing(&folder) && !folder.canonicalize().is_ok_and(|p| p == folder) {
+                return false;
+            }
+        }
+        self.profiles().iter().all(|profile| {
+            paths(profile.id).iter().enumerate().all(|(i, rel)| {
+                let file = root.join(rel);
+                missing(&file)
+                    && (i >= 2
+                        || ["sqlite-wal", "sqlite-shm", "sqlite-journal"]
+                            .iter()
+                            .all(|ext| missing(&file.with_extension(ext))))
+            })
+        })
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Unclaimed {
     id: ProfileId,
-    files: [Option<filesystem::FileIdentity>; 3],
+    files: Vec<Option<filesystem::FileIdentity>>,
 }
 
 impl Unclaimed {
     fn capture(ready: &Path, id: ProfileId) -> Result<Self> {
-        let mut files = [None; 3];
+        let mut files = vec![None; 4];
         for (i, path) in paths(id).iter().enumerate() {
             let from = ready.join(path);
-            if i == 2 && !io(from.try_exists())? {
+            if i >= 2 && !io(from.try_exists())? {
                 continue;
             }
             if i < 2 && io(from.with_extension("sqlite-wal").try_exists())? {
                 return Err(InvalidQuery);
             }
-            files[i] = Some(filesystem::import_identity(&from, i == 2).ok_or(InvalidQuery)?);
+            files[i] = Some(filesystem::import_identity(&from, i >= 2).ok_or(InvalidQuery)?);
         }
         Ok(Self { id, files })
     }
 
     fn transfer(&self, from: &Path, to: &Path, undo: bool) -> Result<()> {
+        // Previous builds journalled just the two databases and media.
+        if !(3..=4).contains(&self.files.len()) {
+            return Err(InvalidQuery);
+        }
+        if self.files.len() == 4 {
+            for root in [from, to] {
+                let notes = root.join("notes");
+                if io(notes.canonicalize())? != notes {
+                    return Err(InvalidQuery);
+                }
+            }
+        }
         for (i, rel) in paths(self.id).iter().enumerate() {
-            let Some(expected) = self.files[i] else {
+            let Some(&Some(expected)) = self.files.get(i) else {
                 continue;
             };
             let src = from.join(rel);
             let dst = to.join(rel);
-            if undo && filesystem::import_identity(&dst, i == 2) == Some(expected) {
+            if undo && filesystem::import_identity(&dst, i >= 2) == Some(expected) {
                 continue;
             }
-            if filesystem::import_identity(&src, i == 2) != Some(expected) {
+            if filesystem::import_identity(&src, i >= 2) != Some(expected) {
                 return Err(InvalidQuery);
             }
             move_new(&src, &dst)?;
@@ -107,6 +147,10 @@ fn sync_dirs(root: &Path) -> Result<()> {
     ] {
         io(fs::File::open(dir).and_then(|f| f.sync_all()))?;
     }
+    #[cfg(unix)]
+    if io(root.join("notes").try_exists())? {
+        io(fs::File::open(root.join("notes")).and_then(|f| f.sync_all()))?;
+    }
     #[cfg(windows)]
     let _ = root;
     Ok(())
@@ -154,6 +198,7 @@ impl Hub {
         let root = self.dir.clone().ok_or(InvalidQuery)?;
         let ready = root.join(".carry-stage/ready");
         if io(ready.canonicalize())? != ready
+            || !plan.staged.destination_clear(&root)
             || plan.report.len() > 4096
             || !self.knows(plan.current)
         {
@@ -189,12 +234,13 @@ impl Hub {
             return Err(InvalidQuery);
         }
         for dir in [&root, &ready] {
-            let media = dir.join("product/media");
-            if !io(media.try_exists())? {
-                io(fs::create_dir(&media))?;
-            }
-            if io(media.canonicalize())? != media {
-                return Err(InvalidQuery);
+            for media in [dir.join("product/media"), dir.join("notes")] {
+                if !io(media.try_exists())? {
+                    io(fs::create_dir(&media))?;
+                }
+                if io(media.canonicalize())? != media {
+                    return Err(InvalidQuery);
+                }
             }
         }
         let mut pending = Vec::new();
@@ -207,6 +253,11 @@ impl Hub {
             }
             pending.push(Unclaimed::capture(&ready, id)?);
         }
+        // The journal must never outlive the paths needed to undo its moves.
+        sync_dirs(&ready)?;
+        #[cfg(unix)]
+        io(fs::File::open(root.join(".carry-stage")).and_then(|f| f.sync_all()))?;
+        sync_dirs(&root)?;
         let journal = serde_json::to_string(&pending).map_err(|_| InvalidQuery)?;
         if journal.len() > MAX_SETTING_VALUE_BYTES {
             return Err(InvalidQuery);
@@ -294,6 +345,11 @@ fn merge(
     selected: Option<ProfileId>,
 ) -> Result<()> {
     for id in ids {
+        tx.execute(
+            "INSERT OR REPLACE INTO settings SELECT key,value FROM carried.settings WHERE key=?1",
+            [BrowserImport::extension_key(*id)],
+        )?;
+        tx.execute("INSERT OR REPLACE INTO profile_blocker_settings SELECT * FROM carried.profile_blocker_settings WHERE profile_id=?1",[id.to_string()])?;
         tx.execute("INSERT OR REPLACE INTO profile_blocker_sites SELECT * FROM carried.profile_blocker_sites WHERE profile_id=?1",[id.to_string()])?;
         tx.execute(
             "INSERT INTO profile_avatars SELECT * FROM carried.profile_avatars WHERE profile_id=?1",
@@ -350,6 +406,9 @@ mod tests {
         ProductStore::open(&ready.join("product"), incoming, None).unwrap();
         staged.profile_conn(incoming).unwrap();
         staged.set_app_setting("zoom.default", "125").unwrap();
+        let note = format!("notes/{incoming}/Notes/Folder/One.md");
+        fs::create_dir_all(ready.join(&note).parent().unwrap()).unwrap();
+        fs::write(ready.join(&note), "keep").unwrap();
         drop(staged);
         live.meta
             .execute_batch(
@@ -368,6 +427,7 @@ mod tests {
             },
         };
         assert!(live.publish_import(plan, |_| true).is_err());
+        assert!(root.join(&note).exists());
         assert!(root.join(paths(incoming)[0].as_path()).exists());
         drop(live);
         let mut reopened = Hub::open(root.clone()).unwrap();
@@ -381,6 +441,7 @@ mod tests {
         let mut reopened = Hub::open(root.clone()).unwrap();
         reopened.undo_import().unwrap();
         reopened.undo_import().unwrap();
+        assert_eq!(fs::read_to_string(ready.join(note)).unwrap(), "keep");
         for rel in &paths(incoming)[..2] {
             assert!(ready.join(rel).is_file());
             assert!(!root.join(rel).exists());

@@ -2025,6 +2025,10 @@ impl Hub {
             )? == 1;
         }
         if let Some(profile) = authorize_deletion {
+            tx.execute(
+                "DELETE FROM settings WHERE key=?1",
+                [super::BrowserImport::extension_key(profile)],
+            )?;
             // Establish the deletion anchor before removing the active-profile
             // anchor. The surrounding transaction keeps the temporary overlap
             // invisible and rolls both changes back together.

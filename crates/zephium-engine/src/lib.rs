@@ -85,11 +85,8 @@ pub use platform::windows::{
 };
 #[cfg(all(feature = "agentic-browser", any(target_os = "windows", test)))]
 mod work_site_session;
-#[cfg(any(
-    target_os = "macos",
-    test,
-    all(target_os = "windows", feature = "agentic-browser")
-))]
+// Shared store validation also checks the Work folder without active Work views.
+#[cfg(any(target_os = "macos", windows, test))]
 mod work_website_data;
 
 pub use haptics::{haptic, Haptic};
@@ -629,9 +626,10 @@ pub fn run_macos_page_permission_probe() -> Result<(), String> {
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+mod website_data;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+pub use website_data::{SharedStores, WebsiteData};
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use raw_window_handle::RawWindowHandle;
@@ -1923,38 +1921,47 @@ impl InitialUserContent {
 /// Owned by one launch. Prepare before opening the first desktop window,
 /// then transfer the same generation (including its lease) to the page host.
 pub struct EngineStorage {
-    data_root: PathBuf,
+    website_data: WebsiteData,
     #[cfg(windows)]
     private_runtime: zephium_core::webview2::RuntimeGeneration,
     #[cfg(target_os = "macos")]
-    private_root: PathBuf,
+    private_root: std::path::PathBuf,
     cleanup_pending: bool,
 }
 
 impl EngineStorage {
-    pub fn prepare(data_root: PathBuf) -> std::io::Result<Self> {
+    pub fn prepare(data: impl Into<WebsiteData>) -> std::io::Result<Self> {
+        let website_data = data.into();
         #[cfg(any(windows, target_os = "macos"))]
         let bound = std::time::Duration::from_secs(2);
         #[cfg(windows)]
         let private_runtime = zephium_core::webview2::RuntimeGeneration::prepare_private(
-            &data_root.join("private-runtime"),
+            &website_data.root.join("private-runtime"),
             platform::imp::WindowsLeftoverProcesses,
             bound,
         )?;
         #[cfg(windows)]
         let cleanup_pending = private_runtime.report().overdue.is_some();
         #[cfg(target_os = "macos")]
-        let (private_root, cleanup_pending) = host::prepare_private_scriptlets(&data_root, bound)?;
+        let (private_root, cleanup_pending) =
+            host::prepare_private_scriptlets(&website_data.root, bound)?;
         #[cfg(not(any(windows, target_os = "macos")))]
         let cleanup_pending = false;
         Ok(Self {
-            data_root,
+            website_data,
             #[cfg(windows)]
             private_runtime,
             #[cfg(target_os = "macos")]
             private_root,
             cleanup_pending,
         })
+    }
+
+    /// The profile registry opens after private recovery. Bind it without
+    /// changing the root or preparing another runtime generation.
+    pub fn with_shared_stores(mut self, shared: Arc<std::sync::OnceLock<SharedStores>>) -> Self {
+        self.website_data.shared = shared;
+        self
     }
 
     pub fn take_cleanup_notice(&mut self) -> Option<&'static str> {
@@ -1999,7 +2006,7 @@ fn private_cleanup_notice_is_shown_once_per_affected_launch() {
 pub fn install(
     #[cfg(any(target_os = "macos", target_os = "windows"))] parent: RawWindowHandle,
     dispatch: MainThreadDispatch,
-    data_root: PathBuf,
+    data_root: impl Into<WebsiteData>,
     runtime_security_advisories: RuntimeSecurityAdvisories,
     initial_user_content: InitialUserContent,
     sink: impl Fn(EngineEvent) + Send + Sync + 'static,

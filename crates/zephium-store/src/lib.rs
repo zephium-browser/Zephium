@@ -53,6 +53,6 @@ pub struct VisitSpan {
     pub limit: u32,
 }
 pub use hub::{
-    import_browser, lock_import_destination, lock_legacy_store, BrowserImport, ImportPlan,
-    ImportProgress, StagedProfiles, IMPORT_REPORT,
+    import_browser, legacy_directory_id, lock_import_destination, lock_legacy_store, BrowserImport,
+    ImportPlan, ImportProgress, StagedProfiles, IMPORT_REPORT,
 };

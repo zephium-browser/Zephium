@@ -345,7 +345,7 @@ pub(crate) fn install(
     native_terminal_failure: Arc<dyn Fn(&'static str) + Send + Sync>,
 ) -> Result<Option<zephium_core::runtime_security::RuntimeSecurityAdvisory>, String> {
     let _install_claim = HostInstallClaim::acquire()?;
-    let data_root = storage.data_root;
+    let data_root = storage.website_data.root;
     let user_content = super::scripts::UserContentRegistry::with_initial_global(
         initial_user_content_generation,
         initial_user_content,
@@ -419,6 +419,7 @@ pub(crate) fn install(
             parent_view:None,
             #[cfg(not(target_os = "macos"))]
             profiles_root,
+            shared_stores: storage.website_data.shared,
             #[cfg(not(target_os = "windows"))]
             content_rule_cache,
             #[cfg(target_os = "windows")]

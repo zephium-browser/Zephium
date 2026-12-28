@@ -208,6 +208,16 @@ impl WebExtensions {
         std::fs::rename(&temporary, &path).map_err(|e| e.to_string())
     }
 
+    // The registry contains individual names. A junction inside the
+    // package library must not send WebView2 back to the 1.0 installation.
+    #[cfg(any(windows, test))]
+    fn check_package_path(&self, entry: &Entry) -> crate::owner::Result<()> {
+        let path = self.packages(&entry.id).join(&entry.package);
+        zephium_core::webview2::canonical_user_data_directory(&path)
+            .map(|_| ())
+            .map_err(|_| "The extension package folder could not be verified.")
+    }
+
     fn load(
         &self,
         entry: &Entry,
@@ -237,9 +247,6 @@ impl WebExtensions {
         engine: &zephium_engine::WebviewEngine,
     ) -> Vec<(ExtensionInstallId, String)> {
         use zephium_core::ports::engine::{Engine, NativeDispatch};
-        if self.registry(profile).extensions.is_empty() {
-            return Vec::new();
-        }
         self.restore(profile, |loads, mut failed| {
             for load in loads {
                 let install = load.install;
@@ -260,13 +267,17 @@ impl WebExtensions {
             Vec<(ExtensionInstallId, String)>,
         ) -> Vec<(ExtensionInstallId, String)>,
     ) -> Option<Vec<(ExtensionInstallId, String)>> {
-        let baseline = std::fs::read(self.registry_path(profile)).ok()?;
-        let mut registry = serde_json::from_slice(&baseline).ok()?;
+        // Apply the same bounded identity and package-path validation on
+        // cold restore as on an interactive review.
+        let (mut registry, baseline) = management::registry(self, profile).ok()?;
+        if registry.extensions.is_empty() {
+            return None;
+        }
         let (loads, failures, changed) = self.native_loads(profile, &mut registry);
         // A deletion or grant change during package preparation wins.
         let _publication = PUBLICATION.lock().ok()?;
         let registry_io = zephium_core::extensions::REGISTRY_IO.lock().ok()?;
-        if std::fs::read(self.registry_path(profile)).ok().as_deref() != Some(baseline.as_slice()) {
+        if management::registry(self, profile).ok()?.1 != baseline {
             return None;
         }
         if changed && self.save_unlocked(profile, &registry).is_err() {
@@ -321,6 +332,11 @@ impl WebExtensions {
             let Some(install) = ExtensionInstallId::parse(&entry.install) else {
                 continue;
             };
+            #[cfg(any(windows, test))]
+            if let Err(message) = self.check_package_path(entry) {
+                push_failure(&mut failures, entry, message.into());
+                continue;
+            }
             let start_background = entry.started != revision;
             if start_background {
                 entry.started = revision.clone();

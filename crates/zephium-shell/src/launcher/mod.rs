@@ -1,0 +1,673 @@
+//! The launcher: one line and one list over any app. What the words lead to
+//! is worked out in `zephium-find`, what the computer has comes from
+//! `zephium-system`, and what is Zephium's own is done by its owners, or by a
+//! window where only a window can.
+
+mod draw;
+mod find;
+mod first;
+mod hands;
+mod high;
+mod icons;
+mod key;
+mod panel;
+#[cfg(test)]
+mod pictures;
+#[cfg(test)]
+mod tests;
+mod with;
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+use gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, Pixels, RenderImage, ScrollHandle,
+    SharedString, Subscription, Task, Window,
+};
+use gpui_component::input::{InputEvent, InputState};
+use zephium_find::doing::Doing;
+use zephium_find::everywhere::APP;
+use zephium_find::words::Reader;
+use zephium_find::{habits::Moment, Found, Named, Sources, Thing, What};
+use zephium_host::memory::Mind;
+use zephium_search::Quick;
+use zephium_system::Apps;
+use zephium_ui::parts::launcher::Tiles;
+use zephium_ui::parts::{ButtonKind, Lead};
+
+use commands::{Change, Here};
+
+pub use crate::shell::over::{
+    commands, due as due_today, reader, task as task_of, today, waiting, wear,
+};
+pub use key::install;
+pub(crate) use key::{again, bind, refused};
+pub use panel::Panel;
+
+/// How long it says that something was done.
+const SAID: std::time::Duration = std::time::Duration::from_millis(900);
+/// How many files are remembered between two letters.
+const FILES: usize = 40;
+
+/// What the launcher has around it: the person's own things, and what does
+/// with them as it is asked.
+pub trait Around {
+    fn mind(&self) -> Arc<Mind>;
+    /// Reads the person's things again. What was known serves until then.
+    fn refresh(&self, cx: &App);
+    fn reader(&self) -> Option<Rc<Reader>>;
+    /// The name of a workspace that is there.
+    fn room(&self, id: zephium_core::product::WorkspaceId) -> Option<String>;
+    /// How what a command can change stands now.
+    fn here(&self, cx: &App) -> Here;
+    /// Changes it, and answers whether that was done. Nothing when it takes
+    /// the person to a window.
+    fn change(&self, change: Change, cx: &mut App) -> Option<Task<bool>>;
+    /// A page as it was seen last.
+    fn picture(&self, page: &Found, cx: &App) -> Option<Arc<RenderImage>>;
+    /// Looks for a kept picture of this page. The answer is `true` when
+    /// [`Self::picture`] has one from now on.
+    fn find_picture(&self, url: &str, cx: &mut App) -> Task<bool>;
+    /// Where the person was in Zephium, the last place first.
+    fn places(&self, cx: &App) -> Vec<Found>;
+    fn site_icon(&self, site: &str, cx: &App) -> Option<Arc<RenderImage>>;
+    /// The same for a site's kept icon and [`Self::site_icon`].
+    fn find_site_icon(&self, url: &str, cx: &mut App) -> Task<bool>;
+    fn waits(&self, cx: &App) -> Vec<Question>;
+    /// The person's tasks that are due, with their hour as the detail.
+    fn due(&self, cx: &App) -> Vec<Found>;
+    /// An amount in another currency, by today's rates.
+    fn exchanged(&self, words: &str, cx: &mut App) -> Option<Task<Option<Quick>>>;
+    /// Phrases the person's own search engine goes on with.
+    fn phrases(&self, words: &str, cx: &mut App) -> Option<Task<Vec<String>>>;
+    fn learn(&self, typed: &str, key: String);
+    /// A short word of the person's own for this thing; an empty one takes it
+    /// away.
+    fn give(&self, word: String, key: String, name: String);
+    /// What leaves the person where they are answers whether it was done.
+    fn act(&self, deed: Deed, cx: &mut App) -> Option<Task<bool>>;
+}
+
+/// Something that waits for the person, with its answers.
+#[derive(Clone)]
+pub struct Question {
+    pub key: SharedString,
+    pub lead: Lead,
+    pub asks: SharedString,
+    pub means: SharedString,
+    pub about: SharedString,
+    /// The last one is the plain next step.
+    pub answers: Vec<(SharedString, ButtonKind)>,
+}
+
+/// What Zephium does for the launcher.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Deed {
+    Go(What),
+    /// Opens it and leaves the person where they are.
+    Behind(String),
+    Ask(String),
+    Note(String),
+    Task(String),
+    /// Something else than opening it.
+    With(Box<Found>, Doing),
+    Settings(commands::Group),
+    /// The keys of a command, where they are changed.
+    Keys(&'static str),
+    /// One of the answers to a question, by its words.
+    Answer(SharedString, SharedString),
+    See(SharedString),
+}
+
+/// The computer's own things, kept from one time the launcher is open to the
+/// next. A run for trying things out brings its own.
+pub struct Computer {
+    /// Away while it looks for apps that came or went.
+    apps: RefCell<Option<Apps>>,
+    installed: RefCell<Arc<[zephium_system::App]>>,
+    named: RefCell<Arc<Named>>,
+    /// The icons of what is offered first, so it opens with them.
+    icons: RefCell<icons::Kept>,
+    /// The apps that run, the one in front first.
+    running: fn() -> Vec<String>,
+    look: Look,
+}
+
+/// Looks for files. Asked away from the interface.
+pub type Look = Arc<dyn Fn(&str) -> Vec<zephium_system::File> + Send + Sync>;
+
+impl Computer {
+    pub fn new(apps: Apps, running: fn() -> Vec<String>, look: Look) -> Self {
+        Self {
+            apps: RefCell::new(Some(apps)),
+            installed: RefCell::default(),
+            named: RefCell::default(),
+            icons: RefCell::default(),
+            running,
+            look,
+        }
+    }
+
+    /// Looks for apps that came or went, and says when there are any.
+    fn read_again(self: &Rc<Self>, cx: &mut App) -> Task<bool> {
+        let Some(mut apps) = self.apps.take() else {
+            return Task::ready(false);
+        };
+        let read = cx.background_spawn(async move {
+            let named = apps.refresh().then(|| named(&apps));
+            (apps, named)
+        });
+        let this = self.clone();
+        cx.spawn(async move |_| {
+            let (apps, named) = read.await;
+            this.installed.replace(apps.all().clone());
+            this.apps.replace(Some(apps));
+            let new = named.is_some();
+            if let Some(named) = named {
+                this.named.replace(Arc::new(named));
+            }
+            new
+        })
+    }
+}
+
+impl Default for Computer {
+    fn default() -> Self {
+        let look = |words: &str| zephium_system::files::find(words, None, FILES);
+        Self::new(Apps::default(), zephium_system::running, Arc::new(look))
+    }
+}
+
+/// What the keys or the pointer are on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum At {
+    Nowhere,
+    /// An answer to what waits.
+    Answer(usize),
+    Tile(usize),
+    Place(usize),
+    /// A task that is due.
+    Due(usize),
+    Row(usize),
+}
+
+#[derive(Debug)]
+pub enum Asked {
+    /// The person goes on where they were.
+    Back,
+    /// What they asked for takes them somewhere else.
+    Away,
+    /// It has another height now. Softly, unless nobody saw it yet.
+    High(Pixels, bool),
+    /// It is light now, or dark.
+    Look(bool),
+}
+impl EventEmitter<Asked> for Launcher {}
+
+pub struct Launcher {
+    around: Rc<dyn Around>,
+    input: Entity<InputState>,
+    /// The words the rows are for.
+    typed: String,
+    rows: Vec<Found>,
+    /// Phrases that came for these words, below everything else.
+    phrases: Vec<Found>,
+    /// Where the web is searched for the words, if it isn't a row.
+    web: Option<String>,
+    at: At,
+    by_keys: bool,
+    scroll: ScrollHandle,
+    tiles: Vec<Found>,
+    places: Vec<Found>,
+    waits: Vec<Question>,
+    /// Since when the question is on screen.
+    asked: Instant,
+    due: Vec<Found>,
+    computer: Rc<Computer>,
+    running: Vec<String>,
+    commands: Arc<Named>,
+    here: Here,
+    /// What the list is about, when it is about one thing.
+    with: Option<with::With>,
+    /// The part of history that was just cleared, by its command.
+    cleared: Option<&'static str>,
+    files: Named,
+    folders: HashSet<String>,
+    looking: Option<Task<()>>,
+    /// The words files are being looked for with, and the ones to go on with.
+    looks_for: Option<(String, Option<String>)>,
+    coming: Option<Task<()>>,
+    /// Looks how something stands that was just asked for.
+    settles: Option<Task<()>>,
+    /// Something on its way, and what is said about it.
+    doing: Option<Task<()>>,
+    said: Option<(bool, SharedString)>,
+    icons: icons::Icons,
+    high: high::High,
+    dark: bool,
+    /// Whether the list may still change by itself: nothing was typed since
+    /// it opened without knowing anything.
+    knew: bool,
+    _subs: Vec<Subscription>,
+}
+
+impl Launcher {
+    pub fn new(
+        around: Rc<dyn Around>,
+        computer: Rc<Computer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(""));
+        let icons = icons::Icons::new(computer.icons.take());
+        let (here, this) = (window.window_handle(), cx.weak_entity());
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() == here
+                && this
+                    .update(cx, |this, cx| this.key(&event.keystroke, window, cx))
+                    .unwrap_or_default()
+            {
+                cx.stop_propagation();
+            }
+        });
+        let subs = vec![cx.subscribe_in(&input, window, Self::input_event), keys];
+        Self {
+            here: around.here(cx),
+            around,
+            input,
+            typed: String::new(),
+            rows: Vec::new(),
+            phrases: Vec::new(),
+            web: None,
+            at: At::Nowhere,
+            by_keys: true,
+            scroll: ScrollHandle::new(),
+            tiles: Vec::new(),
+            places: Vec::new(),
+            waits: Vec::new(),
+            asked: cx.background_executor().now(),
+            due: Vec::new(),
+            computer,
+            running: Vec::new(),
+            commands: Arc::default(),
+            with: None,
+            cleared: None,
+            files: Named::default(),
+            folders: HashSet::new(),
+            looking: None,
+            looks_for: None,
+            coming: None,
+            doing: None,
+            settles: None,
+            said: None,
+            icons,
+            high: high::High::default(),
+            dark: zephium_ui::tokens::ActiveLook::look(&**cx).is_dark(),
+            knew: false,
+            _subs: subs,
+        }
+    }
+
+    /// It comes on screen: what it knew is shown at once, and read again
+    /// behind it.
+    pub fn come(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.write("", window, cx);
+        self.input.update(cx, |input, cx| input.focus(window, cx));
+        self.running = (self.computer.running)();
+        self.files = Named::default();
+        self.around.refresh(cx);
+        self.look_around(cx);
+        self.offer(cx);
+        self.read_apps(cx);
+        cx.notify();
+    }
+
+    /// It is closed: only the first icons are kept for the next time.
+    fn leave(&mut self) {
+        let first: Vec<_> = self.tiles.iter().map(|tile| tile.what.clone()).collect();
+        let kept = self.icons_of(&first);
+        self.computer.icons.replace(kept);
+    }
+
+    /// How what can be changed stands.
+    fn look_around(&mut self, cx: &App) {
+        self.here = self.around.here(cx);
+        self.commands = Arc::new(commands::commands(&self.here));
+    }
+
+    /// Puts words in the line. The list is for whoever asks to make.
+    fn write(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.typed = words.to_owned();
+        self.input.update(cx, |input, cx| {
+            if input.value() != words {
+                input.set_value(words.to_owned(), window, cx);
+            }
+        });
+    }
+
+    /// The list for the words as they are.
+    fn answer(&mut self, cx: &mut Context<Self>) {
+        if self.with.is_some() {
+            self.choices();
+        } else if self.typed.trim().is_empty() {
+            self.files = Named::default();
+            self.offer(cx);
+        } else {
+            self.find(cx);
+        }
+        cx.notify();
+    }
+
+    /// The person's things were read again. What is on screen stays as it is
+    /// under their finger; the next letter finds the new ones.
+    pub fn news(&mut self, cx: &mut Context<Self>) {
+        if !self.knew && self.with.is_none() {
+            self.answer(cx);
+        }
+    }
+
+    fn read_apps(&mut self, cx: &mut Context<Self>) {
+        let first = self.computer.named.borrow().0.is_empty();
+        let read = self.computer.read_again(cx);
+        cx.spawn(async move |this, cx| {
+            if read.await && first {
+                let _ = this.update(cx, |this, cx| {
+                    this.knew = false;
+                    this.news(cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// What is offered before anything is typed.
+    fn offer(&mut self, cx: &mut Context<Self>) {
+        self.rows.clear();
+        self.phrases.clear();
+        self.web = None;
+        self.stop_looking();
+        self.waits = self.around.waits(cx);
+        self.asked = cx.background_executor().now();
+        self.due = self.around.due(cx);
+        // The app they came from is where they are already.
+        let front = self.running.first().map(|id| format!("app:{id}"));
+        let mut tiles = self.sources(|s| s.likely(Tiles::MANY + 1));
+        tiles.retain(|t| t.key != front);
+        if tiles.len() < Tiles::MANY {
+            // Until habits are known: what runs, then what was used last.
+            let there: HashSet<_> = tiles.iter().filter_map(|t| t.key.clone()).collect();
+            let installed = self.computer.installed.borrow().clone();
+            let named = self.computer.named.borrow().clone();
+            let mut used: Vec<_> = installed
+                .iter()
+                .filter(|app| app.used.is_some() && !self.running.contains(&app.id))
+                .collect();
+            used.sort_by_key(|app| app.used);
+            let ids = self.running.iter().skip(1);
+            let more = ids
+                .chain(used.into_iter().map(|app| &app.id))
+                .filter_map(|id| {
+                    let key = format!("app:{id}");
+                    let thing = named.at(&key).filter(|_| !there.contains(&key))?;
+                    Some(Found::from(thing))
+                });
+            tiles.extend(more.take(Tiles::MANY));
+        }
+        tiles.truncate(Tiles::MANY);
+        let shown: HashSet<_> = tiles.iter().filter_map(|t| t.key.clone()).collect();
+        self.places = self.around.places(cx);
+        self.places
+            .retain(|p| p.key.as_ref().is_none_or(|key| !shown.contains(key)));
+        self.places
+            .truncate(zephium_ui::parts::field::under::Glances::MANY);
+        self.tiles = tiles;
+        self.knew = !self.tiles.is_empty();
+        // Never on an answer: a yes is only given by who went to it.
+        self.at = if !self.tiles.is_empty() {
+            At::Tile(0)
+        } else if !self.places.is_empty() {
+            At::Place(0)
+        } else {
+            At::Nowhere
+        };
+        self.by_keys = true;
+    }
+
+    fn sources<R>(&self, ask: impl FnOnce(&Sources) -> R) -> R {
+        let mind = self.around.mind();
+        let room = |id| self.around.room(id);
+        let apps = self.computer.named.borrow().clone();
+        ask(&Sources {
+            memory: Some(&mind.pages),
+            named: &[&apps, &self.commands, &mind.named, &self.files],
+            habits: Some(&mind.habits),
+            now: Moment::now(),
+            here: None,
+            front: None,
+            room: &room,
+        })
+    }
+
+    fn input_event(
+        &mut self,
+        _: &Entity<InputState>,
+        event: &InputEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(event, InputEvent::Change) {
+            return;
+        }
+        let typed = self.input.read(cx).value().to_string();
+        if typed == self.typed {
+            return;
+        }
+        self.typed = typed;
+        self.high.wait();
+        // What was said is read, and it doesn't close while someone writes.
+        if self.said.take().is_some() {
+            self.doing = None;
+        }
+        self.answer(cx);
+    }
+
+    fn row(&self, i: usize) -> Option<&Found> {
+        let own = self.rows.len();
+        self.rows
+            .get(i)
+            .or_else(|| self.phrases.get(i.checked_sub(own)?))
+    }
+
+    /// Nothing is left of it but what was said, and it goes in a moment.
+    fn is_done(&self) -> bool {
+        self.typed.is_empty() && self.doing.is_some() && self.said.is_some()
+    }
+
+    /// How many due tasks there is room for below the rest.
+    fn dues_shown(&self) -> usize {
+        self.due
+            .len()
+            .min(if self.waits.is_empty() { 3 } else { 1 })
+    }
+
+    fn many(&self) -> usize {
+        self.rows.len() + self.phrases.len()
+    }
+
+    /// What the keys are on, if it is something found.
+    fn chosen(&self) -> Option<&Found> {
+        match self.at {
+            At::Row(i) => self.row(i),
+            At::Tile(i) => self.tiles.get(i),
+            At::Place(i) => self.places.get(i),
+            At::Due(i) => self.due.get(i),
+            At::Answer(_) | At::Nowhere => None,
+        }
+    }
+
+    /// It runs, or is open somewhere.
+    fn is_open(&self, what: &What) -> bool {
+        match what {
+            What::App(id) => self.running.contains(id),
+            What::Card(..) => true,
+            _ => false,
+        }
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        cx.emit(Asked::Back);
+    }
+
+    fn pick(&mut self, found: Found, window: &mut Window, cx: &mut Context<Self>) {
+        if let What::Do(doing) = found.what {
+            return self.does(doing, window, cx);
+        }
+        // A search says that nothing these words led to was meant.
+        let key = match &found.what {
+            What::Search { .. } => Some(String::new()),
+            _ => found.key.clone(),
+        };
+        if let Some(key) = key {
+            self.around.learn(self.typed.trim(), key);
+        }
+        match found.what {
+            // The app is asked first: on Windows only the program in front
+            // may put another one there.
+            What::App(id) => {
+                let installed = self.computer.installed.borrow();
+                if let Some(app) = installed.iter().find(|a| a.id == id) {
+                    zephium_system::open_app(app);
+                    cx.emit(Asked::Away);
+                    return;
+                }
+            }
+            What::File(path) => {
+                zephium_system::open_file(&path);
+                cx.emit(Asked::Away);
+                return;
+            }
+            // Not worked out yet.
+            What::Answer(quick) if quick.copy.is_empty() => return,
+            What::Answer(quick) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(quick.copy));
+            }
+            What::Command(id) => return self.turn(id, None, window, cx),
+            What::Turn(id, want) => return self.turn(id, Some(want), window, cx),
+            What::NewTask(words) => return self.deed(Deed::Task(words), window, cx),
+            what => return self.deed(Deed::Go(what), window, cx),
+        }
+        self.close(cx);
+    }
+
+    /// The launcher closes with it, or says for a moment that it was done.
+    fn deed(&mut self, deed: Deed, window: &mut Window, cx: &mut Context<Self>) {
+        if self.doing.is_some() {
+            return;
+        }
+        let (done, failed) = said(&deed);
+        // The words went into it; what else was typed was only to find it.
+        let kept_words = matches!(deed, Deed::Note(_) | Deed::Task(_));
+        // Answering what waits takes nobody anywhere.
+        let stays = matches!(deed, Deed::Answer(..));
+        let Some(kept) = self.around.act(deed, cx) else {
+            cx.emit(if stays { Asked::Back } else { Asked::Away });
+            return;
+        };
+        self.doing = Some(cx.spawn_in(window, async move |this, cx| {
+            let kept = kept.await;
+            let there = this.update_in(cx, |this, window, cx| {
+                this.said = Some((kept, if kept { done } else { failed.into() }));
+                if kept && kept_words {
+                    this.write("", window, cx);
+                    this.rows.clear();
+                    this.phrases.clear();
+                    this.at = At::Nowhere;
+                    this.fold(cx);
+                }
+                cx.notify();
+            });
+            if there.is_err() {
+                return;
+            }
+            cx.background_executor().timer(SAID).await;
+            let _ = this.update(cx, |this, cx| {
+                this.doing = None;
+                // What wasn't kept is still there to try again.
+                if kept {
+                    this.close(cx);
+                } else {
+                    this.said = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let words = self.typed.trim().to_owned();
+        let web = self
+            .web
+            .clone()
+            .or_else(|| self.around.reader()?.web(&words));
+        if let Some(url) = web.filter(|_| !words.is_empty()) {
+            let search = What::Search {
+                url,
+                words: words.clone(),
+            };
+            self.pick(Found::from(&Thing::new(search, words, 0.)), window, cx);
+        }
+    }
+}
+
+/// What is said once it was done, and when it couldn't be.
+fn said(deed: &Deed) -> (SharedString, &'static str) {
+    match deed {
+        Deed::Note(_) => ("Note added".into(), "The note couldn’t be kept"),
+        Deed::Behind(_) => ("Opened for later".into(), "The page couldn’t be opened"),
+        Deed::With(of, doing) => {
+            let failed = "That couldn’t be done. Try again.";
+            let done = match doing {
+                Doing::Done => "Done".into(),
+                Doing::Day(day) => {
+                    let day = crate::shell::places::words::say_day(*day, today());
+                    format!("Moved to {}", in_words(&day)).into()
+                }
+                Doing::Write(_) => format!("Added to “{}”", of.name).into(),
+                Doing::Task(_) => format!("Task added to {}", of.name).into(),
+                Doing::Bookmark(true) => "In your bookmarks".into(),
+                Doing::Bookmark(false) => "Out of your bookmarks".into(),
+                Doing::Forget => "Out of your history".into(),
+                _ => SharedString::default(),
+            };
+            (done, failed)
+        }
+        _ => ("Task added".into(), "The task couldn’t be kept"),
+    }
+}
+
+/// Apps as things with a name. One that was used lately is likelier.
+fn named(apps: &Apps) -> Named {
+    let thing = |app: &zephium_system::App| {
+        let lately = match app.used {
+            Some(0..=2) => 12.,
+            Some(3..=14) => 6.,
+            Some(15..=90) => 0.,
+            _ => -24.,
+        };
+        // Typed over other apps, a name is an app's first.
+        let thing = Thing::new(What::App(app.id.clone()), app.name.clone(), APP + lately);
+        app.also.iter().fold(thing, |thing, name| thing.also(name))
+    };
+    Named(apps.all().iter().map(thing).collect())
+}
+
+/// "Tomorrow" within a sentence; days and months keep their first letter.
+fn in_words(day: &str) -> String {
+    match day {
+        "Today" | "Tomorrow" => day.to_lowercase(),
+        _ => day.to_owned(),
+    }
+}

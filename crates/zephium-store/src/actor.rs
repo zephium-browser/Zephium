@@ -463,6 +463,7 @@ enum Cmd {
         crate::VisitSpan,
         Sender<Result<Vec<HistoryVisit>, HistoryPageError>>,
     ),
+    Written(ProfileId, Sender<Option<i64>>),
     ClearHistory(ProfileId, Option<i64>, Sender<Option<u32>>),
     DiscardSessionBackup(ProfileId, Box<dyn FnOnce(bool) + Send>),
     SiteOrigins(ProfileId, String, Box<dyn FnOnce(Vec<String>, bool) + Send>),
@@ -594,6 +595,14 @@ impl SqliteStore {
         let (tx, rx) = mpsc::channel();
         self.tx.try_send(Cmd::EditVisit(profile, edit, tx)).ok()?;
         rx.recv_timeout(STORE_RPC_TIMEOUT).ok().flatten()
+    }
+
+    /// How many rows of this profile were written since it was opened. While
+    /// it stays the same, what was read before still holds.
+    pub fn written(&self, profile: ProfileId) -> Option<i64> {
+        let (tx, rx) = mpsc::channel();
+        self.tx.try_send(Cmd::Written(profile, tx)).ok()?;
+        rx.recv_timeout(STORE_RPC_TIMEOUT).ok()?
     }
 
     pub fn visits_by_time(
@@ -2503,6 +2512,9 @@ fn actor(
             }
             Some(Cmd::VisitsByTime(profile, span, reply)) => {
                 let _ = reply.send(hub.visits_by_time(profile, &span));
+            }
+            Some(Cmd::Written(profile, reply)) => {
+                let _ = reply.send(hub.written(profile));
             }
             Some(Cmd::HistoryPage {
                 profile,

@@ -364,7 +364,7 @@ the committed site. Private and public-preview cards, hidden pages and saved
 refusals cannot grant access. An explicit one-time grant also requires the same
 live document, the current permission catalog and the current foreground window.
 The answer is never saved in the native profile. Other requests from the foreground
-tab of the foreground window for camera, microphone, notifications, clipboard
+tab of the foreground window for camera, microphone, clipboard
 read, MIDI system-exclusive messages, sensors, local fonts or multiple automatic
 downloads go to WebView2's own origin-labelled prompt (`PermissionResponse::Prompt`).
 File-system access, window management, autoplay and unknown kinds stay denied. Only
@@ -373,9 +373,13 @@ tab (`SetSavesInProfile(true)`); a denial the handler itself sets, including eve
 background or hidden request, is never saved, and private tabs save nothing. A saved
 answer then applies without the event being raised, as in Edge, so it also covers that
 origin's background tabs. Agent and Work views use their own named WebView2 profiles
-(`agent-…`, `work-…`), so they never inherit a human tab's saved answers. Notifications
-a site is allowed to show use WebView2's default notification UI; Zephium does not yet
-handle `NotificationReceived`. On macOS, Zephium replaces Wry's
+(`agent-…`, `work-…`), so they never inherit a human tab's saved answers. New notification
+requests require the installed handler, a matching committed origin and a
+foreground window at both question and acceptance. Wry disables native saving
+for this deferral. In `host/notices/win.rs` the handler marks
+`NotificationReceived` handled before checking the current HTTPS origin and
+navigation epoch. The handler closes stale events. This does not revoke a
+previously saved native decision. On macOS, Zephium replaces Wry's
 permission callback with a browser-owned broker that is on by default (the
 `macos-page-permission-prompts` desktop feature). It uses WebKit's structured
 security origin for camera and microphone and, for geolocation, WKUIDelegate's
@@ -661,6 +665,93 @@ mode and cell-size checking, disables trusted-schema behavior and double-quoted 
 literals, and keeps temporary storage in memory. The complete restorable non-private
 session is committed as one meta-database transaction. History is capped at 50,000 rows
 per profile and the favicon cache at 1,024 origins per profile.
+
+**Upgrade from 1.0.** Stable keeps the OS registration. Databases, notes,
+settings, control endpoints and application secrets stay separate. Review and
+confirmation each copy a fresh snapshot into private staging. The owner checks
+the source directory identity, profile IDs and counts again before publishing.
+The registry, report and extension suggestions commit together. The journal
+tracks file identities including the notes directory. No old extension package,
+access grant, script or authority to clean up a download is imported.
+
+The packaged stable shell tries to reserve the launch endpoint of 1.0 before restoring
+shared profiles. The lockfiles for v1.0.3 through v1.0.5 pin single-instance
+2.4.2. These releases do not use a file lock. Once acquired, the 2.0 receiver lives
+until process exit, through the last controller and browser process shutdown.
+Debug and temporary runs never claim the released endpoint.
+
+On macOS check this user’s other applications with the same bundle identifier
+and the 1.0 executable before and after binding `/tmp/app_zephium_si.sock`.
+Only replace a refused socket owned by this user after checking its identity
+again. Verify the peer UID and limit a frame to one second and 64 KiB.
+On Windows create the hidden top-level `app.zephium-sic` window named
+`app.zephium-siw` before publishing `app.zephium-sim`. An existing mutex
+also means busy without a window. Only accept bounded WM_COPYDATA frames
+with the 1.0 tag. Both transports accept only activation and HTTP(S) links
+through the external navigation checks. Ignore working directories, file
+paths and switches. The bounded launch channel supplies no agent authority.
+
+Only a running 1.0 belonging to this user holds startup. Keep the ordinary
+opening screen for the first two seconds, then offer retry and quit if a
+new check still finds it. Retry automatically until it closes. On macOS
+verify the process owner as well as the bundle and executable. Leave
+another user’s socket untouched. On Windows check the session mutex even
+if a matching window exists.
+
+When the endpoint cannot be reserved and no such process is found, log
+one path-free diagnostic and open all profiles normally. A later 1.0 may
+then start independently and use the same site data concurrently. Even
+with the guard there is a short race during simultaneous launch. In
+particular, 1.0 can unlink a new socket after a failed connect or continue
+if forwarding fails. The launch protocol cannot guarantee exclusion.
+
+Honor an existing `.store-lock` during the snapshot and retain the final
+lock in the registry, native host and asynchronous cleanup. Never create it
+for 1.0. If the import report or lock cannot be read or verified on restart,
+open all profiles without attaching a shared folder. Ignore unavailable
+imported display preferences. Keep checking local permissions and proxy
+settings. Deferral and review never open the original website stores.
+
+After confirmation WebKit uses the original profile bytes and the original v1
+Work identifier. WebView2 uses the roaming application data known folder and
+`app.zephium/web-content/profiles/<profile ID>` with the unnamed, non-private
+human profile. Resolve redirected ancestors above the app root once. Refuse
+redirection at or below it, verify the environment folder, controller identity,
+profile name and privacy mode, and fail closed on native errors. Work keeps its
+separate native key. New and private profiles retain their own storage.
+These are live stores. A return to 1.0 sees subsequent site changes and sign-outs.
+Deleting a shared profile erases its site data for both versions. Cookies can
+expire and credentials can be OS-bound. Losing the 1.0 application directory
+does not affect WebKit. When a Windows store is missing, moved or fails
+folder validation, keep the affected profile in its own local store and
+warn once. Record this choice in the 2.0 import report before use so returning
+the old folder cannot silently change sessions. Native failures after folder
+admission still refuse the controller.
+
+Both versions start with WebView2 password autosave and general autofill off
+and read back both settings in `platform/windows/mod.rs`. After hardening,
+`host/construction.rs` enables them for ordinary persistent human pages
+(v1.0.5 lines 2386–2397). In 2.0 a reviewed extension can refuse a setting.
+Private and agent views retain the initial denial.
+
+WebView2 can briefly start an extension previously approved in 1.0 when it
+first opens the shared environment, before enumeration is possible. The empty
+controller checks the environment and profile, enumerates registrations and
+disables every third-party entry before admitting content. Fail closed if
+that fails. Only a separate 2.0 review can install a package in its own
+library. [AddBrowserExtension](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2profile7)
+replaces a matching ID with the later package. Enable only the handle returned
+for the verified path and ID. On rollback 1.0.5 restores enabled packages
+from its own registry (`desktop/src/webext/imp/mod.rs`, `restore` and
+`prepare_profile`, and `host/webext_windows.rs`, `load_windows_extension`).
+On macOS only reviewed packages can enter the controller through explicit
+extension context loading. Engine-owned service workers and saved site decisions
+can survive. The Windows per-view filter still covers documents only, as in
+1.0.5 (`platform/windows/content_filter.rs`, `FILTER_SOURCE_KINDS`). It does
+not intercept background worker traffic. No additional bridge, grant or worker
+exception is installed for shared profiles. Test persisted permissions,
+background activity, notifications, extension startup, erasure and rollback on
+signed builds with the actual runtimes before release.
 
 `user_version` is not treated as sufficient schema identity. Before migration DML and
 after every committed migration step, the store compares a bounded inventory of every
@@ -1497,10 +1588,10 @@ These inherited properties must not be overstated:
 
 ### Windows / WebView2
 
-- Ordinary startup restores authenticated extension cohorts for persistent
-  profiles through the managed extension lifecycle. Profiles without an admitted
-  cohort remain extension-disabled;
-  private and agent environments do not inherit ordinary extensions.
+- Persistent human profiles, including imports, bootstrap with extensions
+  enabled and all persisted third-party registrations disabled before content.
+  Only the reviewed registry can restore them. Private and agent views
+  do not inherit ordinary extension grants.
   A direct `browser_extensions_enabled(true)` request and every unmanaged
   extension path fail before COM/HWND construction. The enabled path is
   an engine-owned Wry startup gate invoked after exact controller retention but
@@ -1568,9 +1659,9 @@ These inherited properties must not be overstated:
   fails if WebView2 cannot confirm that both are off.
   Raw content requires Settings4, disables password autosave and general autofill, and
   reads both values back before navigation. Only a constructed human view in a
-  persistent profile then turns both back on, so WebView2 saves and fills
-  passwords and forms in that profile's data folder; private and agent views
-  keep them off. It also disables browser accelerator keys
+  persistent profile then enables the controls allowed by its extension
+  preferences. WebView2 saves and fills passwords and forms in that profile's
+  data folder. Private and agent views keep them off. It also disables browser accelerator keys
   and default context menus and requires Settings7 to hide PDF Save, Save As, and Print.
   Privileged downloads remain denied; raw human views use the native download adapter. Both view classes replace Wry's
   broader default browser arguments with only the `msWebOOUI`/`msPdfOOUI` suppressions,

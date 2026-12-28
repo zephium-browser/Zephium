@@ -13,7 +13,7 @@ BEGIN
       VALUE "CompanyName", "Zephium"
       VALUE "FileDescription", "Zephium"
       VALUE "InternalName", "zephium-shell"
-      VALUE "OriginalFilename", "zephium-shell.exe"
+      VALUE "OriginalFilename", "zephium-desktop.exe"
       VALUE "ProductName", "Zephium"
       VALUE "FileVersion", "@VERSION@"
       VALUE "ProductVersion", "@VERSION@"

@@ -311,3 +311,17 @@ impl ProductService {
         }
     }
 }
+
+/// Build a fresh index from staged Markdown. No database or cached text from
+/// the old notebook becomes authoritative in the new profile.
+pub fn index_import(
+    root: &std::path::Path,
+    old_index: &std::path::Path,
+    profile: ProfileId,
+    now: i64,
+    visit: impl FnMut(ResourceId, String, bool, bool) -> bool,
+) -> Result<bool, Error> {
+    let mut lib = Library::open(root, &profile.to_string()).map_err(|_| Error::Unavailable)?;
+    lib.import_folder(old_index, now, visit)
+        .map_err(|_| Error::Unavailable)
+}

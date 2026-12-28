@@ -121,6 +121,8 @@ fn sync_removed_root(root: &Path) -> io::Result<()> {
 pub(crate) struct Completion {
     pub(crate) deadline: std::time::Instant,
     pub(crate) private_window: bool,
+    // The native callback may outlive both the caller's timeout and the host.
+    pub(crate) stores: std::sync::OnceLock<Arc<std::sync::OnceLock<crate::SharedStores>>>,
     done: Mutex<Option<ErasureDone>>,
     #[cfg(target_os = "windows")]
     terminal: Mutex<(Option<ProfileDataErasureOutcome>, Vec<ErasureDone>)>,
@@ -153,6 +155,7 @@ impl Completion {
         let completion = Arc::new(Self {
             deadline,
             private_window,
+            stores: Default::default(),
             done: Mutex::new(Some(done)),
             #[cfg(target_os = "windows")]
             terminal: Mutex::new((None, Vec::new())),
