@@ -12,6 +12,7 @@ pub mod downloads;
 pub mod export;
 pub mod extension_data;
 pub mod extensions;
+pub mod file_url;
 pub mod geometry;
 pub mod http_auth;
 pub mod icon;
