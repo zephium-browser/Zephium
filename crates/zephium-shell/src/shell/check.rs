@@ -1234,6 +1234,20 @@ pub async fn run<H: Capture>(
         })?;
         check.picture("migration-retry", None).await?;
         check.update(|s, _, cx| {
+            s.browse(zephium_host::contract::Ask::Bring(MigrationAsk::Review), cx);
+        })?;
+        ensure!(
+            check
+                .within_seconds("previous profile reviewed", 90, |s| {
+                    s.everyday
+                        .view
+                        .as_ref()
+                        .is_some_and(|v| matches!(v.bringing.as_ref(), MigrationState::Review(_)))
+                })
+                .await?
+        );
+        check.picture("migration-review", None).await?;
+        check.update(|s, _, cx| {
             s.browse(zephium_host::contract::Ask::Bring(MigrationAsk::Bring), cx);
         })?;
         ensure!(check.within_seconds("previous profile imported", 90, |s| {

@@ -175,6 +175,9 @@ impl Shell {
     }
 
     pub(super) fn ask_visible(&mut self) {
+        if self.store.link.sealed() {
+            return;
+        }
         let v = &self.store.state.canvas;
         // The current map and its visible history are painted outside the
         // canvas card list. Run boards have no ordinary placement there.

@@ -94,7 +94,7 @@ const READ: &str = "Couldn’t read the extension library.";
 const SAVE: &str = "Couldn’t save the extension change.";
 const BAD: &str = "This extension package couldn’t be verified.";
 const START: &str = "Couldn’t apply the extension change. Check the list and retry.";
-fn registry(ext: &WebExtensions, id: ProfileId) -> Result<(Registry, String)> {
+pub(super) fn registry(ext: &WebExtensions, id: ProfileId) -> Result<(Registry, String)> {
     use std::io::Read;
     let path = ext.registry_path(id);
     let mut bytes = Vec::new();
@@ -312,6 +312,12 @@ pub(crate) fn new(
         if let Some((from, to)) = publish {
             package::publish_directory(&from, &to).map_err(|_| SAVE)?;
             pending = None;
+        }
+        #[cfg(any(windows, test))]
+        if let Some((row, false)) = &dispatch
+            && row.enabled
+        {
+            ext.check_package_path(row)?;
         }
         if changed {
             let _guard = zephium_core::extensions::REGISTRY_IO
@@ -851,4 +857,51 @@ fn site_grants_do_not_widen_a_declared_scheme_host_or_path() {
         zephium_webext::windows::intersections(&hosts[0], &["blog.example.org".into()]),
         ["https://*.blog.example.org/one/*"]
     );
+}
+
+#[test]
+fn upgrade_restores_only_the_reviewed_package_from_this_installation() {
+    let old = tempfile::tempdir().unwrap();
+    let next = tempfile::tempdir().unwrap();
+    let root = next.path().canonicalize().unwrap();
+    let ext = WebExtensions::new(&root);
+    let profile = ProfileId::generate();
+    std::fs::write(
+        old.path().join("manifest.json"),
+        r#"{"manifest_version":3,"name":"Fixture","version":"1.0","key":"AQIDBA=="}"#,
+    )
+    .unwrap();
+    let review = stage(&ext, old.path(), &[], String::new(), None).unwrap();
+    // Reviewing alone neither publishes nor authorizes a startup load.
+    assert!(ext.restore(profile, |_, _| panic!("unreviewed")).is_none());
+    let (from, to) = keep(&ext, &review).unwrap();
+    package::publish_directory(&from, &to).unwrap();
+    let mut approved = Registry {
+        extensions: vec![review.entry],
+    };
+    ext.save_unlocked(profile, &approved).unwrap();
+    ext.restore(profile, |loads, failures| {
+        assert!(failures.is_empty());
+        assert_eq!(loads.len(), 1);
+        assert_eq!(loads[0].root, to);
+        assert!(to.starts_with(&root));
+        failures
+    })
+    .unwrap();
+    #[cfg(unix)]
+    {
+        std::fs::rename(&to, root.join("moved")).unwrap();
+        std::os::unix::fs::symlink(old.path(), &to).unwrap();
+        ext.restore(profile, |loads, failures| {
+            assert!(loads.is_empty());
+            assert_eq!(failures.len(), 1);
+            failures
+        })
+        .unwrap();
+    }
+    approved.extensions[0].package = old.path().to_string_lossy().into_owned();
+    ext.save_unlocked(profile, &approved).unwrap();
+    assert!(ext
+        .restore(profile, |_, _| panic!("foreign package"))
+        .is_none());
 }

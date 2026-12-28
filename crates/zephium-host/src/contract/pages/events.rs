@@ -41,6 +41,9 @@ impl MainThread {
     /// Translates one engine event into what the shell understands.
     pub fn event(&mut self, event: EngineEvent) -> Vec<PageEvent> {
         use EngineEvent::*;
+        if self.sealed {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         let item = Self::event_item(&event);
         if let Some(item) = item
@@ -382,6 +385,7 @@ impl MainThread {
                     );
                     out.push(PageEvent::Opened {
                         opener,
+                        foreground,
                         child: Child(token),
                         url: String::new(),
                     });
@@ -396,6 +400,7 @@ impl MainThread {
                 {
                     out.push(PageEvent::Opened {
                         opener,
+                        foreground: true,
                         child: Child(0),
                         url,
                     });

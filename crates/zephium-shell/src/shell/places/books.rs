@@ -658,7 +658,7 @@ impl Shell {
         }
     }
 
-    pub fn finish_note(&mut self) -> Option<BoxFuture<'static, bool>> {
+    pub fn finish_note(&mut self) -> Option<BoxFuture<'static, Option<Rope>>> {
         let b = &mut self.places.books;
         let d = b.doc.as_mut()?;
         if !d.dirty && b.receipt.is_none() {
@@ -679,12 +679,12 @@ impl Shell {
                 _ => None,
             }
         };
-        Some(
-            self.store
-                .link
-                .finish_note(previous, dirty, move || body.to_string())
-                .boxed(),
-        )
+        let draft = body.clone();
+        let save = self
+            .store
+            .link
+            .finish_note(previous, dirty, move || body.to_string());
+        Some(async move { (!save.await).then_some(draft) }.boxed())
     }
 
     fn save_note(&mut self, cx: &mut Context<Self>) {

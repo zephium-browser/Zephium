@@ -1076,6 +1076,8 @@ where
         builder
     };
 
+    let _construction =
+        crate::ViewConstruction::begin().ok_or(AgentOwnedViewConstructionError::Native)?;
     let view = builder
         .build_as_child(parent)
         .map_err(|_| AgentOwnedViewConstructionError::Native)?;

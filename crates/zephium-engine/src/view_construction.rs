@@ -55,6 +55,15 @@ impl ViewConstruction {
         self.state.lock().unwrap().stop()
     }
 
+    /// A listener accepts quit on another thread. Make publication and
+    /// refusal of the next native construction one admission decision.
+    pub fn accept_quit<E>(&self, publish: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+        let mut state = self.state.lock().unwrap();
+        publish()?;
+        state.stop();
+        Ok(())
+    }
+
     /// Called off the STA so construction can finish pumping callbacks.
     pub fn wait(&self, timeout: Duration) -> bool {
         let (state, _) = self
@@ -91,6 +100,13 @@ mod tests {
         drop(build);
         assert!(views.wait(Duration::ZERO));
         assert!(ViewConstruction::begin().is_none());
+    }
+
+    #[test]
+    fn denied_quit_leaves_admission_open() {
+        let views = ViewConstruction::current();
+        assert_eq!(views.accept_quit(|| Err("full")), Err("full"));
+        assert!(ViewConstruction::begin().is_some());
     }
 
     #[test]
