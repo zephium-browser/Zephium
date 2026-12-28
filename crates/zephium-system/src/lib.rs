@@ -1,0 +1,69 @@
+//! What the computer itself has: its apps, its files and their icons, and
+//! the place a person comes from. It knows nothing of Zephium and draws
+//! nothing. Everything here may wait for the system, so none of it is called
+//! where something is drawn, except where it says so.
+
+mod apps;
+pub mod files;
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "windows")]
+mod windows;
+
+pub use apps::{App, Apps};
+pub use files::File;
+
+#[cfg(target_os = "windows")]
+use self::windows as system;
+#[cfg(target_os = "macos")]
+use mac as system;
+
+pub use system::Front;
+
+/// A square picture, four bytes a point: blue, green, red and how much of it
+/// covers what is below, already multiplied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub side: u32,
+    pub bgra: Vec<u8>,
+}
+
+/// The icon of an app or a file as the system shows it.
+pub fn icon(path: &str, side: u32) -> Option<Picture> {
+    system::icon(path, side)
+}
+
+/// The icon of every file that ends like this one. The file isn't touched.
+pub fn icon_of_kind(ending: &str, folder: bool, side: u32) -> Option<Picture> {
+    system::icon_of_kind(ending, folder, side)
+}
+
+/// The apps with windows that run now, by their [`App::id`], the one in
+/// front first. Quick enough to ask when a window opens.
+pub fn running() -> Vec<String> {
+    system::running()
+}
+
+/// Opens an app, or brings it to the front if it runs.
+pub fn open_app(app: &App) {
+    system::open(&app.path, true);
+}
+
+/// Opens a file with the app it belongs to.
+pub fn open_file(path: &str) {
+    system::open(path, false);
+}
+
+/// Shows where a file or an app lies.
+pub fn reveal(path: &str) {
+    system::reveal(path);
+}
+
+pub fn hide(id: &str) {
+    system::hide(id);
+}
+
+/// Asks an app to quit. It may still ask the person something.
+pub fn quit(id: &str) {
+    system::quit(id);
+}
