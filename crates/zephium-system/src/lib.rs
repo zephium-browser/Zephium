@@ -23,6 +23,8 @@ use mac as system;
 #[cfg(target_os = "windows")]
 pub use system::round;
 pub use system::Front;
+#[cfg(target_os = "macos")]
+pub use system::SpaceKey;
 
 /// A square picture, four bytes a point: blue, green, red and how much of it
 /// covers what is below, already multiplied.

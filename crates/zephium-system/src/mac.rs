@@ -1,5 +1,6 @@
 //! macOS: the workspace, the bundles and Spotlight's index.
 
+mod keys;
 mod power;
 
 use std::path::{Path, PathBuf};
@@ -25,6 +26,7 @@ use objc2_uniform_type_identifiers::{UTType, UTTypeFolder};
 
 use crate::{App, File, Picture};
 
+pub use keys::SpaceKey;
 pub use power::{display_off, lock, sleep};
 
 pub fn places() -> Vec<PathBuf> {
