@@ -641,6 +641,12 @@ impl Window {
         }
     }
 
+    /// A run whose driver is the caller, for tests of what a window is told.
+    #[cfg(debug_assertions)]
+    pub fn made_up_run(&self) -> Option<(runs::Key, impl FnMut(runs::Update) + use<>)> {
+        self.runs.made_up(self.issued.canvas.scope)
+    }
+
     pub fn follow_search(&self, id: ResourceId) -> Option<crate::cards::SearchTicket> {
         let ticket = self.searches.upgrade()?.ticket(id)?;
         let here = ticket.borrow().scope == self.issued.canvas.scope;

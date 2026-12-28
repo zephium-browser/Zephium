@@ -640,7 +640,9 @@ impl Shell {
         } else if runs {
             self.project_runs(window, cx);
         }
-        if places || pending || attention || self.sound_changed() {
+        // The launcher, the bell and the side read any run, also one this
+        // window does not show.
+        if places || pending || attention || runs || self.sound_changed() {
             cx.notify()
         }
         self.hear(&old, window, cx);

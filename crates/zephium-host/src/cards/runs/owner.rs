@@ -228,6 +228,26 @@ impl Book {
         self.insert(shown, true);
         Ok(())
     }
+    #[cfg(debug_assertions)]
+    pub(crate) fn made_up(
+        self: &Arc<Self>,
+        scope: Scope,
+    ) -> Option<(Key, impl FnMut(Update) + use<>)> {
+        let key = Key {
+            profile: scope.profile,
+            space: scope.space,
+            workspace: scope.workspace?,
+            run: ResourceId::generate(),
+        };
+        let mut row = RunView::new(key, String::new());
+        row.live = true;
+        self.publish(row.clone());
+        let book = self.clone();
+        Some((key, move |update| {
+            row.fold(update);
+            book.publish(row.clone());
+        }))
+    }
     fn publish(&self, row: RunView) {
         self.insert(row, false)
     }

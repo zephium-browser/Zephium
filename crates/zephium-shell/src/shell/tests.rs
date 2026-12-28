@@ -3484,3 +3484,54 @@ fn documents_keep_input_on_return_escape_and_stale_answers() -> anyhow::Result<(
         })
     })
 }
+
+/// The launcher hears of a run through the window, also of one the window
+/// does not show. Its end changes nothing but the run itself.
+#[cfg(debug_assertions)]
+#[test]
+fn whoever_listens_is_told_how_a_run_ended() -> anyhow::Result<()> {
+    use std::{cell::Cell, rc::Rc};
+    use zephium_host::cards::runs::{Activity, Event, Update};
+    run(|b| {
+        let made = |b: &mut Bench| {
+            let run = b.read(|s| s.store.link.made_up_run());
+            run.ok_or_else(|| anyhow::anyhow!("no run"))
+        };
+        let (shown, _shown) = made(b)?;
+        b.settle(
+            |_| true,
+            |s| {
+                s.connected
+                    .agent
+                    .key
+                    .is_some_and(|key| key.run == shown.run)
+            },
+        )?;
+        let (asked, mut drive) = made(b)?;
+        let finished = Event::Step(Activity::Finished);
+        drive(Update::Agent(finished));
+        b.settle(
+            |_| true,
+            |s| {
+                s.over_told(asked.run)
+                    .is_some_and(|told| told.line == "Finished work")
+            },
+        )?;
+        let heard = Rc::new(Cell::new(None));
+        let _listens = b.cx.update({
+            let (heard, shell) = (heard.clone(), b.shell.clone());
+            move |cx| {
+                cx.observe(&shell, move |shell, cx| {
+                    heard.set(shell.read(cx).over_told(asked.run).map(|told| told.going));
+                })
+            }
+        });
+        drive(Update::End(Ok(zephium_host::product::TaskState::Done)));
+        b.settle(
+            |_| true,
+            |s| s.over_told(asked.run).is_some_and(|told| !told.going),
+        )?;
+        assert_eq!(heard.get(), Some(false));
+        Ok(())
+    })
+}
