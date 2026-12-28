@@ -413,30 +413,31 @@ pub(crate) fn compatible_base(base: &str) -> Option<Url> {
     .then_some(url)
 }
 
+fn builder(local: bool) -> reqwest::ClientBuilder {
+    let builder = Client::builder()
+        .user_agent(USER_AGENT)
+        .redirect(reqwest::redirect::Policy::none())
+        .referer(false)
+        .retry(reqwest::retry::never())
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(180))
+        .timeout(Duration::from_secs(20 * 60))
+        .pool_idle_timeout(Duration::from_secs(60))
+        .https_only(!local);
+    if local {
+        builder.no_proxy().dns_resolver(ThisComputer)
+    } else {
+        builder.proxy(zephium_public_fetch::app_proxy())
+    }
+}
+
 fn http(local: bool) -> Result<&'static Client, WorkModelError> {
     static SECURE: OnceLock<Option<Client>> = OnceLock::new();
     static LOCAL: OnceLock<Option<Client>> = OnceLock::new();
     let slot = if local { &LOCAL } else { &SECURE };
-    slot.get_or_init(|| {
-        let builder = Client::builder()
-            .user_agent(USER_AGENT)
-            .redirect(reqwest::redirect::Policy::none())
-            .referer(false)
-            .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(180))
-            .timeout(Duration::from_secs(20 * 60))
-            .pool_idle_timeout(Duration::from_secs(60))
-            .https_only(!local);
-        let builder = if local {
-            builder.no_proxy().dns_resolver(ThisComputer)
-        } else {
-            builder
-        };
-        builder.build().ok()
-    })
-    .as_ref()
-    .ok_or(WorkModelError::Network)
+    slot.get_or_init(|| builder(local).build().ok())
+        .as_ref()
+        .ok_or(WorkModelError::Network)
 }
 
 /// One model on one endpoint. Cheap to share; holds no socket at rest.
@@ -449,6 +450,8 @@ pub struct LeadClient {
     max_request_bytes: Option<u64>,
     idle_timeout: Option<Duration>,
     call_timeout: Option<Duration>,
+    /// A profile's own way out, where it is not the app's.
+    through: Option<Option<Client>>,
     #[cfg(test)]
     backoff: Duration,
 }
@@ -469,9 +472,16 @@ impl LeadClient {
             max_request_bytes: None,
             idle_timeout: None,
             call_timeout: None,
+            through: None,
             #[cfg(test)]
             backoff: Duration::from_millis(1),
         }
+    }
+
+    /// Sends this model's calls the way one profile reaches everything else.
+    pub fn through(mut self, proxy: reqwest::Proxy) -> Self {
+        self.through = Some(builder(false).proxy(proxy).build().ok());
+        self
     }
 
     /// Reports every Cloud call's accounting record when the call ends.
@@ -634,7 +644,10 @@ impl LeadClient {
         image_fence: Option<&Arc<dyn WorkModelImageFence>>,
     ) -> Result<Decoded, WorkModelError> {
         let url = self.target.call_url(model, strict)?;
-        let client = http(url.scheme() == "http")?;
+        let client = match &self.through {
+            Some(own) if url.scheme() != "http" => own.as_ref().ok_or(WorkModelError::Network)?,
+            _ => http(url.scheme() == "http")?,
+        };
         let mut retries = 0;
         // One key per logical generation. It changes only when Cloud admitted
         // an attempt and released it unspent; see `cloud::refusal`.

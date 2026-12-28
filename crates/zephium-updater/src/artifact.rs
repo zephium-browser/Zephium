@@ -195,7 +195,7 @@ pub(super) async fn download(
 ) -> Result<Artifact, String> {
     // GitHub assets redirect to its CDN. HTTPS-only also applies to redirects;
     // the embedded key, not the CDN hostname, authenticates the payload.
-    let client = reqwest::Client::builder()
+    let client = crate::client_builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(60))

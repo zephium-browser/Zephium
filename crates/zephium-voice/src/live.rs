@@ -17,7 +17,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 use tokio_tungstenite::{
-    connect_async_with_config,
+    client_async_tls_with_config, connect_async_with_config,
     tungstenite::{client::IntoClientRequest, protocol::WebSocketConfig, Message},
 };
 
@@ -131,7 +131,15 @@ impl Call {
         }
     }
 }
+/// Opens the connection to the service the way the rest of the app reaches it.
+pub type Dial = fn(
+    String,
+    u16,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = std::io::Result<tokio::net::TcpStream>> + Send>,
+>;
 pub struct Service {
+    dial: Option<(Dial, String, u16)>,
     id: Option<tokio_tungstenite::tungstenite::http::HeaderValue>,
     url: String,
     authorization: tokio_tungstenite::tungstenite::http::HeaderValue,
@@ -149,6 +157,19 @@ impl Service {
         service.id = Some(id.parse().map_err(|_| Failure::Protocol)?);
         Ok(service)
     }
+    /// Connects with `dial`, for a network that has a proxy. TLS still ends
+    /// at the service.
+    pub fn through(mut self, dial: Dial) -> Self {
+        let address = self
+            .url
+            .parse::<tokio_tungstenite::tungstenite::http::Uri>();
+        self.dial = address.ok().and_then(|uri| {
+            let secure = uri.scheme_str() == Some("wss");
+            let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
+            Some((dial, uri.host()?.to_owned(), port))
+        });
+        self
+    }
     pub fn local(port: u16, id: &str) -> Result<Self, Failure> {
         Self::new(format!("ws://127.0.0.1:{port}/v1/voice"), id)
     }
@@ -162,6 +183,7 @@ impl Service {
             url,
             authorization,
             id: None,
+            dial: None,
         })
     }
 }
@@ -362,10 +384,15 @@ impl Driver {
         let config = WebSocketConfig::default()
             .max_message_size(Some(16384))
             .max_frame_size(Some(16384));
-        let (mut ws, _) = timeout(
-            Duration::from_secs(4),
-            connect_async_with_config(request, Some(config), true),
-        )
+        let (mut ws, _) = timeout(Duration::from_secs(4), async {
+            match &session.dial {
+                Some((dial, host, port)) => {
+                    let stream = dial(host.clone(), *port).await?;
+                    client_async_tls_with_config(request, stream, Some(config), None).await
+                }
+                None => connect_async_with_config(request, Some(config), true).await,
+            }
+        })
         .await
         .map_err(|_| Failure::Network)?
         .map_err(|e| match e {

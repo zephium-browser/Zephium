@@ -286,15 +286,18 @@ pub(super) fn native_challenge(challenge: &wry::HttpAuthChallenge) -> Option<Aut
     })
 }
 
-/// WebView2 names only the address that asked; it keeps no failure count,
-/// so a repeat is recognised by the shared rules.
+/// WebView2 names only the address that asked, which for a proxy is the
+/// proxy's; it keeps no failure count, so a repeat is recognised by the shared
+/// rules.
 #[cfg(target_os = "windows")]
-pub(super) fn native_challenge(uri: &str) -> Option<AuthChallenge> {
+pub(super) fn native_challenge(uri: &str, profile: ProfileId) -> Option<AuthChallenge> {
     let origin = origin(uri)?;
+    let proxy = origin.scheme() == "http"
+        && crate::network::is_proxy(profile, origin.host(), origin.port());
     Some(AuthChallenge {
         insecure: origin.scheme() != "https",
         origin,
-        proxy: false,
+        proxy,
         previous_failures: None,
     })
 }

@@ -15,14 +15,15 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
 use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass, Message};
 use objc2_foundation::{
-    NSData, NSError, NSMutableURLRequest, NSObjectProtocol, NSOperationQueue, NSString,
-    NSURLSession, NSURLSessionConfiguration, NSURLSessionDelegate, NSURLSessionTask,
-    NSURLSessionTaskDelegate, NSURLSessionWebSocketCloseCode, NSURLSessionWebSocketDelegate,
-    NSURLSessionWebSocketMessage, NSURLSessionWebSocketMessageType, NSURLSessionWebSocketTask,
-    NSURL,
+    NSData, NSDictionary, NSError, NSMutableURLRequest, NSNumber, NSObjectProtocol,
+    NSOperationQueue, NSString, NSURLSession, NSURLSessionConfiguration, NSURLSessionDelegate,
+    NSURLSessionTask, NSURLSessionTaskDelegate, NSURLSessionWebSocketCloseCode,
+    NSURLSessionWebSocketDelegate, NSURLSessionWebSocketMessage, NSURLSessionWebSocketMessageType,
+    NSURLSessionWebSocketTask, NSURL,
 };
 use objc2_web_kit::{WKWebExtensionContext, WKWebExtensionMessagePort};
 use serde_json::{json, Value};
+use zephium_core::proxy::{ProxyKind, ProxyServer};
 
 use crate::runtime::Shared;
 use crate::{json, LogLevel};
@@ -141,7 +142,8 @@ impl Socket {
         }
 
         let delegate = SessionDelegate::new(self.key);
-        let configuration = network_configuration();
+        let proxy = shared.upgrade().and_then(|shared| shared.host().proxy());
+        let configuration = network_configuration(proxy.as_ref());
         let session = unsafe {
             NSURLSession::sessionWithConfiguration_delegate_delegateQueue(
                 &configuration,
@@ -350,7 +352,7 @@ impl SessionDelegate {
 }
 
 /// Configuration for one broker socket.
-fn network_configuration() -> Retained<NSURLSessionConfiguration> {
+fn network_configuration(proxy: Option<&ProxyServer>) -> Retained<NSURLSessionConfiguration> {
     // The compatibility bridge has no profile cookie or credential API.
     // Do not borrow Foundation's process-wide persistent network state. Each
     // socket is stateless even relative to another extension in this profile.
@@ -359,7 +361,35 @@ fn network_configuration() -> Retained<NSURLSessionConfiguration> {
     configuration.setHTTPCookieStorage(None);
     configuration.setURLCredentialStorage(None);
     configuration.setURLCache(None);
+    // The system's proxy applies by itself; one chosen in Zephium has to be given.
+    if let Some(proxy) = proxy {
+        let dictionary = proxy_dictionary(proxy);
+        // SAFETY: the dictionary maps the documented CFNetwork keys to strings
+        // and numbers.
+        let _: () =
+            unsafe { msg_send![&*configuration, setConnectionProxyDictionary: &*dictionary] };
+    }
     configuration
+}
+
+fn proxy_dictionary(proxy: &ProxyServer) -> Retained<NSDictionary<NSString, AnyObject>> {
+    let kinds: &[&str] = match proxy.kind {
+        ProxyKind::Http => &["HTTP", "HTTPS"],
+        ProxyKind::Socks5 => &["SOCKS"],
+    };
+    let mut keys = Vec::new();
+    let mut values: Vec<Retained<AnyObject>> = Vec::new();
+    for kind in kinds {
+        keys.push(NSString::from_str(&format!("{kind}Enable")));
+        values.push(NSNumber::new_i32(1).into());
+        keys.push(NSString::from_str(&format!("{kind}Proxy")));
+        values.push(NSString::from_str(&proxy.host).into());
+        keys.push(NSString::from_str(&format!("{kind}Port")));
+        values.push(NSNumber::new_i32(proxy.port.into()).into());
+    }
+    let keys: Vec<&NSString> = keys.iter().map(|key| &**key).collect();
+    let values: Vec<&AnyObject> = values.iter().map(|value| &**value).collect();
+    NSDictionary::from_slices(&keys, &values)
 }
 
 #[cfg(test)]
@@ -373,11 +403,34 @@ mod tests {
             "profile-b/extension-a",
             "profile-a/extension-b",
         ] {
-            let configuration = network_configuration();
+            let configuration = network_configuration(None);
             assert!(!configuration.HTTPShouldSetCookies());
             assert!(configuration.HTTPCookieStorage().is_none());
             assert!(configuration.URLCredentialStorage().is_none());
             assert!(configuration.URLCache().is_none());
         }
+    }
+
+    #[test]
+    fn a_socket_goes_to_the_proxy_chosen_in_zephium() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (heard, hears) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 512];
+            let read = stream.read(&mut request).unwrap();
+            let _ = heard.send(String::from_utf8_lossy(&request[..read]).into_owned());
+        });
+        let proxy = zephium_core::proxy::from_settings("http", &format!("127.0.0.1:{port}"));
+        let session =
+            NSURLSession::sessionWithConfiguration(&network_configuration(proxy.as_ref()));
+        let url = NSURL::URLWithString(&NSString::from_str("wss://words.test/live")).unwrap();
+        let task = session.webSocketTaskWithURL(&url);
+        task.resume();
+        let request = hears.recv_timeout(std::time::Duration::from_secs(15));
+        task.cancel();
+        assert!(request.unwrap().starts_with("CONNECT words.test:443 "));
     }
 }

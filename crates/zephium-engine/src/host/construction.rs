@@ -3010,10 +3010,11 @@ impl EngineHost {
                 return None;
             }
             let auth_broker = Rc::downgrade(&http_auth);
+            let profile = partition.profile();
             if let Err(error) = security_policy.route_basic_authentication(move |uri, responder| {
                 if let (Some(broker), Some(challenge)) = (
                     auth_broker.upgrade(),
-                    super::http_auth::native_challenge(uri),
+                    super::http_auth::native_challenge(uri, profile),
                 ) {
                     broker.challenge(challenge, None, responder);
                 }

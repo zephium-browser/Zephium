@@ -9,6 +9,7 @@ pub mod diagnostics;
 mod door;
 pub mod keymap;
 pub mod login_item;
+mod network;
 #[cfg(windows)]
 mod private_windows;
 mod profile;

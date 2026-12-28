@@ -1886,6 +1886,10 @@ impl Host for Bridge {
         });
     }
 
+    fn proxy(&self) -> Option<zephium_core::proxy::ProxyServer> {
+        crate::network::for_profile(self.profile).ok().flatten()
+    }
+
     fn log(&self, extension: &str, level: LogLevel, message: &str) {
         // Extensions retry failing calls in loops; print each distinct line
         // once a minute with how often it repeated.
