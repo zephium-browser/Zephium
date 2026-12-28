@@ -6,6 +6,6 @@
   },
   "packageManager": "pnpm@11.17.0",
   "devDependencies": {
-    "acorn": "8.19.0"
+    "acorn": "8.19.2"
   }
 }

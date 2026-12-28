@@ -33,6 +33,8 @@ pub use platform::Veil;
 pub use platform::{EdgeSlide, FindFocus, MaterialCard, MaterialLayer};
 #[cfg(feature = "reveal")]
 pub use reveal::{Presented, Reveal};
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+pub use zephium_engine::erasure_check;
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub use zephium_engine::{
     check_extension_profile, page_reader::PageReadFailure, workflow::check_fixture,
@@ -255,6 +257,7 @@ pub struct Surface {
     engine: Arc<WebviewEngine>,
     stage: WindowId,
     item: ItemId,
+    pdf: Option<platform::PdfWatch>,
     native: platform::Host,
     placement: Option<Placement>,
     active: Option<Rect>,
@@ -275,6 +278,21 @@ enum Turn {
 }
 
 impl Surface {
+    pub fn pdf_input(&mut self, input: Option<&Arc<zephium_engine::PdfInput>>) {
+        match input {
+            None => self.pdf = None,
+            Some(input)
+                if self
+                    .pdf
+                    .as_ref()
+                    .is_none_or(|p| p.input.as_ptr() != Arc::as_ptr(input)) =>
+            {
+                self.pdf = self.native.watch_pdf(Arc::downgrade(input));
+            }
+            _ => {}
+        }
+    }
+
     /// Whether the page is seen somewhere within `at`.
     pub fn lies_under(&self, at: Rect) -> bool {
         let seen = self.laid().and_then(Placement::visible);
@@ -450,6 +468,7 @@ impl PageSurface for Surface {
     ) -> Result<Self> {
         let native = platform::Host::new(&engine, stage, item, window, cx)?;
         Ok(Self {
+            pdf: None,
             engine,
             stage,
             item,
@@ -803,4 +822,27 @@ mod tests {
         assert!(nowhere.viewport().is_err());
         Ok(())
     }
+}
+
+// Space scrolls the viewer. AppKit reserves private-use codes for arrows,
+// paging and function keys. Never record the characters themselves.
+fn document_edit(code: u32, shortcut: bool) -> bool {
+    if shortcut {
+        return matches!(code, 86 | 88 | 118 | 120);
+    }
+    matches!(code, 8 | 127 | 0xf728) || (code > 32 && !(0xf700..=0xf8ff).contains(&code))
+}
+
+#[test]
+fn documents_ignore_find_scroll_copy_and_shortcuts() {
+    for key in ['c', 'f', 'r', 'w', '+', '0'] {
+        assert!(!document_edit(key as u32, true));
+    }
+    for key in [9, 13, 27, 32, 0xf700, 0xf72d] {
+        assert!(!document_edit(key, false));
+    }
+    for key in ['é', 'あ', 'a', '\u{7f}'] {
+        assert!(document_edit(key as u32, false));
+    }
+    assert!(document_edit('v' as u32, true) && document_edit('X' as u32, true));
 }

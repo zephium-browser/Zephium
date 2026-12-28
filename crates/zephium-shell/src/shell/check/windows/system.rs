@@ -257,7 +257,7 @@ pub(super) fn iconic(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<bool>
 }
 
 #[cfg(windows)]
-fn native(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(isize, f64)> {
+pub(super) fn native(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(isize, f64)> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     handle.update(cx, |_, window, _| {
         let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(window)?.as_raw() else {

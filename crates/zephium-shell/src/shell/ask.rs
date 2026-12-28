@@ -99,6 +99,7 @@ pub struct Answered {
 }
 
 pub struct Asking {
+    pub(super) pdf: Option<tokio::sync::oneshot::Sender<bool>>,
     pub card: CardId,
     pub id: u64,
     pub site: String,
@@ -182,6 +183,7 @@ impl Shell {
             }
             self.stop_live(cx);
             self.asking.push(Asking {
+                pdf: None,
                 canvas_access,
                 remember: false,
                 card,
@@ -219,6 +221,9 @@ impl Shell {
     /// The open page whose question is shown: the one the person is in, or the
     /// other of two when only that one asks.
     pub(super) fn asked_page(&self) -> Option<CardId> {
+        if let Some(ask) = self.asking.iter().find(|a| a.pdf.is_some()) {
+            return Some(ask.card);
+        }
         let Some(front) = self.front_card() else {
             return self.asking.iter().find(|a| a.canvas_access).map(|a| a.card);
         };
@@ -258,6 +263,12 @@ impl Shell {
     }
 
     fn reply(&mut self, i: usize, answer: Answer, cx: &mut Context<Self>) {
+        if let Some(reply) = self.asking[i].pdf.take() {
+            self.asking.remove(i);
+            let _ = reply.send(matches!(answer, Answer::Proceed));
+            cx.notify();
+            return;
+        }
         let card = self.asking[i].card;
         let id = self.asking[i].id;
         let question = self.asking[i].question.clone();
@@ -375,7 +386,7 @@ impl Shell {
             .find(|s| s.0 == card)
             .map(|s| s.1)
             .or_else(|| {
-                a.canvas_access
+                (a.canvas_access || a.pdf.is_some())
                     .then(|| Bounds::new(point(px(0.), px(top)), area(px(cw), px(0.))))
             })?;
         let width = size::ask().min(
@@ -861,6 +872,11 @@ fn primary(q: &Question) -> (&'static str, Answer) {
         Question::Download { .. } => ("Save", Answer::Save),
         Question::Files { .. } => ("Choose…", Answer::Choose),
         Question::Dialog { leaving: true, .. } => ("Leave", Answer::Proceed),
+        Question::Dialog {
+            text,
+            confirm: true,
+            ..
+        } if text == zephium_host::cards::PRINT_QUESTION => ("Print…", Answer::Proceed),
         Question::Dialog { .. } => ("OK", Answer::Proceed),
         Question::Credentials { .. } => ("Sign in", Answer::Proceed),
         Question::Prompt { .. } => ("OK", Answer::Proceed),
@@ -903,6 +919,7 @@ impl Shell {
             self.question_serial += 1;
             self.stop_live(cx);
             self.outside.push_back((self.question_serial, request));
+            self.expire_outside(cx);
             cx.notify();
         }
     }
@@ -918,6 +935,10 @@ impl Shell {
         self.prune_outside();
         if self.outside.len() != before {
             cx.notify();
+        }
+        // The one who asked can give up at any time.
+        if !self.outside.is_empty() {
+            zephium_host::moments::look_again(std::time::Duration::from_secs(5));
         }
     }
 

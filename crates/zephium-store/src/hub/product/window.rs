@@ -4,6 +4,7 @@ use zephium_core::resources::{DocumentNode, NoteDocument, ResourceContent, Resou
 
 /// Window edits share the product transaction, revision and change feed.
 pub enum CanvasEdit {
+    Document(LocalPdf, (i32, i32), Option<CardId>),
     FileNote(ResourceId, String, bool),
     Planner(PlannerEdit),
     Drive(Drive),
@@ -497,6 +498,7 @@ impl Edit<'_> {
                 | CanvasEdit::Note { note: None, .. }
                 | CanvasEdit::DropText(..)
                 | CanvasEdit::Media { .. }
+                | CanvasEdit::Document(_, _, None)
         );
         let moved = match &edit {
             CanvasEdit::Intent(Intent::Move { cards, .. }) => {
@@ -758,7 +760,9 @@ impl Edit<'_> {
                 Ok(())
             }
             CanvasEdit::BrowseChild { parent, url, title } => {
-                found(db.prepare_cached("SELECT 1 FROM cards c JOIN pages p ON p.id=c.kind ->> '$.Page' WHERE c.id=?1 AND p.anonymous=0")?.exists([parent.to_string()])?)?;
+                // A document is never visited, so it stays anonymous; the engine
+                // reports only a person's click on one of its web links.
+                found(db.prepare_cached("SELECT 1 FROM cards c JOIN pages p ON p.id=c.kind ->> '$.Page' WHERE c.id=?1 AND (p.anonymous=0 OR p.local_pdf IS NOT NULL)")?.exists([parent.to_string()])?)?;
                 self.open(Open::Page { url, title }, Origin::Card(parent))?;
                 let Some(Change::Card(_, id)) = self.changes.first() else {
                     return Err(DbError::InvalidQuery);
@@ -983,6 +987,52 @@ impl Edit<'_> {
                 } else {
                     self.note(w, None, text, Some(bounds), Origin::Field)
                 }
+            }
+            CanvasEdit::Document(document, (x, y), replace) => {
+                let name = document
+                    .path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or(DbError::InvalidQuery)?;
+                require(document.path.is_absolute() && bounded(name, 4096))?;
+                let id = if let Some(id) = replace {
+                    require(canvas::card(db, w, id)?.is_some())?;
+                    id
+                } else {
+                    let (width, height) = canvas::PAGE;
+                    let bounds = Bounds {
+                        x: x.saturating_sub(i32::from(width) / 2),
+                        y: y.saturating_sub(i32::from(height) / 2),
+                        width,
+                        height,
+                    };
+                    self.open(
+                        Open::Batch(vec![(
+                            Open::Page {
+                                url: "about:blank".into(),
+                                title: name.into(),
+                            },
+                            Some(bounds),
+                        )]),
+                        Origin::External,
+                    )?;
+                    self.changes
+                        .iter()
+                        .find_map(|change| match change {
+                            Change::Card(_, id) => Some(*id),
+                            _ => None,
+                        })
+                        .ok_or(DbError::InvalidQuery)?
+                };
+                found(db.execute("UPDATE pages SET local_pdf=?2,title=?3 WHERE id=(SELECT kind ->> '$.Page' FROM cards WHERE id=?1) AND (local_pdf IS NOT NULL OR ?4)",params![id.to_string(),json(&document)?,name,replace.is_none()])?==1)?;
+                if replace.is_some() {
+                    db.execute(
+                        "UPDATE cards SET title=?2 WHERE id=?1",
+                        params![id.to_string(), name],
+                    )?;
+                    self.refresh(id)?;
+                }
+                Ok(())
             }
             CanvasEdit::Media {
                 name,

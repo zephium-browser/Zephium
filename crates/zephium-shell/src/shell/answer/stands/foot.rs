@@ -202,6 +202,7 @@ impl AnswerLayer {
                     source: *n,
                     icon: self.tuned(&source.icon, &on.sight.look),
                     site: source.site.clone(),
+                    page: on.doc.apart(*n),
                 },
                 took: took.clone(),
             });

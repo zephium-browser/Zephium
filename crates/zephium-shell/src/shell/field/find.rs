@@ -527,7 +527,13 @@ impl Shell {
             What::Page(url) | What::Site(url) => (Pick::Go(url), Sign::Page),
             What::Own(app) => (Pick::App(app), Sign::Page),
             What::Card(room, card) if Some(room) == self.workspace() => {
-                let kind = self.card(card).map(|c| card_sign(&c.kind));
+                let kind = self.card(card).map(|c| {
+                    if self.is_pdf(card) {
+                        Sign::Pdf
+                    } else {
+                        card_sign(&c.kind)
+                    }
+                });
                 (Pick::Card(card), kind.unwrap_or(Sign::File))
             }
             What::Card(room, card) => (Pick::Away(room, card), Sign::Page),
@@ -551,7 +557,11 @@ impl Shell {
             goes,
             row: Row {
                 pick,
-                lead: lead.unwrap_or_else(|| sign(bare)),
+                lead: if bare == Sign::Pdf {
+                    sign(bare)
+                } else {
+                    lead.unwrap_or_else(|| sign(bare))
+                },
                 name: found.name.into(),
                 detail: found.detail.into(),
                 tag: here.or(found.tag).map(Into::into),

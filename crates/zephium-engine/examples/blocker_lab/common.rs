@@ -574,7 +574,7 @@ impl Delivery {
                     format!("{:016x}", self.sequence),
                     fingerprint,
                     plan.css.as_ref(),
-                    plan.generic_index.as_ref() != "[]",
+                    plan.generic,
                     "",
                     plan.actions.as_ref()
                 ]);

@@ -417,6 +417,7 @@ impl Shell {
 
     /// Its picture, its name, how it is, and what is done with it most.
     fn line_of(&self, n: usize, e: &Extension, open: bool, cx: &Context<Self>) -> AnyElement {
+        let look = cx.look();
         let install = e.install;
         let turn = move |this: &mut Self, cx: &mut Context<Self>| {
             let open = this.everyday.added.open == Some(install);
@@ -426,6 +427,11 @@ impl Shell {
         };
         div()
             .id(("extension", n))
+            .role(gpui::Role::Button)
+            .aria_label(e.name.clone())
+            .aria_expanded(open)
+            .tab_index(0)
+            .focus_visible(|el| el.shadow(look.focus_shadow()))
             .flex()
             .items_center()
             .gap(space::s12())

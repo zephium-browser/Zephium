@@ -452,6 +452,22 @@ mod tests {
     }
 
     #[test]
+    fn rejects_encrypted_entries() {
+        let mut zip = zip_of(&[("manifest.json", b"{}")]);
+        // Set the encryption bit in both records of the entry.
+        let central = zip.windows(4).rposition(|w| w == b"PK\x01\x02").unwrap();
+        zip[central + 8] |= 1;
+        let local = zip.windows(4).position(|w| w == b"PK\x03\x04").unwrap();
+        zip[local + 6] |= 1;
+        let (_temp, dest, result) = extract_to_temp(&zip, &Limits::default());
+        assert!(
+            matches!(result, Err(ArchiveError::Encrypted(_))),
+            "{result:?}"
+        );
+        assert!(!dest.exists());
+    }
+
+    #[test]
     fn distrusts_declared_sizes() {
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
         let options =

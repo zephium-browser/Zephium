@@ -36,6 +36,9 @@ impl Sent {
     pub(super) fn expired(&self) -> bool {
         self.at.elapsed() >= WAIT
     }
+    pub(super) fn left(&self) -> Duration {
+        WAIT.saturating_sub(self.at.elapsed())
+    }
 }
 impl SignIns {
     pub fn new(profile: &Profile) -> Self {
@@ -115,6 +118,7 @@ impl CardPages {
             offer: None,
             finished: false,
         });
+        self.look_when_due();
     }
 
     // Finished can precede the queued presentation of a very small page.

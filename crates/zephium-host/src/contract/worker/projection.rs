@@ -110,6 +110,7 @@ impl Worker {
             app_views: Default::default(),
             visible: None,
             positions: Default::default(),
+            documents: Default::default(),
             addresses: Default::default(),
             files: Default::default(),
             pins: Default::default(),
@@ -245,6 +246,9 @@ impl Worker {
             CardKind::Page(id) => {
                 bindings.pages.insert(card);
                 if let Some(page) = metadata {
+                    if let Some(document) = page.document {
+                        Arc::make_mut(&mut v.documents).insert(card, Arc::new(document));
+                    }
                     if page.anonymous {
                         bindings.anonymous.insert(card);
                     }
@@ -253,11 +257,18 @@ impl Worker {
                     return Ok(true);
                 }
                 let View::Page {
-                    url, scroll, zoom, ..
+                    url,
+                    scroll,
+                    zoom,
+                    document,
+                    ..
                 } = self.service.read(scope, Query::Page(id)).await?
                 else {
                     return Err(Error::Missing);
                 };
+                if let Some(document) = document {
+                    Arc::make_mut(&mut v.documents).insert(card, Arc::new(document));
+                }
                 let position = (
                     id,
                     PagePosition {
@@ -537,6 +548,9 @@ impl Worker {
                         bindings.cards.remove(&id);
                         bindings.pages.remove(&id);
                         bindings.anonymous.remove(&id);
+                        if v.documents.contains_key(&id) {
+                            Arc::make_mut(&mut v.documents).remove(&id);
+                        }
                         if v.positions.contains_key(&id) {
                             Arc::make_mut(&mut v.positions).remove(&id);
                         }

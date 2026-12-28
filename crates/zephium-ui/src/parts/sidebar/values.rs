@@ -87,6 +87,8 @@ pub struct SidebarRow {
     pub described: bool,
     /// What it is, in a word, to tell two of the same name apart.
     pub kind: &'static str,
+    /// The address of the page it is, to tell apart two of one name and kind.
+    pub address: SharedString,
     pub lead: Lead,
     pub indicators: crate::parts::Indicators,
     /// A day, a count or a time.
@@ -115,6 +117,7 @@ impl SidebarRow {
             name: name.into(),
             described: false,
             kind: "",
+            address: SharedString::default(),
             lead,
             indicators: Default::default(),
             end: None,
@@ -333,20 +336,49 @@ impl DropAreas {
 }
 
 /// Names that tell siblings apart: the name, and its kind where two share it.
-pub(crate) fn names<'a>(rows: impl Iterator<Item = (&'a str, &'static str)>) -> Vec<SharedString> {
+/// Where the kind is shared too, the site, or the page's place on it.
+pub(crate) fn names<'a>(
+    rows: impl Iterator<Item = (&'a str, &'static str, &'a str)>,
+) -> Vec<SharedString> {
     let rows: Vec<_> = rows.collect();
     let mut seen: HashMap<&str, usize> = HashMap::new();
-    for (name, _) in &rows {
+    let mut twins: HashMap<(&str, &str), Vec<&str>> = HashMap::new();
+    for (name, kind, address) in &rows {
         *seen.entry(name).or_default() += 1;
+        twins.entry((name, kind)).or_default().push(place(address));
     }
-    let named = |&(name, kind): &(&str, &str)| {
-        if seen[name] == 1 || kind.is_empty() {
-            name.to_owned().into()
+    let site = |place: &'a str| place.split('/').next().unwrap_or(place);
+    let named = |&(name, kind, address): &(&'a str, &'static str, &'a str)| {
+        if seen[name] == 1 {
+            return name.to_owned().into();
+        }
+        let alike = &twins[&(name, kind)];
+        let from = place(address);
+        let apart = if alike.len() == 1 || from.is_empty() {
+            kind
+        } else if alike.iter().filter(|a| site(a) == site(from)).count() == 1 {
+            site(from)
+        } else if alike.iter().filter(|a| **a == from).count() == 1 {
+            from
         } else {
-            format!("{name}, {kind}").into()
+            kind
+        };
+        match apart {
+            "" => name.to_owned().into(),
+            apart => format!("{name}, {apart}").into(),
         }
     };
     rows.iter().map(named).collect()
+}
+
+/// An address as it may be said: without its scheme, and without what follows
+/// the path, which may be long, or theirs.
+fn place(address: &str) -> &str {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    rest.strip_prefix("www.")
+        .unwrap_or(rest)
+        .trim_end_matches('/')
 }
 
 /// A shortcut in the platform's words: "⌘\\" or "Ctrl \\".
@@ -367,11 +399,15 @@ mod tests {
     fn sibling_names_are_told_apart_only_where_they_collide() {
         let got = names(
             [
-                ("Lisbon", "page"),
-                ("Notes", "note"),
-                ("Notes", "page"),
-                ("Draft", "note"),
-                ("Draft", "note"),
+                ("Lisbon", "page", ""),
+                ("Notes", "note", ""),
+                ("Notes", "page", ""),
+                ("Draft", "note", ""),
+                ("Draft", "note", ""),
+                ("Map", "page", "https://www.coast.example/walks"),
+                ("Map", "page", "https://hills.example/walks"),
+                ("Log", "page", "https://coast.example/one?from=me"),
+                ("Log", "page", "https://coast.example/two"),
             ]
             .into_iter(),
         );
@@ -382,7 +418,11 @@ mod tests {
                 "Notes, note",
                 "Notes, page",
                 "Draft, note",
-                "Draft, note"
+                "Draft, note",
+                "Map, coast.example",
+                "Map, hills.example",
+                "Log, coast.example/one",
+                "Log, coast.example/two",
             ]
         );
     }

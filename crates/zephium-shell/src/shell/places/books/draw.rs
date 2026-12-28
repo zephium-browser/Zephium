@@ -162,6 +162,8 @@ impl Shell {
             .text_color(look.ink.primary)
             .child(content)
             .id("notes")
+            .role(gpui::Role::Region)
+            .aria_label("Notes")
             .key_context("Place")
             .track_focus(&keyboard)
             .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {

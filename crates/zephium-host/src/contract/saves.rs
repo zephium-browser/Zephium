@@ -399,7 +399,9 @@ impl Queue {
             }
             // Match open_card: an external launch starts anonymous. Only a
             // foreground request is permission to visit it in this profile.
-            if frame.canvas.bindings.anonymous.contains(&id) {
+            if !frame.canvas.documents.contains_key(&id)
+                && frame.canvas.bindings.anonymous.contains(&id)
+            {
                 let changed = *frame.canvas.bindings.cards.get(&id).ok_or(Error::Missing)?;
                 self.save_final(feeds, scope, Ask::Visit(id, changed))
                     .await?;

@@ -70,7 +70,7 @@ mod page_permissions;
     any(target_os = "macos", target_os = "windows")
 ))]
 pub(crate) mod page_reader;
-mod permits;
+pub(crate) mod permits;
 mod popup_sites;
 mod profiles;
 mod resources;
@@ -139,7 +139,7 @@ pub(crate) use dispatch::{
     best_effort_with, install, shutdown, try_with, try_with_close, try_with_profile_erasure,
 };
 #[cfg(windows)]
-pub(crate) use dispatch::{register_surface, surface_busy};
+pub(crate) use dispatch::{private_browser, register_surface, surface_busy};
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) use profiles::release_linux_erasure_obligations;
 #[cfg(target_os = "macos")]
@@ -155,6 +155,8 @@ use permits::{EventPermit, Sink};
 use profiles::ProfilePersistenceClass;
 pub(crate) use resources::NativeResourceLease;
 use resources::NativeResourceLedger;
+#[cfg(target_os = "macos")]
+pub(crate) use scriptlets::{prepare_private_scriptlets, remove_child};
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};

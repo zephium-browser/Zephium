@@ -37,7 +37,7 @@ impl Shell {
         if side && self.places.open == Some(Panel::Time) {
             self.calendar_side(width, w, cx)
         } else if self.places.hours.report {
-            self.render_spent(width, side, cx)
+            self.render_spent(width, side, w, cx)
         } else {
             self.render_calendar(width, side, w, cx)
         }
@@ -207,7 +207,13 @@ impl Shell {
             })
     }
 
-    fn render_spent(&mut self, width: Pixels, side: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_spent(
+        &mut self,
+        width: Pixels,
+        side: bool,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let keyboard = self.places.hands.time.focus(cx);
         let h = &self.places.hours;
         let wide = !side && !place::narrow(width);
@@ -284,18 +290,20 @@ impl Shell {
             div()
                 .flex()
                 .gap(space::s32())
-                .child(self.chart(cx).flex_1())
+                .child(self.chart(w, cx).flex_1())
                 .child(self.breakdown(cx).flex_1())
                 .into_any_element()
         } else {
             stack()
                 .gap(space::s24())
-                .child(self.chart(cx))
+                .child(self.chart(w, cx))
                 .child(self.breakdown(cx))
                 .into_any_element()
         };
         div()
             .id("time")
+            .role(gpui::Role::Region)
+            .aria_label("Time")
             .key_context("Place")
             .track_focus(&keyboard)
             .track_scroll(&self.places.hands.time.scroll)
@@ -362,7 +370,7 @@ fn insight(data: &Overview, values: &[i64], total: i64) -> Option<String> {
         .then(|| "Most of this time was before noon.".into())
 }
 impl Shell {
-    fn chart(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn chart(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let look = cx.look();
         let h = &self.places.hours;
         let values: Vec<_> = h
@@ -393,7 +401,43 @@ impl Shell {
             )
         };
         let height = space::s32() * 3.;
-        let mut bars = div().flex().relative().h(height).w_full().items_end();
+        let held = h
+            .bars
+            .get_or_init(|| cx.focus_handle().tab_index(0).tab_stop(true))
+            .clone();
+        let mut bars = div()
+            .id("hours-bars")
+            .role(gpui::Role::ListBox)
+            .aria_label(if h.week {
+                "Time by day, left and right to choose"
+            } else {
+                "Time by hour, left and right to choose"
+            })
+            .track_focus(&held)
+            .rounded(radius::row())
+            .focus_visible(|e| e.shadow(look.focus_shadow()))
+            .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
+                let (first, last) = (start as u32, (end as u32).saturating_sub(1));
+                let h = &s.places.hours;
+                let next = match e.keystroke.key.as_str() {
+                    "left" => Some(h.selected.map_or(last, |i| i.saturating_sub(1).max(first))),
+                    "right" => Some(h.selected.map_or(first, |i| (i + 1).min(last))),
+                    "home" => Some(first),
+                    "end" => Some(last),
+                    "enter" | "space" => h.selected.filter(|_| h.pinned != h.selected),
+                    "escape" if h.selected.is_some() || h.pinned.is_some() => None,
+                    _ => return,
+                };
+                s.places.hours.pinned = next;
+                s.choose_hour(next, cx);
+                w.prevent_default();
+                cx.stop_propagation();
+            }))
+            .flex()
+            .relative()
+            .h(height)
+            .w_full()
+            .items_end();
         let mut labels = div()
             .flex()
             .w_full()
@@ -433,33 +477,12 @@ impl Shell {
             bars = bars.child(
                 div()
                     .id(("hour", i))
-                    .role(gpui::Role::Button)
+                    .role(gpui::Role::ListBoxOption)
                     .aria_label(says)
                     .aria_selected(selected)
-                    .tab_index(0)
-                    .focus_visible(|e| e.bg(look.fill.quiet))
-                    .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
-                        let next = match e.keystroke.key.as_str() {
-                            "left" => Some(
-                                s.places
-                                    .hours
-                                    .selected
-                                    .unwrap_or(at)
-                                    .saturating_sub(1)
-                                    .max(start as u32),
-                            ),
-                            "right" => Some(
-                                (s.places.hours.selected.unwrap_or(at) + 1).min((end - 1) as u32),
-                            ),
-                            "enter" | "space" => (s.places.hours.pinned != Some(at)).then_some(at),
-                            "escape" => None,
-                            _ => return,
-                        };
-                        s.places.hours.pinned = next;
-                        s.choose_hour(next, cx);
-                        w.prevent_default();
-                        cx.stop_propagation();
-                    }))
+                    .when(selected && held.is_focused(window), |el| {
+                        el.aria_active_descendant()
+                    })
                     .cursor_pointer()
                     .h_full()
                     .flex_1()
@@ -598,6 +621,8 @@ impl Shell {
                         .when(sites && h.site.is_none(), |el| {
                             el.role(gpui::Role::Button)
                                 .aria_label(format!("{name}, {}", duration(ms)))
+                                .tab_index(0)
+                                .focus_visible(|el| el.shadow(look.focus_shadow()))
                                 .cursor_pointer()
                                 .hover(|el| el.bg(look.fill.quiet))
                                 .on_click(cx.listener(move |s, _, _, cx| {

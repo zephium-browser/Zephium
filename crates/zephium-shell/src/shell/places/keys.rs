@@ -343,9 +343,9 @@ pub(in crate::shell) fn wire(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stat
         s.new_note(String::new());
     }))
     .on_action(cx.listener(|s, _: &AskField, w, cx| s.ask_in_field(w, cx)))
-    .on_action(cx.listener(|s, _: &HardReload, _, _| {
+    .on_action(cx.listener(|s, _: &HardReload, w, cx| {
         if let Some(id) = s.open_page_id() {
-            s.pages.borrow_mut().hard_reload(id);
+            s.reload_page(id, true, w, cx);
         }
     }))
     .on_action(cx.listener(|s, _: &Inspector, _, _| {

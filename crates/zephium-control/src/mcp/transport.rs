@@ -177,7 +177,7 @@ mod tests {
     use super::*;
     use futures_util::FutureExt;
     use rmcp::ErrorData;
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     #[tokio::test(start_paused = true)]
     async fn unread_stdout_holds_all_eight_slots_until_writer_timeout() {
@@ -209,5 +209,33 @@ mod tests {
             assert!(writer.await.unwrap().is_err());
         }
         assert!(io.receive().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn an_oversized_line_is_refused_and_never_delivered() {
+        let (mut peer, input) = tokio::io::duplex(4096);
+        let (output, answers) = tokio::io::duplex(4096);
+        let mut io = Stdio::new(input, output);
+        let writing = tokio::spawn(async move {
+            peer.write_all(br#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":""#)
+                .await
+                .unwrap();
+            peer.write_all(&vec![b'x'; REQUEST_BYTES]).await.unwrap();
+            peer.write_all(b"\"}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n")
+                .await
+                .unwrap();
+            peer
+        });
+        let Some(JsonRpcMessage::Request(next)) = io.receive().await else {
+            panic!("expected the request after the oversized one");
+        };
+        assert_eq!(next.id, RequestId::Number(2));
+        let mut refusal = String::new();
+        BufReader::new(answers)
+            .read_line(&mut refusal)
+            .await
+            .unwrap();
+        assert!(refusal.contains(r#""id":1"#) && refusal.contains("-32600"));
+        writing.await.unwrap();
     }
 }

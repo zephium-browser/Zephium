@@ -59,10 +59,25 @@ struct Wait {
     timeout: Option<crate::platform::imp::ContentPolicyTimeout>,
 }
 
+pub(crate) fn prepare_private_scriptlets(
+    data: &Path,
+    bound: Duration,
+) -> std::io::Result<(PathBuf, bool)> {
+    use std::os::unix::fs::DirBuilderExt;
+    let root = crate::erasure::canonical_owned_root(&data.join("private-scriptlets"))?;
+    let current = root.join(ProfileId::generate().to_string());
+    std::fs::DirBuilder::new().mode(0o700).create(&current)?;
+    let keep = current.clone();
+    let (send, receive) = std::sync::mpsc::channel();
+    let sweep = std::thread::Builder::new().spawn(move || {
+        let _ = send.send(empty(&root, Some(&keep)));
+    });
+    let pending = sweep.is_err() || receive.recv_timeout(bound) != Ok(true);
+    Ok((current, pending))
+}
+
 impl Scriptlets {
     pub(super) fn new(root: PathBuf, private_root: PathBuf) -> Self {
-        // Private packages hold paused sites; a crash may have left some.
-        empty(&private_root);
         Self {
             root,
             private_root,
@@ -115,19 +130,19 @@ impl Scriptlets {
         if self.private.remove(&profile).is_some() {
             self.packages.remove(&profile);
         }
-        let _ = std::fs::remove_dir_all(self.private_dir(profile));
+        let _ = remove_child(&self.private_dir(profile));
     }
 
     /// Every private session ends with the engine.
-    pub(super) fn end_private(&mut self) {
+    pub(super) fn end_private(&mut self) -> bool {
         let profiles: Vec<ProfileId> = self.private.keys().copied().collect();
         for profile in profiles {
             self.forget(profile);
         }
-        empty(&self.private_root);
+        empty(&self.private_root, None)
     }
 
-    fn private_dir(&self, profile: ProfileId) -> PathBuf {
+    pub(super) fn private_dir(&self, profile: ProfileId) -> PathBuf {
         self.private_root.join(hex(&profile.bytes()))
     }
 
@@ -140,10 +155,7 @@ impl Scriptlets {
         };
         // A package left with other contents, by a crash or a hand, is
         // written again rather than trusted for its name.
-        if dir.is_dir()
-            && !PageScript::holds(&dir, program)
-            && std::fs::remove_dir_all(&dir).is_err()
-        {
+        if dir.is_dir() && !PageScript::holds(&dir, program) && remove_child(&dir).is_err() {
             eprintln!("content blocker: cannot replace a damaged scriptlet package");
             self.packages.remove(&profile);
             return None;
@@ -180,6 +192,9 @@ impl Scriptlets {
             .flatten()
         {
             let path = entry.path();
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) || !package_key(&path) {
+                continue;
+            }
             prune(&path, &keep);
             let _ = std::fs::remove_dir(&path);
         }
@@ -190,15 +205,76 @@ fn prune(dir: &Path, keep: &HashSet<PathBuf>) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
         if !keep.contains(&path) {
-            let _ = std::fs::remove_dir_all(&path);
+            let _ = remove_child(&path);
         }
     }
 }
 
-fn empty(dir: &Path) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let _ = std::fs::remove_dir_all(entry.path());
+fn package_key(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|s| {
+        s.len() == 32
+            && s.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
+}
+
+// Anchor the single child name to a direct parent. In particular, a replaced
+// packages directory must never redirect a profile close into another store.
+pub(crate) fn remove_child(path: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    unsafe extern "C" {
+        fn removefileat(
+            fd: libc::c_int,
+            path: *const libc::c_char,
+            state: *mut libc::c_void,
+            flags: u32,
+        ) -> libc::c_int;
     }
+    let invalid = || Error::other("invalid scriptlet directory");
+    let parent = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
+        .open(path.parent().ok_or_else(invalid)?)?;
+    let name = std::ffi::CString::new(path.file_name().ok_or_else(invalid)?.as_encoded_bytes())?;
+    if !std::fs::symlink_metadata(path)?.is_dir() {
+        return Err(invalid());
+    }
+    // SAFETY: the directory and single terminated name are live for this
+    // synchronous call. REMOVEFILE_RECURSIVE alone does not cross mounts.
+    if unsafe { removefileat(parent.as_raw_fd(), name.as_ptr(), std::ptr::null_mut(), 1) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        _ => Err(invalid()),
+    }
+}
+
+fn empty(dir: &Path, keep: Option<&Path>) -> bool {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+    };
+    let mut clean = true;
+    for (index, entry) in entries.enumerate() {
+        if index >= 1024 {
+            return false;
+        }
+        clean &= entry.is_ok_and(|entry| {
+            let path = entry.path();
+            if Some(path.as_path()) == keep {
+                return true;
+            }
+            let launch = keep.is_some()
+                && entry.file_name().to_str().is_some_and(|name| {
+                    ProfileId::parse(name).is_some_and(|id| id.to_string() == name)
+                });
+            (launch || package_key(&path)) && remove_child(&path).is_ok()
+        });
+    }
+    clean
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -371,7 +447,7 @@ mod tests {
     use super::*;
 
     fn scriptlets() -> (tempfile::TempDir, Scriptlets) {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let (root, private) = (temp.path().join("shared"), temp.path().join("private"));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&private).unwrap();
@@ -487,18 +563,61 @@ mod tests {
         assert!(files(&temp.path().join("private")).is_empty());
 
         scriptlets.package(private, true, &program).unwrap();
-        scriptlets.end_private();
+        assert!(scriptlets.end_private());
         assert!(files(&temp.path().join("private")).is_empty());
+    }
+
+    #[test]
+    fn redirected_parent_and_unrecognised_siblings_are_left_alone() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let (old, _) = prepare_private_scriptlets(temp.path(), READY_WITHIN).unwrap();
+        let other = old.with_file_name("other");
+        let key = hex(&ProfileId::generate().bytes());
+        std::fs::create_dir_all(other.join(&key)).unwrap();
+        let sentinel = other.join(&key).join("keep");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        symlink(&other, old.join("packages")).unwrap();
+        assert!(remove_child(&old.join("packages").join(&key)).is_err());
+        symlink(
+            &other,
+            old.with_file_name(ProfileId::generate().to_string()),
+        )
+        .unwrap();
+        let (_, pending) = prepare_private_scriptlets(temp.path(), READY_WITHIN).unwrap();
+        assert!(pending && sentinel.exists());
+    }
+
+    #[test]
+    fn blocked_private_cleanup_is_reported_and_tried_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let (old, _) = prepare_private_scriptlets(temp.path(), READY_WITHIN).unwrap();
+        let blocked = old
+            .parent()
+            .unwrap()
+            .join(ProfileId::generate().to_string());
+        std::fs::write(&blocked, b"unrecognised").unwrap();
+        let (fresh, pending) = prepare_private_scriptlets(temp.path(), READY_WITHIN).unwrap();
+        assert!(pending && blocked.exists());
+        assert_ne!(fresh, old);
+        std::fs::remove_file(&blocked).unwrap();
+        std::fs::create_dir(&blocked).unwrap();
+        let (_, pending) = prepare_private_scriptlets(temp.path(), READY_WITHIN).unwrap();
+        assert!(!pending && !blocked.exists());
     }
 
     #[test]
     fn leftover_private_packages_go_at_start() {
         let temp = tempfile::tempdir().unwrap();
-        let (root, private) = (temp.path().join("shared"), temp.path().join("private"));
-        std::fs::create_dir_all(private.join("profile/package")).unwrap();
-        std::fs::write(private.join("profile/package/program.js"), "x").unwrap();
-        std::fs::create_dir_all(&root).unwrap();
-        let _scriptlets = Scriptlets::new(root, private.clone());
+        let private = temp.path().join("private-scriptlets");
+        let package = private
+            .join(hex(&ProfileId::generate().bytes()))
+            .join("package");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("program.js"), "x").unwrap();
+        let (current, pending) = prepare_private_scriptlets(temp.path(), READY_WITHIN).unwrap();
+        assert!(!pending);
+        assert!(current.is_dir());
         assert!(files(&private).is_empty());
     }
 }

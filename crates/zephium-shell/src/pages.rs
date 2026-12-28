@@ -320,6 +320,7 @@ impl Surfaces {
         }
     }
     pub fn hard_reload(&mut self, id: CardId) {
+        self.requested.remove(&id);
         if let Some(m) = &self.main {
             m.borrow_mut().hard_reload(id)
         }
@@ -767,6 +768,9 @@ impl Surfaces {
             if keep(id) {
                 return true;
             }
+            if let Some(main) = &self.main {
+                main.borrow_mut().cancel_document(*id);
+            }
             if let Some((stage, _)) = self.surfaces.remove(id)
                 && let Some(main) = &self.main
             {
@@ -902,6 +906,7 @@ impl Surfaces {
         #[cfg(target_os = "macos")]
         surface.drawn_by(window.current_view());
         // Open, a pinch zooms the page. On the canvas it zooms the canvas.
+        surface.pdf_input(main.core.pdf_input(id));
         surface.pinch_zooms(live.foot);
         let placed = surface.place(placement, window).and_then(|_| {
             if main.covered {

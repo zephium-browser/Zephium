@@ -218,6 +218,7 @@ impl ProductStore {
             tx.commit().map_err(error)?;
             drop(backup);
         }
+        filesystem::opened(&db);
         Ok(Self {
             #[cfg(feature = "measure")]
             write_timing: None,
@@ -282,12 +283,13 @@ fn read(
             Query::Snapshot => canvas::snapshot(db, scope, today).map(Box::new).map(View::Snapshot),
             Query::FindWorkspaces(q) => canvas::find(db, &q).map(View::Workspaces),
             Query::Page(id) => db.query_row(
-                "SELECT url,title,zoom,scroll FROM pages WHERE id=?1",
+                "SELECT url,title,zoom,scroll,local_pdf FROM pages WHERE id=?1",
                 [id.to_string()],
                 |r| {
                     let url: String = r.get(0)?;
                     require(valid_page(&url))?;
                     Ok(View::Page {
+                        document:r.get::<_,Option<String>>(4)?.as_deref().map(decode).transpose()?,
                         url,
                         title: r.get(1)?,
                         zoom: r.get(2)?,

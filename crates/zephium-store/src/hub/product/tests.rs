@@ -7,6 +7,9 @@ use zephium_core::{
 };
 
 fn before_time(db: &Connection) {
+    db.execute_batch("ALTER TABLE pages DROP COLUMN local_pdf; PRAGMA user_version=71;")
+        .unwrap();
+    crate::migrations::verify_product(db).unwrap();
     db.execute_batch(
         "DROP TRIGGER end_question; DROP TABLE outside_questions; PRAGMA user_version=70;",
     )

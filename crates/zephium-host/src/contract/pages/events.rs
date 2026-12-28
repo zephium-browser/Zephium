@@ -119,6 +119,13 @@ impl MainThread {
                 }
             }
             TitleChanged { id, title } => {
+                if self
+                    .page_of(id)
+                    .and_then(|card| self.pages.get(&card))
+                    .is_some_and(|p| p.document.is_some())
+                {
+                    return out;
+                }
                 if let Some(page) = self.page_of(id) {
                     if !self.core.anonymous(page) {
                         self.title(page, title);
@@ -185,7 +192,9 @@ impl MainThread {
                     }
                 }
                 if !loading && let Some(card) = self.page_of(id) {
-                    if !self.core.own(card) {
+                    #[cfg(target_os = "macos")]
+                    self.look_for_nothing(card);
+                    if !self.core.own(card) && self.document(card).is_none() {
                         let _ = self.engine.discover_favicon(id);
                     }
                     // A document has no title, and would keep that of the
@@ -447,6 +456,9 @@ impl MainThread {
                 {
                     let state = Arc::make_mut(&mut p.state);
                     state.failed = true;
+                    if p.document.is_some() && p.presented.is_none() {
+                        state.document_error = Some(crate::documents::Problem::Invalid);
+                    }
                     if std::mem::take(&mut state.fills_screen) {
                         let _ = self.engine.exit_fullscreen(id);
                     }
@@ -586,6 +598,7 @@ impl PageState {
             url: self.url.clone(),
             gone: true,
             failed,
+            document_error: self.document_error.filter(|_| failed),
             failure: if failed { self.failure } else { None },
             refused: if failed { self.refused.clone() } else { None },
             ..Self::default()

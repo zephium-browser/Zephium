@@ -89,6 +89,7 @@ pub struct Clips {
     seen: RefCell<Seen>,
     /// A private window was in front then.
     private: Cell<Option<Instant>>,
+    private_panel: Cell<bool>,
     last: Cell<Option<(u64, Instant)>>,
     watches: RefCell<Option<Task<()>>>,
 }
@@ -125,6 +126,7 @@ impl Clips {
             hands,
             seen: RefCell::new(seen),
             private: Cell::new(None),
+            private_panel: Cell::new(false),
             last: Cell::new(None),
             watches: RefCell::new(None),
         })
@@ -183,6 +185,12 @@ impl Clips {
         self.private.set(Some(cx.background_executor().now()));
     }
 
+    pub(crate) fn private_panel(&self, open: bool, cx: &App) {
+        self.private_panel.set(open);
+        self.private_window(cx);
+        self.last.set(None);
+    }
+
     /// Looks at the count as long as it is on, and only at the count.
     fn watch(self: &Rc<Self>, cx: &mut App) {
         if self.stand() != Stand::On {
@@ -220,7 +228,7 @@ impl Clips {
         let count = self.board.count();
         let front = (self.hands.in_front)();
         let ours = (self.front)(cx);
-        if ours.private {
+        if ours.private || self.private_panel.get() {
             self.private.set(Some(now));
         }
         let seen = self.seen.replace(Seen {
@@ -252,7 +260,7 @@ impl Clips {
         let page = ours.page.filter(|_| ours.ours);
         let (history, board) = (self.history.clone(), self.board.clone());
         let read = cx.background_spawn(async move {
-            let new = read(&board, app, page)?;
+            let new = read(&board, count, app, page)?;
             history.keep(new)
         });
         let this = Rc::downgrade(self);
@@ -374,7 +382,11 @@ impl Clips {
     /// Words Zephium itself was asked to copy.
     pub fn copy(self: &Rc<Self>, words: String, cx: &App) -> Task<bool> {
         let (history, board) = (self.history.clone(), self.board.clone());
+        let private = self.private_panel.get() || (self.front)(cx).private;
         let put = cx.background_spawn(async move {
+            if private {
+                return (board.put(&[board::Content::Text(words)], &[], true), None);
+            }
             let concealed = kind_of(&words) == Kind::Secret;
             let content = board::Content::Text(words.clone());
             let count = board.put(&[content], &[], concealed);
@@ -402,6 +414,7 @@ impl Clips {
     /// line each.
     pub fn take(self: &Rc<Self>, ids: Vec<u64>, plain: bool, cx: &App) -> Task<bool> {
         let (history, board) = (self.history.clone(), self.board.clone());
+        let private = self.private_panel.get();
         let put = cx.background_spawn(async move {
             let all: Option<Vec<_>> = ids.into_iter().map(|id| history.whole(id)).collect();
             let all = all?;
@@ -410,7 +423,7 @@ impl Clips {
                 matches!(content, Content::Text(text) if kind_of(text) == Kind::Secret)
             });
             let (contents, dress) = together(all, plain)?;
-            board.put(&contents, &dress, concealed)
+            board.put(&contents, &dress, private || concealed)
         });
         let this = self.clone();
         cx.spawn(async move |_| {
@@ -453,10 +466,18 @@ fn leave_out(history: &History) {
 
 fn read(
     clipboard: &Clipboard,
+    expected: i64,
     app: Option<(String, String)>,
     page: Option<(String, String)>,
 ) -> Option<New> {
+    // A private copy may have replaced the item since the foreground check.
+    if clipboard.count() != expected {
+        return None;
+    }
     let copied = clipboard.read().ok()?;
+    if clipboard.count() != expected {
+        return None;
+    }
     let app = match copied.app {
         Some(id) if app.as_ref().is_none_or(|(own, _)| *own != id) => {
             let name = board::named(&id);
@@ -613,6 +634,15 @@ mod tests {
         rest(cx);
         assert_eq!(heads(&clips, cx).await, ["kept"]);
         rest(cx);
+        let old = board.count();
+        cx.update(|cx| clips.private_panel(true, cx));
+        rest(cx);
+        copy(&board, "panel selection", cx);
+        assert!(read(&board, old, None, None).is_none());
+        assert!(cx.update(|cx| clips.copy("panel answer".into(), cx)).await);
+        cx.update(|cx| clips.private_panel(false, cx));
+        rest(cx);
+        assert_eq!(heads(&clips, cx).await, ["kept"]);
         // It came and went between two looks.
         cx.update(|cx| clips.private_window(cx));
         copy(&board, "between", cx);

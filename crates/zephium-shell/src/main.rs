@@ -160,6 +160,29 @@ fn main() -> Result<()> {
         }
         println!("PASS previous session closed");
     }
+    // The instance owns the profile now. No window or page may precede
+    // recovery, including the opening frame of a temporary launch.
+    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    if checking && std::env::var("ZEPHIUM_CHECK_PART").as_deref() == Ok("erase") {
+        anyhow::ensure!(check && zephium_page_surface::erasure_check::arm());
+    }
+    let storage = zephium_host::cards::EngineStorage::prepare(root.join("web-content"))
+        .map_err(|_| anyhow::anyhow!("Could not secure private storage"))?;
+    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    if checking
+        && check
+        && let Ok(old) = std::env::var("ZEPHIUM_CHECK_LEFTOVER")
+    {
+        let id = zephium_core::ids::ProfileId::parse(&old)
+            .ok_or_else(|| anyhow::anyhow!("invalid check generation"))?;
+        let previous = storage.private_root().with_file_name(id.to_string());
+        anyhow::ensure!(previous != storage.private_root());
+        if previous.try_exists()? {
+            println!("PASS leftover retained before first window");
+        } else {
+            println!("PASS leftover erased before first window");
+        }
+    }
     let update_root = (!temporary && !cfg!(debug_assertions) && bundled()).then(|| root.clone());
     let clipboard = windows::Kept::of(
         update_root.clone().filter(|_| zephium_system::signed()),
@@ -236,6 +259,7 @@ fn main() -> Result<()> {
         product.launching = !interrupted;
         product.restore = first.as_ref().map(|v| v.front);
         Ok::<_, anyhow::Error>(Startup {
+            storage,
             saved,
             requests,
             updates,
@@ -405,6 +429,7 @@ impl Render for Opening {
 }
 
 struct Startup {
+    storage: zephium_host::cards::EngineStorage,
     saved: Vec<SavedWindow>,
     requests: async_channel::Receiver<Request>,
     updates: Option<zephium_host::updates::Session>,
@@ -546,11 +571,13 @@ impl App {
             });
             let close = desktop.clone();
             window.on_window_should_close(cx, move |_window, cx| {
-                #[cfg(target_os = "macos")]
-                zephium_host::extensions::extension_window(_window, false);
-                close.request_close(id, cx);
-                #[cfg(target_os = "macos")]
-                host::platform::hide_on_close(_window);
+                if close.request_close(id, cx) {
+                    #[cfg(target_os = "macos")]
+                    {
+                        zephium_host::extensions::extension_window(_window, false);
+                        host::platform::hide_on_close(_window);
+                    }
+                }
                 false
             });
             let bounds = cx
@@ -734,11 +761,15 @@ impl App {
             Event::Expire => {
                 self.shell.update(cx, |s, cx| s.expire_outside(cx));
                 self.host.borrow_mut().core.expire();
+                self.host.borrow_mut().rest_documents(false);
                 return;
             }
             Event::Pressure(level) => {
                 self.host.borrow_mut().save_positions();
                 self.host.borrow_mut().core.pressure(level);
+                if level != zephium_core::ports::engine::MemoryPressure::Normal {
+                    self.host.borrow_mut().rest_documents(true);
+                }
                 return;
             }
             Event::Downloads(_, update) => {

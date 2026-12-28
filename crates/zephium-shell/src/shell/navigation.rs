@@ -195,11 +195,14 @@ impl Shell {
                 !ids.contains(id)
                     && !self.navigation.closing.contains(id)
                     && self.store.state.canvas.bindings.pages.contains(id)
-                    && !self.store.state.canvas.bindings.anonymous.contains(id)
+                    && (self.local_pdf(*id)
+                        || !self.store.state.canvas.bindings.anonymous.contains(id))
             })
             .or_else(|| {
                 self.ordered_pages().find(|id| {
-                    !ids.contains(id) && !self.store.state.canvas.bindings.anonymous.contains(id)
+                    !ids.contains(id)
+                        && (self.local_pdf(*id)
+                            || !self.store.state.canvas.bindings.anonymous.contains(id))
                 })
             })
     }

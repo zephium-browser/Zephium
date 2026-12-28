@@ -1,7 +1,10 @@
 use super::*;
-use crate::cards::{
-    outside::{handed, Outside},
-    runs::{Key, Request, RunAsk, Selection},
+use crate::{
+    cards::{
+        outside::{handed, Outside},
+        runs::{Key, Request, RunAsk, Selection},
+    },
+    moments,
 };
 use std::collections::HashSet;
 use zephium_core::work::context::MAX_CONTEXT_ITEMS;
@@ -18,20 +21,19 @@ impl Schedules {
     pub(super) async fn assignments(&self, outside: Option<Outside>) {
         let mut stop = self.jobs.stopping.subscribe();
         let mut changes = self.service.subscribe();
-        use tokio::time::Instant;
-        let mut deadline = Some(Instant::now());
+        let mut deadline = Some(0);
         loop {
             tokio::select! {
                 biased;
                 _=stop.wait_for(|b|*b)=>break,
-                _=tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)),if deadline.is_some()=>{},
+                _=moments::until(deadline.unwrap_or_default()),if deadline.is_some()=>{},
                 event=changes.recv()=>match event{
                     Ok(op) if !op.changes.iter().any(|c|matches!(c,Change::Task(_)|Change::Space(_)|Change::Workflow(_)))=>continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed)=>break,
                     _=>{}
                 }
             }
-            deadline = Some(Instant::now() + Duration::from_secs(2));
+            deadline = Some(moments::now_ms() + 2000);
             if !self.ready.load(Ordering::Acquire) {
                 continue;
             }
@@ -43,7 +45,7 @@ impl Schedules {
                     if self.reclaim(&row, outside.as_ref()).await
                         && self.service.stopped(row.run).await.is_ok()
                     {
-                        deadline = Some(Instant::now());
+                        deadline = Some(0);
                     }
                 }
                 continue;
@@ -68,14 +70,7 @@ impl Schedules {
                     }
                 }
             } else {
-                deadline = queue.wake_ms.map(|t| {
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as i64;
-                    Instant::now()
-                        + Duration::from_millis(t.saturating_sub(now).clamp(100, 30000) as u64)
-                });
+                deadline = queue.wake_ms.map(|t| t.max(moments::now_ms() + 100));
             }
         }
     }

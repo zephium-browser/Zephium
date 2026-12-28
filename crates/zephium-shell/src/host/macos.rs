@@ -102,7 +102,11 @@ pub fn defer_quit(tx: async_channel::Sender<()>) -> anyhow::Result<()> {
                 let outside = asked_by_event();
                 DEFERRED.set(outside);
                 let views = zephium_host::cards::ViewConstruction::current();
-                let _ = views.accept_quit(|| tx.try_send(()));
+                if zephium_host::documents::PdfInput::any_edited() {
+                    let _ = tx.try_send(());
+                } else {
+                    let _ = views.accept_quit(|| tx.try_send(()));
+                }
                 if outside {
                     2 // NSTerminateLater
                 } else {
@@ -153,6 +157,17 @@ fn asked_by_event() -> bool {
             }
         }
         event.is_some()
+    }
+}
+
+pub fn cancel_quit() {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    if DEFERRED.replace(false) {
+        // SAFETY: main-thread reply to the outstanding NSTerminateLater.
+        unsafe {
+            let app: &AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let _: () = msg_send![app,replyToApplicationShouldTerminate:false];
+        }
     }
 }
 

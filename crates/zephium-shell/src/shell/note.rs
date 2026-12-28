@@ -202,13 +202,27 @@ impl NoteView {
             .update(cx, |s, cx| s.insert(words.to_owned(), window, cx));
     }
 
-    /// Continues the text with what was typed while the note was only selected.
+    #[cfg(test)]
     pub fn write(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        use super::typing::Lands;
+        match self.writing(window, cx) {
+            Lands::Line(line) => line.update(cx, |s, cx| s.insert(text, window, cx)),
+            Lands::Lines(body) => body.update(cx, |s, cx| s.insert(text, window, cx)),
+        }
+    }
+
+    /// Where what is typed while the note was only selected goes on.
+    pub(super) fn writing(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> super::typing::Lands {
+        use super::typing::Lands;
         self.focus(window, cx);
         let head = self.head.clone();
         match head.filter(|h| h.read(cx).focus_handle(cx).is_focused(window)) {
-            Some(head) => head.update(cx, |s, cx| s.insert(text, window, cx)),
-            None => self.state.update(cx, |s, cx| s.insert(text, window, cx)),
+            Some(head) => Lands::Line(head),
+            None => Lands::Lines(self.state.clone()),
         }
     }
 }

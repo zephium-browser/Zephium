@@ -388,6 +388,7 @@ impl Shell {
         // itself again.
         let lead = match run.filter(|run| *run != RunState::Done) {
             Some(run) => creature::leads(run),
+            None if face.is_some_and(|f| f.pdf) => Lead::Sign(Sign::Pdf),
             None => board
                 .icon(id, site.as_deref())
                 .map_or(Lead::Sign(card_sign(&card.kind)), Lead::Picture),
@@ -399,6 +400,9 @@ impl Shell {
         };
         let mut row = SidebarRow::new(card_key(id), name, lead);
         row.described = described;
+        if let Some(address) = self.store.address(id) {
+            row.address = address.to_owned().into();
+        }
         row.indicators = super::capture::signs(self.page_devices(id));
         if let Some(page) = self.page_state(id).filter(|p| p.audible) {
             let sign = if page.muted {
@@ -546,6 +550,30 @@ impl Shell {
     }
 
     /// One piece of an agent's work: how it stands, and the way to it.
+    /// When it ended, where only that tells it from another run that reads
+    /// the same.
+    pub(super) fn twin_when(&self, task: &TaskRow) -> SharedString {
+        fn line(task: &TaskRow) -> Option<&SharedString> {
+            task.outcome.as_ref().map(|o| &o.line)
+        }
+        let when = |task: &TaskRow| task.outcome.as_ref().and_then(|o| o.when.clone());
+        let Some(own) = when(task) else {
+            return SharedString::default();
+        };
+        let twin = self.places.tasks.tasks.iter().any(|other| {
+            other.run
+                && other.id != task.id
+                && other.title == task.title
+                && other.detail == task.detail
+                && line(other) == line(task)
+                && when(other).as_ref() != Some(&own)
+        });
+        match twin {
+            true => own,
+            false => SharedString::default(),
+        }
+    }
+
     pub(super) fn work_row(
         &self,
         role: &'static [u8; 4],
@@ -570,6 +598,7 @@ impl Shell {
             task.title.clone(),
             about,
         )
+        .when(self.twin_when(task))
         .on_press(self.on_shell(cx, move |s, window, cx| {
             s.place_intent(PlaceIntent::OpenTask(id), window, cx)
         }))
@@ -651,6 +680,18 @@ impl Shell {
             .focus(&self.side.focus);
         div()
             .size_full()
+            .on_drop(cx.listener(|s, paths: &gpui::ExternalPaths, window, cx| {
+                // The list overlays the canvas. A session behind it is not the recipient.
+                let at = s.drop_world(window.mouse_position(), cx);
+                let files = paths
+                    .paths()
+                    .iter()
+                    .take(16)
+                    .filter(|path| zephium_host::documents::pdf(path))
+                    .cloned()
+                    .collect();
+                s.drop_files_at(files, at, window, cx);
+            }))
             .child(self.track_pointer(cx))
             .child(sidebar)
             .into_any_element()

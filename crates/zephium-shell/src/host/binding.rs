@@ -444,6 +444,7 @@ impl Shell {
     ) -> impl Future<
         Output = std::result::Result<Option<(zephium_core::product::Scope, CardId)>, m::Error>,
     > + use<> {
+        self.cancel_voice(cx);
         let waiting = self.finish_tasks(cx);
         let starting = self.starting_task();
         self.updates.take();
@@ -642,6 +643,7 @@ impl Shell {
         if places || pending || attention || self.sound_changed() {
             cx.notify()
         }
+        self.hear(&old, window, cx);
         for (ticket, outcome, quiet, resume) in ready {
             self.run_settled(ticket, &outcome, window, cx);
             let done = match outcome {
@@ -676,6 +678,7 @@ impl Shell {
                 if switched
                     || !state.bindings.pages.contains(id)
                     || old.bindings.anonymous.contains(id) != state.bindings.anonymous.contains(id)
+                    || old.documents.get(id) != state.documents.get(id)
                 {
                     if !switched {
                         self.board.borrow_mut().media.forget(*id, cx);
@@ -688,6 +691,7 @@ impl Shell {
         }
         if !Arc::ptr_eq(&old.bindings, &state.bindings)
             || !Arc::ptr_eq(&old.positions, &state.positions)
+            || !Arc::ptr_eq(&old.documents, &state.documents)
         {
             self.pages
                 .borrow_mut()

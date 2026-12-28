@@ -34,6 +34,7 @@ pub mod product {
         TOLD,
     };
 }
+pub mod documents;
 pub mod launch;
 pub use zephium_updater as updater;
 pub mod bookmarks;
@@ -51,5 +52,6 @@ pub mod updates;
 pub use webext::management as extensions;
 pub mod memory;
 pub mod migration;
+pub mod moments;
 pub mod over;
 pub mod voice;

@@ -2401,3 +2401,108 @@ async fn acknowledged_edits_survive_process_exit_without_a_drain() {
     );
     assert!(writer.finish().await && profile.close().await && marker.finish().await);
 }
+
+#[tokio::test]
+async fn documents_reopen_large_pages_in_one_profile_and_failed_relink_preserves_source() {
+    use std::io::Write;
+    let (temp, profile, mut link, writer) = open().await;
+    let path = temp.path().join("Manual.pdf");
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.write_all(b"%PDF-1.7\n").unwrap();
+    file.set_len(300 * 1024 * 1024).unwrap();
+    use std::io::Seek;
+    file.seek(std::io::SeekFrom::End(-5)).unwrap();
+    file.write_all(b"%%EOF").unwrap();
+    drop(file);
+    let id = done(&mut link, Ask::External(launch::Target::File(path.clone())))
+        .await
+        .card
+        .unwrap();
+    let canvas = &link.current().canvas;
+    assert!(canvas.bindings.anonymous.contains(&id));
+    assert_eq!(canvas.card(id).unwrap().title, "Manual.pdf");
+    let page = canvas.positions[&id].0;
+    link.positions().save(
+        page,
+        "about:blank".into(),
+        zephium_core::product::PagePosition {
+            scroll: 0,
+            zoom_percent: 150,
+        },
+    );
+    assert!(!matches!(
+        link.ask(Ask::Edit(Intent::PageChanged {
+            card: id,
+            url: "https://example.org/".into(),
+            title: "Site".into()
+        }))
+        .settled
+        .await
+        .unwrap(),
+        Outcome::Done(_)
+    ));
+    // A web link clicked in the document opens beside it.
+    let opened = link
+        .ask(Ask::Edit(Intent::Open {
+            content: Open::Page {
+                url: "https://example.org/terms".into(),
+                title: String::new(),
+            },
+            origin: Origin::Card(id),
+        }))
+        .open_in_front(true)
+        .settled
+        .await
+        .unwrap();
+    assert!(
+        matches!(&opened, Outcome::Done(done) if done.card.is_some()),
+        "{opened:?}"
+    );
+    link.advance();
+    let local = link
+        .ask(Ask::Edit(Intent::Open {
+            content: Open::Page {
+                url: "file:///etc/hosts".into(),
+                title: String::new(),
+            },
+            origin: Origin::Card(id),
+        }))
+        .settled
+        .await
+        .unwrap();
+    assert!(!matches!(local, Outcome::Done(_)));
+    link.advance();
+    let bad = temp.path().join("bad.pdf");
+    std::fs::write(&bad, b"").unwrap();
+    assert!(!matches!(
+        link.ask(Ask::Document(bad, (0, 0), Some(id)))
+            .settled
+            .await
+            .unwrap(),
+        Outcome::Done(_)
+    ));
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    let canvas = &link.current().canvas;
+    assert_eq!(canvas.addresses[&id], "about:blank");
+    assert_eq!(canvas.positions[&id].1.zoom_percent, 150);
+    let source = canvas.documents[&id].clone();
+    #[cfg(unix)]
+    let path = path.canonicalize().unwrap();
+    assert_eq!(source.path, path);
+    assert!(!format!("{source:?}").contains("Manual"));
+    assert_eq!(
+        crate::documents::resolve(source).unwrap().len,
+        300 * 1024 * 1024
+    );
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+    let (_temp, other, link, writer) = open().await;
+    assert!(link.current().canvas.documents.is_empty());
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(other.close().await);
+}

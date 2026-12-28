@@ -64,6 +64,7 @@ pub struct Piece {
     picture: Option<Arc<RenderImage>>,
     mark: AnyElement,
     press: Option<Handler>,
+    when: SharedString,
 }
 
 /// How large what it looks like is.
@@ -83,7 +84,14 @@ impl Piece {
             picture: None,
             mark: mark.into_any_element(),
             press: None,
+            when: SharedString::default(),
         }
+    }
+    /// When it was, said after its words to tell it from one that reads the
+    /// same.
+    pub fn when(mut self, when: SharedString) -> Self {
+        self.when = when;
+        self
     }
     pub fn picture(mut self, picture: Option<Arc<RenderImage>>) -> Self {
         self.picture = picture;
@@ -131,7 +139,10 @@ impl RenderOnce for Piece {
         let el = div()
             .id(self.id)
             .role(Role::Button)
-            .aria_label(format!("{}. {}", self.name, self.line))
+            .aria_label(match self.when.is_empty() {
+                true => format!("{}. {}", self.name, self.line),
+                false => format!("{}. {}. {}", self.name, self.line, self.when),
+            })
             .relative()
             .flex()
             .flex_none()

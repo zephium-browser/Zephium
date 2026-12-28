@@ -83,7 +83,7 @@ impl EngineHost {
         let selected = completions.remove(0);
         for (id, completion) in ids.into_iter().zip(completions) {
             let Some(entry) = self.anonymous_work_environments.get_mut(&id) else {
-                completion.finish(crate::ProfileDataErasureOutcome::Failed);
+                completion.refuse_unproven();
                 continue;
             };
             if let Some(retirement) = &entry.retirement {
@@ -173,7 +173,12 @@ impl EngineHost {
         self.erasure_tombstones.insert(native_profile);
         self.browser_version_observers.remove(&native_profile);
         self.retry_windows_cleanup_debts(3);
-        let clean = !self.windows_cleanup_debts.contains_key(&native_profile)
+        let clean = !self.construction_unproven.contains(&native_profile)
+            && !self
+                .unproven_browser_processes
+                .contains_key(&native_profile)
+            && !self.unproven_environments.contains_key(&native_profile)
+            && !self.windows_cleanup_debts.contains_key(&native_profile)
             && !self
                 .unverifiable_browser_processes
                 .contains(&native_profile)
@@ -186,6 +191,8 @@ impl EngineHost {
         // Erasure shares its opened HANDLE; the exact exit callback retires
         // both host entries together, after the kernel object is signalled.
         let process = self.browser_processes.get(&native_profile).cloned();
+        let clean =
+            clean && (process.is_some() || !self.environments.contains_key(&native_profile));
         self.web_contexts.remove(&native_profile);
         self.environments.remove(&native_profile);
         crate::platform::imp::erase_profile_data(

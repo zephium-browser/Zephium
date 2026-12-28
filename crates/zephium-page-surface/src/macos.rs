@@ -586,6 +586,15 @@ impl Sent {
                 );
                 PRESS_TARGET.set(Some(Retained::as_ptr(&self.frame)));
             }
+            if matches!(event.r#type(), NSEventType::KeyDown | NSEventType::KeyUp)
+                && std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("documents")
+            {
+                if self.window.isKeyWindow() {
+                    objc2_app_kit::NSApplication::sharedApplication(self.window.mtm())
+                        .sendEvent(&event);
+                }
+                continue;
+            }
             self.window.sendEvent(&event);
             if press {
                 PRESS_TARGET.set(None);
@@ -812,5 +821,59 @@ impl Host {
             events,
             frame: self.root.clone(),
         })
+    }
+}
+
+pub(super) struct PdfWatch {
+    pub input: std::sync::Weak<zephium_engine::PdfInput>,
+    monitor: Retained<objc2::runtime::AnyObject>,
+}
+
+impl Drop for PdfWatch {
+    fn drop(&mut self) {
+        // SAFETY: this is the token of our local monitor, removed exactly once.
+        unsafe {
+            NSEvent::removeMonitor(&self.monitor);
+        }
+    }
+}
+
+impl Host {
+    pub fn watch_pdf(&self, input: std::sync::Weak<zephium_engine::PdfInput>) -> Option<PdfWatch> {
+        use objc2_app_kit::{NSEventMask, NSEventModifierFlags as Flags};
+        let root = Weak::from_retained(&self.root);
+        let target = input.clone();
+        let observe = block2::RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+            // SAFETY: AppKit lends the event during the local callback.
+            let key = unsafe { event.as_ref() };
+            if let Some(view) = root.load()
+                && let Some(window) = view.window().filter(|w| w.isKeyWindow())
+                && let Some(responder) = window.firstResponder()
+                && let Some(focus) = responder.downcast_ref::<NSView>()
+                && focus.isDescendantOf(&view)
+                && let Some(input) = target.upgrade()
+            {
+                let flags = key.modifierFlags();
+                let command = flags.contains(Flags::Command);
+                let text = if command {
+                    key.charactersIgnoringModifiers()
+                } else {
+                    key.characters()
+                };
+                if !flags.contains(Flags::Control)
+                    && text.is_some_and(|s| {
+                        s.length() > 0 && document_edit(u32::from(s.characterAtIndex(0)), command)
+                    })
+                {
+                    input.edit();
+                }
+            }
+            event.as_ptr()
+        });
+        // SAFETY: main-thread local observation only. The block owns two weak references.
+        let monitor = unsafe {
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &observe)
+        }?;
+        Some(PdfWatch { input, monitor })
     }
 }

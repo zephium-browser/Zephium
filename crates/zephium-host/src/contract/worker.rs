@@ -1,5 +1,6 @@
 mod projection;
 use super::*;
+use crate::moments;
 pub(super) use projection::rows;
 use zephium_core::product as p;
 
@@ -332,6 +333,9 @@ impl Worker {
                     },
                     origin: Origin::External,
                 }),
+                Target::File(path) if crate::documents::pdf(&path) => {
+                    Ask::Document(path, (0, 0), None)
+                }
                 Target::File(path) => {
                     let (name, bytes) = tokio::task::spawn_blocking(move || read_file(&path))
                         .await
@@ -718,6 +722,22 @@ impl Worker {
                     Ask::Grow(id, height) => CanvasEdit::Grow(id, height),
                     Ask::TakeIn(cards, name) => CanvasEdit::TakeIn(cards, name),
                     Ask::Visit(card, changed) => CanvasEdit::Visit { card, changed },
+                    Ask::Document(path, center, replace) => {
+                        let read = tokio::task::spawn_blocking(move || {
+                            let document = crate::documents::remember(path)?;
+                            if replace.is_some() {
+                                crate::documents::resolve(Arc::new(document.clone())).ok()?;
+                            }
+                            Some(document)
+                        });
+                        let document =
+                            tokio::time::timeout(std::time::Duration::from_secs(15), read)
+                                .await
+                                .map_err(|_| Error::Unavailable)?
+                                .map_err(|_| Error::Unavailable)?
+                                .ok_or(Error::Invalid)?;
+                        CanvasEdit::Document(document, center, replace)
+                    }
                     Ask::Media(name, bytes, center) => CanvasEdit::Media {
                         name,
                         bytes,
@@ -949,8 +969,8 @@ impl Worker {
             }
         }
         let _connected = Connected(queue.clone());
-        let mut midnight = tokio::time::interval(Duration::from_secs(60));
-        midnight.tick().await;
+        let mut midnight = moments::midnight_ms();
+        let mut clock = moments::clock();
         let mut windows = queue.windows.subscribe();
         let mut runs = book.views.subscribe();
         runs.mark_changed();
@@ -1091,7 +1111,13 @@ impl Worker {
                     // Missed ones are read again with the next change.
                     let _ = self.suggest(&mut state).await;
                 }
-                _ = midnight.tick() => {
+                _ = async {
+                    tokio::select! {
+                        _ = moments::until(midnight) => {}
+                        _ = clock.changed() => {}
+                    }
+                } => {
+                    midnight = moments::now_ms() + 60_000;
                     let scope = Scope {
                         space: self.sidebar,
                         workspace: None,
@@ -1104,6 +1130,7 @@ impl Worker {
                     else {
                         continue;
                     };
+                    midnight = moments::midnight_ms();
                     if state.places.active.first().map(|w| w.id) == today.workspace {
                         continue;
                     }

@@ -460,9 +460,12 @@ print, document Save As, sharing and unknown commands are removed. Built-in PDF
 Save, Save As, and Print controls remain hidden before the first load. WebView2 likewise exposes no event that can cancel page-initiated scripted
 printing. Zephium locks the page and `Window`-prototype print functions and wraps and
 locks both `Document.prototype.execCommand` and the document's own `execCommand` before
-any page-owned script. The wrapper coerces a command exactly once, rejects
-normalized `print`, and delegates other commands using that same primitive. A trusted
-chrome print command calls WebView2's native print API directly. This renderer-layer
+any page-owned script. The wrapper coerces a command exactly once and delegates
+other commands using that same primitive. In a regular foreground browser page,
+`print` raises a host confirmation on both systems. A page may request this same
+question directly. The request returns no approval to script. Only the person's
+Print button can request the system dialog, bound to that visible navigation.
+Privileged views keep scripted printing disabled. This renderer-layer
 guard is defense in depth, not a native denial guarantee; packaged hostile-page testing
 (including `window.print()` and `execCommand('print')`) and explicit acceptance or a
 future native broker remain stable-release gates.
@@ -473,6 +476,23 @@ action can bypass the DOM guard through the PDF viewer. Until Zephium can disabl
 broker the built-in viewer with a supported native API, packaged malicious-PDF testing
 and an explicit risk decision are separate Windows stable-release gates. Zephium does
 not claim that the current source tree denies this path.
+
+**Local PDF pages.** A profile stores a local reference separately from the page
+address. A fresh ephemeral view shows one file the person chose. On macOS WebKit
+reads it itself, with read access to that file alone, and does not hold a large
+one whole in memory; its `file:` address is accepted only by the view showing
+it. On Windows a controller-specific resource response streams the open file.
+A URL alone grants no file access. Neither adapter mounts a directory. Both
+disable page JavaScript. The browser process has no sandbox and takes no
+document apart: only the page's process and the system's thumbnail service do.
+On macOS a file is called damaged when the viewer stays one flat colour and
+that service has no picture of it; on Windows the viewer says so itself. This setting gives no assurance about actions internal
+to the native PDF viewer. Links reported as user clicks can open ordinary web
+pages. Native PDF scripts, attachments, form submission and launch actions need
+packaged tests on both platforms. A local copy contains the original file.
+A focused viewer records only an edit revision for typing, paste or cut.
+Leaving asks about that revision. Mouse-only changes can go undetected.
+A saved copy preserves the source quarantine attribute or zone stream.
 
 **Human native new tabs.** On macOS and Windows, native user-initiated links,
 modifier clicks and script-created windows use the original native opener and
@@ -929,9 +949,16 @@ generation whose run never proved its exit is reclaimed by the next launch, befo
 environment or view exists, only when that record proves it safe. A recorded process
 is gone only when its id names no process at all, or names one created at another
 time; a process that cannot be opened or queried for any other reason is never taken
-for gone, and keeps the generation. If every recorded process is gone, the data is
-deleted. A recorded process that still runs is an orphan of a dead run, because the
-exclusive root lease means no live Zephium instance owns anything in that root. If it
+for gone, and keeps the generation. Surviving children also keep the generation.
+A private browser must be a live child of this desktop using the expected
+executable and exact private data directory before Zephium records it. Before
+ending a live browser, recovery checks its id, creation time and generation
+directory against the volatile registry key. A copied record in another root
+cannot authorize termination or retire the original key. An older record
+without that witness waits for the browser to exit. If every recorded process and its
+children are gone, the data is deleted. The exclusive root lease means no live
+Zephium instance owns anything in that root, so a recorded browser that still
+runs is an orphan of an earlier launch. If it
 is an `msedgewebview2.exe`, every one of its direct child processes created after it
 is checked first: if the children cannot be listed, or one is not WebView2, cannot be
 opened to be ended, or does not itself name the browser as its parent, nothing is ended
@@ -965,14 +992,27 @@ names the manual step below for data a restart cannot clear, and carries no path
 reason. Opaque data that remains after reboot requires the runtime directory to be
 moved aside manually while Zephium is closed.
 
+The desktop takes the private runtime lease and starts recovery before opening
+its first window. It waits up to two seconds for old data. A slow operation can
+finish only against an older generation, with the lease still held. Each launch
+uses a fresh directory, including for private windows' temporary files. Leftovers
+are checked again at every start. Incomplete cleanup gives the first window one
+notice, “Some private data could not be erased yet. Zephium will try again at the
+next start.” Neither the notice nor the cleanup report identifies a page or path.
+
 On macOS, a private window's ad blocker scriptlets also touch disk. WebKit loads a
 WebExtension only from files, so the program a private profile runs, with the sites
 paused in that private profile and no others, is written to
-`private-scriptlets/<profile>` below the engine's data root, readable by its owner
+`private-scriptlets/<launch>/packages/<profile>` below the engine's data root, readable by its owner
 alone. It exists only while that private profile lives: the profile's files are removed
-when its data is erased, the directory is emptied when the engine shuts down and again
-when it starts, so a crash leaves them until the next launch. Normal profiles' packages
-are kept apart and never shared with a private one.
+when its data is erased. Shutdown clears the packages. The same bounded startup
+pass clears previous launches and older private packages. Normal profiles' packages
+are kept apart and never shared with a private one. The sweep accepts only
+canonical launch names and legacy package names. It removes one child relative
+to a parent opened without following links. Private scratch cleanup checks
+the original directory identity on macOS and holds handles denying delete
+sharing on Windows. The desktop reports scratch failure separately from the
+engine's erasure result.
 
 Separate UDFs cost an additional WebView2 browser session/process set and must remain in
 resource benchmarks. Consequently, "incognito never writes a byte to disk" is **not** a
@@ -998,21 +1038,37 @@ fetch-verifies ephemeral stores and removes each named store (the profile's own,
 Work's own website data store for the profile) before re-enumerating identifiers; a
 removed identifier still listed fails the erasure. Windows erases Work's own store
 folder for the profile through the same process-exit-proven path. Windows closes the profile's controllers, requests an opportunistic
-`ICoreWebView2Profile2` all-data clear, and requires the matching
-`Environment5.BrowserProcessExited` event for the exact PID and monotonic environment
-generation before deletion. The clear callback is not authoritative because WebView2
-may release it without invoking it after controller close. At the Environment5 event,
-a retained, non-reusable handle for that exact browser process must already be
-signalled; only then are both UDF roots removed and verified. A
-caller-visible timeout does not authorize an overlapping retry while native work might
+`ICoreWebView2Profile2` all-data clear, and waits for the matching
+`Environment5.BrowserProcessExited` event and the original signalled process handle.
+If the event is missing, a signalled handle, a fresh check for surviving children
+and a readable exit code can also prove the drain. An invalid event still vetoes
+deletion. The clear callback alone proves nothing.
+
+Four seconds into private window erasure, Windows can force the recorded private
+browser and its direct children to exit. The original handle stays open. The
+browser's creation time must match, and each child's creation time and parent
+are checked again on its open handle just before termination. The same exit
+proof and a check for surviving children gate removal of both UDF roots.
+A failed file removal after proven exit is reported as an unclean close and
+retried at startup. It releases that partition's process watchdog. A forced exit
+counts as unclean even if a normal event arrives later. A temporary launch alone
+grants no force authority. The WebKit interfaces in use offer no supported
+equivalent, so macOS continues waiting for store verification.
+
+A caller-visible timeout does not authorize an overlapping retry while native work might
 still be running; the process-lifetime tombstone remains. Public attempts are admitted
 once per profile before either the watchdog or native host queue is allocated, and both
 the retirement/attempt maps and host tombstone/attempt maps are capped at the maximum
 64 session profiles without eviction. Main-thread refusal, host-erasure refusal, or the
 eight-second public timeout cannot stop an already-running page by changing Rust state,
 so each reports its exactly-once outcome, seals event/content authority, and invokes a
-mandatory composition-root fatal callback. The desktop callback terminates the process
-immediately with a non-zero status; sealing alone is not described as native teardown.
+mandatory composition-root fatal callback. On a private window timeout the erasure
+watchdog first requests the final notes, writers and session layout of normal
+windows. A responsive desktop releases the writers before routing queued links
+to their profiles. The Windows fallback can save only the captured layout and
+edits already handed to writers. During quit, private windows drain concurrently.
+The desktop exits once after the save reply, successful or failed, or after two
+more seconds even if the main thread is stuck. Other fatal failures remain immediate.
 
 `Verified` covers only the engine-owned native store and canonical engine directories;
 it is not forensic RAM/media erasure. The application now coordinates this proof with

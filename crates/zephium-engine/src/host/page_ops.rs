@@ -327,7 +327,15 @@ impl EngineHost {
                 }
             });
             let page = crate::platform::imp::native_webview(view);
-            if !crate::platform::macos::page_save::save_page(page, source) {
+            let permit = view.event_permit.clone();
+            let navigation = view.navigation.clone();
+            let Some(epoch) = navigation.current_committed() else {
+                return;
+            };
+            let valid = move || {
+                permit.active_token().is_some() && navigation.current_committed() == Some(epoch)
+            };
+            if !crate::platform::macos::page_save::save_page(page, source, valid) {
                 eprintln!("engine: Save As is unavailable here");
             }
         }
@@ -536,9 +544,32 @@ impl EngineHost {
     }
 
     pub(crate) fn print(&self, id: ItemId) {
-        if let Some(view) = self.views.get(&id) {
-            let _ = view.print();
+        let Some(view) = self.views.get(&id).filter(|v| {
+            v.event_permit.active_token().is_some()
+                && v.presentation_permit
+                    .load(std::sync::atomic::Ordering::Acquire)
+                && v.download_surface_intent
+                    .load(std::sync::atomic::Ordering::Acquire)
+        }) else {
+            return;
+        };
+        #[cfg(windows)]
+        {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_16, COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM,
+            };
+            use windows_core::Interface;
+            use wry::WebViewExtWindows;
+            // SAFETY: the live controller belongs to this UI thread. Always show a dialog.
+            let _ = view
+                .webview()
+                .cast::<ICoreWebView2_16>()
+                .and_then(|core| unsafe {
+                    core.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM)
+                });
         }
+        #[cfg(not(windows))]
+        let _ = view.print();
     }
 
     pub(crate) fn open_devtools(&self, id: ItemId) {

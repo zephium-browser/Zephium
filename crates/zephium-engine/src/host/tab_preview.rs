@@ -214,6 +214,23 @@ impl EngineHost {
         target: TabPreviewTarget,
         done: Box<dyn FnOnce(Option<zephium_core::product::PagePosition>) + Send>,
     ) {
+        if let Some(view) = self
+            .views
+            .get(&target.id)
+            .filter(|v| v.event_permit.document.is_some())
+        {
+            return done(
+                view.navigation
+                    .committed_snapshot()
+                    .filter(|(epoch, url)| {
+                        *url == target.url && Some(epoch.presentation_id()) == target.navigation
+                    })
+                    .map(|_| zephium_core::product::PagePosition {
+                        scroll: 0,
+                        zoom_percent: zephium_core::zoom::percent(view.applied_zoom.get()),
+                    }),
+            );
+        }
         self.read_scroll(
             target,
             "Math.min(2147483647, Math.max(0, Math.round(window.scrollY)))",

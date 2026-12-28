@@ -24,6 +24,7 @@ mod extension_pages;
 mod field;
 pub mod flow;
 mod head;
+mod heard;
 mod hiding;
 pub(crate) mod icons;
 pub mod island;
@@ -54,6 +55,7 @@ mod switcher;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod typing;
 mod view;
 mod watch;
 
@@ -493,6 +495,8 @@ pub struct Shell {
     downloads: Vec<downloads::Downloading>,
     downloads_place: downloads::DownloadsPlace,
     notices: notices::Notices,
+    heard: heard::Heard,
+    typing: typing::Typing,
     flow_layer: Entity<flow::FlowLayer>,
     answer_layer: Entity<answer::AnswerLayer>,
     session_layer: Entity<sessions::SessionLayer>,
@@ -578,6 +582,7 @@ impl Shell {
                 #[cfg(windows)]
                 if active {
                     zephium_ui::theme::set_platform(crate::system::read(), cx);
+                    this.wear_theme(cx);
                 }
                 if !active {
                     this.voice_blur(cx);
@@ -815,6 +820,7 @@ impl Shell {
             },
         ));
         let empty = store.state.canvas.cards.is_empty();
+        let typing = typing::Typing::new(canvas.read(cx).focus_handle(cx));
         let mut shell = Self {
             hiding: None,
             services: Default::default(),
@@ -889,6 +895,8 @@ impl Shell {
             downloads: Vec::new(),
             downloads_place: Default::default(),
             notices: Default::default(),
+            heard: Default::default(),
+            typing,
             flow_layer,
             answer_layer,
             session_layer,
@@ -1455,6 +1463,16 @@ impl Shell {
 
     // Cards ---------------------------------------------------------------------
 
+    fn open_document(&self, path: std::path::PathBuf, center: (i32, i32)) {
+        self.then(m::Ask::Document(path, center, None), |s, done, w, cx| {
+            if let Some(id) = done.and_then(|d| d.card) {
+                s.open_card(id, w, cx)
+            } else {
+                s.notice("Couldn’t open this PDF.", cx)
+            }
+        });
+    }
+
     fn open_page(&self, url: String, origin: Origin) {
         self.then_page(
             m::Ask::Edit(Intent::Open {
@@ -1485,7 +1503,8 @@ impl Shell {
         }
         self.show_panel(None, cx);
         let product = &self.store;
-        if product.state.canvas.bindings.anonymous.contains(&id)
+        if !product.state.canvas.documents.contains_key(&id)
+            && product.state.canvas.bindings.anonymous.contains(&id)
             && let Some(changed) = product.state.canvas.bindings.cards.get(&id)
         {
             self.then(m::Ask::Visit(id, *changed), move |this, done, w, cx| {
@@ -1755,6 +1774,11 @@ impl Shell {
     }
 
     fn remove(&mut self, ids: Vec<CardId>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.warn_pdf_close(&ids, window, cx) {
+            self.remove_confirmed(ids, window, cx)
+        }
+    }
+    fn remove_confirmed(&mut self, ids: Vec<CardId>, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(windows)]
         if self.front_card().is_some_and(|id| ids.contains(&id)) {
             self.leave_voice_page(cx);
@@ -1786,7 +1810,7 @@ impl Shell {
         }
         match self.place {
             Place::Open(id) | Place::Opening(id) => {
-                if self.successor(&[id]).is_some() {
+                if self.is_pdf(id) || self.successor(&[id]).is_some() {
                     self.remove(vec![id], window, cx);
                     return;
                 }
@@ -1979,6 +2003,27 @@ impl Shell {
             return;
         }
         match event {
+            PageEvent::Document(id, serial, result) => {
+                let mut pages = self.pages.borrow_mut();
+                if pages
+                    .main
+                    .as_ref()
+                    .is_some_and(|main| main.borrow_mut().resolved(id, serial, result))
+                {
+                    pages.cancel_requests(&[id]);
+                    cx.notify();
+                }
+            }
+            PageEvent::Unopenable { id, navigation } => {
+                let pages = self.pages.borrow();
+                if pages
+                    .main
+                    .as_ref()
+                    .is_some_and(|main| main.borrow_mut().unopenable(id, navigation))
+                {
+                    cx.notify();
+                }
+            }
             PageEvent::ExtensionAccess(r) => self.extension_access(*r, window, cx),
             PageEvent::ExtensionOpen {
                 request,
@@ -2168,10 +2213,7 @@ impl Shell {
             Command::Recent => self.cycle_recent(1, window, cx),
             Command::Reload => {
                 if let Some(id) = self.open_page_id() {
-                    self.board.borrow_mut().crashed.remove(&id);
-                    self.pages.borrow_mut().reload(id);
-                    self.canvas.update(cx, |_, cx| cx.notify());
-                    cx.notify();
+                    self.reload_page(id, false, window, cx);
                 }
             }
             Command::StopLoading => {
@@ -2379,6 +2421,16 @@ impl Shell {
             let files = paths.into_iter().map(sessions::Given::File).collect();
             return self.give_session(to, files, window, cx);
         }
+        self.drop_files_at(paths, world, window, cx);
+    }
+
+    fn drop_files_at(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        world: Point,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let scope = self.store.scope().0;
         let read = cx.background_executor().spawn(async move {
             use std::io::Read;
@@ -2387,6 +2439,9 @@ impl Shell {
                 .into_iter()
                 .take(16)
                 .filter_map(|path| {
+                    if zephium_host::documents::pdf(&path) {
+                        return Some(Ok(path));
+                    }
                     let meta = std::fs::symlink_metadata(&path).ok()?;
                     if !meta.is_file() {
                         return None;
@@ -2405,7 +2460,7 @@ impl Shell {
                         return None;
                     }
                     remaining -= meta.len();
-                    Some((name, bytes))
+                    Some(Err((name, bytes)))
                 })
                 .collect::<Vec<_>>()
         });
@@ -2413,13 +2468,15 @@ impl Shell {
             let files = read.await;
             let _ = this.update_in(cx, |this, _, _| {
                 let mut at = world;
-                for (name, bytes) in files {
+                for file in files {
                     if this.store.scope().0 == scope {
-                        this.enqueue(m::Ask::Media(
-                            name,
-                            bytes,
-                            (at.x.round() as i32, at.y.round() as i32),
-                        ));
+                        let center = (at.x.round() as i32, at.y.round() as i32);
+                        match file {
+                            Ok(path) => this.open_document(path, center),
+                            Err((name, bytes)) => {
+                                this.enqueue(m::Ask::Media(name, bytes, center));
+                            }
+                        }
                     }
                     at = Point::new(at.x + 28., at.y + 28.);
                 }

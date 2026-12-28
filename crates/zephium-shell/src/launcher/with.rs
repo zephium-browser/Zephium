@@ -244,6 +244,7 @@ impl Launcher {
             Doing::Write(words) if words.is_empty() => self.ask(Asks::Write, window, cx),
             Doing::Task(words) if words.is_empty() => self.ask(Asks::Task, window, cx),
             Doing::AskWord => self.ask(Asks::Word, window, cx),
+            Doing::Word(_) if self.around.private() => self.tell_failed(cx),
             Doing::Word(word) => {
                 let Some(key) = of.key else { return };
                 let said = if word.is_empty() {
