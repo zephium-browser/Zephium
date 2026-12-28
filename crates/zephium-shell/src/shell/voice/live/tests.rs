@@ -266,6 +266,8 @@ fn agreement_requires_the_same_question_and_exact_speech() -> anyhow::Result<()>
                 target: Some("Alex".into()),
                 kind: C::Send,
                 site: "Office".into(),
+                page: None,
+                why: None,
                 always: None,
             };
             let yes = "Send the report to Alex";

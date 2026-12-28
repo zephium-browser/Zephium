@@ -37,10 +37,12 @@ fn time(value: &str) -> Option<Option<i64>> {
 fn assignment(title: &str, doer: Doer, start_ms: Option<i64>) -> PlanStep {
     PlanStep {
         title: title.into(),
+        due: None,
         assignment: Assignment {
             doer,
             review: true,
             start_ms,
+            without: vec![],
         },
         after: vec![],
     }
@@ -103,9 +105,9 @@ impl Shell {
             return Status::Unavailable;
         };
         let intent = if normalized(words) == "stop the run" {
-            flow::FlowIntent::Stop
+            flow::FlowIntent::Stop(view.serial)
         } else if agreement(stop, words) {
-            flow::FlowIntent::AllowOnce
+            flow::FlowIntent::AllowOnce(view.serial)
         } else {
             return Status::NeedsPermission;
         };

@@ -60,8 +60,7 @@ impl Snapshot {
     }
 
     pub fn describe(&self, s: &Shell, selected: &[Selection]) -> String {
-        let mut cards = Vec::new();
-        let mut size = 0;
+        use zephium_host::voice::{self, Agent, Card};
         // Spend the byte budget on the front and selected cards first,
         // then restore spatial order without renumbering references.
         let mut order: Vec<_> = self.cards.iter().enumerate().collect();
@@ -76,27 +75,23 @@ impl Snapshot {
                 3
             }
         });
-        for (i, (id, _)) in order {
-            let Some(card) = s.card(*id) else { continue };
+        let cards = order.into_iter().filter_map(|(i, (id, _))| {
+            let card = s.card(*id)?;
             let site = s
                 .store
                 .address(*id)
                 .and_then(|a| url::Url::parse(a).ok())
                 .filter(core::public_page)
                 .and_then(|u| u.host_str().map(name));
-            let row = serde_json::json!({
-                "ref": i+1, "name": name(&card.title), "site": site,
-                "front": Some(*id)==s.front_card(), "pointed": Some(*id)==self.pointed,
-                "selected": selected.iter().any(|x|x.card==*id)
-            });
-            size += row.to_string().len() + 1;
-            if size > 2700 {
-                break;
-            }
-            cards.push((i, row))
-        }
-        cards.sort_by_key(|(i, _)| *i);
-        let cards: Vec<_> = cards.into_iter().map(|(_, row)| row).collect();
+            Some(Card {
+                reference: i + 1,
+                name: name(&card.title),
+                site,
+                front: Some(*id) == s.front_card(),
+                pointed: Some(*id) == self.pointed,
+                selected: selected.iter().any(|x| x.card == *id),
+            })
+        });
         let runs = s
             .store
             .state
@@ -109,21 +104,21 @@ impl Snapshot {
             .filter(|r| r.permission.is_some() || r.needs_page.is_some())
             .chain(runs.filter(|r| r.live && r.permission.is_none() && r.needs_page.is_none()))
             .take(5)
-            .map(|r| {
-                serde_json::json!({
-                    "name": r.by.as_deref().map(name), "state": r.state,
-                    "waiting": r.permission.is_some() || r.needs_page.is_some()
-                })
+            .map(|r| Agent {
+                name: r.by.as_deref().map(name),
+                state: r.state,
+                waiting: r.permission.is_some() || r.needs_page.is_some(),
             })
             .collect();
-        let now = jiff::Zoned::now();
-        serde_json::json!({
-            "workspace": name(&s.workspace_name()), "local_time": now.datetime().to_string(),
-            "cards_left_to_right":cards, "agents":agents,
-            "question":s.flow.stop.is_some() || !s.outside.is_empty() || !s.asking.is_empty()
-        })
-        .to_string()
+        voice::describe(
+            name(&s.workspace_name()),
+            jiff::Zoned::now().datetime().to_string(),
+            cards,
+            agents,
+            s.flow.stop.is_some() || !s.outside.is_empty() || !s.asking.is_empty(),
+        )
     }
+
     pub fn get(&self, s: &Shell, reference: &str, selected: &[Selection]) -> Option<CardId> {
         let reference = reference.trim();
         let id = match reference {
