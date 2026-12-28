@@ -47,6 +47,10 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> bool {
         let keys = &stroke.modifiers;
+        // Some keyboards write letters with these two together.
+        if cfg!(windows) && keys.control && keys.alt && stroke.key_char.is_some() {
+            return false;
+        }
         if self.input.read(cx).is_composing() {
             // Return, Escape and the arrows are for the word being composed.
             if !keys.secondary(cx) {
@@ -59,7 +63,7 @@ impl Launcher {
         let words = self.typed.trim().to_owned();
         let some = !words.is_empty();
         // Words about one thing are for that thing.
-        let free = some && self.with.is_none() && self.copied.level.is_none();
+        let free = some && !self.listed();
         let key = match stroke.key.as_str() {
             "n" if keys.control && !keys.secondary(cx) => "down",
             "p" if keys.control && !keys.secondary(cx) => "up",
@@ -67,6 +71,23 @@ impl Launcher {
         };
         if self.pastes.is_some() {
             return self.key_paste(key, window, cx);
+        }
+        if self.notes.is_open()
+            && self.with.is_none()
+            && let Some(taken) = self.key_note(key, stroke, window, cx)
+        {
+            if taken {
+                cx.notify();
+            }
+            return taken;
+        }
+        if self.talk.is_some() && self.key_talk(key, stroke, window, cx) {
+            cx.notify();
+            return true;
+        }
+        if self.tasks.is_open() && self.with.is_none() && self.key_task(key, stroke, window, cx) {
+            cx.notify();
+            return true;
         }
         match key {
             "escape" if !self.typed.is_empty() => {
@@ -83,13 +104,18 @@ impl Launcher {
             _ if self.copied.level.is_some()
                 && self.with.is_none()
                 && self.key_copied(key, stroke, window, cx) => {}
-            "enter" if keys.secondary(cx) && free => self.deed(Deed::Ask(words), window, cx),
+            "enter" if self.talk.is_some() && some => self.ask_here(words, window, cx),
+            "enter" if keys.secondary(cx) && free => self.ask_here(words, window, cx),
             "enter" if keys.shift && free => self.search(window, cx),
             "enter" if keys.alt => self.second(window, cx),
             "enter" => self.accept(window, cx),
             "w" if keys.secondary(cx) => self.close(cx),
-            "n" if keys.secondary(cx) && free => self.deed(Deed::Note(words), window, cx),
+            "n" if keys.secondary(cx) && self.with.is_none() => {
+                self.begin_note(&words, window, cx);
+            }
             "t" if keys.secondary(cx) && free => self.deed(Deed::Task(words), window, cx),
+            "t" if keys.secondary(cx) && self.with.is_none() => self.open_tasks(window, cx),
+            "o" if keys.secondary(cx) && self.with.is_none() => self.open_there(window, cx),
             "tab" if keys.shift => self.go_back(window, cx),
             "tab" => self.more(window, cx),
             "v" if keys.secondary(cx) && keys.shift => {
@@ -100,6 +126,7 @@ impl Launcher {
                 if !self.walk(key, some || self.listed()) {
                     return false;
                 }
+                self.read_beside(cx);
             }
             digit if keys.secondary(cx) && digit.len() == 1 => {
                 let Some(i) = digit.parse::<usize>().ok().and_then(|n| n.checked_sub(1)) else {
@@ -123,7 +150,7 @@ impl Launcher {
 
     /// The list is about something, also without words.
     fn listed(&self) -> bool {
-        self.with.is_some() || self.copied.level.is_some()
+        self.with.is_some() || self.is_turned()
     }
 
     /// Keys that mean what was copied. Whether it was one of them.
@@ -213,10 +240,14 @@ impl Launcher {
         self.by_keys = true;
         if some {
             let many = self.many();
-            let At::Row(at) = self.at else { return false };
             if many == 0 {
                 return true;
             }
+            let at = match (self.at, key) {
+                (At::Row(at), _) => at,
+                (_, "down") => many - 1,
+                _ => 0,
+            };
             self.at = At::Row(match key {
                 "down" => (at + 1) % many,
                 "up" => (at + many - 1) % many,
@@ -230,9 +261,10 @@ impl Launcher {
         }
         let answers = self.waits.first().map_or(0, |q| q.answers.len());
         // As they lie, from the top.
-        let parts: [Part; 5] = [
+        let parts: [Part; 6] = [
             (answers, At::Answer, false),
             (self.justs(), At::Just, false),
+            (self.ongoing.len(), At::Ongoing, true),
             (self.likely.len(), At::Likely, true),
             (self.dues_shown(), At::Due, true),
             (self.places.len(), At::Place, false),
@@ -240,10 +272,11 @@ impl Launcher {
         let (part, i) = match self.at {
             At::Answer(i) => (0, i),
             At::Just(i) => (1, i),
-            At::Likely(i) => (2, i),
-            At::Due(i) => (3, i),
-            At::Place(i) => (4, i),
-            At::Row(_) | At::Nowhere => (2, 0),
+            At::Ongoing(i) => (2, i),
+            At::Likely(i) => (3, i),
+            At::Due(i) => (4, i),
+            At::Place(i) => (5, i),
+            At::Row(_) | At::Nowhere => (3, 0),
         };
         let (many, name, is_list) = parts[part];
         let to = match key {

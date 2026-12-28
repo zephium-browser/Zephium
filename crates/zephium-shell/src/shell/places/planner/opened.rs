@@ -792,7 +792,7 @@ impl Shell {
             about.push(
                 plate(format!("about-{card}").into())
                     .aria_label(format!("{title}, {site}"))
-                    .child(self.page_mark(icon, &site, size::icon_m(), cx))
+                    .child(page_mark(icon, &site, size::icon_m(), cx))
                     .child(words(title, site))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.fold_task(cx);

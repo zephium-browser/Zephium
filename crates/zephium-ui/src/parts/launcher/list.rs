@@ -21,6 +21,8 @@ pub struct Kept {
     pub mark: AnyElement,
     pub end: Option<AnyElement>,
     pub chosen: bool,
+    /// It is done with, and still there.
+    pub over: bool,
 }
 
 impl Kept {
@@ -52,7 +54,11 @@ impl RenderOnce for Kept {
             .when(self.chosen, |el| el.bg(look.fill.slip))
             .when(near && !self.chosen, |el| el.bg(look.fill.quiet))
             .step(text::label())
-            .text_color(look.ink.primary)
+            .text_color(if self.over {
+                look.ink.tertiary
+            } else {
+                look.ink.primary
+            })
             .child(
                 div()
                     .flex()

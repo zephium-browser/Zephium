@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui::Context;
-use zephium_find::{everywhere, steady, Found, Named, Sources, Thing, What};
+use zephium_find::{everywhere, files, steady, Files, Found, Sources, Thing, What};
 use zephium_search::Quick;
 
 use super::{At, Launcher};
@@ -18,7 +18,7 @@ const PHRASES: usize = 5;
 /// Files are looked for from this many letters on.
 const FILES_FROM: usize = 2;
 /// The words rest when no letter came for so long.
-const RESTS: Duration = Duration::from_millis(240);
+pub(super) const RESTS: Duration = Duration::from_millis(240);
 
 impl Launcher {
     /// The words changed: the whole list is worked out before the next frame.
@@ -35,6 +35,8 @@ impl Launcher {
         } else {
             list.rows
         };
+        let rows = files::last(self.files.put(std::mem::take(&mut self.rows)));
+        self.rows = self.sources(|s| s.beside(rows));
         let exchanged = self.exchange(cx);
         self.web = list.web;
         if !exchanged {
@@ -159,10 +161,13 @@ impl Launcher {
                 let files = cx
                     .background_executor()
                     .spawn(async move {
-                        let files = look(&ask);
+                        let zephium_system::files::Read { files, all } = look(&ask);
                         let folders = files.iter().filter(|f| f.folder);
                         let folders: HashSet<_> = folders.map(|f| f.path.clone()).collect();
-                        (files.into_iter().map(file).collect(), folders)
+                        (
+                            Files::new(files.into_iter().map(file).collect(), all),
+                            folders,
+                        )
                     })
                     .await;
                 let next = this.update(cx, |this, cx| {
@@ -183,38 +188,34 @@ impl Launcher {
     /// what is there, so nothing moves; the next letter puts them in order.
     fn files_came(
         &mut self,
-        (files, folders): (Vec<Thing>, HashSet<String>),
+        (files, folders): (Files, HashSet<String>),
         words: &str,
         cx: &mut Context<Self>,
     ) {
-        self.files = Named(files);
+        self.files = files;
         self.folders.extend(folders);
         if self.typed.trim() != words {
             return;
         }
-        let there: HashSet<String> = self.rows.iter().filter_map(|r| r.key.clone()).collect();
         let found = self.sources(|s| {
             let only = Sources {
                 memory: None,
-                named: &[&self.files],
+                named: &[&self.files.named],
                 ..*s
             };
             only.own(words, MOST)
         });
-        let new = found
-            .into_iter()
-            .filter(|f| f.key.as_ref().is_none_or(|key| !there.contains(key)));
+        let new = self.files.below(&mut self.rows, found);
         let before = self.rows.len();
-        self.rows.extend(new.take(MOST.saturating_sub(before)));
+        self.rows
+            .extend(new.into_iter().take(MOST.saturating_sub(before)));
         let added = self.rows.len() - before;
         if let At::Row(at) = self.at
             && at >= before
         {
             self.at = At::Row(at + added);
         }
-        if added > 0 {
-            cx.notify();
-        }
+        cx.notify();
     }
 
     /// How the person's own engine goes on, when nothing here is meant.

@@ -173,6 +173,12 @@ impl Launcher {
     fn offers(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (likely, due) = (self.likely.clone(), self.due.clone());
         let look = cx.look();
+        let going = self.ongoing.clone();
+        let mut goes = Vec::with_capacity(going.len());
+        for (i, found) in going.iter().enumerate() {
+            let end = (self.at == At::Ongoing(i)).then(|| act(self.verb(&found.what).into(), cx));
+            goes.push(self.offer_row(("launcher-ongoing", i), found, true, end, cx));
+        }
         let mut offers = Vec::with_capacity(likely.len());
         for (i, found) in likely.iter().enumerate() {
             let end = if self.at == At::Likely(i) {
@@ -188,37 +194,42 @@ impl Launcher {
         let mut dues = Vec::with_capacity(shown);
         for (i, found) in due.iter().take(shown).enumerate() {
             let end = if self.at == At::Due(i) {
-                act("Open".into(), cx)
+                act(self.verb(&found.what).into(), cx)
             } else {
-                let more = due.len() - shown;
-                let more = (more > 0 && i + 1 == shown).then(|| format!("and {more} more today"));
                 let hour = Some(found.detail.clone()).filter(|hour| !hour.is_empty());
-                quiet(&look).children(hour).children(more)
+                quiet(&look).children(hour)
             };
             dues.push(self.offer_row(("launcher-due", i), found, false, Some(end), cx));
         }
-        let first = offers.len();
+        let ahead = goes.len();
+        let first = ahead + offers.len();
         if first + dues.len() == 0 {
             return None;
         }
         let chosen = match self.at {
-            At::Likely(i) => i,
+            At::Ongoing(i) => i,
+            At::Likely(i) => ahead + i,
             At::Due(i) => first + i,
             _ => usize::MAX,
         };
         let over = cx.weak_entity();
-        let hits = Hits::new("launcher-offers", vec![offers, dues], chosen, self.by_keys).on_over(
-            move |i, _, cx| {
-                let _ = over.update(cx, |this, cx| {
-                    this.at = match i.checked_sub(first) {
-                        Some(i) => At::Due(i),
-                        None => At::Likely(i),
-                    };
-                    this.by_keys = false;
-                    cx.notify();
-                });
-            },
-        );
+        let hits = Hits::new(
+            "launcher-offers",
+            vec![goes, offers, dues],
+            chosen,
+            self.by_keys,
+        )
+        .on_over(move |i, _, cx| {
+            let _ = over.update(cx, |this, cx| {
+                this.at = match (i.checked_sub(first), i.checked_sub(ahead)) {
+                    (Some(i), _) => At::Due(i),
+                    (None, Some(i)) => At::Likely(i),
+                    (None, None) => At::Ongoing(i),
+                };
+                this.by_keys = false;
+                cx.notify();
+            });
+        });
         Some(hits.into_any_element())
     }
 
@@ -234,7 +245,9 @@ impl Launcher {
         let press = self.press(cx, move |this, window, cx| {
             this.pick(pick.clone(), window, cx);
         });
+        let over = matches!(found.what, What::Task(id) if self.is_ticked(id));
         Hit::new(id, found.name.clone())
+            .over(over)
             .detail(if about {
                 found.detail.clone()
             } else {

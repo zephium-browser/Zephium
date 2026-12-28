@@ -1655,6 +1655,18 @@ fn failure(error: runs::Error) -> Now {
     }
 }
 
+/// What a run does right now, waits for or stopped at, in a line.
+pub(in crate::shell) fn said_of(row: &runs::RunView) -> gpui::SharedString {
+    let waits = asks(row).or_else(|| row.asks.clone().map(Into::into));
+    let failed = || match failure(row.error?) {
+        Now::Failed { what, .. } => Some(what),
+        _ => None,
+    };
+    let page = || row.needs_page.map(|_| "It needs a page to be shown".into());
+    let line = waits.or_else(failed).or_else(page);
+    line.unwrap_or_else(|| row.status.clone().into())
+}
+
 /// What a run waits for the person to allow.
 pub(in crate::shell) fn asks(row: &runs::RunView) -> Option<gpui::SharedString> {
     use runs::Effect as E;

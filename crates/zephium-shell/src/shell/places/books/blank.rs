@@ -13,7 +13,7 @@ use super::*;
 impl Shell {
     /// Nothing is kept, and nothing is open to write in.
     pub(super) fn has_no_notes(&self) -> bool {
-        self.nothing_written() && self.places.books.doc.is_none()
+        self.nothing_written() && self.places.books.note.doc.is_none()
     }
 
     /// Nothing is kept. A note one began and left blank is nothing yet.
@@ -25,7 +25,7 @@ impl Shell {
             && b.search.is_empty()
             && !b.trash
             && b.mentions.is_none()
-            && b.doc.as_ref().is_none_or(blank)
+            && b.note.doc.as_ref().is_none_or(blank)
     }
 
     pub(super) fn blank_papers(&self, room: Pixels, cx: &Context<Self>) -> AnyElement {
@@ -105,9 +105,9 @@ fn what_is_on_the_clipboard_becomes_a_note() -> anyhow::Result<()> {
             s.paste_note(w, cx);
         })?;
         b.settle(
-            |s| s.places.books.error.is_none(),
+            |s| s.places.books.note.error.is_none(),
             |s| {
-                let note = s.places.books.doc.as_ref();
+                let note = s.places.books.note.doc.as_ref();
                 note.is_some_and(|d| {
                     !d.summary.id.is_empty() && d.body == "Paper sizes\nCut four sheets"
                 })

@@ -14,7 +14,7 @@ use super::{Deed, *};
 pub(crate) fn made_panel() -> Panel {
     let made = Made::new(&PathBuf::new(), false, false);
     let apps = zephium_system::Apps::within(Vec::new());
-    let computer = Computer::new(apps, Vec::new, Arc::new(|_| Vec::new()));
+    let computer = Computer::new(apps, Vec::new, Arc::new(|_| Default::default()));
     Panel::new(Rc::new(made), computer)
 }
 
@@ -28,7 +28,7 @@ async fn opening_during_the_first_read_gets_the_same_apps(cx: &mut gpui::TestApp
     let computer = Rc::new(Computer::new(
         Apps::within(vec![folder.path().to_owned()]),
         Vec::new,
-        Arc::new(|_| Vec::new()),
+        Arc::new(|_| Default::default()),
     ));
     let (warm, opened) = cx.update(|cx| (computer.read_again(cx), computer.read_again(cx)));
     assert!(opened.await);
@@ -48,7 +48,11 @@ fn the_line_and_the_foot_never_move(cx: &mut gpui::TestAppContext) {
     let (_, cx) = cx.add_window_view(|window, cx| {
         let made = Rc::new(Made::new(&PathBuf::new(), true, false));
         let apps = zephium_system::Apps::within(Vec::new());
-        let computer = Rc::new(Computer::new(apps, Vec::new, Arc::new(|_| Vec::new())));
+        let computer = Rc::new(Computer::new(
+            apps,
+            Vec::new,
+            Arc::new(|_| Default::default()),
+        ));
         let launcher = cx.new(|cx| {
             let mut launcher = Launcher::new(made, computer, window, cx);
             launcher.come(window, cx);
@@ -94,6 +98,17 @@ fn answers(acts: &RefCell<Vec<Deed>>) -> usize {
         .count()
 }
 
+/// Up to it, past what goes on.
+fn to_the_question(shots: &mut Shots) -> anyhow::Result<()> {
+    for _ in 0..4 {
+        shots.press("up")?;
+    }
+    let launcher = shots.launcher.clone();
+    let at = shots.cx.update(|cx| launcher.read(cx).at);
+    assert_eq!(at, At::Answer(0));
+    Ok(())
+}
+
 /// Return right after opening opens the first thing, and never says yes.
 #[test]
 fn an_answer_is_never_chosen_by_itself() -> anyhow::Result<()> {
@@ -110,7 +125,7 @@ fn an_answer_is_never_chosen_by_itself() -> anyhow::Result<()> {
 #[test]
 fn a_new_question_takes_no_answer() -> anyhow::Result<()> {
     let (mut shots, acts) = asked()?;
-    shots.press("up")?;
+    to_the_question(&mut shots)?;
     shots.press("right")?;
     shots.press("right")?;
     shots.cx.advance_clock(Duration::from_millis(400));
@@ -130,7 +145,7 @@ fn a_question_that_came_back_is_new() -> anyhow::Result<()> {
     shots.cx.advance_clock(Duration::from_secs(2));
     shots.press("m")?;
     shots.press("escape")?;
-    shots.press("up")?;
+    to_the_question(&mut shots)?;
     shots.press("enter")?;
     assert_eq!(answers(&acts), 0);
     Ok(())
@@ -168,7 +183,11 @@ fn a_composition_keeps_its_keys(cx: &mut gpui::TestAppContext) {
     let mut launcher = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let apps = zephium_system::Apps::within(Vec::new());
-        let computer = Rc::new(Computer::new(apps, Vec::new, Arc::new(|_| Vec::new())));
+        let computer = Rc::new(Computer::new(
+            apps,
+            Vec::new,
+            Arc::new(|_| Default::default()),
+        ));
         let view = cx.new(|cx| {
             let mut launcher = Launcher::new(made, computer, window, cx);
             launcher.come(window, cx);
@@ -216,4 +235,172 @@ fn a_composition_keeps_its_keys(cx: &mut gpui::TestAppContext) {
             }
         });
     }
+}
+
+fn plain() -> anyhow::Result<Shots> {
+    let none = PathBuf::new();
+    let made = Made::new(&none, false, false);
+    let mut shots = stage(Appearance::Dark, &none, made, none.clone(), String::new())?;
+    shots.frame()?;
+    Ok(shots)
+}
+
+impl Shots {
+    fn has_note(&self, words: &str) -> usize {
+        let notes = self.made.notes();
+        notes.iter().filter(|note| note.contains(words)).count()
+    }
+
+    /// The launcher goes, as when somebody presses elsewhere.
+    fn goes(&mut self) {
+        let launcher = self.launcher.clone();
+        self.cx
+            .update(|cx| launcher.update(cx, |launcher, cx| launcher.leave(cx)));
+    }
+}
+
+/// However one leaves a note, the last letter is kept, once.
+#[test]
+fn a_note_is_kept_however_one_leaves() -> anyhow::Result<()> {
+    type Leave = fn(&mut Shots) -> anyhow::Result<()>;
+    let ways: [Leave; 4] = [
+        |shots| shots.press("escape"),
+        |shots| {
+            shots.goes();
+            Ok(())
+        },
+        |shots| shots.press("cmd-o"),
+        |shots| shots.press("cmd-n"),
+    ];
+    for leave in ways {
+        let mut shots = plain()?;
+        shots.press("cmd-n")?;
+        shots.types("Lamp oil")?;
+        // The first words may be on their way to their file already.
+        shots.cx.advance_clock(Duration::from_millis(700));
+        shots.cx.run_until_parked();
+        shots.types(" and wicks")?;
+        leave(&mut shots)?;
+        shots.cx.run_until_parked();
+        assert_eq!(shots.has_note("Lamp oil and wicks"), 1);
+        assert_eq!(shots.has_note("Lamp oil"), 1);
+    }
+    Ok(())
+}
+
+/// Coming back soon, one goes on in the same note.
+#[test]
+fn one_goes_on_in_the_same_note() -> anyhow::Result<()> {
+    let mut shots = plain()?;
+    shots.press("cmd-n")?;
+    shots.types("Lamp oil")?;
+    shots.goes();
+    let launcher = shots.launcher.clone();
+    shots.cx.update_window(shots.window(), |_, window, cx| {
+        launcher.update(cx, |launcher, cx| launcher.come(window, cx));
+    })?;
+    shots.frame()?;
+    shots.types(" and wicks")?;
+    shots.press("escape")?;
+    shots.cx.run_until_parked();
+    assert_eq!(shots.has_note("Lamp oil and wicks"), 1);
+    assert_eq!(shots.has_note("Lamp oil"), 1);
+    Ok(())
+}
+
+/// What a window wrote meanwhile is there, and so is what was written here.
+#[test]
+fn nobody_writes_over_the_other() -> anyhow::Result<()> {
+    let mut shots = plain()?;
+    shots.press("cmd-n")?;
+    shots.press("cmd-f")?;
+    shots.press("enter")?;
+    shots.cx.run_until_parked();
+    shots.frame()?;
+    shots
+        .made
+        .write_elsewhere(0, "# The coast\n\nFrom the window");
+    shots.types("From the launcher")?;
+    shots.press("escape")?;
+    shots.cx.advance_clock(Duration::from_secs(3));
+    shots.cx.run_until_parked();
+    shots.goes();
+    shots.cx.run_until_parked();
+    assert_eq!(shots.has_note("From the window"), 1);
+    assert_eq!(shots.has_note("From the launcher"), 1);
+    Ok(())
+}
+
+/// With a full disk whoever quits gets the words back.
+#[test]
+fn words_that_cannot_be_kept_come_back() -> anyhow::Result<()> {
+    let mut shots = plain()?;
+    shots.made.fill(true);
+    shots.press("cmd-n")?;
+    shots.types("Lamp oil")?;
+    shots.goes();
+    shots.cx.run_until_parked();
+    let launcher = shots.launcher.clone();
+    let owed = shots.cx.update(|cx| launcher.read(cx).computer.owed());
+    let left = shots
+        .cx
+        .foreground_executor()
+        .block_test(futures_util::future::join_all(owed));
+    let left: Vec<_> = left.into_iter().flatten().collect();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].to_string().contains("Lamp oil"));
+    Ok(())
+}
+
+/// Return pressed once too often neither adds it again nor ticks anything.
+#[test]
+fn a_task_is_added_once_and_stays_open() -> anyhow::Result<()> {
+    let mut shots = plain()?;
+    shots.press("cmd-t")?;
+    let open = |shots: &Shots| shots.made.mind().now.tasks.len();
+    let before = open(&shots);
+    shots.types("Trim the wicks tomorrow")?;
+    for _ in 0..3 {
+        shots.press("enter")?;
+    }
+    shots.cx.run_until_parked();
+    shots.cx.update(|cx| shots.made.refresh(cx));
+    assert_eq!(open(&shots), before + 1);
+    // The line is free for the next one, with no words of ours in it.
+    let this = shots.launcher.clone();
+    shots.cx.update(|cx| {
+        let this = this.read(cx);
+        assert!(this.typed.is_empty() && this.said.is_none());
+    });
+    Ok(())
+}
+
+/// What couldn't be kept isn't shown as done.
+#[test]
+fn a_tick_that_failed_is_taken_back() -> anyhow::Result<()> {
+    let mut shots = plain()?;
+    shots.press("cmd-t")?;
+    let ticked = |shots: &mut Shots| {
+        let launcher = shots.launcher.clone();
+        shots.cx.update(|cx| {
+            let launcher = launcher.read(cx);
+            match launcher.chosen().map(|row| &row.what) {
+                Some(What::Task(id)) => launcher.is_ticked(*id),
+                other => panic!("{other:?}"),
+            }
+        })
+    };
+    shots.press("enter")?;
+    shots.cx.run_until_parked();
+    assert!(ticked(&mut shots));
+    shots.news();
+    assert!(ticked(&mut shots), "it stays where it was");
+    shots.press("enter")?;
+    shots.cx.run_until_parked();
+    assert!(!ticked(&mut shots));
+    shots.made.fill(true);
+    shots.press("enter")?;
+    shots.cx.run_until_parked();
+    assert!(!ticked(&mut shots));
+    Ok(())
 }

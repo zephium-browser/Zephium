@@ -749,7 +749,10 @@ pub fn commands(here: &Here) -> Named {
         let Some(known) = KNOWN.iter().find(|k| k.id == *id) else {
             continue;
         };
-        let detail = if !needs_page(id) {
+        let detail = if matches!(*id, "tool.notes" | "tool.tasks" | "tool.time") {
+            // The computer has something of that name too.
+            "Yours, in Zephium".to_owned()
+        } else if !needs_page(id) {
             String::new()
         } else if let Some(page) = &page {
             page.clone()

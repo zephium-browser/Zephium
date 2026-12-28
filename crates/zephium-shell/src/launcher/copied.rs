@@ -263,6 +263,12 @@ fn row(entry: &Entry) -> Found {
     }
 }
 
+impl Copied {
+    pub fn end(&mut self) -> Option<Was> {
+        self.level.take()?.was
+    }
+}
+
 impl Launcher {
     pub(super) fn entry(&self, id: u64) -> Option<&Entry> {
         let mut all = self.copied.all.iter().map(|known| &known.entry);
@@ -352,15 +358,14 @@ impl Launcher {
     ) {
         let days = Clips::of(cx).map_or(DAYS[1], |clips| clips.rules().days);
         self.copied.days = DAYS.iter().position(|d| *d == days).unwrap_or(1);
+        let was = self.up_from_here(cx);
         self.copied.level = Some(Level {
-            was: Some(self.was()),
+            was: Some(was),
             taken: Vec::new(),
             sort: None,
             lines: Vec::new(),
             shown: None,
         });
-        self.with = None;
-        self.stop_looking();
         self.write("", window, cx);
         self.answer(cx);
         let is = |row: &Found| on.is_some_and(|id| row.what == What::Copied(id));
