@@ -16,8 +16,8 @@ use std::{
 use zeroize::{Zeroize, Zeroizing};
 
 pub use kind::{colour, link, of as kind_of, Kind};
-pub use safe::{Closed, SystemVault, Vault};
-use safe::{Key, Part, Place};
+pub use safe::{Closed, Key, SystemVault, Vault};
+use safe::{Part, Place};
 
 /// For how many days things can be kept.
 pub const DAYS: [u16; 4] = [1, 7, 30, 90];
@@ -423,12 +423,20 @@ impl History {
         }
         let id = entry.id;
         all.push(entry);
-        self.trim(&mut kept, &key, all, now);
+        self.trim(&mut kept, &key, all, vec![id], now);
         Some(id)
     }
 
-    /// Lets go of what is too old or too much, and writes the rest.
-    fn trim(&self, kept: &mut Kept, key: &Key, all: Vec<Entry>, now: i64) -> Vec<Entry> {
+    /// Lets go of what is too old or too much, and writes that and what else
+    /// was `changed`.
+    fn trim(
+        &self,
+        kept: &mut Kept,
+        key: &Key,
+        all: Vec<Entry>,
+        mut changed: Vec<u64>,
+        now: i64,
+    ) -> Vec<Entry> {
         let oldest = now - i64::from(self.rules().days) * DAY;
         let most = match kept.place {
             Place::Folder(_) => ROOM,
@@ -443,10 +451,11 @@ impl History {
                 left.push(entry);
             } else {
                 kept.place.forget(entry.id);
+                changed.push(entry.id);
             }
         }
         left.reverse();
-        kept.set_entries(key, &left);
+        kept.set_entries(key, &left, &changed);
         left
     }
 
@@ -462,7 +471,7 @@ impl History {
         let all = kept.entries(&key);
         let oldest = now - i64::from(self.rules().days) * DAY;
         let mut left = if all.iter().any(|entry| !entry.pinned && entry.at < oldest) {
-            self.trim(&mut kept, &key, all, now)
+            self.trim(&mut kept, &key, all, Vec::new(), now)
         } else {
             all
         };
@@ -513,7 +522,7 @@ impl History {
             return true;
         }
         kept.place.forget(id);
-        kept.set_entries(&key, &all)
+        kept.set_entries(&key, &all, &[id])
     }
 
     pub fn pin(&self, id: u64, pinned: bool) -> bool {
@@ -524,7 +533,7 @@ impl History {
         for entry in all.iter_mut().filter(|entry| entry.id == id) {
             entry.pinned = pinned;
         }
-        kept.set_entries(&key, &all)
+        kept.set_entries(&key, &all, &[id])
     }
 
     /// The person wants what looked like a secret as an ordinary thing.
@@ -554,10 +563,10 @@ impl Kept {
         self.next
     }
 
-    /// Oldest first, as they were written.
+    /// What was copied last is the last one.
     fn entries(&mut self, key: &Key) -> Vec<Entry> {
         let heads = self.place.heads(key);
-        let all: Vec<Entry> = heads
+        let mut all: Vec<Entry> = heads
             .iter()
             .filter_map(|(id, head)| {
                 let mut entry: Entry = serde_json::from_slice(head).ok()?;
@@ -567,15 +576,17 @@ impl Kept {
             .collect();
         let last = all.iter().map(|entry| entry.id).max().unwrap_or_default();
         self.next = self.next.max(last);
+        all.sort_by_key(|entry| (entry.at, entry.id));
         all
     }
 
-    fn set_entries(&mut self, key: &Key, all: &[Entry]) -> bool {
+    fn set_entries(&mut self, key: &Key, all: &[Entry], changed: &[u64]) -> bool {
         let heads: Option<Vec<_>> = all
             .iter()
+            .filter(|entry| changed.iter().any(|id| safe::together(*id, entry.id)))
             .map(|entry| Some((entry.id, Zeroizing::new(serde_json::to_vec(entry).ok()?))))
             .collect();
-        heads.is_some_and(|heads| self.place.set_heads(key, &heads))
+        heads.is_some_and(|heads| self.place.set_heads(key, &heads, changed))
     }
 }
 
@@ -600,13 +611,14 @@ fn entry(new: &New, kind: Kind, now: i64) -> Entry {
     };
     let bytes = Zeroizing::new(bytes);
     let dress: usize = new.dress.iter().map(|(_, bytes)| bytes.len()).sum();
+    let small = new.small.as_ref().map_or(0, |(bytes, _)| bytes.len());
     Entry {
         id: 0,
         at: now,
         kind,
         head: begins,
         many: many as u32,
-        size: (size + dress) as u64,
+        size: (size + dress + small) as u64,
         app: new.app.clone(),
         page: new.page.clone(),
         sides: new.small.as_ref().map(|(_, sides)| *sides),

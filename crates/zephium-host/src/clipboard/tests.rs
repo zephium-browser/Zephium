@@ -102,17 +102,17 @@ fn turning_it_off_takes_the_key_and_the_files() {
     let history = History::at(folder.path(), vault.clone());
     history.turn_on();
     history.keep(text("a quiet room")).unwrap();
-    let copy = std::fs::read(folder.path().join("clipboard/heads")).unwrap();
+    let copy = std::fs::read(folder.path().join("clipboard/heads-0")).unwrap();
     let old = held(&vault.key).clone().unwrap();
     assert!(history.clear());
     // What somebody copied before doesn't open with what is there now.
     let new = held(&vault.key).clone().unwrap();
     assert!(*new != *old);
-    std::fs::write(folder.path().join("clipboard/heads"), &copy).unwrap();
+    std::fs::write(folder.path().join("clipboard/heads-0"), &copy).unwrap();
     assert!(history.list().is_empty());
     assert!(history.turn_off());
     assert!(held(&vault.key).is_none());
-    assert!(!folder.path().join("clipboard/heads").exists());
+    assert!(!folder.path().join("clipboard/heads-0").exists());
     assert_eq!(history.stand(), Stand::Off);
     assert_eq!(history.keep(text("after")), None);
 }
@@ -213,4 +213,27 @@ fn old_things_go_and_pinned_ones_stay() {
     let app = ("com.example.pens".to_owned(), "Pens".to_owned());
     history.never_from(app, true);
     assert_eq!(history.keep(text("from pens")), None);
+}
+
+/// Some of many go, some change, and another start finds the rest in order.
+#[test]
+fn a_change_among_many_leaves_the_others() {
+    let folder = tempfile::tempdir().unwrap();
+    let vault = Arc::new(MadeUp::default());
+    let history = History::at(folder.path(), vault.clone());
+    history.turn_on();
+    let ids: Vec<u64> = (0..40)
+        .map(|n| history.keep_at(text(&format!("words {n}")), n).unwrap())
+        .collect();
+    assert!(history.forget(ids[7]));
+    history.pin(ids[20], true);
+    history.keep_at(text("words 3"), 50).unwrap();
+    let list = History::at(folder.path(), vault).list_at(60);
+    let mut left: Vec<i64> = (0..40).filter(|n| ![3, 7].contains(n)).rev().collect();
+    left.insert(0, 3);
+    let left: Vec<String> = left.iter().map(|n| format!("words {n}")).collect();
+    assert_eq!(heads(&list), left);
+    assert!(list
+        .iter()
+        .all(|entry| entry.pinned == (entry.id == ids[20])));
 }

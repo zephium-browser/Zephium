@@ -14,7 +14,10 @@ const MAGIC: &[u8; 8] = b"ZEPHCB01";
 const KEY_LEN: usize = 32;
 /// Every head has its number, how long it is, and is sealed.
 const FRAME: usize = 8 + 4;
-const HEADS: &str = "heads";
+/// Heads whose numbers are next to each other lie in one file, so that a list
+/// is read quickly and a change writes little.
+const HEADS: &str = "heads-";
+const SHARE: u64 = 8;
 pub type Key = Zeroizing<[u8; KEY_LEN]>;
 
 /// Where the key is. It holds one, for one history.
@@ -84,11 +87,16 @@ pub enum Part {
 impl Part {
     fn file(self, id: u64) -> String {
         match self {
-            Self::Head => HEADS.to_owned(),
+            Self::Head => format!("{HEADS}{}", id / SHARE),
             Self::Body => format!("{id}.body"),
             Self::Small => format!("{id}.small"),
         }
     }
+}
+
+/// Whether the heads of these two lie in the same file.
+pub fn together(one: u64, other: u64) -> bool {
+    one / SHARE == other / SHARE
 }
 
 fn bound(id: u64, part: Part) -> Aad<[u8; 17]> {
@@ -153,36 +161,74 @@ impl Place {
         }
     }
 
-    /// The heads that open with this key, in the order they were kept.
+    /// The heads that open with this key.
     pub fn heads(&self, key: &Key) -> Vec<(u64, Zeroizing<Vec<u8>>)> {
-        let all = self.read(HEADS).unwrap_or_default();
-        let mut rest = all.as_slice();
+        let names: Vec<String> = match self {
+            Self::Folder(folder) => {
+                let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+                files
+                    .filter_map(|file| file.file_name().into_string().ok())
+                    .collect()
+            }
+            Self::Memory(files) => files.keys().cloned().collect(),
+        };
         let mut heads = Vec::new();
-        // The last one may be cut off, when the power went away with it.
-        while let Some((frame, after)) = rest.split_at_checked(FRAME) {
-            let (id, long) = frame.split_at(8);
-            let id = u64::from_le_bytes(id.try_into().unwrap_or_default());
-            let long = u32::from_le_bytes(long.try_into().unwrap_or_default());
-            let Some((sealed, after)) = after.split_at_checked(long as usize) else {
-                break;
-            };
-            heads.extend(open(key, id, Part::Head, sealed).map(|head| (id, head)));
-            rest = after;
+        for name in names.iter().filter(|name| name.starts_with(HEADS)) {
+            let all = self.read(name).unwrap_or_default();
+            let mut rest = all.as_slice();
+            while let Some((frame, after)) = rest.split_at_checked(FRAME) {
+                let (id, long) = frame.split_at(8);
+                let id = u64::from_le_bytes(id.try_into().unwrap_or_default());
+                let long = u32::from_le_bytes(long.try_into().unwrap_or_default());
+                let Some((sealed, after)) = after.split_at_checked(long as usize) else {
+                    break;
+                };
+                heads.extend(open(key, id, Part::Head, sealed).map(|head| (id, head)));
+                rest = after;
+            }
         }
         heads
     }
 
-    pub fn set_heads(&mut self, key: &Key, heads: &[(u64, Zeroizing<Vec<u8>>)]) -> bool {
-        let mut all = Vec::new();
-        for (id, head) in heads {
-            let Some(sealed) = seal(key, *id, Part::Head, head) else {
-                return false;
-            };
-            all.extend_from_slice(&id.to_le_bytes());
-            all.extend_from_slice(&(sealed.len() as u32).to_le_bytes());
-            all.extend_from_slice(&sealed);
+    /// Writes the files these `changed` ones are in. `heads` are all that
+    /// belong there, see [`together`].
+    pub fn set_heads(
+        &mut self,
+        key: &Key,
+        heads: &[(u64, Zeroizing<Vec<u8>>)],
+        changed: &[u64],
+    ) -> bool {
+        let mut files: Vec<u64> = changed.iter().map(|id| id / SHARE).collect();
+        files.sort_unstable();
+        files.dedup();
+        files.into_iter().all(|file| {
+            let mut all = Vec::new();
+            for (id, head) in heads.iter().filter(|(id, _)| id / SHARE == file) {
+                let Some(sealed) = seal(key, *id, Part::Head, head) else {
+                    return false;
+                };
+                all.extend_from_slice(&id.to_le_bytes());
+                all.extend_from_slice(&(sealed.len() as u32).to_le_bytes());
+                all.extend_from_slice(&sealed);
+            }
+            let name = Part::Head.file(file * SHARE);
+            if all.is_empty() {
+                self.remove(&name);
+                return true;
+            }
+            self.write(&name, all).is_ok()
+        })
+    }
+
+    fn remove(&mut self, name: &str) {
+        match self {
+            Self::Folder(folder) => {
+                let _ = std::fs::remove_file(folder.join(name));
+            }
+            Self::Memory(files) => {
+                files.remove(name);
+            }
         }
-        self.write(HEADS, all).is_ok()
     }
 
     pub fn part(&self, key: &Key, id: u64, part: Part) -> Option<Zeroizing<Vec<u8>>> {
@@ -195,15 +241,7 @@ impl Place {
 
     pub fn forget(&mut self, id: u64) {
         for part in [Part::Body, Part::Small] {
-            let name = part.file(id);
-            match self {
-                Self::Folder(folder) => {
-                    let _ = std::fs::remove_file(folder.join(name));
-                }
-                Self::Memory(files) => {
-                    files.remove(&name);
-                }
-            }
+            self.remove(&part.file(id));
         }
     }
 

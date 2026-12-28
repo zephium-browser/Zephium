@@ -2,7 +2,9 @@
 //! somebody works on this computer: the window can't be seen, takes no
 //! keyboard and lets every press through, and no key is registered.
 //!
-//! `cargo run --profile app -p zephium-shell --features measure --example launcher -- <pages> <hidden seconds> [app]`
+//! `cargo run --profile app -p zephium-shell --features measure --example launcher -- <pages> <hidden seconds> [app] [clips]`
+//!
+//! With `clips` it is about a clipboard history as full as it gets instead.
 //!
 //! `app` has another window open before, as in Zephium itself. Without it the
 //! launcher is the first thing the process ever draws.
@@ -17,6 +19,7 @@ use zephium_ui::Appearance;
 mod launcher {
     pub use zephium_shell::launcher::*;
 }
+mod full;
 #[path = "../../src/launcher/made.rs"]
 mod made;
 
@@ -245,8 +248,14 @@ fn main() {
             let made = made::Made::new(std::path::Path::new(""), false, false).with(pages as usize);
             let panel = launcher::Panel::unseen(Rc::new(made), made::computer());
             panel.ready(cx);
+            let clips = std::env::args().any(|a| a == "clips");
             cx.spawn(async move |cx| {
-                if let Err(error) = walk(panel, app, rest, cx).await {
+                let walked = if clips {
+                    full::walk(panel, rest, cx).await
+                } else {
+                    walk(panel, app, rest, cx).await
+                };
+                if let Err(error) = walked {
                     println!("FAIL {error}");
                 }
                 cx.update(|cx| cx.quit());

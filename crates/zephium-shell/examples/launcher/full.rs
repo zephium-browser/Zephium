@@ -1,0 +1,253 @@
+//! A clipboard history as full as it gets, in a folder of its own and with a
+//! vault of its own: made-up words and pictures made of noise.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use gpui::{AnyWindowHandle, AsyncApp, Keystroke};
+use zephium_host::clipboard::{Closed, Content, History, Key, New, Vault};
+use zephium_shell::clips::{Clips, Front, Hands};
+
+use super::{cost, drawn, launcher, main_window, wait};
+
+#[derive(Default)]
+struct Own(Mutex<Option<Key>>);
+
+impl Vault for Own {
+    fn read(&self) -> Result<Option<Key>, Closed> {
+        Ok(self.0.lock().map_err(|_| Closed)?.clone())
+    }
+    fn write(&self, key: &Key) -> Result<(), Closed> {
+        *self.0.lock().map_err(|_| Closed)? = Some(key.clone());
+        Ok(())
+    }
+    fn remove(&self) -> Result<(), Closed> {
+        *self.0.lock().map_err(|_| Closed)? = None;
+        Ok(())
+    }
+}
+
+/// Numbers in no order, the same ones every time.
+struct Noise(u64);
+impl Noise {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn bytes(&mut self, many: usize) -> Vec<u8> {
+        (0..many / 8)
+            .flat_map(|_| self.next().to_le_bytes())
+            .collect()
+    }
+}
+
+const WORDS: [&str; 12] = [
+    "harbour", "lamp", "quiet", "ticket", "river", "contract", "boots", "figures", "evening",
+    "window", "garden", "letter",
+];
+
+fn words(noise: &mut Noise, many: usize) -> String {
+    let words = (0..many).map(|_| WORDS[(noise.next() % 12) as usize]);
+    words.collect::<Vec<_>>().join(" ")
+}
+
+fn text(noise: &mut Noise, n: usize, many: usize) -> New {
+    New {
+        content: Content::Text(format!("number {n} {}", words(noise, many))),
+        dress: Vec::new(),
+        small: None,
+        app: Some(("com.example.pens".into(), "Pens".into())),
+        page: Some((
+            format!(
+                "https://example.com/{n}/{}",
+                words(noise, 3).replace(' ', "-")
+            ),
+            words(noise, 6),
+        )),
+    }
+}
+
+/// A thousand of them, 200 MB: a tenth are pictures.
+fn fill(history: &History, picture: &[u8]) -> usize {
+    let mut noise = Noise(0x9e37_79b9_7f4a_7c15);
+    let small = zephium_system::clipboard::small(picture, 480);
+    let now = jiff::Timestamp::now().as_millisecond();
+    for n in 0..1000 {
+        let new = if n % 10 == 0 {
+            let many = (2 << 20) - small.as_ref().map_or(0, |(bytes, _)| bytes.len()) - 40_000;
+            New {
+                content: Content::Picture(noise.bytes(many)),
+                small: small.clone(),
+                ..text(&mut noise, n, 0)
+            }
+        } else {
+            let many = 20 + (noise.next() % 400) as usize;
+            text(&mut noise, n, many)
+        };
+        history.keep_at(new, now - (1000 - n as i64) * 300_000);
+    }
+    history.list().len()
+}
+
+/// Every file with when it was written and how large it is.
+fn files(folder: &Path) -> HashMap<String, (std::time::SystemTime, u64)> {
+    let all = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    all.filter_map(|file| {
+        let about = file.metadata().ok()?;
+        let name = file.file_name().into_string().ok()?;
+        Some((name, (about.modified().ok()?, about.len())))
+    })
+    .collect()
+}
+
+fn press(key: &str) -> Keystroke {
+    Keystroke {
+        key: key.into(),
+        key_char: (key.len() == 1).then(|| key.into()),
+        ..Default::default()
+    }
+}
+
+/// Opens the list with its own key, and says after how long and in which
+/// picture it was there.
+async fn list(
+    panel: &launcher::Panel,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<(AnyWindowHandle, String)> {
+    let began = Instant::now();
+    cx.update(|cx| panel.toggle_copied(cx));
+    let window = loop {
+        if let Some(window) = panel.window() {
+            break window;
+        }
+        wait(0, cx).await;
+        anyhow::ensure!(began.elapsed().as_secs() < 5, "no window came");
+    };
+    let mut pictures = 1;
+    let mut first = None;
+    loop {
+        let there = cx.update(|cx| !panel.rows(cx).is_empty());
+        let (_, at) = drawn(window, cx)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("nothing was drawn"))?;
+        first.get_or_insert(at - began);
+        if there {
+            return Ok((
+                window,
+                format!(
+                    "{:?} in picture {pictures}, the first one after {first:?}",
+                    at - began
+                ),
+            ));
+        }
+        pictures += 1;
+        anyhow::ensure!(pictures < 200, "no list came");
+    }
+}
+
+pub async fn walk(panel: launcher::Panel, rest: u64, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    main_window(cx).await?;
+    let folder = tempfile::tempdir()?;
+    let picture = std::fs::read(std::env::var("ZEPHIUM_PICTURE").unwrap_or_default())?;
+    let history = History::at(folder.path(), Arc::new(Own::default()));
+    anyhow::ensure!(history.turn_on(), "it didn't turn on");
+    let began = Instant::now();
+    let (history, many) = cx
+        .background_executor()
+        .spawn(async move {
+            let many = fill(&history, &picture);
+            (history, many)
+        })
+        .await;
+    let place = folder.path().join("clipboard");
+    let all = files(&place);
+    let room: u64 = all.values().map(|(_, long)| long).sum();
+    let heads = all.iter().filter(|(name, _)| name.starts_with("heads"));
+    let heads: Vec<u64> = heads.map(|(_, (_, long))| *long).collect();
+    println!(
+        "{many} pieces, {:.0} MB in {} files, made in {:?}; {} files of heads, {} KB",
+        room as f64 / 1e6,
+        all.len(),
+        began.elapsed(),
+        heads.len(),
+        heads.iter().sum::<u64>() / 1000
+    );
+    let mut noise = Noise(7);
+    for (what, many) in [("a short text", 12), ("a long text", 300)] {
+        let before = files(&place);
+        let new = text(&mut noise, 5000 + many, many);
+        let began = Instant::now();
+        anyhow::ensure!(history.keep(new).is_some(), "it wasn't kept");
+        let took = began.elapsed();
+        let after = files(&place);
+        let wrote = after
+            .iter()
+            .filter(|(name, is)| before.get(*name) != Some(*is));
+        let wrote: Vec<u64> = wrote.map(|(_, (_, long))| *long).collect();
+        println!(
+            "one more, {what}: {took:?}, wrote {} files, {:.1} KB",
+            wrote.len(),
+            wrote.iter().sum::<u64>() as f64 / 1e3
+        );
+    }
+    let began = Instant::now();
+    let many = history.list().len();
+    println!("the list alone: {many} in {:?}", began.elapsed());
+    let board = zephium_system::Clipboard::made_up();
+    cx.update(|cx| {
+        Clips::new(board, history, Hands::none(), |_| Front::default(), cx).share(cx);
+    });
+    wait(3000, cx).await;
+    println!("before: {:.1} MB", cost().0);
+    // Everything else is as fast as without it.
+    for round in 0..6 {
+        let (took, window) = super::open(&panel, cx).await?;
+        println!("launcher {round}: {took:?}");
+        wait(150, cx).await;
+        let mut times = Vec::new();
+        for key in ["h", "a", "r", "b"] {
+            times.push(letter(window, key, cx)?);
+            wait(16, cx).await;
+        }
+        println!("  letters: {times:?}");
+        cx.update(|cx| panel.toggle(cx));
+        wait(300, cx).await;
+    }
+    for round in 0..8 {
+        let (window, said) = list(&panel, cx).await?;
+        println!("list {round}: {said}");
+        wait(100, cx).await;
+        let mut times = Vec::new();
+        for key in ["h", "a", "r", "b"] {
+            times.push(letter(window, key, cx)?);
+            wait(16, cx).await;
+        }
+        println!("  letters: {times:?}");
+        if round == 7 {
+            println!("open: {:.1} MB", cost().0);
+        }
+        cx.update(|cx| panel.toggle(cx));
+        wait(300, cx).await;
+    }
+    wait(rest * 1000, cx).await;
+    println!("closed for {rest} s: {:.1} MB", cost().0);
+    Ok(())
+}
+
+/// The list after this letter, and the picture of it.
+fn letter(
+    window: AnyWindowHandle,
+    key: &str,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<std::time::Duration> {
+    let began = Instant::now();
+    window.update(cx, |_, window, cx| {
+        window.dispatch_keystroke(press(key), cx)
+    })?;
+    window.update(cx, |_, window, cx| window.draw(cx).clear(cx))?;
+    Ok(began.elapsed())
+}
