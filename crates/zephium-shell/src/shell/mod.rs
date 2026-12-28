@@ -1895,6 +1895,8 @@ impl Shell {
                 {
                     self.arrived(id, window, cx);
                 }
+                // Looked at once it has been drawn at the nearness it came to.
+                cx.on_next_frame(window, |this, _, cx| this.rest_arrived(cx));
             }
         }
     }
