@@ -6,10 +6,11 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType,
 };
+use objc2_core_graphics::{CGDisplayIsAsleep, CGMainDisplayID};
 
 use crate::keyboard::{lies, Held};
 
@@ -110,14 +111,26 @@ pub fn pressed() -> Option<(u16, Held)> {
     if event.r#type() != NSEventType::KeyDown {
         return None;
     }
-    let with = event.modifierFlags();
-    let held = [
+    Some((event.keyCode(), held(event.modifierFlags())))
+}
+
+fn held(with: NSEventModifierFlags) -> Held {
+    [
         NSEventModifierFlags::Command,
         NSEventModifierFlags::Shift,
         NSEventModifierFlags::Option,
         NSEventModifierFlags::Control,
-    ];
-    Some((event.keyCode(), held.map(|held| with.contains(held))))
+    ]
+    .map(|held| with.contains(held))
+}
+
+pub fn holding() -> Option<Held> {
+    // A panel over another app has the keyboard while that app stays in front.
+    NSApplication::sharedApplication(MainThreadMarker::new()?).keyWindow()?;
+    if CGDisplayIsAsleep(CGMainDisplayID()) {
+        return None;
+    }
+    Some(held(NSEvent::modifierFlags_class()))
 }
 
 /// Reads the layout in use. `latin` asks for one that writes our letters, if

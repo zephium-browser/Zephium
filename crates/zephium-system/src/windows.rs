@@ -43,7 +43,7 @@ pub use board::{
 };
 pub use find::find;
 pub use icon::{icon, icon_of_kind};
-pub use keys::{is_kept, named_here, pressed, sign, writes, Ear};
+pub use keys::{holding, is_kept, named_here, pressed, sign, writes, Ear};
 pub use picture::{convert, shrink};
 pub use power::{display_off, lock, on_mains, sleep};
 pub use running::{hide, quit, running};

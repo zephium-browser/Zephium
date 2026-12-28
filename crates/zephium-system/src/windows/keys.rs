@@ -5,13 +5,15 @@ use std::cell::RefCell;
 
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, MapVirtualKeyExW, ToUnicodeEx, HKL, MAPVK_VK_TO_CHAR,
     MAPVK_VSC_TO_VK_EX, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
-    LLKHF_EXTENDED, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+    CallNextHookEx, GetForegroundWindow, GetWindowThreadProcessId, SetWindowsHookExW,
+    UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, WH_KEYBOARD_LL,
+    WM_KEYDOWN, WM_SYSKEYDOWN,
 };
 
 use crate::keyboard::{lies, name, Held};
@@ -96,10 +98,27 @@ pub fn writes(key: &str) -> bool {
     wrote < 0 || wrote > 0 && out[0] >= 0x20
 }
 
+/// Nothing while another program is in front.
+pub fn holding() -> Option<Held> {
+    let mut whose = 0;
+    // SAFETY: only asks, and writes one number that outlives the call.
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&raw mut whose));
+        if whose != GetCurrentProcessId() {
+            return None;
+        }
+    }
+    // SAFETY: only asks.
+    let down = |key: u16| unsafe { GetAsyncKeyState(i32::from(key)) } < 0;
+    let own = down(VK_LWIN.0) || down(VK_RWIN.0);
+    Some([own, down(VK_SHIFT.0), down(VK_MENU.0), down(VK_CONTROL.0)])
+}
+
 type Told = Box<dyn Fn(&'static str, Held)>;
 
 thread_local! {
-    static TOLD: RefCell<Option<Told>> = const { RefCell::new(None) };
+    /// Of the ear that was opened last, by its handle.
+    static TOLD: RefCell<Option<(HHOOK, Told)>> = const { RefCell::new(None) };
 }
 
 /// Hears a key with others held before any program does, for the moment in
@@ -116,14 +135,14 @@ impl Ear {
             SetWindowsHookExW(WH_KEYBOARD_LL, Some(hears), Some(HINSTANCE(own.0)), 0)
         }
         .ok()?;
-        TOLD.with(|now| *now.borrow_mut() = Some(Box::new(told)));
+        TOLD.with(|now| *now.borrow_mut() = Some((hook, Box::new(told))));
         Some(Self(hook))
     }
 }
 
 impl Drop for Ear {
     fn drop(&mut self) {
-        TOLD.with(|now| now.borrow_mut().take());
+        TOLD.with(|now| now.borrow_mut().take_if(|(whose, _)| *whose == self.0));
         // SAFETY: it was given by the call above, and is given back once.
         let _ = unsafe { UnhookWindowsHookEx(self.0) };
     }
@@ -135,15 +154,13 @@ unsafe extern "system" fn hears(code: i32, message: WPARAM, what: LPARAM) -> LRE
         let press = unsafe { &*(what.0 as *const KBDLLHOOKSTRUCT) };
         let far = press.flags.contains(LLKHF_EXTENDED);
         let lies = press.scanCode as u16 | if far { 0xe000 } else { 0 };
-        // SAFETY: only asks.
-        let down = |key: u16| unsafe { GetAsyncKeyState(i32::from(key)) } < 0;
-        let own = down(VK_LWIN.0) || down(VK_RWIN.0);
-        let (shift, alt, ctrl) = (down(VK_SHIFT.0), down(VK_MENU.0), down(VK_CONTROL.0));
+        // Whatever is pressed in another program is that program's.
+        let [own, shift, alt, ctrl] = holding().unwrap_or_default();
         let key = name(lies).filter(|key| !matches!(*key, "Tab" | "Escape" | "Delete"));
         if let Some(key) = key.filter(|_| !own && (alt || ctrl)) {
             let told = TOLD.with(|told| {
                 let told = told.try_borrow().ok()?;
-                told.as_ref()?(key, [false, shift, alt, ctrl]);
+                told.as_ref()?.1(key, [false, shift, alt, ctrl]);
                 Some(())
             });
             if told.is_some() {

@@ -132,6 +132,12 @@ pub fn pressed() -> Option<(&'static str, Held)> {
     Some((name(lies)?, held))
 }
 
+/// What is held right now, as long as a window of ours has the keyboard and
+/// the screen is on. It says nothing of what is typed.
+pub fn holding() -> Option<Held> {
+    crate::system::holding()
+}
+
 /// Whether the system itself does something with these keys.
 pub fn is_kept(key: &str, held: Held) -> bool {
     lies(key).is_some_and(|lies| crate::system::is_kept(lies, held))

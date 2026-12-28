@@ -35,7 +35,7 @@ pub use board::{
     ask_to_paste, grab, in_front, keep_out_of_backups, may_paste, named, paste, untouched, Board,
     NOT_FOR_HISTORY,
 };
-pub use keys::{is_kept, pressed, sign, OwnKey};
+pub use keys::{holding, is_kept, pressed, sign, OwnKey};
 pub use picture::{convert, shrink};
 pub use power::{display_off, lock, on_mains, sleep};
 pub use signed::signed;
