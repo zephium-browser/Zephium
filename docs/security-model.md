@@ -584,6 +584,11 @@ Directory handles pin canonical ancestors; the WebView2 destination uses verifie
 ordinary Win32 spelling because verbatim paths fail in its download writer.
 A protected staging DACL admits only
 the current user and SYSTEM. File identities retain all 128 Windows file-ID bits.
+The payload must be a regular file without a reparse point. Another hard link to it
+is allowed: a link adds a name, not access, and the payload inherits the staging
+DACL. Cloud backup clients link the files they upload. Cleanup also removes a
+payload or staging folder such a client marked read-only, where the volume supports
+extended disposition.
 Publication invokes Attachment Services with the proposed filename/source origin,
 requires an Internet zone stream, flushes the payload and moves it without a
 replace/cross-volume-copy flag. Protection failure cannot produce Completed.
