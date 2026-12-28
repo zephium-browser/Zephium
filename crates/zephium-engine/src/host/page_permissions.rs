@@ -251,16 +251,6 @@ impl EngineHost {
         }
         crate::platform::macos::capture::stop(&view.view);
     }
-    // The construction parent can belong to a newer window. Follow the
-    // page's stage even when a question has taken focus from the web view.
-    fn permission_owner_is_focused(&self, item: ItemId) -> bool {
-        self.stages.values().any(|stage| {
-            stage.has_view(item)
-                && stage.wants_visible(item)
-                && crate::platform::imp::permission_owner_is_focused(stage)
-        })
-    }
-
     pub(super) fn admit_page_permission_request(
         &mut self,
         profile: ProfileId,
@@ -340,7 +330,9 @@ impl EngineHost {
                 self.permission_owner_is_focused(item)
                     && view.event_permit.same_generation(&pending.permit)
                     && view.navigation.same_generation(&pending.navigation)
-                    && view.navigation.is_current(pending.epoch)
+                    && view.event_permit.active_token().is_some()
+                    && view.navigation.current_committed() == Some(pending.epoch)
+                    && view.presentation_permit.load(Ordering::Acquire)
             });
         let response = if allow {
             WryResponse::Allow
