@@ -20,7 +20,10 @@ use objc2_foundation::{
     NSArray, NSData, NSNumber, NSObjectProtocol as _, NSString, NSURLIsExcludedFromBackupKey, NSURL,
 };
 
-use crate::clipboard::{dress, files, picture, text, Content, Copied, Dress, Left, May};
+use crate::clipboard::{
+    dress, files, picture, text, Content, Copied, Dress, Left, May, LARGEST_PICTURE,
+};
+use crate::{helper, Big};
 
 /// Only the other system has one of these.
 pub const NOT_FOR_HISTORY: &str = "\0";
@@ -28,6 +31,9 @@ pub const NOT_FOR_HISTORY: &str = "\0";
 const PAGE: &str = "org.chromium.source-url";
 const APP: &str = "org.nspasteboard.source";
 const JPEG: &str = "public.jpeg";
+/// What was copied on another device says so with this. Asking for its data
+/// is what fetches it.
+const FAR: &str = "com.apple.is-remote-clipboard";
 /// A picture nobody packed yet may be so large.
 const LARGEST_LOOSE: usize = 128 << 20;
 /// The largest address that is still one.
@@ -89,6 +95,44 @@ impl Board {
         Some(self.0.as_ref()?.dataForType(kind)?.to_vec())
     }
 
+    /// The picture of this kind. Reading it here leaves the system's copy
+    /// counted in our memory, so a helper does it where there is one.
+    fn picture(&self, kind: &NSString) -> Result<Big, Left> {
+        let name = self.0.as_ref().map(|board| board.name().to_string());
+        let count = self.count();
+        let grabbed = name.and_then(|name| helper::grab(&name, count, &kind.to_string()));
+        grabbed.unwrap_or_else(|| {
+            // Without an answer it is read here, if it is still the same.
+            if self.count() != count {
+                return Err(Left::Changed);
+            }
+            self.taken(kind)
+        })
+    }
+
+    /// The same, read by this process.
+    fn taken(&self, kind: &NSString) -> Result<Big, Left> {
+        autoreleasepool(|_| {
+            let data = self.0.as_ref().and_then(|board| board.dataForType(kind));
+            let data = data.ok_or(Left::Nothing)?;
+            // SAFETY: nobody changes what the pasteboard handed over, and it
+            // isn't kept longer than `data`.
+            let bytes = unsafe { data.as_bytes_unchecked() };
+            // SAFETY: the system's own constant name.
+            let loose = kind.to_string() == unsafe { NSPasteboardTypeTIFF }.to_string();
+            if loose && bytes.len() <= LARGEST_LOOSE {
+                // Every point of it is written out in these.
+                if let Some((packed, _)) = super::picture::convert(bytes, None) {
+                    return Ok(packed.into());
+                }
+            }
+            if bytes.len() > LARGEST_PICTURE {
+                return Err(Left::Large);
+            }
+            Ok(Big::of(bytes))
+        })
+    }
+
     fn words(&self, kind: &NSString) -> Option<String> {
         Some(self.0.as_ref()?.stringForType(kind)?.to_string())
     }
@@ -111,7 +155,11 @@ impl Board {
                 )
             };
             let mut worn = Vec::new();
+            let far = kinds.iter().any(|kind| kind == FAR);
             let content = if has(url) {
+                if far {
+                    return Err(Left::Far);
+                }
                 files(self.paths(url))?
             } else if has(plain) {
                 let content = text(self.words(plain).ok_or(Left::Nothing)?)?;
@@ -124,13 +172,10 @@ impl Board {
                 let jpeg = NSString::from_str(JPEG);
                 let kind = [png, &*jpeg, tiff].into_iter().find(|kind| has(kind));
                 let kind = kind.ok_or(Left::Nothing)?;
-                let mut bytes = self.bytes(kind).unwrap_or_default();
-                if kind == tiff && bytes.len() <= LARGEST_LOOSE {
-                    // Every point of it is written out in these.
-                    let packed = super::picture::convert(&bytes, None);
-                    bytes = packed.map_or(bytes, |(packed, _)| packed);
+                if far {
+                    return Err(Left::Far);
                 }
-                picture(bytes)?
+                picture(self.picture(kind)?)?
             };
             let said = |kind: &str| {
                 kinds
@@ -140,11 +185,14 @@ impl Board {
                     .flatten()
                     .filter(|said| !said.is_empty() && said.len() <= LONGEST_PAGE)
             };
+            let shot = matches!(&content, Content::Picture(file) if super::shot::marked(file));
             Ok(Copied {
                 content,
                 dress: worn,
                 page: said(PAGE),
                 app: said(APP),
+                shot,
+                far,
             })
         })
     }
@@ -235,6 +283,28 @@ impl Board {
 
 fn writes(item: &NSPasteboardItem) -> &ProtocolObject<dyn NSPasteboardWriting> {
     ProtocolObject::from_ref(item)
+}
+
+/// The helper's part of [`Board::picture`]: the named pasteboard, if it still
+/// holds what was counted.
+pub fn grab(name: &str, count: i64, kind: &str) -> Result<Big, Left> {
+    autoreleasepool(|_| {
+        let board = NSPasteboard::pasteboardWithName(&NSString::from_str(name));
+        let board = Board(Some(board));
+        if board.count() != count {
+            return Err(Left::Changed);
+        }
+        // The system may answer a helper differently. It never makes the
+        // system ask: without a plain yes the one that started it reads.
+        if board.may() != May::Read {
+            return Err(Left::Nothing);
+        }
+        let bytes = board.taken(&NSString::from_str(kind))?;
+        if board.count() != count {
+            return Err(Left::Changed);
+        }
+        Ok(bytes)
+    })
 }
 
 pub fn untouched() -> Duration {
@@ -403,6 +473,33 @@ mod tests {
         }
     }
 
+    /// From another device only words are fetched, and a mark still comes
+    /// first.
+    #[test]
+    fn from_another_device_only_words_are_read() {
+        for (kind, mark, expected) in [
+            ("public.utf8-plain-text", None, Ok(true)),
+            ("public.png", None, Err(Left::Far)),
+            ("public.tiff", None, Err(Left::Far)),
+            ("public.file-url", None, Err(Left::Far)),
+            (
+                "public.utf8-plain-text",
+                Some("org.nspasteboard.ConcealedType"),
+                Err(Left::Marked),
+            ),
+        ] {
+            let mut kinds = vec![(kind, "words"), (FAR, "")];
+            kinds.extend(mark.map(|mark| (mark, "")));
+            let (clipboard, board) = with(&kinds);
+            let _gone = Gone(board.0.clone().unwrap());
+            assert_eq!(
+                clipboard.read().map(|copied| copied.far),
+                expected,
+                "{kind}"
+            );
+        }
+    }
+
     #[test]
     fn everything_comes_back_as_it_was_put() {
         let clipboard = Clipboard::made_up();
@@ -416,7 +513,7 @@ mod tests {
         std::fs::write(&file, "x").unwrap();
         let all = [
             Content::Text("words\nand more".into()),
-            Content::Picture(vec![0x89, b'P', b'N', b'G', 1, 2, 3]),
+            Content::Picture(Big::of(&[0x89, b'P', b'N', b'G', 1, 2, 3])),
             Content::Files(vec![file.to_str().unwrap().into()]),
         ];
         for content in all {

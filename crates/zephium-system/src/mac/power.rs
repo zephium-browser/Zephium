@@ -11,6 +11,18 @@ unsafe extern "C" {
     fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
 }
 
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C" {
+    fn IOPSGetTimeRemainingEstimate() -> f64;
+}
+
+/// The system answers that no time runs out while it is plugged in.
+pub fn on_mains() -> bool {
+    const UNLIMITED: f64 = -2.;
+    // SAFETY: it takes nothing and only looks.
+    unsafe { IOPSGetTimeRemainingEstimate() == UNLIMITED }
+}
+
 pub fn sleep() -> bool {
     power("sleepnow")
 }
