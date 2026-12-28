@@ -669,6 +669,10 @@ impl Shell {
             row = row.child(
                 div()
                     .id(("step-words", i))
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("Edit step: {}", step.title))
+                    .tab_index(0)
+                    .focus_visible(|el| el.shadow(look.focus_shadow()))
                     .cursor_text()
                     .min_w_0()
                     .flex_1()
@@ -712,6 +716,10 @@ impl Shell {
         list.child(match writes(count) {
             Some(input) => line(count).child(plus).child(input),
             None => line(count)
+                .role(gpui::Role::Button)
+                .aria_label("Add a step")
+                .tab_index(0)
+                .focus_visible(|el| el.shadow(look.focus_shadow()))
                 .cursor_text()
                 .child(plus)
                 .child(
@@ -750,6 +758,9 @@ impl Shell {
                 .bg(look.fill.quiet)
                 .cursor_pointer()
                 .hover(|el| el.bg(look.fill.quiet_hover))
+                .role(gpui::Role::Button)
+                .tab_index(0)
+                .focus_visible(|el| el.shadow(look.focus_shadow()))
         };
         let words = |title: SharedString, detail: SharedString| {
             div()
@@ -780,6 +791,7 @@ impl Shell {
             let Some(workspace) = workspace else { continue };
             about.push(
                 plate(format!("about-{card}").into())
+                    .aria_label(format!("{title}, {site}"))
                     .child(self.page_mark(icon, &site, size::icon_m(), cx))
                     .child(words(title, site))
                     .on_click(cx.listener(move |s, _, w, cx| {
@@ -807,6 +819,7 @@ impl Shell {
             };
             about.push(
                 plate("about-run".into())
+                    .aria_label(format!("{doing}, {go}"))
                     .child(crate::shell::creature::at_work(mark))
                     .child(words(doing, go.into()))
                     .on_click(cx.listener(move |s, _, w, cx| {

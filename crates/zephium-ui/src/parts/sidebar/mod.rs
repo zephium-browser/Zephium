@@ -338,7 +338,10 @@ impl Sidebar {
         walk: &mut Walk,
         cx: &App,
     ) -> Vec<AnyElement> {
-        let names = names(siblings.iter().map(|r| (r.name.as_ref(), r.kind)));
+        let told = siblings
+            .iter()
+            .map(|r| (r.name.as_ref(), r.kind, r.address.as_ref()));
+        let names = names(told);
         let mut out = Vec::new();
         let mut skipped = 0;
         let here = siblings.iter().position(SidebarRow::leads);

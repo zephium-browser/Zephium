@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::board::spoken;
 use crate::shell::side::NO_TITLE;
 use std::sync::Arc;
 use zephium_host::contract::{CanvasView, Content};
@@ -53,6 +54,7 @@ impl Shell {
                     board.notes.remove(&c.id);
                     board.crashed.remove(&c.id);
                     board.faces.remove(&c.id);
+                    board.spoken.remove(&c.id);
                     // What a workspace looked like is still shown elsewhere.
                     if !switched {
                         board.media.forget(c.id, cx);
@@ -117,7 +119,20 @@ impl Shell {
                 | CardKind::AgentSession(_)
                 | CardKind::WorkflowBoard(_)
                 | CardKind::Objective(_)
-                | CardKind::Artifact { .. } => continue,
+                | CardKind::Artifact { .. } => {
+                    let kind = match c.kind {
+                        CardKind::Search(_) => "search",
+                        CardKind::Answer(_) => "answer",
+                        CardKind::Table(_) => "table",
+                        CardKind::AgentSession(_) => "coding session",
+                        CardKind::WorkflowBoard(_) => "automation",
+                        CardKind::Objective(_) => "work",
+                        _ => "result",
+                    };
+                    let title = if c.title == NO_TITLE { "" } else { &c.title };
+                    board.spoken.insert(c.id, spoken(title, kind));
+                    continue;
+                }
             };
             let url = view.addresses.get(&c.id).cloned();
             let site = url.as_deref().and_then(media::site);

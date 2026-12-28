@@ -161,6 +161,8 @@ impl RenderOnce for Changes {
             .when_some(open, |el, open| {
                 el.role(Role::Button)
                     .aria_label(self.title)
+                    .tab_index(0)
+                    .focus_visible(|el| el.shadow(look.focus_shadow()))
                     .cursor_pointer()
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();

@@ -233,6 +233,7 @@ impl Shell {
             let at = self.downloads.partition_point(|old| old.id > row.id);
             if let Some(old) = self.downloads.get_mut(at).filter(|old| old.id == row.id) {
                 if row.just_ended(old) {
+                    self.heard.download(&row);
                     came.push(row.id.clone());
                     ended = Some(row.id.clone());
                 }

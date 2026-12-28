@@ -668,6 +668,7 @@ impl AnswerLayer {
                 source: *n,
                 icon: self.tuned(&source.icon, &look),
                 site: source.site.clone(),
+                page: doc.apart(*n),
             })
         });
         let marks = marks(sites.collect(), &self.trace(cx), &look, s);
@@ -881,6 +882,7 @@ impl AnswerLayer {
                     source: n,
                     icon: self.tuned(&s.icon, &sight.look),
                     site: s.site.clone(),
+                    page: doc.apart(n),
                 });
             }
         }

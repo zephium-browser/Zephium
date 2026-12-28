@@ -1431,6 +1431,8 @@ impl Shell {
         Some(
             div()
                 .id("start")
+                .role(gpui::Role::Region)
+                .aria_label("Getting started")
                 .key_context("Start")
                 .track_focus(&focus)
                 .absolute()

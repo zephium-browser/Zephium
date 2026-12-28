@@ -5,7 +5,7 @@
 use gpui::StatefulInteractiveElement as _;
 use gpui::{div, App, Div, InteractiveElement, ParentElement, SharedString, Styled};
 
-use super::{site_mark, wide, words, Origin, Scale, Trace};
+use super::{site_mark, source_name, wide, words, Origin, Scale, Trace};
 use crate::parts::Tooltip;
 use crate::tokens::{radius, space, text, Look};
 
@@ -70,7 +70,7 @@ pub fn rests(
                 .tooltip(move |_, cx| Tooltip::new(tip.clone()).view(cx))
                 .child(site_mark(page.icon, &page.site, MARK, look, scale))
                 .children(says.then(|| words(page.site.clone(), step, 1, ink, scale)));
-            let name = format!("Source: {}", page.site).into();
+            let name = source_name(&page.site, &page.page);
             let corner = scale.of(radius::mark());
             let el = trace.wire(el, Some(page.source), name, corner, look);
             div().flex_none().pr(scale.of(end)).child(el)

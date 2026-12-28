@@ -351,6 +351,7 @@ impl AnswerLayer {
                             source: *n,
                             site: source.site.clone(),
                             title: source.title.clone(),
+                            page: doc.apart(*n),
                             icon: self.tuned(&source.icon, &sight.look),
                             says: match span {
                                 Span::Says { words, .. } => Some(words.clone().into()),

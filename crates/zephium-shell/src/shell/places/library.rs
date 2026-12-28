@@ -345,6 +345,8 @@ impl Shell {
             .role(gpui::Role::Button)
             .aria_label(format!("{}. Pick a day", name(panel)))
             .aria_expanded(open)
+            .tab_index(0)
+            .focus_visible(|el| el.shadow(look.focus_shadow()))
             .cursor_pointer()
             .child(
                 Glyph::new(if open { Sign::Up } else { Sign::Down })

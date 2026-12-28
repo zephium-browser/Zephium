@@ -845,7 +845,7 @@ impl RenderOnce for Sidebar {
 
         let ws_h = Sidebar::workspaces_height(m.workspaces.len(), height);
         let ws_total = m.workspaces.len() as f32 * PITCH;
-        let ws_names = names(m.workspaces.iter().map(|w| (ws_title(w), "")));
+        let ws_names = names(m.workspaces.iter().map(|w| (ws_title(w), "", "")));
         let mut ws_rows: Vec<AnyElement> = Vec::new();
         for (i, (w, name)) in m.workspaces.iter().zip(ws_names).enumerate() {
             let key = w.key;
@@ -958,7 +958,7 @@ impl RenderOnce for Sidebar {
         // 3. The outline of the open workspace, in the canvas's order.
         let outline_h = lists.1.bounds().size.height;
         let outline_total = m.outline.len() as f32 * PITCH;
-        let row_names = names(m.outline.iter().map(|r| (r.title.as_ref(), r.kind)));
+        let row_names = names(m.outline.iter().map(|r| (r.title.as_ref(), r.kind, "")));
         let mut rows: Vec<AnyElement> = Vec::new();
         for (i, (r, name)) in m.outline.iter().zip(row_names).enumerate() {
             let key = r.key;

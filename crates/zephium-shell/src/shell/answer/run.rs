@@ -178,6 +178,7 @@ impl Shell {
         {
             self.stop_live(cx)
         }
+        self.hear_run(run.as_ref(), cx);
         self.running = match (self.running.take(), run) {
             (_, None) => {
                 self.island.open = false;

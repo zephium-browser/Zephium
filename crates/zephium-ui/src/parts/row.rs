@@ -462,6 +462,10 @@ impl RenderOnce for TabRow {
             .aria_label(self.spoken.unwrap_or_else(|| self.name.clone()))
             .aria_level(depth + 1)
             .aria_selected(self.chosen)
+            // The list has the keyboard; a screen reader follows the cursor.
+            .when(self.held.focused && !touch.holds(window), |el| {
+                el.aria_active_descendant()
+            })
             .relative()
             .flex()
             .flex_none()

@@ -806,6 +806,10 @@ impl Shell {
         let open = act(cx, move |s, w, cx| s.open_work(run, w, cx));
         let line = line
             .id(SharedString::from(format!("doing-{}", t.id)))
+            .role(gpui::Role::Button)
+            .aria_label(words.clone())
+            .tab_index(0)
+            .focus_visible(|el| el.shadow(look.focus_shadow()))
             .flex()
             .items_center()
             .gap(space::s6())
@@ -1069,6 +1073,10 @@ impl Shell {
             .id(key("task"))
             .role(gpui::Role::ListItem)
             .aria_label(t.title.clone())
+            .aria_selected(marked)
+            .when(cursor && window.last_input_was_keyboard(), |el| {
+                el.aria_active_descendant()
+            })
             .w_full()
             .flex()
             .items_center()

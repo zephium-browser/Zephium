@@ -369,6 +369,9 @@ pub struct Library {
     pub default: Selection,
     pub spaces: BTreeMap<String, Selection>,
     pub saved: BTreeMap<String, Recipe>,
+    /// The person has picked a text size themselves.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sized: bool,
 }
 
 impl Library {
@@ -377,6 +380,7 @@ impl Library {
             default: Selection { name: None, recipe },
             spaces: BTreeMap::new(),
             saved: BTreeMap::new(),
+            sized: false,
         }
     }
 
@@ -403,6 +407,21 @@ impl Library {
     pub fn current(&self, id: &str) -> &Selection {
         self.spaces.get(id).unwrap_or(&self.default)
     }
+    /// What is put on: the chosen recipe, and large text where the computer
+    /// asks for it and nobody has picked a size here.
+    pub fn worn(&self, id: &str, large_text: bool) -> Recipe {
+        let mut recipe = self.current(id).recipe;
+        if large_text && !self.sized && recipe.text == Type::Regular {
+            recipe.text = Type::Large;
+        }
+        recipe
+    }
+
+    pub fn choose_size(&mut self, id: &str, text: Type) {
+        self.sized = true;
+        self.adjust(id, |recipe| recipe.text = text);
+    }
+
     /// A named choice keeps its source through edits, including across relaunch.
     pub fn source(&self, id: &str) -> (&str, Recipe) {
         let selection = self.current(id);
@@ -485,6 +504,15 @@ mod tests {
         assert_eq!(next.current("home").recipe, ORIGINAL);
         next.spaces.remove("work");
         assert_eq!(next.current("work").recipe, ORIGINAL);
+    }
+    #[test]
+    fn a_size_picked_here_wins_over_the_computers_large_text() {
+        let mut book = Library::new(ORIGINAL);
+        assert_eq!(book.worn("home", true).text, Type::Large);
+        assert_eq!(book.worn("home", false), ORIGINAL);
+        book.choose_size("home", Type::Regular);
+        let book = Library::parse(&book.encode().unwrap()).unwrap();
+        assert_eq!(book.worn("home", true).text, Type::Regular);
     }
     #[test]
     fn text_survives_every_surface_and_extreme() {

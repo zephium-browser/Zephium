@@ -299,6 +299,8 @@ pub struct Platform {
     pub high_contrast: bool,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
+    /// Text is set bigger for the whole computer, by a quarter or more.
+    pub large_text: bool,
 }
 
 /// The active look: appearance, palette and the person's preferences.
