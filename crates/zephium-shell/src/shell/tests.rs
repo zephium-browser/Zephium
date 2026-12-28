@@ -360,6 +360,16 @@ fn a_search_goes_on_once_the_engine_was_answered() -> anyhow::Result<()> {
             let answered = s.answered_engine(results).expect("it was answered");
             s.ask_again(&answered, cx);
             assert!(s.search.read(cx).is_shown());
+            // The page they went to instead asks nothing.
+            leave(s, Some(asked()), cx);
+            for (page, asks) in [
+                ("https://consent.google.com/ml?q=rust+language", true),
+                ("https://www.google.com/sorry/index", true),
+                ("https://example.com/", false),
+                ("https://google.com.example/", false),
+            ] {
+                assert_eq!(s.asks_first(page), asks, "{page}");
+            }
             // Once is enough.
             leave(s, None, cx);
             assert!(s.answered_engine(results).is_none());
@@ -407,25 +417,6 @@ fn a_window_that_looks_at_this_one_takes_nothing_from_it() -> anyhow::Result<()>
     })
 }
 
-/// A document's card holds only its file, so an address typed over it opens
-/// beside it. Nothing that was asked for ends without a word.
-#[test]
-fn an_address_the_open_page_refuses_opens_a_page_of_its_own() -> anyhow::Result<()> {
-    run(|b| {
-        let (first, _) = pages(b)?;
-        b.update(|s, w, cx| {
-            s.show_page(first, w, cx);
-            s.command(Command::Field, w, cx);
-            // No page is behind a stand-in, so it takes no address.
-            s.pick(field::Pick::Go("https://c.example/".into()), w, cx);
-        })?;
-        b.settle(
-            |_| true,
-            |s| s.cards().len() == 3 && s.waiting_edits.borrow().is_empty(),
-        )
-    })
-}
-
 /// The address key takes all that is in the field, also what was left there,
 /// and takes it again when it is pressed again.
 #[test]
@@ -453,6 +444,25 @@ fn the_address_key_selects_what_is_left_in_the_field() -> anyhow::Result<()> {
             })?;
         }
         Ok(())
+    })
+}
+
+/// A document's card holds only its file, so an address typed over it opens
+/// beside it. Nothing that was asked for ends without a word.
+#[test]
+fn an_address_the_open_page_refuses_opens_a_page_of_its_own() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.show_page(first, w, cx);
+            s.command(Command::Field, w, cx);
+            // No page is behind a stand-in, so it takes no address.
+            s.pick(field::Pick::Go("https://c.example/".into()), w, cx);
+        })?;
+        b.settle(
+            |_| true,
+            |s| s.cards().len() == 3 && s.waiting_edits.borrow().is_empty(),
+        )
     })
 }
 

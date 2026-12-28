@@ -16,6 +16,8 @@ pub(in crate::shell) struct Map {
     /// The engine wants an answer from the person first, on its own page.
     /// Once they gave it, or come back from there, the search goes on.
     unanswered: Option<SearchAsked>,
+    /// Whose page that is.
+    asker: Option<String>,
     /// Looks whether they gave it.
     waits: Option<(CardId, Task<()>)>,
     /// That page with everything it found, as it was after their answer.
@@ -259,6 +261,9 @@ impl Shell {
         }
         self.search.update(cx, |l, cx| l.return_to_previous(cx));
         self.connected.map.current = self.search.read(cx).card();
+        self.connected.map.asker = waits
+            .as_ref()
+            .and_then(|_| zephium_core::time::normalize_site(page.as_str()));
         self.connected.map.unanswered = waits;
         self.link_search(cx);
         self.connected.map.waits = None;
@@ -286,6 +291,16 @@ impl Shell {
     pub(in crate::shell) fn waits_on(&self, page: CardId) -> bool {
         let map = &self.connected.map;
         map.unanswered.is_some() && map.waits.as_ref().is_some_and(|(card, _)| *card == page)
+    }
+
+    /// Whether the engine still wants its answer on this address. They may
+    /// have gone somewhere else in the same page.
+    pub(in crate::shell) fn asks_first(&self, address: &str) -> bool {
+        let map = &self.connected.map;
+        let here = zephium_core::time::normalize_site(address);
+        let asker = map.asker.as_deref().zip(here.as_deref());
+        map.unanswered.is_some()
+            && asker.is_some_and(|(asker, here)| zephium_core::time::site_covers(asker, here))
     }
 
     /// Nobody has to find the way back: once the engine shows what was asked
