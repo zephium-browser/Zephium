@@ -20,6 +20,10 @@ pub(super) struct Tracks {
     uncertain: Cell<u8>,
     #[cfg(windows)]
     pub(super) pending: super::panels::Devices,
+    #[cfg(windows)]
+    device_grants: Cell<[u32; 2]>,
+    #[cfg(windows)]
+    stop_request: std::cell::RefCell<Option<std::sync::Arc<()>>>,
     access: std::cell::RefCell<std::sync::Weak<()>>,
     reported: Cell<MediaCaptureState>,
     stopping: Cell<MediaCaptureState>,
@@ -42,6 +46,17 @@ impl Tracks {
         mask != 0 && self.grants.get() & mask == mask
     }
     pub(super) fn grant(&self, mask: u8) {
+        #[cfg(windows)]
+        {
+            self.stop_request.take();
+            let mut counts = self.device_grants.get();
+            for (count, kind) in counts.iter_mut().zip([CAMERA, MICROPHONE]) {
+                if mask & kind != 0 {
+                    *count = count.saturating_add(1);
+                }
+            }
+            self.device_grants.set(counts);
+        }
         self.grants.set(self.grants.get() | mask);
     }
     #[cfg(windows)]
@@ -55,10 +70,15 @@ impl Tracks {
         self.stopped.set(true);
         self.grants.set(0);
         #[cfg(windows)]
-        self.pending.clear();
+        {
+            self.stop_request.take();
+            self.pending.clear();
+        }
     }
     fn reset(&self) {
         self.revoke();
+        #[cfg(windows)]
+        self.device_grants.take();
         self.stopped.set(false);
         self.uncertain.set(0);
         self.access.take();
@@ -68,6 +88,50 @@ impl Tracks {
 
     pub(super) fn allowed(&self) -> bool {
         self.access.borrow().upgrade().is_some()
+    }
+
+    #[cfg(windows)]
+    fn begin_stop(&self) -> std::sync::Arc<()> {
+        let request = std::sync::Arc::new(());
+        self.stop_request.replace(Some(request.clone()));
+        request
+    }
+
+    // Only the synchronous result of this Stop can account for native grants.
+    // A watch returning zero, even after Stop, provides no such evidence.
+    #[cfg(windows)]
+    fn confirm_stop(&self, request: &std::sync::Arc<()>, answer: &str) -> bool {
+        if !self
+            .stop_request
+            .borrow()
+            .as_ref()
+            .is_some_and(|current| std::sync::Arc::ptr_eq(current, request))
+        {
+            return false;
+        }
+        self.stop_request.take();
+        let [camera, microphone] = self.device_grants.get();
+        let before = self.stopping.get();
+        if self.uncertain.get() != 0
+            || (camera == 0 && microphone == 0)
+            || (camera == 0) != (before.camera == State::None)
+            || (microphone == 0) != (before.microphone == State::None)
+            || answer != format!("ended:{camera}:{microphone}")
+        {
+            return false;
+        }
+        self.device_grants.take();
+        for cell in [&self.stopping, &self.reported] {
+            let mut state = cell.get();
+            if camera != 0 {
+                state.camera = State::None;
+            }
+            if microphone != 0 {
+                state.microphone = State::None;
+            }
+            cell.set(state);
+        }
+        true
     }
 
     #[cfg(windows)]
@@ -292,6 +356,9 @@ impl EngineHost {
         let (action, device) = match change {
             None => {
                 view.tracks.stopping.set(view.tracks.reported.get());
+                #[cfg(windows)]
+                return self.stop_tracks(id, view, navigation);
+                #[cfg(not(windows))]
                 ("stop", "all")
             }
             Some((device, muted)) => (
@@ -306,6 +373,39 @@ impl EngineHost {
         let _ = view.view.evaluate_script(&format!(
             "globalThis.__zephium_tracks_v1__?.('{action}','{device}')"
         ));
+    }
+
+    #[cfg(windows)]
+    fn stop_tracks(&self, id: ItemId, view: &ObservedView, navigation: NavigationPresentationId) {
+        let Some(token) = view.event_permit.active_token() else {
+            return;
+        };
+        let request = view.tracks.begin_stop();
+        // The global binding can be shadowed. Use the actual window and the
+        // non-configurable document-start hook, in one host-initiated call.
+        let expression = "this.__zephium_tracks_v1__?.('stop','all')";
+        let sent = crate::platform::cosmetic_pull::evaluate(&view.view, expression, move |answer| {
+            let Some(answer) = answer else { return };
+            let _ = super::try_with(move |host| {
+                let Some(view) = host.views.get(&id) else {
+                    return;
+                };
+                let Some(epoch) = view.navigation.current_committed() else {
+                    return;
+                };
+                if epoch.presentation_id() == navigation
+                    && view.event_permit.matches_token(&token)
+                    && view.tracks.confirm_stop(&request, &answer)
+                {
+                    host.publish_capture(id, view, epoch);
+                }
+            });
+        });
+        if !sent {
+            // Still attempt Stop when the result channel is unavailable.
+            view.tracks.stop_request.take();
+            let _ = view.view.evaluate_script(expression);
+        }
     }
 }
 
@@ -339,4 +439,71 @@ fn track_loss_cannot_confirm_stop() {
     assert!(after.is_capturing());
     assert!(tracks.report(b"000extra").is_none());
     assert!(tracks.report(b"x00").is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn background_stop_needs_its_own_complete_device_readback() {
+    let alpha = Tracks::default();
+    let beta = Tracks::default();
+    alpha.grant(MICROPHONE);
+    alpha.leave();
+    beta.grant(CAMERA);
+    alpha.reported.set(alpha.report(b"020").unwrap());
+    beta.reported.set(beta.report(b"100").unwrap());
+    alpha.revoke();
+    alpha.stopping.set(alpha.reported.get());
+    let request = alpha.begin_stop();
+    alpha.reported.set(alpha.report(b"000").unwrap());
+    assert_eq!(alpha.reported.get().microphone, State::Unverified);
+    assert!(!beta.confirm_stop(&request, "ended:0:1"));
+    assert!(alpha.confirm_stop(&request, "ended:0:1"));
+    assert!(!alpha.reported.get().is_capturing());
+    assert!(!alpha.report(b"000").unwrap().is_capturing());
+    assert!(alpha.require_prompt(MICROPHONE));
+    assert_eq!(beta.reported.get().camera, State::Active);
+    assert!(!alpha.confirm_stop(&request, "ended:0:1"));
+}
+
+#[cfg(windows)]
+#[test]
+fn missing_grants_frames_and_stale_stops_cannot_clear_capture() {
+    let tracks = Tracks::default();
+    tracks.grant(CAMERA | MICROPHONE);
+    tracks.grant(MICROPHONE);
+    tracks.reported.set(tracks.report(b"111").unwrap());
+    tracks.revoke();
+    tracks.stopping.set(tracks.reported.get());
+    for bad in ["000", "ended:1:1", "ended:2:1", "ended:1:2extra"] {
+        assert!(!tracks.confirm_stop(&tracks.begin_stop(), bad));
+    }
+    let first = tracks.begin_stop();
+    let second = tracks.begin_stop();
+    assert!(!tracks.confirm_stop(&first, "ended:1:2"));
+    assert!(tracks.confirm_stop(&second, "ended:1:2"));
+    assert_eq!(tracks.report(b"000").unwrap().screen, State::Unverified);
+
+    tracks.grant(CAMERA);
+    tracks.reported.set(tracks.report(b"100").unwrap());
+    tracks.revoke();
+    tracks.stopping.set(tracks.reported.get());
+    let stale = tracks.begin_stop();
+    tracks.grant(CAMERA);
+    assert!(!tracks.confirm_stop(&stale, "ended:2:0"));
+    tracks.frame(CAMERA);
+    assert!(!tracks.confirm_stop(&tracks.begin_stop(), "ended:2:0"));
+    assert_eq!(tracks.reported.get().camera, State::Active);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_stop_reply_cannot_clear_another_kind_observed_in_flight() {
+    let tracks = Tracks::default();
+    tracks.grant(MICROPHONE);
+    tracks.stopping.set(tracks.report(b"010").unwrap());
+    tracks.revoke();
+    let request = tracks.begin_stop();
+    tracks.reported.set(tracks.report(b"101").unwrap());
+    assert!(tracks.confirm_stop(&request, "ended:0:1"));
+    assert_eq!(tracks.reported.get(), tracks.report(b"101").unwrap());
 }

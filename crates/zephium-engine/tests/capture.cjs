@@ -12,12 +12,13 @@ class Document extends EventTarget {
 }
 const document=new Document(); document.visible=true
 class MediaStreamTrack extends EventTarget {
-  constructor(kind) {super(); this.kind=kind; this.on=true;this.end=false}
+  constructor(kind) {super(); this.type=kind; this.on=true;this.end=false}
+  get kind(){return this.type}
   get enabled(){return this.on}
   set enabled(v){this.on=v}
   get readyState(){return this.end?'ended':'live'}
   clone(){return new MediaStreamTrack(this.kind)}
-  stop(){this.end=true}
+  stop(){if(!this.stuck)this.end=true}
 }
 class MediaStream {
   constructor(list){this.list=list}
@@ -49,6 +50,50 @@ new Function("events", "nativeDeviceQueue", setup)(events, false)
 const act=globalThis.__zephium_tracks_v1__
 
 const deadline = setTimeout(() => { throw Error('A waiting request did not resume') }, 2000)
+function windowsPage() {
+  const page = {Document, document:new Document(), EventTarget, Event, DOMException,
+    setTimeout, events:new EventTarget(), nativeDeviceQueue:true}
+  return require('node:vm').runInNewContext(`
+    globalThis.MediaStreamTrack = ${MediaStreamTrack}
+    globalThis.MediaStream = ${MediaStream}
+    globalThis.MediaDevices = ${MediaDevices}
+    ${setup}
+    ;({media:new MediaDevices(), act:this.__zephium_tracks_v1__})
+  `, page)
+}
+async function windowsStop() {
+  const alpha = windowsPage(), beta = windowsPage()
+  const mic = await alpha.media.getUserMedia({audio:true})
+  const copy = mic.clone().getTracks()[0]
+  alpha.act('hide')
+  const camera = await beta.media.getUserMedia({video:true})
+  assert.equal(await alpha.act('watch','000'),'010')
+  let observed
+  alpha.act('watch','010').then(state => { observed = state })
+  assert.equal(alpha.act('stop','all'),'ended:0:1')
+  await Promise.resolve()
+  assert.equal(observed,'000')
+  assert.equal(copy.readyState,'ended')
+  assert.equal(mic.getTracks()[0].readyState,'ended')
+  assert.equal(camera.getTracks()[0].readyState,'live')
+  assert.equal(alpha.act('stop','all'),undefined)
+  beta.act('hide')
+  assert.equal(camera.getTracks()[0].readyState,'live')
+  assert.equal(beta.act('stop','all'),'ended:1:0')
+
+  const renewed = await alpha.media.getUserMedia({audio:true,video:true})
+  const stuck = renewed.getTracks()[0].clone()
+  stuck.stuck = true
+  Object.defineProperty(stuck,'readyState',{value:'ended'})
+  assert.equal(alpha.act('stop','all'),undefined)
+  assert.equal(stuck.end,false)
+  assert.equal(await alpha.act('watch','000'),'010')
+  stuck.stuck = false
+  assert.equal(alpha.act('stop','all'),undefined) // a clone cannot account for the original
+  const lost = await beta.media.getUserMedia({audio:true})
+  lost.getTracks()[0].stop()
+  assert.equal(beta.act('stop','all'),undefined)
+}
 async function unfocusedFrame() {
   // An iframe never receives an open message. Only the native broker can
   // decide when to ask. Its rejection must reach the original promise.
@@ -66,6 +111,7 @@ async function unfocusedFrame() {
   await assert.rejects(pending, {name:'NotAllowedError'})
 }
 async function exercise() {
+  await windowsStop()
   await unfocusedFrame()
   const media = new MediaDevices()
   const audio = {audio:true}
