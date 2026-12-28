@@ -5,10 +5,13 @@
 use crate::filters::network::{NetworkFilterMask, NetworkFilterMaskHelper};
 
 use regex::Regex;
-use regex_automata::MatchKind;
-use regex_automata::meta::{self, BuildError, Regex as MetaRegex};
-use regex_automata::nfa::thompson::WhichCaptures;
+use regex_automata::nfa::thompson::backtrack::{self, BoundedBacktracker};
+use regex_automata::nfa::thompson::pikevm::{self, PikeVM};
+use regex_automata::nfa::thompson::{self, WhichCaptures};
+use regex_automata::util::prefilter::Prefilter;
 use regex_automata::util::syntax;
+use regex_automata::{Input, MatchKind};
+use std::cell::RefCell;
 use std::sync::{Arc, LazyLock};
 
 use std::collections::HashMap;
@@ -68,10 +71,116 @@ pub struct RegexDebugEntry {
 
 #[derive(Debug, Clone)]
 pub enum CompiledRegex {
-    Compiled(MetaRegex, Arc<str>),
-    CompiledSet(MetaRegex, Arc<[String]>),
+    Compiled(PreparedRegex, Arc<str>),
+    CompiledSet(PreparedRegex, Arc<[String]>),
     MatchAll,
-    RegexParsingError(BuildError),
+    RegexParsingError(PrepareError),
+}
+
+/// Why a pattern has no prepared regex.
+#[derive(Debug, Clone, Copy)]
+pub enum PrepareError {
+    Syntax,
+    /// Past the size limit, or a look-around this build cannot search.
+    Automaton,
+}
+
+/// One automaton and its literal prefilter, and nothing per search: what a
+/// search writes to is the thread's and shared by every regex, so a regex that
+/// has been used costs no more than one that has not.
+#[derive(Debug, Clone)]
+pub struct PreparedRegex {
+    backtracker: BoundedBacktracker,
+}
+
+#[derive(Default)]
+struct Scratch {
+    backtracker: Option<backtrack::Cache>,
+    pikevm: Option<pikevm::Cache>,
+}
+
+impl PreparedRegex {
+    fn build(
+        patterns: &[&str],
+        size_limit_bytes: usize,
+        search_bytes: usize,
+    ) -> Result<Self, PrepareError> {
+        let syntax = syntax::Config::new().unicode(false).utf8(false);
+        let hirs = syntax::parse_many_with(patterns, &syntax).map_err(|_| PrepareError::Syntax)?;
+        let nfa = thompson::Compiler::new()
+            .configure(
+                thompson::Config::new()
+                    .utf8(false)
+                    .nfa_size_limit(Some(size_limit_bytes))
+                    .which_captures(WhichCaptures::None),
+            )
+            .build_many_from_hir(&hirs)
+            .map_err(|_| PrepareError::Automaton)?;
+        // Every pattern anchored at the start tries one place only.
+        let prefilter = if nfa.is_always_start_anchored() {
+            None
+        } else {
+            let kind = match hirs.len() {
+                1 => MatchKind::LeftmostFirst,
+                _ => MatchKind::All,
+            };
+            Prefilter::from_hirs_prefix(kind, &hirs)
+        };
+        let backtracker = BoundedBacktracker::builder()
+            .configure(
+                BoundedBacktracker::config()
+                    .prefilter(prefilter)
+                    .visited_capacity(search_bytes),
+            )
+            .build_from_nfa(nfa)
+            .map_err(|_| PrepareError::Automaton)?;
+        Ok(Self { backtracker })
+    }
+
+    fn is_match(&self, haystack: &[u8]) -> bool {
+        thread_local! {
+            static SCRATCH: RefCell<Scratch> = RefCell::default();
+        }
+        SCRATCH
+            .try_with(|scratch| match scratch.try_borrow_mut() {
+                Ok(mut scratch) => self.is_match_with(&mut scratch, haystack),
+                Err(_) => self.is_match_with(&mut Scratch::default(), haystack),
+            })
+            .unwrap_or_else(|_| self.is_match_with(&mut Scratch::default(), haystack))
+    }
+
+    fn is_match_with(&self, scratch: &mut Scratch, haystack: &[u8]) -> bool {
+        let input = Input::new(haystack);
+        if haystack.len() <= self.backtracker.max_haystack_len() {
+            let cache = match &mut scratch.backtracker {
+                Some(cache) => {
+                    cache.reset(&self.backtracker);
+                    cache
+                }
+                empty => empty.insert(self.backtracker.create_cache()),
+            };
+            if let Ok(found) = self.backtracker.try_is_match(cache, input.clone()) {
+                return found;
+            }
+        }
+        // A long address against a large automaton: slower, never refused.
+        let Ok(pikevm) = PikeVM::builder()
+            .configure(
+                PikeVM::config().prefilter(self.backtracker.get_config().get_prefilter().cloned()),
+            )
+            .build_from_nfa(self.backtracker.get_nfa().clone())
+        else {
+            return false;
+        };
+        let cache = match &mut scratch.pikevm {
+            Some(cache) => {
+                cache.reset(&pikevm);
+                cache
+            }
+            empty => empty.insert(pikevm.create_cache()),
+        };
+        pikevm.is_match(cache, input)
+    }
 }
 
 impl CompiledRegex {
@@ -308,60 +417,18 @@ where
         CompiledRegex::MatchAll
     } else if escaped_patterns.len() == 1 {
         let pattern: Arc<str> = Arc::from(escaped_patterns.swap_remove(0));
-        match prepared_builder(
-            MatchKind::LeftmostFirst,
-            size_limit_bytes,
-            dfa_size_limit_bytes,
-        )
-        .build(&pattern)
-        {
+        match PreparedRegex::build(&[&*pattern], size_limit_bytes, dfa_size_limit_bytes) {
             Ok(compiled) => CompiledRegex::Compiled(compiled, pattern),
             Err(e) => CompiledRegex::RegexParsingError(e),
         }
     } else {
         let patterns: Arc<[String]> = Arc::from(escaped_patterns);
-        match prepared_builder(MatchKind::All, size_limit_bytes, dfa_size_limit_bytes)
-            .build_many(&patterns)
-        {
+        let borrowed: Vec<&str> = patterns.iter().map(String::as_str).collect();
+        match PreparedRegex::build(&borrowed, size_limit_bytes, dfa_size_limit_bytes) {
             Ok(compiled) => CompiledRegex::CompiledSet(compiled, patterns),
             Err(e) => CompiledRegex::RegexParsingError(e),
         }
     }
-}
-
-/// The engine `regex::bytes` builds, but never with a fully compiled DFA or
-/// capture slots: `regex` adds a full DFA to every small regex whenever any
-/// crate enables `regex-automata/dfa-build`, which with the shipped lists
-/// costs megabytes. The lazy DFA matches the same rules and keeps only the
-/// states lookups reach.
-fn prepared_config(
-    kind: MatchKind,
-    size_limit_bytes: usize,
-    dfa_size_limit_bytes: usize,
-) -> meta::Config {
-    meta::Config::new()
-        .match_kind(kind)
-        .nfa_size_limit(Some(size_limit_bytes))
-        .hybrid_cache_capacity(dfa_size_limit_bytes)
-        .utf8_empty(false)
-        .dfa(false)
-        .which_captures(WhichCaptures::None)
-}
-
-fn prepared_builder(
-    kind: MatchKind,
-    size_limit_bytes: usize,
-    dfa_size_limit_bytes: usize,
-) -> meta::Builder {
-    let mut builder = meta::Builder::new();
-    builder
-        .configure(prepared_config(
-            kind,
-            size_limit_bytes,
-            dfa_size_limit_bytes,
-        ))
-        .syntax(syntax::Config::new().unicode(false).utf8(false));
-    builder
 }
 
 #[cfg(test)]
@@ -369,11 +436,9 @@ impl CompiledRegex {
     /// Already escaped patterns compiled as one set, as preparation compiles them.
     pub(crate) fn prepared_set(patterns: &[&str]) -> Self {
         const SIZE_LIMIT: usize = 10 * 1024 * 1024;
-        const DFA_SIZE_LIMIT: usize = 2 * 1024 * 1024;
+        let compiled =
+            PreparedRegex::build(patterns, SIZE_LIMIT, SIZE_LIMIT).expect("test patterns compile");
         let patterns: Arc<[String]> = patterns.iter().map(|p| p.to_string()).collect();
-        let compiled = prepared_builder(MatchKind::All, SIZE_LIMIT, DFA_SIZE_LIMIT)
-            .build_many(&patterns)
-            .expect("test patterns compile");
         CompiledRegex::CompiledSet(compiled, patterns)
     }
 }
@@ -383,13 +448,13 @@ mod prepared_engine_tests {
     use super::*;
 
     #[test]
-    fn prepared_regexes_never_build_a_full_dfa_or_capture_slots() {
+    fn prepared_regexes_keep_one_automaton_without_capture_slots() {
         let compile = |patterns: &[&str]| {
             make_regexp_bounded(
                 NetworkFilterMask::IS_REGEX,
                 patterns.iter().copied(),
                 1024 * 1024,
-                1024 * 1024,
+                1024,
             )
         };
         let CompiledRegex::Compiled(single, _) = compile(&["/ads/*.js^"]) else {
@@ -398,15 +463,57 @@ mod prepared_engine_tests {
         let CompiledRegex::CompiledSet(set, _) = compile(&["/ads/*.js^", "/track/*^"]) else {
             panic!("several patterns compile to one set");
         };
-        for (regex, kind) in [(single, MatchKind::LeftmostFirst), (set, MatchKind::All)] {
-            let config = regex.get_config();
-            assert!(!config.get_dfa());
-            assert!(config.get_hybrid());
-            assert!(matches!(config.get_which_captures(), WhichCaptures::None));
-            assert_eq!(config.get_match_kind(), kind);
-            assert_eq!(config.get_nfa_size_limit(), Some(1024 * 1024));
-            assert_eq!(config.get_hybrid_cache_capacity(), 1024 * 1024);
-            assert_eq!(regex.group_info().all_group_len(), 0);
+        for regex in [single, set] {
+            assert_eq!(regex.backtracker.get_nfa().group_info().all_group_len(), 0);
+            assert_eq!(regex.backtracker.get_config().get_visited_capacity(), 1024);
+        }
+    }
+
+    /// Every search path: the prefilter, the bounded one, and the one for
+    /// addresses past its bound, with one scratch for all of them.
+    #[test]
+    fn prepared_regexes_agree_with_regex_bytes_at_every_length() {
+        let sets: &[&[&str]] = &[
+            &[r"/ads/.*\.js(?:[^\w\d\._%-]|$)"],
+            &[r"^https?://[a-z]{2,8}\.example/(a|b)+c$"],
+            &[
+                r"banner",
+                r"/pixel\?.*id=[0-9]+(?:[^\w\d\._%-])x",
+                r"\.gif$",
+            ],
+            &[r"(?-u:\xff)", r"[^a]b\b"],
+            &[r"^$", r"zz$"],
+        ];
+        let heads = [
+            "",
+            "https://cdn.example/ads/a.js",
+            "https://cdn.example/ababc",
+            "https://cdn.example/pixel?q=1&id=42&x",
+            "x/banner",
+            "cb",
+            "zz",
+        ];
+        for patterns in sets {
+            let expected = regex::bytes::RegexSetBuilder::new(*patterns)
+                .unicode(false)
+                .build()
+                .unwrap();
+            let compiled = PreparedRegex::build(patterns, 1024 * 1024, 256).unwrap();
+            for fill in [0, 1, 20, 300, 9_000] {
+                for head in heads {
+                    for text in [
+                        format!("{head}{}", "ab/".repeat(fill)),
+                        format!("{}{head}", "ab/".repeat(fill)),
+                    ] {
+                        assert_eq!(
+                            compiled.is_match(text.as_bytes()),
+                            expected.is_match(text.as_bytes()),
+                            "{patterns:?} on {} bytes from {head:?}",
+                            text.len()
+                        );
+                    }
+                }
+            }
         }
     }
 
