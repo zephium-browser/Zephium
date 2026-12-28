@@ -37,6 +37,7 @@ pub mod product {
 pub mod launch;
 pub use zephium_updater as updater;
 pub mod bookmarks;
+pub mod clipboard;
 pub mod credentials;
 pub mod downloads;
 pub mod history;
