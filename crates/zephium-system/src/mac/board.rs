@@ -8,9 +8,9 @@ use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::ProtocolObject;
 use objc2::{msg_send, sel, ClassType as _};
 use objc2_app_kit::{
-    NSPasteboard, NSPasteboardAccessBehavior, NSPasteboardItem, NSPasteboardTypeFileURL,
-    NSPasteboardTypeHTML, NSPasteboardTypePNG, NSPasteboardTypeRTF, NSPasteboardTypeString,
-    NSPasteboardTypeTIFF, NSPasteboardWriting, NSWorkspace,
+    NSPasteboard, NSPasteboardAccessBehavior, NSPasteboardContentsOptions, NSPasteboardItem,
+    NSPasteboardTypeFileURL, NSPasteboardTypeHTML, NSPasteboardTypePNG, NSPasteboardTypeRTF,
+    NSPasteboardTypeString, NSPasteboardTypeTIFF, NSPasteboardWriting, NSWorkspace,
 };
 use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFString};
 use objc2_core_graphics::{
@@ -163,7 +163,7 @@ impl Board {
         items.iter().filter_map(path).collect()
     }
 
-    pub fn put(&self, content: &[Content], worn: &[Dress]) -> Option<i64> {
+    pub fn put(&self, content: &[Content], worn: &[Dress], concealed: bool) -> Option<i64> {
         let board = self.0.as_ref()?;
         autoreleasepool(|_| {
             // SAFETY: the system's own constant names, which never change.
@@ -208,8 +208,24 @@ impl Board {
                     }
                 }
             }
+            if concealed {
+                let mark = NSString::from_str(crate::clipboard::CONCEALED);
+                let marked = |item: &Retained<NSPasteboardItem>| {
+                    item.setString_forType(&NSString::new(), &mark)
+                };
+                // Without the mark it isn't put there at all.
+                if !items.iter().all(marked) {
+                    return None;
+                }
+            }
             let items: Vec<_> = items.iter().map(|item| writes(item)).collect();
-            board.clearContents();
+            if concealed {
+                // Nor does it go to the person's other computers.
+                board
+                    .prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
+            } else {
+                board.clearContents();
+            }
             board
                 .writeObjects(&NSArray::from_slice(&items))
                 .then(|| board.changeCount() as i64)
@@ -405,7 +421,7 @@ mod tests {
         ];
         for content in all {
             let count = clipboard
-                .put(std::slice::from_ref(&content), &worn)
+                .put(std::slice::from_ref(&content), &worn, false)
                 .unwrap();
             assert_eq!(clipboard.count(), count);
             let copied = clipboard.read().unwrap();

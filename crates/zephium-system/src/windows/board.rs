@@ -28,6 +28,10 @@ use crate::clipboard::{dress, files, picture, text, Content, Copied, Dress, Left
 /// Stands for an app's word that this is not for a history.
 pub const NOT_FOR_HISTORY: &str = "\0";
 const HISTORY: &str = "CanIncludeInClipboardHistory";
+/// What this system has for its own history and for other computers, and what
+/// programs that watch the clipboard agreed on.
+const CLOUD: &str = "CanUploadToCloudClipboard";
+const HIDDEN: &str = "ExcludeClipboardContentFromMonitorProcessing";
 const TEXT: &str = "CF_UNICODETEXT";
 const FILES: &str = "CF_HDROP";
 const LOOSE: &str = "CF_DIB";
@@ -48,6 +52,7 @@ pub struct Made {
     count: i64,
     content: Option<Content>,
     dress: Vec<Dress>,
+    concealed: bool,
 }
 
 /// The clipboard, open to this thread as long as this lives.
@@ -231,7 +236,10 @@ impl Board {
     pub fn kinds(&self) -> Vec<String> {
         match self {
             Self::Person => Open::now().map_or_else(Vec::new, |open| open.kinds()),
-            Self::Made(_) => Vec::new(),
+            Self::Made(made) => match made.lock() {
+                Ok(made) if made.concealed => vec![HIDDEN.to_owned()],
+                _ => Vec::new(),
+            },
         }
     }
 
@@ -288,12 +296,13 @@ impl Board {
         Ok(copied(picture(bytes)?, worn, None, owner))
     }
 
-    pub fn put(&self, content: &[Content], worn: &[Dress]) -> Option<i64> {
+    pub fn put(&self, content: &[Content], worn: &[Dress], concealed: bool) -> Option<i64> {
         if let Self::Made(made) = self {
             let mut made = made.lock().ok()?;
             made.count += 1;
             made.content = content.first().cloned();
             let words = matches!(made.content, Some(Content::Text(_)));
+            made.concealed = concealed;
             made.dress = if words { worn.to_vec() } else { Vec::new() };
             return Some(made.count);
         }
@@ -310,7 +319,14 @@ impl Board {
         let open = Open::now()?;
         // SAFETY: the clipboard is open.
         unsafe { EmptyClipboard() }.ok()?;
-        let mut all = true;
+        // The marks first, so that it never lies there without them.
+        let mut all = !concealed
+            || [HISTORY, CLOUD, HIDDEN]
+                .iter()
+                .all(|mark| open.give_named(mark, &0u32.to_le_bytes()));
+        if !all {
+            return None;
+        }
         if let Some(words) = words {
             let words = words.replace('\n', "\r\n");
             all &= open.give(u32::from(CF_UNICODETEXT.0), &wide(&words));

@@ -114,17 +114,21 @@ impl Clipboard {
         Ok(copied)
     }
 
-    /// Puts something on it, and gives the [`Self::count`] it has then.
-    pub fn put(&self, content: &[Content], dress: &[Dress]) -> Option<i64> {
-        self.0.put(content, dress)
+    /// Puts something on it, and gives the [`Self::count`] it has then. What
+    /// is `concealed` is marked so that no program keeps it.
+    pub fn put(&self, content: &[Content], dress: &[Dress], concealed: bool) -> Option<i64> {
+        self.0.put(content, dress, concealed)
     }
 }
+
+/// The mark of a secret on a Mac.
+pub(crate) const CONCEALED: &str = "org.nspasteboard.ConcealedType";
 
 /// The marks apps agreed on. Everything else about them is up to each app.
 fn left(kinds: &[String]) -> Option<Left> {
     let is = |marks: &[&str]| kinds.iter().any(|kind| marks.contains(&kind.as_str()));
     if is(&[
-        "org.nspasteboard.ConcealedType",
+        CONCEALED,
         "ExcludeClipboardContentFromMonitorProcessing",
         "Clipboard Viewer Ignore",
         system::NOT_FOR_HISTORY,

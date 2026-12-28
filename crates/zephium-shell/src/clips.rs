@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext as _, AsyncApp, Global, Task};
-use zephium_host::clipboard::{Content, Entry, History, Kind, New, Rules, Stand};
+use zephium_host::clipboard::{kind_of, Content, Entry, History, Kind, New, Rules, Stand};
 use zephium_system::clipboard as board;
 use zephium_system::clipboard::May;
 use zephium_system::Clipboard;
@@ -375,8 +375,9 @@ impl Clips {
     pub fn copy(self: &Rc<Self>, words: String, cx: &App) -> Task<bool> {
         let (history, board) = (self.history.clone(), self.board.clone());
         let put = cx.background_spawn(async move {
+            let concealed = kind_of(&words) == Kind::Secret;
             let content = board::Content::Text(words.clone());
-            let count = board.put(&[content], &[]);
+            let count = board.put(&[content], &[], concealed);
             let id = history.keep(New {
                 content: Content::Text(words),
                 dress: Vec::new(),
@@ -403,8 +404,13 @@ impl Clips {
         let (history, board) = (self.history.clone(), self.board.clone());
         let put = cx.background_spawn(async move {
             let all: Option<Vec<_>> = ids.into_iter().map(|id| history.whole(id)).collect();
-            let (contents, dress) = together(all?, plain)?;
-            board.put(&contents, &dress)
+            let all = all?;
+            // Whatever looked like a secret once is one for other programs too.
+            let concealed = all.iter().any(|(content, _)| {
+                matches!(content, Content::Text(text) if kind_of(text) == Kind::Secret)
+            });
+            let (contents, dress) = together(all, plain)?;
+            board.put(&contents, &dress, concealed)
         });
         let this = self.clone();
         cx.spawn(async move |_| {
@@ -569,7 +575,7 @@ mod tests {
     }
 
     fn copy(board: &Clipboard, words: &str, cx: &TestAppContext) {
-        board.put(&[board::Content::Text(words.into())], &[]);
+        board.put(&[board::Content::Text(words.into())], &[], false);
         rest(cx);
     }
 
@@ -602,7 +608,7 @@ mod tests {
         });
         rest(cx);
         copy(&board, "private", cx);
-        board.put(&[board::Content::Text("private too".into())], &[]);
+        board.put(&[board::Content::Text("private too".into())], &[], false);
         OURS.set(Front::default());
         rest(cx);
         assert_eq!(heads(&clips, cx).await, ["kept"]);
@@ -637,5 +643,34 @@ mod tests {
         // What we put there ourselves is nothing new.
         rest(cx);
         assert_eq!(heads(&clips, cx).await, ["three", "two", "one"]);
+    }
+
+    /// What looked like a secret has the mark that other programs heed, alone
+    /// and with others, and also after the person kept it.
+    #[gpui::test]
+    async fn a_secret_goes_back_with_a_mark(cx: &mut TestAppContext) {
+        let (clips, board) = clips(cx);
+        cx.update(|cx| clips.turn_on(7, cx)).await;
+        copy(&board, "one", cx);
+        copy(&board, "https://example.com/in?token=a8Kd03LmQ2", cx);
+        let list = cx.update(|cx| clips.list(cx)).await;
+        let (secret, one) = (list[0].id, list[1].id);
+        assert_eq!(list[0].kind, Kind::Secret);
+        for ids in [vec![secret], vec![one, secret]] {
+            assert!(cx.update(|cx| clips.take(ids, false, cx)).await);
+            assert_eq!(board.read(), Err(board::Left::Marked));
+        }
+        let kept = cx.update(|cx| clips.change(cx, move |all| all.keep_held(secret).is_some()));
+        assert!(kept.await);
+        let list = cx.update(|cx| clips.list(cx)).await;
+        let link = list
+            .iter()
+            .find(|entry| entry.kind == Kind::Link)
+            .unwrap()
+            .id;
+        assert!(cx.update(|cx| clips.take(vec![link], true, cx)).await);
+        assert_eq!(board.read(), Err(board::Left::Marked));
+        assert!(cx.update(|cx| clips.take(vec![one], false, cx)).await);
+        assert!(board.read().is_ok());
     }
 }
