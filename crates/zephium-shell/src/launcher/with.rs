@@ -368,9 +368,9 @@ impl Launcher {
             Doing::Hide | Doing::Quit => {
                 let What::App(id) = of.what else { return };
                 if doing == Doing::Hide {
-                    zephium_system::hide(&id);
+                    crate::outside::hide(&id);
                 } else {
-                    zephium_system::quit(&id);
+                    crate::outside::quit(&id);
                 }
                 // The one they came from isn't there to go back to.
                 let front = self.running.first() == Some(&id);
@@ -387,7 +387,7 @@ impl Launcher {
                     _ => None,
                 };
                 if let Some(path) = path {
-                    zephium_system::reveal(&path);
+                    crate::outside::reveal(&path);
                     cx.emit(Asked::Away);
                 }
             }
@@ -470,7 +470,7 @@ impl Launcher {
             Some(Change::Window(id)) => self.deed(Deed::Go(What::Command(id)), window, cx),
             Some(Change::Settings(group)) => self.deed(Deed::Settings(group), window, cx),
             Some(Change::Pane(id)) => {
-                zephium_system::open_pane(id);
+                crate::outside::open_pane(id);
                 cx.emit(Asked::Away);
             }
             // On Windows it only comes back when the computer wakes.

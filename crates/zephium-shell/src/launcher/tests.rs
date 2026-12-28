@@ -114,10 +114,14 @@ fn to_the_question(shots: &mut Shots) -> anyhow::Result<()> {
 fn an_answer_is_never_chosen_by_itself() -> anyhow::Result<()> {
     let (mut shots, acts) = asked()?;
     shots.cx.advance_clock(Duration::from_secs(2));
+    crate::outside::done();
     for _ in 0..3 {
         shots.press("enter")?;
     }
     assert_eq!(answers(&acts), 0);
+    let opened = crate::outside::done();
+    assert!(opened.iter().all(|one| one == "open Mail"), "{opened:?}");
+    assert!(!opened.is_empty());
     Ok(())
 }
 

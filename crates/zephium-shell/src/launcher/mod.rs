@@ -870,13 +870,13 @@ impl Launcher {
             What::App(id) => {
                 let installed = self.computer.installed.borrow();
                 if let Some(app) = installed.iter().find(|a| a.id == id) {
-                    zephium_system::open_app(app);
+                    crate::outside::open_app(app);
                     cx.emit(Asked::Away);
                     return;
                 }
             }
             What::File(path) => {
-                zephium_system::open_file(&path);
+                crate::outside::open_file(&path);
                 cx.emit(Asked::Away);
                 return;
             }
