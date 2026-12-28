@@ -429,6 +429,8 @@ launcher_app = 44
 launcher_mark = 26
 # The picture of the first thing found, when it has one.
 launcher_picture = [168, 105]
+# Something that was copied, shown whole above the others.
+launcher_piece = 148
 # The dots that say how hard a model thinks.
 thinking = 38
 grid = 24

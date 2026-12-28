@@ -714,6 +714,7 @@ numbers! {
         launcher_app: Pixels,
         launcher_mark: Pixels,
         launcher_picture: (Pixels, Pixels),
+        launcher_piece: Pixels,
         thinking: Pixels,
         grid: Pixels,
         drag: Pixels,

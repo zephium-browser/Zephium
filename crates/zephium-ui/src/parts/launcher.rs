@@ -2,6 +2,8 @@
 //! material: the line one types in, the few things of this hour, the first
 //! thing found when it has more to show than words, and the foot.
 
+mod piece;
+
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -19,6 +21,8 @@ use crate::parts::card::pane_edge;
 use crate::parts::{Changed, Handler, Held, KeyHint, Touch, Typed};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{radius, size, space, text, ActiveLook};
+
+pub use piece::{Piece, PieceLook};
 
 /// The whole launcher: its light, and the ground where the system has no
 /// material of its own.
