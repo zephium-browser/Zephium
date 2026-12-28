@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSModalResponse, NSModalResponseOK, NSSavePanel};
-use objc2_foundation::{MainThreadMarker, NSArray, NSData, NSError, NSString};
+use objc2_foundation::{MainThreadMarker, NSArray, NSCopying, NSData, NSError, NSString};
 use objc2_web_kit::WKWebView;
 
 const ARCHIVE: &str = "webarchive";
@@ -58,11 +58,82 @@ fn format_of(path: &std::path::Path, has_source: bool) -> Format {
     }
 }
 
+struct Archive(Retained<NSData>);
+// SAFETY: constructed only with an immutable Foundation copy. NSData is
+// thread-safe, but the generic binding also covers NSMutableData.
+unsafe impl Send for Archive {}
+impl Archive {
+    fn resolve(self) -> (Self, bool) {
+        objc2::rc::autoreleasepool(|_| {
+            let needle = NSData::with_bytes(b"%PDF-");
+            let found = self.0.rangeOfData_options_range(
+                &needle,
+                objc2_foundation::NSDataSearchOptions::empty(),
+                objc2_foundation::NSRange::new(0, self.0.len()),
+            );
+            if found.length != 0
+                && let Some(data) = original_pdf(&self.0)
+            {
+                return (Self(data), true);
+            }
+            (self, false)
+        })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: immutable WebKit archive or decoded immutable main resource.
+        unsafe { self.0.as_bytes_unchecked() }
+    }
+    fn data(&self) -> &NSData {
+        &self.0
+    }
+}
+
+/// Only the main response counts. An iframe or another archived resource
+/// cannot make its bytes the person's saved document.
+fn original_pdf(archive: &NSData) -> Option<Retained<NSData>> {
+    use objc2_foundation::{NSDictionary, NSPropertyListReadOptions, NSPropertyListSerialization};
+    // SAFETY: immutable decoding, no format out-parameter.
+    let list = unsafe {
+        NSPropertyListSerialization::propertyListWithData_options_format_error(
+            archive,
+            NSPropertyListReadOptions::Immutable,
+            std::ptr::null_mut(),
+        )
+        .ok()?
+    };
+    let main = list
+        .downcast_ref::<NSDictionary>()?
+        .objectForKey(&NSString::from_str("WebMainResource"))?;
+    let main = main.downcast_ref::<NSDictionary>()?;
+    let mime = main.objectForKey(&NSString::from_str("WebResourceMIMEType"))?;
+    if !mime
+        .downcast_ref::<NSString>()?
+        .to_string()
+        .eq_ignore_ascii_case("application/pdf")
+    {
+        return None;
+    }
+    let bytes = main
+        .objectForKey(&NSString::from_str("WebResourceData"))?
+        .downcast::<NSData>()
+        .ok()?;
+    // SAFETY: immutable property list, retained for the entire read.
+    (unsafe { bytes.as_bytes_unchecked() })[..bytes.len().min(1024)]
+        .windows(5)
+        .any(|s| s == b"%PDF-")
+        .then_some(bytes)
+}
+
 /// Starts saving `page`. `false` means no panel could be shown. The archive
 /// is made first and the panel follows, so a name is only asked for when
 /// there is something to write. `source` is the page's HTML if it has been
 /// read by the time the archive is ready.
-pub(crate) fn save_page(page: Retained<WKWebView>, source: Arc<Mutex<Option<String>>>) -> bool {
+pub(crate) fn save_page(
+    page: Retained<WKWebView>,
+    source: Arc<Mutex<Option<String>>>,
+    valid: impl Fn() -> bool + 'static,
+) -> bool {
     let Some(window) = page.window() else {
         return false;
     };
@@ -78,6 +149,7 @@ pub(crate) fn save_page(page: Retained<WKWebView>, source: Arc<Mutex<Option<Stri
         .map(|url| url.to_string())
         .unwrap_or_else(|| "about:blank".into());
     let host = page.clone();
+    let valid = std::rc::Rc::new(valid);
     let archived = RcBlock::new(move |data: *mut NSData, _error: *mut NSError| {
         // SAFETY: WebKit passes an autoreleased NSData or null, on the main thread.
         let Some(data) = (unsafe { Retained::retain(data) }) else {
@@ -89,52 +161,82 @@ pub(crate) fn save_page(page: Retained<WKWebView>, source: Arc<Mutex<Option<Stri
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
-        let Some(window) = host.window() else {
-            return;
-        };
-        if window.attachedSheet().is_some() {
-            return;
-        }
-        let source = Arc::new(source.lock().ok().and_then(|mut source| source.take()));
-        let panel = NSSavePanel::savePanel(mtm);
-        panel.setNameFieldStringValue(&NSString::from_str(&format!("{stem}.{ARCHIVE}")));
-        panel.setCanCreateDirectories(true);
-        panel.setExtensionHidden(false);
-        let kinds: Vec<Retained<NSString>> = [ARCHIVE]
-            .into_iter()
-            .chain(source.is_some().then_some(SOURCE))
-            .map(NSString::from_str)
-            .collect();
-        #[allow(deprecated)]
-        panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&kinds)));
-        let chosen = panel.clone();
+        let owner = dispatch2::MainThreadBound::new((host.clone(), valid.clone()), mtm);
         let source = source.clone();
+        let data = Archive(data.copy());
         let origin = origin.clone();
-        let done = RcBlock::new(move |result: NSModalResponse| {
-            let path = (result == NSModalResponseOK)
-                .then(|| chosen.URL())
-                .flatten()
-                .and_then(|url| url.path())
-                .map(|path| PathBuf::from(path.to_string()));
-            chosen.orderOut(None);
-            let Some(path) = path else {
-                return;
-            };
-            let bytes = match (format_of(&path, source.is_some()), source.as_deref()) {
-                (Format::Source, Some(html)) => html.as_bytes().to_vec(),
-                _ => data.to_vec(),
-            };
-            let origin = origin.clone();
-            // Writing can be large; the main thread has a page to draw.
-            let _ = std::thread::Builder::new()
-                .name("save-page".into())
-                .spawn(move || {
-                    if let Err(error) = write_page(&path, &bytes[..], &origin) {
-                        eprintln!("engine: could not save the page: {}", error.kind());
+        let stem = stem.clone();
+        let _ = std::thread::Builder::new()
+            .name("page-resource".into())
+            .spawn(move || {
+                let (data, pdf) = data.resolve();
+                owner.get_on_main(move |(host, valid)| {
+                    let Some(mtm) = MainThreadMarker::new() else {
+                        return;
+                    };
+                    let Some(window) = host.window() else { return };
+                    if !valid() || !window.isKeyWindow() || window.attachedSheet().is_some() {
+                        return;
                     }
+                    let extension = if pdf { "pdf" } else { ARCHIVE };
+                    let data = data.data().copy();
+                    let source = Arc::new(if pdf {
+                        None
+                    } else {
+                        source.lock().ok().and_then(|mut source| source.take())
+                    });
+                    let panel = NSSavePanel::savePanel(mtm);
+                    panel.setNameFieldStringValue(&NSString::from_str(&format!(
+                        "{stem}.{extension}"
+                    )));
+                    panel.setCanCreateDirectories(true);
+                    panel.setExtensionHidden(false);
+                    let kinds: Vec<Retained<NSString>> = [extension]
+                        .into_iter()
+                        .chain(source.is_some().then_some(SOURCE))
+                        .map(NSString::from_str)
+                        .collect();
+                    #[allow(deprecated)]
+                    panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&kinds)));
+                    let chosen = panel.clone();
+                    let source = source.clone();
+                    let origin = origin.clone();
+                    let done = RcBlock::new(move |result: NSModalResponse| {
+                        let path = (result == NSModalResponseOK)
+                            .then(|| chosen.URL())
+                            .flatten()
+                            .and_then(|url| url.path())
+                            .map(|path| PathBuf::from(path.to_string()));
+                        chosen.orderOut(None);
+                        let Some(path) = path else {
+                            return;
+                        };
+                        let data = Archive(data.copy());
+                        let source = source.clone();
+                        let origin = origin.clone();
+                        // Writing can be large; the main thread has a page to draw.
+                        let _ =
+                            std::thread::Builder::new()
+                                .name("save-page".into())
+                                .spawn(move || {
+                                    let bytes = match (
+                                        format_of(&path, source.is_some()),
+                                        source.as_deref(),
+                                    ) {
+                                        (Format::Source, Some(html)) => html.as_bytes(),
+                                        _ => data.bytes(),
+                                    };
+                                    if let Err(error) = write_page(&path, bytes, &origin) {
+                                        eprintln!(
+                                            "engine: could not save the page: {}",
+                                            error.kind()
+                                        );
+                                    }
+                                });
+                    });
+                    panel.beginSheetModalForWindow_completionHandler(&window, &done);
                 });
-        });
-        panel.beginSheetModalForWindow_completionHandler(&window, &done);
+            });
     });
     unsafe { page.createWebArchiveDataWithCompletionHandler(&archived) };
     true
@@ -193,6 +295,21 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    #[test]
+    fn documents_save_only_an_original_main_pdf() {
+        objc2::rc::autoreleasepool(|_| {
+            let archive = |mime: &str| {
+                NSData::with_bytes(format!(r#"<plist version="1.0"><dict><key>WebMainResource</key><dict><key>WebResourceMIMEType</key><string>{mime}</string><key>WebResourceData</key><data>JVBERi0xLjcK</data></dict></dict></plist>"#).as_bytes())
+            };
+            assert_eq!(
+                original_pdf(&archive("application/pdf")).unwrap().to_vec(),
+                b"%PDF-1.7\n"
+            );
+            assert!(original_pdf(&archive("text/html")).is_none());
+            assert!(original_pdf(&NSData::with_bytes(b"%PDF-1.7")).is_none());
+        });
+    }
 
     #[test]
     fn failed_page_write_preserves_the_original() {

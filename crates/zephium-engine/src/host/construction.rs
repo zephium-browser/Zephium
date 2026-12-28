@@ -245,6 +245,18 @@ impl EngineHost {
         bounds: Rect,
         event_token: Arc<AtomicBool>,
     ) {
+        self.create_bound_view(id, partition, url, bounds, event_token, None);
+    }
+
+    pub(crate) fn create_bound_view(
+        &mut self,
+        id: ItemId,
+        partition: Partition,
+        url: &str,
+        bounds: Rect,
+        event_token: Arc<AtomicBool>,
+        document: Option<crate::Document>,
+    ) {
         #[cfg(any(windows, target_os = "macos"))]
         if crate::ViewConstruction::current().stopping() {
             return;
@@ -294,7 +306,8 @@ impl EngineHost {
                 .emit_for(event_token, EngineEvent::ViewCreationFailed { id });
             return;
         }
-        let event_permit = EventPermit::bound(&event_token);
+        let mut event_permit = EventPermit::bound(&event_token);
+        event_permit.document = document;
         #[cfg(target_os = "windows")]
         let event_permit = event_permit.with_extensions(
             self.windows_extensions
@@ -338,6 +351,9 @@ impl EngineHost {
         };
         #[cfg(any(not(all(unix, not(target_os = "macos"))), test))]
         if let Some(mut spare) = self.spare.take_if(|s| {
+            if event_permit.document.is_some() {
+                return false;
+            }
             #[cfg(target_os = "windows")]
             if self.chrome.places(id) {
                 return false;
@@ -511,7 +527,11 @@ impl EngineHost {
             url,
             bounds,
             event_permit.clone(),
-            first_page(&ASKED, &retry),
+            if event_permit.document.is_some() {
+                NativeViewPurpose::Tab
+            } else {
+                first_page(&ASKED, &retry)
+            },
         );
         #[cfg(windows)]
         let built = if retry.get() {
@@ -852,7 +872,11 @@ impl EngineHost {
             matches!(partition,Partition::Ephemeral(id) if self.public_cards.contains(&id));
         #[cfg(not(feature = "agentic-browser"))]
         let public_card = false;
+        let local_pdf = event_permit.document.is_some();
         let public_target = move |target: &str| {
+            if local_pdf {
+                return crate::document::observed(target);
+            }
             #[cfg(feature = "agentic-browser")]
             if public_card {
                 #[cfg(debug_assertions)]
@@ -1422,7 +1446,12 @@ impl EngineHost {
                                 return None;
                             }
                         };
-                    if crate::store_allows_extensions(partition) {
+                    if local_pdf {
+                        crate::platform::imp::document::install(
+                            &configuration,
+                            event_permit.clone(),
+                        );
+                    } else if crate::store_allows_extensions(partition) {
                         self.webext.attach_check(profile, &store, &configuration)?;
                     } else {
                         self.scriptlets.attach_private(profile, &configuration);
@@ -1559,7 +1588,7 @@ impl EngineHost {
                 // WebView2 may ask here before LaunchingExternalUriScheme; the
                 // shared one-per-second limit keeps that to one request.
                 #[cfg(target_os = "windows")]
-                if !admitted {
+                if !admitted && !local_pdf {
                     navigation_app_link(
                         &target,
                         false,
@@ -1693,7 +1722,29 @@ impl EngineHost {
             let action_app_link = app_link.clone();
             let action_refused = navigation_refused.clone();
             let beside = extension.clone();
+            let link_sink = self.sink.clone();
+            let link_visible = presentation_permit.clone();
             builder = builder.with_apple_navigation_action_handler(move |target, action| {
+                if local_pdf && !frame_permit.allows_navigation(&target) {
+                    if action.target_is_main_frame == Some(true)
+                        && matches!(
+                            action.navigation_type,
+                            wry::AppleNavigationType::LinkActivated
+                        )
+                        && link_visible.load(Ordering::Acquire)
+                        && let Some(url) = zephium_core::navigation::external_target(&target)
+                    {
+                        frame_permit.emit(
+                            &link_sink,
+                            EngineEvent::NewWindowRequested {
+                                id: auth_tab.get(),
+                                url: url.into(),
+                            },
+                        );
+                    }
+                    return false;
+                }
+
                 if action.target_is_main_frame == Some(true) && !frame_permit.is_home_of(&target) {
                     if let Some(extension) = &beside
                         && frame_permit.active_token().is_some()
@@ -1821,7 +1872,24 @@ impl EngineHost {
             let popup_policy = popup_policy.clone();
             #[cfg(target_os = "macos")]
             let from_extension = extension.clone();
+            let popup_visible = presentation_permit.clone();
             builder = builder.with_new_window_req_handler(move |url, mut features| {
+                if local_pdf {
+                    if features.user_initiated
+                        && popup_visible.load(Ordering::Acquire)
+                        && let Some(url) = zephium_core::navigation::external_target(&url)
+                    {
+                        permit.emit(
+                            &popup_sink,
+                            EngineEvent::NewWindowRequested {
+                                id: source.get(),
+                                url: url.into(),
+                            },
+                        );
+                    }
+                    return wry::NewWindowResponse::Deny;
+                }
+
                 if workflow || public_card {
                     return wry::NewWindowResponse::Deny;
                 }
@@ -1915,6 +1983,10 @@ impl EngineHost {
                 #[cfg(feature = "agentic-browser")]
                 super::page_reader::attempt(&attempt_reader, &target);
             });
+        }
+        if panels.is_some() && page_of_site && !workflow && !public_card && !local_pdf {
+            builder = builder
+                .with_initialization_script_for_main_only(crate::PAGE_PRINT_ASK_SCRIPT, false);
         }
         for script in wry_document_start_scripts(&scripts) {
             builder = builder.with_initialization_script_for_main_only(
@@ -3474,6 +3546,30 @@ impl EngineHost {
         #[cfg(any(windows, target_os = "macos"))]
         if crate::ViewConstruction::current().stopping() {
             return None;
+        }
+        #[cfg(windows)]
+        if local_pdf {
+            let permit = event_permit.clone();
+            let sink = self.sink.clone();
+            let visible = presentation_permit.clone();
+            let item = id.get();
+            let link = move |target: String| {
+                if visible.load(Ordering::Acquire)
+                    && let Some(url) = zephium_core::navigation::external_target(&target)
+                {
+                    permit.emit(
+                        &sink,
+                        EngineEvent::NewWindowRequested {
+                            id: item,
+                            url: url.into(),
+                        },
+                    );
+                }
+            };
+            if crate::platform::imp::document::install(&view, event_permit.clone(), link).is_err() {
+                event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
+                return None;
+            }
         }
         if let Err(error) = if native_popup {
             Ok(())

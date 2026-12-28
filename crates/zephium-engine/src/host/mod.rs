@@ -70,7 +70,7 @@ mod page_permissions;
     any(target_os = "macos", target_os = "windows")
 ))]
 pub(crate) mod page_reader;
-mod permits;
+pub(crate) mod permits;
 mod popup_sites;
 mod profiles;
 mod resources;

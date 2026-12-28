@@ -105,6 +105,10 @@ pub(super) struct Panels {
     pub handler: Handler,
 }
 
+/// Pages can ask the same question directly. Only the native Print button
+/// grants it, for the current visible navigation, and never a silent print.
+pub use crate::PRINT_QUESTION;
+
 impl Panels {
     fn validity(&self) -> Option<impl Fn() -> bool + 'static> {
         let epoch = self.navigation.current_committed()?;
@@ -138,6 +142,24 @@ impl Panels {
         if !valid() {
             return done(Reply::Cancel);
         }
+        let print = matches!(&panel, Panel::Dialog { kind: Dialog::Confirm, message, .. } if message == PRINT_QUESTION);
+        let item = self.item.get();
+        let still_here = self.validity();
+        let done = move |reply| {
+            if !print {
+                return done(reply);
+            }
+            done(Reply::Cancel);
+            if matches!(reply, Reply::Accept)
+                && let Some(valid) = still_here
+            {
+                super::dispatch::best_effort_with(move |host| {
+                    if valid() {
+                        host.print(item)
+                    }
+                });
+            }
+        };
         (self.handler)(PanelRequest {
             item: self.item.get(),
             panel,

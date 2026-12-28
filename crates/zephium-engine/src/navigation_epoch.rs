@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex};
 
 use wry::{NavigationEvent, NavigationEventPhase, NavigationId};
 
-use zephium_core::navigation;
 use zephium_core::ports::engine::{NavigationPresentationId, NavigationRequestId};
 
 #[derive(Clone)]
@@ -801,7 +800,7 @@ impl NavigationEpochTracker {
 }
 
 fn canonical_navigation_target(target: &str) -> Option<String> {
-    if !navigation::is_browser_target_str(target) {
+    if !crate::document::observed(target) {
         return None;
     }
     url::Url::parse(target).ok().map(|url| url.to_string())

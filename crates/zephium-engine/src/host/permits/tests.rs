@@ -215,3 +215,23 @@ fn extension_frame_requires_granted_extension_document_and_live_view() {
     permit.revoke();
     assert!(!permit.allows_extension_frame(menu));
 }
+
+#[test]
+fn documents_require_the_exact_live_view_and_target() {
+    let token = Arc::new(AtomicBool::new(true));
+    let make = || crate::Document::new(Arc::new(tempfile::tempfile().unwrap()), 12);
+    let mut first = EventPermit::bound(&token);
+    let mut second = EventPermit::bound(&token);
+    let doc = make();
+    first.document = Some(doc.clone());
+    second.document = Some(make());
+    assert!(crate::document::observed(doc.url()));
+    assert!(first.allows_navigation(doc.url()));
+    assert!(!second.allows_navigation(doc.url()));
+    assert!(!first.allows_navigation(&format!("{}?other", doc.url())));
+    assert!(!first.allows_navigation("file:///other.pdf"));
+    assert!(!first.allows_navigation("https://example.org/"));
+    let pending = first.clone();
+    first.revoke();
+    assert!(!pending.allows_navigation(doc.url()));
+}

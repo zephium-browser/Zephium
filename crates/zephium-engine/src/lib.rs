@@ -47,10 +47,12 @@ pub fn stop_previews() {
 pub use host::{stage_screen_bounds, PagePicture, ResultsFrame, ResultsRegion};
 #[cfg(target_os = "windows")]
 pub use wry::WebView2CompositionHost;
+mod document;
 mod layout_queue;
 #[cfg(any(target_os = "windows", test))]
 mod motion_curve;
 mod navigation_epoch;
+pub use document::{Document, PdfInput};
 mod network;
 #[cfg(any(target_os = "windows", test))]
 mod replay_witness;
@@ -659,11 +661,10 @@ use zephium_core::split::Pane;
 /// composition root over the event loop, so this crate stays Tauri-free.
 pub type MainThreadDispatch = Arc<dyn Fn(Box<dyn FnOnce() + Send + 'static>) -> bool + Send + Sync>;
 
-/// Renderer-layer guard for WebView2's currently un-interceptable
-/// page-initiated print surface. Install as the first document-start script
-/// in every raw and privileged WebView, including subframes. This does not
-/// replace packaged hostile testing or a future native cancellation API.
-pub const PAGE_PRINT_DENY_SCRIPT: &str = r#"(function(){
+// Use identical non-configurable descriptors and single command coercion
+// in both worlds. Only a human page gets the prompt callback.
+macro_rules! print_guard {
+    ($callback:expr) => {concat!(r#"(function(){
   'use strict';
   try {
     var apply = Reflect.apply;
@@ -672,7 +673,7 @@ pub const PAGE_PRINT_DENY_SCRIPT: &str = r#"(function(){
     var string = String;
     var trim = String.prototype.trim;
     var toLowerCase = String.prototype.toLowerCase;
-    var deny = function() {};
+    "#,$callback,r#"
     var descriptor = {value: deny, writable: false, configurable: false, enumerable: false};
     try { apply(defineProperty, Object, [Window.prototype, 'print', descriptor]); } catch (_) {}
     try { apply(defineProperty, Object, [globalThis, 'print', descriptor]); } catch (_) {}
@@ -688,7 +689,7 @@ pub const PAGE_PRINT_DENY_SCRIPT: &str = r#"(function(){
       } catch (_) {
         return false;
       }
-      if (normalized === 'print') return false;
+      if (normalized === 'print') { deny(); return false; }
       if (typeof execCommand !== 'function') return false;
       switch (arguments.length) {
         case 0: return apply(execCommand, this, []);
@@ -706,7 +707,25 @@ pub const PAGE_PRINT_DENY_SCRIPT: &str = r#"(function(){
     try { apply(defineProperty, Object, [Document.prototype, 'execCommand', execGuard]); } catch (_) {}
     try { apply(defineProperty, Object, [document, 'execCommand', execGuard]); } catch (_) {}
   } catch (_) {}
-})()"#;
+})()"#)};
+}
+
+/// Renderer-layer guard for WebView2's currently un-interceptable
+/// page-initiated print surface. Install as the first document-start script
+/// in every raw and privileged WebView, including subframes. This does not
+/// replace packaged hostile testing or a future native cancellation API.
+pub const PAGE_PRINT_DENY_SCRIPT: &str = print_guard!("var deny = function() {};");
+macro_rules! print_question {
+    () => {
+        "Open the system print dialog for this page?"
+    };
+}
+pub const PRINT_QUESTION: &str = print_question!();
+const PAGE_PRINT_ASK_SCRIPT: &str = print_guard!(concat!(
+    "var ask = globalThis.confirm; var deny = function() { try { apply(ask,globalThis,['",
+    print_question!(),
+    "']); } catch (_) {} };"
+));
 
 const MAX_TRACKED_ITEMS: usize = zephium_core::session::MAX_SESSION_ITEMS;
 // Deleting more profiles than there can be live items in one process is not a

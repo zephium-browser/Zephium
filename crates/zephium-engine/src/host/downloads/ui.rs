@@ -457,6 +457,13 @@ impl Downloads {
                 return request.done.finish(DownloadResponse::Located(path));
             }
             DownloadCall::Reveal { .. } => platform::reveal(&path),
+            DownloadCall::Open { .. }
+                if path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("pdf")) =>
+            {
+                return request.done.finish(DownloadResponse::Located(path))
+            }
             DownloadCall::Open { .. } => platform::open(&path),
             _ => Err(DownloadError::Invalid),
         };

@@ -49,6 +49,7 @@ pub(crate) use fullscreen::{exit as exit_fullscreen, state as fullscreen_state};
 pub(crate) mod autofill;
 pub(crate) mod content_filter;
 mod credentials;
+pub(crate) mod document;
 mod find;
 mod location;
 mod native;

@@ -30,9 +30,11 @@ mod drag;
 mod input;
 mod material;
 mod overlay;
+mod pdf;
 mod pointer;
 pub use material::{MaterialCard, MaterialLayer};
 pub use overlay::EdgeSlide;
+pub(super) use pdf::PdfWatch;
 
 pub(super) struct Host {
     hwnd: HWND,
@@ -45,6 +47,7 @@ pub(super) struct Host {
 const RETURNING: Duration = Duration::from_secs(2);
 
 struct Page {
+    pdf: RefCell<std::sync::Weak<zephium_engine::PdfInput>>,
     hwnd: HWND,
     portal: WindowCompositionSurface,
     window: gpui::AsyncWindowContext,
@@ -669,6 +672,7 @@ impl Host {
             focus: focus.clone(),
             focus_update: RefCell::default(),
             presented: Cell::new(false),
+            pdf: Default::default(),
             keyboard: Cell::new(false),
             returning: Cell::new(None),
             generation: Cell::new(0),
