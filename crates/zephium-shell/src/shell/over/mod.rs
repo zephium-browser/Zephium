@@ -2,11 +2,14 @@
 //! it. The launcher keeps nothing of a window but what it draws.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use gpui::{AppContext as _, Context, RenderImage, SharedString, Task, Window};
+use gpui::{App, AppContext as _, Context, RenderImage, SharedString, Task, Window};
 use zephium_find::words::Reader;
 use zephium_find::{doing::Doing, Found, Thing, What};
 use zephium_host::contract::Outcome;
+use zephium_host::page_tools::PageAsk;
+use zephium_host::spot::Spot;
 use zephium_ui::parts::Lead;
 use zephium_ui::sign::Sign;
 
@@ -26,6 +29,26 @@ const WHOLE: usize = 150;
 
 /// What the key of a run that waits begins with, where no window says more.
 const RUN: &str = "run-";
+
+/// How long a page may take to be there and load before going back to words
+/// in it is forgotten.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// Words to go back to, until their page can be asked for them.
+pub(super) struct Returning {
+    card: CardId,
+    url: String,
+    spot: Spot,
+    asked: Instant,
+    /// Its page has been in front.
+    seen: bool,
+}
+
+/// Whether two addresses name one document: a page may write its own
+/// fragment.
+fn one_document(at: &str, asked: &str) -> bool {
+    at.split('#').next() == asked.split('#').next()
+}
 
 /// What reads the words a person types, as their settings say.
 pub fn reader(
@@ -86,6 +109,107 @@ impl Shell {
         let id = self.open_page_id()?;
         let title = self.page_state(id).map(|page| page.title.clone());
         Some((self.page_address(id)?, title.unwrap_or_default()))
+    }
+
+    /// The address of the page in front, and where the words selected in it
+    /// stand, once it has answered. None where its words may not be taken.
+    pub fn over_spot_in_front(
+        &self,
+        _cx: &App,
+    ) -> Option<(String, tokio::sync::oneshot::Receiver<Option<Spot>>)> {
+        let id = self.open_page_id()?;
+        let url = self.page_address(id)?;
+        let spot = self.pages.borrow().task_spot(&self.store.link, id)?;
+        Some((url, spot))
+    }
+
+    /// Goes back to words in a page: to the card that has this very address,
+    /// else to a new one, and there to where they stood.
+    pub fn over_go_to_spot(
+        &mut self,
+        url: String,
+        spot: Spot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.returning = None;
+        let spot = spot.bounded();
+        let mut cards = self.open_page_id().into_iter().chain(self.recent_list());
+        if let Some(id) = cards.find(|&id| self.has_address(id, &url)) {
+            self.return_to(id, url, spot);
+            self.open_card(id, window, cx);
+        } else {
+            let page = Open::Page {
+                url: url.clone(),
+                title: String::new(),
+            };
+            let open = Intent::Open {
+                content: page,
+                origin: Origin::Field,
+            };
+            self.then_page(Ask::Edit(open), true, move |s, done, w, cx| {
+                if let Some(id) = done.as_ref().and_then(|d| d.card) {
+                    s.return_to(id, url, spot);
+                }
+                s.page_saved(Origin::Field, None, done, w, cx)
+            });
+        }
+        cx.notify();
+    }
+
+    fn has_address(&self, id: CardId, url: &str) -> bool {
+        matches!(self.card(id).map(|c| &c.kind), Some(CardKind::Page(_)))
+            && !self.store.state.canvas.bindings.anonymous.contains(&id)
+            && self.page_address(id).as_deref() == Some(url)
+    }
+
+    fn return_to(&mut self, card: CardId, url: String, spot: Option<Spot>) {
+        self.returning = spot.map(|spot| Returning {
+            card,
+            url,
+            spot,
+            asked: Instant::now(),
+            seen: false,
+        });
+    }
+
+    /// Goes on to the words once their page is in front and has loaded. Any
+    /// other page or card in between ends it. Looked at when the window is
+    /// drawn, so nothing waits by itself.
+    pub(super) fn find_spot(&mut self) {
+        let Some(mut due) = self.returning.take() else {
+            return;
+        };
+        if due.asked.elapsed() > PATIENCE {
+            return;
+        }
+        if self.open_page_id() != Some(due.card) {
+            // Before its card has come forward there is nothing to leave.
+            if !due.seen {
+                self.returning = Some(due);
+            }
+            return;
+        }
+        due.seen = true;
+        let Some(page) = self.page_state(due.card).filter(|page| !page.loading) else {
+            self.returning = Some(due);
+            return;
+        };
+        if self.front.card != Some(due.card) || !self.front.tools.presented {
+            self.returning = Some(due);
+            return;
+        }
+        let there = self.page_address(due.card);
+        if page.failed || !there.is_some_and(|at| one_document(&at, &due.url)) {
+            return;
+        }
+        let ask = PageAsk::Spot {
+            spot: due.spot.clone(),
+            epoch: self.front.tools.epoch,
+        };
+        if self.pages.borrow().ask_page(due.card, ask).is_err() {
+            self.returning = Some(due);
+        }
     }
 
     /// The note the person has open.

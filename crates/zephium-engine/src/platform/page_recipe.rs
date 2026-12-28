@@ -1,5 +1,5 @@
-//! The Ask panel's closed page recipes: the selected text, a quote scrolled
-//! to and marked, the page's outline for a style turn, numbered marks around
+//! The Ask panel's closed page recipes: the selected text, where it stands, a
+//! quote scrolled to and marked, the page's outline for a style turn, numbered marks around
 //! items of a read, and the person's pick of an element. A recipe is one
 //! fixed invocation of the private-world program; its only data is what Rust
 //! serialised itself (a quote, the observed facts of marked passages, a pick
@@ -12,6 +12,10 @@ pub(crate) const MAX_MARK_QUOTE_CHARS: usize = 2_048;
 /// Longest selection returned, in bytes.
 pub(crate) const MAX_SELECTION_BYTES: usize = 4 * 1_024;
 const MAX_SELECTION_WIRE_BYTES: usize = 4 * 4_096 + 2;
+/// Selected words in characters, and what stands on each side of them.
+const MAX_SPOT_TEXT_CHARS: usize = 400;
+const MAX_SPOT_SIDE_CHARS: usize = 200;
+const MAX_SPOT_WIRE_BYTES: usize = 8 * 1_024;
 const MAX_OUTLINE_WIRE_BYTES: usize = 24 * 1_024;
 const MAX_OUTLINE_NODES: usize = 48;
 const MAX_OUTLINE_FONTS: usize = 3;
@@ -19,6 +23,7 @@ const MAX_SELECTOR_BYTES: usize = 96;
 const MAX_FONT_BYTES: usize = 48;
 
 const SELECTION: &str = "Q1:selection";
+const SPOT: &str = "Q1:spot";
 const OUTLINE: &str = "Q1:outline";
 const TOUCHED: &str = "Q1:touched";
 const MARK_PREFIX: &str = "Q1:mark:";
@@ -55,6 +60,7 @@ enum Kind {
     Captions,
     Workflow,
     Selection,
+    Spot,
     Outline,
     Mark,
     Touched,
@@ -150,6 +156,13 @@ impl PageRecipe {
         }
     }
 
+    pub(crate) fn spot() -> Self {
+        Self {
+            kind: Kind::Spot,
+            encoded: SPOT.to_owned(),
+        }
+    }
+
     /// Whether the person used the page since the last ask; the first ask
     /// starts listening. Only trusted input counts.
     pub(crate) fn touched() -> Self {
@@ -183,6 +196,23 @@ impl PageRecipe {
             kind: Kind::Mark,
             encoded: format!("{MARK_PREFIX}{json}"),
         })
+    }
+
+    /// A mark of `quote` where it stands between `before` and `after`, or
+    /// none under the same terms as [`Self::mark`].
+    pub(crate) fn mark_between(before: &str, quote: &str, after: &str) -> Option<Self> {
+        let mut recipe = Self::mark(quote)?;
+        if [before, after]
+            .iter()
+            .any(|side| side.chars().count() > MAX_SPOT_SIDE_CHARS)
+        {
+            return None;
+        }
+        if !(before.trim().is_empty() && after.trim().is_empty()) {
+            let json = serde_json::json!({ "q": quote.trim(), "b": before, "a": after });
+            recipe.encoded = format!("{MARK_PREFIX}{json}");
+        }
+        Some(recipe)
     }
 
     pub(crate) fn preview(quote: &str) -> Option<Self> {
@@ -346,6 +376,7 @@ impl PageRecipe {
             Kind::Category => 10,
             Kind::Captions => 128 * 1024 + 2,
             Kind::Selection => MAX_SELECTION_WIRE_BYTES,
+            Kind::Spot => MAX_SPOT_WIRE_BYTES,
             Kind::Outline | Kind::Workflow => MAX_OUTLINE_WIRE_BYTES,
             Kind::Mark | Kind::Touched | Kind::Short => 1,
             Kind::Marks { .. } => MAX_MARKS_WIRE_BYTES,
@@ -371,6 +402,11 @@ impl PageRecipe {
                 let selected = text.strip_prefix("T:")?;
                 Some(bounded(selected.trim(), MAX_SELECTION_BYTES).to_owned())
             }
+            Kind::Spot if text == "N" => Some(String::new()),
+            Kind::Spot => text
+                .strip_prefix("S:")
+                .filter(|words| words.starts_with('['))
+                .map(str::to_owned),
             Kind::Outline | Kind::Workflow => text.starts_with('{').then(|| text.to_owned()),
             Kind::Mark => matches!(text, "0" | "1" | "2").then(|| text.to_owned()),
             Kind::Touched | Kind::Short => matches!(text, "0" | "1").then(|| text.to_owned()),
@@ -456,6 +492,21 @@ fn selector_admitted(selector: &str) -> bool {
             .chars()
             .any(|c| c.is_control() || matches!(c, '{' | '}' | ';' | '<' | '@'))
         && !selector.contains("/*")
+}
+
+/// A spot answer as `[before, words, after]`, within the recipe's bounds.
+pub(crate) fn spot_words(answer: &str) -> Option<[String; 3]> {
+    let words: [String; 3] = serde_json::from_str(answer).ok()?;
+    let most = [
+        MAX_SPOT_SIDE_CHARS,
+        MAX_SPOT_TEXT_CHARS,
+        MAX_SPOT_SIDE_CHARS,
+    ];
+    let fits = words
+        .iter()
+        .zip(most)
+        .all(|(part, most)| part.chars().count() <= most);
+    (fits && !words[1].trim().is_empty()).then_some(words)
 }
 
 pub(crate) fn mark_outcome(answer: &str) -> Option<MarkOutcome> {
@@ -670,6 +721,43 @@ mod tests {
         assert!(PageRecipe::outline()
             .decode(&vec![b'{'; MAX_OUTLINE_WIRE_BYTES + 1])
             .is_none());
+    }
+
+    #[test]
+    fn a_spot_is_bounded_and_marks_between_its_surroundings() {
+        let spot = PageRecipe::spot();
+        assert_eq!(spot.as_str(), "Q1:spot");
+        assert_eq!(spot.decode(b"N").as_deref(), Some(""));
+        assert!(spot.decode(b"S:{}").is_none() && spot.decode(b"[]").is_none());
+        assert!(spot.decode(&vec![b'['; MAX_SPOT_WIRE_BYTES + 1]).is_none());
+        let answer = spot.decode(br#"S:["a ","word"," b"]"#).expect("spot");
+        assert_eq!(
+            spot_words(&answer),
+            Some(["a ".into(), "word".into(), " b".into()])
+        );
+        let long = |at: usize, chars: usize| {
+            let mut words = [String::new(), "word".into(), String::new()];
+            words[at] = "é".repeat(chars);
+            spot_words(&serde_json::to_string(&words).expect("json"))
+        };
+        for (at, most) in [(0, 200), (1, 400), (2, 200)] {
+            assert!(long(at, most).is_some() && long(at, most + 1).is_none());
+        }
+        assert!(spot_words(r#"["a"," ","b"]"#).is_none());
+        assert!(spot_words(r#"["a","b"]"#).is_none());
+
+        let between = PageRecipe::mark_between("say \"", "word", "").expect("mark");
+        let json = between.as_str().strip_prefix(MARK_PREFIX).expect("prefix");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(json).expect("json"),
+            serde_json::json!({ "q": "word", "b": "say \"", "a": "" })
+        );
+        assert_eq!(
+            PageRecipe::mark_between("", "word", " "),
+            PageRecipe::mark("word")
+        );
+        assert!(PageRecipe::mark_between(&"x".repeat(201), "word", "").is_none());
+        assert!(PageRecipe::mark_between("a", "", "b").is_none());
     }
 
     #[test]

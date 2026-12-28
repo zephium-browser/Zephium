@@ -1323,6 +1323,30 @@ async fn private_pages_and_typing_never_reach_disk_or_the_regular_window() {
 }
 
 #[tokio::test]
+async fn words_are_never_taken_from_private_or_signed_out_pages() {
+    let (_temp, regular, mut ordinary, w) = open().await;
+    let (dir, private) = ProfileDirectory::throwaway().unwrap();
+    let profile = regular.private(dir).await.unwrap();
+    let (mut link, writer) = Window::connect(&profile).await.unwrap();
+    let hidden = done(&mut link, page()).await.card.unwrap();
+    assert!(!link.may_quote(hidden));
+    let own = done(&mut ordinary, page()).await.card.unwrap();
+    let came = Ask::Edit(Intent::Open {
+        origin: Origin::External,
+        content: Open::Page {
+            url: "https://public.check.test/state".into(),
+            title: "Trail".into(),
+        },
+    });
+    let came = done(&mut ordinary, came).await.card.unwrap();
+    assert!(ordinary.may_quote(own));
+    assert!(!ordinary.may_quote(came));
+    assert!(writer.finish().await && profile.close().await);
+    drop(private);
+    assert!(w.finish().await && regular.close().await);
+}
+
+#[tokio::test]
 async fn simultaneous_profiles_isolate_settings_workspaces_and_runs() {
     use zephium_core::preferences::{Preference, PreferenceValue};
     let (_temp, primary, mut a, wa) = open().await;

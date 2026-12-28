@@ -777,6 +777,9 @@ its press-to-fill guarantee. A successful sign-in can offer a copy. Only a
 confirmed action in an admitted shared profile clears PASSWORD_AUTOSAVE.
 Private and agent stores keep both switches off.
 
+**Copied places.** With the clipboard history on, a few words on each side of text
+copied from a page are kept sealed with it, so that the place can be found again.
+
 **Password forms.** Only a person's own site views in enrolled profiles
 receive the form observer. A submission and disappearance of the form are
 hints for a question, never authorization. A fill requires a choice in
