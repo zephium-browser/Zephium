@@ -1405,3 +1405,68 @@ fn embedded_url_refusal_is_dismiss_only_and_preserves_top_level_https_authority(
         "child refusal did not revoke the independent top-level upgrade attempt"
     );
 }
+
+#[test]
+fn a_typed_application_link_is_handed_to_the_system_instead_of_a_tab() {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let id = active_id(&screen);
+    let tabs = last(&screen).tabs.len();
+    let before = engine.calls().len();
+    shell.handle(Command::Navigate {
+        id,
+        input: "steam://run/123".into(),
+    });
+    let calls = engine.calls();
+    let calls = &calls[before..];
+    assert!(calls.iter().any(|call| call == "open-app steam://run/123"));
+    assert!(
+        !calls
+            .iter()
+            .any(|call| call.starts_with(&format!("navigate {id} "))
+                || call.starts_with(&format!("create {id} "))),
+        "an application link is not loaded in the tab"
+    );
+    assert_eq!(last(&screen).tabs.len(), tabs, "no tab is created for it");
+}
+
+#[test]
+fn a_typed_application_link_opened_as_a_url_is_handed_off_without_a_new_tab() {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let tabs = last(&screen).tabs.len();
+    shell.handle(Command::OpenUrl {
+        input: "mailto:someone@example.test".into(),
+        new_tab: true,
+    });
+    assert!(engine
+        .calls()
+        .iter()
+        .any(|call| call == "open-app mailto:someone@example.test"));
+    assert_eq!(last(&screen).tabs.len(), tabs);
+}
+
+#[test]
+fn an_application_link_inside_prose_is_never_handed_off() {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let id = active_id(&screen);
+    for input in [
+        "open steam://run/123 in docs",
+        "steam://run/123 text",
+        "custom://host/path",
+        "javascript:alert(1)",
+    ] {
+        shell.handle(Command::Navigate {
+            id,
+            input: input.into(),
+        });
+    }
+    assert!(
+        !engine
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("open-app ")),
+        "none of these is a typed application link"
+    );
+}
