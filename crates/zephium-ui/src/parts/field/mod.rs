@@ -127,6 +127,7 @@ impl Hang {
             left: corners.0,
             right: corners.1,
             corner_bottom: well.top() + size::field_bar(),
+            step: None,
         }
     }
 
