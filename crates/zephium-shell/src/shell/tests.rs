@@ -367,6 +367,46 @@ fn a_search_goes_on_once_the_engine_was_answered() -> anyhow::Result<()> {
     })
 }
 
+/// The launcher draws what the window under it shows. This window hears what
+/// the workspace answers in its own window all the same, and goes on hearing
+/// it when the other one has closed.
+#[test]
+fn a_window_that_looks_at_this_one_takes_nothing_from_it() -> anyhow::Result<()> {
+    use gpui::{IntoElement, Render};
+    struct Looks(Entity<Shell>);
+    impl Render for Looks {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let _ = self.0.read(cx).over_front();
+            gpui::Empty
+        }
+    }
+    run(|b| {
+        pages(b)?;
+        let shell = b.shell.clone();
+        let size = gpui::size(gpui::px(400.), gpui::px(300.));
+        let other: gpui::AnyWindowHandle =
+            b.cx.open_window(size, |_, cx| cx.new(|_| Looks(shell)))?
+                .into();
+        b.cx.update_window(other, |_, w, cx| w.draw(cx).clear(cx))?;
+        let heard = std::rc::Rc::new(std::cell::Cell::new(None));
+        let hears = heard.clone();
+        b.update(|_, w, cx| {
+            cx.spawn_in(w, async move |this, cx| {
+                hears.set(this.update_in(cx, |_, w, _| w.window_handle()).ok());
+            })
+            .detach();
+        })?;
+        b.cx.run_until_parked();
+        assert_eq!(heard.get(), Some(b.window));
+        b.cx.update_window(other, |_, w, _| w.remove_window())?;
+        b.update(|s, _, _| s.open_page("https://c.example/".into(), Origin::Field))?;
+        b.settle(
+            |_| true,
+            |s| s.cards().len() == 3 && s.waiting_edits.borrow().is_empty(),
+        )
+    })
+}
+
 /// A search tells of its card before the workspace does.
 #[test]
 fn a_search_stays_open_until_its_card_is_there() -> anyhow::Result<()> {
