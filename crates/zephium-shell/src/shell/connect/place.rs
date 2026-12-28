@@ -454,6 +454,15 @@ impl Shell {
             && self.runs().is_some()
     }
 
+    pub(in crate::shell) fn starting_task(
+        &self,
+    ) -> Option<(zephium_host::contract::Ticket, p::ResourceId)> {
+        self.connected
+            .agent
+            .start
+            .zip(self.connected.place.starting)
+    }
+
     pub(super) fn hand_over(&mut self) {
         if let Some(task) = self.connected.place.starting.take()
             && let Some(key) = self.connected.agent.key

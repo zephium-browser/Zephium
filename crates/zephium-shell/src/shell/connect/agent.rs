@@ -355,6 +355,9 @@ impl Shell {
                 {
                     self.sign_in(w, cx, move |this, w, cx| {
                         let agent = &this.connected.agent;
+                        if this.store.link.sealed() {
+                            return;
+                        }
                         if this.store.state.canvas.scope != scope
                             || agent.serial != serial
                             || agent.start.is_some()
@@ -1373,7 +1376,7 @@ impl Shell {
             },
             origin,
         });
-        self.then(open, move |this, done, w, cx| {
+        self.then_page(open, true, move |this, done, w, cx| {
             let Some(card) = done.as_ref().and_then(|d| d.card) else {
                 return this.notice("The page could not be opened", cx);
             };
@@ -1406,9 +1409,11 @@ impl Shell {
                     && let Ok(edit) = subject.keep(*id, &[(hit, None)])
                 {
                     let origin = Origin::Card(*id);
-                    self.then(m::Ask::Edit(edit), move |this, d, w, cx| {
-                        this.page_saved(origin, None, d, w, cx)
-                    });
+                    self.then_page(
+                        m::Ask::Edit(edit),
+                        self.place != Place::Canvas,
+                        move |this, d, w, cx| this.page_saved(origin, None, d, w, cx),
+                    );
                 }
                 return;
             }

@@ -252,6 +252,7 @@ impl Window {
         }
         Ok((
             Self {
+                sealed: false,
                 slot: slot.0,
                 private: profile.private,
                 runs: profile.runs.clone(),

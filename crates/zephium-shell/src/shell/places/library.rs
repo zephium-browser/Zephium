@@ -672,6 +672,9 @@ impl Shell {
         cx.spawn_in(w, async move |this, cx| {
             let at = position.await;
             let _ = this.update_in(cx, |this, w, cx| {
+                if this.store.link.sealed() {
+                    return;
+                }
                 let front = this.front_card();
                 let last = this.everyday.library.opened;
                 if let Some(id) = last.filter(|id| !new && front == Some(*id))

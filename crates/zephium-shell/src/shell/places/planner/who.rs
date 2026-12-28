@@ -199,7 +199,7 @@ impl Shell {
             };
             let Some(folder) = paths.pop() else { return };
             let _ = weak.update_in(cx, |s, w, cx| {
-                if s.store.scope().0 == scope {
+                if !s.store.link.sealed() && s.store.scope().0 == scope {
                     let agent = coder.agent;
                     s.hand(what, p::Doer::Coding { agent, folder }, w, cx);
                 }

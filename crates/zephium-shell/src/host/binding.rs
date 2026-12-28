@@ -6,7 +6,7 @@ use zephium_host::contract::{
 
 type Resume = Box<dyn FnOnce(&mut Shell, Option<Done>, &mut Window, &mut Context<Shell>)>;
 pub(crate) struct Waiting {
-    asked: Asked,
+    pub(super) asked: Asked,
     resume: Option<Resume>,
     quiet: bool,
 }
@@ -64,6 +64,9 @@ impl Shell {
     }
 
     pub fn external(&mut self, target: zephium_host::launch::Target, _cx: &mut Context<Self>) {
+        if self.store.link.sealed() && matches!(target, zephium_host::launch::Target::Page(_)) {
+            return;
+        }
         self.then(Ask::External(target), |this, done, w, cx| {
             if let Some(id) = done.and_then(|d| d.card) {
                 this.touch(id);
@@ -231,6 +234,9 @@ impl Shell {
     }
 
     pub(crate) fn page_moved(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.link.sealed() {
+            return;
+        }
         if self.place.card() == Some(id) && !self.pages.borrow().exists(id) {
             self.go_back(window, cx);
         }
@@ -362,6 +368,18 @@ impl Shell {
     ) {
         self.track(self.store.link.ask(ask), false, Some(Box::new(resume)));
     }
+    pub(super) fn then_page(
+        &self,
+        ask: Ask,
+        foreground: bool,
+        resume: impl FnOnce(&mut Self, Option<Done>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.store.link.sealed() {
+            return;
+        }
+        let asked = self.store.link.ask(ask).open_in_front(foreground);
+        self.track(asked, false, Some(Box::new(resume)));
+    }
     pub(super) fn track(&self, asked: Asked, quiet: bool, resume: Option<Resume>) -> Ticket {
         let ticket = asked.ticket;
         if !quiet {
@@ -378,7 +396,7 @@ impl Shell {
         if let Some(preview) = self.store.previews.get(&w) {
             return preview.as_deref();
         }
-        if self.store.requested.get().is_none() {
+        if !self.store.link.sealed() && self.store.requested.get().is_none() {
             self.store.requested.set(Some(w));
             let revision = self.store.state.revision;
             let asked = self.store.link.ask(Ask::Peek(w));
@@ -418,7 +436,75 @@ impl Shell {
         self.take_answers(window, cx);
     }
 
+    /// Stop the producers before yielding to the writer. In particular a
+    /// queued Arrived, a late engine reply or a receipt callback cannot open a
+    /// second page after the last window record has been taken.
+    pub fn seal_pages(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> impl Future<
+        Output = std::result::Result<Option<(zephium_core::product::Scope, CardId)>, m::Error>,
+    > + use<> {
+        let waiting = self.finish_tasks(cx);
+        let starting = self.starting_task();
+        self.updates.take();
+        self._subs.clear();
+        self.details_at_rest.take();
+        self.captures.clear();
+        self.decoding.clear();
+        self.reads.clear();
+        let pending = std::mem::take(self.waiting_edits.get_mut());
+        // Include transitions that never reached Arrived. Even an arrived
+        // page can differ from the last queued change if it was selected
+        // again before a previous selection reached the projection.
+        let mut front = self.store.state.canvas.front();
+        for (id, open) in pending.iter().filter_map(|w| w.asked.open_change()) {
+            if open {
+                front = Some(id);
+            } else if front == Some(id) {
+                front = None;
+            }
+        }
+        let transition = match self.place {
+            Place::Open(id) | Place::Opening(id) if front != Some(id) => Some((id, true)),
+            Place::Closing(id) => Some((id, false)),
+            _ => None,
+        }
+        .map(|(id, open)| self.store.link.ask(Ask::Edit(Intent::SetOpen(id, open))));
+        // Closing the last card defers its removal until the return trip
+        // ends. The animation will no longer deliver that request.
+        let removal = self
+            .remove_after
+            .take()
+            .filter(|id| self.place == Place::Closing(*id))
+            .map(|id| self.store.link.ask(Ask::Remove(vec![id])));
+        let valid = waiting.is_some();
+        let tasks = zephium_host::contract::FinalTasks {
+            waiting: waiting.unwrap_or_default(),
+            starting,
+        };
+        let saving = self.store.link.finish_open(
+            pending
+                .into_iter()
+                .map(|w| w.asked)
+                .chain(transition)
+                .chain(removal)
+                .collect(),
+            tasks,
+        );
+        async move {
+            let selection = saving.await?;
+            if !valid {
+                return Err(m::Error::Unavailable);
+            }
+            Ok(selection)
+        }
+    }
+
     pub fn take_answers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.link.sealed() {
+            return;
+        }
         let old = self.store.state.clone();
         let mut ready = Vec::new();
         let frame = self.store.link.advance_with(|| {

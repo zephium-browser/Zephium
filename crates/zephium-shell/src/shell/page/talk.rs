@@ -248,6 +248,9 @@ impl Shell {
     }
 
     pub(super) fn refresh_talk(&mut self, cx: &mut Context<Self>) {
+        if self.store.link.sealed() {
+            return;
+        }
         let Some(id) = self.open_page_id() else {
             return;
         };
