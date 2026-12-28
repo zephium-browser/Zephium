@@ -337,7 +337,7 @@ fn move_file(from: &Path, to: &Path, replace: bool) -> Result<()> {
 
 pub(super) fn publish(from: &Path, to: &Path) -> Result<()> {
     #[cfg(windows)]
-    move_file(from, to, false).map_err(|e| Error::storage("publish copy", e))?;
+    move_file(from, to, false)?;
     #[cfg(unix)]
     fs::rename(from, to)?;
     sync_dir(to.parent().ok_or(Error::Invalid)?)

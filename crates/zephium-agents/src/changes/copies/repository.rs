@@ -398,7 +398,7 @@ pub(super) fn prepare(
 #[cfg(test)]
 pub(super) fn start(work: &Path, files: Vec<u8>) -> Result<()> {
     let execute = |args: &[&str], input: &[u8]| {
-        let mut cmd = private(work)?;
+        let mut cmd = private(work).map_err(|_| std::io::Error::other("private repository"))?;
         cmd.env("GIT_AUTHOR_NAME", "Zephium")
             .env("GIT_COMMITTER_NAME", "Zephium")
             .env("GIT_AUTHOR_EMAIL", "session@localhost")
