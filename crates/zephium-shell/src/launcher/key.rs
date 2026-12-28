@@ -75,6 +75,7 @@ struct Hears {
 }
 
 /// The number of a key where the system takes any.
+#[cfg(any(target_os = "macos", test))]
 fn number(keys: &Accelerator) -> u32 {
     let held = [keys.meta, keys.ctrl, keys.alt, keys.shift];
     let held = held

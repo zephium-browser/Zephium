@@ -111,11 +111,11 @@ pub trait Around {
     fn ask(&self, words: &str, cx: &mut App) -> Option<Task<Option<ResourceId>>>;
     /// How far that run is. Nothing for one that isn't known here.
     fn told(&self, run: ResourceId, cx: &App) -> Option<Told>;
-    /// Calls whenever something may have changed in what agents do.
     /// No window is open that would show what an agent waits for.
     fn alone(&self) -> bool {
         false
     }
+    /// Calls whenever something may have changed in what agents do.
     fn hear(&self, news: Box<dyn Fn(&mut App)>, cx: &mut App) -> Option<Subscription>;
     /// A page on a workspace, as it is known.
     fn page(&self, card: CardId, cx: &App) -> Option<Found>;
