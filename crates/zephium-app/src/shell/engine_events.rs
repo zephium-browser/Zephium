@@ -70,11 +70,13 @@ impl Shell {
                 ..
             } = &event
             {
-                let _ = self.engine.settle_page_permission_request(
+                self.engine.settle_page_permission_request(
                     *profile,
                     *id,
                     request.id,
                     zephium_core::permissions::PagePermissionRequestSettlement::Deny,
+                    std::sync::Weak::new(),
+                    Default::default(),
                 );
             }
             crate::diagnostic!("engine: ignored native event for quarantined profile");

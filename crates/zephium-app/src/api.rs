@@ -624,6 +624,8 @@ pub enum Command {
         request: zephium_core::permissions::PagePermissionRequestId,
         decision: PagePermissionPromptDecision,
     },
+    /// A native sign-in or permission response is ready for the actor.
+    NativeAnswerReady,
     /// Internal callback from one admitted on-demand durable catalog read.
     PagePermissionCatalogLoaded {
         profile: ProfileId,

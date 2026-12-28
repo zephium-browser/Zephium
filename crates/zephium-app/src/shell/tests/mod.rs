@@ -332,6 +332,9 @@ pub(crate) struct FakeEngine {
         )>,
     >,
     extension_browser_first_urls: Mutex<Vec<FirstUrlAfterReply>>,
+    hold_native_answers: std::sync::atomic::AtomicBool,
+    native_answers: Mutex<Vec<zephium_core::ports::engine::NativeDecisionCompletion>>,
+    permission_owner: Mutex<std::sync::Weak<zephium_core::ports::engine::PagePermissionOwner>>,
     page_permission_settlements: Mutex<
         Vec<(
             ProfileId,
@@ -397,6 +400,26 @@ struct ChromeRaise {
 }
 
 impl FakeEngine {
+    fn complete_answer(&self, done: zephium_core::ports::engine::NativeDecisionCompletion) {
+        if self
+            .hold_native_answers
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.native_answers.lock().unwrap().push(done);
+        } else {
+            done.finish(self.native_admission() == NativeDispatch::Scheduled);
+        }
+    }
+
+    fn hold_answers(&self) {
+        self.hold_native_answers
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    fn take_answer(&self) -> zephium_core::ports::engine::NativeDecisionCompletion {
+        self.native_answers.lock().unwrap().pop().unwrap()
+    }
+
     fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
@@ -779,12 +802,15 @@ impl Engine for FakeEngine {
         item: ItemId,
         request: zephium_core::permissions::PagePermissionRequestId,
         settlement: zephium_core::permissions::PagePermissionRequestSettlement,
-    ) -> NativeDispatch {
+        owner: std::sync::Weak<zephium_core::ports::engine::PagePermissionOwner>,
+        done: zephium_core::ports::engine::NativeDecisionCompletion,
+    ) {
+        *self.permission_owner.lock().unwrap() = owner;
         self.page_permission_settlements
             .lock()
             .unwrap()
             .push((profile, item, request, settlement));
-        self.native_admission()
+        self.complete_answer(done);
     }
     fn fullscreen_presentation(&self) -> zephium_core::ports::engine::FullscreenPresentation {
         if self
@@ -1091,12 +1117,13 @@ impl Engine for FakeEngine {
         item: ItemId,
         request: u32,
         credentials: Option<zephium_core::http_auth::HttpCredentials>,
-    ) -> NativeDispatch {
+        done: zephium_core::ports::engine::NativeDecisionCompletion,
+    ) {
         let answer = credentials.map_or("cancel".to_owned(), |credentials| {
             format!("sign-in as {}", credentials.username())
         });
         self.log(format!("http-auth {item} {request} {answer}"));
-        self.native_admission()
+        self.complete_answer(done);
     }
     fn answer_download_permission(
         &self,
@@ -1284,6 +1311,7 @@ pub(crate) struct FakeStore {
     page_permission_load_outcomes: Mutex<VecDeque<PagePermissionCatalogLoadOutcome>>,
     page_permission_mutation_outcomes: Mutex<VecDeque<PagePermissionCatalogMutationOutcome>>,
     page_permission_load_calls: Mutex<Vec<ProfileId>>,
+    refuse_next_permission_load: std::sync::atomic::AtomicBool,
     page_permission_mutation_calls: Mutex<
         Vec<(
             ProfileId,
@@ -1515,6 +1543,12 @@ impl Store for FakeStore {
             .lock()
             .unwrap()
             .push(profile);
+        if self
+            .refuse_next_permission_load
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return false;
+        }
         let outcome = self
             .page_permission_load_outcomes
             .lock()

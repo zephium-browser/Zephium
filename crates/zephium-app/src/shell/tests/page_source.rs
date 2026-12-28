@@ -276,6 +276,15 @@ fn autofill_on_a_page_that_is_not_encrypted_waits_for_the_person() {
     shell.handle(Command::Engine(EngineEvent::InsecureAutofillRequested {
         id: page,
     }));
+    shell.handle(Command::SetWindowFocused(false));
+    shell.handle(Command::AnswerPageRequest {
+        id: page,
+        request: shown_serial(&shell, page),
+        decision: crate::PageRequestDecision::Allow,
+    });
+    assert_eq!(filled(&engine), 0);
+    assert!(request(&screen).is_some());
+    shell.handle(Command::SetWindowFocused(true));
     shell.handle(Command::AnswerPageRequest {
         id: page,
         request: shown_serial(&shell, page),

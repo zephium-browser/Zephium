@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSModalResponse, NSModalResponseOK, NSOpenPanel, NSWindow};
+use objc2_app_kit::{NSApplication, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSString};
 use objc2_web_kit::WKWebView;
 use wry::{FileUploadRequest, FileUploadResponder};
@@ -81,7 +81,7 @@ impl FileUploadBroker {
 
     fn is_current(&self, epoch: NavigationEpoch) -> bool {
         self.permit.active_token().is_some()
-            && self.navigation.is_current(epoch)
+            && self.navigation.current_committed() == Some(epoch)
             && self.presentation.load(Ordering::Acquire)
     }
 
@@ -97,11 +97,8 @@ impl FileUploadBroker {
         let Some(epoch) = self.navigation.current_committed() else {
             return;
         };
-        if !self.is_current(epoch) || view.isHiddenOrHasHiddenAncestor() {
-            return;
-        }
         let Some(window) = view.window() else { return };
-        if !window.isKeyWindow() || !window.isVisible() || window.attachedSheet().is_some() {
+        if !self.is_current(epoch) || !owner_in_front(view, &window, None) {
             return;
         }
         let Ok(origin) = PageOrigin::from_native_components(
@@ -135,9 +132,7 @@ impl FileUploadBroker {
         // retain no borrow across presenting/dismissing a sheet or completion.
         if !self.is_current(epoch)
             || !self.navigation.matches_activity(activity)
-            || view.isHiddenOrHasHiddenAncestor()
-            || !window.isKeyWindow()
-            || window.attachedSheet().is_some()
+            || !owner_in_front(view, &window, None)
         {
             return;
         }
@@ -180,12 +175,7 @@ impl FileUploadBroker {
     }
 
     fn can_complete(&self, pending: &PendingUpload) -> bool {
-        pending.window.isVisible()
-            && !pending.view.isHiddenOrHasHiddenAncestor()
-            && pending
-                .view
-                .window()
-                .is_some_and(|window| std::ptr::eq(&*window, &*pending.window))
+        owner_in_front(&pending.view, &pending.window, Some(&pending.panel))
             && self.is_current(pending.epoch)
             && self.navigation.matches_activity(pending.activity)
     }
@@ -195,6 +185,51 @@ impl FileUploadBroker {
         if let Some((_, pending)) = pending {
             cancel_pending(pending);
         }
+    }
+}
+
+fn owner_in_front(view: &WKWebView, owner: &NSWindow, panel: Option<&NSWindow>) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let window = crate::prompt_focus::PromptWindow {
+        active: app.isActive(),
+        visible: owner.isVisible(),
+        miniaturized: owner.isMiniaturized(),
+    };
+    if !window.can_pick_files(
+        view.isHiddenOrHasHiddenAncestor(),
+        owner,
+        view.window().as_deref(),
+    ) {
+        return false;
+    }
+    owns_panel_focus(
+        owner,
+        panel,
+        owner.attachedSheet().as_deref(),
+        app.keyWindow().as_deref(),
+        owner.isMainWindow(),
+    )
+}
+
+fn owns_panel_focus<T>(
+    owner: &T,
+    panel: Option<&T>,
+    attached: Option<&T>,
+    key: Option<&T>,
+    main: bool,
+) -> bool {
+    let is_panel = |window: &T| panel.is_some_and(|p| std::ptr::eq(window, p));
+    if attached.is_some_and(|sheet| !is_panel(sheet)) {
+        return false;
+    }
+    // AppKit can run the completion while the sheet still owns the keyboard
+    // or while it is handing focus back to its main window.
+    match key {
+        Some(key) => std::ptr::eq(key, owner) || is_panel(key),
+        None => panel.is_some() && main,
     }
 }
 
@@ -231,6 +266,27 @@ fn valid_selection_count(count: usize, multiple: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_selection_follows_focus_only_between_the_owner_and_its_sheet() {
+        let windows = [0; 3];
+        let [owner, sheet, other] = &windows;
+        let panel = Some(sheet);
+        assert!(owns_panel_focus(owner, None, None, Some(owner), true));
+        assert!(!owns_panel_focus(owner, None, None, None, true));
+        assert!(owns_panel_focus(owner, panel, panel, panel, true));
+        assert!(owns_panel_focus(owner, panel, None, None, true));
+        assert!(owns_panel_focus(owner, panel, None, Some(owner), true));
+        assert!(!owns_panel_focus(owner, panel, None, None, false));
+        assert!(!owns_panel_focus(owner, panel, panel, Some(other), true));
+        assert!(!owns_panel_focus(
+            owner,
+            panel,
+            Some(other),
+            Some(owner),
+            true
+        ));
+    }
 
     #[test]
     fn panel_capacity_is_exclusive_and_released_on_cancellation() {
@@ -278,6 +334,7 @@ mod tests {
         let activity = navigation.activity_snapshot().unwrap();
         let next = navigation.begin("https://example.com/next").unwrap();
         assert!(!broker.is_current(epoch));
+        assert!(!broker.is_current(next));
         navigation.fail_synchronous(next);
         assert!(broker.is_current(epoch));
         assert!(!navigation.matches_activity(activity));

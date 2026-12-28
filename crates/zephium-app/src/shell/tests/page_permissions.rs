@@ -923,6 +923,74 @@ fn settled(engine: &FakeEngine) -> Vec<(u64, PagePermissionRequestSettlement)> {
 }
 
 #[test]
+fn a_private_tab_can_ask_only_after_its_document_is_presented() {
+    let (mut shell, engine, chrome, screen) = setup_with_async_chrome();
+    shell.handle(Command::Bootstrap);
+    shell.handle(Command::SetWindowFocused(true));
+    let queue = CommandQueue::new();
+    shell.attach_queue(queue.clone());
+    let item = active_id(&screen);
+    let profile = shell.windows.focused().unwrap().profile;
+    make_private(&mut shell, profile);
+    navigate_and_commit(&mut shell, item, "https://media.example/call");
+    let navigation = shell.presentation.pending_presentations[&item].navigation;
+    shell.handle(Command::Engine(EngineEvent::PermissionRequested {
+        id: item,
+        profile,
+        navigation,
+        request: camera(198),
+    }));
+    assert_eq!(
+        settled(&engine),
+        [(198, PagePermissionRequestSettlement::Deny)]
+    );
+    assert!(!shell.page_permissions.has_pending());
+
+    chrome.complete_next(true);
+    shell.handle(queue.try_recv().unwrap());
+    assert_eq!(document(&shell, item), navigation);
+    ask(&mut shell, profile, item, &camera(199));
+    assert!(shell.page_permissions.is_visible());
+
+    // The old token is still on record while chrome prepares the next page.
+    shell.handle(Command::Engine(presentation_pending(
+        item,
+        NavigationPresentationId::from_raw(301),
+        "https://media.example/call",
+    )));
+    assert_eq!(document(&shell, item), navigation);
+    ask(&mut shell, profile, item, &camera(197));
+    assert!(!shell.page_permissions.has_pending());
+    assert_eq!(
+        settled(&engine).last(),
+        Some(&(197, PagePermissionRequestSettlement::Deny))
+    );
+}
+
+#[test]
+fn a_late_request_from_before_a_reload_never_opens_a_prompt_or_reads_policy() {
+    let store = Arc::new(FakeStore::default());
+    let (mut shell, engine, _screen, _queue, profile, item) = ready_shell(store.clone());
+    let previous = document(&shell, item);
+    navigate_and_commit(&mut shell, item, "https://media.example/call");
+    assert_ne!(previous, document(&shell, item));
+
+    shell.handle(Command::Engine(EngineEvent::PermissionRequested {
+        id: item,
+        profile,
+        navigation: previous,
+        request: camera(200),
+    }));
+
+    assert_eq!(
+        settled(&engine),
+        [(200, PagePermissionRequestSettlement::Deny)]
+    );
+    assert!(!shell.page_permissions.has_pending());
+    assert!(store.page_permission_load_calls.lock().unwrap().is_empty());
+}
+
+#[test]
 fn allow_this_time_covers_later_requests_from_the_same_document() {
     use PagePermissionRequestSettlement::Allow;
     let store = Arc::new(FakeStore::default());
@@ -1336,4 +1404,477 @@ fn a_location_request_macos_refuses_tells_chrome_so() {
     let prompt = shown.lock().unwrap().last().cloned().flatten().unwrap();
     assert_eq!(prompt.kinds, [PagePermissionKindView::Geolocation]);
     assert!(prompt.blocked_by_system);
+}
+
+fn watch_answers(shell: &mut Shell) -> OperationLog {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let sink = log.clone();
+    shell.emit = Box::new(move |projection| {
+        if let Projection::OperationProcessed(result) = projection {
+            sink.lock().unwrap().push(result);
+        }
+    });
+    log
+}
+
+#[test]
+fn native_denial_never_caches_an_allow_or_reports_it_applied() {
+    let (mut shell, engine, _, queue, profile, item) = ready_shell(Arc::new(FakeStore::default()));
+    make_private(&mut shell, profile);
+    let answers = watch_answers(&mut shell);
+    engine.hold_answers();
+    ask(&mut shell, profile, item, &camera(301));
+    answer(
+        &mut shell,
+        profile,
+        item,
+        &camera(301),
+        PagePermissionPromptDecision::AllowOnce,
+    );
+    assert!(answers.lock().unwrap().is_empty());
+    assert_eq!(shell.page_permissions.remembered_documents(), 0);
+
+    engine.take_answer().finish(false);
+    shell.handle(queue.try_recv().unwrap());
+    assert_eq!(
+        answers.lock().unwrap().as_slice(),
+        [OperationDisposition {
+            operation_id: "answer-301".into(),
+            outcome: OperationOutcome::NativeAdmissionFailed,
+            reason: OperationReason::NativeDispatchRejected,
+        }]
+    );
+    ask(&mut shell, profile, item, &camera(302));
+    assert!(shell.page_permissions.is_visible());
+}
+
+#[test]
+fn late_native_success_never_grants_the_replacement_document() {
+    let (mut shell, engine, _, queue, profile, item) = ready_shell(Arc::new(FakeStore::default()));
+    make_private(&mut shell, profile);
+    engine.hold_answers();
+    ask(&mut shell, profile, item, &camera(303));
+    answer(
+        &mut shell,
+        profile,
+        item,
+        &camera(303),
+        PagePermissionPromptDecision::AllowOnce,
+    );
+    navigate_and_commit(&mut shell, item, "https://media.example/call");
+    engine.take_answer().finish(true);
+    shell.handle(queue.try_recv().unwrap());
+    assert_eq!(shell.page_permissions.remembered_documents(), 0);
+    ask(&mut shell, profile, item, &camera(304));
+    assert!(shell.page_permissions.is_visible());
+}
+
+fn begin_saved_allow(
+    request: &PagePermissionRequest,
+) -> (
+    Shell,
+    Arc<FakeEngine>,
+    OperationLog,
+    CommandQueue,
+    ProfileId,
+    ItemId,
+) {
+    let store = Arc::new(FakeStore::default());
+    store
+        .page_permission_load_outcomes
+        .lock()
+        .unwrap()
+        .push_back(PagePermissionCatalogLoadOutcome::Loaded(empty_catalog()));
+    store
+        .page_permission_mutation_outcomes
+        .lock()
+        .unwrap()
+        .push_back(applied_mutation_outcome());
+    let (mut shell, engine, _, queue, profile, item) = ready_shell(store.clone());
+    let answers = watch_answers(&mut shell);
+    ask(&mut shell, profile, item, request);
+    shell.handle(queue.try_recv().unwrap());
+    answer(
+        &mut shell,
+        profile,
+        item,
+        request,
+        PagePermissionPromptDecision::AlwaysAllow,
+    );
+
+    let patch = store.page_permission_mutation_calls.lock().unwrap()[0]
+        .2
+        .clone();
+    let (catalog, _, _) = empty_catalog().apply_patch(&patch).unwrap().into_parts();
+    store
+        .page_permission_load_outcomes
+        .lock()
+        .unwrap()
+        .push_back(PagePermissionCatalogLoadOutcome::Loaded(catalog));
+    (shell, engine, answers, queue, profile, item)
+}
+
+#[test]
+fn a_native_denial_does_not_reverse_a_saved_site_setting() {
+    let (mut shell, engine, answers, queue, _, _) = begin_saved_allow(&camera(307));
+    engine.hold_answers();
+    shell.handle(queue.try_recv().unwrap());
+    shell.handle(queue.try_recv().unwrap());
+    assert!(answers.lock().unwrap().is_empty());
+    assert_eq!(
+        settled(&engine),
+        [(307, PagePermissionRequestSettlement::Allow)]
+    );
+    engine.take_answer().finish(false);
+    shell.handle(queue.try_recv().unwrap());
+    assert_eq!(
+        answers.lock().unwrap().as_slice(),
+        [OperationDisposition {
+            operation_id: "answer-307".into(),
+            outcome: OperationOutcome::NativeAdmissionFailed,
+            reason: OperationReason::MutationApplied,
+        }]
+    );
+}
+
+#[test]
+fn focus_loss_denies_immediately_but_waits_for_the_saved_permission() {
+    for during_reload in [false, true] {
+        let (mut shell, engine, answers, queue, _, _) = begin_saved_allow(&camera(305));
+        if during_reload {
+            shell.handle(queue.try_recv().unwrap());
+        }
+        shell.handle(Command::SetWindowFocused(false));
+        assert!(!shell.page_permissions.is_visible());
+        assert_eq!(
+            settled(&engine),
+            [(305, PagePermissionRequestSettlement::Deny)]
+        );
+        assert!(answers.lock().unwrap().is_empty());
+        shell.handle(Command::SetWindowFocused(true));
+        if !during_reload {
+            shell.handle(queue.try_recv().unwrap());
+        }
+        shell.handle(queue.try_recv().unwrap());
+
+        assert!(!shell.page_permissions.has_pending());
+        assert_eq!(
+            settled(&engine),
+            [(305, PagePermissionRequestSettlement::Deny)]
+        );
+        assert_eq!(
+            answers.lock().unwrap().as_slice(),
+            [OperationDisposition {
+                operation_id: "answer-305".into(),
+                outcome: OperationOutcome::NativeAdmissionFailed,
+                reason: OperationReason::MutationApplied,
+            }]
+        );
+    }
+}
+
+#[test]
+fn a_write_past_the_prompt_deadline_is_indeterminate_and_never_resent() {
+    let request = camera(306);
+    let (mut shell, engine, answers, queue, profile, item) = begin_saved_allow(&request);
+    shell.handle(Command::SetWindowFocused(false));
+    shell.handle(Command::PagePermissionTimeout {
+        profile,
+        item,
+        request: request.id,
+    });
+    shell.handle(queue.try_recv().unwrap());
+    assert_eq!(
+        settled(&engine),
+        [(306, PagePermissionRequestSettlement::Deny)]
+    );
+    assert_eq!(
+        answers.lock().unwrap().as_slice(),
+        [OperationDisposition {
+            operation_id: "answer-306".into(),
+            outcome: OperationOutcome::Deferred,
+            reason: OperationReason::StoreOutcomeUnknown,
+        }]
+    );
+}
+
+fn open_named_profile(shell: &mut Shell, queue: &CommandQueue) -> (ProfileId, ItemId) {
+    let work = add_inactive_named_profile(shell, 401);
+    shell.handle_operation(Command::SwitchProfile(work));
+    assert_eq!(shell.windows.focused().unwrap().profile, work);
+    let tab = shell.windows.focused().unwrap().active.unwrap();
+    while let Some(command) = queue.try_recv() {
+        shell.handle(command);
+    }
+    navigate_and_commit(shell, tab, "https://media.example/call");
+    (work, tab)
+}
+
+#[test]
+fn deleting_a_profile_during_a_write_does_not_disable_other_profiles() {
+    let store = Arc::new(FakeStore::default());
+    store.page_permission_load_outcomes.lock().unwrap().extend([
+        PagePermissionCatalogLoadOutcome::Loaded(empty_catalog()),
+        PagePermissionCatalogLoadOutcome::NotRegistered,
+        PagePermissionCatalogLoadOutcome::Loaded(empty_catalog()),
+    ]);
+    store
+        .page_permission_mutation_outcomes
+        .lock()
+        .unwrap()
+        .push_back(applied_mutation_outcome());
+    let (mut shell, engine, _, queue, personal, home) = ready_shell(store.clone());
+    let (work, tab) = open_named_profile(&mut shell, &queue);
+    let answers = watch_answers(&mut shell);
+    ask(&mut shell, work, tab, &camera(401));
+    shell.handle(queue.try_recv().unwrap());
+    assert!(shell.page_permissions.is_visible());
+    answer(
+        &mut shell,
+        work,
+        tab,
+        &camera(401),
+        PagePermissionPromptDecision::AlwaysAllow,
+    );
+
+    // The store accepted the write. Its callback is still in the mailbox.
+    shell.handle_operation(Command::SwitchProfile(personal));
+    assert_eq!(
+        shell.begin_profile_deletion(work, None).outcome,
+        OperationOutcome::Deferred
+    );
+    shell.apply_profile_tombstone(work);
+    assert!(shell.profiles.get(work).is_none());
+    while let Some(command) = queue.try_recv() {
+        shell.handle(command);
+    }
+    assert_eq!(
+        settled(&engine),
+        [(401, PagePermissionRequestSettlement::Deny)]
+    );
+    assert!(!shell.page_permissions.has_pending());
+    assert_eq!(
+        answers.lock().unwrap().as_slice(),
+        [OperationDisposition {
+            operation_id: "answer-401".into(),
+            outcome: OperationOutcome::Rejected,
+            reason: OperationReason::StoreReconciliationFailed,
+        }]
+    );
+    assert!(!shell.page_permissions.failed_until_restart());
+
+    navigate_and_commit(&mut shell, home, "https://media.example/call");
+    ask(&mut shell, personal, home, &camera(402));
+    shell.handle(queue.try_recv().unwrap());
+    assert!(shell.page_permissions.is_visible());
+    assert_eq!(
+        store.page_permission_load_calls.lock().unwrap().as_slice(),
+        [work, work, personal]
+    );
+}
+
+#[test]
+fn an_unavailable_catalog_for_a_live_profile_still_stops_prompts() {
+    for outcome in [
+        PagePermissionCatalogLoadOutcome::NotRegistered,
+        PagePermissionCatalogLoadOutcome::DegradedProfile,
+    ] {
+        let store = Arc::new(FakeStore::default());
+        store
+            .page_permission_load_outcomes
+            .lock()
+            .unwrap()
+            .push_back(outcome);
+        let (mut shell, engine, _, queue, profile, tab) = ready_shell(store);
+        ask(&mut shell, profile, tab, &camera(403));
+        shell.handle(queue.try_recv().unwrap());
+        assert!(shell.page_permissions.failed_until_restart());
+        assert_eq!(
+            settled(&engine),
+            [(403, PagePermissionRequestSettlement::Deny)]
+        );
+    }
+}
+
+#[test]
+fn a_quarantined_profile_cannot_open_another_permission_prompt() {
+    let store = Arc::new(FakeStore::default());
+    let (mut shell, engine, _, queue, personal, _) = ready_shell(store.clone());
+    let (retiring, tab) = open_named_profile(&mut shell, &queue);
+    let navigation = document(&shell, tab);
+    shell.handle_operation(Command::SwitchProfile(personal));
+    assert_eq!(
+        shell.begin_profile_deletion(retiring, None).outcome,
+        OperationOutcome::Deferred
+    );
+    assert!(shell.profile_deletion_quarantines(retiring));
+    shell.handle(Command::Engine(EngineEvent::PermissionRequested {
+        id: tab,
+        profile: retiring,
+        navigation,
+        request: camera(404),
+    }));
+    assert_eq!(
+        engine.page_permission_settlements(),
+        [(
+            retiring,
+            tab,
+            camera(404).id,
+            PagePermissionRequestSettlement::Deny
+        )]
+    );
+    assert!(!shell.page_permissions.has_pending());
+    assert!(store.page_permission_load_calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn shutdown_defers_each_unfinished_native_answer_exactly_once() {
+    let (mut shell, engine, _, queue, profile, id) = ready_shell(Arc::new(FakeStore::default()));
+    make_private(&mut shell, profile);
+    let answers = watch_answers(&mut shell);
+    engine.hold_answers();
+    shell.handle(Command::Engine(EngineEvent::HttpAuthRequested {
+        id,
+        prompt: zephium_core::http_auth::HttpAuthPrompt {
+            request: 1,
+            host: "media.example".into(),
+            insecure: false,
+            proxy: false,
+            retry: false,
+        },
+    }));
+    shell.handle(Command::Operation {
+        operation_id: "sign-in".into(),
+        command: Box::new(Command::AnswerHttpAuth {
+            id,
+            request: 1,
+            credentials: None,
+        }),
+    });
+    ask(&mut shell, profile, id, &camera(405));
+    answer(
+        &mut shell,
+        profile,
+        id,
+        &camera(405),
+        PagePermissionPromptDecision::AllowOnce,
+    );
+    assert!(answers.lock().unwrap().is_empty());
+    shell.finish_native_answers(true);
+    let expected = ["sign-in", "answer-405"].map(|operation_id| OperationDisposition {
+        operation_id: operation_id.into(),
+        outcome: OperationOutcome::Deferred,
+        reason: OperationReason::NativeWorkPending,
+    });
+    assert_eq!(answers.lock().unwrap().as_slice(), expected);
+
+    engine.take_answer().finish(true);
+    engine.take_answer().finish(true);
+    while let Some(command) = queue.try_recv() {
+        shell.handle(command);
+    }
+    assert_eq!(answers.lock().unwrap().as_slice(), expected);
+    assert_eq!(shell.page_permissions.remembered_documents(), 0);
+}
+
+#[test]
+fn returning_to_a_tab_cannot_revive_a_queued_allow() {
+    let (mut shell, engine, _, queue, profile, item) = ready_shell(Arc::new(FakeStore::default()));
+    make_private(&mut shell, profile);
+    let answers = watch_answers(&mut shell);
+    engine.hold_answers();
+    let target = zephium_core::ports::engine::PagePermissionOwner {
+        profile,
+        item,
+        navigation: document(&shell, item),
+    };
+    ask(&mut shell, profile, item, &camera(406));
+    answer(
+        &mut shell,
+        profile,
+        item,
+        &camera(406),
+        PagePermissionPromptDecision::AllowOnce,
+    );
+    let owner = engine.permission_owner.lock().unwrap().clone();
+    assert_eq!(
+        target.resolve(&owner, true),
+        PagePermissionRequestSettlement::Allow
+    );
+
+    shell.handle(Command::Open);
+    assert_eq!(
+        target.resolve(&owner, true),
+        PagePermissionRequestSettlement::Deny
+    );
+    shell.handle(Command::Activate(item));
+    // The same document and key window are still live when WebKit responds.
+    assert_eq!(document(&shell, item), target.navigation);
+    let applied = target.resolve(&owner, true);
+    assert_eq!(applied, PagePermissionRequestSettlement::Deny);
+    engine
+        .take_answer()
+        .finish(applied == PagePermissionRequestSettlement::Allow);
+    while let Some(command) = queue.try_recv() {
+        shell.handle(command);
+    }
+    assert_eq!(
+        answers.lock().unwrap().as_slice(),
+        [OperationDisposition {
+            operation_id: "answer-406".into(),
+            outcome: OperationOutcome::NativeAdmissionFailed,
+            reason: OperationReason::NativeDispatchRejected,
+        }]
+    );
+    assert_eq!(shell.page_permissions.remembered_documents(), 0);
+}
+
+#[test]
+fn a_refused_reload_blocks_only_the_profile_that_was_writing() {
+    let store = Arc::new(FakeStore::default());
+    store.page_permission_load_outcomes.lock().unwrap().extend([
+        PagePermissionCatalogLoadOutcome::Loaded(empty_catalog()),
+        PagePermissionCatalogLoadOutcome::Loaded(empty_catalog()),
+    ]);
+    store
+        .page_permission_mutation_outcomes
+        .lock()
+        .unwrap()
+        .push_back(applied_mutation_outcome());
+    let (mut shell, engine, _, queue, profile, item) = ready_shell(store.clone());
+    let answers = watch_answers(&mut shell);
+    ask(&mut shell, profile, item, &camera(407));
+    shell.handle(queue.try_recv().unwrap());
+    answer(
+        &mut shell,
+        profile,
+        item,
+        &camera(407),
+        PagePermissionPromptDecision::AlwaysAllow,
+    );
+    store
+        .refuse_next_permission_load
+        .store(true, std::sync::atomic::Ordering::Release);
+    shell.handle(queue.try_recv().unwrap());
+    assert_eq!(
+        answers.lock().unwrap().as_slice(),
+        [OperationDisposition {
+            operation_id: "answer-407".into(),
+            outcome: OperationOutcome::Rejected,
+            reason: OperationReason::StoreAdmissionRejected,
+        }]
+    );
+
+    ask(&mut shell, profile, item, &camera(408));
+    assert_eq!(
+        settled(&engine),
+        [
+            (407, PagePermissionRequestSettlement::Deny),
+            (408, PagePermissionRequestSettlement::Deny)
+        ]
+    );
+    let (other, tab) = open_named_profile(&mut shell, &queue);
+    ask(&mut shell, other, tab, &camera(409));
+    shell.handle(queue.try_recv().unwrap());
+    assert!(shell.page_permissions.is_visible());
 }

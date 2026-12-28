@@ -21,6 +21,7 @@ use zephium_core::ports::engine::EngineEvent;
 
 use super::permits::{EventPermit, Sink};
 use super::EngineHost;
+use crate::prompt_focus::{can_answer_http_auth, SignIn};
 
 #[cfg(target_os = "macos")]
 pub(super) type NativeResponder = wry::HttpAuthResponder;
@@ -303,15 +304,52 @@ pub(super) fn native_challenge(uri: &str) -> Option<AuthChallenge> {
 }
 
 impl EngineHost {
+    fn auth_window_is_foreground(&self, item: ItemId) -> bool {
+        self.stages.iter().any(|(window, stage)| {
+            if !stage.contains_item(item) || !stage.has_view(item) || !stage.wants_visible(item) {
+                return false;
+            }
+            let Some(parent) = self.parent_for(*window) else {
+                return false;
+            };
+            #[cfg(target_os = "macos")]
+            {
+                stage.window().is_some_and(|owner| {
+                    crate::platform::imp::permission_owner_is_focused(parent.0, &owner)
+                })
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let raw_window_handle::RawWindowHandle::Win32(handle) = parent.0 else {
+                    return false;
+                };
+                crate::platform::imp::permission_window_is_foreground(handle.hwnd.get())
+            }
+        })
+    }
+
     pub(crate) fn answer_http_auth(
         &mut self,
         item: ItemId,
         request: u32,
         credentials: Option<HttpCredentials>,
-    ) {
-        if let Some(view) = self.views.get(&item) {
-            view.http_auth.answer(request, credentials);
+    ) -> bool {
+        let Some(view) = self.views.get(&item) else {
+            return false;
+        };
+        // A foreground or presentation change rejects this submission. Leave
+        // the challenge with its original timeout so the person can retry.
+        let submission = credentials.as_ref().map(|_| SignIn {
+            foreground: self.auth_window_is_foreground(item),
+            active: view.event_permit.active_token().is_some(),
+            can_answer: view
+                .navigation
+                .can_answer_http_auth(&view.presentation_permit),
+        });
+        if !can_answer_http_auth(submission) {
+            return false;
         }
+        view.http_auth.answer(request, credentials)
     }
 
     /// Offers a challenge to the tab profile's extensions, then settles it

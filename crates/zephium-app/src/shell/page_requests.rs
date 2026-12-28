@@ -14,6 +14,13 @@ use zephium_core::permissions::{DownloadPermissionPrompt, PageOrigin};
 /// asked about again.
 pub(super) const UNRESPONSIVE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+pub(super) struct AuthAnswer {
+    native: NativeAnswer,
+    operation_id: Option<String>,
+    request: u32,
+    serial: u32,
+}
+
 impl Shell {
     /// Asks about a hung page only while it is the tab in front, and not again
     /// soon after the person chose to wait. A page that answers again takes
@@ -105,7 +112,8 @@ impl Shell {
         if self.replace_page_request(id, PageRequest::HttpAuth(prompt)) {
             self.project_tab(id);
         } else {
-            let _ = self.engine.answer_http_auth(id, request, None);
+            self.engine
+                .answer_http_auth(id, request, None, Default::default());
         }
     }
 
@@ -172,40 +180,110 @@ impl Shell {
     pub(super) fn end_http_auth_prompt(&mut self, id: ItemId, request: Option<u32>) {
         if self
             .http_auth_prompt(id)
-            .is_some_and(|shown| request.is_none_or(|r| r == shown))
+            .is_some_and(|(shown, _)| request.is_none_or(|r| r == shown))
         {
             let _ = self.items.take_page_request(id);
             self.project_tab(id);
         }
     }
 
-    fn http_auth_prompt(&self, id: ItemId) -> Option<u32> {
-        match self.items.tab(id)?.page_request.as_deref()? {
-            PageRequest::HttpAuth(prompt) => Some(prompt.request),
+    fn http_auth_prompt(&self, id: ItemId) -> Option<(u32, u32)> {
+        let tab = self.items.tab(id)?;
+        match tab.page_request.as_deref()? {
+            PageRequest::HttpAuth(prompt) => Some((prompt.request, tab.page_request_serial)),
             _ => None,
         }
     }
 
-    pub(super) fn operation_answer_http_auth(
+    pub(super) fn answer_http_auth(
         &mut self,
         id: ItemId,
         request: u32,
         credentials: Option<HttpCredentials>,
-    ) -> OperationDisposition {
-        if !self.item_in_focused_scope(id) {
-            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
-        }
-        if self.http_auth_prompt(id) != Some(request) {
-            return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
-        }
-        let _ = self.items.take_page_request(id);
-        self.project_tab(id);
-        match self.engine.answer_http_auth(id, request, credentials) {
-            NativeDispatch::Rejected => operation_result(
+        operation_id: Option<String>,
+    ) {
+        // A server or proxy can ask before the first document commits.
+        if !self.item_in_focused_scope(id)
+            || (credentials.is_some() && !self.permission_tab_is_foreground(id))
+        {
+            return self.report_auth_answer(
+                operation_id,
                 OperationOutcome::Rejected,
-                OperationReason::NativeDispatchRejected,
-            ),
-            _ => operation_result(OperationOutcome::Applied, OperationReason::MutationApplied),
+                OperationReason::InvalidScope,
+            );
+        }
+        let Some((_, serial)) = self
+            .http_auth_prompt(id)
+            .filter(|(shown, _)| *shown == request)
+        else {
+            return self.report_auth_answer(
+                operation_id,
+                OperationOutcome::NoOp,
+                OperationReason::StateUnchanged,
+            );
+        };
+        if self.auth_answers.contains_key(&id) {
+            return self.report_auth_answer(
+                operation_id,
+                OperationOutcome::Rejected,
+                OperationReason::NativeWorkPending,
+            );
+        }
+        let native = NativeAnswer::submit(self.self_queue.as_ref(), |done| {
+            self.engine.answer_http_auth(id, request, credentials, done)
+        });
+        self.auth_answers.insert(
+            id,
+            AuthAnswer {
+                operation_id,
+                request,
+                serial,
+                native,
+            },
+        );
+        self.finish_auth_answers(false);
+    }
+
+    pub(super) fn finish_auth_answers(&mut self, shutdown: bool) {
+        let ready: Vec<_> = self
+            .auth_answers
+            .extract_if(|_, answer| shutdown || answer.native.applied().is_some())
+            .collect();
+        for (id, answer) in ready {
+            let (outcome, reason) = match answer.native.applied() {
+                Some(true) => {
+                    // A replacement view can reuse the native request number.
+                    if self.http_auth_prompt(id) == Some((answer.request, answer.serial)) {
+                        let _ = self.items.take_page_request(id);
+                        self.project_tab(id);
+                    }
+                    (OperationOutcome::Applied, OperationReason::MutationApplied)
+                }
+                Some(false) => (
+                    OperationOutcome::Rejected,
+                    OperationReason::NativeDispatchRejected,
+                ),
+                None => (
+                    OperationOutcome::Deferred,
+                    OperationReason::NativeWorkPending,
+                ),
+            };
+            self.report_auth_answer(answer.operation_id, outcome, reason);
+        }
+    }
+
+    fn report_auth_answer(
+        &self,
+        operation_id: Option<String>,
+        outcome: OperationOutcome,
+        reason: OperationReason,
+    ) {
+        if let Some(operation_id) = operation_id {
+            (self.emit)(Projection::OperationProcessed(OperationDisposition {
+                operation_id,
+                outcome,
+                reason,
+            }));
         }
     }
 
@@ -218,27 +296,6 @@ impl Shell {
         if !self.item_in_focused_scope(id) {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
         }
-        // Filling opens the passwords panel over the page: only the page in
-        // front of the person may be filled, so a tab switched away from
-        // keeps its question.
-        let filling = matches!(
-            decision,
-            PageRequestDecision::Allow | PageRequestDecision::AlwaysAllow
-        ) && self.items.tab(id).is_some_and(|tab| {
-            matches!(
-                tab.page_request.as_deref(),
-                Some(PageRequest::InsecureAutofill)
-            )
-        });
-        if filling
-            && (self.active_browser_page().is_some()
-                || self
-                    .windows
-                    .focused()
-                    .is_none_or(|window| window.active != Some(id)))
-        {
-            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
-        }
         let Some((request, shown)) = self.items.tab(id).and_then(|tab| {
             Some((
                 tab.page_request.as_deref()?.clone(),
@@ -247,6 +304,18 @@ impl Shell {
         }) else {
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
         };
+        // Keep the question when the person switches away. Dismissal is
+        // still safe, but a grant must come from the tab in front.
+        if matches!(
+            decision,
+            PageRequestDecision::Allow | PageRequestDecision::AlwaysAllow
+        ) && matches!(
+            request,
+            PageRequest::Download(_) | PageRequest::InsecureAutofill | PageRequest::Popup { .. }
+        ) && !self.page_request_in_front(id, &request)
+        {
+            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+        }
         // An answer to a card that has since been replaced is not this one's.
         if shown != serial {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
@@ -266,7 +335,8 @@ impl Shell {
         match (request, decision) {
             // Signing in has its own answer; anything else here cancels.
             (PageRequest::HttpAuth(prompt), _) => {
-                let _ = self.engine.answer_http_auth(id, prompt.request, None);
+                self.engine
+                    .answer_http_auth(id, prompt.request, None, Default::default());
                 operation_result(OperationOutcome::Applied, OperationReason::MutationApplied)
             }
             (PageRequest::Download(prompt), decision) => {
@@ -329,6 +399,20 @@ impl Shell {
                 self.operation_open_url(url.to_string(), true)
             }
         }
+    }
+
+    fn page_request_in_front(&self, id: ItemId, request: &PageRequest) -> bool {
+        if !self.permission_tab_is_foreground(id)
+            || self.active_browser_page().is_some()
+            || self.presentation.pending_presentations.contains_key(&id)
+        {
+            return false;
+        }
+        // A direct download can outlive the navigation that started it
+        // without ever committing a page. Its card names the transfer's site.
+        self.presentation.presented_navigations.contains_key(&id)
+            || (matches!(request, PageRequest::Download(_))
+                && self.items.awaiting_first_document(id))
     }
 
     /// Keeps an Always allow for the site that asked. A download keeps its

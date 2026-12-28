@@ -50,6 +50,8 @@ pub mod page_reader;
 pub use platform::macos::qa_capture::capture_window_png;
 mod pane_geometry;
 mod platform;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+mod prompt_focus;
 #[cfg(target_os = "windows")]
 pub use platform::windows::{
     bridge_caption_keys, forget_window_caption_offset, record_middle_click,
@@ -3068,22 +3070,25 @@ impl Engine for WebviewEngine {
         item: ItemId,
         request: PagePermissionRequestId,
         settlement: PagePermissionRequestSettlement,
-    ) -> NativeDispatch {
+        owner: std::sync::Weak<zephium_core::ports::engine::PagePermissionOwner>,
+        done: zephium_core::ports::engine::NativeDecisionCompletion,
+    ) {
         #[cfg(target_os = "macos")]
         {
             // Terminal cleanup stays admissible after item/profile retirement.
             // The host still requires the exact retained tuple and view
             // generation before an Allow can reach WebKit.
-            NativeDispatch::from_scheduled(self.run(move || {
+            let _ = self.run(move || {
                 let _ = host::with_page_permission_terminal(move |host| {
-                    let _ = host.settle_page_permission_request(profile, item, request, settlement);
+                    let applied = host
+                        .settle_page_permission_request(profile, item, request, settlement, owner);
+                    done.finish(applied == Some(settlement));
                 });
-            }))
+            });
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (profile, item, request, settlement);
-            NativeDispatch::Unsupported
+            let _ = (profile, item, request, settlement, owner, done);
         }
     }
 
@@ -3114,18 +3119,18 @@ impl Engine for WebviewEngine {
         item: ItemId,
         request: u32,
         credentials: Option<zephium_core::http_auth::HttpCredentials>,
-    ) -> NativeDispatch {
+        done: zephium_core::ports::engine::NativeDecisionCompletion,
+    ) {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             // A retiring view cancels its own native request as it drops.
-            self.run_for_active_item(item, move |host| {
-                host.answer_http_auth(item, request, credentials)
-            })
+            let _ = self.run_for_active_item(item, move |host| {
+                done.finish(host.answer_http_auth(item, request, credentials));
+            });
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
-            let _ = (item, request, credentials);
-            NativeDispatch::Unsupported
+            let _ = (item, request, credentials, done);
         }
     }
 
@@ -4280,7 +4285,31 @@ mod tests {
         assert!(!lock_retirement_gate(&engine.retirement).allows_item(id));
     }
 
-    #[cfg(target_os = "macos")]
+    #[test]
+    fn unavailable_native_prompt_handlers_report_failure_once() {
+        use zephium_core::ports::engine::NativeDecisionCompletion;
+        let engine = test_engine();
+        let id = ItemId::from(1);
+        let (tx, rx) = mpsc::channel();
+        let done = |name| {
+            let tx = tx.clone();
+            NativeDecisionCompletion::new(move |applied| tx.send((name, applied)).unwrap())
+        };
+        engine.answer_http_auth(id, 1, None, done("sign-in"));
+        engine.settle_page_permission_request(
+            ProfileId::from(2),
+            id,
+            PagePermissionRequestId::new(1).unwrap(),
+            PagePermissionRequestSettlement::Allow,
+            std::sync::Weak::new(),
+            done("permission"),
+        );
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [("sign-in", false), ("permission", false)]
+        );
+    }
+
     fn test_engine() -> WebviewEngine {
         WebviewEngine {
             dispatch: Arc::new(|_| false),

@@ -25,6 +25,7 @@ mod history_list;
 mod https_first;
 mod media;
 mod mini;
+mod native_answer;
 mod network;
 pub use mini::{
     admitted_mini_size, MAX_MINI_WINDOWS, MINI_PAGE_INSET, MINI_TOOLBAR_HEIGHT,
@@ -61,6 +62,7 @@ use extension_browser_surface::ExtensionBrowserSurfaceState;
 #[cfg(test)]
 use favicons::ICON_CACHE_CAPACITY;
 use favicons::{origin_of, FaviconState};
+use native_answer::NativeAnswer;
 use page_permissions::PagePermissionPromptState;
 #[cfg(test)]
 use presentation::PendingPresentation;
@@ -360,6 +362,7 @@ pub struct Shell {
     web_extensions: webext::WebExtensionState,
     extension_actions: ExtensionActionState,
     page_permissions: PagePermissionPromptState,
+    auth_answers: std::collections::HashMap<ItemId, page_requests::AuthAnswer>,
     terminal_failure: Option<ShellTerminalFailureCallback>,
     terminal_failure_handoff_panicked: bool,
     engine: SharedEngine,
@@ -617,6 +620,7 @@ impl Shell {
             web_extensions: webext::WebExtensionState::default(),
             extension_actions: ExtensionActionState::default(),
             page_permissions: PagePermissionPromptState::default(),
+            auth_answers: Default::default(),
             terminal_failure: Some(terminal_failure),
             terminal_failure_handoff_panicked: false,
             engine,
@@ -781,6 +785,15 @@ impl Shell {
                     return;
                 }
                 let command = *command;
+                if let Command::AnswerHttpAuth {
+                    id,
+                    request,
+                    credentials,
+                } = command
+                {
+                    self.answer_http_auth(id, request, credentials, Some(operation_id));
+                    return;
+                }
                 if let Command::RespondToPagePermissionPrompt {
                     profile,
                     item,
@@ -973,7 +986,7 @@ impl Shell {
                 request,
                 credentials,
             } => {
-                let _ = self.operation_answer_http_auth(id, request, credentials);
+                self.answer_http_auth(id, request, credentials, None);
             }
             Command::ContinuePastCertificate(id) => {
                 let _ = self.operation_continue_past_certificate(id);
@@ -1368,6 +1381,7 @@ impl Shell {
                 operation_id,
                 applied,
             } => self.site_permission_settled(operation_id, applied),
+            Command::NativeAnswerReady => self.finish_native_answers(false),
             Command::PagePermissionCatalogLoaded {
                 profile,
                 item,
@@ -1543,6 +1557,7 @@ impl Shell {
             Command::StoreRead(result) => self.on_store_read(result),
             Command::Persist => self.persist(),
             Command::Tick => {
+                self.finish_native_answers(false);
                 if !self.bootstrapped {
                     self.bootstrap();
                     if !self.bootstrapped {
@@ -1947,6 +1962,7 @@ impl Shell {
         if let Some(work) = &mut self.work {
             work.begin_shutdown();
         }
+        self.finish_native_answers(true);
         self.cancel_pending_page_permission_for_shutdown();
 
         if let Some(reads) = &self.store_reads {

@@ -22,9 +22,10 @@ use zephium_core::permissions::{
     PageOrigin, PagePermissionKind, PagePermissionRequest, PagePermissionRequestId,
     PagePermissionRequestKind, PagePermissionRequestSettlement,
 };
-use zephium_core::ports::engine::EngineEvent;
+use zephium_core::ports::engine::{EngineEvent, PagePermissionOwner};
 
 use crate::navigation_epoch::{NavigationEpoch, NavigationEpochTracker};
+use crate::platform::imp::{home_window, native_webview, permission_owner_is_focused};
 
 use super::dispatch::{try_with, with_page_permission_terminal};
 use super::permits::EventPermit;
@@ -233,6 +234,17 @@ pub(super) fn queue_navigation_revocation(
     }
 }
 
+fn permission_document_is_current(
+    permit: &EventPermit,
+    navigation: &NavigationEpochTracker,
+    epoch: NavigationEpoch,
+    presentation: &AtomicBool,
+) -> bool {
+    permit.active_token().is_some()
+        && navigation.current_committed() == Some(epoch)
+        && presentation.load(Ordering::Acquire)
+}
+
 impl EngineHost {
     pub(crate) fn stop_media_capture(
         &mut self,
@@ -251,6 +263,23 @@ impl EngineHost {
         }
         crate::platform::macos::capture::stop(&view.view);
     }
+
+    fn permission_page(
+        &self,
+        profile: ProfileId,
+        item: ItemId,
+        permit: &EventPermit,
+        navigation: &NavigationEpochTracker,
+        epoch: NavigationEpoch,
+    ) -> Option<objc2::rc::Retained<objc2_web_kit::WKWebView>> {
+        let view = self.views.get(&item)?;
+        (self.partitions.get(&item)?.profile() == profile
+            && view.event_permit.same_generation(permit)
+            && view.navigation.same_generation(navigation)
+            && permission_document_is_current(permit, navigation, epoch, &view.presentation_permit))
+        .then(|| native_webview(&view.view))
+    }
+
     fn admit_page_permission_request(
         &mut self,
         profile: ProfileId,
@@ -260,15 +289,14 @@ impl EngineHost {
         epoch: NavigationEpoch,
         request: PagePermissionRequest,
     ) {
-        let live = self.views.get(&item).is_some_and(|view| {
-            crate::platform::imp::permission_owner_is_focused(self.parent.0)
-                && view.event_permit.same_generation(&permit)
-                && view.navigation.same_generation(&navigation)
-                && view.navigation.is_current(epoch)
-        }) && self
-            .partitions
-            .get(&item)
-            .is_some_and(|partition| partition.profile() == profile);
+        let live = self
+            .permission_page(profile, item, &permit, &navigation, epoch)
+            .is_some_and(|page| {
+                !page.isHiddenOrHasHiddenAncestor()
+                    && page
+                        .window()
+                        .is_some_and(|window| permission_owner_is_focused(self.parent.0, &window))
+            });
         if !live || !self.page_permissions.can_insert(request.id, item) {
             self.resolve_native_page_permission(item, &permit, request.id, WryResponse::Deny);
             self.refresh_page_permission_presence();
@@ -320,26 +348,37 @@ impl EngineHost {
         item: ItemId,
         request: PagePermissionRequestId,
         settlement: PagePermissionRequestSettlement,
-    ) -> bool {
-        let Some(pending) = self.page_permissions.take(profile, item, request) else {
-            return false;
+        owner: std::sync::Weak<PagePermissionOwner>,
+    ) -> Option<PagePermissionRequestSettlement> {
+        let pending = self.page_permissions.take(profile, item, request)?;
+        // The modal prompt takes the page off stage until after settlement.
+        // Its home window must still own focus. Check shell ownership last,
+        // since a tab switch can leave the same native window focused.
+        let target = PagePermissionOwner {
+            profile,
+            item,
+            navigation: pending.epoch.presentation_id(),
         };
         let allow = settlement == PagePermissionRequestSettlement::Allow
-            && self.views.get(&item).is_some_and(|view| {
-                crate::platform::imp::permission_owner_is_focused(self.parent.0)
-                    && view.event_permit.same_generation(&pending.permit)
-                    && view.navigation.same_generation(&pending.navigation)
-                    && view.navigation.is_current(pending.epoch)
-            });
-        let response = if allow {
-            WryResponse::Allow
-        } else {
-            WryResponse::Deny
+            && self
+                .permission_page(
+                    profile,
+                    item,
+                    &pending.permit,
+                    &pending.navigation,
+                    pending.epoch,
+                )
+                .and_then(|page| home_window(&page))
+                .is_some_and(|window| permission_owner_is_focused(self.parent.0, &window));
+        let applied = target.resolve(&owner, allow);
+        let response = match applied {
+            PagePermissionRequestSettlement::Allow => WryResponse::Allow,
+            PagePermissionRequestSettlement::Deny => WryResponse::Deny,
         };
         let resolved =
             self.resolve_native_page_permission(item, &pending.permit, request, response);
         self.refresh_page_permission_presence();
-        resolved
+        resolved.then_some(applied)
     }
 
     fn timeout_page_permission_request(&mut self, request: PagePermissionRequestId) {
@@ -411,6 +450,36 @@ impl EngineHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_permission_requires_the_same_live_presented_document() {
+        use wry::{NavigationEvent, NavigationEventPhase, NavigationId};
+
+        let active = Arc::new(AtomicBool::new(true));
+        let permit = EventPermit::bound(&active);
+        let navigation = NavigationEpochTracker::new();
+        let presented = AtomicBool::new(false);
+        let url = "https://camera.example/";
+        let epoch = navigation.begin(url).unwrap();
+        let current = || permission_document_is_current(&permit, &navigation, epoch, &presented);
+        let observe = |phase| {
+            navigation.observe_navigation(&NavigationEvent {
+                id: NavigationId::from_raw(1),
+                phase,
+                url: url.into(),
+            });
+        };
+        observe(NavigationEventPhase::Started);
+        observe(NavigationEventPhase::Committed);
+        assert!(!current());
+        presented.store(true, Ordering::Release);
+        assert!(current());
+        active.store(false, Ordering::Release);
+        assert!(!current());
+        active.store(true, Ordering::Release);
+        navigation.begin(url).unwrap();
+        assert!(!current());
+    }
 
     #[test]
     fn native_request_mapping_accepts_only_supported_structured_kinds() {
