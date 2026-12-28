@@ -407,6 +407,25 @@ fn a_window_that_looks_at_this_one_takes_nothing_from_it() -> anyhow::Result<()>
     })
 }
 
+/// A document's card holds only its file, so an address typed over it opens
+/// beside it. Nothing that was asked for ends without a word.
+#[test]
+fn an_address_the_open_page_refuses_opens_a_page_of_its_own() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.show_page(first, w, cx);
+            s.command(Command::Field, w, cx);
+            // No page is behind a stand-in, so it takes no address.
+            s.pick(field::Pick::Go("https://c.example/".into()), w, cx);
+        })?;
+        b.settle(
+            |_| true,
+            |s| s.cards().len() == 3 && s.waiting_edits.borrow().is_empty(),
+        )
+    })
+}
+
 /// A search tells of its card before the workspace does.
 #[test]
 fn a_search_stays_open_until_its_card_is_there() -> anyhow::Result<()> {
