@@ -771,6 +771,9 @@ impl Window {
     fn unsaved_text(&self, note: ResourceId) -> Option<ropey::Rope> {
         self.queue.text(self.issued.canvas.scope, note)
     }
+    pub fn read_clock(&self) -> crate::moments::Reading {
+        crate::moments::Reading::new(self.service.subscribe())
+    }
     pub fn take_reminders(
         &self,
         day: Date,

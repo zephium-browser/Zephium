@@ -779,6 +779,7 @@ pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
                     due("Call Leon about the proofs", 0, "15:00"),
                     due("Pick up the frames", -1, "16:00"),
                 ],
+                next: None,
             },
             cx,
         );

@@ -493,9 +493,14 @@ pub(crate) fn keep_current(
     const EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60 * 60);
     let ext = WebExtensions::new(root);
     let line = owner.line();
+    let mut feed = owner.feed();
     tokio::spawn(async move {
         tokio::time::sleep(FIRST).await;
-        loop {
+        while feed
+            .wait_for(|state| !state.value.installed.is_empty())
+            .await
+            .is_ok()
+        {
             check(&ext, profile, &line).await;
             tokio::time::sleep(EVERY).await;
         }

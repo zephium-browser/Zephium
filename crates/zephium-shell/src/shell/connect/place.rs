@@ -20,15 +20,16 @@ pub(in crate::shell) struct Waiting {
 impl Shell {
     pub(super) fn read_clock(&mut self, cx: &mut Context<Self>) {
         self.connected.place.clock = Some(cx.spawn(async move |this, cx| {
-            let mut last = None;
+            let Ok(mut clock) = this.read_with(cx, |s, _| s.store.link.read_clock()) else {
+                return;
+            };
             loop {
+                let mut next = None;
                 if let Ok((Ok((today, minute)), zone)) = tokio::task::spawn_blocking(|| {
                     (wf::Clock::local_minute(), jiff::tz::TimeZone::system())
                 })
                 .await
-                    && last != Some((today, minute))
                 {
-                    last = Some((today, minute));
                     let Ok(check) = this.update(cx, |s, cx| {
                         if s.places.today != Some(today)
                             || s.connected.place.zone.as_ref() != Some(&zone)
@@ -41,13 +42,18 @@ impl Shell {
                     }) else {
                         break;
                     };
-                    if let Ok(said) = check.await {
-                        let _ = this.update(cx, |s, cx| s.rung(said, cx));
+                    match check.await {
+                        Ok(said) => {
+                            next = said.next;
+                            let _ = this.update(cx, |s, cx| s.rung(said, cx));
+                        }
+                        // The storage was busy. Midnight is waited for anyway.
+                        Err(_) => next = Some((today, minute + 1)).filter(|(_, m)| *m < 1440),
                     }
                 }
-                cx.background_executor()
-                    .timer(Duration::from_secs(30))
-                    .await;
+                if !clock.next(next).await {
+                    break;
+                }
             }
         }));
     }
