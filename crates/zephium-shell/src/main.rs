@@ -163,7 +163,6 @@ fn main() -> Result<()> {
     let update_root = (!temporary && !cfg!(debug_assertions) && bundled()).then(|| root.clone());
     let clipboard = windows::Kept::of(
         update_root.clone().filter(|_| zephium_system::signed()),
-        cfg!(debug_assertions),
         flags(),
     );
     let (waiting, wait) = async_channel::bounded(1);
