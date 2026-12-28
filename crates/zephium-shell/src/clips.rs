@@ -82,6 +82,8 @@ type AsksFront = Box<dyn Fn(&App) -> Front>;
 pub struct Clips {
     board: Clipboard,
     history: Arc<History>,
+    /// Asked while things are drawn, when the history may be busy.
+    passing: bool,
     front: AsksFront,
     hands: Hands,
     seen: RefCell<Seen>,
@@ -117,6 +119,7 @@ impl Clips {
         };
         Rc::new(Self {
             board,
+            passing: history.folder().is_none(),
             history: Arc::new(history),
             front: Box::new(front),
             hands,
@@ -147,7 +150,7 @@ impl Clips {
 
     /// Nothing of it is there any more when Zephium quits.
     pub fn is_passing(&self) -> bool {
-        self.history.folder().is_none()
+        self.passing
     }
 
     /// What the system says about reading it.

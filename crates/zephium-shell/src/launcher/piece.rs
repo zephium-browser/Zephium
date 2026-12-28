@@ -47,6 +47,15 @@ fn paint(entry: &Entry) -> Option<Rgba> {
     Some(Rgba { r, g, b, a })
 }
 
+/// The same as it is said in a sentence.
+fn ago(at: i64) -> String {
+    match when(at) {
+        ago if ago.ends_with("min") => format!("{ago} ago"),
+        when if when == "Now" || when == "Yesterday" => when.to_lowercase(),
+        when => when,
+    }
+}
+
 /// How much longer something is held.
 fn left(until: i64) -> String {
     let left = (until - jiff::Timestamp::now().as_millisecond()).max(0);
@@ -142,7 +151,7 @@ impl Launcher {
             };
             act(words, cx).into_any_element()
         } else if self.copied.level.is_none() {
-            quiet(format!("Copied {}", when(entry.at)))
+            quiet(format!("Copied {}", ago(entry.at)))
         } else {
             quiet(match entry.until {
                 Some(until) => format!("{} left", left(until)),
@@ -272,11 +281,7 @@ impl Launcher {
             Kind::Table => Some(format!("{} rows", entry.many)),
             _ => None,
         };
-        let when = match when(entry.at) {
-            ago if ago.ends_with("min") => format!("{ago} ago"),
-            when if when == "Now" || when.ends_with("day") => when.to_lowercase(),
-            when => when,
-        };
+        let when = ago(entry.at);
         let much = much.map_or(when.clone(), |much| format!("{when}  ·  {much}"));
         Some(
             Piece {
