@@ -1,12 +1,13 @@
 //! One list of everything that fits, the likely thing first.
 
+use zephium_core::item::title_without_site;
 use zephium_core::product::{CardId, ResourceId, WorkspaceId};
-use zephium_search::{Action, Quick, Suggestion};
+use zephium_search::Quick;
 
-use crate::fit::Typed;
-use crate::habits::{Habits, Moment};
+use crate::doing::Doing;
+use crate::fit::{Sure, Typed};
+use crate::habits::{Habits, Leaning, Moment};
 use crate::pages::{self, Known, Memory};
-use crate::words::{self, Meant, Reader};
 use crate::{Named, Thing};
 
 /// What a row does. Which window does it, and how, is for whoever shows it.
@@ -26,6 +27,10 @@ pub enum What {
     Task(ResourceId),
     Workflow(ResourceId),
     Command(&'static str),
+    /// A command that is on or off, put the way the words say.
+    Turn(&'static str, bool),
+    /// What is done with the thing that was chosen before.
+    Do(Doing),
     /// A site everyone knows, or one searched by its key.
     Site(String),
     Search {
@@ -48,8 +53,9 @@ impl What {
             Self::Workspace(id) => format!("room:{id}"),
             Self::Note(id) => format!("note:{id}"),
             Self::Workflow(id) => format!("flow:{id}"),
-            Self::Command(id) => format!("do:{id}"),
+            Self::Command(id) | Self::Turn(id, _) => format!("do:{id}"),
             Self::Card(..)
+            | Self::Do(_)
             | Self::Task(_)
             | Self::Search { .. }
             | Self::Answer(_)
@@ -70,7 +76,7 @@ impl What {
     }
     /// What a person means when they type its name, rather than a search
     /// with the same words.
-    fn is_place(&self) -> bool {
+    pub(crate) fn is_place(&self) -> bool {
         matches!(
             self,
             Self::App(_) | Self::Card(..) | Self::Own(_) | Self::Workspace(_) | Self::Command(_)
@@ -84,7 +90,7 @@ impl What {
             Self::Note(_) => "Note",
             Self::Task(_) => "Task",
             Self::Workflow(_) => "Workflow",
-            Self::Command(_) => "Command",
+            Self::Command(_) | Self::Turn(..) => "Command",
             Self::File(_) => "File",
             _ => return None,
         })
@@ -107,6 +113,12 @@ pub struct Found {
     pub goes: bool,
     /// Return may go there before the web is searched.
     pub leads: bool,
+}
+
+/// Its title, without the name of its site behind it: that stands beside it.
+fn title<'a>(page: Known<'a>) -> &'a str {
+    let host = page.address.split(['/', '?', ':']).next();
+    title_without_site(page.title, host.unwrap_or_default())
 }
 
 /// A thing by itself, without words that led to it.
@@ -173,7 +185,7 @@ impl Sources<'_> {
             goes,
             leads: goes || what.is_place() && score >= 82.,
             what,
-            name: page.title.to_owned(),
+            name: title(page).to_owned(),
             detail: page.address.to_owned(),
             tag: Some(tag),
             url: Some(page.url.to_owned()),
@@ -227,8 +239,51 @@ impl Sources<'_> {
             .collect()
     }
 
+    pub(crate) fn leaning(&self, words: &str) -> Option<Leaning<'_>> {
+        Some(self.habits?.leaning(&Typed::new(words).plain, self.now))
+    }
+    /// Whether this command is one that is on or off.
+    pub(crate) fn turns(&self, id: &str) -> bool {
+        let mut all = self.named.iter().flat_map(|all| &all.0);
+        all.any(|thing| thing.turns && matches!(thing.what, What::Command(own) if own == id))
+    }
+
+    /// What the person gave this very word to.
+    pub(crate) fn given(&self, words: &str) -> Option<Found> {
+        let given = self.habits?.given_to(words)?;
+        let mut found = self.remembered(&given.key, 0.).or_else(|| {
+            // Its page may be gone from history: the word still says where.
+            let address = given.key.strip_prefix("page:")?;
+            Some(Found {
+                url: Some(format!("https://{address}")),
+                detail: address.to_owned(),
+                key: Some(given.key.clone()),
+                leads: true,
+                ..Found::from(&Thing::new(
+                    What::Page(format!("https://{address}")),
+                    given.name.clone(),
+                    0.,
+                ))
+            })
+        })?;
+        (found.goes, found.leads) = (false, true);
+        Some(found)
+    }
+
     /// The person's own things that fit the words, best first.
     pub fn own(&self, words: &str, many: usize) -> Vec<Found> {
+        self.ranked(words, many, |thing, fit, _| fit + thing.worth, |_, _| {})
+    }
+
+    /// `worth` weighs a thing by how it fits and how sure that is;
+    /// `known` weighs a page again.
+    pub(crate) fn ranked(
+        &self,
+        words: &str,
+        many: usize,
+        worth: impl Fn(&Thing, f32, Sure) -> f32,
+        known: impl Fn(&mut Found, &Typed),
+    ) -> Vec<Found> {
         let typed = Typed::new(words);
         if typed.is_empty() || many == 0 {
             return Vec::new();
@@ -249,9 +304,11 @@ impl Sources<'_> {
             // Keys are only made for what can still be shown.
             let key = leaning.is_some().then(|| thing.what.key()).flatten();
             let learned = leans(key.as_deref());
-            let score = fit + thing.worth + learned;
+            let sure = thing.sure(&typed);
+            let score = worth(thing, fit, sure) + learned;
             let place = thing.what.is_place();
-            let leads = learned >= 40. || if place { fit >= 60. } else { fit >= 82. };
+            let leads =
+                learned >= 40. || sure > Sure::No || if place { fit >= 60. } else { fit >= 82. };
             let at = found.partition_point(|f| f.score >= score);
             if at < many {
                 found.insert(at, self.thing(thing, score, leads));
@@ -271,6 +328,7 @@ impl Sources<'_> {
                     continue;
                 };
                 let learned = leans(page.key.as_deref());
+                known(&mut page, &typed);
                 page.score += learned;
                 page.leads |= learned >= 40.;
                 found.push(page);
@@ -301,156 +359,4 @@ pub fn folder(path: &str) -> String {
     let within = parts.get(home.min(end)..end).unwrap_or_default();
     let from = within.len().saturating_sub(3);
     within[from..].join(" › ")
-}
-
-/// What the words lead to, in one order.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct List {
-    pub rows: Vec<Found>,
-    /// Where the web is searched for the words, if it isn't a row.
-    pub web: Option<String>,
-}
-
-fn plain(what: What, name: impl Into<String>, detail: impl Into<String>) -> Found {
-    Found {
-        what,
-        name: name.into(),
-        detail: detail.into(),
-        tag: None,
-        url: None,
-        key: None,
-        score: f32::MAX,
-        goes: false,
-        leads: true,
-    }
-}
-
-/// How far below the best fit what Return can lead to may stand.
-const NEAR: f32 = 25.;
-
-/// Everything the words lead to, for one who types them over any app.
-pub fn everywhere(input: &str, reader: &Reader, sources: &Sources, many: usize) -> List {
-    let words = input.trim();
-    if words.is_empty() || words.len() > 4096 {
-        return List::default();
-    }
-    let sites = reader.sites(input).unwrap_or_default();
-    let web = reader.web(words);
-    if let Some(meant) = reader.meant(input, &sites) {
-        let row = match meant {
-            Meant::Address(url) => {
-                let mut rows = sources.own(words, many.min(6));
-                let address = pages::address(&url);
-                let there = rows
-                    .iter()
-                    .position(|r| Some(&r.detail) == address.as_ref());
-                let row = there.map(|at| rows.remove(at)).unwrap_or_else(|| Found {
-                    url: Some(url.clone()),
-                    ..plain(
-                        What::Page(url),
-                        address.unwrap_or_else(|| words.to_owned()),
-                        "Open page",
-                    )
-                });
-                rows.insert(0, row);
-                return List { rows, web };
-            }
-            Meant::Site { url, name, words } => {
-                let (name, detail) = if words.is_empty() {
-                    (format!("Open {name}"), "Type to search this site".into())
-                } else {
-                    (format!("Search {name}"), words)
-                };
-                Found {
-                    url: Some(url.clone()),
-                    ..plain(What::Site(url), name, detail)
-                }
-            }
-            Meant::Answer(answer) => {
-                let quick = answer.quick(words);
-                let (name, detail) = (quick.value.clone(), quick.label.clone());
-                plain(What::Answer(Box::new(quick)), name, detail)
-            }
-            Meant::Focus(minutes) => plain(
-                What::Focus(minutes),
-                format!("Focus for {minutes} minutes"),
-                "",
-            ),
-            Meant::Task(title) => plain(What::NewTask(title.clone()), title, "New task"),
-        };
-        return List {
-            rows: vec![row],
-            web,
-        };
-    }
-    if reader.refuses(input) {
-        return List::default();
-    }
-    let mut rows = sources.own(words, many);
-    let site = words::site(&sites);
-    for site in &sites {
-        add_site(site, &mut rows);
-    }
-    rows.sort_by(|a, b| b.score.total_cmp(&a.score));
-    // A site named first and searched with the rest comes after the search
-    // of everything.
-    if let Some(Meant::Site { url, name, words }) = site
-        && !words.is_empty()
-    {
-        rows.insert(
-            0,
-            Found {
-                url: Some(url.clone()),
-                leads: false,
-                ..plain(What::Site(url), format!("Search {name}"), words)
-            },
-        );
-    }
-    // What is open or plainly meant comes before a page read more often.
-    let near = rows.first().map_or(0., |r| r.score - NEAR);
-    let meant = |r: &Found| r.leads && r.score >= near;
-    if let Some(at) = rows.iter().position(meant) {
-        rows[..=at].rotate_right(1);
-    }
-    let leads = rows.first().is_some_and(|r| r.leads);
-    match web {
-        Some(url) if !leads => {
-            let search = What::Search {
-                url,
-                words: words.to_owned(),
-            };
-            rows.insert(0, plain(search, words, "Search the web"));
-            rows.truncate(many);
-            List { rows, web: None }
-        }
-        web => {
-            rows.truncate(many);
-            List { rows, web }
-        }
-    }
-}
-
-fn add_site(site: &Suggestion, rows: &mut Vec<Found>) {
-    let (Action::Address(url), None) = (&site.action, &site.shortcut_query) else {
-        return;
-    };
-    let url = url.to_string();
-    let Some(address) = pages::address(&url) else {
-        return;
-    };
-    let known = |r: &Found| r.url.is_some() && r.detail.split(['/', '?']).next() == Some(&address);
-    if rows.iter().any(known) {
-        return;
-    }
-    rows.push(Found {
-        what: What::Site(url.clone()),
-        name: site.title.clone(),
-        detail: address.clone(),
-        tag: site.kind.map(Into::into),
-        key: Some(format!("page:{address}")),
-        url: Some(url),
-        score: 96.,
-        goes: true,
-        leads: true,
-    });
 }

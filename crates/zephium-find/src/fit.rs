@@ -135,6 +135,37 @@ pub fn name(typed: &str, name: &str) -> Option<f32> {
     (short && typed.chars().all(|c| firsts.next() == Some(c))).then_some(64.)
 }
 
+/// How surely a name is meant: every word typed is a whole word of it, or
+/// long enough at the beginning of one that it is no accident.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Sure {
+    No,
+    Begun,
+    Whole,
+}
+
+pub fn sure(typed: &str, name: &str) -> Sure {
+    let mut least = Sure::No;
+    for word in typed.split_whitespace() {
+        let many = word.chars().count();
+        let sure = if many < 3 {
+            continue;
+        } else if starts(name).any(|w| w == word) {
+            Sure::Whole
+        } else if many > 3 && starts(name).any(|w| w.starts_with(word)) {
+            Sure::Begun
+        } else {
+            return Sure::No;
+        };
+        least = if least == Sure::No {
+            sure
+        } else {
+            least.min(sure)
+        };
+    }
+    least
+}
+
 /// Whether a word typed in haste is the beginning of a name: one letter
 /// wrong, missing, too many, or two the wrong way round.
 pub fn nearly(typed: &str, name: &str) -> bool {

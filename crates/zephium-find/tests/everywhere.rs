@@ -124,6 +124,102 @@ fn the_likely_thing_is_first_and_the_web_is_never_far() {
         .any(|r| r.name.contains("Visual")));
 }
 
+/// Questions as they are typed, with what must be first. The person has the
+/// apps, workspaces, notes and pages of an ordinary week.
+#[test]
+fn twenty_questions_have_the_right_first_answer() {
+    let mut person = Person::new();
+    let app = |name: &str, worth| Thing::new(What::App(name.to_lowercase()), name, worth);
+    let id = ResourceId::generate;
+    person.named.0.clear();
+    person.named.0.extend([
+        app("Safari", 96.),
+        app("System Settings", 90.),
+        app("Visual Studio Code", 96.),
+        app("Notes", 84.),
+        app("Music", 90.),
+        app("Calendar", 96.),
+        app("Mail", 96.),
+        app("Calculator", 60.),
+        Thing::new(
+            What::Workspace(WorkspaceId::generate()),
+            "Trip to Lisbon",
+            30.,
+        ),
+        Thing::new(What::Workspace(WorkspaceId::generate()), "Kitchen", 30.),
+        Thing::new(What::Note(id()), "Notes from the call with Ana", 14.),
+        Thing::new(What::Note(id()), "Rental contract", 14.),
+        Thing::new(What::Task(id()), "Call Ana", 12.),
+        Thing::new(What::Task(id()), "Pay the rent", 12.),
+        Thing::new(What::Command("dark"), "Dark mode", 20.).turns(true),
+        Thing::new(What::Command("blocker"), "Block ads and trackers", 20.)
+            .also("ad blocker")
+            .turns(true),
+        Thing::new(What::Command("hour"), "Clear the last hour", 20.).also("delete history"),
+        Thing::new(What::Command("settings"), "Zephium Settings", 20.).also("preferences"),
+        Thing::new(What::File("/x/Lisbon".into()), "Lisbon", 20.),
+        Thing::new(
+            What::File("/x/Rental contract.pdf".into()),
+            "Rental contract.pdf",
+            20.,
+        ),
+    ]);
+    let mut rows: Vec<_> = (0..9)
+        .map(|_| visit("https://food.example/lisbon", "Where to eat in Lisbon"))
+        .collect();
+    rows.extend((0..30).map(|_| visit("https://codeberg.example/", "Codeberg")));
+    rows.extend((0..30).map(|_| visit("https://github.com/", "GitHub")));
+    rows.push(visit("https://kitchens.example/oak", "Oak kitchen fronts"));
+    person.memory = Memory::new(rows, []);
+    for _ in 0..2 {
+        person.habits.learn("tr", "app:music", NOW);
+    }
+    assert!(person
+        .habits
+        .give("st", "app:system settings", "System Settings"));
+
+    for (typed, first) in [
+        ("lisbon", "Trip to Lisbon"),
+        ("lisb", "Trip to Lisbon"),
+        ("code", "Visual Studio Code"),
+        ("vsc", "Visual Studio Code"),
+        ("cal", "Calendar"),
+        ("calc", "Calculator"),
+        ("notes", "Notes"),
+        ("ana", "Call Ana"),
+        ("call", "Call Ana"),
+        ("rent", "Pay the rent"),
+        ("contract", "Rental contract"),
+        ("kitchen", "Kitchen"),
+        ("oak", "Oak kitchen fronts"),
+        ("git", "GitHub"),
+        ("dark", "Dark mode"),
+        ("ad blocker", "Block ads and trackers"),
+        ("turn off blocker", "Block ads and trackers"),
+        ("clear last hour", "Clear the last hour"),
+        ("settings", "System Settings"),
+        ("tr", "Music"),
+        ("st", "System Settings"),
+        // Never visited, and nothing of their own.
+        ("spotify", "Spotify"),
+    ] {
+        let list = person.list(typed);
+        let web = usize::from(matches!(list.rows[0].what, What::Search { .. }));
+        assert_eq!(list.rows[web].name, first, "{typed}");
+        // Return goes there: only a page read now and then waits below the
+        // search of the web.
+        assert_eq!(web, usize::from(typed == "oak"), "{typed}");
+    }
+    let off = person.list("turn off blocker");
+    assert_eq!(off.rows[0].what, What::Turn("blocker", false));
+    // A site nobody went to never completes what they typed while something
+    // of theirs fits.
+    let sites = person.list("code").rows;
+    assert!(sites
+        .iter()
+        .all(|r| !matches!(r.what, What::Site(_)) || !r.goes));
+}
+
 #[test]
 #[ignore = "measures"]
 fn cost_of_a_letter() {

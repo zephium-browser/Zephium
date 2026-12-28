@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 /// The most things and the most words it remembers.
 const USES: usize = 200;
 const WORDS: usize = 300;
+/// And the most words of their own.
+const GIVEN: usize = 100;
 /// The most room it takes where it is kept, and the longest thing it keeps.
 const ROOM: usize = 60_000;
 const KEY: usize = 512;
@@ -58,8 +60,19 @@ fn faded(count: f32, last: i64, now: Moment) -> f32 {
     count * 0.5f32.powf((now.hour - last).max(0) as f32 / HALF)
 }
 
+/// A short word the person gave to something themselves.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Given {
+    pub word: String,
+    pub key: String,
+    /// What it was called then.
+    pub name: String,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Habits {
+    #[serde(default)]
+    given: Vec<Given>,
     #[serde(default)]
     uses: Vec<Use>,
     #[serde(default)]
@@ -102,6 +115,36 @@ impl Habits {
     }
     pub fn is_empty(&self) -> bool {
         self.uses.is_empty()
+    }
+
+    /// The person's own word for something. It means one thing, and a thing
+    /// has one; an empty word takes it away.
+    pub fn give(&mut self, word: &str, key: &str, name: &str) -> bool {
+        let word = crate::fit::fold(word.trim());
+        if key.is_empty() || key.len() > KEY || word.chars().count() > TYPED {
+            return false;
+        }
+        self.given.retain(|g| g.key != key && g.word != word);
+        if word.is_empty() {
+            return true;
+        }
+        let room = self.given.len() < GIVEN;
+        if room {
+            self.given.push(Given {
+                word,
+                key: key.to_owned(),
+                name: name.chars().take(TYPED * 4).collect(),
+            });
+        }
+        room
+    }
+    pub fn given_to(&self, words: &str) -> Option<&Given> {
+        let word = crate::fit::fold(words.trim());
+        self.given.iter().find(|g| g.word == word)
+    }
+    pub fn word_of(&self, key: &str) -> Option<&str> {
+        let given = self.given.iter().find(|g| g.key == key)?;
+        Some(&given.word)
     }
 
     /// The person typed this and picked that. Without a key they searched for

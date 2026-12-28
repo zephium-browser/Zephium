@@ -119,6 +119,35 @@ pub fn task(words: &str) -> Option<String> {
     })
 }
 
+/// "turn off the blocker" and "blocker off": which way, and what.
+pub fn turned(words: &str) -> Option<(bool, &str)> {
+    const WAYS: [(&str, bool); 8] = [
+        ("turn on ", true),
+        ("turn off ", false),
+        ("switch on ", true),
+        ("switch off ", false),
+        ("enable ", true),
+        ("disable ", false),
+        ("start ", true),
+        ("stop ", false),
+    ];
+    let begins = |start: &str| {
+        let begins = words.get(..start.len())?.eq_ignore_ascii_case(start);
+        begins.then(|| words[start.len()..].trim())
+    };
+    let ends = |end: &str| {
+        let at = words.len().checked_sub(end.len())?;
+        let ends = words.get(at..)?.eq_ignore_ascii_case(end);
+        ends.then(|| words[..at].trim())
+    };
+    let first = WAYS.iter().find_map(|(way, on)| Some((*on, begins(way)?)));
+    let (on, what) = first
+        .or_else(|| Some((true, ends(" on")?)))
+        .or_else(|| Some((false, ends(" off")?)))?;
+    let what = what.strip_prefix("the ").unwrap_or(what);
+    (!what.is_empty()).then_some((on, what))
+}
+
 /// A key nobody types as the first word of something else. A site's whole
 /// name is one: "github copilot price" is a search.
 pub fn owns(words: &str) -> bool {

@@ -1,7 +1,7 @@
 //! Things found by their name alone: apps, workspaces, notes, tasks,
 //! commands. Few enough to be read for every letter.
 
-use crate::fit::{self, Letters, Typed};
+use crate::fit::{self, Letters, Sure, Typed};
 use crate::list::What;
 
 /// One thing with a name.
@@ -13,6 +13,8 @@ pub struct Thing {
     pub detail: String,
     /// How likely it is meant before anything is known of the person.
     pub worth: f32,
+    /// It is on or off, and words may say which.
+    pub turns: bool,
     /// The name and its other names, folded, one after the other.
     plain: Vec<String>,
     letters: Letters,
@@ -26,6 +28,7 @@ impl Thing {
             what,
             detail: String::new(),
             worth,
+            turns: false,
             plain: Vec::with_capacity(1),
             letters: Letters::default(),
             first: Letters::default(),
@@ -47,6 +50,15 @@ impl Thing {
     pub fn also(mut self, name: &str) -> Self {
         self.call(name);
         self
+    }
+    pub fn turns(mut self, turns: bool) -> Self {
+        self.turns = turns;
+        self
+    }
+    /// How sure it is that this one is meant.
+    pub(crate) fn sure(&self, typed: &Typed) -> Sure {
+        let names = self.plain.iter().map(|name| fit::sure(&typed.plain, name));
+        names.max().unwrap_or(Sure::No)
     }
     fn call(&mut self, name: &str) {
         let plain = fit::fold(name);

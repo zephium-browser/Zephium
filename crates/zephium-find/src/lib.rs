@@ -3,6 +3,8 @@
 //! launcher over other apps both ask here, so the same words find the same
 //! things in the same order. Nothing here waits, reads a file or draws.
 
+pub mod doing;
+pub mod everywhere;
 pub mod fit;
 pub mod habits;
 pub mod list;
@@ -10,7 +12,8 @@ pub mod named;
 pub mod pages;
 pub mod words;
 
+pub use everywhere::{everywhere, List};
 pub use habits::Habits;
-pub use list::{everywhere, Found, List, Sources, What};
+pub use list::{Found, Sources, What};
 pub use named::{Named, Thing};
 pub use pages::Memory;
