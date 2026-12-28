@@ -522,7 +522,14 @@ impl Shell {
         let lead = board
             .icon(id, site.as_deref())
             .map_or(Lead::Sign(card_sign(&card.kind)), Lead::Picture);
-        let address = info.filter(|_| page).and_then(|i| view::pretty_url(&i.url));
+        let lead = if self.is_pdf(id) {
+            Lead::Sign(Sign::Pdf)
+        } else {
+            lead
+        };
+        let address = info
+            .filter(|_| page && !self.local_pdf(id))
+            .and_then(|i| view::pretty_url(&i.url));
         let own = info
             .filter(|_| page)
             .and_then(|i| zephium_core::navigation::extension_page(&i.url));

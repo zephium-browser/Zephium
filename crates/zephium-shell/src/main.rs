@@ -540,11 +540,13 @@ impl App {
             });
             let close = desktop.clone();
             window.on_window_should_close(cx, move |_window, cx| {
-                #[cfg(target_os = "macos")]
-                zephium_host::extensions::extension_window(_window, false);
-                close.request_close(id, cx);
-                #[cfg(target_os = "macos")]
-                host::platform::hide_on_close(_window);
+                if close.request_close(id, cx) {
+                    #[cfg(target_os = "macos")]
+                    {
+                        zephium_host::extensions::extension_window(_window, false);
+                        host::platform::hide_on_close(_window);
+                    }
+                }
                 false
             });
             let bounds = cx
@@ -725,11 +727,15 @@ impl App {
             Event::Expire => {
                 self.shell.update(cx, |s, cx| s.expire_outside(cx));
                 self.host.borrow_mut().core.expire();
+                self.host.borrow_mut().rest_documents(false);
                 return;
             }
             Event::Pressure(level) => {
                 self.host.borrow_mut().save_positions();
                 self.host.borrow_mut().core.pressure(level);
+                if level != zephium_core::ports::engine::MemoryPressure::Normal {
+                    self.host.borrow_mut().rest_documents(true);
+                }
                 return;
             }
             Event::Downloads(_, update) => {

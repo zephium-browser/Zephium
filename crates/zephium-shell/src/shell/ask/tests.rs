@@ -50,6 +50,7 @@ fn a_refusal_never_grants_anything_and_every_question_says_who_asks() {
             "{question:?}"
         );
         let a = Asking {
+            pdf: None,
             remember: false,
             canvas_access: false,
             card: 1.into(),

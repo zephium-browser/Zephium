@@ -460,9 +460,12 @@ print, document Save As, sharing and unknown commands are removed. Built-in PDF
 Save, Save As, and Print controls remain hidden before the first load. WebView2 likewise exposes no event that can cancel page-initiated scripted
 printing. Zephium locks the page and `Window`-prototype print functions and wraps and
 locks both `Document.prototype.execCommand` and the document's own `execCommand` before
-any page-owned script. The wrapper coerces a command exactly once, rejects
-normalized `print`, and delegates other commands using that same primitive. A trusted
-chrome print command calls WebView2's native print API directly. This renderer-layer
+any page-owned script. The wrapper coerces a command exactly once and delegates
+other commands using that same primitive. In a regular foreground browser page,
+`print` raises a host confirmation on both systems. A page may request this same
+question directly. The request returns no approval to script. Only the person's
+Print button can request the system dialog, bound to that visible navigation.
+Privileged views keep scripted printing disabled. This renderer-layer
 guard is defense in depth, not a native denial guarantee; packaged hostile-page testing
 (including `window.print()` and `execCommand('print')`) and explicit acceptance or a
 future native broker remain stable-release gates.
@@ -473,6 +476,18 @@ action can bypass the DOM guard through the PDF viewer. Until Zephium can disabl
 broker the built-in viewer with a supported native API, packaged malicious-PDF testing
 and an explicit risk decision are separate Windows stable-release gates. Zephium does
 not claim that the current source tree denies this path.
+
+**Local PDF pages.** A profile stores a local reference separately from the page
+address. A fresh ephemeral view reads an already open file through a per-view
+scheme handler on macOS or a controller-specific resource response on Windows.
+A URL alone grants no file access. Neither adapter mounts a directory. Both
+disable page JavaScript. This setting gives no assurance about actions internal
+to the native PDF viewer. Links reported as user clicks can open ordinary web
+pages. Native PDF scripts, attachments, form submission and launch actions need
+packaged tests on both platforms. A local copy contains the original file.
+A focused viewer records only an edit revision for typing, paste or cut.
+Leaving asks about that revision. Mouse-only changes can go undetected.
+A saved copy preserves the source quarantine attribute or zone stream.
 
 **Human native new tabs.** On macOS and Windows, native user-initiated links,
 modifier clicks and script-created windows use the original native opener and

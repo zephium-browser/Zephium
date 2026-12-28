@@ -17,6 +17,7 @@ mod answers;
 mod bar;
 mod blank;
 mod devices;
+mod documents;
 mod evening;
 mod extensions;
 mod field;
@@ -34,6 +35,7 @@ type Play = fn(&mut Shots) -> anyhow::Result<()>;
 const SCENES: &[(&str, Play)] = &[
     ("start", |s| s.take("")),
     ("bar", bar::scenes),
+    ("documents", documents::scenes),
     ("links-signs-one", |s| devices::capture(s, 1)),
     ("links-signs-two", |s| devices::capture(s, 2)),
     ("links-signs-five", |s| devices::capture(s, 5)),

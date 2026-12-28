@@ -18,6 +18,7 @@ impl Shell {
                 && Arc::ptr_eq(&o.cards, &view.cards)
                 && Arc::ptr_eq(&o.outline, &view.outline)
                 && Arc::ptr_eq(&o.app_pages, &view.app_pages)
+                && Arc::ptr_eq(&o.documents, &view.documents)
                 && Arc::ptr_eq(&o.files, &view.files)
                 && Arc::ptr_eq(&o.pins, &view.pins)
                 && Arc::ptr_eq(&o.pieces, &view.pieces)
@@ -68,6 +69,7 @@ impl Shell {
         let details = |id: &CardId| {
             old.is_some_and(|old| {
                 old.pins.get(id) != view.pins.get(id)
+                    || old.documents.get(id) != view.documents.get(id)
                     || old.files.get(id) != view.files.get(id)
                     || old.pieces.get(id) != view.pieces.get(id)
             })
@@ -80,8 +82,9 @@ impl Shell {
                 continue;
             }
             shapes |= previous.is_none_or(|p| p.group != c.group || p.title != c.title);
-            if old.and_then(|v| v.pieces.get(&c.id)).map(|p| p.picture)
-                != view.pieces.get(&c.id).map(|p| p.picture)
+            if old.is_some_and(|o| o.documents.get(&c.id) != view.documents.get(&c.id))
+                || old.and_then(|v| v.pieces.get(&c.id)).map(|p| p.picture)
+                    != view.pieces.get(&c.id).map(|p| p.picture)
             {
                 board.media.forget(c.id, cx);
             }
@@ -128,6 +131,8 @@ impl Shell {
             board.faces.insert(
                 c.id,
                 Face {
+                    pdf: view.documents.contains_key(&c.id)
+                        || url.as_deref().is_some_and(zephium_host::documents::web_pdf),
                     title,
                     kind,
                     body,
@@ -323,7 +328,37 @@ impl Shell {
 
     /// A page that comes back shows what was seen of it last, until it has
     /// drawn itself.
-    fn remember_page(&mut self, id: CardId, cx: &mut Context<Self>) {
+    fn remember_page(&mut self, id: CardId, side: u32, cx: &mut Context<Self>) {
+        if let Some(source) = self.store.state.canvas.documents.get(&id).cloned() {
+            if !self.board.borrow().media.needs_picture(id, side) {
+                return;
+            }
+
+            let limit = self.read_limit.clone();
+            let expected = source.clone();
+            let read = cx.background_executor().spawn(async move {
+                let _permit = limit.acquire().await.ok()?;
+                zephium_host::documents::cover(source, side)
+                    .map(|image| media::sized(image, media::PREVIEW))
+            });
+            self.reads.insert(
+                id,
+                cx.spawn(async move |this, cx| {
+                    let picture = read.await;
+                    let _ = this.update(cx, |s, cx| {
+                        s.reads.remove(&id);
+                        if let Some(picture) = picture
+                            && s.store.state.canvas.documents.get(&id) == Some(&expected)
+                        {
+                            s.board.borrow_mut().media.card_ready(id, picture, side, cx);
+                            s.canvas.update(cx, |_, cx| cx.notify());
+                            cx.notify();
+                        }
+                    });
+                }),
+            );
+            return;
+        }
         if self.board.borrow().media.picture(id).is_some() {
             return;
         }
@@ -360,18 +395,27 @@ impl Shell {
         let Some(card) = self.card(id) else { return };
         let revision = card.changed;
         let mut side = media::PREVIEW;
-        let note = match card.kind {
-            CardKind::Note(n) => Some(n),
-            CardKind::Image(_) | CardKind::Piece(_) => {
-                side = self.picture_side(card, window, cx);
-                if !self.board.borrow().media.needs_picture(id, side) {
-                    return;
+        let note =
+            match card.kind {
+                CardKind::Note(n) => Some(n),
+                CardKind::Image(_) | CardKind::Piece(_) => {
+                    side = self.picture_side(card, window, cx);
+                    if !self.board.borrow().media.needs_picture(id, side) {
+                        return;
+                    }
+                    None
                 }
-                None
-            }
-            CardKind::Page(_) => return self.remember_page(id, cx),
-            _ => return,
-        };
+                CardKind::Page(_) => {
+                    if self.local_pdf(id) {
+                        // The system sizes the long side. A portrait page needs
+                        // enough pixels on its short side to fill the card.
+                        side = (self.picture_side(card, window, cx) * 3 / 2)
+                            .min(if cfg!(windows) { 1024 } else { 1600 });
+                    }
+                    return self.remember_page(id, side, cx);
+                }
+                _ => return,
+            };
         let read = self.store.link.content(id);
         enum Loaded {
             Note(Arc<str>),

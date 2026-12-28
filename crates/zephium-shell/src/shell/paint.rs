@@ -134,6 +134,18 @@ pub fn cover(
     );
 }
 
+pub fn first_page(
+    window: &mut Window,
+    slot: Bounds<Pixels>,
+    radii: Corners<Pixels>,
+    image: Arc<RenderImage>,
+) {
+    let width = slot.size.width;
+    let height = width / crate::media::aspect(&image);
+    let bounds = Bounds::new(slot.origin, size(width, height));
+    let _ = window.paint_image(bounds.intersect(&slot), bounds, radii, image, 0, false);
+}
+
 /// Paints `image` whole inside `slot`, centred.
 pub fn contain(window: &mut Window, slot: Bounds<Pixels>, radius: Pixels, image: Arc<RenderImage>) {
     let aspect = crate::media::aspect(&image);

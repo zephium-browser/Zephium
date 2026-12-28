@@ -78,6 +78,10 @@ impl Shell {
                 let icon = board.icon(*id, face.site.as_deref());
                 let sign = self.card(*id).map_or(Sign::File, |c| card_sign(&c.kind));
                 let draw = |side, ink| match (&icon, &face.site) {
+                    _ if face.pdf => Glyph::new(Sign::Pdf)
+                        .size(side)
+                        .color(ink)
+                        .into_any_element(),
                     (Some(_), _) | (None, Some(_)) => Site {
                         name: face.site.clone().unwrap_or_default().into(),
                         mark: icon.clone(),

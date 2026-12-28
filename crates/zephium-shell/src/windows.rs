@@ -359,11 +359,17 @@ impl Desktop {
             host::platform::defer_quit(tx)?;
             let owner = desktop.clone();
             cx.spawn(async move |cx| {
-                if rx.recv().await.is_ok() {
+                while rx.recv().await.is_ok() {
+                    if !owner.confirm_pdfs(None, cx).await {
+                        host::platform::cancel_quit();
+                        continue;
+                    }
+                    zephium_host::cards::ViewConstruction::current().stop();
                     if let Some(closing) = cx.update(|cx| owner.quit(cx)) {
                         closing.exit().await;
                     }
                     host::platform::finish_quit(cx);
+                    break;
                 }
             })
             .detach();
@@ -373,9 +379,10 @@ impl Desktop {
             let Some(front) = cx.active_window() else {
                 return;
             };
-            owner.request_close(front, cx);
-            #[cfg(target_os = "macos")]
-            let _ = front.update(cx, |_, window, _| host::platform::hide_on_close(window));
+            if owner.request_close(front, cx) {
+                #[cfg(target_os = "macos")]
+                let _ = front.update(cx, |_, window, _| host::platform::hide_on_close(window));
+            }
         });
         #[cfg(windows)]
         desktop.install_quit(
@@ -1087,12 +1094,100 @@ impl Desktop {
         });
     }
 
-    pub(super) fn request_close(&self, id: AnyWindowHandle, cx: &mut gpui::App) {
+    fn pdf_edits(
+        &self,
+        only: Option<AnyWindowHandle>,
+        cx: &gpui::App,
+    ) -> Vec<(Link, zephium_core::ids::CardId, u64)> {
+        if !zephium_host::documents::PdfInput::any_edited() {
+            return vec![];
+        }
+        let state = self.0.borrow();
+        let Some(session) = state.session.as_ref() else {
+            return vec![];
+        };
+        let mut edits = vec![];
+        for link in session
+            .windows
+            .iter()
+            .rev()
+            .filter(|l| only.is_none_or(|id| l.handle == id))
+        {
+            if let Ok(pages) = link
+                .app
+                .read_with(cx, |app, cx| app.shell.read(cx).edited_pdfs())
+            {
+                edits.extend(
+                    pages
+                        .into_iter()
+                        .map(|(card, rev)| (link.clone(), card, rev)),
+                );
+            }
+        }
+        edits
+    }
+
+    async fn confirm_pdfs(&self, only: Option<AnyWindowHandle>, cx: &mut AsyncApp) -> bool {
+        let edits = cx.update(|cx| self.pdf_edits(only, cx));
+        if edits.is_empty() {
+            return true;
+        }
+        for (link, id, rev) in &edits {
+            let Ok(Some(choice)) = link.handle.update(cx, |_, w, cx| {
+                front(w, cx);
+                link.app
+                    .update(cx, |app, cx| {
+                        app.shell.update(cx, |s, cx| s.ask_pdf(*id, *rev, w, cx))
+                    })
+                    .ok()
+                    .flatten()
+            }) else {
+                return false;
+            };
+            if choice.await != Ok(true) {
+                return false;
+            }
+        }
+        cx.update(|cx| {
+            self.pdf_edits(only, cx)
+                .iter()
+                .all(|(_, _, r)| edits.iter().any(|(_, _, old)| r == old))
+        })
+    }
+
+    pub(super) fn request_close(&self, id: AnyWindowHandle, cx: &mut gpui::App) -> bool {
         #[cfg(windows)]
         if self.0.borrow().shutdown.is_some() || self.leave_question(Some(id), cx) {
-            return;
+            return false;
         }
-        self.close(id, cx);
+        let owner = self.clone();
+        let ask = !self.pdf_edits(Some(id), cx).is_empty();
+        #[cfg(windows)]
+        let ask = ask
+            && self
+                .0
+                .borrow()
+                .session
+                .as_ref()
+                .is_some_and(|session| session.windows.len() > 1);
+        if !ask {
+            self.close(id, cx);
+            return true;
+        }
+        // Release the native close callback before opening the edited page.
+        cx.spawn(async move |cx| {
+            if !owner.confirm_pdfs(Some(id), cx).await {
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            let _ = id.update(cx, |_, window, _| {
+                zephium_host::extensions::extension_window(window, false);
+                host::platform::hide_on_close(window);
+            });
+            cx.update(|cx| owner.close(id, cx));
+        })
+        .detach();
+        false
     }
 
     fn close(&self, id: AnyWindowHandle, cx: &mut gpui::App) {
@@ -1231,8 +1326,21 @@ impl Desktop {
         hide: impl Fn(AnyWindowHandle, &mut AsyncApp) + Clone + 'static,
     ) {
         let owner = self.clone();
+        let confirmed = Rc::new(std::cell::Cell::new(false));
         cx.on_action(move |_: &zephium_shell::actions::Quit, cx| {
             if owner.0.borrow().shutdown.is_some() || blocked(&owner, cx) {
+                return;
+            }
+            if !confirmed.replace(false) && !owner.pdf_edits(None, cx).is_empty() {
+                let confirmed = confirmed.clone();
+                let owner = owner.clone();
+                cx.spawn(async move |cx| {
+                    if owner.confirm_pdfs(None, cx).await {
+                        confirmed.set(true);
+                        cx.update(zephium_shell::request_quit);
+                    }
+                })
+                .detach();
                 return;
             }
             let (deadline, _) = owner.begin_shutdown();

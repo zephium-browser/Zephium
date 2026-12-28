@@ -224,6 +224,13 @@ impl Shell {
         let mut probe = None;
         let halt = if let Some(halt) = certificate {
             halt
+        } else if self.local_pdf(id) && page.failed {
+            self.document_halt(
+                id,
+                page.document_error
+                    .unwrap_or(zephium_host::documents::Problem::Invalid),
+                cx,
+            )
         } else if let Some(halt) = self.own_page_waits(id, &address, cx) {
             halt
         } else if let Some(site) = self.paused_site(&address) {

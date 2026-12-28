@@ -3307,3 +3307,73 @@ fn one_step_is_read_with_full_hands() -> anyhow::Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn documents_dropped_on_the_board_keep_their_center_and_private_binding_on_quit(
+) -> anyhow::Result<()> {
+    run(|b| {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("Empty.pdf");
+        std::fs::write(&path, [])?;
+        let center = Point::new(-437., 216.);
+        b.update(|s, w, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            s.drop_files_at(vec![path.clone()], center, w, cx);
+        })?;
+        b.settle(
+            |_| true,
+            |s| s.open_page_id().is_some() && s.waiting_edits.borrow().is_empty(),
+        )?;
+        let (id, saving) = b.update(|s, _, cx| {
+            let id = s.open_page_id().unwrap();
+            let bounds = s.card(id).unwrap().bounds;
+            assert_eq!(bounds.x + i32::from(bounds.width) / 2, center.x as i32);
+            assert_eq!(bounds.y + i32::from(bounds.height) / 2, center.y as i32);
+            (id, s.seal_pages(cx))
+        })?;
+        tokio::runtime::Handle::current().block_on(saving).unwrap();
+        let frame = b.read(|s| s.store.link.latest());
+        #[cfg(unix)]
+        let path = path.canonicalize()?;
+        assert_eq!(frame.canvas.documents[&id].path, path);
+        assert!(frame.canvas.bindings.anonymous.contains(&id));
+        assert_eq!(frame.canvas.addresses[&id], "about:blank");
+        Ok(())
+    })
+}
+
+#[test]
+fn documents_keep_input_on_return_escape_and_stale_answers() -> anyhow::Result<()> {
+    run(|b| {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("Form.pdf");
+        std::fs::write(&path, b"%PDF-")?;
+        b.update(|s, _, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            s.open_document(path, (0, 0));
+        })?;
+        b.settle(
+            |_| true,
+            |s| s.open_page_id().is_some() && s.waiting_edits.borrow().is_empty(),
+        )?;
+        b.update(|s, w, cx| {
+            let id = s.open_page_id().unwrap();
+            assert!(!s.warn_pdf_close(&[id], w, cx));
+            let mut first = s.ask_pdf(id, 1, w, cx).unwrap();
+            let token = s.asking[0].id;
+            assert!(s.accept_question(cx));
+            assert_eq!(first.try_recv(), Ok(false));
+            let mut next = s.ask_pdf(id, 2, w, cx).unwrap();
+            s.answer_at(id, token, ask::Answer::Proceed, cx);
+            assert!(matches!(
+                next.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ));
+            assert!(s.dismiss_question(cx));
+            assert_eq!(next.try_recv(), Ok(false));
+            let mut last = s.ask_pdf(id, 3, w, cx).unwrap();
+            s.answer(ask::Answer::Proceed, cx);
+            assert_eq!(last.try_recv(), Ok(true));
+        })
+    })
+}

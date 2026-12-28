@@ -265,6 +265,14 @@ fn name(
     match icon {
         // What lies over the card turns in its place.
         _ if loads => {}
+        _ if face.pdf => Sign::Pdf.paint(
+            x,
+            middle,
+            side,
+            look.ink.secondary.opacity(seen),
+            window,
+            cx,
+        ),
         Some(icon) => site_mark(icon, place, window),
         None => {
             let ink = look.ink.secondary.opacity(seen);
@@ -303,6 +311,7 @@ fn name(
 /// A page of which there is no picture yet: its site's icon on the site's
 /// colour, or the first letter of the site.
 pub(super) struct Unseen {
+    pdf: bool,
     icon: Option<Arc<RenderImage>>,
     colour: Option<Hsla>,
     letter: Option<SharedString>,
@@ -313,6 +322,7 @@ impl Unseen {
         let icon = board.icon(id, face.site.as_deref());
         let first = |site: &String| site.chars().find(|c| c.is_alphanumeric());
         Self {
+            pdf: face.pdf,
             colour: icon.as_ref().and_then(|icon| board.icons.colour(icon)),
             letter: (face.site.as_ref().and_then(first))
                 .map(|c| c.to_uppercase().to_string().into()),
@@ -337,6 +347,16 @@ impl Unseen {
         window.paint_quad(fill(at, ground).corner_radii(corner));
         let side = (size::control_l() * near).clamp(space::s12(), size::control_l());
         let place = Bounds::new(at.center() - point(side / 2., side / 2.), area(side, side));
+        if self.pdf {
+            return Sign::Pdf.paint(
+                place.left(),
+                place.center().y,
+                side,
+                look.ink.tertiary,
+                window,
+                cx,
+            );
+        }
         if let Some(icon) = self.icon {
             return site_mark(icon, place, window);
         }
@@ -505,6 +525,9 @@ pub(super) fn paint_card(
                 }
             } else {
                 match board.media.picture(id) {
+                    Some(shown) if face.pdf => {
+                        paint::first_page(window, plan.pane, Corners::all(corner), shown)
+                    }
                     Some(shown) => paint::cover(window, plan.pane, Corners::all(corner), shown),
                     None => {
                         let unseen = Unseen::of(board, id, face);

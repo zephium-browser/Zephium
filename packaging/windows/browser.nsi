@@ -222,6 +222,7 @@ Section "Zephium"
   WriteRegStr HKCU "${CLIENT}\Capabilities" "ApplicationIcon" '"$INSTDIR\${EXE}",0'
   WriteRegStr HKCU "${CLIENT}\Capabilities\URLAssociations" "http" "ZephiumURL"
   WriteRegStr HKCU "${CLIENT}\Capabilities\URLAssociations" "https" "ZephiumURL"
+  WriteRegStr HKCU "${CLIENT}\Capabilities\FileAssociations" ".pdf" "ZephiumURL"
   WriteRegStr HKCU "${CLIENT}\Capabilities\FileAssociations" ".html" "ZephiumURL"
   WriteRegStr HKCU "${CLIENT}\Capabilities\FileAssociations" ".htm" "ZephiumURL"
   WriteRegStr HKCU "Software\RegisteredApplications" "${PRODUCTNAME}" "${CLIENT}\Capabilities"

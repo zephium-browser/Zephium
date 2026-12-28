@@ -408,6 +408,12 @@ AGENT = ("agent refused", "agent allowed", "agent paused", "agent replay", "budg
          "asked again for the new budget", "agent page runs on Today", "agent page released on Today")
 # What each part has to have done when it is walked alone.
 PARTS = {
+    "documents": (
+        "small first page", "large first page", "large memory", "count", "next match",
+        "zoom", "ordinary link", "only deliberate link", "rested", "returned",
+        "changed on reload", "copy", "closed without question", "question after typing",
+        "scan", "broken", "locked", "disguised file", "wrong ending", "written document stays awake", "restart first page", "restart zoom",
+    ),
     "talk": (
         "camera ready", "open page", "margin opened", "local questions", "composer retained focus",
         "answer streaming", "page answer", "passage lit", "passage clicked", "passage scrolled",
@@ -601,6 +607,8 @@ def report(out, log, status, samples, windows, *, camera=True):
     else:
         required = required_steps(only)
     pictures_of = {
+        "documents": [f"documents-{stage}-{theme}" for stage in ("card", "after-typing", "restart")
+                      for theme in ("light", "dark")],
         "migration": [f"migration-{stage}-{theme}" for stage in ("retry", "imported")
                       for theme in ("light", "dark")],
         "voice": [f"voice-{scene}-light" for scene in ("listening", "words", "device", "settings", "asked")],
@@ -665,6 +673,8 @@ def report(out, log, status, samples, windows, *, camera=True):
                   "Shell RSS " + ", ".join(f"{s}s {samples[s]:.1f} MiB" if s in samples else f"{s}s missing" for s in (5, 60))
                   + (f", at rest after the agent {samples['rest']:.1f} MiB" if "rest" in samples else ""),
                   f"Address to presented page {elapsed}",
+                  *(line for line in log.splitlines() if only == "documents" and
+                    re.fullmatch(r"PDF (small|large) [0-9]+ ms|PDF (page|shell) [0-9.]+ MiB", line)),
                   *searches,
                   *(f"Agent {run}: " + ", ".join(times) for run, times in steps.items()),
                   "## Review" if camera else ""])
@@ -701,6 +711,8 @@ def main():
         rows = cases.read_text(encoding="utf-8").splitlines()[27:]
         os.environ["ZEPHIUM_CHECK_SEARCHES"] = "|".join(row.split("\t")[0] for row in rows)
         return run(binary, out)
+    if only == "documents":
+        return documents(binary, out)
     if only == "windows":
         passes, failures = check_windows.verdict(check_windows.run(binary, out, Site))
         print(out, f"{len(passes)} passed", *(f"\n- {name}" for name in failures))
@@ -733,6 +745,41 @@ def main():
             failed |= walked(binary, out / walk.name, sorted(map(str, walk.glob("*.txt"))))
         return failed
     return run(binary, out, windows=only is None)
+
+
+def documents(binary, out):
+    import runpy
+    from check_documents import Documents
+    walk = Documents(memory)
+    class DocumentSite(Site):
+        def do_GET(self):
+            if self.path == "/forbidden":
+                walk.submitted = True
+                return self.html(b"")
+            return super().do_GET()
+
+        def do_POST(self):
+            walk.submitted = True
+            return self.html(b"")
+
+    with tempfile.TemporaryDirectory(prefix="pdf-", dir="/private/tmp" if sys.platform == "darwin" else None) as temp:
+        folder = Path(temp).resolve()
+        token = secrets.token_hex(16)
+        (folder / f"zephium-check-{token}").mkdir(mode=0o700)
+        with environment(out, site_type=DocumentSite) as env:
+            env.update(ZEPHIUM_BUNDLE_CHECK=token, TMPDIR=f"{folder}/", TMP=temp, TEMP=temp)
+            cases = folder / "cases"
+            cases.mkdir()
+            runpy.run_path(str(ROOT / "scripts/document-fixtures.py"))["fixtures"](
+                cases, int(env["ZEPHIUM_CHECK_PORT"]))
+            for stage in ("first", "restart"):
+                env["ZEPHIUM_DOCUMENT_STAGE"] = stage
+                run(binary, out, env=env, document_run=walk)
+                if walk.status:
+                    break
+    if walk.submitted:
+        walk.log.append("FAIL form submitted\n")
+    return report(out, "".join(walk.log), walk.status, {}, None)
 
 
 def walked(binary, out, walks):
@@ -820,7 +867,7 @@ def environment(out, *, camera=True, quit_kind=None, site_type=Site):
             other.shutdown()
 
 
-def run(binary, out, sample=None, windows=False, *, camera=True, env=None):
+def run(binary, out, sample=None, windows=False, *, document_run=None, camera=True, env=None):
     if os.getenv("ZEPHIUM_CHECK_ONLY") == "quit":
         kind = os.getenv("ZEPHIUM_QUIT_WITH", "nothing")
         if kind not in check_quit.KINDS:
@@ -849,6 +896,8 @@ def run(binary, out, sample=None, windows=False, *, camera=True, env=None):
                     heard[0] = time.monotonic()
                     if len(log) < 4096:
                         line = cut(raw)
+                        if document_run is not None:
+                            document_run.observe(app, line)
                         log.append(line)
                         # What a failed step found instead, or where the app fell
                         # over. Only the place: the words can hold an address.
@@ -913,6 +962,9 @@ def run(binary, out, sample=None, windows=False, *, camera=True, env=None):
         failed = [line.strip() for line in log if re.fullmatch(r"FAIL [a-zA-Z0-9 -]{1,80}\n", line)]
         print(out, "missing pages", missing, *failed)
         return int(bool(missing or failed or app.returncode or "PASS journey complete\n" not in log))
+    if document_run is not None:
+        document_run.finish(app.returncode, log)
+        return
     walked = check_windows.run(binary, out, Site) if windows else None
     return report(out, "".join(log), app.returncode, samples, walked, camera=camera)
 

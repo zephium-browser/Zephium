@@ -301,6 +301,8 @@ impl Shell {
         self.download_call(id.to_string(), call, cx)
     }
     fn download_call(&mut self, id: String, call: DownloadCall, cx: &mut Context<Self>) {
+        let scope = self.store.scope().0;
+        let open = matches!(call, DownloadCall::Open { .. });
         if self.connected.replies.contains_key(&id) {
             return;
         }
@@ -325,6 +327,13 @@ impl Shell {
                         }
                         Err(_) if !id.is_empty() => {
                             s.notice("The download could not be changed", cx)
+                        }
+                        Ok(DownloadResponse::Located(path))
+                            if open
+                                && s.store.scope().0 == scope
+                                && zephium_host::documents::pdf(&path) =>
+                        {
+                            s.open_document(path, (0, 0))
                         }
                         Ok(value) => s.receive_downloads(&value, cx),
                         _ => {}

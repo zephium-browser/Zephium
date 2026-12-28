@@ -676,6 +676,7 @@ impl Shell {
                 if switched
                     || !state.bindings.pages.contains(id)
                     || old.bindings.anonymous.contains(id) != state.bindings.anonymous.contains(id)
+                    || old.documents.get(id) != state.documents.get(id)
                 {
                     if !switched {
                         self.board.borrow_mut().media.forget(*id, cx);
@@ -688,6 +689,7 @@ impl Shell {
         }
         if !Arc::ptr_eq(&old.bindings, &state.bindings)
             || !Arc::ptr_eq(&old.positions, &state.positions)
+            || !Arc::ptr_eq(&old.documents, &state.documents)
         {
             self.pages
                 .borrow_mut()

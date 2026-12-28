@@ -116,6 +116,7 @@ pub enum Kind {
 /// What a card shows, kept in step with the store by the shell.
 #[derive(Clone, Debug)]
 pub struct Face {
+    pub pdf: bool,
     pub kind: Kind,
     pub title: SharedString,
     pub site: Option<String>,
@@ -370,6 +371,11 @@ impl Cards for Painter {
                 corner: f32::from(plan.corner) * frame.opening,
             });
             return Some(slot);
+        }
+        // An unopened document always shows its first page. A live viewer
+        // would cover it and retain a native process just for a thumbnail.
+        if face.pdf {
+            return None;
         }
         let state = board.runs.get(&id).map(|(state, _)| run_state(*state));
         let least = match state {

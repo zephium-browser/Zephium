@@ -209,7 +209,7 @@ fn two_sizes(bytes: &[u8], side: u32, least: u32) -> Option<Snapshot> {
     Some(sized(pixels(bytes, side)?, least))
 }
 
-fn sized(image: RgbaImage, least: u32) -> Snapshot {
+pub(crate) fn sized(image: RgbaImage, least: u32) -> Snapshot {
     let side = image.width().max(image.height());
     if side <= least {
         return Snapshot::small(image);

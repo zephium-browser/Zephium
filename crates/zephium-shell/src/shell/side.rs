@@ -388,6 +388,7 @@ impl Shell {
         // itself again.
         let lead = match run.filter(|run| *run != RunState::Done) {
             Some(run) => creature::leads(run),
+            None if face.is_some_and(|f| f.pdf) => Lead::Sign(Sign::Pdf),
             None => board
                 .icon(id, site.as_deref())
                 .map_or(Lead::Sign(card_sign(&card.kind)), Lead::Picture),
@@ -651,6 +652,18 @@ impl Shell {
             .focus(&self.side.focus);
         div()
             .size_full()
+            .on_drop(cx.listener(|s, paths: &gpui::ExternalPaths, window, cx| {
+                // The list overlays the canvas. A session behind it is not the recipient.
+                let at = s.drop_world(window.mouse_position(), cx);
+                let files = paths
+                    .paths()
+                    .iter()
+                    .take(16)
+                    .filter(|path| zephium_host::documents::pdf(path))
+                    .cloned()
+                    .collect();
+                s.drop_files_at(files, at, window, cx);
+            }))
             .child(self.track_pointer(cx))
             .child(sidebar)
             .into_any_element()
