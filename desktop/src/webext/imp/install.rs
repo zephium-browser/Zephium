@@ -300,6 +300,7 @@ pub(super) fn stage(
             access,
             sideloaded: from_file,
             pinned: existing.is_some_and(|entry| entry.pinned),
+            user_scripts_enabled: existing.is_some_and(|entry| entry.user_scripts_enabled),
         };
         #[cfg(target_os = "windows")]
         zephium_webext::windows::path_budget(
@@ -429,6 +430,7 @@ pub(in crate::webext) fn confirm(
     if let Some(current) = registry.extensions.iter().find(|entry| entry.id == id) {
         pending.entry.access = current.access.clone();
         pending.entry.enabled = current.enabled;
+        pending.entry.user_scripts_enabled = current.user_scripts_enabled;
     }
     let packages = extensions.packages(&id);
     if let Err(error) = publish(&packages, &pending) {

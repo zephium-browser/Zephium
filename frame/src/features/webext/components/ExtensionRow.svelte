@@ -1,6 +1,7 @@
 <script lang="ts">
   import { MoreHorizontalIcon, PuzzleIcon } from "@hugeicons/core-free-icons";
   import type { WebExtensionView } from "$shared/ipc/bindings";
+  import { commands } from "$shared/ipc/bindings";
   import { IS_WINDOWS } from "$shared/platform";
   import { webext } from "$domain/webext";
   import Button from "$shared/ui/Button";
@@ -14,6 +15,17 @@
   let { extension }: { extension: WebExtensionView } = $props();
   let removing = $state(false);
   let editingSites = $state(false);
+  let restarting = $state(false);
+  let restartFailed = $state(false);
+
+  // A restart that starts ends this window; one that does not says so.
+  async function restart() {
+    restarting = true;
+    restartFailed = false;
+    const started = await commands.appRelaunch().catch(() => false);
+    restarting = false;
+    restartFailed = !started;
+  }
 
   let access = $derived(
     extension.access === "click"
@@ -139,6 +151,30 @@
     </Menu>
   </div>
 
+  {#if extension.can_allow_user_scripts}
+    <div class="user-scripts">
+      <Switch
+        label={m.webext_user_scripts()}
+        description={m.webext_user_scripts_help()}
+        checked={extension.user_scripts_enabled}
+        onchange={(on) => void webext.setUserScripts(extension.id, on)}
+      />
+      {#if extension.user_scripts_restart_required}
+        <div class="status-line" data-tone="warning">
+          <span class="status">{m.webext_user_scripts_restart()}</span>
+          <button type="button" class="inline" disabled={restarting} onclick={restart}
+            >{m.navigation_error_restart()}</button
+          >
+        </div>
+        {#if restartFailed}
+          <div class="status-line" data-tone="danger">
+            <span class="status">{m.navigation_error_restart_failed()}</span>
+          </div>
+        {/if}
+      {/if}
+    </div>
+  {/if}
+
   {#if removing}
     <div
       class="confirm"
@@ -258,6 +294,19 @@
     text-decoration: underline;
     text-underline-offset: 2px;
     cursor: pointer;
+  }
+
+  .inline:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  /* Lines up with the name above: the row's padding, the icon and its gap. */
+  .user-scripts {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 0 12px 10px 52px;
   }
 
   .access {

@@ -17,6 +17,11 @@ Additional required access needs review. Native activation, disable, removal
 and update settlement remain separate from acquisition and durable state;
 unfinished cleanup must not be treated as released capacity.
 
+On Windows, an extension that declares the `userScripts` permission, such as
+Violentmonkey, runs its user scripts only when the user allows them on the
+extension's row and Zephium restarts. The switch is off by default and absent
+on macOS.
+
 See [architecture section 10](architecture.md#10-userscripts-and-extensions) for
 implementation ownership and the distinction between extensions and userscript
 probes, and the [user guide](extensions-user-guide.md) for management behavior.

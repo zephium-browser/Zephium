@@ -58,6 +58,13 @@ authentication callback URLs. Use disposable accounts for credential tests.
 8. Try the invalid-CSP fixture: native load should show **Couldn't start / Retry**,
    affecting only that install. Existing tabs/extensions must remain usable.
    A package rejected during preparation can instead stop at review.
+9. For an extension that declares `userScripts` (Violentmonkey 2.50.0 is MV3),
+   confirm its row has **Allow user scripts** off by default and an extension
+   that does not declare it has no switch. Turn it on: the row says a restart is
+   needed. Use its **Restart Zephium** button, then confirm the notice is gone
+   and a simple user script runs on a test page. Turn it off and confirm it
+   stops after a restart. Changing the switch does not enable it in the running
+   session.
 
 The keyed fixture at `crates/zephium-webext-windows/fixtures/storage` can be
 installed via **Install from file > Unpacked folder**. Save its value, switch
@@ -128,5 +135,7 @@ extension admission budget is a QA limit, not a WebView2 limit.
 Eight enabled extensions process-wide remains
 provisional. Dark Reader's per-site popup controls are not qualified. On-click
 access, runtime permission UI, native messaging/desktop companions and MV2 are
-unavailable or unqualified. Work remains separate. Fixture passes do not
-establish compatibility with every store extension.
+unavailable or unqualified. Extension user scripts are opt-in per extension and
+apply only after Zephium restarts; the profile preference is written at startup
+while no profile WebView2 browser process is running. Work remains separate.
+Fixture passes do not establish compatibility with every store extension.

@@ -28,6 +28,17 @@ disabling another extension; a restart requirement cannot be repaired by
 repeatedly retrying in the same session. Pending activation and cleanup can keep
 resources reserved, and limits differ between platforms.
 
+## User scripts on Windows
+
+Extensions such as Violentmonkey run their own scripts through the browser's
+`userScripts` permission. On Windows, an extension that declares that permission
+shows an **Allow user scripts** switch below its row in the extension manager.
+It is off until you turn it on. Turning it on or off saves your choice
+immediately, but the extension can use the permission only after Zephium
+restarts: until then the row shows a notice with a **Restart Zephium** button.
+Extensions that do not ask for user scripts have no such switch. On macOS, the
+`userScripts` permission remains unavailable.
+
 ## Native applications and limitations
 
 On macOS, connecting an extension to a native application requires its

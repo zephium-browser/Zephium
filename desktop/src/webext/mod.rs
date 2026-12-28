@@ -110,6 +110,10 @@ struct Entry {
     /// Its button sits in the address field rather than in the tray.
     #[serde(default)]
     pinned: bool,
+    /// The user allowed this extension to run user scripts. Applied to the
+    /// Windows profile preferences when the browser next starts.
+    #[serde(default)]
+    user_scripts_enabled: bool,
 }
 
 #[derive(Clone, Debug, Serialize, specta::Type)]
@@ -153,6 +157,13 @@ pub(crate) struct WebExtensionView {
     held_update: Option<String>,
     sideloaded: bool,
     pinned: bool,
+    /// Whether this platform and manifest can run user scripts for it.
+    can_allow_user_scripts: bool,
+    /// Whether the user allowed user scripts for this extension.
+    user_scripts_enabled: bool,
+    /// Whether the stored permission differs from that choice and needs a
+    /// browser restart to apply.
+    user_scripts_restart_required: bool,
 }
 
 impl WebExtensions {
@@ -175,6 +186,11 @@ impl WebExtensions {
     pub(crate) fn restore(&self, shell: &Handle) {
         if let Some(data_dir) = self.root.parent() {
             remove_previous_repository(data_dir);
+            // Before the content engine creates any profile environment: the
+            // Secure Preferences can only be amended while its browser
+            // process is not running.
+            #[cfg(target_os = "windows")]
+            imp::sync_user_scripts(data_dir, &self.root);
         }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
@@ -529,6 +545,32 @@ pub(crate) async fn web_extension_set_pinned(
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (shell, extensions, id, pinned);
+        Err(UNAVAILABLE.into())
+    }
+}
+
+/// Allows or disallows user scripts for an extension that declares them.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn web_extension_set_user_scripts(
+    caller: WebviewWindow,
+    shell: State<'_, Handle>,
+    extensions: State<'_, WebExtensions>,
+    id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    if !authorize(
+        &caller,
+        CallerPolicy::Main,
+        "web_extension_set_user_scripts",
+    ) {
+        return Err(UNAVAILABLE.into());
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    return imp::set_user_scripts(&shell, &extensions, &id, enabled).await;
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (shell, extensions, id, enabled);
         Err(UNAVAILABLE.into())
     }
 }

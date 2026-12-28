@@ -120,7 +120,7 @@ passed live testing. The remaining work column is deliberately explicit.
 | Lifecycle | Content process-failure handling exists. Hidden tabs receive low-memory hints; sleeping tabs use `TrySuspend`/`Resume`. Native low/high-memory notifications drive the shared policy. Privileged recovery passed two real renderer crashes. | Longer sleep/wake and discarded-tab stress; launcher recovery acceptance. |
 | Certificates / runtime | Content certificate errors explicitly cancel. Actual WebView2 version, private mode and UDF identity are checked. Shipping arguments retain SmartScreen. Wry enables custom crash reporting to suppress automatic uploads. | Native failure-path checks and final security review. The owner-controlled vendor release blocker is unchanged. |
 | Permissions | Windows camera/microphone use WebView2's prompt; macOS has a browser-owned deferred broker. Other page permissions and client certificates are denied; HTTP sign-in on human tabs uses Zephium's own card, and is denied elsewhere. Privileged UI denies ambient capabilities. | Permission UX parity and supported capability decisions; no silent granting of currently denied capabilities. |
-| IPC / navigation | Chrome has a navigation lock and caller-scoped commands; content uses separate native views. Privileged subframes and external URI launches have native guards. External-app requests pass through browser approval before `ShellExecuteW`. Windows userscripts remain disabled pending CDP isolation proof. | Complete origin/source and navigation-race review across all bridges; userscript support is a deliberate parity gap. |
+| IPC / navigation | Chrome has a navigation lock and caller-scoped commands; content uses separate native views. Privileged subframes and external URI launches have native guards. External-app requests pass through browser approval before `ShellExecuteW`. Windows userscripts injected by Zephium remain disabled pending CDP isolation proof; installed extensions can run their own user scripts only when explicitly allowed per extension and applied at restart. | Complete origin/source and navigation-race review across all bridges; userscript support is a deliberate parity gap. |
 | Downloads | Windows uses private staging, handle/identity checks, Attachment Services, and verified Internet-zone `Zone.Identifier` metadata. | Real interrupted/resumed downloads, scanner rejection, filesystem and file-lock edge cases. |
 | Private data | Runtime generations and browser-process exit ownership govern UDF cleanup; deleting live locked WebView2 data is avoided. | Crash/relaunch residue checks and broader cookie-isolation qualification. |
 | Storage | Root composition still uses `app_data_dir` (Roaming on Windows). Native paths verify canonical identity before projecting Win32/short spelling. | Local AppData migration design; redirected/long-path and SQLite locking stress. |
@@ -554,7 +554,9 @@ The window wash is 28%, down from 68%; raised surfaces use 56%, while launcher
 contrast is retained. Windows 10's additional acrylic tint is also reduced.
 This remains Windows native acrylic, not an implementation of refractive glass.
 
-Caption travel is 32 DIP over 220 ms, with 44-by-26 DIP button targets. Page
+Caption travel is 32 DIP over 180 ms, with 44-by-26 DIP button targets. The top
+of a page asks for the caption after 180 ms of rest, the reveal edge after 110,
+and leaving either starts it away after 180. Page
 containers still move without resizing the WebView2 viewport. A press or native
 move loop holds the current position until release; dragging no longer retires
 the caption. Hover works on an inactive window without deliberately raising or

@@ -5,9 +5,11 @@ import "$styles/global.css";
 import type { WebExtensionView } from "$shared/ipc/bindings";
 import ExtensionRow from "../components/ExtensionRow.svelte";
 
+const relaunched = vi.hoisted(() => vi.fn(async () => true));
 const actions = vi.hoisted(() => ({
   setEnabled: vi.fn(async () => {}),
   setAccess: vi.fn(async () => {}),
+  setUserScripts: vi.fn(async () => {}),
   retry: vi.fn(async () => {}),
   reviewUpdate: vi.fn(async () => {}),
   openOptions: vi.fn(async () => {}),
@@ -20,9 +22,14 @@ const actions = vi.hoisted(() => ({
 }));
 
 vi.mock("$domain/webext", () => ({ webext: actions }));
+vi.mock("$shared/ipc/bindings", async () => {
+  const { mockBindings } = await import("$shared/testing/bindings");
+  return mockBindings({ appRelaunch: relaunched });
+});
 
 afterEach(() => {
   vi.clearAllMocks();
+  relaunched.mockResolvedValue(true);
   actions.requested = null;
 });
 
@@ -47,6 +54,9 @@ function extension(overrides: Partial<WebExtensionView> = {}): WebExtensionView 
     held_update: null,
     sideloaded: false,
     pinned: false,
+    can_allow_user_scripts: false,
+    user_scripts_enabled: false,
+    user_scripts_restart_required: false,
     ...overrides,
   };
 }
@@ -86,6 +96,56 @@ test("the switch turns the extension off", async () => {
   render(ExtensionRow, { extension: extension() });
   await userEvent.click(page.getByRole("switch", { name: "Turn Dark Reader on or off" }));
   expect(actions.setEnabled).toHaveBeenCalledWith("eimadpbcbfnmbkopoojfekhnkhdbieeh", false);
+});
+
+test("an extension that asks for user scripts has the switch, off by default", async () => {
+  render(ExtensionRow, {
+    extension: extension({ name: "Violentmonkey", can_allow_user_scripts: true }),
+  });
+  const toggle = page.getByRole("switch", { name: "Allow user scripts" });
+  await expect.element(toggle).not.toBeChecked();
+  await userEvent.click(toggle);
+  expect(actions.setUserScripts).toHaveBeenCalledExactlyOnceWith(
+    "eimadpbcbfnmbkopoojfekhnkhdbieeh",
+    true,
+  );
+  expect(actions.setEnabled).not.toHaveBeenCalled();
+});
+
+test("an extension that does not ask for user scripts has no switch for them", async () => {
+  render(ExtensionRow, { extension: extension() });
+  await expect.element(page.getByText("Version 4.9.130")).toBeVisible();
+  expect(page.getByRole("switch", { name: "Allow user scripts" }).query()).toBeNull();
+});
+
+test("a changed user-script choice asks for a restart and restarts the app", async () => {
+  render(ExtensionRow, {
+    extension: extension({
+      can_allow_user_scripts: true,
+      user_scripts_enabled: true,
+      user_scripts_restart_required: true,
+    }),
+  });
+  await expect.element(page.getByText("Restart Zephium to apply this change.")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Restart Zephium" }));
+  expect(relaunched).toHaveBeenCalledOnce();
+});
+
+test("a restart that does not start says so", async () => {
+  relaunched.mockResolvedValueOnce(false);
+  render(ExtensionRow, {
+    extension: extension({ can_allow_user_scripts: true, user_scripts_restart_required: true }),
+  });
+  await userEvent.click(page.getByRole("button", { name: "Restart Zephium" }));
+  await expect.element(page.getByText("Zephium couldn't restart. Try again.")).toBeVisible();
+});
+
+test("no restart notice appears while the choice matches what the browser has", async () => {
+  render(ExtensionRow, {
+    extension: extension({ can_allow_user_scripts: true, user_scripts_enabled: true }),
+  });
+  await expect.element(page.getByRole("switch", { name: "Allow user scripts" })).toBeChecked();
+  expect(page.getByText("Restart Zephium to apply this change.").query()).toBeNull();
 });
 
 test("removing asks first", async () => {
