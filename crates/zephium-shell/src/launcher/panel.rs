@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    point, px, size, AnyWindowHandle, App, AppContext as _, Bounds, DisplayId, Pixels,
+    point, px, size, AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, DisplayId, Pixels,
     Subscription, WeakEntity, Window, WindowBounds, WindowKind, WindowOptions,
 };
 use gpui_component::Root;
@@ -50,6 +50,18 @@ impl Panel {
         Self::with(around, computer, true)
     }
 
+    /// Puts any window on screen like that.
+    #[cfg(feature = "measure")]
+    pub fn lay_unseen(window: AnyWindowHandle, cx: &mut AsyncApp) {
+        let laid = window.update(cx, |_, window, _| {
+            float(window, true);
+            Laid::of(window)
+        });
+        if let Ok(laid) = laid {
+            laid.show(true, cx);
+        }
+    }
+
     fn with(around: Rc<dyn Around>, computer: Computer, unseen: bool) -> Self {
         Self(Rc::new(State {
             around,
@@ -83,6 +95,17 @@ impl Panel {
         }
     }
 
+    /// The names of what is found, for a run that tries it out.
+    #[cfg(feature = "measure")]
+    pub fn rows(&self, cx: &App) -> Vec<String> {
+        let shown = self.0.shown.borrow();
+        let launcher = shown.as_ref().and_then(|s| s.launcher.upgrade());
+        launcher.map_or_else(Vec::new, |launcher| {
+            let rows = launcher.read(cx).rows.iter();
+            rows.map(|row| row.name.clone()).collect()
+        })
+    }
+
     /// The window, while there is one.
     pub fn window(&self) -> Option<AnyWindowHandle> {
         self.0.shown.borrow().as_ref()?.window
@@ -92,7 +115,11 @@ impl Panel {
         let front = Front::now();
         let screen = front.screen().map(DisplayId::new);
         let this = self.clone();
-        let options = options(screen, cx);
+        let mut options = options(screen, cx);
+        if self.0.unseen {
+            // It is never the active one, and has to be as quick as if it were.
+            options.inactive_frame_interval = None;
+        }
         let opening = cx.open_window(options, move |window, cx| {
             let state = &this.0;
             let material = Material::install(window);
@@ -140,21 +167,27 @@ impl Panel {
         let this = self.clone();
         cx.spawn(async move |cx| {
             let window = opening.await;
-            cx.update(|cx| {
+            let laid = cx.update(|cx| {
                 let mut shown = this.0.shown.borrow_mut();
                 let Ok(window) = window else {
                     *shown = None;
-                    return;
+                    return None;
                 };
                 let wanted = shown.as_mut().map(|s| s.window = Some(window.into()));
                 drop(shown);
-                let unseen = this.0.unseen;
-                let _ = window.update(cx, |_, window, _| match wanted {
-                    Some(()) => show(window, unseen),
+                let laid = window.update(cx, |_, window, _| match wanted {
+                    Some(()) => Some(Laid::of(window)),
                     // The key was pressed again before it was there.
-                    None => window.remove_window(),
+                    None => {
+                        window.remove_window();
+                        None
+                    }
                 });
+                laid.ok().flatten()
             });
+            if let Some(laid) = laid {
+                laid.show(this.0.unseen, cx);
+            }
         })
         .detach();
     }
@@ -192,7 +225,7 @@ fn options(screen: Option<DisplayId>, cx: &App) -> WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
         kind: WindowKind::PopUp,
-        // On a Mac it comes when it is drawn, see [`show`].
+        // On a Mac it comes when it is drawn, see [`Laid`].
         show: cfg!(not(target_os = "macos")),
         focus: cfg!(not(target_os = "macos")),
         is_movable: false,
@@ -248,17 +281,6 @@ fn float(window: &Window, unseen: bool) {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn show(window: &mut Window, unseen: bool) {
-    if let Some(native) = native(window) {
-        if unseen {
-            native.orderFrontRegardless();
-        } else {
-            native.makeKeyAndOrderFront(None);
-        }
-    }
-}
-
 #[cfg(target_os = "windows")]
 fn float(window: &Window, _: bool) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -269,10 +291,48 @@ fn float(window: &Window, _: bool) {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn show(window: &mut Window, unseen: bool) {
-    if !unseen {
-        window.activate_window();
+/// A window that is drawn and not on screen yet. It is put there while
+/// nothing of the app is held, so the system can ask for its first picture in
+/// the same moment and never shows an empty panel.
+struct Laid {
+    #[cfg(target_os = "macos")]
+    window: Option<objc2::rc::Retained<objc2_app_kit::NSWindow>>,
+    #[cfg(target_os = "windows")]
+    window: AnyWindowHandle,
+}
+
+impl Laid {
+    fn of(window: &Window) -> Self {
+        Self {
+            #[cfg(target_os = "macos")]
+            window: native(window),
+            #[cfg(target_os = "windows")]
+            window: window.window_handle(),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn show(self, unseen: bool, _: &mut AsyncApp) {
+        let Some(window) = self.window else { return };
+        if let Some(content) = window.contentView() {
+            for view in content.subviews() {
+                view.setNeedsDisplay(true);
+            }
+        }
+        if unseen {
+            window.orderFrontRegardless();
+        } else {
+            window.makeKeyAndOrderFront(None);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn show(self, unseen: bool, cx: &mut AsyncApp) {
+        if !unseen {
+            let _ = self
+                .window
+                .update(cx, |_, window, _| window.activate_window());
+        }
     }
 }
 

@@ -126,11 +126,13 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let measuring = cfg!(feature = "measure") && flags().any(|a| a == "--measure");
+    let unseen = windows::walking();
     let background = measuring && flags().any(|a| a == "--measure-background");
     let temporary = checking
         || measuring
-        || flags()
-            .any(|arg| arg == "--temporary" || (cfg!(debug_assertions) && arg == "--agent-replay"));
+        || flags().any(|arg| {
+            arg == "--temporary" || unseen || (cfg!(debug_assertions) && arg == "--agent-replay")
+        });
     let Some(Instance {
         profile: dir,
         temp,
@@ -267,7 +269,7 @@ fn main() -> Result<()> {
                 initial.await.unwrap_or_default()
             };
             let options = cx.update(|cx| {
-                let mut options = windows::options(frame.as_ref(), None, &[], probe, cx);
+                let mut options = windows::options(frame.as_ref(), None, &[], probe || unseen, cx);
                 options.focus &= !background;
                 options
             });
@@ -290,7 +292,11 @@ fn main() -> Result<()> {
                 eprintln!("Cannot open the window");
                 std::process::exit(1)
             };
-            if !probe && !background {
+            #[cfg(feature = "measure")]
+            if unseen {
+                zephium_shell::launcher::Panel::lay_unseen(handle.into(), cx);
+            }
+            if !probe && !background && !unseen {
                 cx.update(|cx| cx.activate(true));
                 #[cfg(windows)]
                 let _ = handle.update(cx, |_, window, _| window.activate_window());

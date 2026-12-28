@@ -270,4 +270,38 @@ mod tests {
         assert!(writer.finish().await);
         assert!(profile.close().await);
     }
+    /// `cargo test --profile app -p zephium-host --lib cost_of_reading -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "measures"]
+    async fn cost_of_reading() {
+        use crate::contract::{Ask, Outcome, Window};
+        let (dir, temp) = crate::ProfileDirectory::throwaway().unwrap();
+        let root = temp.path().to_owned();
+        drop(dir);
+        let profile = crate::cards::Profile::prepare(crate::ProfileDirectory::open(root).unwrap())
+            .await
+            .unwrap();
+        let visits = (0..VISITS as i64).map(|i| zephium_core::ports::store::ImportedVisit {
+            url: format!("https://site-{}.example/pages/{i}", i % 811),
+            title: format!("Page {i} about walks, murals and trains"),
+            visited_at: 100 + i,
+        });
+        let visits: Vec<_> = visits.collect();
+        for part in visits.chunks(1000) {
+            let store = profile.fixture_store();
+            store.import_history(profile.id(), part.to_vec()).unwrap();
+        }
+        let (window, writer) = Window::connect(&profile).await.unwrap();
+        let scope = window.latest().canvas.scope;
+        for _ in 0..5 {
+            let began = std::time::Instant::now();
+            let asked = window.ask(Ask::Memory(MemoryAsk::Read(scope)));
+            assert!(matches!(asked.settled.await.unwrap(), Outcome::Done(_)));
+            println!("read everything again in {:?}", began.elapsed());
+        }
+        println!("{} pages", profile.memory.latest().value.pages.len());
+        drop(window);
+        assert!(writer.finish().await);
+        assert!(profile.close().await);
+    }
 }

@@ -4,10 +4,10 @@
 use std::sync::Arc;
 
 use gpui::{AppContext as _, Context, RenderImage, SharedString, Task, Window};
-use tokio::sync::oneshot;
 use zephium_core::notes::{NoteCall, NoteResponse};
 use zephium_find::words::Reader;
 use zephium_find::{Found, Named, Thing, What};
+use zephium_host::contract::Outcome;
 use zephium_host::product::Book;
 use zephium_ui::parts::Lead;
 
@@ -159,7 +159,8 @@ impl Shell {
             Deed::Note(words) => {
                 let kept = self.store.link.book(Book::Call(NoteCall::Create {
                     request_id: ResourceId::generate().to_string(),
-                    markdown: words,
+                    // A note is found by its first heading.
+                    markdown: format!("# {words}\n"),
                 }));
                 return Some(cx.background_spawn(async move {
                     matches!(kept.await, Ok(NoteResponse::Applied { .. }))
@@ -199,7 +200,7 @@ impl Shell {
         None
     }
 
-    fn over_task(&mut self, words: &str, cx: &mut Context<Self>) -> Task<bool> {
+    fn over_task(&self, words: &str, cx: &Context<Self>) -> Task<bool> {
         let written = super::places::words::read(words, self.today());
         if written.title.is_empty() || written.labels.len() > 32 {
             return Task::ready(false);
@@ -208,11 +209,9 @@ impl Shell {
         self.over_kept(Ask::Edit(Intent::SaveTask(Box::new(task))), cx)
     }
 
-    fn over_kept(&mut self, ask: Ask, cx: &mut Context<Self>) -> Task<bool> {
-        let (tell, told) = oneshot::channel();
-        self.then(ask, move |_, done, _, _| {
-            let _ = tell.send(done.is_some());
-        });
-        cx.background_spawn(async move { told.await.unwrap_or_default() })
+    /// It answers here, however the window itself stands: it may be covered.
+    fn over_kept(&self, ask: Ask, cx: &Context<Self>) -> Task<bool> {
+        let settled = self.store.link.ask(ask).settled;
+        cx.background_spawn(async move { matches!(settled.await, Ok(Outcome::Done(_))) })
     }
 }

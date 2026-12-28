@@ -16,7 +16,10 @@ use zephium_host::product::Scope;
 use zephium_search::Quick;
 use zephium_shell::launcher::{commands, reader, Around, Computer, Deed, Panel, Question};
 
-use super::{CardHost, Desktop, Link, State};
+use super::{front, CardHost, Desktop, Link, State};
+
+#[cfg(feature = "measure")]
+mod walk;
 
 /// Site icons held for the next time.
 const ICONS: usize = 200;
@@ -189,18 +192,23 @@ impl Around for Launch {
     }
 }
 
+/// The launcher hears when the person's things were read again.
+fn follow(panel: &Panel, core: &CardHost, cx: &mut App) {
+    panel.ready(cx);
+    let mut read = core.profile().memory.feed();
+    let news = panel.clone();
+    cx.spawn(async move |cx| {
+        while read.changed().await.is_ok() {
+            cx.update(|cx| news.news(cx));
+        }
+    })
+    .detach();
+}
+
 impl Desktop {
     pub(super) fn install_launcher(&self, core: &CardHost, cx: &mut App) {
         let panel = Panel::new(Rc::new(Launch::new(self)), Computer::default());
-        panel.ready(cx);
-        let mut read = core.profile().memory.feed();
-        let news = panel.clone();
-        cx.spawn(async move |cx| {
-            while read.changed().await.is_ok() {
-                cx.update(|cx| news.news(cx));
-            }
-        })
-        .detach();
+        follow(&panel, core, cx);
         zephium_shell::launcher::install(cx, move |cx| panel.toggle(cx));
     }
 
@@ -217,8 +225,7 @@ impl Desktop {
         );
         let done = link.handle.update(cx, |_, window, cx| {
             if goes {
-                cx.activate(true);
-                window.activate_window();
+                front(window, cx);
             }
             let app = link.app.upgrade()?;
             let shell = app.read(cx).shell.clone();

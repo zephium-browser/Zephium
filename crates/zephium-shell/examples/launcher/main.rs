@@ -2,7 +2,10 @@
 //! somebody works on this computer: the window can't be seen, takes no
 //! keyboard and lets every press through, and no key is registered.
 //!
-//! `cargo run --profile app -p zephium-shell --features measure --example launcher -- <pages> <hidden seconds>`
+//! `cargo run --profile app -p zephium-shell --features measure --example launcher -- <pages> <hidden seconds> [app]`
+//!
+//! `app` has another window open before, as in Zephium itself. Without it the
+//! launcher is the first thing the process ever draws.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -56,13 +59,18 @@ async fn wait(ms: u64, cx: &AsyncApp) {
         .await;
 }
 
-/// Waits until the frame after this one has been drawn and handed over.
-async fn drawn(window: AnyWindowHandle, cx: &mut AsyncApp) -> Option<Instant> {
+/// When a frame of this window has been drawn and handed over, at the latest.
+async fn drawn(window: AnyWindowHandle, cx: &mut AsyncApp) -> Option<(Instant, Instant)> {
     let (tell, told) = tokio::sync::oneshot::channel();
     window
         .update(cx, |_, window, _| {
-            window.on_next_frame(move |_, _| {
-                let _ = tell.send(Instant::now());
+            // The second one begins when the first was handed over.
+            window.on_next_frame(move |window, _| {
+                let first = Instant::now();
+                window.on_next_frame(move |_, _| {
+                    let _ = tell.send((first, Instant::now()));
+                });
+                window.refresh();
             });
             window.refresh();
         })
@@ -93,13 +101,59 @@ async fn open(
             .await;
         anyhow::ensure!(began.elapsed() < Duration::from_secs(5), "no window came");
     };
-    let at = drawn(window, cx)
+    let made = began.elapsed();
+    let (first, at) = drawn(window, cx)
         .await
         .ok_or_else(|| anyhow::anyhow!("nothing was drawn"))?;
+    println!(
+        "  made in {made:?}, first frame asked for at {:?}, handed over at {:?}",
+        first - began,
+        at - began
+    );
     Ok((at - began, window))
 }
 
-async fn walk(panel: launcher::Panel, rest: u64, cx: &mut AsyncApp) -> anyhow::Result<()> {
+/// Zephium's own window as far as drawing goes: the size, the letters and
+/// the icons are what the launcher finds already warm.
+struct Window;
+impl gpui::Render for Window {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{ParentElement as _, Styled as _};
+        use zephium_ui::sign::{Glyph, Sign};
+        gpui::div()
+            .size_full()
+            .font_family(zephium_ui::tokens::text::family())
+            .child("Zephium, the window it belongs to")
+            .child(Glyph::new(Sign::Search))
+    }
+}
+
+async fn main_window(cx: &mut AsyncApp) -> anyhow::Result<AnyWindowHandle> {
+    use gpui::AppContext as _;
+    let options = gpui::WindowOptions {
+        show: false,
+        focus: false,
+        ..Default::default()
+    };
+    let window = cx.open_window(options, |_, cx| cx.new(|_| Window)).await?;
+    launcher::Panel::lay_unseen(window.into(), cx);
+    drawn(window.into(), cx).await;
+    Ok(window.into())
+}
+
+async fn walk(
+    panel: launcher::Panel,
+    app: bool,
+    rest: u64,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    if app {
+        main_window(cx).await?;
+    }
     wait(1500, cx).await;
     let (before, _) = cost();
     println!("before the first time: {before:.1} MB");
@@ -117,12 +171,10 @@ async fn walk(panel: launcher::Panel, rest: u64, cx: &mut AsyncApp) -> anyhow::R
                     key_char: Some(c.to_string()),
                     ..Default::default()
                 };
-                let list = window.update(cx, |_, window, cx| {
-                    window.dispatch_keystroke(key, cx);
-                    let list = began.elapsed();
-                    window.draw(cx).clear(cx);
-                    list
-                })?;
+                // The list is made as this update ends, before any frame.
+                window.update(cx, |_, window, cx| window.dispatch_keystroke(key, cx))?;
+                let list = began.elapsed();
+                window.update(cx, |_, window, cx| window.draw(cx).clear(cx))?;
                 letters.push((list, began.elapsed()));
                 wait(if round == 0 { 60 } else { 16 }, cx).await;
             }
@@ -178,6 +230,7 @@ async fn walk(panel: launcher::Panel, rest: u64, cx: &mut AsyncApp) -> anyhow::R
 fn main() {
     let mut asked = std::env::args().skip(1).map(|a| a.parse().unwrap_or(0));
     let (pages, rest) = (asked.next().unwrap_or(20_000), asked.next().unwrap_or(60));
+    let app = std::env::args().any(|a| a == "app");
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let _guard = runtime.enter();
     gpui_platform::application()
@@ -193,7 +246,7 @@ fn main() {
             let panel = launcher::Panel::unseen(Rc::new(made), made::computer());
             panel.ready(cx);
             cx.spawn(async move |cx| {
-                if let Err(error) = walk(panel, rest, cx).await {
+                if let Err(error) = walk(panel, app, rest, cx).await {
                     println!("FAIL {error}");
                 }
                 cx.update(|cx| cx.quit());

@@ -123,6 +123,14 @@ impl Shots {
                 key_char: Some(" ".into()),
                 ..Default::default()
             },
+            "cmd-n" => Keystroke {
+                key: "n".into(),
+                modifiers: gpui::Modifiers {
+                    platform: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
             key if key.chars().count() == 1 => Keystroke {
                 key: key.to_lowercase(),
                 key_char: Some(key.into()),

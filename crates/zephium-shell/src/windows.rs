@@ -75,6 +75,20 @@ fn fit([x, y, w, h]: [f32; 4], area: [f32; 4], same: bool) -> [f32; 4] {
     [left + x, top + y, w, h]
 }
 
+/// A run that tries the launcher in the whole app while somebody works on this
+/// computer. Its windows can't be seen and never get the keyboard.
+pub(super) fn walking() -> bool {
+    cfg!(feature = "measure") && flags().any(|a| a == "--walk-launcher")
+}
+
+/// Brings this window before every other.
+fn front(window: &mut Window, cx: &mut gpui::App) {
+    if !walking() {
+        cx.activate(true);
+        window.activate_window();
+    }
+}
+
 /// How far a window stands down and to the right of the one it would cover.
 const STEP: f32 = 28.;
 
@@ -228,6 +242,10 @@ impl Desktop {
         // A run for trying things out never takes the person's key.
         if !tries {
             desktop.install_launcher(&core, cx);
+        }
+        #[cfg(feature = "measure")]
+        if walking() {
+            desktop.walk_launcher(&core, cx);
         }
         desktop.mount(&core, product, &mut Some(writer), interrupted, window, cx)?;
         // The workspace can accept input before native page protection settles.
@@ -505,8 +523,7 @@ impl Desktop {
             });
             if let Some(handle) = there {
                 return handle.update(cx, |_, window, cx| {
-                    cx.activate(true);
-                    window.activate_window();
+                    front(window, cx);
                 });
             }
         }
@@ -515,8 +532,7 @@ impl Desktop {
         if let Request::Show(targets) = request {
             if let Some(link) = last {
                 link.handle.update(cx, |_, window, cx| {
-                    cx.activate(true);
-                    window.activate_window();
+                    front(window, cx);
                     self.deliver_pending(cx);
                 })?;
                 return Ok(());
@@ -579,12 +595,12 @@ impl Desktop {
             let open = windows.iter().map(|w| w.frame.clone());
             (beside.map(|w| w.frame.clone()), open.collect::<Vec<_>>())
         };
-        let options = cx.update(|cx| options(saved.as_ref(), beside.as_ref(), &open, false, cx));
+        let options =
+            cx.update(|cx| options(saved.as_ref(), beside.as_ref(), &open, walking(), cx));
         // Show the same quiet first frame as launch, before any store or policy work.
         let handle = cx.open_window(options, |_, cx| cx.new(|_| Opening)).await?;
         handle.update(cx, |_, window, cx| {
-            cx.activate(true);
-            window.activate_window();
+            front(window, cx);
         })?;
         let result = self.open_profile(id, private, saved, handle, cx).await;
         #[cfg(windows)]
@@ -1108,8 +1124,7 @@ impl Desktop {
         // A close callback still holds its own window. Release it before activation.
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
-                cx.activate(true);
-                window.activate_window();
+                front(window, cx);
             });
         });
         true
