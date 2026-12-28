@@ -1,7 +1,7 @@
 //! Capture the working files as they actually are, including uncommitted edits.
 //! Never invoke repository hooks, write Git's index or resolve paths from a patch.
 use super::*;
-mod git;
+pub(super) mod git;
 mod proof;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -131,6 +131,15 @@ impl Repository {
             return Err(Refusal::Unsupported);
         }
         let root = folder.canonicalize().map_err(|_| Refusal::Unsupported)?;
+        // An independent copy has its own comparison engine. No Git command
+        // may discover configuration or object paths from that directory.
+        if root.ancestors().any(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.starts_with("session-copies-"))
+        }) {
+            return Err(Refusal::Unsupported);
+        }
         let marker = root
             .ancestors()
             .find(|p| p.join(".git").symlink_metadata().is_ok())

@@ -259,6 +259,31 @@ impl Link {
     ) -> Result<Self, Failure> {
         let mut cmd = loc.command(spec.folder.clone());
         cmd.log = log;
+        if spec.copy_of.is_some() {
+            let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+            for (name, value) in [
+                ("GIT_CONFIG_NOSYSTEM", "1"),
+                ("GIT_CONFIG_GLOBAL", null),
+                ("GIT_ATTR_NOSYSTEM", "1"),
+                ("GIT_TERMINAL_PROMPT", "0"),
+                ("GIT_ALLOW_PROTOCOL", ""),
+                ("GIT_PAGER", "cat"),
+                ("GIT_NO_LAZY_FETCH", "1"),
+                ("GIT_CONFIG_COUNT", "5"),
+                ("GIT_CONFIG_KEY_0", "core.hooksPath"),
+                ("GIT_CONFIG_VALUE_0", null),
+                ("GIT_CONFIG_KEY_1", "core.fsmonitor"),
+                ("GIT_CONFIG_VALUE_1", "false"),
+                ("GIT_CONFIG_KEY_2", "gc.auto"),
+                ("GIT_CONFIG_VALUE_2", "0"),
+                ("GIT_CONFIG_KEY_3", "maintenance.auto"),
+                ("GIT_CONFIG_VALUE_3", "false"),
+                ("GIT_CONFIG_KEY_4", "protocol.allow"),
+                ("GIT_CONFIG_VALUE_4", "never"),
+            ] {
+                cmd.env.push((name.into(), value.into()));
+            }
+        }
         #[cfg(target_os = "macos")]
         {
             cmd.group_record.clone_from(&spec.group_record);

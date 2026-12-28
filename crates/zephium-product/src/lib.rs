@@ -208,6 +208,7 @@ enum Request {
 
 #[derive(Clone)]
 pub struct ProductService {
+    shelf: Option<zephium_agents::changes::copies::Shelf>,
     assignment: Option<ResourceId>,
     suggest_names: bool,
     requests: mpsc::Sender<Request>,
@@ -289,6 +290,12 @@ impl ProductService {
                         return;
                     }
                 };
+                let shelf = root.as_ref().and_then(|root| {
+                    let path = root.join(format!("session-copies-{id}"));
+                    let shelf = zephium_agents::changes::copies::Shelf::open(&path).ok()?;
+                    shelf.recover().ok()?;
+                    Some(shelf)
+                });
                 let mut worker = State {
                     meter: Default::default(),
                     root: root.map(|p| (p, id)),
@@ -313,7 +320,7 @@ impl ProductService {
                         }
                     }
                 }
-                if started.send(Ok(())).is_err() {
+                if started.send(Ok(shelf)).is_err() {
                     return;
                 }
                 let mut closing = Vec::new();
@@ -365,8 +372,9 @@ impl ProductService {
                 }
             })
             .map_err(|_| Error::Unavailable)?;
-        ready.await.map_err(|_| Error::Unavailable)??;
+        let shelf = ready.await.map_err(|_| Error::Unavailable)??;
         Ok(Self {
+            shelf,
             assignment: None,
             suggest_names: false,
             requests,

@@ -1,5 +1,6 @@
 //! Before and after images of text files the person selected. No path or
 //! replacement text comes from the protocol. Call on the blocking pool.
+pub mod copies;
 pub mod repository;
 use crate::bounds;
 use std::{

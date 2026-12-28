@@ -21,6 +21,8 @@ pub(crate) async fn sign_in(loc: Located, url: oneshot::Sender<String>) -> Resul
         own_setup: false,
         #[cfg(target_os = "macos")]
         group_record: None,
+        place: Default::default(),
+        copy_of: None,
         attachments_dir: PathBuf::new(),
     };
     match loc.provider {

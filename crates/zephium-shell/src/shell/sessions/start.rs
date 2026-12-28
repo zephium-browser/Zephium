@@ -22,6 +22,7 @@ pub(in crate::shell) enum Given {
 
 /// All that it takes to start one.
 pub(super) struct Starting {
+    pub place: agent::Place,
     pub provider: agent::Provider,
     pub folder: PathBuf,
     pub launch: agent::Launch,
@@ -37,6 +38,7 @@ pub(super) struct Starting {
 /// One that is about to be started, while its first words are typed.
 #[derive(Clone)]
 pub(in crate::shell) struct New {
+    pub place: agent::Place,
     pub provider: agent::Provider,
     pub folder: Option<PathBuf>,
 }
@@ -81,7 +83,11 @@ impl Shell {
         let given = self.chosen_things(cx);
         self.keep_draft(cx);
         self.working.chosen = None;
-        self.working.new = Some(New { provider, folder });
+        self.working.new = Some(New {
+            provider,
+            folder,
+            place: agent::Place::Folder,
+        });
         self.open_words(window, cx);
         if let Some(field) = &mut self.working.field {
             field.given = given;
@@ -136,8 +142,11 @@ impl Shell {
         };
         self.working.folder = Some(folder.clone());
         self.working.new = None;
-        let first = self.works_in(&folder, cx).filter(|_| !beside);
+        let first = self
+            .works_in(&folder, cx)
+            .filter(|_| !beside && new.place == agent::Place::Folder);
         let start = Starting {
+            place: new.place,
             provider: new.provider,
             folder,
             launch: agent::Launch::New { prompt: None },
@@ -178,6 +187,7 @@ impl Shell {
         let at = at.map(|r| Point::new(r.origin.x, r.end().y + 96.));
         self.launch_session(
             Starting {
+                place: agent::Place::Folder,
                 provider: by,
                 folder,
                 launch: agent::Launch::New { prompt: None },
