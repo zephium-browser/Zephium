@@ -7,7 +7,7 @@ mod hold;
 fn main() {
     #[cfg(target_os = "macos")]
     {
-        const NAME: &str = "a_press_lands_where_a_page_held_small_is_drawn";
+        const NAME: &str = "native_a_press_lands_where_a_page_held_small_is_drawn";
         let args: Vec<_> = std::env::args().skip(1).collect();
         if args.iter().any(|a| a == "--ignored") {
             return;

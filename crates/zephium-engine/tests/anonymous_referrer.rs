@@ -10,7 +10,7 @@ mod site;
 fn main() {
     #[cfg(target_os = "macos")]
     {
-        const NAME: &str = "anonymous_pages_never_send_an_address_or_refuse";
+        const NAME: &str = "native_anonymous_pages_never_send_an_address_or_refuse";
         let args: Vec<_> = std::env::args().skip(1).collect();
         if args.iter().any(|a| a == "--ignored") {
             return;
