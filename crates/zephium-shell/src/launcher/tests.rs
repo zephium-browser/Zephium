@@ -192,8 +192,8 @@ fn a_composition_keeps_its_keys(cx: &mut gpui::TestAppContext) {
             let this = launcher.read(cx);
             let name = this.chosen().map(|found| found.name.clone());
             match front {
-                Some(front) => assert!(name.is_some() || this.front == front),
-                None => assert!(this.front.starts_with(&name.unwrap())),
+                Some(front) => assert!(name.is_some() || this.announcer.said() == front),
+                None => assert!(this.announcer.said().starts_with(&name.unwrap())),
             }
         });
     }

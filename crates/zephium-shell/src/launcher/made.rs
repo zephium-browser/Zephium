@@ -191,11 +191,40 @@ impl Made {
             Thing::new(What::Task(id()), "Send Maya the contract", 14.),
             Thing::new(What::Task(id()), "Book the train to the coast", 14.),
         ];
+        let coast = rooms.iter().find(|room| room.1 == "Trip to the coast");
+        let coast = coast.map(|room| room.0);
+        for thing in &mut named {
+            if thing.name.contains("the train") {
+                thing.room = coast;
+            }
+        }
+        let inside = [
+            "What to pack",
+            "The harbour at night",
+            "Rooms near the harbour",
+        ]
+        .into_iter()
+        .zip(coast.into_iter().cycle())
+        .map(|(name, room)| {
+            let what = What::Card(room, CardId::generate());
+            Thing::new(what, name, 12.).within(coast)
+        })
+        .collect();
         for (id, name) in &rooms {
             named.push(Thing::new(What::Workspace(*id), name.clone(), 20.));
         }
         let mut habits = Habits::default();
         if !bare {
+            for (words, value) in [
+                ("18 * 24", "432"),
+                ("1200 / 7", "171.43"),
+                ("139.95 + 119 + 12.99", "271.94"),
+                ("250 gbp in usd", ""),
+                ("90 chf in pln", ""),
+                ("20 usd in eur", ""),
+            ] {
+                habits.worked_out(words, value);
+            }
             let now = Moment::now();
             for (n, app) in ["Mail", "Calendar", "Notes", "Music", "Messages"]
                 .iter()
@@ -222,6 +251,11 @@ impl Made {
                     Memory::new(rows, [])
                 }),
                 named: Arc::new(if bare { Named::default() } else { Named(named) }),
+                inside: Arc::new(if bare {
+                    Named::default()
+                } else {
+                    Named(inside)
+                }),
                 habits: Arc::new(habits),
                 now: Arc::default(),
             }),
@@ -274,6 +308,7 @@ impl Made {
         let mind = Mind {
             pages: Arc::new(Memory::new(rows, [])),
             named: Arc::new(Named(named.collect())),
+            inside: self.mind.inside.clone(),
             habits: self.mind.habits.clone(),
             now: Arc::default(),
         };
@@ -332,6 +367,7 @@ impl Around for Made {
         Some(Task::ready(true))
     }
     fn give(&self, _: String, _: String, _: String) {}
+    fn worked_out(&self, _: String, _: String) {}
     fn find_picture(&self, _: &str, _: &mut App) -> Task<bool> {
         Task::ready(false)
     }
@@ -396,12 +432,25 @@ impl Around for Made {
             task("Water the plants", ""),
         ]
     }
-    fn exchanged(&self, _: &str, cx: &mut App) -> Option<Task<Option<Quick>>> {
+    fn exchanged(&self, words: &str, cx: &mut App) -> Option<Task<Option<Quick>>> {
+        let (amount, from, to) = zephium_search::money(words)?;
+        let rate = |code: &str| match code {
+            "EUR" => 1.,
+            "USD" => 1.17,
+            "GBP" => 0.87,
+            "CHF" => 0.93,
+            _ => 4.2,
+        };
+        let number: f64 = amount.parse().ok()?;
+        let came = number / rate(&from) * rate(&to);
         let quick = Quick {
-            from: Some(("US dollars".into(), "1,200".into())),
-            label: "Euros, 27 December".into(),
-            value: "1,021.45".into(),
-            copy: "1021.45".into(),
+            from: Some(("From".into(), format!("{amount} {from}"))),
+            label: "Rate on 27 Dec 2026".into(),
+            value: match (came as u64 / 1000, came % 1000.) {
+                (0, _) => format!("{came:.2} {to}"),
+                (many, rest) => format!("{many},{rest:06.2} {to}"),
+            },
+            copy: format!("{came:.2}"),
         };
         let wait = cx
             .background_executor()

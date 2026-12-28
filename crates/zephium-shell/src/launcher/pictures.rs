@@ -451,6 +451,55 @@ fn launcher() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What fills the room where little was found, and what is in a workspace.
+#[test]
+#[ignore = "draws pictures to look at"]
+fn few() -> anyhow::Result<()> {
+    let asked = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_default());
+    let (dir, desk) = (asked("ZEPHIUM_PICTURES"), asked("ZEPHIUM_DESK"));
+    anyhow::ensure!(dir.is_dir(), "ZEPHIUM_PICTURES names no directory");
+    let only = std::env::var("ZEPHIUM_LOOK").unwrap_or_default();
+    for (word, look) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        if !word.contains(only.as_str()) {
+            continue;
+        }
+        let made = Made::new(&desk, false, false);
+        let name = format!("{word}-few");
+        let mut shots = stage(look, &desk, made, dir.clone(), name)?;
+        for (name, words, keys) in [
+            ("a-money", "1200 usd in eur", &[][..]),
+            ("b-unit", "5 mi in km", &[]),
+            ("c-sum", "48*31.5", &["down"]),
+            ("d-app", "podcasts", &[]),
+            ("e-two", "handbook", &[]),
+            ("f-deed", "sketch", &["down", "down"]),
+            ("g-file", "annual", &[]),
+            ("h-note", "questions for", &[]),
+            ("i-command", "dark mode", &[]),
+            ("j-nothing", "zqxv", &[]),
+        ] {
+            shots.words(words)?;
+            for key in keys {
+                shots.press(key)?;
+            }
+            shots.take(name)?;
+        }
+        for (name, words) in [
+            ("m-within", ""),
+            ("n-within-typed", "har"),
+            ("o-within-new", "buy sun cream"),
+        ] {
+            shots.words("trip to")?;
+            shots.press("tab")?;
+            for c in words.chars() {
+                shots.press(&c.to_string())?;
+            }
+            shots.take(name)?;
+        }
+    }
+    Ok(())
+}
+
 /// Texts of every length on the card above the list.
 #[test]
 #[ignore = "draws pictures to look at"]

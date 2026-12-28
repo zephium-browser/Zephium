@@ -24,7 +24,7 @@ pub enum Doing {
     Done,
     /// Moves a task to a day.
     Day(Date),
-    /// Waits for the words, or has them.
+    /// Waits for the words, or has them. In a workspace they are a new note.
     Write(String),
     /// A task in this workspace.
     Task(String),
@@ -147,6 +147,11 @@ impl With<'_> {
                     Doing::Task(String::new()),
                     "Add a task to it",
                     &["new task"],
+                ));
+                all.push(row(
+                    Doing::Write(String::new()),
+                    "Add a note to it",
+                    &["new note", "write"],
                 ));
             }
             What::Note(_) => all.push(row(
@@ -332,34 +337,33 @@ impl With<'_> {
             .collect();
         fits.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut rows: Vec<Found> = fits.into_iter().map(|(_, thing)| thing.into()).collect();
-        rows.extend(self.goes_to_it(words).map(|thing| Found::from(&thing)));
+        rows.extend(self.goes_to_it(words).iter().map(Found::from));
         rows
     }
 
     /// The words themselves, where the thing takes any.
-    fn goes_to_it(&self, words: &str) -> Option<Thing> {
+    fn goes_to_it(&self, words: &str) -> Vec<Thing> {
         let own = || words.to_owned();
+        let said = |before: &str| format!("{before} “{}”", said(words));
         match &self.of.what {
-            What::Note(_) => Some(row(
-                Doing::Write(own()),
-                format!("Add “{}”", said(words)),
-                &[],
-            )),
-            What::Workspace(_) => Some(row(
-                Doing::Task(own()),
-                format!("Add the task “{}”", said(words)),
-                &[],
-            )),
+            What::Note(_) => vec![row(Doing::Write(own()), said("Add"), &[])],
+            What::Workspace(_) => vec![
+                row(Doing::Task(own()), said("Add the task"), &[]),
+                row(Doing::Write(own()), said("Add the note"), &[]),
+            ],
             What::Task(_) => {
-                let (day, name) = self.day.clone()?;
-                Some(row(Doing::Day(day), format!("Move to {name}"), &[]))
+                let day = self.day.clone().into_iter();
+                day.map(|(day, name)| row(Doing::Day(day), format!("Move to {name}"), &[]))
+                    .collect()
             }
             _ => {
-                let does = Doing::Search {
-                    url: self.search.clone()?,
-                    words: own(),
-                };
-                Some(row(does, format!("Search it for “{}”", said(words)), &[]))
+                let search = self.search.clone().into_iter();
+                search
+                    .map(|url| {
+                        let words = own();
+                        row(Doing::Search { url, words }, said("Search it for"), &[])
+                    })
+                    .collect()
             }
         }
     }

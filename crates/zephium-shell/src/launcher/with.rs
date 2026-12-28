@@ -53,6 +53,7 @@ impl Launcher {
             What::Answer(_)
             | What::Focus(_)
             | What::NewTask(_)
+            | What::Again(_)
             | What::Do(_)
             | What::Search { .. } => false,
             _ => true,
@@ -111,7 +112,7 @@ impl Launcher {
             (Some(Asks::Task), _) => "What is to be done",
             (Some(Asks::Word), _) => "Your own short word for it",
             (_, What::Note(_)) => "Type to add, or choose",
-            (_, What::Workspace(_)) => "Type a task for it, or choose",
+            (_, What::Workspace(_)) => "Type to find something in it, or choose",
             (_, What::Task(_)) => "Type a day, or choose",
             (_, What::Command(id) | What::Turn(id, _))
                 if !commands::choices(id, &self.here).is_empty() =>
@@ -133,10 +134,17 @@ impl Launcher {
     pub(super) fn choices(&mut self) {
         let Some(with) = &self.with else { return };
         let words = self.typed.trim();
-        self.rows = match with.asks {
-            Some(asks) => told(asks, words).into_iter().collect(),
-            None => self.all(&with.of, words),
+        let (mut rows, mut under) = match with.asks {
+            Some(asks) => (told(asks, words).into_iter().collect(), Vec::new()),
+            None => (self.all(&with.of, words), self.within(&with.of, words)),
         };
+        // What is there already comes before what can be done or added.
+        if !words.is_empty() {
+            std::mem::swap(&mut rows, &mut under);
+        }
+        self.rows = rows;
+        self.under = under;
+        self.under_of = None;
         self.phrases.clear();
         self.web = None;
         let now = |row: &Found| matches!(row.what, What::Do(Doing::Choose(_, true)));
@@ -146,7 +154,7 @@ impl Launcher {
             .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
     }
 
-    fn all(&self, of: &Found, words: &str) -> Vec<Found> {
+    pub(super) fn all(&self, of: &Found, words: &str) -> Vec<Found> {
         if let What::Command(id) | What::Turn(id, _) = of.what {
             let choices = commands::choices(id, &self.here);
             if !choices.is_empty() {
@@ -215,6 +223,7 @@ impl Launcher {
             What::Answer(_) => "Copy",
             What::Focus(_) | What::Workflow(_) => "Start",
             What::NewTask(_) => "Add",
+            What::Again(_) => "Use again",
             What::Turn(_, true) if self.is_so(what) => "On already",
             What::Turn(..) if self.is_so(what) => "Off already",
             What::Turn(_, true) => "Turn on",

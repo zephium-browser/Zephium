@@ -17,6 +17,7 @@ mod pictures;
 mod piece;
 #[cfg(test)]
 mod tests;
+mod under;
 mod with;
 
 use std::cell::RefCell;
@@ -38,7 +39,7 @@ use zephium_host::memory::Mind;
 use zephium_host::spot::Spot;
 use zephium_search::Quick;
 use zephium_system::Apps;
-use zephium_ui::parts::{ButtonKind, Lead};
+use zephium_ui::parts::{Announcer, ButtonKind, Lead};
 
 use commands::{Change, Here};
 
@@ -98,6 +99,8 @@ pub trait Around {
     /// Phrases the person's own search engine goes on with.
     fn phrases(&self, words: &str, cx: &mut App) -> Option<Task<Vec<String>>>;
     fn learn(&self, typed: &str, key: String);
+    /// This came to that. The next time it is there to go on from.
+    fn worked_out(&self, words: String, value: String);
     /// A short word of the person's own for this thing; an empty one takes it
     /// away.
     fn give(&self, word: String, key: String, name: String);
@@ -272,6 +275,10 @@ pub struct Launcher {
     rows: Vec<Found>,
     /// Phrases that came for these words, below everything else.
     phrases: Vec<Found>,
+    /// What stands under very little, before the phrases, and the thing it can
+    /// be done with.
+    under: Vec<Found>,
+    under_of: Option<Found>,
     /// Where the web is searched for the words, if it isn't a row.
     web: Option<String>,
     at: At,
@@ -310,6 +317,7 @@ pub struct Launcher {
     said: Option<(bool, SharedString)>,
     /// What is in front, as it is said to who listens to the screen.
     front: SharedString,
+    announcer: Announcer,
     icons: icons::Icons,
     dark: bool,
     /// Whether the list may still change by itself: nothing was typed since
@@ -346,6 +354,8 @@ impl Launcher {
             before: String::new(),
             rows: Vec::new(),
             phrases: Vec::new(),
+            under: Vec::new(),
+            under_of: None,
             web: None,
             at: At::Nowhere,
             by_keys: true,
@@ -372,6 +382,7 @@ impl Launcher {
             settles: None,
             said: None,
             front: SharedString::default(),
+            announcer: Announcer::default(),
             icons,
             dark: zephium_ui::tokens::ActiveLook::look(&**cx).is_dark(),
             knew: false,
@@ -396,6 +407,7 @@ impl Launcher {
 
     /// It is closed: only the first icons are kept for the next time.
     fn leave(&mut self) {
+        self.keep_figure();
         let first: Vec<_> = self.likely.iter().map(|one| one.what.clone()).collect();
         let kept = self.icons_of(&first);
         self.computer.icons.replace(kept);
@@ -477,6 +489,8 @@ impl Launcher {
     /// What is offered before anything is typed.
     fn offer(&mut self, cx: &mut Context<Self>) {
         self.rows.clear();
+        self.under.clear();
+        self.under_of = None;
         self.phrases.clear();
         self.before.clear();
         self.web = None;
@@ -570,9 +584,11 @@ impl Launcher {
 
     fn row(&self, i: usize) -> Option<&Found> {
         let own = self.rows.len();
+        let under = own + self.under.len();
         self.rows
             .get(i)
-            .or_else(|| self.phrases.get(i.checked_sub(own)?))
+            .or_else(|| self.under.get(i.checked_sub(own)?))
+            .or_else(|| self.phrases.get(i.checked_sub(under)?))
     }
 
     /// Nothing is left of it but what was said, and it goes in a moment.
@@ -587,7 +603,7 @@ impl Launcher {
     }
 
     fn many(&self) -> usize {
-        self.rows.len() + self.phrases.len()
+        self.rows.len() + self.under.len() + self.phrases.len()
     }
 
     /// What the keys are on, if it is something found.
@@ -616,7 +632,18 @@ impl Launcher {
 
     fn pick(&mut self, found: Found, window: &mut Window, cx: &mut Context<Self>) {
         match found.what {
-            What::Do(doing) => return self.does(doing, window, cx),
+            What::Do(doing) => {
+                if let Some(of) = self.under_of.clone() {
+                    self.about(of, window, cx);
+                }
+                return self.does(doing, window, cx);
+            }
+            What::Again(words) => {
+                self.keep_figure();
+                self.write(&words, window, cx);
+                self.answer(cx);
+                return;
+            }
             What::Copied(id) => return self.paste(id, false, window, cx),
             _ => {}
         }

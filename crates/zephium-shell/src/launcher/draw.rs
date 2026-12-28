@@ -37,6 +37,7 @@ fn sign_of(what: &What) -> Sign {
         What::Copied(_) => Sign::Copy,
         What::Search { .. } => Sign::Search,
         What::Answer(_) => Sign::Copy,
+        What::Again(_) => Sign::Clock,
         What::Focus(_) => Sign::Clock,
         What::Do(doing) => match doing {
             Doing::Open => Sign::Open,
@@ -83,7 +84,7 @@ pub(super) fn keys(mac: &'static str, other: &'static str) -> SharedString {
 }
 
 /// The room between the line and the foot.
-fn body_high() -> Pixels {
+pub(super) fn body_high() -> Pixels {
     size::launcher_high() - size::launcher_line() - foot_high()
 }
 
@@ -171,7 +172,12 @@ impl Launcher {
             return div().flex_none().size(size::icon_m()).into_any_element();
         }
         let large = side > size::launcher_mark();
-        let sign = Glyph::new(sign_of(&found.what)).color(look.ink.secondary);
+        let sign = match found.what {
+            // It has no address, so it is something else on a workspace.
+            What::Card(..) => Sign::Canvas,
+            _ => sign_of(&found.what),
+        };
+        let sign = Glyph::new(sign).color(look.ink.secondary);
         if large {
             return div()
                 .flex()
@@ -194,10 +200,16 @@ impl Launcher {
             _ => None,
         };
         let named = chosen.filter(|f| {
-            use What::{Answer, Focus, NewTask, Search};
+            use What::{Again, Answer, Do, Focus, NewTask, Search};
             !matches!(
                 f.what,
-                Answer(_) | NewTask(_) | Focus(_) | Search { .. } | What::Copied(_)
+                Answer(_)
+                    | Again(_)
+                    | Do(_)
+                    | NewTask(_)
+                    | Focus(_)
+                    | Search { .. }
+                    | What::Copied(_)
             )
         });
         let rest = match named {
@@ -401,30 +413,38 @@ impl Launcher {
         for (i, found) in own.iter().enumerate().skip(skip) {
             hits.push(self.hit(i, found, &typed, cx));
         }
-        let more = self.phrases.clone();
-        let mut phrases = Vec::with_capacity(more.len());
-        for (i, found) in more.iter().enumerate() {
-            phrases.push(self.hit(own.len() + i, found, &typed, cx));
-        }
+        let (under, phrases) = (self.under.clone(), self.phrases.clone());
+        let mut more = |rows: Vec<Found>, after: usize, cx: &mut Context<Self>| {
+            let rows = rows.iter().enumerate();
+            rows.map(|(i, found)| self.hit(after + i, found, &typed, cx))
+                .collect::<Vec<_>>()
+        };
+        let after = own.len() + under.len();
+        let under = more(under, own.len(), cx);
+        let phrases = more(phrases, after, cx);
         let chosen = match self.at {
             At::Row(i) if i >= skip => i - skip,
             _ => usize::MAX,
         };
         let glimpse = if figure.is_none() {
-            self.glimpse(Hits::height(&[hits.len(), phrases.len()]), cx)
+            self.glimpse(Hits::height(&[hits.len(), under.len(), phrases.len()]), cx)
         } else {
             None
         };
         let over = cx.weak_entity();
-        let hits = Hits::new("launcher-hits", vec![hits, phrases], chosen, self.by_keys).on_over(
-            move |i, _, cx| {
-                let _ = over.update(cx, |this, cx| {
-                    this.at = At::Row(i + skip);
-                    this.by_keys = false;
-                    cx.notify();
-                });
-            },
-        );
+        let hits = Hits::new(
+            "launcher-hits",
+            vec![hits, under, phrases],
+            chosen,
+            self.by_keys,
+        )
+        .on_over(move |i, _, cx| {
+            let _ = over.update(cx, |this, cx| {
+                this.at = At::Row(i + skip);
+                this.by_keys = false;
+                cx.notify();
+            });
+        });
         let over = cx.weak_entity();
         let figure = figure.map(|figure| {
             div()
@@ -476,7 +496,8 @@ impl Launcher {
         }
         // A list about a page shows that page.
         let about = self.with.as_ref().map(|with| &with.of);
-        let found = about.or_else(|| self.chosen())?;
+        let chosen = || self.under_of.as_ref().or_else(|| self.chosen());
+        let found = about.or_else(chosen)?;
         let found = Some(found).filter(|found| found.url.is_some())?.clone();
         let picture = self.seen(&found, cx)?;
         let pick = found.clone();
@@ -522,11 +543,10 @@ impl Launcher {
         }
         let whole = self.scroll.max_offset().y + bounds.size.height;
         let below = Hit::height() * (self.many() - at - 1) as f32;
-        let below = if at < self.rows.len() && !self.phrases.is_empty() {
-            below + space::s6()
-        } else {
-            below
-        };
+        let under = self.rows.len() + self.under.len();
+        let gaps = usize::from(at < self.rows.len() && !self.under.is_empty())
+            + usize::from(at < under && !self.phrases.is_empty());
+        let below = below + space::s6() * gaps as f32;
         let end = whole - below - pad();
         let start = if at == 0 {
             Pixels::ZERO
@@ -768,6 +788,7 @@ impl Render for Launcher {
         };
         sheet(cx)
             .id("launcher")
+            .child(self.announcer.region())
             .child(line)
             .child(body)
             .child(self.deeds(cx).debug_selector(|| "launcher-foot".into()))

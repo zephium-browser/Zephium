@@ -15,7 +15,7 @@ struct Quote {
     rate: f64,
 }
 
-fn code(s: &str) -> &str {
+pub(super) fn code(s: &str) -> &str {
     match s {
         "€" | "euro" | "euros" => "eur",
         "£" | "pounds sterling" => "gbp",

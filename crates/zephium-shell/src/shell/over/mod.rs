@@ -304,6 +304,7 @@ impl Shell {
                 | What::Answer(_)
                 | What::Turn(..)
                 | What::Do(_)
+                | What::Again(_)
                 | What::NewTask(_) => return None,
             },
             Deed::Ask(words) => Pick::Agent(words),

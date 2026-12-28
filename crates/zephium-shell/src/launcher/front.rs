@@ -11,7 +11,9 @@ impl Launcher {
     pub(super) fn front_came(&mut self, cx: &Context<Self>) {
         let front = self.in_front(cx);
         if front != self.front {
-            // An announcer says it from here.
+            if !front.is_empty() {
+                self.announcer.say(&front);
+            }
             self.front = front;
         }
     }

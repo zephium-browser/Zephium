@@ -70,6 +70,7 @@ impl Launcher {
         }
         match key {
             "escape" if !self.typed.is_empty() => {
+                self.keep_figure();
                 self.write("", window, cx);
                 self.answer(cx);
             }
@@ -221,6 +222,9 @@ impl Launcher {
                 "up" => (at + many - 1) % many,
                 _ => return false,
             });
+            if self.rests.is_none() {
+                self.under_chosen();
+            }
             self.scroll_to_chosen();
             return true;
         }

@@ -46,11 +46,14 @@ impl Launcher {
         self.before = words;
         self.at = At::Row(0);
         self.by_keys = true;
+        self.under_words();
         if self.rests.is_some() || self.chosen().map(|found| &found.what) != was.as_ref() {
             self.rests = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(RESTS).await;
                 let _ = this.update(cx, |this, cx| {
                     this.rests = None;
+                    this.under_chosen();
+                    this.phrases_for_few(cx);
                     cx.notify();
                 });
             }));
@@ -87,14 +90,27 @@ impl Launcher {
             .position(|row| matches!(row.what, What::Search { .. }));
         let web = web.map(|at| self.rows.remove(at));
         self.rows.insert(0, Found::from(&Thing::new(held, "", 0.)));
+        let others = self.other_money();
+        let others: Vec<_> = others
+            .iter()
+            .filter_map(|words| self.around.exchanged(words, cx))
+            .collect();
         self.coming = Some(cx.spawn(async move |this, cx| {
             let amount = amount.await;
+            // They are worked out with the same rates, so they are there too.
+            let mut more = Vec::new();
+            for other in others {
+                more.extend(other.await);
+            }
             let _ = this.update(cx, |this, cx| {
                 if this.typed.trim() != words || this.rows.is_empty() {
                     return;
                 }
                 match amount {
-                    Some(quick) => this.rows[0].what = What::Answer(Box::new(quick)),
+                    Some(quick) => {
+                        this.rows[0].what = What::Answer(Box::new(quick));
+                        this.money_came(more);
+                    }
                     None => {
                         this.rows.remove(0);
                         this.rows.extend(web);
@@ -208,9 +224,15 @@ impl Launcher {
             self.rows.first().map(|r| &r.what),
             Some(What::Search { .. })
         ) {
-            self.phrases.clear();
+            if !self.is_few() {
+                self.phrases.clear();
+            }
             return;
         }
+        self.ask_phrases(cx);
+    }
+
+    pub(super) fn ask_phrases(&mut self, cx: &mut Context<Self>) {
         let words = self.typed.trim().to_owned();
         let Some(phrases) = self.around.phrases(&words, cx) else {
             return;
@@ -240,7 +262,7 @@ impl Launcher {
                 };
                 Some(Found::from(&Thing::new(search, phrase, 0.)))
             })
-            .take(PHRASES)
+            .take(PHRASES.min(self.free_below(cx)))
             .collect();
         // Those that are read already stay above the new ones.
         self.phrases.retain(|there| phrases.contains(there));

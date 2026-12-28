@@ -42,6 +42,8 @@ pub enum What {
     Answer(Box<Quick>),
     Focus(u16),
     NewTask(String),
+    /// Words that were typed before, to type them again.
+    Again(String),
 }
 
 impl What {
@@ -63,6 +65,7 @@ impl What {
             | Self::Search { .. }
             | Self::Answer(_)
             | Self::Focus(_)
+            | Self::Again(_)
             | Self::NewTask(_) => return None,
         })
     }
@@ -271,6 +274,38 @@ impl Sources<'_> {
         })?;
         (found.goes, found.leads) = (false, true);
         Some(found)
+    }
+
+    /// What is in this workspace. Without words the last used comes first.
+    pub fn within(&self, room: WorkspaceId, words: &str, many: usize) -> Vec<Found> {
+        if words.trim().is_empty() {
+            let pages = self.memory.into_iter().flat_map(|m| m.within(room));
+            let pages = pages.filter_map(|page| self.page(page, 0., false));
+            let named = self.named.iter().flat_map(|all| &all.0);
+            let named = named.filter(|thing| thing.room == Some(room));
+            let named = named.map(|thing| self.thing(thing, 0., true));
+            return pages.chain(named).take(many).collect();
+        }
+        let here = |row: &Found| match row.what {
+            What::Card(at, _) => at == room,
+            _ => true,
+        };
+        let mut rows = self.ranked(
+            words,
+            many * 4,
+            |thing, fit, _| (thing.room == Some(room)).then_some(fit + thing.worth),
+            |page, _| here(page),
+        );
+        // What was picked for these words may be from anywhere.
+        rows.retain(|row| match &row.what {
+            What::Card(..) => here(row),
+            what => {
+                let mut named = self.named.iter().flat_map(|all| &all.0);
+                named.any(|thing| thing.room == Some(room) && thing.what == *what)
+            }
+        });
+        rows.truncate(many);
+        rows
     }
 
     /// The person's own things that fit the words, best first.
