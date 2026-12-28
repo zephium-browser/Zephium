@@ -957,6 +957,7 @@ pub(crate) fn navigation_policy(
                 url.clone(),
                 crate::NewWindowFeatures {
                   user_initiated: true,
+                  modifier_click: true,
                   foreground: flags.contains(Flags::Shift),
                   size: None,
                   position: None,

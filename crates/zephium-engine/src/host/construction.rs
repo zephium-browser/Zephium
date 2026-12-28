@@ -1474,6 +1474,10 @@ impl EngineHost {
             builder = builder.with_new_window_req_handler(move |url, mut features| {
                 let url = super::popup_sites::new_window_target(url);
                 let clicked = popup_policy.clicked(features.user_initiated);
+                #[cfg(target_os = "macos")]
+                let modifier_click = features.modifier_click;
+                #[cfg(target_os = "windows")]
+                let modifier_click = false;
                 #[cfg(target_os = "windows")]
                 if permit.active_token().is_some() {
                     // Settle the hint even if admission or a reentrant host
@@ -1487,14 +1491,15 @@ impl EngineHost {
                         .as_ref()
                         .map(|(_, committed)| committed.as_str()),
                 );
-                // Permission to open popups is not a click. A new window also
-                // cannot identify the frame that asked, so no kept grant applies.
-                if features.user_initiated
-                    && popup_app_link(
-                        &url,
-                        clicked,
-                        zephium_core::navigation::AppLinkSource::Unknown,
-                    )
+                // A new window cannot identify the frame that asked.
+                if popup_app_link_gesture(features.user_initiated, clicked, modifier_click)
+                    .is_some_and(|gesture| {
+                        popup_app_link(
+                            &url,
+                            gesture,
+                            zephium_core::navigation::AppLinkSource::Unknown,
+                        )
+                    })
                 {
                     return wry::NewWindowResponse::Deny;
                 }
@@ -3375,6 +3380,13 @@ fn download_ask(
         site: committed_origin(navigation),
         opened_by_click: false,
     }
+}
+
+/// WebKit's navigation delegate identifies a modifier-click even when the
+/// page can open popups automatically. Popup permission alone isn't a click.
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+fn popup_app_link_gesture(admitted: bool, clicked: bool, modifier_click: bool) -> Option<bool> {
+    admitted.then_some(clicked || modifier_click)
 }
 
 /// Repeated reports share the view's clock. A click can follow an automatic

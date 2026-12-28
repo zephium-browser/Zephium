@@ -444,8 +444,9 @@ define_class!(
             new_window_req_handler(
               url,
               NewWindowFeatures {
-                // The per-view WKPreferences gate denies automatic script popups.
+                // The host checks whether WKPreferences allows automatic popups.
                 user_initiated: true,
+                modifier_click: false,
                 foreground: {
                   let flags = action.modifierFlags();
                   let background = flags.contains(objc2_app_kit::NSEventModifierFlags::Command)

@@ -617,6 +617,10 @@ pub struct NewWindowOpener {
 pub struct NewWindowFeatures {
   /// Native admission evidence. This is never supplied by page IPC.
   pub user_initiated: bool,
+  /// WebKit reported a Command-click or middle-click on an activated link.
+  /// The generic popup callback carries no such evidence.
+  #[cfg(target_os = "macos")]
+  pub modifier_click: bool,
   /// Requested UI disposition; it is not an authorization signal.
   pub foreground: bool,
   /// Specifies the size of the content area

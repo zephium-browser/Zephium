@@ -260,6 +260,25 @@ fn a_cancelled_webview2_click_can_ask_once_after_an_automatic_request() {
 }
 
 #[test]
+fn a_modifier_click_can_retry_an_automatic_popup_app_link() {
+    let mut lookups = AppLinkLookups::default();
+    let document = NavigationPresentationId::from_raw(1);
+    let mut request = |admitted, clicked, modifier_click| {
+        let gesture = popup_app_link_gesture(admitted, clicked, modifier_click)?;
+        lookups
+            .admit(document, "zoommtg", gesture)
+            .then_some(gesture)
+    };
+    assert_eq!(request(false, false, true), None);
+    // Two automatic popups share a single lookup until the next real click.
+    assert_eq!(request(true, false, false), Some(false));
+    assert_eq!(request(true, false, false), None);
+    assert_eq!(request(true, false, true), Some(true));
+    assert_eq!(request(true, false, false), Some(false));
+    assert_eq!(request(true, true, false), Some(true));
+}
+
+#[test]
 fn unattended_app_lookups_reset_on_a_new_document_or_click() {
     let mut lookups = AppLinkLookups::default();
     let first = NavigationPresentationId::from_raw(1);
