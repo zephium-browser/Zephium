@@ -235,6 +235,12 @@ impl Sign {
             .flex_none()
     }
 
+    /// The drawing and its two margins snap independently in a flex row.
+    pub(crate) fn layout_width(self, size: Pixels, window: &Window) -> Pixels {
+        let drawn = size * self.optical();
+        window.pixel_snap(drawn) + window.pixel_snap((size - drawn) / 2.) * 2.
+    }
+
     pub(crate) fn path(self, size: Pixels) -> SharedString {
         let stroke = line::icon() * SET.grid / f32::from(size);
         format!("drawn/{}@{stroke:.2}.svg", self.name()).into()

@@ -311,7 +311,7 @@ async fn load_note(
 }
 
 /// What can be put in at the caret: its name, its kind and what is written.
-type Offer = (String, &'static str, String);
+type Offer = (gpui::SharedString, &'static str, String);
 
 impl Shell {
     fn watch_notes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -1114,7 +1114,7 @@ impl Shell {
             let blocks = commands::matching(query).into_iter();
             let blocks = blocks.filter(|(_, mark)| d.writing.cell.is_none() || mark.is_empty());
             let items: Vec<_> = blocks
-                .map(|(name, mark)| (name.to_owned(), "", mark.to_owned()))
+                .map(|(name, mark)| (gpui::SharedString::from(name), "", mark.to_owned()))
                 .collect();
             return (!items.is_empty()).then_some((false, items));
         }
@@ -1187,13 +1187,13 @@ impl Shell {
         true
     }
 
-    fn pieces(&self) -> Vec<(String, &'static str, String)> {
+    fn pieces(&self) -> Vec<Offer> {
         let mut pieces = vec![];
         let mut push = |label: &str, kind: &'static str, id: String| {
             let title = literal(label);
             let mark = if kind == "image" { "!" } else { "" };
             pieces.push((
-                label.to_owned(),
+                gpui::SharedString::from(label.to_owned()),
                 kind,
                 format!("{mark}[{title}]({kind}:{id}) "),
             ));

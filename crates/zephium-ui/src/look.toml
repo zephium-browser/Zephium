@@ -352,6 +352,8 @@ named_room = 760
 # How wide a menu is: of a few choices, and of things to do with their keys.
 menu_choices = 200
 menu_wide = 220
+# Leave room for long names and shortcuts, then shorten the name.
+menu_max = 440
 # A workspace at a glance.
 peek = 296
 indent = 26
