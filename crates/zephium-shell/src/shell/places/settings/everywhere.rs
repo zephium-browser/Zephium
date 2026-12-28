@@ -381,7 +381,7 @@ fn a_key_chosen_in_settings_opens_the_launcher() -> anyhow::Result<()> {
                 w.draw(cx).clear(cx);
             })
         };
-        // The first thing that can be pressed in the row is what it offers.
+        // What the row offers is somewhere at its right.
         let press = |b: &mut crate::shell::bench::Bench| -> anyhow::Result<bool> {
             for (y, x) in (9..30).flat_map(|y| (75..128).map(move |x| (y, x))) {
                 let position = point(px(x as f32 * 10.), px(y as f32 * 10.));
@@ -401,10 +401,10 @@ fn a_key_chosen_in_settings_opens_the_launcher() -> anyhow::Result<()> {
                     w.dispatch_event(PlatformInput::MouseDown(down), cx);
                     w.dispatch_event(PlatformInput::MouseUp(up), cx);
                 })?;
-                let settings = |s: &Shell| s.everyday.settings.gives.is_some();
-                let took = b.update(|_, _, cx| stands(own_keys::LAUNCHER, cx) == Key::Waiting)?;
-                if took || b.read(settings) {
-                    return Ok(took);
+                // A plate only waits for keys, and is left again.
+                b.update(|s, _, cx| s.settings_escape(cx))?;
+                if b.update(|_, _, cx| stands(own_keys::LAUNCHER, cx) == Key::Waiting)? {
+                    return Ok(true);
                 }
             }
             Ok(false)

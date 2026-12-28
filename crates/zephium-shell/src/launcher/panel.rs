@@ -140,7 +140,7 @@ impl Panel {
     /// Opens an app, or brings it forward. Nothing when it isn't there.
     pub fn open_app(&self, id: &str) -> Option<()> {
         let installed = self.0.computer.installed.borrow();
-        zephium_system::open_app(installed.iter().find(|app| app.id == id)?);
+        crate::outside::open_app(installed.iter().find(|app| app.id == id)?);
         Some(())
     }
 

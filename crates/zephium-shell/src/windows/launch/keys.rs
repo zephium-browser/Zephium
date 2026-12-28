@@ -3,6 +3,7 @@
 use super::*;
 use zephium_host::own_keys::OwnKey;
 use zephium_shell::launcher::{commands, key_found, thing, To};
+use zephium_shell::outside;
 use zephium_system::Before;
 
 /// The last thing a key opened, and where the person was before.
@@ -85,7 +86,7 @@ impl Keys {
             What::App(id) => self.app(own, &id, cx),
             What::File(path) => {
                 if std::path::Path::new(&path).exists() {
-                    zephium_system::open_file(&path);
+                    outside::open_file(&path);
                 } else {
                     self.gone(own, cx);
                 }
@@ -134,12 +135,12 @@ impl Keys {
         let now = Before::now();
         if now.as_ref().is_some_and(|now| now.id() == id) {
             let went = match self.came_from(own) {
-                Some(Some(from)) => from.go_back(),
+                Some(Some(from)) => outside::go_back(&from),
                 Some(None) => self.to_zephium(cx),
                 None => false,
             };
             if !went {
-                zephium_system::hide(id);
+                outside::hide(id);
             }
             return;
         }
@@ -190,7 +191,7 @@ impl Keys {
             && (self.launch.shell(cx, |shell| shell.over_shows(&what))).unwrap_or(false);
         if shown {
             let back = match self.came_from(own) {
-                Some(Some(from)) => from.go_back(),
+                Some(Some(from)) => outside::go_back(&from),
                 _ => false,
             };
             if !back {
@@ -255,7 +256,7 @@ impl Keys {
             Some(Change::Window(id)) => Deed::Go(What::Command(id)),
             Some(Change::Settings(group)) => Deed::Settings(group),
             Some(Change::Pane(id)) => {
-                zephium_system::open_pane(id);
+                outside::open_pane(id);
                 return;
             }
             Some(Change::Computer(does)) => {
