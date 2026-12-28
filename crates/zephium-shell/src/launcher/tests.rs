@@ -28,7 +28,7 @@ async fn opening_during_the_first_read_gets_the_same_apps(cx: &mut gpui::TestApp
     let computer = Rc::new(Computer::new(
         Apps::within(vec![folder.path().to_owned()]),
         Vec::new,
-        Arc::new(|_| Vec::new()),
+        Arc::new(|_| Default::default()),
     ));
     let (warm, opened) = cx.update(|cx| (computer.read_again(cx), computer.read_again(cx)));
     assert!(opened.await);
