@@ -26,6 +26,13 @@ pub(crate) fn seen(route: &Route) {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn none_seen() -> bool {
+    SEEN.read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_empty()
+}
+
 /// Whether the system has named `host:port` as a proxy in this run.
 pub fn is_system_proxy(host: &str, port: u16) -> bool {
     SEEN.read()

@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use windows_sys::core::PWSTR;
 use windows_sys::Win32::Foundation::{GetLastError, GlobalFree};
 use windows_sys::Win32::Networking::WinHttp::{
@@ -28,8 +30,12 @@ pub(crate) fn system_route() -> Route {
         discovery,
         revision_of(&settings),
     );
-    if matches!(route, Route::System(_)) {
-        note_proxies(&settings);
+    // On a thread of its own: a script can take longer than this read may.
+    static NOTED: AtomicU64 = AtomicU64::new(0);
+    if let Route::System(revision) = route
+        && (NOTED.swap(revision, Ordering::AcqRel) != revision || crate::sign_in::none_seen())
+    {
+        std::thread::spawn(move || note_proxies(&settings));
     }
     route
 }
