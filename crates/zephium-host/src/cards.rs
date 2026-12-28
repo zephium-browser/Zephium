@@ -846,14 +846,24 @@ impl Profile {
         std::mem::take(&mut self.saved)
     }
     pub fn save_windows(&self, windows: Vec<SavedWindow>) -> tokio::task::JoinHandle<bool> {
+        self.window_save(windows)()
+    }
+
+    /// Prepare a store write without retaining the UI-owned profile.
+    pub fn window_save(
+        &self,
+        windows: Vec<SavedWindow>,
+    ) -> impl FnOnce() -> tokio::task::JoinHandle<bool> + Send + use<> {
         let store = self.store.clone();
         let allowed = !self.private && windows.len() <= 32;
-        tokio::task::spawn_blocking(move || {
-            allowed
-                && serde_json::to_string(&windows).is_ok_and(|value| {
-                    store.set_app_setting("session.windows".into(), value) && store.flush()
-                })
-        })
+        move || {
+            tokio::task::spawn_blocking(move || {
+                allowed
+                    && serde_json::to_string(&windows).is_ok_and(|value| {
+                        store.set_app_setting("session.windows".into(), value) && store.flush()
+                    })
+            })
+        }
     }
     fn register_network(&self, engine: &WebviewEngine) -> Result<Partition> {
         self.settings
@@ -919,6 +929,8 @@ struct Routes {
     resumes: std::sync::Mutex<Vec<Weak<tokio::sync::Notify>>>,
 }
 pub struct CardHost {
+    #[cfg(windows)]
+    private_close: std::cell::OnceCell<zephium_engine::PrivateClose>,
     admission: tokio::sync::watch::Sender<Option<bool>>,
     routes: Arc<Routes>,
     primary: bool,
@@ -1322,6 +1334,8 @@ impl CardHost {
             }
         });
         Ok(Self {
+            #[cfg(windows)]
+            private_close: Default::default(),
             admission,
             primary,
             tx,
@@ -1350,6 +1364,16 @@ impl CardHost {
     pub fn stored_icon(&self, url: String) -> impl Future<Output = Option<Vec<u8>>> + use<> {
         let icons = self.template.borrow().icons.clone();
         async move { icons.stored(&url).await }
+    }
+
+    #[cfg(windows)]
+    pub fn watch_private_close(&self, stop: Arc<dyn Fn() + Send + Sync>) {
+        if self.profile.private && !self.primary {
+            self.private_close.get_or_init(|| {
+                let profiles = [self.profile.id(), self.template.borrow().public.profile()];
+                self.engine.watch_private_close(profiles, stop)
+            });
+        }
     }
 
     pub fn begin_shutdown(&self) {
@@ -1423,6 +1447,12 @@ impl CardHost {
                     let _ = send.send(result);
                 });
                 if self.profile.private {
+                    #[cfg(windows)]
+                    if let Some(close) = self.private_close.get() {
+                        self.engine.erase_watched_profile(id, done, close);
+                        replies.push(receive);
+                        continue;
+                    }
                     self.engine.erase_private_profile_data(
                         id,
                         done,

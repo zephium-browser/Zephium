@@ -178,6 +178,15 @@ def reopen(binary, out, env, root):
 
 
 ERASURE = ("event-missing", "hang", "refuse-end", "save-hangs", "save-fails", "leftover-locked")
+# One second shared by WM_CLOSE dispatch and observing process exit.
+# Descendant cleanup has its own wait after the desktop is gone.
+STOP_LIMIT = 8 + 2 + 1
+ERASE_STEPS = {
+    "ERASE step " + step for step in (
+        "watchdog started", "suspension wait returned", "close queued",
+        "close called", "close returned", "force attempted", "save asked", "stop",
+    )
+}
 NOTICE = "Some private data could not be erased yet. Zephium will try again at the next start."
 RECORD = ".zephium-webview2-processes-v1"
 MARKER = ".zephium-webview2-generation-v1"
@@ -281,7 +290,10 @@ def erase_launch(binary, env, world, fault=None):
                 if len(raw) >= 4096:
                     overflow.set()
                 try:
-                    messages.put_nowait((clock(), raw.decode(errors="replace").rstrip()))
+                    line = raw.decode(errors="replace").rstrip()
+                    messages.put_nowait((clock(), line))
+                    if line in ERASE_STEPS:
+                        print(line, flush=True)
                 except queue.Full:
                     overflow.set()
 
@@ -298,7 +310,14 @@ def erase_launch(binary, env, world, fault=None):
                 if app.poll() is not None:
                     ended = clock()
                     break
-                require(clock() < deadline, "desktop timeout")
+                if clock() >= deadline:
+                    # Say how far it came, with nothing that could name a page.
+                    print("SEEN", f"{clock() - (closed or deadline):.1f}s after close",
+                          "suspended" if suspended else "running", "forced", forced, "removed", removed)
+                    for line in log:
+                        if not re.search(r"(?i)://|127\.0\.0\.1|localhost|\[::1\]", line) and world.mark not in line:
+                            print("SAID", line[:200])
+                    raise RuntimeError("desktop timeout")
                 if closed and not stops and not survived and clock() - closed >= 10.5:
                     require(visible() == normal, "normal windows did not survive")
                     survived = True
@@ -329,7 +348,7 @@ def erase_launch(binary, env, world, fault=None):
                     post.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
                     closed = clock()
                     require(post(private, 0x10, 0, 0), "post private close")
-                    deadline = closed + (10.5 if stops else 45)
+                    deadline = closed + (STOP_LIMIT if stops else 45)
                 elif line == "ERASE suspend":
                     require(closed and not suspended and fault != "event-missing", "unexpected suspension")
                     freeze()
@@ -383,7 +402,7 @@ def erase_launch(binary, env, world, fault=None):
             passed("private watchdog stop")
             passed({"save-hangs": "private save stalled", "save-fails": "private save failed"}
                    .get(fault, "private final save"))
-            require(status != 0 and (10 if fault == "save-hangs" else 8) <= elapsed <= 10.5,
+            require(status != 0 and (10 if fault == "save-hangs" else 8) <= elapsed <= STOP_LIMIT,
                     "watchdog exit time or status")
             require(generation.is_dir() and any(p.is_dir() for p in generation.iterdir()),
                     "missing private leftover")

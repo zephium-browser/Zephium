@@ -63,23 +63,43 @@ impl WindowsLeftoverProcesses {
         deadline: Instant,
         forcing: impl FnOnce(),
     ) -> bool {
+        let Some(waiting) = Self::request_group_end(process, deadline, forcing) else {
+            return false;
+        };
+        let all_exited = waiting.iter().all(|handle| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            exited(
+                handle,
+                u32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(EXIT_WAIT_MS),
+            )
+        });
+        // A child started after the first listing was never ended. The
+        // browser is still held open, so its id names only it.
+        all_exited && no_children(process)
+    }
+
+    /// The live close watchdog has a separate group proof worker. Never spend
+    /// the other partition's force or save budget waiting here.
+    pub(super) fn request_group_end(
+        process: BrowserProcessRecord,
+        deadline: Instant,
+        forcing: impl FnOnce(),
+    ) -> Option<Vec<OwnedHandle>> {
         let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
         let (browser, may_end) = match open_exact(process, access) {
             Opened::Live(handle, _) => (handle, true),
             Opened::Ending(handle, _) => (handle, false),
-            Opened::Gone => return no_children(process),
-            Opened::Unknown => return false,
+            Opened::Gone => return Some(Vec::new()),
+            Opened::Unknown => return None,
         };
         // A record names a WebView2 browser; anything else is left running.
         if !image_is(&browser, BROWSER_IMAGE) {
-            return false;
+            return None;
         }
         // Renderers, the GPU process and utilities are the browser's direct
         // children. Every child is checked before anything is ended: one this
         // launch may not end could still hold the generation's files open.
-        let Some(children) = children_of(process, access) else {
-            return false;
-        };
+        let children = children_of(process, access)?;
         let mut waiting = Vec::new();
         let mut targets = Vec::new();
         let mut checks = Vec::new();
@@ -99,7 +119,7 @@ impl WindowsLeftoverProcesses {
             });
         }
         if !children_may_end(&checks) {
-            return false;
+            return None;
         }
         // From here ending is not all or nothing: a process that will not
         // exit in time keeps the generation, though others may be gone.
@@ -132,18 +152,7 @@ impl WindowsLeftoverProcesses {
             let _ = unsafe { TerminateProcess(raw(&browser), 1) };
         }
         waiting.push(browser);
-        // Keep even wait-only handles until the caller's original deadline.
-        // An event arriving in the meantime cannot release this wait.
-        let all_exited = waiting.iter().all(|handle| {
-            let left = deadline.saturating_duration_since(Instant::now());
-            exited(
-                handle,
-                u32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(EXIT_WAIT_MS),
-            )
-        });
-        // A child started after the first listing was never ended. The
-        // browser is still held open, so its id names only it.
-        all_exited && no_children(process)
+        Some(waiting)
     }
 }
 

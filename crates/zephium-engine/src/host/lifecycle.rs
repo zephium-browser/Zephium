@@ -298,7 +298,20 @@ impl EngineHost {
             } else {
                 view
             };
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            let tracing = self
+                .browser_processes
+                .get(&profile)
+                .is_some_and(|process| crate::erasure_check::recorded_browser(process.id()));
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            if tracing {
+                crate::erasure_check::step("close called");
+            }
             let (debt, policy_cleanup_failed) = view.close_explicit();
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            if tracing {
+                crate::erasure_check::step("close returned");
+            }
             if policy_cleanup_failed {
                 self.fail_content_policy_retirement();
             }

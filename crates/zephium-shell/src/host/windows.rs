@@ -53,6 +53,21 @@ pub fn hide_on_close(window: &gpui::Window) -> anyhow::Result<impl Fn() + use<>>
     })
 }
 
+/// The UI may be stuck inside a library holding a lock needed on detach.
+/// Do not run process detach handlers or wait for crash reporting.
+pub fn stop_after_private_timeout() -> ! {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn TerminateProcess(process: isize, code: u32) -> i32;
+    }
+    // SAFETY: this pseudo-handle always denotes the calling desktop process.
+    unsafe {
+        TerminateProcess(GetCurrentProcess(), 1);
+    }
+    std::process::abort()
+}
+
 pub fn runtime_required() {
     #[link(name = "user32")]
     unsafe extern "system" {

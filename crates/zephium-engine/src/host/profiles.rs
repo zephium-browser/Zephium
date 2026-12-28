@@ -526,6 +526,9 @@ impl EngineHost {
             .chain(&self.unproven_browser_processes)
             .find_map(|(&id, p)| (id != profile && p.id() == process_id).then_some(id))
         {
+            if let Some(shared) = self.browser_processes.get(&other) {
+                shared.revoke_force();
+            }
             self.unverifiable_browser_processes.extend([profile, other]);
             self.unproven_environments
                 .entry(profile)
@@ -1505,6 +1508,12 @@ impl EngineHost {
             // wait result all remain fail-closed.
             self.unverifiable_browser_processes.insert(profile);
             return false;
+        }
+        // A forced exit can arrive before erasure is dispatched. The same
+        // exact event and handle have then already discharged the obligation.
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if observer.observed_expected_exit() && crate::erasure_check::recorded_browser(process_id) {
+            println!("PASS private exit proven");
         }
         self.browser_version_observers.remove(&profile);
         self.environments.remove(&profile);

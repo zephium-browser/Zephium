@@ -616,6 +616,32 @@ pub(crate) fn surface_busy() -> bool {
     HOST.with(|host| host.try_borrow_mut().is_err())
 }
 
+/// Snapshot only Rust-owned evidence. Never queue behind a native call or
+/// query a controller during close. Missing evidence leaves only the stop.
+#[cfg(windows)]
+pub(crate) fn private_browser(
+    profile: ProfileId,
+) -> Option<crate::platform::imp::BrowserProcessShutdownObligation> {
+    HOST.with(|slot| {
+        let host = slot.try_borrow().ok()?;
+        let host = host.as_ref()?;
+        if host.profile_persistence_classes.get(&profile)
+            != Some(&super::profiles::ProfilePersistenceClass::Ephemeral)
+            || host.unverifiable_browser_processes.contains(&profile)
+            || host.unproven_browser_processes.contains_key(&profile)
+            || host.unproven_environments.contains_key(&profile)
+            || host.construction_unproven.contains(&profile)
+            || host.windows_cleanup_invariant_failed
+        {
+            return None;
+        }
+        crate::platform::imp::BrowserProcessShutdownObligation::new(
+            host.browser_processes.get(&profile)?.clone(),
+            host.browser_process_exit_observers.get(&profile)?.proof(),
+        )
+    })
+}
+
 #[cfg(windows)]
 pub(crate) fn register_surface(f: impl FnOnce(&mut EngineHost) + 'static) -> bool {
     !surface_busy() && try_with(f)

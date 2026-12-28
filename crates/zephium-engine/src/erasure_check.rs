@@ -35,6 +35,12 @@ pub fn suspend() -> bool {
     matches!(fault(), Some(f) if f != Fault::EventMissing)
 }
 
+pub fn step(label: &'static str) {
+    if fault().is_some() {
+        println!("ERASE step {label}");
+    }
+}
+
 pub(crate) fn recorded(pid: u32) {
     if let Some(fault) = fault() {
         if PRIVATE_BROWSER.set(pid).is_err() {
@@ -46,5 +52,9 @@ pub(crate) fn recorded(pid: u32) {
 }
 
 pub(crate) fn omit_event(pid: u32) -> bool {
-    fault() == Some(Fault::EventMissing) && PRIVATE_BROWSER.get() == Some(&pid)
+    fault() == Some(Fault::EventMissing) && recorded_browser(pid)
+}
+
+pub(crate) fn recorded_browser(pid: u32) -> bool {
+    PRIVATE_BROWSER.get() == Some(&pid)
 }

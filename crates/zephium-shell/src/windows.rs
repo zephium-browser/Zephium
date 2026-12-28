@@ -1,6 +1,7 @@
 //! One launch listener, dispatcher and quit deadline across all profile windows.
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 mod launch;
 use futures_util::future::{FutureExt as _, LocalBoxFuture, Shared};
@@ -73,6 +74,8 @@ type Rescues = Rc<RefCell<Vec<Rescue>>>;
 type WindowRecord = Rc<RefCell<SavedWindow>>;
 
 struct Session {
+    #[cfg(windows)]
+    private_stop: Arc<PrivateStop>,
     rescues: Rescues,
     stopping: std::sync::Arc<AtomicBool>,
     profiles: Vec<OpenProfile>,
@@ -267,34 +270,33 @@ impl Desktop {
         let tries = temp.is_some();
         let (dispatcher, dispatch) = Dispatcher::new(cx);
         let (save, requested) = async_channel::bounded(1);
-        let stop = std::sync::Once::new();
-        let stopping = std::sync::Arc::new(AtomicBool::new(false));
-        let emergency = stopping.clone();
-        let private_stop = std::sync::Arc::new(move || {
-            // Runs on the engine's erasure watchdog, never on the UI executor.
-            // A normal quit may already own the saves and the recovery queue.
-            emergency.store(true, Ordering::Release);
-            save_then_stop(
-                &stop,
-                |reply, deadline| save.try_send((reply, deadline)).is_ok(),
-                PRIVATE_SAVE,
-                || {
-                    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
-                    if zephium_page_surface::erasure_check::fault().is_some() {
-                        println!("PASS private watchdog stop");
-                    }
-                    std::process::abort()
-                },
-            );
+        let stopping = Arc::new(AtomicBool::new(false));
+        let private_stop = Arc::new(PrivateStop {
+            once: std::sync::Once::new(),
+            stopping: stopping.clone(),
+            save,
+            #[cfg(windows)]
+            runtime: tokio::runtime::Handle::current(),
+            #[cfg(windows)]
+            layout_claimed: Default::default(),
         });
+        let emergency = private_stop.clone();
         let cleanup_notice = storage.take_cleanup_notice();
-        let (core, events) =
-            CardHost::start(profile, window, dispatch, advisories, storage, private_stop)?;
+        let (core, events) = CardHost::start(
+            profile,
+            window,
+            dispatch,
+            advisories,
+            storage,
+            Arc::new(move || emergency.stop(None)),
+        )?;
         let core = Rc::new(core);
         let desktop = Self(Rc::new(RefCell::new(State {
             #[cfg(windows)]
             shutdown: None,
             session: Some(Session {
+                #[cfg(windows)]
+                private_stop,
                 rescues: Default::default(),
                 stopping,
                 profiles: vec![OpenProfile {
@@ -337,33 +339,16 @@ impl Desktop {
         }
         let owner = desktop.clone();
         cx.spawn(async move |cx| {
-            if let Ok((reply, deadline)) = requested.recv().await {
-                #[cfg(all(windows, debug_assertions, feature = "check-app"))]
-                {
-                    use zephium_page_surface::erasure_check::{fault, Fault};
-                    match fault() {
-                        Some(Fault::SaveHangs) => {
-                            println!("PASS private save stalled");
-                            // Keep the sender alive until the watchdog stops us.
-                            std::future::pending::<()>().await;
-                        }
-                        Some(Fault::SaveFails) => {
-                            println!("PASS private save failed");
-                            let _ = reply.send(false);
-                            return;
-                        }
-                        _ => {}
-                    }
+            if let Ok(request) = requested.recv().await {
+                if request.claimed.swap(true, Ordering::AcqRel) {
+                    return;
                 }
+                let deadline = request.deadline;
                 let closing = cx.update(|cx| owner.save_before_stop(cx, deadline));
                 let saved = tokio::time::timeout_at(deadline.into(), closing.wait())
                     .await
                     .unwrap_or(false);
-                #[cfg(all(windows, debug_assertions, feature = "check-app"))]
-                if saved && zephium_page_surface::erasure_check::fault().is_some() {
-                    println!("PASS private final save");
-                }
-                let _ = reply.send(saved);
+                let _ = request.reply.send(saved);
             }
         })
         .detach();
@@ -1161,6 +1146,10 @@ impl Desktop {
             zephium_shell::request_quit(cx);
             return;
         }
+        #[cfg(windows)]
+        if s.windows[i].private {
+            s.watch_private_close(Some(s.windows[i].profile), cx);
+        }
         let link = s.windows.remove(i);
         if let Some(next) = s.windows.last() {
             let _ = next
@@ -1297,6 +1286,9 @@ impl Desktop {
         cx.on_action(move |_: &zephium_shell::actions::Quit, cx| {
             if owner.0.borrow().shutdown.is_some() || blocked(&owner, cx) {
                 return;
+            }
+            if let Some(session) = &owner.0.borrow().session {
+                session.watch_private_close(None, cx);
             }
             let (deadline, _) = owner.begin_shutdown();
             if let Some(session) = &owner.0.borrow().session {
@@ -1445,6 +1437,10 @@ impl Desktop {
     }
 
     fn quit(&self, cx: &mut gpui::App) -> Option<Closing> {
+        #[cfg(windows)]
+        if let Some(session) = &self.0.borrow().session {
+            session.watch_private_close(None, cx);
+        }
         // End-session cannot yield to a nested constructor. Keep the same
         // drain and report the missing construction barrier on forced exit.
         #[cfg(windows)]
@@ -1522,6 +1518,19 @@ async fn wait_until_idle(cx: &AsyncApp, deadline: Instant) -> bool {
 }
 
 impl Link {
+    fn saved_window(&self, shell: &Shell) -> SavedWindow {
+        let (slot, scope, camera, front) = shell.window_state();
+        SavedWindow {
+            slot,
+            scope,
+            camera,
+            front,
+            frame: self.frame.bounds,
+            screen: self.frame.screen.clone(),
+            maximized: self.frame.maximized,
+        }
+    }
+
     fn deliver(&self, event: Event, cx: &mut gpui::App) {
         let _ = self.handle.update(cx, |_, window, cx| {
             let _ = self.app.update(cx, |app, cx| app.event(event, window, cx));
@@ -1546,22 +1555,14 @@ impl Link {
                     shell.save_before_quit(cx);
                     let note = shell.finish_note();
                     let pages = shell.seal_pages(cx);
-                    let (slot, scope, camera, front) = shell.window_state();
+                    let saved = (!self.private).then(|| self.saved_window(shell));
                     #[cfg(all(debug_assertions, feature = "check-app"))]
-                    if !self.private && zephium_shell::check::windows::asked() {
+                    if let Some(SavedWindow { slot, camera, .. }) = &saved
+                        && zephium_shell::check::windows::asked()
+                    {
                         println!("SEEN view saved slot={slot} zoom={}", camera.zoom_milli);
                     }
-                    let saved = (!self.private).then(|| {
-                        Rc::new(RefCell::new(SavedWindow {
-                            slot,
-                            scope,
-                            camera,
-                            front,
-                            frame: self.frame.bounds,
-                            screen: self.frame.screen.clone(),
-                            maximized: self.frame.maximized,
-                        }))
-                    });
+                    let saved = saved.map(|row| Rc::new(RefCell::new(row)));
                     (saved, note, pages)
                 });
                 (app.writer.take(), saved, note, Some(pages))
@@ -1628,19 +1629,34 @@ impl Link {
         #[cfg(all(windows, debug_assertions, feature = "check-app"))]
         if self.private && zephium_page_surface::erasure_check::suspend() {
             // Let the final position read finish before freezing the browser.
-            // The parent owns the handle throughout, even across our abort.
-            let ready = std::env::temp_dir().join("erasure-suspended");
-            println!("ERASE suspend");
-            let start = Instant::now();
-            while !ready.is_file() {
-                if start.elapsed() >= Duration::from_secs(3) {
-                    println!("FAIL private suspension");
-                    break;
+            // The parent sets TMP to world.folder. Report acknowledgement even
+            // if a native callback blocks the foreground executor immediately.
+            let suspended = tokio::task::spawn_blocking(|| {
+                let Some(folder) = std::env::var_os("TMP") else {
+                    return false;
+                };
+                let ready = std::path::PathBuf::from(folder).join("erasure-suspended");
+                println!("ERASE suspend");
+                let start = Instant::now();
+                while !ready.is_file() {
+                    if start.elapsed() >= Duration::from_secs(3) {
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
                 }
-                tokio::time::sleep(Duration::from_millis(5)).await;
+                zephium_page_surface::erasure_check::step("suspension wait returned");
+                true
+            })
+            .await;
+            if !matches!(suspended, Ok(true)) {
+                println!("FAIL private suspension");
             }
         }
         self.host.borrow_mut().close_all();
+        #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+        if self.private {
+            zephium_page_surface::erasure_check::step("close queued");
+        }
         match writer {
             Some(w) => w.finish().await && positions.is_ok(),
             None => false,
@@ -1681,6 +1697,102 @@ impl OpenProfile {
 
 const PRIVATE_SAVE: Duration = Duration::from_secs(2);
 
+type Fallback = std::sync::Mutex<Option<futures_util::future::BoxFuture<'static, bool>>>;
+
+struct SaveRequest {
+    reply: std::sync::mpsc::Sender<bool>,
+    deadline: Instant,
+    claimed: Arc<AtomicBool>,
+}
+
+struct PrivateStop {
+    once: std::sync::Once,
+    stopping: Arc<AtomicBool>,
+    save: async_channel::Sender<SaveRequest>,
+    #[cfg(windows)]
+    runtime: tokio::runtime::Handle,
+    #[cfg(windows)]
+    layout_claimed: Arc<AtomicBool>,
+}
+
+impl PrivateStop {
+    fn stop(&self, fallback: Option<&Fallback>) {
+        self.stopping.store(true, Ordering::Release);
+        save_then_stop(
+            &self.once,
+            |reply, deadline| {
+                #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+                {
+                    use zephium_page_surface::erasure_check::{fault, step, Fault};
+                    step("save asked");
+                    match fault() {
+                        Some(Fault::SaveHangs) => {
+                            println!("PASS private save stalled");
+                            return true;
+                        }
+                        Some(Fault::SaveFails) => {
+                            println!("PASS private save failed");
+                            let _ = reply.send(false);
+                            return true;
+                        }
+                        _ => {}
+                    }
+                }
+                self.request_save(reply, deadline, fallback)
+            },
+            PRIVATE_SAVE,
+            || {
+                #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+                if zephium_page_surface::erasure_check::fault().is_some() {
+                    println!("PASS private watchdog stop");
+                    zephium_page_surface::erasure_check::step("stop");
+                }
+                #[cfg(windows)]
+                host::platform::stop_after_private_timeout();
+                #[cfg(not(windows))]
+                std::process::abort()
+            },
+        );
+    }
+
+    fn request_save(
+        &self,
+        reply: std::sync::mpsc::Sender<bool>,
+        deadline: Instant,
+        fallback: Option<&Fallback>,
+    ) -> bool {
+        let claimed = Arc::new(AtomicBool::new(false));
+        let sent = self
+            .save
+            .try_send(SaveRequest {
+                reply: reply.clone(),
+                deadline,
+                claimed: claimed.clone(),
+            })
+            .is_ok();
+        #[cfg(not(windows))]
+        let _ = fallback;
+        #[cfg(windows)]
+        if let Some(save) = fallback.and_then(|slot| slot.lock().ok()?.take()) {
+            // Give the live desktop first choice so it can also collect drafts
+            // and pending launches. Only one path may drain the writers.
+            self.runtime.spawn(async move {
+                if sent {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                if !claimed.swap(true, Ordering::AcqRel) {
+                    let saved = tokio::time::timeout_at(deadline.into(), save)
+                        .await
+                        .unwrap_or(false);
+                    let _ = reply.send(saved);
+                }
+            });
+            return true;
+        }
+        sent
+    }
+}
+
 fn save_then_stop(
     once: &std::sync::Once,
     request: impl FnOnce(std::sync::mpsc::Sender<bool>, Instant) -> bool,
@@ -1690,11 +1802,65 @@ fn save_then_stop(
     once.call_once(|| {
         let deadline = Instant::now() + bound;
         let (reply, result) = std::sync::mpsc::channel();
-        if request(reply, deadline) {
-            let _ = result.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        // Keep the channel open even if the selected executor drops the job.
+        if request(reply.clone(), deadline) {
+            let saved = result.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+            #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+            if matches!(saved, Ok(true)) && zephium_page_surface::erasure_check::fault().is_some() {
+                println!("PASS private final save");
+            }
+            #[cfg(not(all(windows, debug_assertions, feature = "check-app")))]
+            let _ = saved;
         }
         stop();
     });
+}
+
+#[cfg(windows)]
+#[test]
+fn blocked_ui_leaves_the_save_to_the_writer_and_cannot_repeat_it_later() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_time()
+        .build()
+        .unwrap();
+    let (save, ui) = async_channel::bounded(1);
+    let stop = PrivateStop {
+        once: std::sync::Once::new(),
+        stopping: Default::default(),
+        save,
+        runtime: runtime.handle().clone(),
+        layout_claimed: Default::default(),
+    };
+    let owner = std::thread::current().id();
+    let fallback = std::sync::Mutex::new(Some(
+        async move { std::thread::current().id() != owner }.boxed(),
+    ));
+    let (reply, result) = std::sync::mpsc::channel();
+    assert!(stop.request_save(reply, Instant::now() + PRIVATE_SAVE, Some(&fallback)));
+    // No UI turn until the writer has replied.
+    assert!(result.recv_timeout(PRIVATE_SAVE).unwrap());
+    assert!(ui.try_recv().unwrap().claimed.swap(true, Ordering::AcqRel));
+}
+
+#[cfg(windows)]
+#[test]
+fn blocked_ui_and_stalled_writer_do_not_extend_the_watchdog_deadline() {
+    let (send, ui) = async_channel::bounded(1);
+    let (stopped, result) = std::sync::mpsc::channel();
+    let watchdog = std::thread::spawn(move || {
+        let bound = Duration::from_millis(30);
+        let start = Instant::now();
+        save_then_stop(
+            &std::sync::Once::new(),
+            |reply, _| send.try_send(reply).is_ok(),
+            bound,
+            || stopped.send(start.elapsed()).unwrap(),
+        );
+    });
+    assert!(result.recv_timeout(PRIVATE_SAVE).unwrap() >= Duration::from_millis(30));
+    watchdog.join().unwrap();
+    assert!(ui.try_recv().unwrap().send(true).is_err());
 }
 
 #[test]
@@ -1755,6 +1921,61 @@ async fn save_pending(profile: &Profile, pending: Vec<Target>, rows: &mut [Saved
 }
 
 impl Session {
+    #[cfg(windows)]
+    fn watch_private_close(&self, only: Option<ProfileId>, cx: &gpui::App) {
+        let mut private = self
+            .profiles
+            .iter()
+            .filter(|p| p.core.private() && only.is_none_or(|id| id == p.core.profile().id()))
+            .peekable();
+        if private.peek().is_none() {
+            return;
+        }
+        // Capture without draining, sealing or hiding any normal window.
+        // Nothing here polls a writer until the timeout actually fires.
+        let mut rows = Vec::new();
+        let mut saves = Vec::new();
+        let mut complete = true;
+        for link in self.windows.iter().filter(|link| !link.private) {
+            let snapshot = link.app.read_with(cx, |app, cx| {
+                let writer = app.writer.as_ref()?;
+                let row = link.saved_window(app.shell.read(cx));
+                Some((row, writer.save_before_close()))
+            });
+            if let Ok(Some((row, save))) = snapshot {
+                rows.push(row);
+                saves.push(save);
+            } else {
+                complete = false;
+            }
+        }
+        for row in &self.restoring {
+            if rows.len() < 32
+                && !rows
+                    .iter()
+                    .any(|r| r.scope.profile == row.scope.profile && r.slot == row.slot)
+            {
+                rows.push(row.clone());
+            }
+        }
+        let record = self.profiles[0].core.profile().window_save(rows);
+        let layout_claimed = self.private_stop.layout_claimed.clone();
+        let fallback = async move {
+            let edits = futures_util::future::join_all(saves).await;
+            // A normal quit may already own a fresher layout.
+            complete
+                && !layout_claimed.swap(true, Ordering::AcqRel)
+                && record().await.unwrap_or(false)
+                && edits.iter().all(|edit| edit.clean)
+        };
+        let fallback = std::sync::Mutex::new(Some(fallback.boxed()));
+        let stop = self.private_stop.clone();
+        let stop: Arc<dyn Fn() + Send + Sync> = Arc::new(move || stop.stop(Some(&fallback)));
+        for profile in private {
+            profile.core.watch_private_close(stop.clone());
+        }
+    }
+
     fn save_layout(
         &mut self,
         mut saved: Vec<WindowRecord>,
@@ -1775,6 +1996,8 @@ impl Session {
         }
         let primary = self.profiles[0].core.clone();
         let previous = (!pending.is_empty()).then(|| self.retiring.clone());
+        #[cfg(windows)]
+        let layout_claimed = self.private_stop.layout_claimed.clone();
         async move {
             let mut rows: Vec<_> = saved.into_iter().map(|row| row.borrow().clone()).collect();
             let mut clean = true;
@@ -1791,6 +2014,10 @@ impl Session {
                 .unwrap_or(false);
                 recording.check(clean);
                 recording.enter(ShutdownStep::Record);
+            }
+            #[cfg(windows)]
+            if layout_claimed.swap(true, Ordering::AcqRel) {
+                return Ok(false);
             }
             tokio::time::timeout_at(deadline.into(), primary.profile().save_windows(rows))
                 .await

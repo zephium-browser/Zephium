@@ -18,6 +18,10 @@ mod data_kinds;
 #[cfg(all(target_os = "macos", feature = "native-agentic-work-resource-probe"))]
 mod diagnostics;
 mod erasure;
+#[cfg(windows)]
+mod private_close;
+#[cfg(windows)]
+pub use private_close::PrivateClose;
 #[cfg(all(windows, debug_assertions, feature = "check-app"))]
 pub mod erasure_check;
 #[cfg(target_os = "macos")]
@@ -4567,6 +4571,11 @@ impl Engine for WebviewEngine {
     }
 }
 
+struct PrivateErasure {
+    stop: Arc<dyn Fn() + Send + Sync>,
+    deadline: Option<std::time::Instant>,
+}
+
 impl WebviewEngine {
     /// Only the desktop owner closing a private window grants this authority.
     /// Ephemeral storage alone is insufficient (for example a temporary launch).
@@ -4576,14 +4585,21 @@ impl WebviewEngine {
         done: Box<dyn FnOnce(ProfileDataErasureOutcome) + Send>,
         stop: Arc<dyn Fn() + Send + Sync>,
     ) {
-        self.erase(profile, done, Some(stop));
+        self.erase(
+            profile,
+            done,
+            Some(PrivateErasure {
+                stop,
+                deadline: None,
+            }),
+        );
     }
 
     fn erase(
         &self,
         profile: ProfileId,
         done: Box<dyn FnOnce(ProfileDataErasureOutcome) + Send>,
-        private_stop: Option<Arc<dyn Fn() + Send + Sync>>,
+        private: Option<PrivateErasure>,
     ) {
         // This is the public retirement linearization point. It deliberately
         // waits for earlier event delivery, precedes completion allocation and
@@ -4625,15 +4641,19 @@ impl WebviewEngine {
         let timeout_delivery = self.event_delivery.clone();
         let timeout_fatal = self.fatal_security_failure.clone();
         let timeout_fatal_once = fatal_once.clone();
-        let private_window = private_stop.is_some();
+        let private_deadline = private.as_ref().map(|close| {
+            close
+                .deadline
+                .unwrap_or_else(|| std::time::Instant::now() + erasure::ERASURE_TIMEOUT)
+        });
         let report = Box::new(move |outcome| {
             if outcome == ProfileDataErasureOutcome::TimedOut {
                 // Never wait behind a stalled main-thread event sink.
                 seal_lifecycle_gate_terminally(&timeout_delivery, &timeout_retirement);
                 dispatch_erasure_done(done, outcome);
                 if !timeout_fatal_once.swap(true, Ordering::AcqRel) {
-                    if let Some(stop) = private_stop {
-                        stop();
+                    if let Some(close) = private {
+                        (close.stop)();
                     }
                     timeout_fatal("profile erasure timed out with native content still unproven");
                 }
@@ -4641,13 +4661,8 @@ impl WebviewEngine {
                 done(outcome);
             }
         });
-        let completion = if private_window {
-            erasure::Completion::start_until(
-                report,
-                attempt,
-                std::time::Instant::now() + erasure::ERASURE_TIMEOUT,
-                true,
-            )
+        let completion = if let Some(deadline) = private_deadline {
+            erasure::Completion::start_until(report, attempt, deadline, true)
         } else {
             erasure::Completion::start(report, attempt)
         };
