@@ -147,9 +147,10 @@ pub(crate) fn bind(command: &'static str, keys: Option<&str>, cx: &mut App) -> b
 pub(crate) fn pretend(command: &'static str, stands: Stands, cx: &mut App) {
     let held = Held {
         current: zephium_core::commands::LAUNCHER_KEYS.parse().ok(),
+        #[cfg(target_os = "macos")]
+        alone: None,
         refused: (stands == Stands::Refused).then(|| "Alt+Space".to_owned()),
         proven: stands == Stands::Proven,
-        ..Held::default()
     };
     cx.default_global::<Keys>().held.insert(command, held);
 }
