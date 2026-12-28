@@ -124,7 +124,8 @@ class Log(unittest.TestCase):
             with self.subTest(part=part), tempfile.TemporaryDirectory() as out, patch.dict(
                     check.os.environ, {"ZEPHIUM_CHECK_ONLY": part}, clear=True), patch("builtins.print"):
                 for name in ("migration-retry", "migration-imported", "voice-listening", "voice-words",
-                             "voice-device", "voice-settings", "voice-asked"):
+                             "voice-device", "voice-settings", "voice-asked", "documents-card",
+                             "documents-after-typing", "documents-restart"):
                     for theme in ("light", "dark"):
                         picture = b"\x89PNG\r\n\x1a\n" + bytes(8) + (1500).to_bytes(4, "big") * 2
                         (Path(out) / f"{name}-{theme}.png").write_bytes(picture)
