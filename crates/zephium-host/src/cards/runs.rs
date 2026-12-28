@@ -667,6 +667,35 @@ mod tests {
             Err(Error::Stale)
         );
     }
+    #[tokio::test]
+    async fn a_search_says_that_it_needs_a_window_and_goes_on_in_it() {
+        let visible = Presentation::default();
+        let card = CardId::generate();
+        let (tx, mut rx) = mpsc::channel(4);
+        let wait = visible.until_window(card, &tx);
+        tokio::pin!(wait);
+        tokio::select! {
+            _ = &mut wait => panic!("there is no window"),
+            event = rx.recv() => assert!(matches!(event, Some(Update::NeedsPage(id, true)) if id == card)),
+        }
+        visible.bind(Arc::new(Window {
+            scope: Some(Scope {
+                profile: 1.into(),
+                space: 2.into(),
+                workspace: Some(3.into()),
+            }),
+            ..Window::default()
+        }));
+        wait.await.unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Update::NeedsPage(id, false)) if id == card));
+        // With a window it says nothing.
+        visible.until_window(card, &tx).await.unwrap();
+        assert!(rx.try_recv().is_err());
+        // Once nobody listens any more it ends.
+        visible.close();
+        drop(rx);
+        assert_eq!(visible.until_window(card, &tx).await, Err(Error::Capacity));
+    }
     #[test]
     fn a_page_is_held_only_while_its_window_is_shown() {
         let visible = Presentation::default();

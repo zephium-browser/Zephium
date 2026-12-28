@@ -854,6 +854,14 @@ impl w::Host for Host {
                         .map_err(|_| Error::Invalid)?,
                     None if mode == ReadMode::Public => {
                         let request = agent_search(query, &self.deeper);
+                        if request.depth == zephium_search::Depth::Engine
+                            && !self.runs.outside
+                            && self.runs.product.assignment().is_none()
+                        {
+                            let visible = &self.runs.visible;
+                            visible.until_window(s.card, &self.events).await?;
+                            self.runs.check(key)?;
+                        }
                         let mut count = 0;
                         let mut update = |subject: &zephium_search::Subject| {
                             let hits = subject.hits().len();
