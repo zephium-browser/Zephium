@@ -399,6 +399,7 @@ impl Shell {
         };
         let mut row = SidebarRow::new(card_key(id), name, lead);
         row.described = described;
+        row.indicators = super::capture::signs(self.page_devices(id));
         if let Some(page) = self.page_state(id).filter(|p| p.audible) {
             let sign = if page.muted {
                 Sign::SoundOff

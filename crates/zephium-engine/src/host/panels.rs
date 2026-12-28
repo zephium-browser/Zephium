@@ -19,10 +19,16 @@ pub(super) use mac::Delegate;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(super) use windows::{install, location, notifications};
+pub(super) use windows::{device, install, location, notifications, resume, screen, Devices};
 
 #[derive(Clone)]
 pub enum Panel {
+    #[cfg(windows)]
+    Device {
+        origin: PageOrigin,
+        camera: bool,
+        require_prompt: bool,
+    },
     #[cfg(windows)]
     Location { origin: PageOrigin },
     #[cfg(windows)]
@@ -117,6 +123,15 @@ impl Panels {
     }
 
     fn ask(&self, panel: Option<Panel>, done: impl FnOnce(Reply) + 'static) {
+        self.ask_while(panel, || true, done)
+    }
+
+    fn ask_while(
+        &self,
+        panel: Option<Panel>,
+        current: impl Fn() -> bool + 'static,
+        done: impl FnOnce(Reply) + 'static,
+    ) {
         let (Some(panel), Some(valid)) = (panel, self.validity()) else {
             return done(Reply::Cancel);
         };
@@ -126,7 +141,7 @@ impl Panels {
         (self.handler)(PanelRequest {
             item: self.item.get(),
             panel,
-            valid: Box::new(valid),
+            valid: Box::new(move || current() && valid()),
             done: Some(Box::new(done)),
         });
     }

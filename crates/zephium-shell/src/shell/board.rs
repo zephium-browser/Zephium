@@ -62,6 +62,7 @@ pub fn out_of_sight(doc_width: f32, window: &Window) -> Live {
         within: None,
         radius: 0.,
         foot: false,
+        opened: false,
         scale: 1.,
         laid: None,
         order: 0,
@@ -144,6 +145,7 @@ pub struct Board {
     /// Live pages fading in over their picture.
     pub reveals: HashMap<CardId, Fade>,
     pub loading: HashSet<CardId>,
+    pub devices: HashMap<CardId, zephium_ui::parts::Indicators>,
     /// Pages a run has open and has found nothing on yet.
     pub unread: HashSet<CardId>,
     pub crashed: HashSet<CardId>,
@@ -245,6 +247,7 @@ impl Board {
             opening: None,
             reveals: HashMap::new(),
             loading: HashSet::new(),
+            devices: Default::default(),
             unread: HashSet::new(),
             crashed: HashSet::new(),
             stopped: Vec::new(),
@@ -648,6 +651,7 @@ impl Cards for Painter {
                     None => 0.,
                 },
                 foot: entered.is_some(),
+                opened: entered.is_some(),
                 scale,
                 laid,
                 order: p.order as i32,

@@ -723,6 +723,32 @@ fn a_page_used_on_the_canvas_and_then_opened_leaves_on_the_first_escape() -> any
 }
 
 #[test]
+fn the_live_cards_question_takes_the_keyboard_and_escape_refuses() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, other) = pages(b)?;
+        b.update(|s, w, cx| s.leave_card(false, w, cx))?;
+        b.settle(|_| true, |s| s.place == Place::Canvas)?;
+        draw(b)?;
+        b.settle(|_| true, |s| s.pages.borrow().stand_in(first).is_some())?;
+        b.update(|s, w, cx| {
+            let (page, ..) = s.pages.borrow().stand_in(first).unwrap();
+            page.focus(w, cx);
+            let question = ask::Question::Access(ask::Access::Microphone);
+            s.ask(other, 1, "b.example".into(), question.clone(), w, cx);
+            assert_eq!(s.asked_page(), None);
+            assert!(s.pages.borrow().has_keyboard(first, w, cx));
+            s.withdraw(other, 1, cx);
+            s.ask(first, 2, "a.example".into(), question, w, cx);
+            assert_eq!(s.asked_page(), Some(first));
+            assert!(!s.pages.borrow().has_keyboard(first, w, cx));
+            s.command(Command::Escape, w, cx);
+            assert_eq!(s.asked_page(), None);
+            assert_eq!(s.place, Place::Canvas);
+        })
+    })
+}
+
+#[test]
 fn a_press_on_a_picture_reaches_the_page_only_while_it_looks_the_same() -> anyhow::Result<()> {
     run(|b| {
         let (first, _) = pages(b)?;
@@ -1231,6 +1257,7 @@ fn place(s: &Shell, id: CardId, w: &mut Window, cx: &mut Context<Shell>) {
         within: None,
         radius: 0.,
         foot: true,
+        opened: true,
         scale: 1.,
         laid: None,
         order: 0,

@@ -16,6 +16,7 @@ use zephium_ui::Appearance;
 mod answers;
 mod bar;
 mod blank;
+mod devices;
 mod evening;
 mod extensions;
 mod field;
@@ -33,6 +34,10 @@ type Play = fn(&mut Shots) -> anyhow::Result<()>;
 const SCENES: &[(&str, Play)] = &[
     ("start", |s| s.take("")),
     ("bar", bar::scenes),
+    ("links-signs-one", |s| devices::capture(s, 1)),
+    ("links-signs-two", |s| devices::capture(s, 2)),
+    ("links-signs-five", |s| devices::capture(s, 5)),
+    ("links-profiles", devices::profiles),
     ("outside", |shots| {
         shots.bench.update(|s, _, cx| {
             s.stop_before(

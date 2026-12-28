@@ -19,6 +19,8 @@ pub(crate) fn prompt_name(prompt: Option<&Prompt>) -> &'static str {
         Some(Question::Panel(Panel::Dialog { .. })) => "script dialog",
         Some(Question::Panel(Panel::Files { .. })) => "file picker",
         #[cfg(windows)]
+        Some(Question::Panel(Panel::Device { .. })) => "site permission",
+        #[cfg(windows)]
         Some(Question::Panel(Panel::Location { .. })) => "location",
         #[cfg(windows)]
         Some(Question::Panel(Panel::Notifications { .. })) => "notifications",

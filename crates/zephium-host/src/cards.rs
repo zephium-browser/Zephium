@@ -917,6 +917,10 @@ struct Routes {
     resumes: std::sync::Mutex<Vec<Weak<tokio::sync::Notify>>>,
 }
 pub struct CardHost {
+    #[cfg(windows)]
+    devices: std::cell::RefCell<Option<tokio::task::JoinHandle<()>>>,
+    #[cfg(windows)]
+    devices_ready: Arc<std::sync::atomic::AtomicBool>,
     admission: tokio::sync::watch::Sender<Option<bool>>,
     routes: Arc<Routes>,
     primary: bool,
@@ -1143,6 +1147,41 @@ impl CardHost {
         if profile != self.profile.id() && profile != t.public.profile() {
             return None;
         }
+        // The native profile can only be reached after policy is installed.
+        // Hold its first receipt until saved device decisions have moved.
+        #[cfg(windows)]
+        if profile == self.profile.id()
+            && !self
+                .devices_ready
+                .load(std::sync::atomic::Ordering::Acquire)
+            && matches!(settlement,ContentRuleSettlement::Applied{ generation } if generation == requested)
+        {
+            let mut task = self.devices.borrow_mut();
+            if task.is_none() {
+                let Ok(receipt) = self
+                    .profile
+                    .controls
+                    .ask(crate::sites::SiteAsk::TakeDevices)
+                else {
+                    return Some(false);
+                };
+                let ready = self.devices_ready.clone();
+                let tx = self.tx.clone();
+                let mut stopping = self.profile.jobs.stopping.subscribe();
+                *task = Some(tokio::spawn(async move {
+                    tokio::select! {
+                        _=stopping.wait_for(|v| *v)=>{},
+                        result=receipt=>{
+                            if matches!(result,Ok(Ok(_))) {
+                                ready.store(true,std::sync::atomic::Ordering::Release);
+                                emit(&tx,Event::Page(EngineEvent::ContentRulesSettled{profile,requested,settlement}));
+                            } else { emit(&tx,Event::ProfileFailed(profile)); }
+                        }
+                    }
+                }));
+            }
+            return Some(true);
+        }
         let ok = !self.failed() && t.policy(profile, requested, settlement);
         if !ok || t.ready() {
             self.admission.send_replace(Some(ok));
@@ -1307,6 +1346,12 @@ impl CardHost {
             }
         });
         Ok(Self {
+            #[cfg(windows)]
+            devices: Default::default(),
+            #[cfg(windows)]
+            devices_ready: Arc::new(std::sync::atomic::AtomicBool::new(
+                profile.private || profile.dir.temporary,
+            )),
             admission,
             primary,
             tx,
@@ -1388,6 +1433,10 @@ impl CardHost {
         drop(self.downloads);
         if self.primary {
             self.engine.set_page_reader(None);
+        }
+        #[cfg(windows)]
+        if let Some(task) = self.devices.into_inner() {
+            task.abort();
         }
         let started = self.startup.await.is_ok();
         progress.check(jobs && outside && started);

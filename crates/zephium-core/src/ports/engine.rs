@@ -34,24 +34,37 @@ pub enum MemoryPressure {
     Critical,
 }
 
-/// Native capture observations; page JavaScript cannot establish these facts.
+/// Only WebKit camera and microphone are native observations. Track
+/// reports never establish permission or prove that a device is off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CaptureDeviceState {
     #[default]
     None,
     Active,
     Muted,
+    Unknown,
+    Unverified,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CaptureDevice {
+    Camera,
+    Microphone,
+    Screen,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MediaCaptureState {
     pub camera: CaptureDeviceState,
     pub microphone: CaptureDeviceState,
+    pub screen: CaptureDeviceState,
 }
 
 impl MediaCaptureState {
     pub fn is_capturing(self) -> bool {
-        self.camera != CaptureDeviceState::None || self.microphone != CaptureDeviceState::None
+        self.camera != CaptureDeviceState::None
+            || self.microphone != CaptureDeviceState::None
+            || self.screen != CaptureDeviceState::None
     }
 }
 
@@ -1355,8 +1368,18 @@ pub trait Engine {
     fn exit_fullscreen(&self, _id: ItemId) -> NativeDispatch {
         NativeDispatch::Unsupported
     }
-    /// Stop capture in the exact committed document. Unsupported engines
-    /// expose no live indicator or pretend to stop through page JavaScript.
+    /// Request a change in the exact resident document. Only an observation
+    /// can change the indicator.
+    fn mute_capture(
+        &self,
+        _item: ItemId,
+        _navigation: NavigationPresentationId,
+        _device: CaptureDevice,
+        _muted: bool,
+    ) -> NativeDispatch {
+        NativeDispatch::Unsupported
+    }
+
     fn stop_media_capture(
         &self,
         _item: ItemId,
@@ -2098,6 +2121,8 @@ pub enum EngineEvent {
         /// The committed document that asked. The engine settles an Allow
         /// only while this document is still the view's current one.
         navigation: NavigationPresentationId,
+        /// A stop invalidates saved allowances for this document, never refusals.
+        require_prompt: bool,
         request: PagePermissionRequest,
     },
     /// The tab's site, or its proxy, asks the person to sign in. The native

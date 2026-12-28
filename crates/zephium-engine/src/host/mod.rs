@@ -34,6 +34,7 @@ pub mod workflow;
 pub use dispatch::release_main_thread_host;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use dispatch::stage_screen_bounds;
+mod capture;
 #[cfg(target_os = "macos")]
 pub(crate) mod download_files;
 #[cfg(target_os = "windows")]
@@ -237,6 +238,7 @@ struct ObservedView {
     insecure_autofill: Cell<Option<crate::navigation_epoch::NavigationEpoch>>,
     // The media watch's generation, and whether it is running.
     media_watch: Cell<(u64, bool)>,
+    tracks: Rc<capture::Tracks>,
     replay_safety: Rc<discard::ReplaySafety>,
     discard_probe_lease: std::cell::RefCell<Option<discard::ProbeLease>>,
     #[cfg(target_os = "macos")]
@@ -436,6 +438,8 @@ impl Drop for ObservedView {
         }
         self.event_permit.revoke();
         self.navigation.revoke();
+        #[cfg(windows)]
+        self.tracks.pending.clear();
         #[cfg(target_os = "windows")]
         self.results_capture.take();
         #[cfg(target_os = "macos")]

@@ -157,6 +157,13 @@ impl MainThread {
                         state.fills_screen = false;
                         p.playback = Default::default();
                     }
+                    if state.capture_navigation != Some(navigation) {
+                        state.capture = Default::default();
+                        state.capture_navigation = Some(navigation);
+                        state.capture_site = url::Url::parse(&url)
+                            .ok()
+                            .and_then(|u| u.host_str().map(str::to_owned));
+                    }
                     state.navigation = Some(navigation);
                 }
             }
@@ -231,10 +238,8 @@ impl MainThread {
                 state,
             } => {
                 if let Some(p) = self.page_of(id).and_then(|c| self.pages.get_mut(&c))
-                    && p.state.navigation == Some(navigation)
-                    && p.playback.capture != state
+                    && PageState::observe_capture(&mut p.state, navigation, state)
                 {
-                    p.playback.capture = state;
                     self.refresh = true;
                 }
             }
@@ -559,6 +564,20 @@ impl MainThread {
 }
 
 impl PageState {
+    fn observe_capture(
+        page: &mut Arc<Self>,
+        navigation: NavigationPresentationId,
+        state: zephium_core::ports::engine::MediaCaptureState,
+    ) -> bool {
+        // A provisional URL clears navigation, but the committed document
+        // can still be capturing until the next presentation takes over.
+        if page.capture_navigation != Some(navigation) || page.capture == state {
+            return false;
+        }
+        Arc::make_mut(page).capture = state;
+        true
+    }
+
     fn stopped(&self, creation_failed: bool) -> Self {
         // The engine retires a view whose first navigation failed before
         // commit. Keep the reported cause, but never mask a renderer exit.
@@ -572,6 +591,34 @@ impl PageState {
             ..Self::default()
         }
     }
+}
+
+#[test]
+fn a_late_stop_from_an_old_document_cannot_hide_a_live_microphone() {
+    use zephium_core::ports::engine::{CaptureDeviceState, MediaCaptureState};
+    let old = NavigationPresentationId::from_raw(1);
+    let current = NavigationPresentationId::from_raw(2);
+    let mut page = Arc::new(PageState {
+        capture_navigation: Some(current),
+        ..Default::default()
+    });
+    let muted = MediaCaptureState {
+        microphone: CaptureDeviceState::Muted,
+        ..Default::default()
+    };
+    assert!(PageState::observe_capture(&mut page, current, muted));
+    assert!(!PageState::observe_capture(
+        &mut page,
+        old,
+        Default::default()
+    ));
+    assert!(page.capture.is_capturing());
+    assert!(PageState::observe_capture(
+        &mut page,
+        current,
+        Default::default()
+    ));
+    assert!(!page.capture.is_capturing());
 }
 
 #[test]

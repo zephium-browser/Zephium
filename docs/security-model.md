@@ -363,9 +363,16 @@ human card follows the document across windows. The requesting origin must match
 the committed site. Private and public-preview cards, hidden pages and saved
 refusals cannot grant access. An explicit one-time grant also requires the same
 live document, the current permission catalog and the current foreground window.
-The answer is never saved in the native profile. Other requests from the foreground
-tab of the foreground window for camera, microphone, clipboard
-read, MIDI system-exclusive messages, sensors, local fonts or multiple automatic
+The answer is never saved in the native profile. Camera and microphone use
+deferred requests with native saving disabled. New remembered choices live in
+the profile catalog. Before admitting pages on first open of a persistent Windows
+profile, Zephium copies each older native camera and microphone decision into
+the catalog, preserving a denial on either side. Each write precedes its
+native reset to Ask. Verification precedes the completion marker, so an
+interruption replays safely. First requests wait for the foreground page or
+the live card with the keyboard. Windows holds up to four waiting native
+requests per view, bound to the committed document. Other requests from
+the foreground tab of the foreground window for clipboard read, MIDI system-exclusive messages, sensors, local fonts or multiple automatic
 downloads go to WebView2's own origin-labelled prompt (`PermissionResponse::Prompt`).
 File-system access, window management, autoplay and unknown kinds stay denied. Only
 the person's answer to that prompt is saved, in the WebView2 profile of a non-private
@@ -394,18 +401,32 @@ the focused resident tab, loads no catalog at startup, serializes one browser-ow
 prompt, and has independent exact Shell, navigation, close/retirement, 25-second Shell
 and 30-second native timeout paths. Malformed origin data, unsupported capabilities,
 overflow, stale identities, callback panic, navigation, focus loss, window hide and
-shutdown all deny. The prompt offers Allow while visiting the site, Allow this time
-and Never allow. Only the first and last are written, per profile and origin, to the
-profile's revision-checked page-permission catalog; the catalog is loaded on demand
-for each request and a remembered Allow reaches WebKit only after the Shell re-observes
-the exact durable rows. A remembered Never allow for either capability denies a
-combined camera-and-microphone request; a pair is allowed without asking only when both
-are remembered as allowed. Private profiles offer only the one-time choices and never
-read or write the catalog. A remembered decision still applies only to the focused
-resident tab, so background requests keep being denied. macOS capture indicators observe native Active/Muted
+shutdown all deny. The two answers apply to the open document unless the
+person selects Remember. Only an explicit remembered answer is written to
+the profile's revision-checked page-permission catalog. A saved refusal
+blocks a combined request and both permissions must be granted for a saved
+allowance. Private profiles never read or write this catalog. A document
+can renew a granted device in the background. The exception is bound to the
+view, origin and committed document, never to the next page or to a different
+kind of device. Stopping capture clears document grants and cancels pending
+device requests. A saved refusal still applies. Restarting each device in
+that document requires a fresh answer even with a saved allowance. Muting
+preserves the grant. Screen sharing still requires the system picker.
+
+On macOS capture indicators observe macOS capture indicators observe native Active/Muted
 state and stop the exact resident document through WebKit; provisional navigation
-does not hide ongoing capture. Windows has no equivalent verified capture-state
-projection. Packaged device-permission, stop and iframe-lifetime checks remain required. Extension pages and offscreen documents deny media
+does not hide ongoing capture. WebKit has no public equivalent for display
+capture. WebView2 can veto a screen request before the picker but gives no
+equivalent verified capture state. The browser observes main-frame media
+tracks for screen sharing and for camera and microphone on Windows. These
+untrusted hints can miss bypasses and lost tracks. Windows frame grants
+and frame screen requests leave an unknown sign until navigation, including
+when a picker is later cancelled. WebKit reports native camera and microphone
+state across frames. For screen sharing, a frame script can only flag a
+successful picker to the top document. This page-world hint can be forged
+or missed. These reports can only add uncertainty. They cannot grant
+permission or confirm a requested stop. Unconfirmed stops offer to close the
+resident page. Packaged device-permission, stop and iframe-lifetime checks remain required. Extension pages and offscreen documents deny media
 capture. The bundle carries camera and microphone usage descriptions and the matching
 `desktop/Entitlements.plist` entries; those grant no authority by themselves.
 [WebKit requests system validation before its UI-client policy

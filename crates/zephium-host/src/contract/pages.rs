@@ -145,6 +145,9 @@ pub struct PageState {
     pub refused: Option<String>,
     pub gone: bool,
     pub audible: bool,
+    pub capture: zephium_core::ports::engine::MediaCaptureState,
+    pub capture_navigation: Option<NavigationPresentationId>,
+    pub capture_site: Option<String>,
     /// Turned silent, by hand, by its app or by an extension. It still plays.
     pub muted: bool,
     /// Something on it asks for the whole screen, and the window has to give
@@ -242,7 +245,6 @@ fn one_native_app_per_profile_until_the_view_retires() {
 struct Playback {
     title: String,
     playing: bool,
-    capture: zephium_core::ports::engine::MediaCaptureState,
 }
 
 pub struct Page {
@@ -294,8 +296,17 @@ impl Page {
     pub fn state_navigation(&self) -> Option<NavigationPresentationId> {
         self.state.navigation
     }
+    pub fn capture_navigation(&self) -> Option<NavigationPresentationId> {
+        self.state.capture_navigation
+    }
+    pub fn capture_site(&self) -> Option<&str> {
+        self.state.capture_site.as_deref()
+    }
+    pub fn capture_title(&self) -> &str {
+        &self.state.title
+    }
     pub fn devices(&self) -> zephium_core::ports::engine::MediaCaptureState {
-        self.playback.capture
+        self.state.capture
     }
     pub fn location(&self) -> (zephium_core::product::Scope, Option<super::ResourceId>) {
         (self.scope, self.app.as_ref().map(|lease| lease.1))
@@ -484,6 +495,9 @@ impl MainThread {
     pub fn visibility(&mut self, visible: bool) {
         if !visible && !self.covered {
             self.save_positions();
+            for id in self.pages.keys() {
+                self.core.capture_surface(*id, false);
+            }
             if self.end_screen() {
                 self.publish();
             }
@@ -550,7 +564,7 @@ impl MainThread {
     pub fn media_pages(&self) -> impl Iterator<Item = (CardId, &Page)> {
         self.pages
             .iter()
-            .filter(|(_, p)| p.playback.capture.is_capturing() || p.playback().is_some())
+            .filter(|(_, p)| p.state.capture.is_capturing() || p.playback().is_some())
             .map(|(&id, p)| (id, p))
     }
 
@@ -1133,6 +1147,35 @@ impl MainThread {
         }
     }
 
+    pub fn stop_capture(
+        &mut self,
+        card: CardId,
+        item: ItemId,
+        nav: NavigationPresentationId,
+    ) -> bool {
+        if !self
+            .pages
+            .get(&card)
+            .is_some_and(|p| p.item == item && p.state.capture_navigation == Some(nav))
+        {
+            return false;
+        }
+        let sent = self.engine.stop_media_capture(item, nav);
+        self.core.withdraw_device(card);
+        sent == NativeDispatch::Scheduled
+    }
+
+    /// Tear down just this resident view. Its saved card remains available.
+    pub fn close_capture(&mut self, card: CardId, item: ItemId, nav: NavigationPresentationId) {
+        if self.pages.get(&card).is_some_and(|p| {
+            p.item == item && p.state.capture_navigation == Some(nav) && p.devices().is_capturing()
+        }) {
+            self.stop_capture(card, item, nav);
+            self.release(card);
+            self.publish();
+        }
+    }
+
     fn close(&mut self, id: CardId) {
         self.positions.forget(id);
         self.stopped.remove(&id);
@@ -1362,10 +1405,11 @@ impl Window {
         zephium_core::sign_in::SignInSite::of(&url::Url::parse(&page.url).ok()?)
     }
     /// Only a live, accepted prompt can mint a remembered grant.
-    pub fn always(
+    pub fn remember_permission(
         &self,
         main: &mut MainThread,
         ticket: crate::cards::Ticket,
+        allow: bool,
     ) -> Option<super::Asked> {
         use crate::{
             cards::Question,
@@ -1385,11 +1429,23 @@ impl Window {
         }
         let grant = match &prompt.question {
             Question::Permission(r) if !r.blocked_by_system => Allowed {
+                allow,
                 origin: r.origin.clone(),
                 kind: r.kind,
             },
             #[cfg(windows)]
+            Question::Panel(crate::cards::Panel::Device { origin, camera, .. }) => Allowed {
+                allow,
+                origin: origin.clone(),
+                kind: zephium_core::permissions::PagePermissionRequestKind::Single(if *camera {
+                    zephium_core::permissions::PagePermissionKind::Camera
+                } else {
+                    zephium_core::permissions::PagePermissionKind::Microphone
+                }),
+            },
+            #[cfg(windows)]
             Question::Panel(crate::cards::Panel::Notifications { origin }) => Allowed {
+                allow,
                 origin: origin.clone(),
                 kind: zephium_core::permissions::PagePermissionRequestKind::Single(
                     zephium_core::permissions::PagePermissionKind::Notifications,
@@ -1397,6 +1453,7 @@ impl Window {
             },
             #[cfg(windows)]
             Question::Panel(crate::cards::Panel::Location { origin }) => Allowed {
+                allow,
                 origin: origin.clone(),
                 kind: zephium_core::permissions::PagePermissionRequestKind::Single(
                     zephium_core::permissions::PagePermissionKind::Geolocation,
@@ -1404,8 +1461,16 @@ impl Window {
             },
             _ => return None,
         };
-        self.answer(main, ticket, crate::cards::Answer::AllowOnce)
-            .then(|| self.ask(Ask::Site(SiteAsk::Remember(grant))))
+        self.answer(
+            main,
+            ticket,
+            if allow {
+                crate::cards::Answer::AllowOnce
+            } else {
+                crate::cards::Answer::Deny
+            },
+        )
+        .then(|| self.ask(Ask::Site(SiteAsk::Remember(grant))))
     }
     /// Replies can carry credentials. Consume them on the foreground thread,
     /// without copying them into a queued edit, retry or feed.
@@ -1556,12 +1621,13 @@ impl Window {
     }
 }
 impl MainThread {
-    pub fn placed_page(&mut self, id: CardId, stage: WindowId) {
+    pub fn placed_page(&mut self, id: CardId, stage: WindowId, open: bool) {
         if self.frame.len() < 4
             && self.can_place(id, stage)
             && let Some(p) = self.pages.get_mut(&id)
         {
             self.core.show(id, true);
+            self.core.capture_surface(id, open && !self.covered);
             p.shown = true;
             p.used = Instant::now();
             self.frame.insert(id);

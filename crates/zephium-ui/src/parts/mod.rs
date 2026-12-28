@@ -60,7 +60,7 @@ pub use name::{whole_words, Name};
 pub use notice::Notice;
 pub use person::{Avatar, Face, FaceChoice};
 use release::Release;
-pub use row::{Fold, ListRow, TabRow};
+pub use row::{Fold, Indicators, ListRow, TabRow};
 pub use scene::{PictureTile, Scene, SceneCard, Swatch, Word};
 pub use setting::{KeyPlate, SettingRow};
 pub use sheets::{Sheet, Sheets};

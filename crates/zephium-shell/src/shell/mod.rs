@@ -11,6 +11,7 @@ mod blank;
 mod board;
 mod camera;
 mod captions;
+mod capture;
 #[path = "../host/canvas.rs"]
 mod cards;
 mod companion;

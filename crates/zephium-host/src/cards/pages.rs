@@ -64,6 +64,22 @@ pub struct Prompt {
     pub question: Question,
 }
 
+// Stop revokes the document's yes without rewriting the site's choices.
+fn saved_answer(
+    decision: RememberedPagePermission,
+    require_prompt: bool,
+) -> Option<RememberedPagePermission> {
+    (!require_prompt || decision == RememberedPagePermission::Deny).then_some(decision)
+}
+
+#[test]
+fn stopping_overrides_a_saved_yes_but_never_a_refusal() {
+    use RememberedPagePermission::{Allow, Deny};
+    assert_eq!(saved_answer(Allow, false), Some(Allow));
+    assert_eq!(saved_answer(Allow, true), None);
+    assert_eq!(saved_answer(Deny, true), Some(Deny));
+}
+
 struct Resident {
     tools: crate::page_tools::Tools,
     visit: Option<crate::history::Visit>,
@@ -81,6 +97,9 @@ struct Resident {
     visibility: tokio::sync::watch::Sender<bool>,
     audible: bool,
     capturing: bool,
+    open: bool,
+    capture_access: Option<Arc<()>>,
+    capture_document: Option<NavigationPresentationId>,
     document: Option<NavigationPresentationId>,
     acknowledged: bool,
     url: String,
@@ -111,6 +130,9 @@ impl Resident {
             visibility: tokio::sync::watch::channel(false).0,
             audible: false,
             capturing: false,
+            open: false,
+            capture_access: None,
+            capture_document: None,
             document: None,
             acknowledged: false,
             url: String::new(),
@@ -119,6 +141,27 @@ impl Resident {
             permission_revision: None,
             prompt: None,
             sign_in: None,
+        }
+    }
+
+    // Dropping the lease revokes capture admission even before native dispatch.
+    fn admission(&mut self, active: bool, engine: &WebviewEngine) {
+        let enabled = active
+            && (self.open || (self.capture_access.is_some() && self.prompt.is_some()))
+            && self.visible
+            && self.acknowledged
+            && !self.anonymous
+            && !self.own;
+        if enabled == self.capture_access.is_some() {
+            return;
+        }
+        self.capture_access = enabled.then(|| Arc::new(()));
+        if let Some(nav) = self.document {
+            engine.capture_surface(
+                self.item,
+                nav,
+                self.capture_access.as_ref().map(Arc::downgrade),
+            );
         }
     }
 
@@ -131,6 +174,8 @@ impl Resident {
         let mut page = from.remove(&card)?;
         let item = page.item;
         page.visible = false;
+        page.open = false;
+        page.capture_access = None;
         page.starting = false;
         page.visibility.send_replace(false);
         page.hidden_since = Instant::now();
@@ -565,6 +610,7 @@ impl CardPages {
             return false;
         }
         p.acknowledged = true;
+        p.admission(self.active, &self.engine);
         p.tools.presented(self.active);
         if self.active && !p.own {
             self.visible
@@ -579,6 +625,7 @@ impl CardPages {
         self.active = active;
         for p in self.live.values_mut() {
             p.tools.presented(active && p.visible && p.acknowledged);
+            p.admission(active, &self.engine);
         }
         if active {
             self.visible.bind(self.binding.clone());
@@ -607,12 +654,24 @@ impl CardPages {
     pub(crate) fn pictures(&self) -> &runs::Presentation {
         &self.visible
     }
+    pub(crate) fn capture_surface(&mut self, card: CardId, open: bool) {
+        if let Some(p) = self.live.get_mut(&card)
+            && p.open != open
+        {
+            p.open = open;
+            p.admission(self.active, &self.engine);
+        }
+    }
     pub fn show(&mut self, card: CardId, visible: bool) {
         if let Some(p) = self.live.get_mut(&card)
             && p.visible != visible
         {
             p.starting = false;
             p.visible = visible;
+            if !visible {
+                p.open = false;
+                p.admission(self.active, &self.engine);
+            }
             p.tools.presented(self.active && visible && p.acknowledged);
             if self.active {
                 self.visible.hold(card, visible);

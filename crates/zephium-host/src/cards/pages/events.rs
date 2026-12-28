@@ -144,6 +144,7 @@ impl CardPages {
             || matches!(event,PresentationPending{navigation,..}|PresentationReady{navigation,..} if Some(*navigation)!=p.document)
         {
             p.acknowledged = false;
+            p.admission(false, &self.engine);
             p.tools.presented(false);
             self.visible.revoke(id)
         }
@@ -225,7 +226,10 @@ impl CardPages {
                     // A reload can commit a new document at the identical address.
                     p.visit = record(url);
                 }
-                p.capturing = false;
+                if p.capture_document != Some(*navigation) {
+                    p.capturing = false;
+                    p.capture_document = Some(*navigation);
+                }
                 p.document = Some(*navigation);
                 #[cfg(target_os = "macos")]
                 if !anonymous
@@ -249,8 +253,13 @@ impl CardPages {
             }
             MediaCaptureChanged {
                 navigation, state, ..
-            } if p.document == Some(*navigation) => {
+            } if p.capture_document == Some(*navigation) => {
                 p.capturing = state.is_capturing();
+                if p.capturing
+                    && let Some(probe) = p.probe.take()
+                {
+                    self.engine.cancel_discard(p.item, probe);
+                }
                 self.sleep_hidden();
                 return None;
             }
@@ -306,13 +315,17 @@ impl CardPages {
             PermissionRequested {
                 profile: owner,
                 navigation,
+                require_prompt,
                 request,
                 ..
             } => {
                 let origin = Url::parse(&p.url)
                     .ok()
                     .and_then(|u| PageOrigin::from_url(&u).ok());
-                let valid = *owner == profile
+                let device = request.kind.contains(PagePermissionKind::Camera)
+                    || request.kind.contains(PagePermissionKind::Microphone);
+                let valid = (!device || p.capture_access.is_some())
+                    && *owner == profile
                     && self.active
                     && p.visible
                     && Some(*navigation) == p.document
@@ -332,10 +345,10 @@ impl CardPages {
                     .flat_map(|catalog| catalog.grants())
                     .filter(|g| g.origin == request.origin && request.kind.contains(g.kind))
                 {
-                    if grant.decision == RememberedPagePermission::Deny {
-                        denied = true
-                    } else if !self.private {
-                        granted += 1
+                    match saved_answer(grant.decision, *require_prompt) {
+                        Some(RememberedPagePermission::Deny) => denied = true,
+                        Some(RememberedPagePermission::Allow) if !self.private => granted += 1,
+                        _ => {}
                     }
                 }
                 // Even a remembered grant cannot override the system. Show

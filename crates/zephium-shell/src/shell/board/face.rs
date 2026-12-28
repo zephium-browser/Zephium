@@ -552,7 +552,14 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
         && (used || frame.over && run.is_none());
     let watching = board.watches.get(&id).filter(|_| run.is_none() && !tools);
     let maker = board.makers.get(&id).filter(|_| run.is_none() && !tools);
-    if watching.is_none() && maker.is_none() && !loads && run.is_none() && !tools {
+    let devices = board.devices.get(&id);
+    if devices.is_none()
+        && watching.is_none()
+        && maker.is_none()
+        && !loads
+        && run.is_none()
+        && !tools
+    {
         return None;
     }
     let rise = px(motion::lift_by() * frame.lift);
@@ -567,6 +574,11 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
         .items_center()
         .children(loads.then(|| RunMark::new(RunState::Working(Turning::Going)).size(plan.mark())))
         .child(div().flex_1())
+        .children(
+            devices
+                .and_then(|signs| signs.draw(plan.mark(), &look))
+                .map(|marks| div().bg(look.tone.raised).px(space::s4()).child(marks)),
+        )
         .children(watching.map(|value| {
             div()
                 .max_w(plan.card.size.width / 2.)

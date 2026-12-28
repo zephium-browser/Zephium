@@ -77,6 +77,7 @@ impl std::fmt::Debug for Secret {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
     Always,
+    Never,
     Allow,
     Deny,
     Account(usize),
@@ -105,6 +106,8 @@ pub struct Asking {
     /// The lines the person types into, for questions that take words.
     pub inputs: Vec<Entity<InputState>>,
     account_start: usize,
+    pub(super) remember: bool,
+    canvas_access: bool,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) buttons: [super::check::Target; 3],
     _subs: Vec<gpui::Subscription>,
@@ -170,12 +173,17 @@ impl Shell {
                 && !self.asking.iter().any(|a| a.card == card);
             let focus = inputs.first().filter(|_| first_words).cloned();
             // The answer keys come to the sheet, not the page under it.
+            let canvas_access = self.front_card().is_none()
+                && matches!(question, Question::Access(_))
+                && self.pages.borrow().has_keyboard(card, window, cx);
             let quiet = matches!(question, Question::Keep { .. });
-            if self.front_card() == Some(card) && !quiet {
+            if (self.front_card() == Some(card) || canvas_access) && !quiet {
                 self.pages.borrow_mut().blur(card, &self.focus, window, cx);
             }
             self.stop_live(cx);
             self.asking.push(Asking {
+                canvas_access,
+                remember: false,
                 card,
                 id,
                 site,
@@ -211,7 +219,9 @@ impl Shell {
     /// The open page whose question is shown: the one the person is in, or the
     /// other of two when only that one asks.
     pub(super) fn asked_page(&self) -> Option<CardId> {
-        let front = self.front_card()?;
+        let Some(front) = self.front_card() else {
+            return self.asking.iter().find(|a| a.canvas_access).map(|a| a.card);
+        };
         let asks = |id: &CardId| self.asking.iter().any(|a| a.card == *id);
         let mut open = [Some(front), self.place.card()]
             .into_iter()
@@ -360,7 +370,14 @@ impl Shell {
         let look = cx.look();
         // Over the one of two pages that asks.
         let sides = self.sides(cw, top);
-        let side = sides.iter().find(|s| s.0 == card)?.1;
+        let side = sides
+            .iter()
+            .find(|s| s.0 == card)
+            .map(|s| s.1)
+            .or_else(|| {
+                a.canvas_access
+                    .then(|| Bounds::new(point(px(0.), px(top)), area(px(cw), px(0.))))
+            })?;
         let width = size::ask().min(
             if self.tiled() {
                 px(cw)
@@ -369,12 +386,31 @@ impl Shell {
             } - space::s24(),
         );
         let (sign, tone, asks, means) = words(a);
+        let saved_profile = !self.store.link.temporary
+            && self
+                .store
+                .state
+                .prompts
+                .entries
+                .iter()
+                .any(|p| p.ticket.id() == a.id && p.card == card);
+        #[cfg(test)]
+        let saved_profile = saved_profile || self.services.sample.iter().any(|e| e.card == card);
+        let can_remember = saved_profile
+            && !self.store.link.private
+            && matches!(a.question, Question::Access(access) if access != Access::Clipboard);
+        let remember = can_remember && a.remember;
+        let means = if remember {
+            "Zephium won’t ask again on this site.".into()
+        } else {
+            means
+        };
         let shell = cx.entity().downgrade();
         let ticket = a.id;
         // Only the question that is shown can be answered, and only at its page.
         let act = |answer: Answer| {
             let shell = shell.clone();
-            move |_: &mut gpui::Window, cx: &mut gpui::App| {
+            move |window: &mut gpui::Window, cx: &mut gpui::App| {
                 let _ = shell.update(cx, |this, cx| {
                     if this.asked_page() != Some(card)
                         || this
@@ -388,7 +424,30 @@ impl Shell {
                     if answer == Answer::Proceed && this.asks_for_words() {
                         this.send_words(cx);
                     } else {
-                        this.answer(answer.clone(), cx);
+                        let answer = match (&answer, remember) {
+                            (Answer::Allow, true) => Answer::Always,
+                            (Answer::Deny, true) => Answer::Never,
+                            _ => answer.clone(),
+                        };
+                        // Return the keyboard lent to the sheet. A call may
+                        // request its second device as soon as we answer.
+                        let resume = matches!(answer, Answer::Allow | Answer::Always)
+                            && this.asking.iter().any(|q| {
+                                q.card == card
+                                    && q.id == ticket
+                                    && matches!(
+                                        q.question,
+                                        Question::Access(
+                                            Access::Camera
+                                                | Access::Microphone
+                                                | Access::CameraAndMicrophone
+                                        )
+                                    )
+                            });
+                        this.answer(answer, cx);
+                        if resume && !this.asking.iter().any(|q| q.card == card) {
+                            this.pages.borrow_mut().focus(card, window, cx);
+                        }
                     }
                 });
             }
@@ -523,23 +582,28 @@ impl Shell {
                     ..
                 }
         );
-        if matches!(a.question, Question::Access(_))
-            && !self.store.link.private
-            && !(cfg!(windows)
-                && self.store.link.temporary
-                && matches!(a.question, Question::Access(Access::Notifications)))
-            && self
-                .store
-                .state
-                .prompts
-                .entries
-                .iter()
-                .any(|p| p.ticket.id() == ticket && p.card == card)
-        {
-            sheet = sheet.answer(
-                Button::new("ask-always", "Always")
-                    .kind(ButtonKind::Bare)
-                    .on_press(act(Answer::Always)),
+        if can_remember {
+            let shell = shell.clone();
+            use zephium_ui::parts::{Check, Checked};
+            let checked = if remember { Checked::Yes } else { Checked::No };
+            sheet = sheet.inside(
+                Check::new(
+                    ("remember", ticket as usize),
+                    format!("Remember for {}", a.site),
+                    checked,
+                )
+                .on_change(move |on, _, cx| {
+                    let _ = shell.update(cx, |s, cx| {
+                        if let Some(q) = s
+                            .asking
+                            .iter_mut()
+                            .find(|q| q.card == card && q.id == ticket)
+                        {
+                            q.remember = on;
+                            cx.notify()
+                        }
+                    });
+                }),
             );
         }
         sheet = if gives {
@@ -789,7 +853,7 @@ pub(super) fn refusal_name(q: &Question) -> &'static str {
 fn primary(q: &Question) -> (&'static str, Answer) {
     match q {
         Question::LocationOff => ("OK", Answer::Deny),
-        Question::Access(_) => ("Allow once", Answer::Allow),
+        Question::Access(_) => ("Allow", Answer::Allow),
         Question::SignIn { .. } => ("Not now", Answer::Cancel),
         Question::Keep { change: true, .. } => ("Change", Answer::Save),
         Question::Keep { .. } => ("Save", Answer::Save),

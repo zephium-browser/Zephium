@@ -1,5 +1,33 @@
 use super::*;
+impl Question {
+    fn device(&self) -> bool {
+        match self {
+            Question::Permission(r) => {
+                r.kind.contains(PagePermissionKind::Camera)
+                    || r.kind.contains(PagePermissionKind::Microphone)
+            }
+            #[cfg(windows)]
+            Question::Panel(Panel::Device { .. }) => true,
+            _ => false,
+        }
+    }
+}
+
 impl CardPages {
+    pub(crate) fn withdraw_device(&mut self, card: CardId) {
+        if self
+            .live
+            .get(&card)
+            .and_then(|p| p.prompt.as_ref())
+            .is_some_and(|(_, _, q)| q.device())
+        {
+            self.withdraw(card);
+            if let Some(page) = self.live.get_mut(&card) {
+                page.admission(self.active, &self.engine);
+            }
+        }
+    }
+
     pub fn panel(&mut self) {
         let Ok(request) = self.panels.try_recv() else {
             return;
@@ -27,6 +55,36 @@ impl CardPages {
                 || catalog.decision(origin, PagePermissionKind::Notifications)
                     == Some(RememberedPagePermission::Deny)
             {
+                return;
+            }
+            p.permission_revision = Some(catalog.revision());
+        }
+        #[cfg(windows)]
+        if let Panel::Device {
+            origin,
+            camera,
+            require_prompt,
+        } = &request.panel
+        {
+            let catalog = self.permissions.borrow();
+            let Some(catalog) = catalog.as_ref() else {
+                return;
+            };
+            if p.anonymous || p.capture_access.is_none() {
+                return;
+            }
+            let kind = if *camera {
+                PagePermissionKind::Camera
+            } else {
+                PagePermissionKind::Microphone
+            };
+            if let Some(decision) = catalog
+                .decision(origin, kind)
+                .and_then(|d| saved_answer(d, *require_prompt))
+            {
+                if !self.private && decision == RememberedPagePermission::Allow {
+                    request.finish(Reply::Accept);
+                }
                 return;
             }
             p.permission_revision = Some(catalog.revision());
@@ -128,6 +186,9 @@ impl CardPages {
     }
     pub(crate) fn answer(&mut self, ticket: Ticket, answer: Answer) -> bool {
         let result = self.resolve(ticket, answer);
+        for page in self.live.values_mut() {
+            page.admission(self.active, &self.engine);
+        }
         self.publish_prompts();
         result
     }
@@ -144,7 +205,9 @@ impl CardPages {
         };
         let item = p.item;
         let panel = p.panel.take();
+        let device = q.device();
         if !self.active
+            || (device && p.capture_access.is_none())
             || matches!(&q,Question::Permission(_) if self.permissions.borrow().as_ref().is_none_or(|c|Some(c.revision())!=p.permission_revision))
             || !p.visible
             || issued.elapsed() >= Duration::from_secs(120)
@@ -158,7 +221,9 @@ impl CardPages {
         #[cfg(windows)]
         if matches!(
             &q,
-            Question::Panel(Panel::Location { .. } | Panel::Notifications { .. })
+            Question::Panel(
+                Panel::Location { .. } | Panel::Notifications { .. } | Panel::Device { .. }
+            )
         ) && self
             .permissions
             .borrow()
