@@ -2,15 +2,19 @@
 //! so none of this needs a window of Zephium, and none is opened for it.
 
 use std::future::Future;
+use std::time::Duration;
 
-use zephium_core::notes::{NoteCall, NoteResponse};
+use zephium_core::notes::{NoteCall, NoteResponse, NoteSummary};
 use zephium_core::product::{
-    Intent, PlannerEdit, Query, ResourceId, Scope, SpaceId, Task, TaskChange, View, WorkspaceId,
+    Error, Intent, PlannerEdit, Query, ResourceId, Scope, SpaceId, Task, TaskChange, View,
+    WorkspaceId,
 };
 use zephium_product::{Book, CanvasEdit};
 
 use crate::cards::Profile;
 use crate::door::Product;
+
+type Result<T> = std::result::Result<T, Error>;
 
 /// Nothing written in one line is longer.
 const WORDS: usize = 4096;
@@ -46,6 +50,26 @@ impl Over {
             space,
             workspace: Some(workspace),
         }
+    }
+
+    /// Asks for a note, or to keep one.
+    pub fn book(
+        &self,
+        scope: Scope,
+        call: Book,
+    ) -> impl Future<Output = Result<NoteResponse>> + Send + 'static + use<> {
+        self.product.book(scope, call)
+    }
+
+    /// Keeps what was written last, when nobody is there to see to it.
+    pub async fn finish_note(
+        &self,
+        scope: Scope,
+        previous: impl Future<Output = Option<NoteSummary>>,
+        dirty: bool,
+        body: impl Fn() -> String + Send + Clone + 'static,
+    ) -> Option<NoteSummary> {
+        finish_note(|call| self.book(scope, call), previous, dirty, body).await
     }
 
     pub fn note(
@@ -182,6 +206,55 @@ impl Over {
         };
         tokio::task::spawn_blocking(read).await.ok()?
     }
+}
+
+/// Typing that overtook the write before it. Only that write's receipt can
+/// authorize replacing its file; what is in conflict is kept as a copy.
+pub(crate) async fn finish_note<A, B>(
+    book: impl Fn(Book) -> A,
+    previous: impl Future<Output = Option<NoteSummary>>,
+    dirty: bool,
+    body: B,
+) -> Option<NoteSummary>
+where
+    A: Future<Output = Result<NoteResponse>>,
+    B: Fn() -> String + Send + Clone + 'static,
+{
+    let mut base = previous.await;
+    if base.is_some() && !dirty {
+        return base;
+    }
+    let request_id = ResourceId::generate().to_string();
+    for attempt in 0..4 {
+        let prior = base.clone();
+        let request_id = request_id.clone();
+        let text = body.clone();
+        let call = Book::Draft(Box::new(move || {
+            let markdown = text();
+            match prior {
+                Some(summary) => NoteCall::Write {
+                    request_id,
+                    id: summary.id,
+                    base_revision: summary.revision,
+                    markdown,
+                    settle: true,
+                },
+                None => NoteCall::Create {
+                    request_id,
+                    markdown,
+                },
+            }
+        }));
+        match book(call).await {
+            Ok(NoteResponse::Applied { summary, .. }) => return Some(summary),
+            Err(Error::Capacity) if attempt < 3 => {
+                tokio::time::sleep(Duration::from_millis(50 << attempt)).await
+            }
+            _ if base.is_some() => base = None,
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Words from one line stay one line.

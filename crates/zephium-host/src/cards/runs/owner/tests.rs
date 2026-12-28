@@ -256,3 +256,92 @@ fn the_page_a_question_is_about_stays_live_until_it_is_answered() {
     row.fold(Update::End(Ok(TaskState::Cancelled)));
     assert!(row.waiting.is_empty() && !row.holds() && row.show.is_none());
 }
+
+#[test]
+fn every_change_but_streamed_words_is_told() {
+    let key = |run| Key {
+        profile: 1.into(),
+        space: 2.into(),
+        workspace: 3.into(),
+        run,
+    };
+    let row = RunView::new(key(ResourceId::generate()), String::new());
+    let differs = |change: &dyn Fn(&mut RunView)| {
+        let mut next = row.clone();
+        change(&mut next);
+        next.differs_besides_words(&row)
+    };
+    assert!(!differs(&|_| {}));
+    assert!(!differs(&|r| r.streaming = "The body".into()));
+    let (id, card) = (ResourceId::generate(), CardId::generate());
+    let text = || String::from("x");
+    let changes: [&dyn Fn(&mut RunView); 26] = [
+        &|r| r.key = key(id),
+        &|r| r.words = text(),
+        &|r| r.by = Some(text()),
+        &|r| r.client = Some(id),
+        &|r| r.state = TaskState::Done,
+        &|r| r.live = true,
+        &|r| r.rests = true,
+        &|r| r.error = Some(Error::Stale),
+        &|r| r.plan.push(text()),
+        &|r| r.activity.push(Activity::Finished),
+        &|r| r.pages.push(text()),
+        &|r| {
+            r.findings.insert(text(), (card, text(), text()));
+        },
+        &|r| r.early = Some((text(), text(), text())),
+        &|r| r.leans = Some(text()),
+        &|r| r.asks = Some(text()),
+        &|r| {
+            r.read.insert(text());
+        },
+        &|r| {
+            r.results.insert(card, vec![(text(), Fate::Read)]);
+        },
+        &|r| {
+            r.serves.insert(card, 1);
+        },
+        &|r| r.reading = Some(card),
+        &|r| r.needs_page = Some(card),
+        &|r| r.waiting.push(card),
+        &|r| r.show = Some(card),
+        &|r| {
+            r.permission = Some(Arc::new(DecisionView {
+                id,
+                card: None,
+                effect: Effect::Send,
+                target: text(),
+                preview: text(),
+                why: text(),
+            }))
+        },
+        &|r| r.acts = true,
+        &|r| r.answer = Some(card),
+        &|r| r.status = text(),
+    ];
+    for (i, change) in changes.iter().enumerate() {
+        assert!(differs(change), "change {i}");
+    }
+
+    let view = |rows: &[&RunView]| RunsView {
+        entries: rows
+            .iter()
+            .map(|r| (r.key.run, Arc::new((*r).clone())))
+            .collect(),
+        ..Default::default()
+    };
+    let other = RunView::new(key(id), String::new());
+    let mut streamed = row.clone();
+    streamed.streaming = "The body".into();
+    let before = view(&[&row, &other]);
+    assert!(!view(&[&other, &streamed]).differs_besides_words(&before));
+    assert!(view(&[&row]).differs_besides_words(&before));
+    assert!(before.differs_besides_words(&view(&[&row])));
+    let mut waits = before.clone();
+    waits.waiting.push((row.key, card));
+    assert!(waits.differs_besides_words(&before));
+    let mut goes = before.clone();
+    goes.active.push(row.key);
+    assert!(goes.differs_besides_words(&before));
+}

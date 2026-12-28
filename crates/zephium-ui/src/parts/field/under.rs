@@ -73,6 +73,7 @@ pub struct Hit {
     lead: Option<AnyElement>,
     end: Option<AnyElement>,
     chosen: bool,
+    over: bool,
     place: Option<(Place, u128)>,
     held: Held,
     press: Option<Handler>,
@@ -89,6 +90,7 @@ impl Hit {
             lead: None,
             end: None,
             chosen: false,
+            over: false,
             place: None,
             held: Held::default(),
             press: None,
@@ -111,6 +113,11 @@ impl Hit {
     }
     pub fn end(mut self, end: impl IntoElement) -> Self {
         self.end = Some(end.into_any_element());
+        self
+    }
+    /// It is done with, and still there.
+    pub fn over(mut self, over: bool) -> Self {
+        self.over = over;
         self
     }
     pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -168,7 +175,11 @@ impl RenderOnce for Hit {
             .pr(space::s8())
             .rounded(corner)
             .step(text::label())
-            .text_color(look.ink.primary)
+            .text_color(if self.over {
+                look.ink.tertiary
+            } else {
+                look.ink.primary
+            })
             .when_some(self.place.filter(|_| self.chosen), |el, (place, row)| {
                 el.child(place.here(row))
             })

@@ -124,7 +124,32 @@ pub struct RunsView {
     /// Keys only. Contents are available only in the owning workspace.
     pub active: Vec<Key>,
 }
+/// Whether another one, or none, stands there now.
+fn replaced<T>(now: &Option<Arc<T>>, before: &Option<Arc<T>>) -> bool {
+    now.as_ref().map(Arc::as_ptr) != before.as_ref().map(Arc::as_ptr)
+}
 impl RunsView {
+    /// Whether a run came or went, or anything differs from `before` but the
+    /// words still streaming in. The order of the runs says nothing.
+    pub fn differs_besides_words(&self, before: &Self) -> bool {
+        let Self {
+            workflow,
+            revision: _,
+            entries,
+            waiting,
+            active,
+        } = self;
+        replaced(workflow, &before.workflow)
+            || *waiting != before.waiting
+            || *active != before.active
+            || entries.len() != before.entries.len()
+            || entries.iter().any(|(id, row)| {
+                before
+                    .entries
+                    .get(id)
+                    .is_none_or(|was| !Arc::ptr_eq(row, was) && row.differs_besides_words(was))
+            })
+    }
     pub(crate) fn scoped(&self, scope: Scope) -> Self {
         // Updating a run moves it to the back of the cache, never under
         // a different Stop button while the person is choosing.
@@ -227,6 +252,26 @@ impl Book {
         // The first event may already have been folded.
         self.insert(shown, true);
         Ok(())
+    }
+    #[cfg(debug_assertions)]
+    pub(crate) fn made_up(
+        self: &Arc<Self>,
+        scope: Scope,
+    ) -> Option<(Key, impl FnMut(Update) + use<>)> {
+        let key = Key {
+            profile: scope.profile,
+            space: scope.space,
+            workspace: scope.workspace?,
+            run: ResourceId::generate(),
+        };
+        let mut row = RunView::new(key, String::new());
+        row.live = true;
+        self.publish(row.clone());
+        let book = self.clone();
+        Some((key, move |update| {
+            row.fold(update);
+            book.publish(row.clone());
+        }))
     }
     fn publish(&self, row: RunView) {
         self.insert(row, false)
@@ -631,6 +676,69 @@ impl Book {
     }
 }
 impl RunView {
+    /// Whether anything differs from `before` but the words still streaming
+    /// in. Taken apart whole, so that a new field has to be placed here.
+    pub fn differs_besides_words(&self, before: &Self) -> bool {
+        let Self {
+            key,
+            words,
+            by,
+            client,
+            state,
+            live,
+            rests,
+            error,
+            plan,
+            activity,
+            pages,
+            findings,
+            early,
+            leans,
+            asks,
+            read,
+            results,
+            serves,
+            reading,
+            needs_page,
+            waiting,
+            show,
+            permission,
+            acts,
+            answer,
+            document,
+            status,
+            streaming: _,
+            // Counted from the rest.
+            cached_bytes: _,
+        } = self;
+        replaced(document, &before.document)
+            || replaced(permission, &before.permission)
+            || *key != before.key
+            || *state != before.state
+            || *live != before.live
+            || *status != before.status
+            || *rests != before.rests
+            || *error != before.error
+            || *words != before.words
+            || *by != before.by
+            || *client != before.client
+            || *reading != before.reading
+            || *needs_page != before.needs_page
+            || *waiting != before.waiting
+            || *show != before.show
+            || *acts != before.acts
+            || *answer != before.answer
+            || *early != before.early
+            || *leans != before.leans
+            || *asks != before.asks
+            || *plan != before.plan
+            || *activity != before.activity
+            || *pages != before.pages
+            || !findings.iter().eq(&before.findings)
+            || *read != before.read
+            || *results != before.results
+            || *serves != before.serves
+    }
     // Charge checkpoint payload once, outside the watch lock. Count bytes
     // directly so measuring a large answer never allocates a second copy.
     fn payload_bytes(&self) -> usize {

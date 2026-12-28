@@ -3,24 +3,31 @@
 //! system, everything else is written here.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, RenderImage, Task};
+use futures_util::future::{BoxFuture, FutureExt as _};
+use gpui::{App, RenderImage, SharedString, Subscription, Task};
+use zephium_core::notes::{NoteCall, NoteRecord, NoteResponse, NoteSummary};
 use zephium_core::product::{
-    CardId, FieldEntry, FieldTarget, ProfileId, ResourceId, SpaceId, WorkspaceId,
+    CardId, Error, FieldEntry, FieldTarget, ProfileId, ResourceId, SpaceId, Task as Todo,
+    TaskChange, TaskSummary, WorkspaceId,
 };
 use zephium_core::search::{SearchEngine, ShortcutRegistry};
 use zephium_find::words::Reader;
 use zephium_find::{habits::Moment, Found, Habits, Memory, Named, Sources, Thing, What};
-use zephium_host::memory::Mind;
+use zephium_host::memory::{Mind, Now};
+use zephium_host::product::Book;
 use zephium_search::Quick;
 use zephium_system::Apps;
 use zephium_ui::parts::{ButtonKind, Lead};
 
 use crate::clips::{Clips, Front, Hands};
 use crate::launcher::commands::{Change, Here, Round};
-use crate::launcher::{Around, Computer, Deed, Question};
+use crate::launcher::{
+    leads, summary, task_of, today, Around, Computer, Deed, Kept, Question, Told, Unsaved, Work,
+};
 use crate::media;
 
 const PAGES: [(&str, &str, &str, &str); 4] = [
@@ -136,8 +143,164 @@ const HISTORY: [(&str, &str); 26] = [
     ),
 ];
 
+const PACK: &str = "# The coast, what to pack
+
+Two nights, one bag. The ferry goes at **ten past nine**.
+
+- [x] Adapter
+- [x] The small bag
+- [ ] Rain jacket
+- [ ] Walking boots, the low ones
+
+## On the way
+
+Coffee is better at the harbour than on the ferry. The rooms are by the water,
+[Harbour Row 12](https://farpost.example/four-days-on-the-coast), second bell.
+";
+const MAYA: &str = "# Questions for Maya
+
+1. Does the contract start in March or in April?
+2. Who sends the first bill?
+3. Is the second round of drawings part of it?
+";
+const NAMES: &str = "# Names for the boat
+
+Lantern, Second Bell, The Last Chorus
+";
+const CHORUS: &str = "# The Last Chorus
+
+The last nine minutes are one take. The band plays on when the lights go.
+
+> It ends where it began, only louder.
+";
+const SOUP: &str = "# Soup for six
+
+- Two leeks, one onion
+- A litre of stock
+- Potatoes, as many as there are
+";
+/// Notes, and how many minutes ago somebody wrote in them.
+const NOTES: [(&str, i64); 5] = [
+    (PACK, 42),
+    (MAYA, 26 * 60),
+    (NAMES, 3 * 24 * 60),
+    (CHORUS, 6 * 24 * 60),
+    (SOUP, 40 * 24 * 60),
+];
+/// Tasks as somebody types them.
+const TASKS: [&str; 9] = [
+    "Send Maya the contract today at 11:00 !1",
+    "Book the train to the coast today",
+    "Call the bank about the card today at 16:30",
+    "Water the plants today",
+    "Pay the ferry tickets tomorrow",
+    "Return the walking boots tomorrow at 10:00",
+    "Dentist in 3 days at 9:15",
+    "Read the handbook to the end",
+    "Find a frame for the harbour picture",
+];
+const ANSWER: &str = "A pinned value stays where it is in memory for as long as it lives. You need that when a value points at itself, as the state of an async function does: moved, it would point at where it was before.
+
+- `Pin<&mut T>` takes away the safe way to move `T`
+- Most types are `Unpin`, so for them it changes nothing
+- You meet it when you write a future by hand";
+
+/// What somebody wrote and has to do, kept in memory.
+#[derive(Default)]
+struct Things {
+    notes: Vec<NoteRecord>,
+    tasks: Vec<TaskSummary>,
+    /// Nothing can be kept, as with a full disk.
+    full: bool,
+    turns: u64,
+}
+
+impl Things {
+    fn answer(&mut self, call: NoteCall) -> Result<NoteResponse, Error> {
+        let of = |id: &str, notes: &[NoteRecord]| {
+            let at = notes.iter().position(|note| note.summary.id == id);
+            at.ok_or(Error::Missing)
+        };
+        if self.full && matches!(call, NoteCall::Create { .. } | NoteCall::Write { .. }) {
+            return Err(Error::Missing);
+        }
+        Ok(match call {
+            NoteCall::List { query } => {
+                let words = query.search.to_lowercase();
+                let fits = |note: &&NoteRecord| note.markdown.to_lowercase().contains(&words);
+                let items = self.notes.iter().filter(fits);
+                NoteResponse::Page {
+                    items: items.map(|note| note.summary.clone()).collect(),
+                    next: None,
+                }
+            }
+            NoteCall::Get { id } => NoteResponse::Record {
+                record: self.notes[of(&id, &self.notes)?].clone(),
+            },
+            NoteCall::Create {
+                request_id,
+                markdown,
+            } => {
+                let id = ResourceId::generate().to_string();
+                let record = self.note(id, markdown, 0);
+                let summary = record.summary.clone();
+                self.notes.insert(0, record);
+                NoteResponse::Applied {
+                    request_id,
+                    summary,
+                }
+            }
+            NoteCall::Write {
+                request_id,
+                id,
+                base_revision,
+                markdown,
+                ..
+            } => {
+                let at = of(&id, &self.notes)?;
+                if self.notes[at].summary.revision != base_revision {
+                    return Ok(NoteResponse::Conflict {
+                        current: self.notes[at].clone(),
+                    });
+                }
+                self.notes[at] = self.note(id, markdown, 0);
+                NoteResponse::Applied {
+                    request_id,
+                    summary: self.notes[at].summary.clone(),
+                }
+            }
+            _ => NoteResponse::Done,
+        })
+    }
+
+    fn note(&mut self, id: String, markdown: String, ago: i64) -> NoteRecord {
+        self.turns += 1;
+        let at = jiff::Timestamp::now().as_millisecond() - ago * 60_000;
+        let mut lines = markdown.lines().filter(|line| !line.trim().is_empty());
+        let title = lines.next().unwrap_or_default();
+        let title = title.trim_start_matches(['#', ' ']).to_owned();
+        let preview = lines.collect::<Vec<_>>().join(" ").replace(['*', '#'], "");
+        let summary = NoteSummary {
+            path: format!("{title}.md"),
+            id,
+            revision: self.turns.to_string(),
+            title,
+            preview,
+            pinned: false,
+            trashed: false,
+            editable: true,
+            created_at: at.to_string(),
+            modified_at: at.to_string(),
+        };
+        NoteRecord { summary, markdown }
+    }
+}
+
 pub struct Made {
-    mind: Arc<Mind>,
+    mind: RefCell<Arc<Mind>>,
+    kept: Arc<std::sync::Mutex<Things>>,
+    works: Vec<Work>,
+    told: RefCell<HashMap<ResourceId, Told>>,
     here: RefCell<Here>,
     reader: Rc<Reader>,
     rooms: Vec<(WorkspaceId, String)>,
@@ -183,14 +346,18 @@ impl Made {
                 });
             }
         }
-        let id = ResourceId::generate;
-        let mut named = vec![
-            Thing::new(What::Note(id()), "The coast, what to pack", 10.)
-                .detail("Adapter, the small bag, rain jacket"),
-            Thing::new(What::Note(id()), "Questions for Maya", 10.),
-            Thing::new(What::Task(id()), "Send Maya the contract", 14.),
-            Thing::new(What::Task(id()), "Book the train to the coast", 14.),
-        ];
+        let mut kept = Things::default();
+        if !bare {
+            for (words, ago) in NOTES {
+                let note = kept.note(ResourceId::generate().to_string(), words.into(), ago);
+                kept.notes.push(note);
+            }
+            let tasks = TASKS
+                .iter()
+                .filter_map(|words| task_of(words, today(), None));
+            kept.tasks = tasks.map(|task| summary(&task)).collect();
+        }
+        let mut named = things(&kept);
         let coast = rooms.iter().find(|room| room.1 == "Trip to the coast");
         let coast = coast.map(|room| room.0);
         for thing in &mut named {
@@ -244,7 +411,9 @@ impl Made {
         let engine = SearchEngine::default();
         let shortcuts = ShortcutRegistry::default();
         Self {
-            mind: Arc::new(Mind {
+            works: if bare { Vec::new() } else { works() },
+            told: RefCell::default(),
+            mind: RefCell::new(Arc::new(Mind {
                 pages: Arc::new(if bare {
                     Memory::default()
                 } else {
@@ -257,8 +426,12 @@ impl Made {
                     Named(inside)
                 }),
                 habits: Arc::new(habits),
-                now: Arc::default(),
-            }),
+                now: Arc::new(Now {
+                    tasks: kept.tasks.clone(),
+                    ..Now::default()
+                }),
+            })),
+            kept: Arc::new(std::sync::Mutex::new(kept)),
             here: RefCell::new(Here {
                 settings: Arc::default(),
                 blocking: true,
@@ -282,7 +455,99 @@ impl Made {
     }
 }
 
+/// The notes and the tasks as they are found.
+fn things(kept: &Things) -> Vec<Thing> {
+    let notes = kept.notes.iter().filter_map(|note| {
+        let id = ResourceId::parse(&note.summary.id)?;
+        let thing = Thing::new(What::Note(id), note.summary.title.clone(), 14.);
+        Some(thing.detail(note.summary.preview.clone()))
+    });
+    let tasks = kept.tasks.iter().map(|task| {
+        let thing = Thing::new(What::Task(task.id), task.title.clone(), 14.);
+        thing.detail(task.due.map(|day| day.to_string()).unwrap_or_default())
+    });
+    notes.chain(tasks).collect()
+}
+
+fn works() -> Vec<Work> {
+    use zephium_ui::parts::RunState;
+    let work = |title: &str, line: &str, going, state| Work {
+        run: ResourceId::generate(),
+        title: title.to_owned().into(),
+        line: line.to_owned().into(),
+        going,
+        lead: leads(state),
+    };
+    vec![
+        work(
+            "Rooms on the coast under 90 a night",
+            "Reading the fourth of nine pages",
+            true,
+            RunState::Working(zephium_ui::parts::Turning::Caught(1.)),
+        ),
+        work(
+            "What does Pin really do?",
+            "Ready to read",
+            false,
+            RunState::Done,
+        ),
+    ]
+}
+
 impl Made {
+    /// Nothing can be kept from now on.
+    #[allow(dead_code)]
+    pub fn fill(&self, full: bool) {
+        self.kept.lock().unwrap().full = full;
+    }
+
+    /// The notes as they are kept.
+    #[allow(dead_code)]
+    pub fn notes(&self) -> Vec<String> {
+        let kept = self.kept.lock().unwrap();
+        kept.notes
+            .iter()
+            .map(|note| note.markdown.clone())
+            .collect()
+    }
+
+    /// Somebody else wrote in it, in a window.
+    #[allow(dead_code)]
+    pub fn write_elsewhere(&self, at: usize, words: &str) {
+        let mut kept = self.kept.lock().unwrap();
+        let id = kept.notes[at].summary.id.clone();
+        kept.notes[at] = kept.note(id, words.to_owned(), 0);
+    }
+
+    /// So much of the answer is there.
+    #[allow(dead_code)]
+    pub fn says(&self, share: f32) {
+        let end = ANSWER.floor_char_boundary((ANSWER.len() as f32 * share) as usize);
+        let going = share < 1.;
+        let line: SharedString = if share == 0. {
+            "Reading handbook.example".into()
+        } else if going {
+            "Writing the answer".into()
+        } else {
+            "".into()
+        };
+        let page = |(url, title, ..): &(&str, &str, &str, &str)| {
+            let mut page = Found::from(&Thing::new(What::Page((*url).into()), *title, 0.));
+            page.url = Some((*url).to_owned());
+            page
+        };
+        let told = Told {
+            words: ANSWER[..end].to_owned(),
+            line,
+            going,
+            pages: PAGES[1..2].iter().map(page).collect(),
+        };
+        let runs = self.works.iter().skip(1).map(|work| work.run);
+        self.told
+            .borrow_mut()
+            .extend(runs.map(|run| (run, told.clone())));
+    }
+
     /// The same person after years, with this many pages behind them.
     #[allow(dead_code)]
     pub fn with(mut self, pages: usize) -> Self {
@@ -304,15 +569,26 @@ impl Made {
             let name = format!("{} {}, {i}", word(1), word(3));
             Thing::new(What::Note(ResourceId::generate()), name, 10.)
         });
-        let named = self.mind.named.0.iter().cloned().chain(notes);
+        let was = self.mind.get_mut();
+        let mut tasks = was.now.tasks.clone();
+        let more = (0..if pages == 0 { 0 } else { 300 }).filter_map(|i| {
+            let word = |n: usize| words[(i / n + i * n) % words.len()];
+            let words = format!("The {} {} {i} in {} days", word(1), word(3), i % 30);
+            task_of(&words, today(), None)
+        });
+        tasks.extend(more.map(|task| summary(&task)));
+        let named = was.named.0.iter().cloned().chain(notes);
         let mind = Mind {
             pages: Arc::new(Memory::new(rows, [])),
             named: Arc::new(Named(named.collect())),
-            inside: self.mind.inside.clone(),
-            habits: self.mind.habits.clone(),
-            now: Arc::default(),
+            inside: was.inside.clone(),
+            habits: was.habits.clone(),
+            now: Arc::new(Now {
+                tasks,
+                ..Now::default()
+            }),
         };
-        self.mind = Arc::new(mind);
+        *was = Arc::new(mind);
         self
     }
 }
@@ -331,9 +607,112 @@ fn made_app(name: &str) -> String {
 
 impl Around for Made {
     fn mind(&self) -> Arc<Mind> {
-        self.mind.clone()
+        self.mind.borrow().clone()
     }
-    fn refresh(&self, _: &App) {}
+    fn refresh(&self, _: &App) {
+        let kept = self.kept.lock().unwrap();
+        let was = self.mind.borrow().clone();
+        let own = |thing: &&Thing| !matches!(thing.what, What::Note(_) | What::Task(_));
+        let mut named = things(&kept);
+        named.extend(was.named.0.iter().filter(own).cloned());
+        self.mind.replace(Arc::new(Mind {
+            pages: was.pages.clone(),
+            named: Arc::new(Named(named)),
+            inside: was.inside.clone(),
+            habits: was.habits.clone(),
+            now: Arc::new(Now {
+                tasks: kept.tasks.clone(),
+                ..Now::default()
+            }),
+        }));
+    }
+    fn whose(&self) -> Option<ProfileId> {
+        None
+    }
+    fn book(&self, call: Book) -> Kept {
+        let kept = self.kept.clone();
+        async move {
+            let call = match call {
+                Book::Call(call) => call,
+                Book::Draft(make) => make(),
+                _ => return Ok(NoteResponse::Done),
+            };
+            kept.lock().unwrap().answer(call)
+        }
+        .boxed()
+    }
+    fn keep_note(&self, left: Unsaved) -> BoxFuture<'static, Option<NoteSummary>> {
+        let kept = self.kept.clone();
+        async move {
+            let was = left.previous.await;
+            if was.is_some() && !left.dirty {
+                return was;
+            }
+            let markdown = left.body.to_string();
+            let request_id = String::new();
+            let call = match was {
+                Some(was) => NoteCall::Write {
+                    request_id,
+                    id: was.id,
+                    base_revision: was.revision,
+                    markdown,
+                    settle: true,
+                },
+                None => NoteCall::Create {
+                    request_id,
+                    markdown,
+                },
+            };
+            match kept.lock().unwrap().answer(call) {
+                Ok(NoteResponse::Applied { summary, .. }) => Some(summary),
+                _ => None,
+            }
+        }
+        .boxed()
+    }
+    fn add_task(&self, task: Todo, _: &mut App) -> Task<bool> {
+        let mut kept = self.kept.lock().unwrap();
+        if !kept.full {
+            kept.tasks.push(summary(&task));
+        }
+        Task::ready(!kept.full)
+    }
+    fn change_task(&self, task: ResourceId, change: TaskChange, _: &mut App) -> Task<bool> {
+        let mut kept = self.kept.lock().unwrap();
+        if kept.full {
+            return Task::ready(false);
+        }
+        match change {
+            TaskChange::Complete => kept.tasks.retain(|one| one.id != task),
+            TaskChange::Day(day) => {
+                for one in kept.tasks.iter_mut().filter(|one| one.id == task) {
+                    one.due = day;
+                }
+            }
+            TaskChange::Reopen => {
+                let was = self.mind.borrow().now.clone();
+                let was = was.tasks.iter().find(|one| one.id == task).cloned();
+                kept.tasks.extend(was);
+            }
+            _ => {}
+        }
+        Task::ready(true)
+    }
+    fn works(&self, _: &App) -> Vec<Work> {
+        self.works.clone()
+    }
+    fn ask(&self, _: &str, _: &mut App) -> Option<Task<Option<ResourceId>>> {
+        Some(Task::ready(self.works.get(1).map(|work| work.run)))
+    }
+    fn told(&self, run: ResourceId, _: &App) -> Option<Told> {
+        self.told.borrow().get(&run).cloned()
+    }
+    fn hear(&self, _: Box<dyn Fn(&mut App)>, _: &mut App) -> Option<Subscription> {
+        None
+    }
+    fn page(&self, _: CardId, _: &App) -> Option<Found> {
+        None
+    }
     fn reader(&self) -> Option<Rc<Reader>> {
         Some(self.reader.clone())
     }
@@ -379,8 +758,9 @@ impl Around for Made {
         Some(kept.1.clone())
     }
     fn places(&self, _: &App) -> Vec<Found> {
+        let mind = self.mind();
         let sources = Sources {
-            memory: Some(&self.mind.pages),
+            memory: Some(&mind.pages),
             named: &[],
             habits: None,
             now: Moment::now(),
@@ -418,19 +798,14 @@ impl Around for Made {
         }
     }
     fn due(&self, _: &App) -> Vec<Found> {
-        if self.mind.named.0.is_empty() {
-            return Vec::new();
-        }
-        let task = |name: &str, hour: &str| {
-            let task = What::Task(ResourceId::generate());
-            Found::from(&Thing::new(task, name, 0.).detail(hour))
-        };
-        vec![
-            task("Send Maya the contract", "11:00"),
-            task("Book the train to the coast", ""),
-            task("Call the bank about the card", "16:30"),
-            task("Water the plants", ""),
-        ]
+        let mind = self.mind();
+        let due = mind.now.tasks.iter();
+        let due = due.filter(|task| task.due == Some(today()));
+        due.map(|task| {
+            let hour = task.time.clone().unwrap_or_default();
+            Found::from(&Thing::new(What::Task(task.id), task.title.clone(), 0.).detail(hour))
+        })
+        .collect()
     }
     fn exchanged(&self, words: &str, cx: &mut App) -> Option<Task<Option<Quick>>> {
         let (amount, from, to) = zephium_search::money(words)?;
@@ -631,7 +1006,7 @@ pub fn clips(desk: &std::path::Path, on: bool, cx: &mut App) -> Rc<Clips> {
     clips
 }
 
-fn made_files(words: &str) -> Vec<zephium_system::File> {
+fn made_files(words: &str) -> zephium_system::files::Read {
     let home = "/Users/maya";
     let files = [
         ("Documents/Coast/Coast tickets.pdf", false, 1),
@@ -640,18 +1015,33 @@ fn made_files(words: &str) -> Vec<zephium_system::File> {
         ("Documents/Coast/The harbour at night.jpg", false, 300),
         ("Documents/Work/Contract Maya, signed.pdf", false, 9),
         ("Developer/pin-notes.md", false, 20),
+        ("Developer/ferry/notes", true, 1),
+        ("Documents/Work/Tasks for March.pdf", false, 2),
+        ("Documents/Coast/Calendar of the tides.pdf", false, 2),
+        ("Developer/ferry/clipboard", true, 1),
         (
             "Downloads/Annual report of the committee for the protection of historic tramways and funiculars, second revised edition with appendices.pdf",
             false,
             40,
         ),
     ];
+    let copies = [
+        "ferry",
+        "ferry-2",
+        "ferry-old",
+        "ferry-try",
+        "harbour",
+        "coast",
+    ];
+    let copies = copies.map(|name| format!("Developer/{name}/parts/boat-host/src/timetable"));
+    let copies = copies.iter().map(|path| (path.as_str(), true, 2));
+    let files: Vec<_> = files.into_iter().chain(copies).collect();
     let words: Vec<_> = words.split_whitespace().map(str::to_lowercase).collect();
     let fits = |path: &str| {
         let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
         words.iter().all(|w| name.contains(w.as_str()))
     };
-    files
+    let files = files
         .iter()
         .filter(|f| fits(f.0))
         .map(|(path, folder, used)| zephium_system::File {
@@ -660,7 +1050,8 @@ fn made_files(words: &str) -> Vec<zephium_system::File> {
             folder: *folder,
             used: Some(*used),
         })
-        .collect()
+        .collect();
+    zephium_system::files::Read { files, all: true }
 }
 
 /// A computer with only what every computer of this kind has.
