@@ -381,7 +381,7 @@ impl Scene {
     }
 
     fn words(&self, look: &Look, agent: bool) -> Div {
-        let el = row().flex_shrink().step(zephium_ui::tokens::Step {
+        let el = row().flex_shrink_1().step(zephium_ui::tokens::Step {
             size: px(16.),
             line: px(24.),
             weight: 400.,
