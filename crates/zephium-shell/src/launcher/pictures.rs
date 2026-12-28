@@ -19,7 +19,7 @@ use super::*;
 use crate::media;
 
 #[path = "made.rs"]
-mod made;
+pub(super) mod made;
 use made::Made;
 
 /// A desktop with the launcher where it opens.
@@ -36,7 +36,7 @@ impl Render for Desk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use zephium_ui::tokens::size;
         let look = cx.look();
-        let (wide, high) = (size::launcher(), size::launcher_high());
+        let (wide, high) = (size::launcher(), self.launcher.read(cx).high.now());
         let left = (px(WIDE) - wide) / 2.;
         let top = px(130.);
         let whole = |image: Option<Arc<RenderImage>>| {
@@ -83,15 +83,15 @@ impl Render for Desk {
     }
 }
 
-struct Shots {
-    cx: HeadlessAppContext,
+pub(super) struct Shots {
+    pub cx: HeadlessAppContext,
     window: AnyWindowHandle,
     dir: PathBuf,
     name: String,
 }
 
 impl Shots {
-    fn frame(&mut self) -> anyhow::Result<std::time::Duration> {
+    pub fn frame(&mut self) -> anyhow::Result<std::time::Duration> {
         let took = self.cx.update_window(self.window, |_, w, cx| {
             w.simulate_next_frame(cx);
             let began = std::time::Instant::now();
@@ -116,15 +116,15 @@ impl Shots {
         self.cx.capture_screenshot(self.window)?.save(&path)?;
         Ok(())
     }
-    fn press(&mut self, key: &str) -> anyhow::Result<()> {
+    pub fn press(&mut self, key: &str) -> anyhow::Result<()> {
         let key = match key {
             " " => Keystroke {
                 key: "space".into(),
                 key_char: Some(" ".into()),
                 ..Default::default()
             },
-            "cmd-n" => Keystroke {
-                key: "n".into(),
+            key if key.starts_with("cmd-") => Keystroke {
+                key: key[4..].into(),
                 modifiers: gpui::Modifiers {
                     platform: true,
                     ..Default::default()
@@ -145,8 +145,10 @@ impl Shots {
             w.dispatch_keystroke(key, cx);
         })
     }
-    fn words(&mut self, words: &str) -> anyhow::Result<()> {
-        self.press("escape")?;
+    pub fn words(&mut self, words: &str) -> anyhow::Result<()> {
+        for _ in 0..4 {
+            self.press("escape")?;
+        }
         for c in words.chars() {
             self.press(&c.to_string())?;
             self.frame()?;
@@ -155,7 +157,7 @@ impl Shots {
     }
 }
 
-fn stage(
+pub(super) fn stage(
     look: Appearance,
     desk: &std::path::Path,
     made: Made,
@@ -252,7 +254,6 @@ fn launcher() -> anyhow::Result<()> {
             shots.take(name)?;
         }
         shots.words("lisbon")?;
-        shots.take("lisbon")?;
         for _ in 0..3 {
             shots.press("down")?;
         }
@@ -260,7 +261,49 @@ fn launcher() -> anyhow::Result<()> {
         shots.words("ask Maya about the keys")?;
         shots.press("cmd-n")?;
         shots.take("d-note")?;
-        shots.press("escape")?;
+        for (name, words) in [
+            ("e-dark", "dark"),
+            ("f-block", "ads"),
+            ("g-focus", "focus"),
+            ("h-off", "turn off suggestions"),
+            ("i-clear", "clear history"),
+            ("j-computer", "wifi"),
+            ("k-settings", "settings"),
+            ("l-private", "incognito"),
+        ] {
+            shots.words(words)?;
+            shots.take(name)?;
+        }
+        shots.words("block ads on")?;
+        shots.press("enter")?;
+        shots.take("m-turned")?;
+        shots.words("focus round")?;
+        shots.press("enter")?;
+        shots.take("n-round")?;
+        shots.words("clear the last hour")?;
+        shots.press("enter")?;
+        shots.take("o-cleared")?;
+        shots.words("search engine")?;
+        shots.press("enter")?;
+        shots.take("p-choices")?;
+        for (name, thing, words) in [
+            ("q-with-page", "whip", ""),
+            ("r-with-page-typed", "whip", "cop"),
+            ("s-with-note", "what to pack", ""),
+            ("t-with-note-typed", "what to pack", "sun cream"),
+            ("u-with-task", "send maya", ""),
+            ("v-with-task-typed", "send maya", "friday"),
+            ("w-with-app", "music", ""),
+            ("x-with-file", "lisbon tickets", ""),
+            ("y-with-place", "trip to", ""),
+        ] {
+            shots.words(thing)?;
+            shots.press("tab")?;
+            for c in words.chars() {
+                shots.press(&c.to_string())?;
+            }
+            shots.take(name)?;
+        }
         for (n, c) in "whip".chars().enumerate() {
             shots.press(&c.to_string())?;
             let took = shots.frame()?;

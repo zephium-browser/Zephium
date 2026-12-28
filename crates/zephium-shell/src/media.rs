@@ -524,6 +524,12 @@ pub fn site_mark(rgba: Vec<u8>) -> Option<RenderImage> {
     RgbaImage::from_raw(32, 32, rgba).map(render)
 }
 
+/// The top of a page, in the shape of a tile.
+pub fn glance(page: &RgbaImage) -> RenderImage {
+    let (wide, high) = page.dimensions();
+    let high = high.min(wide * 5 / 8).max(1);
+    render(image::imageops::crop_imm(page, 0, 0, wide, high).to_image())
+}
 pub fn render(mut rgba: RgbaImage) -> RenderImage {
     for pixel in rgba.pixels_mut() {
         pixel.0.swap(0, 2);

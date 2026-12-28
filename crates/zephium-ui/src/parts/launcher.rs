@@ -48,7 +48,17 @@ pub struct Line {
     typed: SharedString,
     rest: SharedString,
     hint: SharedString,
-    end: Option<AnyElement>,
+    /// The hint is news.
+    says: bool,
+    about: Option<Chip>,
+}
+
+/// What the line is about, before the words. A press lets it go.
+pub struct Chip {
+    /// Drawn [`size::icon_m`] large.
+    pub mark: AnyElement,
+    pub name: SharedString,
+    pub press: Handler,
 }
 
 impl Line {
@@ -59,7 +69,8 @@ impl Line {
             typed: "".into(),
             rest: "".into(),
             hint: "".into(),
-            end: None,
+            says: false,
+            about: None,
         }
     }
     /// The words, and how what they lead to goes on after them.
@@ -73,15 +84,41 @@ impl Line {
         self.hint = hint.into();
         self
     }
-    pub fn end(mut self, end: impl IntoElement) -> Self {
-        self.end = Some(end.into_any_element());
+    pub fn says(mut self, says: bool) -> Self {
+        self.says = says;
+        self
+    }
+    pub fn about(mut self, about: Option<Chip>) -> Self {
+        self.about = about;
         self
     }
 }
 
 impl RenderOnce for Line {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
+        let about = self.about.map(|chip| {
+            let touch = Touch::new(&"launcher-about".into(), Held::default(), window, cx);
+            let el = div()
+                .id("launcher-about")
+                .role(Role::Button)
+                .aria_label(chip.name.clone())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::s8())
+                .h(size::control_m())
+                .max_w(size::launcher() * 0.4)
+                .pl(space::s8())
+                .pr(space::s12())
+                .rounded(radius::row())
+                .bg(look.fill.slip)
+                .step(text::label())
+                .text_color(look.ink.primary)
+                .child(div().flex_none().child(chip.mark))
+                .child(div().min_w_0().one_line().child(chip.name));
+            touch.wire(el, Some(chip.press))
+        });
         let over = || {
             div()
                 .absolute()
@@ -108,6 +145,7 @@ impl RenderOnce for Line {
                     .size(size::launcher_mark())
                     .child(self.lead),
             )
+            .children(about)
             .child(
                 div()
                     .relative()
@@ -118,7 +156,11 @@ impl RenderOnce for Line {
                     .when(self.typed.is_empty(), |el| {
                         el.child(
                             over()
-                                .text_color(look.ink.tertiary)
+                                .text_color(if self.says {
+                                    look.ink.primary
+                                } else {
+                                    look.ink.tertiary
+                                })
                                 .child(self.hint.clone()),
                         )
                     })
@@ -143,7 +185,6 @@ impl RenderOnce for Line {
                         ),
                     ),
             )
-            .children(self.end)
     }
 }
 
@@ -373,7 +414,7 @@ pub fn act(name: SharedString, cx: &App) -> Div {
         .gap(space::s6())
         .step(text::small())
         .text_color(cx.look().ink.secondary)
-        .child(name)
+        .when(!name.is_empty(), |el| el.child(name))
         .child(KeyHint("↩".into()))
 }
 
@@ -453,6 +494,11 @@ impl RenderOnce for Figure {
     }
 }
 
+/// How high [`foot`] is.
+pub fn foot_high() -> Pixels {
+    size::control_l() + space::s4()
+}
+
 /// The line at the bottom, a tone apart from what lies above it.
 pub fn foot(left: Vec<AnyElement>, right: Option<AnyElement>, cx: &App) -> Div {
     let look = cx.look();
@@ -461,7 +507,7 @@ pub fn foot(left: Vec<AnyElement>, right: Option<AnyElement>, cx: &App) -> Div {
         .flex_none()
         .items_center()
         .justify_between()
-        .h(size::control_l() + space::s4())
+        .h(foot_high())
         .px(pad())
         .border_t_1()
         .border_color(look.ink.primary.opacity(look.picture_line))

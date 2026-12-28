@@ -441,41 +441,7 @@ impl Shell {
     }
 
     pub(in crate::shell) fn written_task(&self, w: &places::Written, agent: bool) -> p::Task {
-        p::Task {
-            id: p::ResourceId::generate(),
-            title: w.title.clone(),
-            notes: String::new(),
-            due: if w.later {
-                None
-            } else {
-                w.due.or(Some(self.today()))
-            },
-            due_time: w.time.clone(),
-            deadline: w.deadline,
-            repeat: w.repeat,
-            project: None,
-            plan: Box::new(p::TaskPlan {
-                priority: w.priority,
-                duration: w.duration,
-                labels: w.labels.clone(),
-                someday: w.later,
-                ..Default::default()
-            }),
-            state: p::TaskState::Ready,
-            run: false,
-            review: false,
-            context: p::TaskContext {
-                owner: if agent {
-                    p::Owner::Agent
-                } else {
-                    p::Owner::Person
-                },
-                workspace: None,
-                cards: vec![],
-                source: None,
-                watch: None,
-            },
-        }
+        written_task(w, self.today(), agent)
     }
 
     fn save_task(&self, task: p::Task) {
@@ -746,4 +712,43 @@ fn finish_times_use_local_midnight_and_do_not_describe_the_future_as_recent() {
         "2026-12-20"
     );
     assert!(when(i64::MAX, today, &zone).is_none());
+}
+
+/// A task as it was written, for this day where it names none.
+pub(in crate::shell) fn written_task(
+    w: &places::Written,
+    today: zephium_core::tasks::Date,
+    agent: bool,
+) -> p::Task {
+    p::Task {
+        id: p::ResourceId::generate(),
+        title: w.title.clone(),
+        notes: String::new(),
+        due: if w.later { None } else { w.due.or(Some(today)) },
+        due_time: w.time.clone(),
+        deadline: w.deadline,
+        repeat: w.repeat,
+        project: None,
+        plan: Box::new(p::TaskPlan {
+            priority: w.priority,
+            duration: w.duration,
+            labels: w.labels.clone(),
+            someday: w.later,
+            ..Default::default()
+        }),
+        state: p::TaskState::Ready,
+        run: false,
+        review: false,
+        context: p::TaskContext {
+            owner: if agent {
+                p::Owner::Agent
+            } else {
+                p::Owner::Person
+            },
+            workspace: None,
+            cards: vec![],
+            source: None,
+            watch: None,
+        },
+    }
 }

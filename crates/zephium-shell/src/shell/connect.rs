@@ -11,6 +11,7 @@ pub(super) mod agent;
 mod kept;
 pub(super) mod maps;
 mod place;
+pub(super) use place::written_task;
 pub(super) mod steps;
 mod workflows;
 

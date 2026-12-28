@@ -38,7 +38,7 @@ mod making;
 mod permissions;
 mod shortcuts;
 mod sites;
-mod themes;
+pub(in crate::shell) mod themes;
 use super::hands::At;
 use super::keys::{pressed, shown, KNOWN};
 use super::settings_owned::Row;

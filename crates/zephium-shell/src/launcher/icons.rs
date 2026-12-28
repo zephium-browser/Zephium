@@ -30,6 +30,8 @@ pub(super) struct Icons {
     asked: HashSet<Kind>,
     /// Sites whose kept icon was looked for.
     sites: HashSet<String>,
+    /// Pages whose kept picture was looked for.
+    pages: HashSet<String>,
     /// The marks that come with Zephium, and icons made to be seen on this
     /// ground.
     marks: crate::shell::icons::Icons,
@@ -141,6 +143,28 @@ impl Launcher {
         }
         if self.icons.sites.insert(site) {
             let there = self.around.find_site_icon(url, cx);
+            cx.spawn(async move |this, cx| {
+                if there.await {
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }
+            })
+            .detach();
+        }
+        None
+    }
+
+    /// A page as it was seen last.
+    pub(super) fn seen(
+        &mut self,
+        page: &zephium_find::Found,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<RenderImage>> {
+        if let Some(picture) = self.around.picture(page, cx) {
+            return Some(picture);
+        }
+        let url = page.url.clone()?;
+        if self.icons.pages.insert(url.clone()) {
+            let there = self.around.find_picture(&url, cx);
             cx.spawn(async move |this, cx| {
                 if there.await {
                     let _ = this.update(cx, |_, cx| cx.notify());

@@ -10,6 +10,14 @@ use zephium_system::Apps;
 
 use super::*;
 
+const COMMAND: Modifiers = Modifiers {
+    control: cfg!(windows),
+    alt: false,
+    shift: false,
+    platform: cfg!(target_os = "macos"),
+    function: false,
+};
+
 struct Walk {
     panel: Panel,
 }
@@ -68,15 +76,10 @@ impl Walk {
     }
 
     async fn all(&self, cx: &mut AsyncApp) -> Result<()> {
-        let command = Modifiers {
-            platform: cfg!(target_os = "macos"),
-            control: cfg!(windows),
-            ..Default::default()
-        };
         self.rest(4000, cx).await;
         self.open(cx).await?;
         self.words("walk by the river", cx).await?;
-        self.press("n", command, cx)?;
+        self.press("n", COMMAND, cx)?;
         self.gone(cx).await?;
         println!("LAUNCHER a note was kept");
         self.open(cx).await?;
@@ -105,10 +108,85 @@ impl Walk {
                 rows.iter().any(|r| r.contains(wanted)),
                 "{words} finds nothing"
             );
-            self.press("w", command, cx)?;
+            self.press("w", COMMAND, cx)?;
             self.gone(cx).await?;
         }
-        Ok(())
+        self.commands(true, cx).await?;
+        // The ordinary case: nothing of Zephium is open.
+        cx.update(|cx| {
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
+        });
+        self.rest(1500, cx).await;
+        println!("LAUNCHER every window is closed");
+        self.commands(false, cx).await?;
+        self.open(cx).await?;
+        self.words("a note without a window", cx).await?;
+        self.press("n", COMMAND, cx)?;
+        self.gone(cx).await?;
+        self.open(cx).await?;
+        self.words("walk", cx).await?;
+        let rows = self.rows(cx);
+        println!("LAUNCHER {rows:?}");
+        for wanted in ["walk by the river", "walk the dog"] {
+            ensure!(rows.iter().any(|r| r == wanted), "no {wanted}");
+        }
+        self.press("escape", Modifiers::default(), cx)?;
+        self.words("without a window", cx).await?;
+        let rows = self.rows(cx);
+        println!("LAUNCHER {rows:?}");
+        ensure!(rows.iter().any(|r| r.starts_with("a note")), "no new note");
+        ensure!(cx.update(|cx| cx.windows().len()) == 1, "it opened Zephium");
+        self.press("w", COMMAND, cx)?;
+        self.gone(cx).await
+    }
+
+    /// Switches change where they are found, and the row says what came of it.
+    async fn commands(&self, rounds: bool, cx: &mut AsyncApp) -> Result<()> {
+        self.open(cx).await?;
+        for words in ["block ads and trackers", "suggest searches", "dark mode"] {
+            self.words(words, cx).await?;
+            let before = self.rows(cx);
+            for turn in 0..2 {
+                self.press("enter", Modifiers::default(), cx)?;
+                self.rest(500, cx).await;
+                let now = self.rows(cx);
+                println!(
+                    "LAUNCHER {words}: {:?} then {:?}",
+                    before.first(),
+                    now.first()
+                );
+                ensure!(
+                    (now.first() == before.first()) == (turn == 1),
+                    "{words} stays"
+                );
+            }
+            self.press("escape", Modifiers::default(), cx)?;
+        }
+        for words in ["focus round", "clear the last hour"] {
+            if words == "focus round" && !rounds {
+                continue;
+            }
+            self.words(words, cx).await?;
+            println!("LAUNCHER {words}: {:?}", self.rows(cx));
+            for _ in 0..2 {
+                self.press("enter", Modifiers::default(), cx)?;
+                self.rest(1200, cx).await;
+                println!("LAUNCHER {words}: {:?}", self.rows(cx));
+            }
+            self.press("escape", Modifiers::default(), cx)?;
+        }
+        if rounds {
+            self.words("end the focus round", cx).await?;
+            println!("LAUNCHER {:?}", self.rows(cx));
+            self.press("enter", Modifiers::default(), cx)?;
+            self.rest(500, cx).await;
+        }
+        if self.panel.window().is_some() {
+            self.press("w", COMMAND, cx)?;
+        }
+        self.gone(cx).await
     }
 }
 

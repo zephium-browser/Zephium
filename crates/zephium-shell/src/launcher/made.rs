@@ -2,6 +2,7 @@
 //! one who works on this computer is read: apps are those that come with the
 //! system, everything else is written here.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -17,6 +18,7 @@ use zephium_search::Quick;
 use zephium_system::Apps;
 use zephium_ui::parts::{ButtonKind, Lead};
 
+use crate::launcher::commands::{Change, Here, Round};
 use crate::launcher::{Around, Computer, Deed, Question};
 use crate::media;
 
@@ -108,11 +110,13 @@ const HISTORY: [(&str, &str); 26] = [
 
 pub struct Made {
     mind: Arc<Mind>,
-    commands: Arc<Named>,
+    here: RefCell<Here>,
     reader: Rc<Reader>,
     rooms: Vec<(WorkspaceId, String)>,
     pictures: Vec<(CardId, Arc<RenderImage>)>,
     waits: bool,
+    /// What was asked of it.
+    pub acts: Rc<RefCell<Vec<Deed>>>,
 }
 
 impl Made {
@@ -191,8 +195,16 @@ impl Made {
                 }),
                 named: Arc::new(if bare { Named::default() } else { Named(named) }),
                 habits: Arc::new(habits),
+                now: Arc::default(),
             }),
-            commands: Arc::new(Named(Vec::new())),
+            here: RefCell::new(Here {
+                settings: Arc::default(),
+                blocking: true,
+                paused: Arc::new([]),
+                space: None,
+                page: (!bare).then(|| PAGES[2].0.to_owned()),
+                focus: None,
+            }),
             reader: Rc::new(Reader::new(
                 ProfileId::generate(),
                 shortcuts,
@@ -202,6 +214,7 @@ impl Made {
             rooms,
             pictures: if bare { Vec::new() } else { pictures },
             waits,
+            acts: Rc::default(),
         }
     }
 }
@@ -233,6 +246,7 @@ impl Made {
             pages: Arc::new(Memory::new(rows, [])),
             named: Arc::new(Named(named.collect())),
             habits: self.mind.habits.clone(),
+            now: Arc::default(),
         };
         self.mind = Arc::new(mind);
         self
@@ -262,10 +276,40 @@ impl Around for Made {
     fn room(&self, id: WorkspaceId) -> Option<String> {
         self.rooms.iter().find(|r| r.0 == id).map(|r| r.1.clone())
     }
-    fn commands(&self) -> Arc<Named> {
-        self.commands.clone()
+    fn here(&self, _: &App) -> Here {
+        self.here.borrow().clone()
     }
-    fn picture(&self, card: CardId, _: &App) -> Option<Arc<RenderImage>> {
+    fn change(&self, change: Change, _: &mut App) -> Option<Task<bool>> {
+        use zephium_host::sites::SiteAsk;
+        let mut here = self.here.borrow_mut();
+        match change {
+            Change::Set(set) => {
+                let mut settings = (*here.settings).clone();
+                settings.values.extend(set);
+                here.settings = Arc::new(settings);
+            }
+            Change::Site(SiteAsk::Blocking(on)) => here.blocking = on,
+            Change::Site(SiteAsk::Pause(site)) => here.paused = Arc::new([site]),
+            Change::Site(SiteAsk::Resume(_)) => here.paused = Arc::new([]),
+            Change::Focus(round) => {
+                here.focus = match (round, here.focus) {
+                    (Round::Start, _) => Some((25, false)),
+                    (Round::Rest, Some((left, rests))) => Some((left, !rests)),
+                    _ => None,
+                }
+            }
+            _ => {}
+        }
+        Some(Task::ready(true))
+    }
+    fn give(&self, _: String, _: String, _: String) {}
+    fn find_picture(&self, _: &str, _: &mut App) -> Task<bool> {
+        Task::ready(false)
+    }
+    fn picture(&self, page: &Found, _: &App) -> Option<Arc<RenderImage>> {
+        let What::Card(_, card) = page.what else {
+            return None;
+        };
         let kept = self.pictures.iter().find(|p| p.0 == card)?;
         Some(kept.1.clone())
     }
@@ -297,7 +341,7 @@ impl Around for Made {
             about: "Trip to Lisbon".into(),
             answers: vec![
                 ("Stop".into(), ButtonKind::Bare),
-                ("I'll do it".into(), ButtonKind::Usual),
+                ("I’ll do it".into(), ButtonKind::Usual),
                 ("Send it".into(), ButtonKind::Usual),
             ],
         };
@@ -344,7 +388,8 @@ impl Around for Made {
     }
     fn learn(&self, _: &str, _: String) {}
     fn act(&self, deed: Deed, _: &mut App) -> Option<Task<bool>> {
-        matches!(deed, Deed::Note(_)).then(|| Task::ready(true))
+        self.acts.borrow_mut().push(deed.clone());
+        matches!(deed, Deed::Note(_) | Deed::With(..) | Deed::Answer(..)).then(|| Task::ready(true))
     }
 }
 
