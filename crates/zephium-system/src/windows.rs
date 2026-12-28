@@ -4,6 +4,7 @@ mod apps;
 mod board;
 mod find;
 mod icon;
+mod keys;
 mod picture;
 mod power;
 mod running;
@@ -31,7 +32,8 @@ use windows::Win32::UI::Shell::{
     SEE_MASK_IDLIST, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, IsWindow, SetForegroundWindow, SW_SHOWNORMAL,
+    GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
+    SW_SHOWNORMAL,
 };
 
 pub use apps::read;
@@ -41,6 +43,7 @@ pub use board::{
 };
 pub use find::find;
 pub use icon::{icon, icon_of_kind};
+pub use keys::{is_kept, named_here, pressed, sign, writes, Ear};
 pub use picture::{convert, shrink};
 pub use power::{display_off, lock, on_mains, sleep};
 pub use running::{hide, quit, running};
@@ -230,6 +233,46 @@ impl Front {
                 let _ = SetForegroundWindow(window);
             }
         }
+    }
+}
+
+/// The window a person was in, to bring it forward again later. There is
+/// none while they are in this program.
+pub struct Before {
+    window: usize,
+    id: String,
+}
+
+impl Before {
+    pub fn now() -> Option<Self> {
+        // SAFETY: only asks.
+        let window = unsafe { GetForegroundWindow() };
+        let mut program = 0;
+        // SAFETY: only asks, and writes one number.
+        unsafe { GetWindowThreadProcessId(window, Some(&raw mut program)) };
+        if program == std::process::id() {
+            return None;
+        }
+        Some(Self {
+            window: window.0 as usize,
+            id: running::app_of(window)?,
+        })
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Whether it is still there to go back to.
+    pub fn go_back(&self) -> bool {
+        let window = HWND(self.window as *mut _);
+        // SAFETY: only asks.
+        let there = unsafe { IsWindow(Some(window)) }.as_bool()
+            && running::app_of(window).as_deref() == Some(&self.id);
+        if there {
+            running::bring(window);
+        }
+        there
     }
 }
 
