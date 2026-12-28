@@ -51,8 +51,7 @@ impl Shell {
                         this.after_clips(done, cx);
                         return;
                     }
-                    let ask =
-                        "Stop keeping what you copy? What was kept until now is deleted for good.";
+                    let ask = "Stop keeping what you copy? What was kept until now is removed.";
                     this.confirm_change(
                         window,
                         ask.into(),
@@ -183,17 +182,23 @@ impl Shell {
         rows.push((
             "clipboard history clear delete remove everything".into(),
             SettingRow::new("clipboard-clear", "What was copied until now")
-                .about("It can’t be brought back, not even from a backup.")
+                .about("This removes everything you copied, and its key, from this computer.")
                 .control(Button::new("clipboard-clear-now", "Clear…").on_press(act(
                     cx,
                     |this, window, cx| {
-                        let ask = "Clear everything you copied? It is deleted for good, what you pinned too.";
-                        this.confirm_change(window, ask.into(), "Clear", |this, cx| {
-                            if let Some(clips) = Clips::of(cx) {
-                                let done = clips.clear(cx);
-                                this.after_clips(done, cx);
-                            }
-                        }, cx);
+                        let ask = "Clear everything you copied, what you pinned too?";
+                        this.confirm_change(
+                            window,
+                            ask.into(),
+                            "Clear",
+                            |this, cx| {
+                                if let Some(clips) = Clips::of(cx) {
+                                    let done = clips.clear(cx);
+                                    this.after_clips(done, cx);
+                                }
+                            },
+                            cx,
+                        );
                     },
                 )))
                 .into_any_element(),
