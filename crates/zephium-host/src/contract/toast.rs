@@ -103,7 +103,7 @@ impl SystemNotice {
             return Some(live);
         }
         let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(
-            crate::launch::identifier(),
+            crate::launch::bundle_identifier(),
         ))
         .ok()?;
         notifier.Show(&live.toast).ok()?;

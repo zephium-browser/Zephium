@@ -14,6 +14,40 @@ import time
 from bundle import EXE, target_dir, version
 
 
+def check_upgrade(setup, directory, browser):
+    """Simulate the previous per-user registration on the disposable runner."""
+    import winreg
+
+    key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Zephium"
+    access = winreg.KEY_READ | winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, access=access) as entry:
+        def read(name):
+            return winreg.QueryValueEx(entry, name)[0]
+
+        def write(name, value):
+            winreg.SetValueEx(entry, name, 0, winreg.REG_SZ, value)
+
+        if (Path(read("InstallLocation")) != directory or read("DisplayVersion") != version()
+                or read("MainBinaryName") != browser.name):
+            raise RuntimeError("Unexpected temporary browser registration")
+        before = browser.stat()
+        try:
+            write("InstallLocation", f'"{directory}"')
+            for previous, destination in [("999.0.0", directory), ("broken", directory),
+                                          ("1.00.5", directory), ("1.0.5", directory.parent / "other")]:
+                write("DisplayVersion", previous)
+                refused = subprocess.run(f'"{setup}" /S /UPDATE /D={destination}', timeout=240)
+                if refused.returncode == 0 or not os.path.samestat(before, browser.stat()):
+                    raise RuntimeError("Setup accepted an invalid upgrade")
+            subprocess.run(f'"{setup}" /S /UPDATE /D={directory}', check=True, timeout=240)
+            if (read("DisplayVersion") != version() or Path(read("InstallLocation")) != directory
+                    or os.path.samestat(before, browser.stat())):
+                raise RuntimeError("Setup did not replace the previous installation")
+        finally:
+            write("InstallLocation", str(directory))
+            write("DisplayVersion", version())
+
+
 @contextlib.contextmanager
 def installed():
     build = target_dir() / "release/bundle"
@@ -26,13 +60,17 @@ def installed():
         setup = build / "nsis" / f"Zephium_{version()}_x64-setup.exe"
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp) / "Zephium 2"
+            missing = subprocess.run(f'"{setup}" /S /UPDATE /D={directory}', timeout=240)
+            if missing.returncode == 0 or directory.exists():
+                raise RuntimeError("Setup accepted an update without an installation")
             subprocess.run(f'"{setup}" /S /D={directory}', check=True, timeout=240)
             try:
-                browser = directory / f"{EXE}.exe"
+                browser = directory / "zephium-desktop.exe"
                 installed_file = browser.stat()
                 replay = subprocess.run(f'"{setup}" /S /UPDATE /D={directory}', timeout=240)
                 if replay.returncode == 0 or not os.path.samestat(installed_file, browser.stat()):
                     raise RuntimeError("Setup accepted a replay of the installed version")
+                check_upgrade(setup, directory, browser)
                 yield browser
             finally:
                 subprocess.run(f'"{directory / "uninstall.exe"}" /S _?={directory}',

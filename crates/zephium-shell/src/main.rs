@@ -249,7 +249,7 @@ fn main() -> Result<()> {
     });
     application.run(move |cx| {
         #[cfg(windows)]
-        cx.set_app_identity(zephium_host::launch::identifier(), "Zephium");
+        cx.set_app_identity(zephium_host::launch::bundle_identifier(), "Zephium");
         #[cfg(feature = "measure")]
         println!("MEASURE launched");
         gpui_component::init(cx);
@@ -835,7 +835,7 @@ fn bundled() -> bool {
     #[cfg(target_os = "macos")]
     return objc2_foundation::NSBundle::mainBundle()
         .bundleIdentifier()
-        .is_some_and(|s| s.to_string() == zephium_host::launch::identifier());
+        .is_some_and(|s| s.to_string() == zephium_host::launch::bundle_identifier());
     #[cfg(windows)]
     return std::env::current_exe()
         .is_ok_and(|exe| exe.with_file_name("zephium.identity").is_file());

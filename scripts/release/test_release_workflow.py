@@ -194,8 +194,10 @@ class NativePackagingTests(unittest.TestCase):
         exe = re.search(r'\[\[bin\]\]\nname = "([^"]+)"', manifest)[1]
         self.assertEqual(exe, 'zephium-shell')
         self.assertEqual(bundle.EXE, exe)
-        self.assertIn(f'!define EXE "{exe}.exe"', (ROOT / 'packaging/windows/browser.nsi').read_text())
-        self.assertIn(f'$install/{exe}.exe', job(WORKFLOW.read_text(), 'windows'))
+        setup = (ROOT / 'packaging/windows/browser.nsi').read_text()
+        self.assertIn('!define EXE "zephium-desktop.exe"', setup)
+        self.assertIn(f'${{STAGE}}\\{exe}.exe', setup)
+        self.assertIn('$install/zephium-desktop.exe', job(WORKFLOW.read_text(), 'windows'))
         for os_name in ['windows', 'macos']:
             self.assertIn('scripts/release/bundle.py', job(WORKFLOW.read_text(), os_name))
         ci = job((ROOT / '.github/workflows/ci.yml').read_text(), 'bundle')
@@ -273,7 +275,8 @@ class NativePackagingTests(unittest.TestCase):
         import bundle
         import plistlib
         stable, dev = [plistlib.loads(bundle.info("2.0.1", d)) for d in [False, True]]
-        self.assertEqual(stable['CFBundleIdentifier'], 'app.zephium.two')
+        self.assertEqual(stable['CFBundleIdentifier'], 'app.zephium')
+        self.assertEqual(stable['ZephiumControlIdentifier'], 'app.zephium.two')
         self.assertEqual(dev['CFBundleIdentifier'], 'app.zephium.two-dev')
         self.assertNotIn('CFBundleURLTypes', dev)
         self.assertEqual(stable['CFBundleShortVersionString'], '2.0.1')
