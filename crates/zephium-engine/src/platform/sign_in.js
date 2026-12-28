@@ -4,7 +4,11 @@
   // cannot reach. Only a form submission or password focus starts a sign-in.
   const CHECKS = 24;
   const PAUSE = 500;
-  const tell = (what) => webkit.messageHandlers.zephiumSignIn.postMessage(what);
+  if (self !== top || self.origin !== location.origin) return;
+  const tell = (what) => {
+    if (typeof __zephiumReport === "function") __zephiumReport(what);
+    else webkit.messageHandlers.zephiumSignIn.postMessage(what);
+  };
   const typed = new Set(["text", "email", "tel", "url", ""]);
   let field = null;
   let timer = 0;
@@ -14,8 +18,10 @@
     !input.disabled &&
     input.checkVisibility({ visibilityProperty: true, opacityProperty: true });
   const around = (input) => input.form ?? input.getRootNode();
+  const limited = (root, selector, limit) =>
+    Array.prototype.slice.call(root.querySelectorAll(selector), 0, limit);
   const inputs = (input) =>
-    [...around(input).querySelectorAll("input")].slice(0, 200);
+    limited(around(input), "input", 200);
   const purpose = (input) => input.autocomplete.toLowerCase();
 
   const nameOf = (password) => {
@@ -65,8 +71,13 @@
   }, true);
 
   let taken = false;
-  const take = () => {
-    if (taken) return;
+  const take = (event) => {
+    // A previous browser save can fill the form without focusing it.
+    const source = event.composedPath()[0];
+    const form = source instanceof HTMLFormElement ? source : source?.closest?.("form");
+    const filled = form?.querySelector('input[type="password"]');
+    if (filled && shown(filled) && filled.form === form) field = filled;
+    if (taken || (form && field?.form !== form)) return;
     if (!field || !field.isConnected) return;
     const password = passwordOf(field);
     if (!password) return;
@@ -80,12 +91,12 @@
   };
 
   const listen = () => {
-    addEventListener("submit", (e) => e.isTrusted && take(), true);
+    addEventListener("submit", (e) => e.isTrusted && take(e), true);
     addEventListener(
       "keydown",
       (e) => {
         const at = e.composedPath()[0];
-        if (e.isTrusted && e.key === "Enter" && at instanceof HTMLInputElement) take();
+        if (e.isTrusted && e.key === "Enter" && at instanceof HTMLInputElement) take(e);
       },
       true,
     );
@@ -97,7 +108,7 @@
             at instanceof Element &&
             at.matches("button, [role=button], input[type=submit], input[type=button], a"),
         );
-        if (e.isTrusted && pressed) take();
+        if (e.isTrusted && pressed) take(e);
       },
       true,
     );
@@ -107,12 +118,13 @@
     (e) => {
       const at = e.composedPath()[0];
       if (!(at instanceof HTMLInputElement) || at.type !== "password") return;
-      if (!field) listen();
+
       field = at;
     },
     true,
   );
 
+  listen();
   const write = (input, value) => {
     input.value = value;
     input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
@@ -124,13 +136,13 @@
     return at instanceof HTMLInputElement ? at : null;
   };
   const passwords = () =>
-    [...document.querySelectorAll('input[type="password"]')].slice(0, 50).filter(shown);
+    limited(document, 'input[type="password"]', 50).filter(shown);
 
   globalThis.__zephiumSignIn = Object.freeze({
     stays: () => passwords().length > 0,
     // The site is compared here too, in the very document it would fill.
     fill: (site, name, password) => {
-      if (location.origin !== site) return false;
+      if (self.origin !== site || location.origin !== site) return false;
       const at = focused();
       const near = at && shown(at) ? at : null;
       const open = near
@@ -142,13 +154,12 @@
           : (open.find((i) => !/\bnew-password\b/.test(purpose(i))) ?? null);
       const named = target ? nameOf(target) : near;
       if (!target && !(named && typed.has(named.type))) return false;
-      if (named && name && shown(named) && !named.readOnly) write(named, name);
+      if (named && named.ownerDocument === document && name && shown(named) && !named.readOnly) write(named, name);
       if (target) {
         // Writing the name ran the site's input handlers.
         if (target.type !== "password" || !shown(target) || target.readOnly ||
             target.ownerDocument !== document || location.origin !== site) return false;
         write(target, password);
-        if (!field) listen();
         field = target;
         target.focus();
       }

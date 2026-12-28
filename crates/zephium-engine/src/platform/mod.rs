@@ -40,6 +40,7 @@ pub(crate) mod cosmetic_pull;
 ))]
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) mod page_recipe;
+pub(crate) mod sign_in;
 #[cfg(all(
     feature = "agentic-browser",
     any(target_os = "macos", target_os = "windows", test)

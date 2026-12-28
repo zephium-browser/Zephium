@@ -2926,25 +2926,39 @@ pub fn check_person(
     platform::imp::person::check(why, done)
 }
 
-/// Whether Zephium sees a site's own sign-in form here. WebView2 saves and
-/// fills passwords by itself and tells nobody.
-pub const SIGN_IN_FORMS: bool = cfg!(target_os = "macos");
+/// Whether Zephium can fill a site's own sign-in form.
+pub const SIGN_IN_FORMS: bool = cfg!(any(target_os = "macos", windows));
 
 /// The person's kept passwords, on the pages of profiles that keep them.
 impl WebviewEngine {
+    /// Only the original Windows store bound by migration can be cleared.
+    #[cfg(windows)]
+    pub fn clear_previous_passwords(
+        &self,
+        partition: Partition,
+        done: zephium_core::browsing_data::EngineDataCompletion,
+    ) {
+        let gate = self.retirement.clone();
+        let _ = self.run(move || {
+            if lock_retirement_gate(&gate).profile_is_active(partition.profile()) {
+                let _ = host::try_with(move |host| host.clear_previous_passwords(partition, done));
+            }
+        });
+    }
+
     /// Pages of `profile` made from now on can be filled in, and say when a
     /// sign-in was sent while `offers` is on. A private window never asks.
     pub fn keep_sign_ins(&self, profile: ProfileId, offers: bool) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let retirement = self.retirement.clone();
             let _ = self.run(move || {
                 if lock_retirement_gate(&retirement).profile_is_active(profile) {
-                    platform::macos::sign_in::set_keeping(profile, offers);
+                    platform::sign_in::set_keeping(profile, offers);
                 }
             });
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let _ = (profile, offers);
     }
 
@@ -2956,11 +2970,11 @@ impl WebviewEngine {
         sign_in: zephium_core::sign_in::SignIn,
         done: impl Fn(bool) + Send + 'static,
     ) -> NativeDispatch {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             self.run_for_active_item(id, move |h| h.fill_sign_in(id, document, &sign_in, done))
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = (id, document, sign_in, done);
             NativeDispatch::Unsupported
@@ -2973,11 +2987,11 @@ impl WebviewEngine {
         id: ItemId,
         done: impl Fn(bool) + Send + 'static,
     ) -> NativeDispatch {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             self.run_for_active_item(id, move |h| h.sign_in_stays(id, done))
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = (id, done);
             NativeDispatch::Unsupported

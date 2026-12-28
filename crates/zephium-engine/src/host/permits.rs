@@ -257,6 +257,10 @@ pub(super) fn queue_navigation_commit(
     let queued_navigation = navigation.clone();
     let admitted = with_navigation_commit(id, move |host| {
         if host.rearm_navigation_presentation(id, &queued_permit, &queued_navigation, epoch) {
+            #[cfg(windows)]
+            if let Some(forms) = host.views.get(&id).and_then(|view| view.sign_in.as_ref()) {
+                forms.commit(epoch);
+            }
             host.emit_navigation_observation(id, &queued_permit, &queued_navigation, epoch);
             host.apply_popup_policy(id);
         }

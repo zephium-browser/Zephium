@@ -338,8 +338,8 @@ struct ObservedView {
     notices: Option<notices::Slot>,
     #[cfg(any(target_os = "macos", windows))]
     store_button: store_button::StoreButtonSlot,
-    #[cfg(target_os = "macos")]
-    sign_in: Option<crate::platform::macos::sign_in::SignInForms>,
+    #[cfg(any(target_os = "macos", windows))]
+    sign_in: Option<crate::platform::imp::sign_in::SignInForms>,
     // Before `view`: the Ask panel's reader removes its scripts and
     // handlers from the view's controller while the view lives.
     #[cfg(all(

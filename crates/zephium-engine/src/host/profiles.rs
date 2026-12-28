@@ -987,8 +987,8 @@ impl EngineHost {
         // owned until the controllers are closed below.
         self.retire_content_policy(profile);
         self.user_content.remove_profile(profile);
-        #[cfg(target_os = "macos")]
-        crate::platform::macos::sign_in::remove_profile(profile);
+        #[cfg(any(target_os = "macos", windows))]
+        crate::platform::sign_in::remove_profile(profile);
         #[cfg(target_os = "macos")]
         let ephemeral_stores = self
             .macos_ephemeral_data_stores

@@ -44,7 +44,8 @@ impl WindowsExtensions {
 
 impl super::super::EngineHost {
     fn refresh_autofill(&self, profile: ProfileId) -> bool {
-        let [password, forms] = self.windows_extensions.autofill(profile);
+        let [allowed, forms] = self.windows_extensions.autofill(profile);
+        let password = allowed && !crate::platform::sign_in::keeps(profile);
         let mut ok = true;
         for (id, partition) in &self.partitions {
             if partition.profile() != profile || matches!(partition, Partition::Ephemeral(_)) {

@@ -8,9 +8,8 @@
 //! for the frame, never the page's.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
@@ -32,43 +31,7 @@ const HANDLER: &str = "zephiumSignIn";
 /// A message holds at most this much; the limits of a [`SignIn`] are lower.
 const MAX_PART_UTF16: usize = 4096;
 
-pub(crate) enum SignInMessage {
-    /// The person sent this; whether it worked is not known yet.
-    Sent(SignIn),
-    /// The form it was typed into is no longer there.
-    Gone,
-}
-
-thread_local! {
-    /// Profiles that keep passwords, and whether they offer to. A private
-    /// window's is never here, so its pages carry no script at all.
-    static KEEPING: RefCell<HashMap<ProfileId, bool>> = RefCell::new(HashMap::new());
-}
-
-pub(crate) fn keeps(profile: ProfileId) -> bool {
-    KEEPING.with(|keeping| keeping.borrow().contains_key(&profile))
-}
-fn offers(profile: ProfileId) -> bool {
-    KEEPING.with(|keeping| keeping.borrow().get(&profile).copied().unwrap_or(false))
-}
-pub(crate) fn set_keeping(profile: ProfileId, offers: bool) {
-    KEEPING.with(|keeping| keeping.borrow_mut().insert(profile, offers));
-}
-
-pub(crate) fn remove_profile(profile: ProfileId) {
-    KEEPING.with_borrow_mut(|keeping| keeping.remove(&profile));
-}
-
-struct FirstStep {
-    site: SignInSite,
-    name: String,
-    at: Instant,
-}
-impl FirstStep {
-    fn for_site(self, site: &SignInSite) -> Option<String> {
-        (self.site == *site && self.at.elapsed() < Duration::from_secs(60)).then_some(self.name)
-    }
-}
+use crate::platform::sign_in::{offers, FirstStep, SignInMessage};
 
 struct HandlerIvars {
     first: RefCell<Option<FirstStep>>,
@@ -209,7 +172,7 @@ impl SignInForms {
             );
             let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
                 WKUserScript::alloc(mtm),
-                &NSString::from_str(include_str!("sign_in.js")),
+                &NSString::from_str(include_str!("../sign_in.js")),
                 WKUserScriptInjectionTime::AtDocumentStart,
                 true,
                 &world,
@@ -308,34 +271,5 @@ mod tests {
     fn the_system_takes_the_handler() {
         use objc2::ClassType as _;
         assert_eq!(Handler::class().name(), c"ZephiumSignInHandler");
-    }
-
-    #[test]
-    fn a_first_step_belongs_to_one_site_for_one_minute() {
-        let site = SignInSite::parse("https://shop.example").unwrap();
-        let first = |at| FirstStep {
-            site: site.clone(),
-            name: "ana".into(),
-            at,
-        };
-        let now = Instant::now();
-        assert_eq!(first(now).for_site(&site).as_deref(), Some("ana"));
-        assert!(first(now - Duration::from_secs(61))
-            .for_site(&site)
-            .is_none());
-        for other in ["https://shop.example:444", "https://other.example"] {
-            assert!(first(now)
-                .for_site(&SignInSite::parse(other).unwrap())
-                .is_none());
-        }
-    }
-    #[test]
-    fn removing_one_profile_drops_its_forms_only() {
-        let (a, b) = (ProfileId::generate(), ProfileId::generate());
-        set_keeping(a, true);
-        set_keeping(b, false);
-        remove_profile(a);
-        assert!(!keeps(a) && !offers(a) && keeps(b) && !offers(b));
-        remove_profile(b);
     }
 }

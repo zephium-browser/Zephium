@@ -2979,10 +2979,10 @@ impl EngineHost {
                 }
                 return None;
             }
-            // WebView2's own password and form autofill, saved in this
-            // profile's data folder, until Zephium has its own manager.
-            // Private tabs and agent views keep it off.
-            let [password, forms] = self.windows_extensions.autofill(partition.profile());
+            // Both settings are profile-wide. Leave existing password suggestions
+            // alone, but never let a second view turn saving back on.
+            let [allowed, forms] = self.windows_extensions.autofill(partition.profile());
+            let password = allowed && !crate::platform::sign_in::keeps(partition.profile());
             if !matches!(partition, Partition::Ephemeral(_))
                 && unsafe { view.webview().Settings() }
                     .and_then(|settings| {
@@ -2996,6 +2996,7 @@ impl EngineHost {
                     })
                     .is_err()
             {
+                // Both switches were already disabled and verified before construction.
                 eprintln!("engine: WebView2 autofill could not be enabled");
             }
             debug_assert!(!self.construction_unproven.contains(&partition.profile()));
@@ -3024,19 +3025,34 @@ impl EngineHost {
         if !workflow {
             crate::platform::macos::escape::install(&crate::platform::imp::native_webview(&view));
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let sign_in = (!workflow
             && !public_card
             && page_of_site
-            && crate::platform::macos::sign_in::keeps(partition.profile()))
+            && crate::platform::sign_in::keeps(partition.profile()))
         .then(|| {
             let tab = id.clone();
-            crate::platform::macos::sign_in::SignInForms::install(
+            let permit = event_permit.clone();
+            crate::platform::imp::sign_in::SignInForms::install(
+                #[cfg(windows)]
+                &view,
+                #[cfg(windows)]
+                navigation.clone(),
+                #[cfg(target_os = "macos")]
                 &crate::platform::imp::native_webview(&view),
                 partition.profile(),
                 move |message| {
                     let tab = tab.get();
-                    let _ = super::try_with(move |host| host.sign_in_message(tab, message));
+                    let permit = permit.clone();
+                    let _ = super::try_with(move |host| {
+                        if host
+                            .views
+                            .get(&tab)
+                            .is_some_and(|v| v.event_permit.same_generation(&permit))
+                        {
+                            host.sign_in_message(tab, message);
+                        }
+                    });
                 },
             )
         })
@@ -3558,7 +3574,7 @@ impl EngineHost {
             notices,
             #[cfg(target_os = "macos")]
             store_button,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             sign_in,
             #[cfg(target_os = "windows")]
             store_button: Default::default(),

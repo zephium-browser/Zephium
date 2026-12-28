@@ -583,7 +583,7 @@ impl NavigationEpochTracker {
         .then_some(current.epoch)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn protect_password(&self, document: NavigationPresentationId) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
@@ -1144,7 +1144,7 @@ mod tests {
         epoch
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn filling_revokes_reads_in_flight_even_after_a_cancelled_navigation() {
         let tracker = NavigationEpochTracker::new();

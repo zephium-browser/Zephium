@@ -381,17 +381,21 @@ impl EngineHost {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn sign_in_message(
         &self,
         id: ItemId,
-        message: crate::platform::macos::sign_in::SignInMessage,
+        message: crate::platform::sign_in::SignInMessage,
     ) {
-        use crate::platform::macos::sign_in::SignInMessage;
+        use crate::platform::sign_in::SignInMessage;
         // Only views in `views` answer: agent pages never do.
         let Some(view) = self.views.get(&id) else {
             return;
         };
+        #[cfg(windows)]
+        if !self.windows_extensions.autofill(view.cleanup_profile)[0] {
+            return;
+        }
         let event = match message {
             SignInMessage::Sent(sign_in) => EngineEvent::SignInSent { id, sign_in },
             SignInMessage::Gone => EngineEvent::SignInGone { id },
@@ -399,7 +403,7 @@ impl EngineHost {
         view.event_permit.emit(&self.sink, event);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn fill_sign_in(
         &self,
         id: ItemId,
@@ -419,10 +423,14 @@ impl EngineHost {
         #[cfg(feature = "agentic-browser")]
         crate::page_reader::forget(id);
         self.focus_page(id);
+        // Focusing a native view can synchronously re-enter navigation.
+        if !view.navigation.protect_password(document) {
+            return done(false);
+        }
         forms.fill(sign_in, done)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn sign_in_stays(&self, id: ItemId, done: impl Fn(bool) + 'static) {
         match self.views.get(&id).and_then(|view| view.sign_in.as_ref()) {
             Some(forms) => forms.stays(done),

@@ -29,6 +29,7 @@ mod cdp;
 mod certificates;
 mod content_filter;
 mod escape;
+pub(crate) mod sign_in;
 pub(crate) use escape::script as escape_script;
 mod find;
 mod leftover_processes;
