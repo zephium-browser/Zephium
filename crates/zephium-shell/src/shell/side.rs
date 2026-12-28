@@ -400,6 +400,9 @@ impl Shell {
         };
         let mut row = SidebarRow::new(card_key(id), name, lead);
         row.described = described;
+        if let Some(address) = self.store.address(id) {
+            row.address = address.to_owned().into();
+        }
         row.indicators = super::capture::signs(self.page_devices(id));
         if let Some(page) = self.page_state(id).filter(|p| p.audible) {
             let sign = if page.muted {
@@ -547,6 +550,30 @@ impl Shell {
     }
 
     /// One piece of an agent's work: how it stands, and the way to it.
+    /// When it ended, where only that tells it from another run that reads
+    /// the same.
+    pub(super) fn twin_when(&self, task: &TaskRow) -> SharedString {
+        fn line(task: &TaskRow) -> Option<&SharedString> {
+            task.outcome.as_ref().map(|o| &o.line)
+        }
+        let when = |task: &TaskRow| task.outcome.as_ref().and_then(|o| o.when.clone());
+        let Some(own) = when(task) else {
+            return SharedString::default();
+        };
+        let twin = self.places.tasks.tasks.iter().any(|other| {
+            other.run
+                && other.id != task.id
+                && other.title == task.title
+                && other.detail == task.detail
+                && line(other) == line(task)
+                && when(other).as_ref() != Some(&own)
+        });
+        match twin {
+            true => own,
+            false => SharedString::default(),
+        }
+    }
+
     pub(super) fn work_row(
         &self,
         role: &'static [u8; 4],
@@ -571,6 +598,7 @@ impl Shell {
             task.title.clone(),
             about,
         )
+        .when(self.twin_when(task))
         .on_press(self.on_shell(cx, move |s, window, cx| {
             s.place_intent(PlaceIntent::OpenTask(id), window, cx)
         }))

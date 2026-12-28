@@ -144,6 +144,7 @@ impl Shell {
         });
         let id_of = zephium_ui::element_id(role, u128::from_be_bytes(id.bytes()));
         Piece::new(id_of, creature::at_work(mark), task.title.clone(), line)
+            .when(self.twin_when(task))
             .picture(picture)
             .on_press(self.on_shell(cx, move |s, w, cx| {
                 s.place_intent(PlaceIntent::OpenTask(id), w, cx)

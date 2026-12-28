@@ -219,6 +219,32 @@ impl AnswerView {
         self.sources.get(usize::from(n).checked_sub(1)?)
     }
 
+    /// The name of this page, where its site alone would not tell it from
+    /// another page the answer rests on.
+    fn apart(&self, n: Cite) -> SharedString {
+        let Some(one) = self.source(n) else {
+            return SharedString::default();
+        };
+        let alike: Vec<&Source> = (self.sources.iter())
+            .filter(|s| s.site == one.site && s.url != one.url)
+            .collect();
+        if alike.is_empty() {
+            return SharedString::default();
+        }
+        let title = one.title.trim();
+        if !title.is_empty() && alike.iter().all(|s| s.title.trim() != title) {
+            return title.to_owned().into();
+        }
+        // Two pages under one title differ in where they are. Only the path
+        // is said: what follows it may be long, or theirs.
+        let path = one.url.as_deref().and_then(|url| {
+            let (_, rest) = url.split_once("://")?;
+            let (_, path) = rest.split_once('/')?;
+            path.split(['?', '#']).next()
+        });
+        path.unwrap_or_default().to_owned().into()
+    }
+
     /// How many pages it was read from, however often each was read.
     pub fn pages(&self) -> usize {
         pages(self.sources.iter().filter_map(|s| s.url.as_deref()))

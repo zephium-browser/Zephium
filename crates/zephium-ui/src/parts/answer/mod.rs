@@ -270,6 +270,17 @@ pub struct Origin {
     pub source: Cite,
     pub icon: Option<Arc<RenderImage>>,
     pub site: SharedString,
+    /// What sets its page apart, where another page of the same site is
+    /// relied on too. Else empty.
+    pub page: SharedString,
+}
+
+/// How a way to a source is said.
+fn source_name(site: &str, page: &str) -> SharedString {
+    match page {
+        "" => format!("Source: {site}").into(),
+        page => format!("Source: {site}, {page}").into(),
+    }
 }
 
 /// The sites a part rests on, in one quiet line. Many are only their marks.
@@ -313,7 +324,7 @@ fn sites(list: Vec<Origin>, named: bool, trace: &Trace, look: &Look, scale: Scal
                 .when(named, |el| {
                     el.child(words(origin.site.clone(), text::small(), 1, ink, scale))
                 });
-            let name = format!("Source: {}", origin.site).into();
+            let name = source_name(&origin.site, &origin.page);
             trace.wire(
                 el,
                 Some(origin.source),
