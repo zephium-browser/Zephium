@@ -44,6 +44,7 @@ impl Shell {
                             find.keyboard = None;
                         }
                     }
+                    #[cfg(not(windows))]
                     _ => {}
                 });
             self.front.find = Some(Find {
