@@ -854,6 +854,10 @@ impl Profile {
         rows.truncate(32);
         rows
     }
+    /// The person's own keys, the same from every profile.
+    pub fn own_keys(&self) -> crate::own_keys::OwnKeys {
+        crate::own_keys::OwnKeys::new(&self.store)
+    }
     pub fn take_windows(&mut self) -> Vec<SavedWindow> {
         std::mem::take(&mut self.saved)
     }

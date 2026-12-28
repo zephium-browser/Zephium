@@ -1,6 +1,5 @@
 //! The pasteboard, and the keys that paste.
 
-use std::ffi::c_void;
 use std::path::Path;
 use std::time::Duration;
 
@@ -12,7 +11,7 @@ use objc2_app_kit::{
     NSPasteboardTypeFileURL, NSPasteboardTypeHTML, NSPasteboardTypePNG, NSPasteboardTypeRTF,
     NSPasteboardTypeString, NSPasteboardTypeTIFF, NSPasteboardWriting, NSWorkspace,
 };
-use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFString};
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFString};
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType,
 };
@@ -379,60 +378,14 @@ pub fn paste() -> bool {
     true
 }
 
-#[link(name = "Carbon", kind = "framework")]
-unsafe extern "C" {
-    static kTISPropertyUnicodeKeyLayoutData: &'static CFString;
-    fn TISCopyCurrentASCIICapableKeyboardLayoutInputSource() -> *mut c_void;
-    fn TISGetInputSourceProperty(source: *mut c_void, name: &CFString) -> *const CFData;
-    fn CFRelease(what: *mut c_void);
-    fn LMGetKbdType() -> u8;
-    fn UCKeyTranslate(
-        layout: *const u8,
-        key: u16,
-        action: u16,
-        with: u32,
-        keyboard: u32,
-        options: u32,
-        dead: *mut u32,
-        room: usize,
-        written: *mut usize,
-        out: *mut u16,
-    ) -> i32;
-}
-
 /// Where this letter lies on the person's keyboard.
 fn key_of(letter: char) -> Option<u16> {
-    const COMMAND: u32 = 1;
-    const SHOWN: u16 = 3;
-    // SAFETY: the source is released once below, and what it lends isn't used
-    // after that. Every output is as large as its call is told.
-    unsafe {
-        let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
-        if source.is_null() {
-            return None;
-        }
-        let layout = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
-        let found = layout.as_ref().and_then(|layout| {
-            (0..128).find(|key| {
-                let (mut dead, mut written, mut out) = (0, 0, [0u16; 4]);
-                let failed = UCKeyTranslate(
-                    layout.byte_ptr(),
-                    *key,
-                    SHOWN,
-                    COMMAND,
-                    u32::from(LMGetKbdType()),
-                    1,
-                    &raw mut dead,
-                    out.len(),
-                    &raw mut written,
-                    out.as_mut_ptr(),
-                );
-                failed == 0 && written == 1 && u32::from(out[0]) == u32::from(letter)
-            })
-        });
-        CFRelease(source);
-        found
-    }
+    super::keys::with_layout(true, |layout| {
+        (0..128).find(|key| {
+            let written = super::keys::writes(layout, *key, super::keys::COMMAND);
+            written.is_some_and(|written| written.chars().eq([letter]))
+        })
+    })?
 }
 
 #[cfg(test)]

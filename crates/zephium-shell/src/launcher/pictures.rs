@@ -18,6 +18,8 @@ use zephium_ui::Appearance;
 use super::*;
 use crate::media;
 
+mod keys;
+
 #[path = "made.rs"]
 pub(super) mod made;
 pub(crate) use made::clips as made_clips;
@@ -30,6 +32,8 @@ struct Desk {
     soft: Option<Arc<RenderImage>>,
     /// How much of it is seen, in the film that shows what it could do instead.
     part: Rc<std::cell::Cell<Option<gpui::Pixels>>>,
+    /// What is pressed, written below it in a film.
+    pressed: Rc<RefCell<SharedString>>,
 }
 
 const WIDE: f32 = 1100.;
@@ -53,37 +57,57 @@ impl Render for Desk {
         };
         // The system's own material is a blur under a cover of this tone.
         let cover = look.tone.material.opacity(0.72);
-        div()
+        let gone = self.part.get() == Some(px(0.));
+        let pressed = self.pressed.borrow().clone();
+        let desk = div()
             .relative()
             .size_full()
             .children(whole(self.sharp.clone()))
-            .child(
+            .children((!pressed.is_empty()).then(|| {
                 div()
                     .absolute()
-                    .left(left)
-                    .top(top)
-                    .w(wide)
-                    .h(self.part.get().unwrap_or(high))
-                    .rounded(radius::window())
-                    .shadow_xl()
-                    .overflow_hidden()
-                    .children(
-                        whole(self.soft.clone())
-                            .map(|i| i.left(-left).top(-top).rounded(radius::window())),
-                    ),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(left)
-                    .top(top)
-                    .w(wide)
-                    .h(self.part.get().unwrap_or(high))
-                    .rounded(radius::window())
-                    .overflow_hidden()
-                    .bg(cover)
-                    .child(div().w(wide).h(high).child(self.launcher.clone())),
-            )
+                    .bottom(px(28.))
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .p(px(10.))
+                            .rounded(radius::window())
+                            .bg(look.tone.material)
+                            .child(zephium_ui::parts::launcher::KeyCaps::new(pressed)),
+                    )
+            }));
+        if gone {
+            return desk;
+        }
+        desk.child(
+            div()
+                .absolute()
+                .left(left)
+                .top(top)
+                .w(wide)
+                .h(self.part.get().unwrap_or(high))
+                .rounded(radius::window())
+                .shadow_xl()
+                .overflow_hidden()
+                .children(
+                    whole(self.soft.clone())
+                        .map(|i| i.left(-left).top(-top).rounded(radius::window())),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(left)
+                .top(top)
+                .w(wide)
+                .h(self.part.get().unwrap_or(high))
+                .rounded(radius::window())
+                .overflow_hidden()
+                .bg(cover)
+                .child(div().w(wide).h(high).child(self.launcher.clone())),
+        )
     }
 }
 
@@ -93,6 +117,7 @@ pub(super) struct Shots {
     dir: PathBuf,
     name: String,
     part: Rc<std::cell::Cell<Option<gpui::Pixels>>>,
+    pressed: Rc<RefCell<SharedString>>,
     pub launcher: Entity<Launcher>,
     pub made: Rc<Made>,
 }
@@ -246,6 +271,8 @@ pub(super) fn staged(
     let (sharp, soft) = (read("sharp"), read("soft"));
     let part = Rc::new(std::cell::Cell::new(None));
     let seen = part.clone();
+    let pressed = Rc::new(RefCell::new(SharedString::default()));
+    let written = pressed.clone();
     let made = Rc::new(made);
     let (around, there) = (made.clone(), Rc::new(RefCell::new(None)));
     let kept = there.clone();
@@ -263,6 +290,7 @@ pub(super) fn staged(
                 sharp,
                 soft,
                 part: seen,
+                pressed: written,
             });
             cx.new(|cx| gpui_component::Root::new(desk, window, cx))
         })?
@@ -278,6 +306,7 @@ pub(super) fn staged(
         dir,
         name,
         part,
+        pressed,
     })
 }
 

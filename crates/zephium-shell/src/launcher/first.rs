@@ -241,6 +241,19 @@ impl Launcher {
         end: Option<gpui::Div>,
         cx: &mut Context<Self>,
     ) -> Hit {
+        let key = found.key.as_deref();
+        let key = key.and_then(|key| super::key_of(key, cx));
+        let end = match (end, key) {
+            (end, None) => end,
+            (end, Some(key)) => {
+                let end = end.unwrap_or_else(|| quiet(&cx.look()));
+                let ink = cx.look().ink.tertiary;
+                Some(
+                    end.gap(space::s12())
+                        .child(div().text_color(ink).child(key)),
+                )
+            }
+        };
         let pick = found.clone();
         let press = self.press(cx, move |this, window, cx| {
             this.pick(pick.clone(), window, cx);

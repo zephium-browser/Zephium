@@ -431,6 +431,8 @@ launcher_line = 58
 # Something large where one thing is shown, and the mark in the line.
 launcher_app = 44
 launcher_mark = 26
+# A key that is being given to something.
+launcher_key = 52
 # The picture of the chosen page, in the room a short list leaves.
 launcher_picture = [256, 160]
 # The list of what was copied. The chosen thing has the rest.

@@ -45,6 +45,8 @@ struct Level {
     wide: bool,
     /// One came straight to the note, so there is no list to go back to.
     alone: bool,
+    /// It was opened to begin this one.
+    new: bool,
     /// What was typed in the list, for when one comes back to it.
     words: String,
 }
@@ -102,6 +104,18 @@ impl Notes {
     /// The note has all the room.
     pub fn is_wide(&self) -> bool {
         self.level.as_ref().is_some_and(|level| level.wide)
+    }
+
+    pub fn is_new(&self) -> bool {
+        self.level
+            .as_ref()
+            .is_some_and(|level| level.wide && level.new)
+    }
+
+    pub fn is_new_now(&mut self) {
+        if let Some(level) = &mut self.level {
+            level.new = true;
+        }
     }
 
     /// There is a list behind the note.
@@ -166,6 +180,7 @@ impl Launcher {
             was: Some(was),
             wide: false,
             alone: false,
+            new: false,
             words: String::new(),
         });
         self.read_notes(cx);
@@ -245,8 +260,12 @@ impl Launcher {
                 was: Some(was),
                 wide: false,
                 alone: true,
+                new: false,
                 words: String::new(),
             });
+        }
+        if let Some(level) = &mut self.notes.level {
+            level.new = false;
         }
         self.widen(window, cx);
     }

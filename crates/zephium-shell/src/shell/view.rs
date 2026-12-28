@@ -703,6 +703,7 @@ impl Render for Shell {
             }))
             .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, window, cx| {
                 this.voice_modifiers(e.modifiers, cx);
+                this.hold_everywhere(&e.modifiers, cx);
                 if this.switcher.is_some() && !e.modifiers.control {
                     this.commit_switcher(window, cx);
                 }

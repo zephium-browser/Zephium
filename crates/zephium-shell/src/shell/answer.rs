@@ -22,6 +22,7 @@ use super::Shell;
 use crate::model::{CanvasBounds, CardId};
 
 mod after;
+pub(super) use after::in_words;
 mod hands;
 mod layer;
 mod parts;

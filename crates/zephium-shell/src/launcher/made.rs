@@ -300,6 +300,8 @@ pub struct Made {
     mind: RefCell<Arc<Mind>>,
     kept: Arc<std::sync::Mutex<Things>>,
     works: Vec<Work>,
+    /// No window is open, and what is asked needs one.
+    pub alone: std::cell::Cell<bool>,
     told: RefCell<HashMap<ResourceId, Told>>,
     here: RefCell<Here>,
     reader: Rc<Reader>,
@@ -413,6 +415,7 @@ impl Made {
         Self {
             works: if bare { Vec::new() } else { works() },
             told: RefCell::default(),
+            alone: Default::default(),
             mind: RefCell::new(Arc::new(Mind {
                 pages: Arc::new(if bare {
                     Memory::default()
@@ -537,6 +540,7 @@ impl Made {
             page
         };
         let told = Told {
+            waits: self.alone.get(),
             words: ANSWER[..end].to_owned(),
             line,
             going,
@@ -707,6 +711,10 @@ impl Around for Made {
     fn told(&self, run: ResourceId, _: &App) -> Option<Told> {
         self.told.borrow().get(&run).cloned()
     }
+    fn alone(&self) -> bool {
+        self.alone.get()
+    }
+
     fn hear(&self, _: Box<dyn Fn(&mut App)>, _: &mut App) -> Option<Subscription> {
         None
     }

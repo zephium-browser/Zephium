@@ -8,6 +8,7 @@ mod draw;
 mod find;
 mod first;
 mod front;
+mod give;
 mod hands;
 mod icons;
 mod key;
@@ -17,6 +18,7 @@ mod panel;
 #[cfg(test)]
 mod pictures;
 mod piece;
+mod press;
 mod talk;
 mod tasks;
 #[cfg(test)]
@@ -53,16 +55,21 @@ use crate::shell::places::books::Written;
 use commands::{Change, Here};
 
 pub use crate::shell::over::{
-    commands, due as due_today, reader, task as task_of, today, waiting, wear,
+    commands, due as due_today, reader, task as task_of, today, told as told_of, waiting, wear,
+    work as work_of,
 };
-pub(crate) use key::{again, bind, stands};
-pub use key::{install, Stands};
+pub(crate) use key::{
+    again, all as all_keys, give, hear, key_of, left, look_after, seen_to_work, shown_with, stands,
+    take_away, try_give, unsaved, warns, Has, Hearing, No, REFUSED,
+};
+pub use key::{found as key_found, install, Stands};
 #[cfg(test)]
-pub(crate) use key::{pretend, show};
+pub(crate) use key::{lent, opens_with, pretend, show};
 pub use panel::Panel;
 #[cfg(test)]
 pub(crate) use pictures::made_clips;
 pub(crate) use piece::{said_days, said_size};
+pub use press::{thing, To};
 #[cfg(test)]
 pub(crate) use tests::made_panel;
 
@@ -104,6 +111,10 @@ pub trait Around {
     fn ask(&self, words: &str, cx: &mut App) -> Option<Task<Option<ResourceId>>>;
     /// How far that run is. Nothing for one that isn't known here.
     fn told(&self, run: ResourceId, cx: &App) -> Option<Told>;
+    /// No window is open that would show what an agent waits for.
+    fn alone(&self) -> bool {
+        false
+    }
     /// Calls whenever something may have changed in what agents do.
     fn hear(&self, news: Box<dyn Fn(&mut App)>, cx: &mut App) -> Option<Subscription>;
     /// A page on a workspace, as it is known.
@@ -179,6 +190,8 @@ pub struct Told {
     /// What it does now, waits for or failed at.
     pub line: SharedString,
     pub going: bool,
+    /// It goes on once the person did something that a window shows.
+    pub waits: bool,
     /// The pages it read for it.
     pub pages: Vec<Found>,
 }
@@ -200,8 +213,6 @@ pub enum Deed {
     /// Something else than opening it.
     With(Box<Found>, Doing),
     Settings(commands::Group),
-    /// The keys of a command, where they are changed.
-    Keys(&'static str),
     /// One of the answers to a question, by its words.
     Answer(SharedString, SharedString),
     See(SharedString),
@@ -400,6 +411,8 @@ pub struct Launcher {
     tasks: tasks::Tasks,
     /// An agent's answer is read.
     talk: Option<talk::Talk>,
+    /// Something gets a key: the next one that is pressed.
+    gives: Option<give::Gives>,
     works: Vec<Work>,
     /// What goes on, before anything is typed: those, and the note one wrote
     /// in last.
@@ -462,6 +475,12 @@ impl Launcher {
         let this = cx.weak_entity();
         let news = move |cx: &mut App| {
             let _ = this.update(cx, |this, cx| this.heard(cx));
+            let needs = this.read_with(cx, |this, _| this.needs_window());
+            if needs.unwrap_or_default() {
+                let _ = here.update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| this.show_what_waits(window, cx))
+                });
+            }
         };
         subs.extend(around.hear(Box::new(news), cx));
         subs.push(cx.observe_global_in::<Written>(window, Self::note_written));
@@ -492,6 +511,7 @@ impl Launcher {
             notes: notes::Notes::default(),
             tasks: tasks::Tasks::default(),
             talk: None,
+            gives: None,
             works: Vec::new(),
             ongoing: Vec::new(),
             stale: false,
@@ -537,6 +557,7 @@ impl Launcher {
     /// that was written in.
     fn leave(&mut self, cx: &mut Context<Self>) {
         self.keep_figure();
+        self.gives = None;
         self.put_away(self.notes.is_wide(), cx);
         let first: Vec<_> = self.likely.iter().map(|one| one.what.clone()).collect();
         let kept = self.icons_of(&first);
@@ -570,6 +591,7 @@ impl Launcher {
     /// What led here, for something else that takes the list. One level never
     /// lies on another.
     fn up_from_here(&mut self, cx: &mut Context<Self>) -> Was {
+        self.gives = None;
         let mut was = self.with.take().and_then(with::With::led);
         let talked = self.end_talk();
         self.put_away(false, cx);
@@ -615,7 +637,7 @@ impl Launcher {
     /// The list for the words as they are.
     fn answer(&mut self, cx: &mut Context<Self>) {
         if self.with.is_some() {
-            self.choices();
+            self.choices(cx);
         } else if self.copied.level.is_some() {
             self.pieces();
         } else if self.notes.is_open() {

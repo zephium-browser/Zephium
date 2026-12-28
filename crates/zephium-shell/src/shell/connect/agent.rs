@@ -1,5 +1,6 @@
 use super::*;
 mod conversation;
+pub(in crate::shell) use conversation::words_of;
 mod road;
 use runs::{Activity, RunAsk};
 use std::sync::Arc;
