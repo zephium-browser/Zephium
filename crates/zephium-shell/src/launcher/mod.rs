@@ -250,7 +250,7 @@ pub struct Computer {
 }
 
 /// Looks for files. Asked away from the interface.
-pub type Look = Arc<dyn Fn(&str) -> Vec<zephium_system::File> + Send + Sync>;
+pub type Look = Arc<dyn Fn(&str) -> zephium_system::files::Read + Send + Sync>;
 
 impl Computer {
     pub fn new(apps: Apps, running: fn() -> Vec<String>, look: Look) -> Self {

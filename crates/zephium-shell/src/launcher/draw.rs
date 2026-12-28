@@ -759,7 +759,26 @@ impl Launcher {
         let taken = self.taken();
         let (many, is_taken) = (taken.len(), taken.contains(&id));
         let pinned = self.entry(id).is_some_and(|entry| entry.pinned);
-        let mut left = vec![Do {
+        let what = if many > 1 {
+            format!("Paste {many}")
+        } else {
+            "Paste".to_owned()
+        };
+        let paste = Do {
+            id: "do-paste",
+            // Where it goes is said before it goes there.
+            name: match self.target() {
+                Some(app) => format!("{what} to {app}"),
+                None => what,
+            }
+            .into(),
+            sign: Sign::Done,
+            keys: "↩".into(),
+            press: self.press(cx, move |this, window, cx| {
+                this.paste(id, false, window, cx)
+            }),
+        };
+        let take = Do {
             id: "do-take",
             name: if is_taken {
                 "Leave out"
@@ -770,7 +789,8 @@ impl Launcher {
             sign: if is_taken { Sign::Minus } else { Sign::Add },
             keys: keys("⌘↩", "Ctrl ↩"),
             press: self.press(cx, |this, _, cx| this.take(cx)),
-        }];
+        };
+        let mut left = vec![paste, take];
         let plain = match self.entry(id) {
             Some(entry) if entry.kind != Kind::Picture => Some("Paste plain"),
             Some(entry) if super::copied::is_written(entry) => Some("Paste its words"),
@@ -794,36 +814,9 @@ impl Launcher {
                 press: self.press(cx, |this, _, cx| this.pin(cx)),
             });
         }
-        let what = if many > 1 {
-            format!("Paste {many}")
-        } else {
-            "Paste".to_owned()
-        };
-        let paste = Do {
-            id: "do-paste",
-            // Where it goes is said before it goes there.
-            name: match self.target() {
-                Some(app) => format!("{what} to {app}"),
-                None => what,
-            }
-            .into(),
-            sign: Sign::Done,
-            keys: "↩".into(),
-            press: self.press(cx, move |this, window, cx| {
-                this.paste(id, false, window, cx)
-            }),
-        };
-        let right = self.told(cx).unwrap_or_else(|| {
-            div()
-                .flex()
-                .items_center()
-                .gap(space::s2())
-                .children(self.more_deed(cx))
-                .child(paste)
-                .into_any_element()
-        });
+        let right = self.told(cx).or_else(|| self.more_deed(cx));
         let left = left.into_iter().map(IntoElement::into_any_element);
-        foot(left.collect(), Some(right), cx)
+        foot(left.collect(), right, cx)
     }
 }
 

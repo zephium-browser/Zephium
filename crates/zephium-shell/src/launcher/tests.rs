@@ -14,7 +14,7 @@ use super::{Deed, *};
 pub(crate) fn made_panel() -> Panel {
     let made = Made::new(&PathBuf::new(), false, false);
     let apps = zephium_system::Apps::within(Vec::new());
-    let computer = Computer::new(apps, Vec::new, Arc::new(|_| Vec::new()));
+    let computer = Computer::new(apps, Vec::new, Arc::new(|_| Default::default()));
     Panel::new(Rc::new(made), computer)
 }
 
@@ -29,7 +29,11 @@ fn the_line_and_the_foot_never_move(cx: &mut gpui::TestAppContext) {
     let (_, cx) = cx.add_window_view(|window, cx| {
         let made = Rc::new(Made::new(&PathBuf::new(), true, false));
         let apps = zephium_system::Apps::within(Vec::new());
-        let computer = Rc::new(Computer::new(apps, Vec::new, Arc::new(|_| Vec::new())));
+        let computer = Rc::new(Computer::new(
+            apps,
+            Vec::new,
+            Arc::new(|_| Default::default()),
+        ));
         let launcher = cx.new(|cx| {
             let mut launcher = Launcher::new(made, computer, window, cx);
             launcher.come(window, cx);
@@ -160,7 +164,11 @@ fn a_composition_keeps_its_keys(cx: &mut gpui::TestAppContext) {
     let mut launcher = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let apps = zephium_system::Apps::within(Vec::new());
-        let computer = Rc::new(Computer::new(apps, Vec::new, Arc::new(|_| Vec::new())));
+        let computer = Rc::new(Computer::new(
+            apps,
+            Vec::new,
+            Arc::new(|_| Default::default()),
+        ));
         let view = cx.new(|cx| {
             let mut launcher = Launcher::new(made, computer, window, cx);
             launcher.come(window, cx);

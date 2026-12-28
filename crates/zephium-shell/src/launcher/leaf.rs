@@ -257,17 +257,13 @@ impl Launcher {
             let left = [back, large].map(IntoElement::into_any_element);
             let left = left.into_iter().chain(all).collect::<Vec<_>>();
             // Nobody has to think of keeping it.
-            let kept = div().px(space::s8()).child("Kept as you write");
+            let kept = div().px(space::s8()).child("Saved as you write");
             let right = self.told(cx).unwrap_or_else(|| kept.into_any_element());
             return foot(left, Some(right), cx);
         }
-        let mut left = vec![new.into_any_element()];
         let chosen = self.chosen().map(|found| found.what.clone());
-        if matches!(chosen, Some(What::Note(_))) {
-            left.push(large.into_any_element());
-        }
-        let right = self.told(cx).or_else(|| {
-            let chosen = chosen?;
+        let mut left = Vec::with_capacity(3);
+        if let Some(chosen) = &chosen {
             let write = Do {
                 id: "do-write",
                 name: if matches!(chosen, What::NewNote(_)) {
@@ -284,16 +280,13 @@ impl Launcher {
                     }
                 }),
             };
-            Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::s2())
-                    .children(self.more_deed(cx))
-                    .child(write)
-                    .into_any_element(),
-            )
-        });
+            left.push(write.into_any_element());
+        }
+        left.push(new.into_any_element());
+        if matches!(chosen, Some(What::Note(_))) {
+            left.push(large.into_any_element());
+        }
+        let right = self.told(cx).or_else(|| self.more_deed(cx));
         foot(left, right, cx)
     }
 }
