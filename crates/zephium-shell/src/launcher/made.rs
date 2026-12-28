@@ -395,6 +395,27 @@ impl Around for Made {
     }
 }
 
+/// These texts and nothing else, the first one copied last.
+#[cfg(test)]
+pub fn texts(texts: &[&str], cx: &mut App) {
+    use zephium_host::clipboard::{Content, History, New};
+    let history = History::in_memory();
+    history.turn_on();
+    let now = jiff::Timestamp::now().as_millisecond();
+    for (n, text) in texts.iter().enumerate() {
+        let new = New {
+            content: Content::Text((*text).to_owned()),
+            dress: Vec::new(),
+            small: None,
+            app: Some((made_app("Notes"), "Notes".to_owned())),
+            page: None,
+        };
+        history.keep_at(new, now - (n as i64 + 1) * 60_000);
+    }
+    let board = zephium_system::Clipboard::made_up();
+    Clips::new(board, history, Hands::none(), |_| Front::default(), cx).share(cx);
+}
+
 /// What somebody copied who isn't there. It lies on a clipboard of its own and
 /// is held in memory; the one of this computer isn't touched.
 #[allow(dead_code)]

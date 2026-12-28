@@ -422,3 +422,148 @@ fn launcher() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// Texts of every length on the card above the list.
+#[test]
+#[ignore = "draws pictures to look at"]
+fn lengths() -> anyhow::Result<()> {
+    let asked = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_default());
+    let (dir, desk) = (asked("ZEPHIUM_PICTURES"), asked("ZEPHIUM_DESK"));
+    anyhow::ensure!(dir.is_dir(), "ZEPHIUM_PICTURES names no directory");
+    let only = std::env::var("ZEPHIUM_LOOK").unwrap_or_default();
+    let texts = [
+        ("a-word", "Lisboa"),
+        ("b-line", "Leather upper, size 38 to 46, 139,95 €"),
+        ("c-longer-line", "The ferry leaves from Cais do Sodré at ten past nine, platform two"),
+        ("d-three-lines", "Rua do Ouro 12\n1100-063 Lisboa\nPortugal"),
+        ("e-long-word", "Donaudampfschifffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaftsvorstandswahlergebnis"),
+        ("f-from-right", "המעבורת יוצאת בעשרה אחרי תשע"),
+        ("g-from-right-long", "تغادر العبارة من الرصيف الثاني في التاسعة وعشر دقائق، ويمكن شراء التذاكر من المكتب بجانب المدخل أو على متن العبارة نفسها قبل المغادرة بقليل"),
+        ("h-secret-link", "https://example.com/in?token=a8Kd03LmQ2"),
+        ("i-code", "cargo.build(\"--release\");"),
+        ("j-paragraph", "The committee met on Tuesday and agreed to keep the old tramway line open through the winter, on the condition that the repairs to the third bridge begin before the end of March. A second report is due in April, and until then the timetable stays as it was: every twelve minutes by day, every half hour at night. Tickets bought before the change keep their price."),
+    ];
+    let words = texts.map(|(_, words)| words);
+    for (word, look) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        if !word.contains(only.as_str()) {
+            continue;
+        }
+        let made = Made::new(&desk, false, false);
+        let name = format!("{word}-length");
+        let mut shots = staged(look, &desk, made, dir.clone(), name, |cx| {
+            made::texts(&words, cx);
+        })?;
+        shots.words("clipboard")?;
+        shots.press("enter")?;
+        for (i, (name, _)) in texts.iter().enumerate() {
+            if i > 0 {
+                shots.press("down")?;
+            }
+            shots.take(name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Letters that find nothing, in a window that is as high as the launcher asked
+/// for in the picture before: sixty pictures a second, each saved. There is
+/// nothing to begin with, so it starts as low as it gets.
+#[test]
+#[ignore = "draws pictures to look at"]
+fn film() -> anyhow::Result<()> {
+    use zephium_ui::tokens::{motion, size as sizes};
+    const TICK: std::time::Duration = std::time::Duration::from_nanos(16_666_667);
+    let dir = PathBuf::from(std::env::var("ZEPHIUM_PICTURES").unwrap_or_default());
+    anyhow::ensure!(dir.is_dir(), "ZEPHIUM_PICTURES names no directory");
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_platform::current_text_system(),
+        Arc::new(zephium_ui::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        zephium_ui::theme::install(Appearance::Dark, cx);
+    });
+    let wants = Rc::new(std::cell::Cell::new(None));
+    let asks = wants.clone();
+    let (wide, line) = (sizes::launcher(), sizes::launcher_line());
+    let window: AnyWindowHandle = cx
+        .open_window(size(wide, line), |window, cx| {
+            let made = Rc::new(Made::new(&PathBuf::new(), false, true));
+            let apps = zephium_system::Apps::within(Vec::new());
+            let computer = Rc::new(Computer::new(apps, Vec::new, Arc::new(|_| Vec::new())));
+            let launcher = cx.new(|cx| {
+                let mut launcher = Launcher::new(made, computer, window, cx);
+                launcher.come(window, cx);
+                launcher
+            });
+            cx.new(|cx| {
+                cx.subscribe(&launcher, move |_, _, asked: &Asked, _| {
+                    if let Asked::High(high, softly) = asked {
+                        asks.set(Some((*high, *softly)));
+                    }
+                })
+                .detach();
+                gpui_component::Root::new(launcher, window, cx)
+            })
+        })?
+        .into();
+    cx.update_window(window, |_, w, _| w.activate_window())?;
+    let keys = [
+        "", "z", "z", "q", "q", "", "escape", "", "x", "", "escape", "j", "7", "k", "",
+    ];
+    let mut keys = keys.iter().flat_map(|key| {
+        let rests = if key.is_empty() { 20 } else { 5 };
+        std::iter::once(*key).chain(std::iter::repeat_n("", rests))
+    });
+    let (mut high, mut way) = (line, None);
+    let mut n = 0;
+    loop {
+        let Some(key) = keys.next() else {
+            return Ok(());
+        };
+        if !key.is_empty() {
+            let key = Keystroke {
+                key: key.into(),
+                key_char: (key.len() == 1).then(|| key.into()),
+                ..Default::default()
+            };
+            cx.update_window(window, |_, w, cx| {
+                w.dispatch_keystroke(key, cx);
+            })?;
+        }
+        cx.advance_clock(TICK);
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.simulate_next_frame(cx);
+            w.refresh();
+            w.draw(cx).clear(cx);
+        })?;
+        let drawn = cx.capture_screenshot(window)?;
+        let scale = drawn.width() as f32 / f32::from(wide);
+        let mut whole = image::RgbaImage::from_pixel(
+            drawn.width(),
+            (f32::from(sizes::launcher_high()) * scale) as u32,
+            image::Rgba([120, 120, 124, 255]),
+        );
+        image::imageops::overlay(&mut whole, &drawn, 0, 0);
+        whole.save(dir.join(format!("film-{n:04}.png")))?;
+        n += 1;
+        // The window follows once the picture is drawn, as the real one does.
+        cx.run_until_parked();
+        if let Some((to, softly)) = wants.take() {
+            way = softly.then_some((high, to, std::time::Duration::ZERO));
+            if !softly {
+                high = to;
+            }
+        }
+        if let Some((from, to, took)) = way {
+            let took = took + TICK;
+            let part = (took.as_secs_f32() / motion::lead().as_secs_f32()).min(1.);
+            high = from + (to - from) * zephium_ui::motion::ease_out(part);
+            way = (part < 1.).then_some((from, to, took));
+        }
+        cx.update_window(window, |_, w, _| w.resize(size(wide, high.round())))?;
+        cx.simulate_window_scale_factor_change(window, scale);
+    }
+}
