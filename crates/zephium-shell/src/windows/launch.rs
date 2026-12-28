@@ -33,6 +33,7 @@ const PAGES: usize = 12;
 
 pub(super) struct Launch {
     desktop: Weak<RefCell<State>>,
+    private_origin: Option<super::ProfileId>,
     /// What reads the words, and the settings it was made from.
     reader: RefCell<Option<(u64, zephium_core::ids::ProfileId, Rc<Reader>)>>,
     /// Where the last window was, for when none is open.
@@ -48,6 +49,7 @@ impl Launch {
     pub fn new(desktop: &Desktop) -> Self {
         Self {
             desktop: Rc::downgrade(&desktop.0),
+            private_origin: None,
             reader: RefCell::new(None),
             scope: Cell::new(None),
             sites: Rc::default(),
@@ -55,19 +57,34 @@ impl Launch {
         }
     }
 
-    /// The last window that isn't private. A private one never tells the
-    /// launcher anything.
+    /// A private panel never falls back to another window, even after close.
     fn window(&self) -> Option<Link> {
         let state = self.desktop.upgrade()?;
         let state = state.borrow();
         let mut windows = state.session.as_ref()?.windows.iter().rev();
-        windows.find(|w| !w.private).cloned()
+        windows
+            .find(|w| Self::accepts(self.private_origin, w.private, w.profile))
+            .cloned()
+    }
+
+    fn accepts(origin: Option<super::ProfileId>, private: bool, profile: super::ProfileId) -> bool {
+        match origin {
+            Some(id) => private && profile == id,
+            None => !private,
+        }
     }
 
     fn core(&self) -> Option<Rc<CardHost>> {
         let state = self.desktop.upgrade()?;
         let state = state.borrow();
         let session = state.session.as_ref()?;
+        if let Some(id) = self.private_origin {
+            return session
+                .profiles
+                .iter()
+                .find(|p| p.core.private() && p.core.profile().id() == id)
+                .map(|p| p.core.clone());
+        }
         let last = session.windows.iter().rev().find(|w| !w.private);
         let own = last.and_then(|w| {
             let mut all = session.profiles.iter();
@@ -187,12 +204,19 @@ fn settles(asked: Result<zephium_host::owner::Receipt, &'static str>, cx: &App) 
 }
 
 impl Around for Launch {
+    fn private(&self) -> bool {
+        self.private_origin.is_some()
+    }
+
     fn mind(&self) -> Arc<Mind> {
         let mind = self.core().map(|core| core.profile().memory.latest());
         mind.map(|state| state.value.clone()).unwrap_or_default()
     }
 
     fn refresh(&self, cx: &App) {
+        if self.private() {
+            return;
+        }
         let here = self.shell(cx, |shell| shell.over_scope());
         if let Some(scope) = here {
             self.scope.set(Some(scope));
@@ -242,6 +266,9 @@ impl Around for Launch {
     }
 
     fn change(&self, change: Change, cx: &mut App) -> Option<Task<bool>> {
+        if self.private() {
+            return Some(Task::ready(false));
+        }
         let core = self.core()?;
         let profile = core.profile();
         Some(match change {
@@ -366,6 +393,9 @@ impl Around for Launch {
     }
 
     fn find_site_icon(&self, url: &str, cx: &mut App) -> Task<bool> {
+        if self.private() {
+            return Task::ready(false);
+        }
         let (Some(core), Some(site)) = (self.core(), zephium_shell::media::site(url)) else {
             return Task::ready(false);
         };
@@ -390,6 +420,9 @@ impl Around for Launch {
     }
 
     fn exchanged(&self, words: &str, cx: &mut App) -> Option<Task<Option<Quick>>> {
+        if self.private() {
+            return None;
+        }
         use zephium_core::preferences::Preference;
         let core = self.core()?;
         if !(core.profile().settings.latest().value).enabled(Preference::CurrencyRates) {
@@ -403,11 +436,17 @@ impl Around for Launch {
     }
 
     fn phrases(&self, words: &str, cx: &mut App) -> Option<Task<Vec<String>>> {
+        if self.private() {
+            return None;
+        }
         let (search, words) = (self.core()?.search(), words.to_owned());
         Some(cx.spawn(async move |_| search.phrases(&words).await))
     }
 
     fn learn(&self, typed: &str, key: String) {
+        if self.private() {
+            return;
+        }
         if let Some(core) = self.core() {
             let typed = typed.to_owned();
             let _ = core.profile().memory.ask(MemoryAsk::Picked { typed, key });
@@ -415,6 +454,9 @@ impl Around for Launch {
     }
 
     fn give(&self, word: String, key: String, name: String) {
+        if self.private() {
+            return;
+        }
         if let Some(core) = self.core() {
             let given = MemoryAsk::Give { word, key, name };
             let _ = core.profile().memory.ask(given);
@@ -423,6 +465,15 @@ impl Around for Launch {
 
     fn act(&self, deed: Deed, cx: &mut App) -> Option<Task<bool>> {
         use zephium_core::product::TaskChange;
+        if self.private() {
+            if !deed.allowed_in_private() {
+                return Some(Task::ready(false));
+            }
+            let Some(link) = self.window() else {
+                return Some(Task::ready(false));
+            };
+            return Desktop(self.desktop.upgrade()?).launched(&link, deed, cx);
+        }
         let deed = match deed {
             // These are kept where the person's things are. No window is
             // opened, and none comes to the front.
@@ -507,9 +558,43 @@ fn follow(panel: &Panel, core: &CardHost, cx: &mut App) {
 
 impl Desktop {
     pub(super) fn install_launcher(&self, core: &CardHost, cx: &mut App) {
-        let panel = Panel::new(Rc::new(Launch::new(self)), Computer::default());
+        let launch = Rc::new(Launch::new(self));
+        let panel = Panel::new(launch.clone(), Computer::default());
         follow(&panel, core, cx);
+        // Keep the origin immutable through asynchronous clipboard actions and
+        // a second shortcut that switches the already open panel to history.
+        let private = RefCell::new(None::<Panel>);
         zephium_shell::launcher::install(cx, move |command, cx| {
+            let Some(desktop) = launch.desktop.upgrade() else {
+                return;
+            };
+            let origin = {
+                let Ok(state) = desktop.try_borrow() else {
+                    return;
+                };
+                let Some(session) = &state.session else {
+                    return;
+                };
+                if state.requests.is_closed() {
+                    return;
+                }
+                let active = cx.active_window();
+                session
+                    .windows
+                    .iter()
+                    .find(|w| Some(w.handle) == active)
+                    .or_else(|| session.windows.last())
+                    .filter(|w| w.private)
+                    .map(|w| w.profile)
+            };
+            if !panel.is_open() && !private.borrow().as_ref().is_some_and(Panel::is_open) {
+                private.replace(origin.map(|id| {
+                    let mut around = Launch::new(&Desktop(desktop));
+                    around.private_origin = Some(id);
+                    Panel::new(Rc::new(around), Computer::default())
+                }));
+            }
+            let panel = private.borrow().clone().unwrap_or_else(|| panel.clone());
             if command == zephium_core::commands::CLIPBOARD {
                 panel.toggle_copied(cx);
             } else {
@@ -549,4 +634,16 @@ impl Desktop {
             }
         });
     }
+}
+
+#[test]
+fn private_panel_cannot_fall_back_to_a_different_window() {
+    let source = super::ProfileId::generate();
+    assert!(Launch::accepts(Some(source), true, source));
+    assert!(!Launch::accepts(Some(source), false, source));
+    assert!(!Launch::accepts(
+        Some(source),
+        true,
+        super::ProfileId::generate()
+    ));
 }

@@ -334,7 +334,7 @@ static PENDING_OVERFLOW_LOGS_REMAINING: AtomicUsize = AtomicUsize::new(4);
 )]
 pub(crate) fn install(
     #[cfg(any(target_os = "macos", target_os = "windows"))] parent: RawWindowHandle,
-    storage: crate::WebsiteData,
+    storage: crate::EngineStorage,
     main_dispatch: crate::MainThreadDispatch,
     initial_user_content_generation: UserContentGeneration,
     initial_user_content: UserContent,
@@ -345,7 +345,7 @@ pub(crate) fn install(
     native_terminal_failure: Arc<dyn Fn(&'static str) + Send + Sync>,
 ) -> Result<Option<zephium_core::runtime_security::RuntimeSecurityAdvisory>, String> {
     let _install_claim = HostInstallClaim::acquire()?;
-    let data_root = storage.root;
+    let data_root = storage.website_data.root;
     let user_content = super::scripts::UserContentRegistry::with_initial_global(
         initial_user_content_generation,
         initial_user_content,
@@ -364,16 +364,9 @@ pub(crate) fn install(
     let scriptlet_root = crate::erasure::canonical_owned_root(&data_root.join("scriptlets"))
         .map_err(|error| format!("cannot secure scriptlet packages: {error}"))?;
     #[cfg(target_os = "macos")]
-    let private_scriptlet_root =
-        crate::erasure::canonical_owned_root(&data_root.join("private-scriptlets"))
-            .map_err(|error| format!("cannot secure private scriptlet packages: {error}"))?;
+    let private_scriptlet_root = storage.private_root.join("packages");
     #[cfg(target_os = "windows")]
-    let private_runtime = zephium_core::webview2::RuntimeGeneration::prepare(
-        &data_root.join("private-runtime"),
-        zephium_core::webview2::RuntimeGenerationKind::RawPrivate,
-        &crate::platform::imp::WindowsLeftoverProcesses,
-    )
-    .map_err(|error| format!("cannot create private WebView2 generation: {error}"))?;
+    let private_runtime = storage.private_runtime;
     #[cfg(target_os = "windows")]
     for line in crate::platform::imp::generation_report_lines("private", private_runtime.report()) {
         eprintln!("{line}");
@@ -426,7 +419,7 @@ pub(crate) fn install(
             parent_view:None,
             #[cfg(not(target_os = "macos"))]
             profiles_root,
-            shared_stores: storage.shared,
+            shared_stores: storage.website_data.shared,
             #[cfg(not(target_os = "windows"))]
             content_rule_cache,
             #[cfg(target_os = "windows")]
@@ -621,6 +614,32 @@ pub(crate) fn install(
 #[cfg(windows)]
 pub(crate) fn surface_busy() -> bool {
     HOST.with(|host| host.try_borrow_mut().is_err())
+}
+
+/// Snapshot only Rust-owned evidence. Never queue behind a native call or
+/// query a controller during close. Missing evidence leaves only the stop.
+#[cfg(windows)]
+pub(crate) fn private_browser(
+    profile: ProfileId,
+) -> Option<crate::platform::imp::BrowserProcessShutdownObligation> {
+    HOST.with(|slot| {
+        let host = slot.try_borrow().ok()?;
+        let host = host.as_ref()?;
+        if host.profile_persistence_classes.get(&profile)
+            != Some(&super::profiles::ProfilePersistenceClass::Ephemeral)
+            || host.unverifiable_browser_processes.contains(&profile)
+            || host.unproven_browser_processes.contains_key(&profile)
+            || host.unproven_environments.contains_key(&profile)
+            || host.construction_unproven.contains(&profile)
+            || host.windows_cleanup_invariant_failed
+        {
+            return None;
+        }
+        crate::platform::imp::BrowserProcessShutdownObligation::new(
+            host.browser_processes.get(&profile)?.clone(),
+            host.browser_process_exit_observers.get(&profile)?.proof(),
+        )
+    })
 }
 
 #[cfg(windows)]
@@ -1865,11 +1884,8 @@ pub(crate) fn shutdown(
                     if let Some(notice)=download_exit.lock().unwrap_or_else(|error|error.into_inner()).take(){notice(true);}
                     let cleaned = match private_runtime_cleanup.cleanup_after_proven_exit() {
                         Ok(()) => true,
-                        Err(error) => {
-                            eprintln!(
-                                "privacy: could not remove private WebView2 runtime data at {}: {error}",
-                                private_runtime_cleanup.root().display()
-                            );
+                        Err(_) => {
+                            eprintln!("privacy: private runtime cleanup incomplete");
                             false
                         }
                     };
@@ -2067,7 +2083,7 @@ mod tests {
             Arc::new(|reason| panic!("unexpected terminal failure: {reason}"));
         install(
             parent,
-            root.path().to_owned().into(),
+            crate::EngineStorage::prepare(root.path().to_owned()).unwrap(),
             dispatch.clone(),
             UserContentGeneration::new(1).unwrap(),
             UserContent::default(),

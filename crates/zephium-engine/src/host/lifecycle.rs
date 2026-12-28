@@ -298,7 +298,20 @@ impl EngineHost {
             } else {
                 view
             };
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            let tracing = self
+                .browser_processes
+                .get(&profile)
+                .is_some_and(|process| crate::erasure_check::recorded_browser(process.id()));
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            if tracing {
+                crate::erasure_check::step("close called");
+            }
             let (debt, policy_cleanup_failed) = view.close_explicit();
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            if tracing {
+                crate::erasure_check::step("close returned");
+            }
             if policy_cleanup_failed {
                 self.fail_content_policy_retirement();
             }
@@ -522,7 +535,9 @@ impl EngineHost {
         #[cfg(target_os = "macos")]
         self.macos_ephemeral_data_stores.clear();
         #[cfg(target_os = "macos")]
-        self.scriptlets.end_private();
+        if !self.scriptlets.end_private() {
+            self.native_resource_accounting_failed = true;
+        }
         #[cfg(all(target_os = "macos", feature = "agentic-browser"))]
         self.anonymous_work_stores.clear();
         #[cfg(all(target_os = "windows", feature = "agentic-browser"))]

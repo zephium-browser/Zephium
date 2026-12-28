@@ -226,3 +226,52 @@ pub(super) async fn save_links(
     }
     clean
 }
+
+#[tokio::test]
+async fn quit_routes_a_pending_app_link_to_its_named_profile() {
+    let (dir, _keep) = zephium_host::ProfileDirectory::throwaway().unwrap();
+    let primary = Profile::prepare(dir).await.unwrap();
+    let app = LinkSource::App {
+        bundle: "example.mail".into(),
+        name: "Mail".into(),
+    };
+    primary
+        .profiles
+        .ask(ProfileAsk::Create("Work".into()))
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    let work = primary
+        .profiles
+        .latest()
+        .value
+        .profiles
+        .iter()
+        .find(|p| p.id != primary.id())
+        .unwrap()
+        .id;
+    let other = primary.named(work).await.unwrap();
+    other
+        .profiles
+        .ask(ProfileAsk::RememberLink(app.clone()))
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(other.close().await);
+    let pending = std::collections::VecDeque::from([Delivery {
+        target: Target::Page("https://handover.invalid/".parse().unwrap()),
+        profile: primary.id(),
+        sender: Some(app),
+        opened: None,
+    }]);
+    assert!(save_links(&primary, Vec::new(), pending, &mut []).await);
+    let other = primary.named(work).await.unwrap();
+    let (product, writer) = Product::connect(&other).await.unwrap();
+    let front = product.link.current().canvas.front().unwrap();
+    assert_eq!(product.address(front), Some("https://handover.invalid/"));
+    assert!(writer.finish().await);
+    drop(product);
+    assert!(other.close().await && primary.close().await);
+}

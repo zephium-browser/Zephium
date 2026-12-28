@@ -22,8 +22,9 @@ use crate::runtime_security::{
 mod runtime;
 #[cfg(target_os = "windows")]
 pub use runtime::{
-    BrowserProcessRecord, GenerationReport, LeftoverProcesses, RecordedProcessState,
-    RuntimeCleanupTicket, RuntimeGeneration, RuntimeGenerationKind, UnexpectedBrowser,
+    pin_runtime_directory, BrowserProcessRecord, GenerationReport, LeftoverProcesses,
+    RecordedProcessState, RuntimeCleanupTicket, RuntimeGeneration, RuntimeGenerationKind,
+    UnexpectedBrowser,
 };
 
 /// Windows Stable security release published by Microsoft on 2026-10-29.

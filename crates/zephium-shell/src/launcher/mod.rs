@@ -64,6 +64,9 @@ const FILES: usize = 40;
 /// What the launcher has around it: the person's own things, and what does
 /// with them as it is asked.
 pub trait Around {
+    fn private(&self) -> bool {
+        false
+    }
     fn mind(&self) -> Arc<Mind>;
     /// Reads the person's things again. What was known serves until then.
     fn refresh(&self, cx: &App);
@@ -129,6 +132,33 @@ pub enum Deed {
     /// One of the answers to a question, by its words.
     Answer(SharedString, SharedString),
     See(SharedString),
+}
+
+impl Deed {
+    pub fn allowed_in_private(&self) -> bool {
+        matches!(
+            self,
+            Self::Behind(_)
+                | Self::Go(
+                    What::Page(_)
+                        | What::Site(_)
+                        | What::Search { .. }
+                        | What::Card(..)
+                        | What::Workspace(_)
+                        | What::Command(_)
+                )
+                | Self::With(_, Doing::Beside | Doing::Close | Doing::Place)
+        )
+    }
+}
+
+#[test]
+fn private_links_stay_available_without_sending_or_saving_words() {
+    let link = "https://example.org".to_owned();
+    assert!(Deed::Go(What::Page(link.clone())).allowed_in_private());
+    assert!(Deed::Behind(link.clone()).allowed_in_private());
+    assert!(!Deed::Ask(link.clone()).allowed_in_private());
+    assert!(!Deed::Note(link).allowed_in_private());
 }
 
 /// The computer's own things, kept from one time the launcher is open to the
@@ -594,6 +624,11 @@ impl Launcher {
         if self.doing.is_some() {
             return;
         }
+        if self.around.private() && !deed.allowed_in_private() {
+            self.said = Some((false, "This action needs a regular window.".into()));
+            cx.notify();
+            return;
+        }
         let (done, failed) = said(&deed);
         // The words went into it; what else was typed was only to find it.
         let kept_words = matches!(deed, Deed::Note(_) | Deed::Task(_));
@@ -660,6 +695,7 @@ fn copy(words: String, cx: &mut App) {
 /// What is said once it was done, and when it couldn't be.
 fn said(deed: &Deed) -> (SharedString, &'static str) {
     match deed {
+        Deed::Go(_) => ("Opened".into(), "The window is closed."),
         Deed::Note(_) => ("Note added".into(), "The note couldn’t be kept"),
         Deed::Behind(_) => ("Opened for later".into(), "The page couldn’t be opened"),
         Deed::With(of, doing) => {

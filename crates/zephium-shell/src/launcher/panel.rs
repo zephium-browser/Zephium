@@ -84,6 +84,18 @@ impl Panel {
         self.0.computer.read_again(cx).detach();
     }
 
+    pub fn is_open(&self) -> bool {
+        self.0.shown.borrow().is_some()
+    }
+
+    fn private_clipboard(&self, open: bool, cx: &App) {
+        if self.0.around.private()
+            && let Some(clips) = crate::clips::Clips::of(cx)
+        {
+            clips.private_panel(open, cx);
+        }
+    }
+
     /// The key brings it, and the same key sends it away.
     pub fn toggle(&self, cx: &mut App) {
         if self.0.shown.borrow().is_some() {
@@ -150,6 +162,7 @@ impl Panel {
     }
 
     fn open(&self, copied: bool, cx: &mut App) {
+        self.private_clipboard(true, cx);
         let front = Front::now();
         let screen = front.screen().map(DisplayId::new);
         let this = self.clone();
@@ -224,7 +237,9 @@ impl Panel {
             let laid = cx.update(|cx| {
                 let mut shown = this.0.shown.borrow_mut();
                 let Ok(window) = window else {
-                    *shown = None;
+                    if shown.take().is_some() {
+                        this.private_clipboard(false, cx);
+                    }
                     return None;
                 };
                 let wanted = shown.as_mut().map(|s| s.window = Some(window.into()));
@@ -285,7 +300,10 @@ impl Panel {
         let Some(shown) = self.0.shown.take() else {
             return;
         };
-        let _ = shown.launcher.update(cx, |launcher, _| launcher.leave());
+        self.private_clipboard(false, cx);
+        if !self.0.around.private() {
+            let _ = shown.launcher.update(cx, |launcher, _| launcher.leave());
+        }
         if back {
             shown.front.give_back();
         }
