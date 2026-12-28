@@ -1297,6 +1297,12 @@ impl CardHost {
     pub fn search(&self) -> Search {
         self.search.clone()
     }
+    /// A site's icon as it was kept, 32 pixels wide, for a place without a
+    /// window. The site is never asked.
+    pub fn stored_icon(&self, url: String) -> impl Future<Output = Option<Vec<u8>>> + use<> {
+        let icons = self.template.borrow().icons.clone();
+        async move { icons.stored(&url).await }
+    }
 
     pub fn begin_shutdown(&self) {
         self.profile.jobs.stopping.send_replace(true);

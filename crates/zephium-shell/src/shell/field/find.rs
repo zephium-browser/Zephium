@@ -63,12 +63,7 @@ impl Shell {
                 format!("Focus for {minutes} minutes"),
                 "This workspace",
             ),
-            Meant::Task(title) => row(
-                Pick::Task(title.clone().into()),
-                Sign::Task,
-                title,
-                "New task",
-            ),
+            Meant::Task(title) => row(Pick::Task(title.clone()), Sign::Task, title, "New task"),
         }
     }
 
@@ -181,7 +176,6 @@ impl Shell {
 
     /// What reads the words, made again when a setting changed.
     fn word_reader(&mut self) -> std::rc::Rc<Reader> {
-        use zephium_core::preferences::{Preference, PreferenceValue};
         let profile = self.store.scope().0.profile;
         let settings = &self.store.state.settings;
         if let Some((owner, revision, reader)) = &self.field.reader
@@ -190,16 +184,7 @@ impl Shell {
         {
             return reader.clone();
         }
-        let template = match settings.value.value(Preference::CustomSearch) {
-            PreferenceValue::Text(template) => template,
-            _ => String::new(),
-        };
-        let reader = std::rc::Rc::new(Reader::new(
-            profile,
-            settings.value.shortcuts(),
-            settings.value.search_engine(),
-            template,
-        ));
+        let reader = std::rc::Rc::new(crate::shell::over::reader(profile, &settings.value));
         self.field.reader = Some((profile, settings.revision, reader.clone()));
         reader
     }

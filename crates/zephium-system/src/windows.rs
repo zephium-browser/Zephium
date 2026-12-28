@@ -9,6 +9,12 @@ use std::path::PathBuf;
 
 use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, PROPERTYKEY};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+};
+use windows::Win32::Graphics::Gdi::{
+    MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
 use windows::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
@@ -20,7 +26,7 @@ use windows::Win32::UI::Shell::{
     SEE_MASK_IDLIST, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, IsWindow, SetForegroundWindow, SW_SHOWNORMAL,
+    GetCursorPos, GetForegroundWindow, IsWindow, SetForegroundWindow, SW_SHOWNORMAL,
 };
 
 pub use apps::read;
@@ -169,6 +175,22 @@ impl Front {
         Self(unsafe { GetForegroundWindow() }.0 as usize)
     }
 
+    /// The screen that window is on, by the number the system gives it.
+    pub fn screen(&self) -> Option<u64> {
+        let window = HWND(self.0 as *mut _);
+        // SAFETY: only asks; without a window it is the one the pointer is on.
+        let screen = unsafe {
+            if window.is_invalid() {
+                let mut at = Default::default();
+                GetCursorPos(&mut at).ok()?;
+                MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST)
+            } else {
+                MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)
+            }
+        };
+        (!screen.is_invalid()).then_some(screen.0 as u64)
+    }
+
     pub fn give_back(self) {
         let window = HWND(self.0 as *mut _);
         // SAFETY: a handle is only a number to these calls; one whose window
@@ -178,5 +200,20 @@ impl Front {
                 let _ = SetForegroundWindow(window);
             }
         }
+    }
+}
+
+/// Gives a window of this program the round corners of the system.
+pub fn round(window: isize) {
+    let corner = DWMWCP_ROUND;
+    // SAFETY: the value lives through the call and has the size it says; an
+    // older Windows refuses it.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            HWND(window as *mut _),
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner as *const _ as *const _,
+            size_of_val(&corner) as u32,
+        );
     }
 }

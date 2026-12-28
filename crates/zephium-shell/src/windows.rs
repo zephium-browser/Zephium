@@ -1,5 +1,7 @@
 //! One launch listener, dispatcher and quit deadline across all profile windows.
 use super::*;
+
+mod launch;
 use futures_util::future::{FutureExt as _, LocalBoxFuture, Shared};
 use gpui::{AnyWindowHandle, AsyncApp, WeakEntity};
 use zephium_core::ids::ProfileId;
@@ -16,6 +18,8 @@ struct State {
     requests: async_channel::Receiver<Request>,
     opening: Option<Task<()>>,
     pending: Vec<Target>,
+    /// What the launcher was asked for while no window was open.
+    deeds: Vec<zephium_shell::launcher::Deed>,
 }
 struct Session {
     profiles: Vec<OpenProfile>,
@@ -190,6 +194,7 @@ impl Desktop {
             writer,
             saved,
         } = start;
+        let tries = temp.is_some();
         let (dispatcher, dispatch) = Dispatcher::new(cx);
         let (core, events) = CardHost::start(profile, window, dispatch, advisories)?;
         let core = Rc::new(core);
@@ -218,37 +223,12 @@ impl Desktop {
             requests: requests.clone(),
             opening: None,
             pending: Vec::new(),
+            deeds: Vec::new(),
         })));
-        let weak = Rc::downgrade(&desktop.0);
-        zephium_shell::launcher::install(cx, move |cx| {
-            let link = weak.upgrade().and_then(|state| {
-                let state = state.borrow();
-                #[cfg(windows)]
-                if state.shutdown.is_some() {
-                    return None;
-                }
-                state
-                    .session
-                    .as_ref()?
-                    .windows
-                    .iter()
-                    .rev()
-                    .find(|v| !v.private)
-                    .cloned()
-            });
-            if let Some(link) = link {
-                let _ = link.handle.update(cx, |_, window, cx| {
-                    cx.activate(true);
-                    window.activate_window();
-                    let _ = link.app.update(cx, |app, cx| {
-                        app.shell.update(cx, |s, cx| {
-                            s.show_panel(None, cx);
-                            s.command(zephium_shell::Command::New, window, cx);
-                        })
-                    });
-                });
-            }
-        });
+        // A run for trying things out never takes the person's key.
+        if !tries {
+            desktop.install_launcher(&core, cx);
+        }
         desktop.mount(&core, product, &mut Some(writer), interrupted, window, cx)?;
         // The workspace can accept input before native page protection settles.
         // Keep the separate protected-frame measurement in App::ready.
@@ -817,7 +797,7 @@ impl Desktop {
     }
     fn deliver_pending(&self, cx: &mut gpui::App) {
         let mut state = self.0.borrow_mut();
-        if state.pending.is_empty() {
+        if state.pending.is_empty() && state.deeds.is_empty() {
             return;
         }
         let link = state
@@ -840,6 +820,8 @@ impl Desktop {
                     }
                 })
             });
+            drop(state);
+            self.deliver_deeds(&link, cx);
         }
     }
 

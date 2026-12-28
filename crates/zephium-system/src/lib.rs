@@ -18,6 +18,8 @@ use self::windows as system;
 #[cfg(target_os = "macos")]
 use mac as system;
 
+#[cfg(target_os = "windows")]
+pub use system::round;
 pub use system::Front;
 
 /// A square picture, four bytes a point: blue, green, red and how much of it

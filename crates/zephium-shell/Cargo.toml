@@ -87,3 +87,7 @@ name = "canvas-cost"
 path = "src/canvas_cost.rs"
 required-features = ["measure"]
 test = false
+
+[[example]]
+name = "launcher"
+required-features = ["measure"]

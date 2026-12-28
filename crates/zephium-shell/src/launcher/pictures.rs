@@ -1,0 +1,264 @@
+//! The launcher over a made-up desktop, drawn to pictures without a screen.
+//!
+//! `ZEPHIUM_PICTURES=<directory> ZEPHIUM_DESK=<directory> cargo test -p zephium-shell --lib launcher::pictures -- --ignored`
+//!
+//! The desk directory holds `<name>-sharp.png` and `<name>-soft.png` of a
+//! desktop, and pictures of pages. Nothing of the person's own is read: apps
+//! are those that come with the system, everything else is written here.
+
+use std::path::PathBuf;
+
+use gpui::{
+    div, img, prelude::*, px, size, AnyWindowHandle, HeadlessAppContext, Keystroke, ObjectFit,
+    Render,
+};
+use zephium_ui::tokens::{radius, ActiveLook as _};
+use zephium_ui::Appearance;
+
+use super::*;
+use crate::media;
+
+#[path = "made.rs"]
+mod made;
+use made::Made;
+
+/// A desktop with the launcher where it opens.
+struct Desk {
+    launcher: Entity<Launcher>,
+    sharp: Option<Arc<RenderImage>>,
+    soft: Option<Arc<RenderImage>>,
+}
+
+const WIDE: f32 = 1100.;
+const HIGH: f32 = 760.;
+
+impl Render for Desk {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use zephium_ui::tokens::size;
+        let look = cx.look();
+        let (wide, high) = (size::launcher(), size::launcher_high());
+        let left = (px(WIDE) - wide) / 2.;
+        let top = px(130.);
+        let whole = |image: Option<Arc<RenderImage>>| {
+            image.map(|image| {
+                img(image)
+                    .absolute()
+                    .w(px(WIDE))
+                    .h(px(HIGH))
+                    .object_fit(ObjectFit::Cover)
+            })
+        };
+        // The system's own material is a blur under a cover of this tone.
+        let cover = look.tone.material.opacity(0.72);
+        div()
+            .relative()
+            .size_full()
+            .children(whole(self.sharp.clone()))
+            .child(
+                div()
+                    .absolute()
+                    .left(left)
+                    .top(top)
+                    .w(wide)
+                    .h(high)
+                    .rounded(radius::window())
+                    .shadow_xl()
+                    .overflow_hidden()
+                    .children(
+                        whole(self.soft.clone())
+                            .map(|i| i.left(-left).top(-top).rounded(radius::window())),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(left)
+                    .top(top)
+                    .w(wide)
+                    .h(high)
+                    .rounded(radius::window())
+                    .bg(cover)
+                    .child(self.launcher.clone()),
+            )
+    }
+}
+
+struct Shots {
+    cx: HeadlessAppContext,
+    window: AnyWindowHandle,
+    dir: PathBuf,
+    name: String,
+}
+
+impl Shots {
+    fn frame(&mut self) -> anyhow::Result<std::time::Duration> {
+        let took = self.cx.update_window(self.window, |_, w, cx| {
+            w.simulate_next_frame(cx);
+            let began = std::time::Instant::now();
+            w.draw(cx).clear(cx);
+            began.elapsed()
+        })?;
+        self.cx.run_until_parked();
+        Ok(took)
+    }
+    fn take(&mut self, step: &str) -> anyhow::Result<()> {
+        for _ in 0..12 {
+            self.cx.run_until_parked();
+            self.cx.update_window(self.window, |_, w, _| w.refresh())?;
+            self.frame()?;
+            self.cx.advance_clock(std::time::Duration::from_millis(33));
+            std::thread::sleep(std::time::Duration::from_millis(6));
+        }
+        self.save(step)
+    }
+    fn save(&mut self, step: &str) -> anyhow::Result<()> {
+        let path = self.dir.join(format!("{}-{step}.png", self.name));
+        self.cx.capture_screenshot(self.window)?.save(&path)?;
+        Ok(())
+    }
+    fn press(&mut self, key: &str) -> anyhow::Result<()> {
+        let key = match key {
+            " " => Keystroke {
+                key: "space".into(),
+                key_char: Some(" ".into()),
+                ..Default::default()
+            },
+            key if key.chars().count() == 1 => Keystroke {
+                key: key.to_lowercase(),
+                key_char: Some(key.into()),
+                ..Default::default()
+            },
+            key => Keystroke {
+                key: key.to_owned(),
+                ..Default::default()
+            },
+        };
+        self.cx.update_window(self.window, |_, w, cx| {
+            w.dispatch_keystroke(key, cx);
+        })
+    }
+    fn words(&mut self, words: &str) -> anyhow::Result<()> {
+        self.press("escape")?;
+        for c in words.chars() {
+            self.press(&c.to_string())?;
+            self.frame()?;
+        }
+        Ok(())
+    }
+}
+
+fn stage(
+    look: Appearance,
+    desk: &std::path::Path,
+    made: Made,
+    dir: PathBuf,
+    name: String,
+) -> anyhow::Result<Shots> {
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_platform::current_text_system(),
+        Arc::new(zephium_ui::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        zephium_ui::theme::set_material(true, cx);
+        zephium_ui::theme::install(look, cx);
+    });
+    let wall = if look == Appearance::Dark {
+        "sonoma"
+    } else {
+        "wall"
+    };
+    let read = |end: &str| {
+        let bytes = std::fs::read(desk.join(format!("{wall}-{end}.png"))).ok()?;
+        media::decode(&bytes, 1600).map(Arc::new)
+    };
+    let (sharp, soft) = (read("sharp"), read("soft"));
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(WIDE), px(HIGH)), |window, cx| {
+            let computer = Rc::new(made::computer());
+            let launcher = cx.new(|cx| {
+                let mut launcher = Launcher::new(Rc::new(made), computer, window, cx);
+                launcher.come(window, cx);
+                launcher
+            });
+            let desk = cx.new(|_| Desk {
+                launcher,
+                sharp,
+                soft,
+            });
+            cx.new(|cx| gpui_component::Root::new(desk, window, cx))
+        })?
+        .into();
+    cx.update_window(window, |_, w, _| w.activate_window())?;
+    cx.run_until_parked();
+    Ok(Shots {
+        cx,
+        window,
+        dir,
+        name,
+    })
+}
+
+#[test]
+#[ignore = "draws pictures to look at"]
+fn launcher() -> anyhow::Result<()> {
+    let asked = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_default());
+    let (dir, desk) = (asked("ZEPHIUM_PICTURES"), asked("ZEPHIUM_DESK"));
+    anyhow::ensure!(dir.is_dir(), "ZEPHIUM_PICTURES names no directory");
+    let only = std::env::var("ZEPHIUM_LOOK").unwrap_or_default();
+    for (word, look) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        if !word.contains(only.as_str()) {
+            continue;
+        }
+        let made = |waits, bare| Made::new(&desk, waits, bare);
+        stage(
+            look,
+            &desk,
+            made(true, false),
+            dir.clone(),
+            format!("{word}-asked"),
+        )?
+        .take("1-empty")?;
+        stage(
+            look,
+            &desk,
+            made(false, true),
+            dir.clone(),
+            format!("{word}-new"),
+        )?
+        .take("2-empty")?;
+        let mut shots = stage(look, &desk, made(false, false), dir.clone(), word.into())?;
+        shots.take("3-empty")?;
+        for (name, words) in [
+            ("4-app", "cal"),
+            ("5-page", "whip"),
+            ("6-everything", "lisbon"),
+            ("7-figure", "1200 usd in eur"),
+            ("8-web", "moving to portugal"),
+            ("9-long", "annual report"),
+            ("a-sum", "48*31.5"),
+            ("b-named", "code"),
+        ] {
+            shots.words(words)?;
+            shots.take(name)?;
+        }
+        shots.words("lisbon")?;
+        shots.take("lisbon")?;
+        for _ in 0..3 {
+            shots.press("down")?;
+        }
+        shots.take("c-down")?;
+        shots.words("ask Maya about the keys")?;
+        shots.press("cmd-n")?;
+        shots.take("d-note")?;
+        shots.press("escape")?;
+        for (n, c) in "whip".chars().enumerate() {
+            shots.press(&c.to_string())?;
+            let took = shots.frame()?;
+            println!("{word} letter {n}: {took:?}");
+            shots.save(&format!("typing-{n}-{c}"))?;
+        }
+    }
+    Ok(())
+}

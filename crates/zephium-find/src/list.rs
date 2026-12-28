@@ -109,6 +109,23 @@ pub struct Found {
     pub leads: bool,
 }
 
+/// A thing by itself, without words that led to it.
+impl From<&Thing> for Found {
+    fn from(thing: &Thing) -> Self {
+        Self {
+            what: thing.what.clone(),
+            name: thing.name.clone(),
+            detail: thing.detail.clone(),
+            tag: None,
+            url: None,
+            key: thing.what.key(),
+            score: 0.,
+            goes: false,
+            leads: true,
+        }
+    }
+}
+
 /// Everything there is to look through.
 pub struct Sources<'a> {
     pub memory: Option<&'a Memory>,
@@ -193,6 +210,11 @@ impl Sources<'_> {
         let name = path.rsplit(['/', '\\']).next()?;
         let thing = Thing::new(What::File(path.to_owned()), name, 0.);
         Some(self.thing(&thing.detail(folder(path)), score, true))
+    }
+
+    /// The page at this address, as it would be found.
+    pub fn place(&self, url: &str) -> Option<Found> {
+        self.page(self.memory?.at(url)?, 0., true)
     }
 
     /// What is likely wanted at this hour.
@@ -303,6 +325,9 @@ fn plain(what: What, name: impl Into<String>, detail: impl Into<String>) -> Foun
     }
 }
 
+/// How far below the best fit what Return can lead to may stand.
+const NEAR: f32 = 25.;
+
 /// Everything the words lead to, for one who types them over any app.
 pub fn everywhere(input: &str, reader: &Reader, sources: &Sources, many: usize) -> List {
     let words = input.trim();
@@ -380,6 +405,12 @@ pub fn everywhere(input: &str, reader: &Reader, sources: &Sources, many: usize) 
                 ..plain(What::Site(url), format!("Search {name}"), words)
             },
         );
+    }
+    // What is open or plainly meant comes before a page read more often.
+    let near = rows.first().map_or(0., |r| r.score - NEAR);
+    let meant = |r: &Found| r.leads && r.score >= near;
+    if let Some(at) = rows.iter().position(meant) {
+        rows[..=at].rotate_right(1);
     }
     let leads = rows.first().is_some_and(|r| r.leads);
     match web {

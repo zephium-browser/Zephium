@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
 use objc2::rc::autoreleasepool;
-use objc2::Message as _;
+use objc2::{MainThreadMarker, Message as _};
 use objc2_app_kit::{
-    NSApplicationActivationPolicy, NSImage, NSRunningApplication, NSWorkspace,
+    NSApplicationActivationPolicy, NSImage, NSRunningApplication, NSScreen, NSWorkspace,
     NSWorkspaceOpenConfiguration,
 };
 use objc2_core_foundation::{
@@ -18,7 +18,7 @@ use objc2_core_graphics::{
     CGInterpolationQuality,
 };
 use objc2_core_services::{kMDQueryScopeHome, MDItem, MDQuery, MDQueryOptionFlags};
-use objc2_foundation::{NSArray, NSBundle, NSFileManager, NSString, NSURL};
+use objc2_foundation::{NSArray, NSBundle, NSFileManager, NSNumber, NSString, NSURL};
 use objc2_uniform_type_identifiers::{UTType, UTTypeFolder};
 
 use crate::{App, File, Picture};
@@ -296,4 +296,13 @@ impl Front {
         Self
     }
     pub fn give_back(self) {}
+
+    /// The screen the keyboard is on, by the number the system gives it.
+    pub fn screen(&self) -> Option<u64> {
+        let screen = NSScreen::mainScreen(MainThreadMarker::new()?)?;
+        let known = screen.deviceDescription();
+        let number = known.objectForKey(&NSString::from_str("NSScreenNumber"))?;
+        let number = number.downcast::<NSNumber>().ok()?;
+        Some(u64::from(number.unsignedIntValue()))
+    }
 }

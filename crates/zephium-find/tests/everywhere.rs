@@ -45,6 +45,7 @@ impl Person {
             target: card,
         }];
         rows.extend((0..40).map(|n| visit("https://github.com/", &format!("GitHub {n}"))));
+        rows.extend((0..30).map(|_| visit("https://films.example/cast", "Whiplash, the cast")));
         rows.push(visit(
             "https://blog.example/rust-lifetimes",
             "Rust lifetimes explained",

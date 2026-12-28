@@ -1,5 +1,6 @@
 mod owner;
 pub use owner::*;
+mod over;
 mod rates;
 mod steps;
 pub use steps::{Guide, Visit};
@@ -854,6 +855,17 @@ impl Search {
         {
             return Ok(());
         }
+        let bytes = self.completions(url).await?;
+        let web = WebSuggestions::parse(profile, &input, &bytes)?;
+        if generation == current() && self.visible.active_scope(scope) {
+            publish(index.suggest(profile, &input, Some(&web))?);
+        }
+        Ok(())
+    }
+
+    /// What the person's search engine goes on with, as it answers.
+    async fn completions(&self, url: url::Url) -> zephium_search::Result<Vec<u8>> {
+        use zephium_search::Error;
         let client = reqwest::Client::builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
@@ -878,11 +890,7 @@ impl Search {
             }
             bytes.extend_from_slice(&chunk);
         }
-        let web = WebSuggestions::parse(profile, &input, &bytes)?;
-        if generation == current() && self.visible.active_scope(scope) {
-            publish(index.suggest(profile, &input, Some(&web))?);
-        }
-        Ok(())
+        Ok(bytes)
     }
 }
 

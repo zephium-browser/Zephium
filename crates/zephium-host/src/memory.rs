@@ -254,7 +254,7 @@ mod tests {
         let likely = || {
             let mind = profile.memory.feed().borrow().value.clone();
             let likely = mind.habits.likely(Moment::now());
-            likely.iter().any(|k| *k == key)
+            likely.contains(&key)
         };
         let asked = window.ask(Ask::Memory(picked));
         assert!(matches!(asked.settled.await.unwrap(), Outcome::Done(_)));

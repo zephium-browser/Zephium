@@ -1,0 +1,212 @@
+//! The launcher's real window with a made-up person's things, measured while
+//! somebody works on this computer: the window can't be seen, takes no
+//! keyboard and lets every press through, and no key is registered.
+//!
+//! `cargo run --profile app -p zephium-shell --features measure --example launcher -- <pages> <hidden seconds>`
+
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{AnyWindowHandle, AsyncApp, Keystroke};
+use zephium_shell::media;
+use zephium_ui::Appearance;
+
+mod launcher {
+    pub use zephium_shell::launcher::*;
+}
+#[path = "../../src/launcher/made.rs"]
+mod made;
+
+/// What the system says this process has taken: memory of its own in
+/// megabytes, and processor time.
+fn cost() -> (f64, Duration) {
+    let pid = std::process::id().to_string();
+    let read = |what: &str| {
+        let out = std::process::Command::new("ps")
+            .args(["-o", what, "-p", &pid])
+            .output();
+        out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap_or_default()
+    };
+    let time = read("time=");
+    let seconds = time.split(':').fold(0., |all, part| {
+        all * 60. + part.parse::<f64>().unwrap_or_default()
+    });
+    let out = std::process::Command::new("/usr/bin/footprint")
+        .arg(&pid)
+        .output();
+    let text = out
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let memory = text.split("Footprint: ").nth(1).and_then(|rest| {
+        let mut words = rest.split_whitespace();
+        let number: f64 = words.next()?.parse().ok()?;
+        Some(match words.next()? {
+            "KB" => number / 1024.,
+            "GB" => number * 1024.,
+            _ => number,
+        })
+    });
+    (memory.unwrap_or_default(), Duration::from_secs_f64(seconds))
+}
+
+async fn wait(ms: u64, cx: &AsyncApp) {
+    cx.background_executor()
+        .timer(Duration::from_millis(ms))
+        .await;
+}
+
+/// Waits until the frame after this one has been drawn and handed over.
+async fn drawn(window: AnyWindowHandle, cx: &mut AsyncApp) -> Option<Instant> {
+    let (tell, told) = tokio::sync::oneshot::channel();
+    window
+        .update(cx, |_, window, _| {
+            window.on_next_frame(move |_, _| {
+                let _ = tell.send(Instant::now());
+            });
+            window.refresh();
+        })
+        .ok()?;
+    tokio::time::timeout(Duration::from_secs(2), told)
+        .await
+        .ok()?
+        .ok()
+}
+
+async fn open(
+    panel: &launcher::Panel,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<(Duration, AnyWindowHandle)> {
+    let began = Instant::now();
+    cx.update(|cx| panel.toggle(cx));
+    let window = loop {
+        if let Some(window) = panel.window() {
+            break window;
+        }
+        futures_util::future::poll_fn(|cx| {
+            cx.waker().wake_by_ref();
+            std::task::Poll::Ready(())
+        })
+        .await;
+        cx.background_executor()
+            .timer(Duration::from_micros(200))
+            .await;
+        anyhow::ensure!(began.elapsed() < Duration::from_secs(5), "no window came");
+    };
+    let at = drawn(window, cx)
+        .await
+        .ok_or_else(|| anyhow::anyhow!("nothing was drawn"))?;
+    Ok((at - began, window))
+}
+
+async fn walk(panel: launcher::Panel, rest: u64, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    wait(1500, cx).await;
+    let (before, _) = cost();
+    println!("before the first time: {before:.1} MB");
+    let mut opens = Vec::new();
+    let mut letters = Vec::new();
+    for round in 0..12 {
+        let (took, window) = open(&panel, cx).await?;
+        opens.push(took);
+        wait(120, cx).await;
+        for word in ["whip", "lisbon", "cal"] {
+            for c in word.chars() {
+                let began = Instant::now();
+                let key = Keystroke {
+                    key: c.to_string(),
+                    key_char: Some(c.to_string()),
+                    ..Default::default()
+                };
+                let list = window.update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(key, cx);
+                    let list = began.elapsed();
+                    window.draw(cx).clear(cx);
+                    list
+                })?;
+                letters.push((list, began.elapsed()));
+                wait(if round == 0 { 60 } else { 16 }, cx).await;
+            }
+            let clear = Keystroke {
+                key: "escape".into(),
+                ..Default::default()
+            };
+            window.update(cx, |_, window, cx| window.dispatch_keystroke(clear, cx))?;
+        }
+        if round == 0 {
+            println!("open: {:.1} MB", cost().0);
+        }
+        cx.update(|cx| panel.toggle(cx));
+        wait(if round == 0 { 2000 } else { 200 }, cx).await;
+        if round == 0 {
+            println!("closed once: {:.1} MB", cost().0);
+        }
+    }
+    println!("key to screen, first: {:?}", opens[0]);
+    let mut later = opens[1..].to_vec();
+    later.sort();
+    println!(
+        "key to screen, later: median {:?}, worst {:?}",
+        later[later.len() / 2],
+        later[later.len() - 1]
+    );
+    let mut lists: Vec<_> = letters.iter().map(|l| l.0).collect();
+    let mut whole: Vec<_> = letters.iter().map(|l| l.1).collect();
+    lists.sort();
+    whole.sort();
+    for (what, times) in [("list after a letter", lists), ("list and frame", whole)] {
+        println!(
+            "{what}: median {:?}, worst {:?}, of {}",
+            times[times.len() / 2],
+            times[times.len() - 1],
+            times.len()
+        );
+    }
+    wait(3000, cx).await;
+    let (memory, spent) = cost();
+    println!("closed twelve times: {memory:.1} MB");
+    wait(rest * 1000, cx).await;
+    let (memory, after) = cost();
+    println!(
+        "hidden for {rest} s: {memory:.1} MB, processor {:?}",
+        after.saturating_sub(spent)
+    );
+    let (took, _) = open(&panel, cx).await?;
+    println!("key to screen after that: {took:?}");
+    Ok(())
+}
+
+fn main() {
+    let mut asked = std::env::args().skip(1).map(|a| a.parse().unwrap_or(0));
+    let (pages, rest) = (asked.next().unwrap_or(20_000), asked.next().unwrap_or(60));
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _guard = runtime.enter();
+    gpui_platform::application()
+        .with_assets(zephium_ui::Assets)
+        .run(move |cx| {
+            #[cfg(target_os = "macos")]
+            quiet();
+            gpui_component::init(cx);
+            zephium_ui::theme::set_material(true, cx);
+            zephium_ui::theme::install(Appearance::Dark, cx);
+            zephium_shell::bind_keys(cx);
+            let made = made::Made::new(std::path::Path::new(""), false, false).with(pages as usize);
+            let panel = launcher::Panel::unseen(Rc::new(made), made::computer());
+            panel.ready(cx);
+            cx.spawn(async move |cx| {
+                if let Err(error) = walk(panel, rest, cx).await {
+                    println!("FAIL {error}");
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+}
+
+/// No place in the dock, and never the app in front.
+#[cfg(target_os = "macos")]
+fn quiet() {
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy as Policy};
+    if let Some(main) = objc2::MainThreadMarker::new() {
+        NSApplication::sharedApplication(main).setActivationPolicy(Policy::Accessory);
+    }
+}

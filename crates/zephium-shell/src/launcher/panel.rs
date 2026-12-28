@@ -1,0 +1,299 @@
+//! The launcher's window. It is made when the key is pressed and gone when
+//! the person is done, so a launcher nobody looks at draws nothing and holds
+//! no drawing memory. What it knows of the computer outlives it.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{
+    point, px, size, AnyWindowHandle, App, AppContext as _, Bounds, DisplayId, Pixels,
+    Subscription, WeakEntity, Window, WindowBounds, WindowKind, WindowOptions,
+};
+use gpui_component::Root;
+use zephium_system::Front;
+use zephium_ui::tokens::{size as sizes, ActiveLook as _};
+
+use super::{Around, Asked, Computer, Launcher};
+use crate::material::Material;
+
+/// How far down the free part of the screen it begins.
+const DOWN: f32 = 0.2;
+
+/// The one launcher of the program.
+#[derive(Clone)]
+pub struct Panel(Rc<State>);
+
+struct State {
+    around: Rc<dyn Around>,
+    computer: Rc<Computer>,
+    shown: RefCell<Option<Shown>>,
+    /// A run nobody should notice: it takes no keyboard and can't be seen.
+    unseen: bool,
+}
+
+struct Shown {
+    window: Option<AnyWindowHandle>,
+    launcher: WeakEntity<Launcher>,
+    front: Front,
+    _material: Option<Material>,
+    _subs: Vec<Subscription>,
+}
+
+impl Panel {
+    pub fn new(around: Rc<dyn Around>, computer: Computer) -> Self {
+        Self::with(around, computer, false)
+    }
+
+    /// For measuring a real window while somebody works on this computer.
+    #[cfg(feature = "measure")]
+    pub fn unseen(around: Rc<dyn Around>, computer: Computer) -> Self {
+        Self::with(around, computer, true)
+    }
+
+    fn with(around: Rc<dyn Around>, computer: Computer, unseen: bool) -> Self {
+        Self(Rc::new(State {
+            around,
+            computer: Rc::new(computer),
+            shown: RefCell::new(None),
+            unseen,
+        }))
+    }
+
+    /// Reads what the computer has, so the first time is like every other.
+    pub fn ready(&self, cx: &mut App) {
+        self.0.computer.read_again(cx).detach();
+    }
+
+    /// The key brings it, and the same key sends it away.
+    pub fn toggle(&self, cx: &mut App) {
+        if self.0.shown.borrow().is_some() {
+            self.close(true, cx);
+        } else {
+            self.open(cx);
+        }
+    }
+
+    /// The person's things were read again.
+    pub fn news(&self, cx: &mut App) {
+        let shown = self.0.shown.borrow();
+        let launcher = shown.as_ref().map(|s| s.launcher.clone());
+        drop(shown);
+        if let Some(launcher) = launcher {
+            let _ = launcher.update(cx, |launcher, cx| launcher.news(cx));
+        }
+    }
+
+    /// The window, while there is one.
+    pub fn window(&self) -> Option<AnyWindowHandle> {
+        self.0.shown.borrow().as_ref()?.window
+    }
+
+    fn open(&self, cx: &mut App) {
+        let front = Front::now();
+        let screen = front.screen().map(DisplayId::new);
+        let this = self.clone();
+        let options = options(screen, cx);
+        let opening = cx.open_window(options, move |window, cx| {
+            let state = &this.0;
+            let material = Material::install(window);
+            if let Some(material) = &material {
+                material.appearance(cx.look().is_dark());
+            }
+            float(window, state.unseen);
+            let launcher = cx.new(|cx| {
+                let mut launcher =
+                    Launcher::new(state.around.clone(), state.computer.clone(), window, cx);
+                launcher.come(window, cx);
+                launcher
+            });
+            let asked = this.clone();
+            let done = cx.subscribe(&launcher, move |_, asked_for: &Asked, cx| {
+                asked.close(matches!(asked_for, Asked::Back), cx);
+            });
+            let left = this.clone();
+            let root = cx.new(|cx| Root::new(launcher.clone(), window, cx));
+            // A press anywhere else is where the person goes on.
+            let was = std::cell::Cell::new(false);
+            let leaves = root.update(cx, |_, cx| {
+                cx.observe_window_activation(window, move |_, window, cx| {
+                    let active = window.is_window_active();
+                    if was.replace(active) && !active {
+                        let left = left.clone();
+                        cx.defer(move |cx| left.close(false, cx));
+                    }
+                })
+            });
+            if let Some(shown) = state.shown.borrow_mut().as_mut() {
+                shown.launcher = launcher.downgrade();
+                shown._material = material;
+                shown._subs = vec![done, leaves];
+            }
+            root
+        });
+        self.0.shown.replace(Some(Shown {
+            window: None,
+            launcher: WeakEntity::new_invalid(),
+            front,
+            _material: None,
+            _subs: Vec::new(),
+        }));
+        let this = self.clone();
+        cx.spawn(async move |cx| {
+            let window = opening.await;
+            cx.update(|cx| {
+                let mut shown = this.0.shown.borrow_mut();
+                let Ok(window) = window else {
+                    *shown = None;
+                    return;
+                };
+                let wanted = shown.as_mut().map(|s| s.window = Some(window.into()));
+                drop(shown);
+                let unseen = this.0.unseen;
+                let _ = window.update(cx, |_, window, _| match wanted {
+                    Some(()) => show(window, unseen),
+                    // The key was pressed again before it was there.
+                    None => window.remove_window(),
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// `back` puts the person where they were. Without it they already are
+    /// somewhere else.
+    fn close(&self, back: bool, cx: &mut App) {
+        let Some(shown) = self.0.shown.take() else {
+            return;
+        };
+        let _ = shown.launcher.update(cx, |launcher, _| launcher.leave());
+        if back {
+            shown.front.give_back();
+        }
+        if let Some(window) = shown.window {
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            });
+        }
+    }
+}
+
+fn options(screen: Option<DisplayId>, cx: &App) -> WindowOptions {
+    let displays = cx.displays();
+    let display = displays
+        .into_iter()
+        .find(|d| Some(d.id()) == screen)
+        .or_else(|| cx.primary_display());
+    let wanted = size(sizes::launcher(), sizes::launcher_high());
+    let bounds = display.as_ref().map_or_else(
+        || Bounds::centered(None, wanted, cx),
+        |display| place(display.visible_bounds(), wanted),
+    );
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        kind: WindowKind::PopUp,
+        // On a Mac it comes when it is drawn, see [`show`].
+        show: cfg!(not(target_os = "macos")),
+        focus: cfg!(not(target_os = "macos")),
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        display_id: display.map(|d| d.id()),
+        ..Default::default()
+    }
+}
+
+/// In the middle, a little above it, and whole on a small screen.
+fn place(area: Bounds<Pixels>, wanted: gpui::Size<Pixels>) -> Bounds<Pixels> {
+    let edge = px(12.);
+    let wide = wanted.width.min(area.size.width - edge * 2.);
+    let high = wanted.height.min(area.size.height - edge * 2.);
+    let down = (area.size.height * DOWN).min(area.size.height - high - edge);
+    Bounds::new(
+        point(
+            area.origin.x + (area.size.width - wide) / 2.,
+            area.origin.y + down,
+        ),
+        size(wide, high),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn native(window: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+    else {
+        return None;
+    };
+    // SAFETY: GPUI keeps the content view alive for this main-thread update.
+    let view = unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+    view.window()
+}
+
+/// A panel over every app, in every space, which is simply there: the app the
+/// person works in stays the active one.
+#[cfg(target_os = "macos")]
+fn float(window: &Window, unseen: bool) {
+    use objc2_app_kit::NSWindowAnimationBehavior;
+    let Some(window) = native(window) else {
+        return;
+    };
+    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+    window.setHidesOnDeactivate(false);
+    window.setHasShadow(true);
+    if unseen {
+        window.setAlphaValue(0.01);
+        window.setIgnoresMouseEvents(true);
+        window.setHasShadow(false);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn show(window: &mut Window, unseen: bool) {
+    if let Some(native) = native(window) {
+        if unseen {
+            native.orderFrontRegardless();
+        } else {
+            native.makeKeyAndOrderFront(None);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn float(window: &Window, _: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if let Ok(handle) = HasWindowHandle::window_handle(window)
+        && let RawWindowHandle::Win32(handle) = handle.as_raw()
+    {
+        zephium_system::round(handle.hwnd.get());
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn show(window: &mut Window, unseen: bool) {
+    if !unseen {
+        window.activate_window();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// It stays whole on the smallest screen and beside a tall dock.
+    #[test]
+    fn lies_on_the_screen() {
+        let wanted = size(px(720.), px(464.));
+        for (x, y, wide, high) in [
+            (0., 25., 1512., 944.),
+            (-1920., 0., 1920., 1080.),
+            (0., 0., 640., 400.),
+            (100., 0., 1024., 500.),
+        ] {
+            let area = Bounds::new(point(px(x), px(y)), size(px(wide), px(high)));
+            let at = place(area, wanted);
+            assert!(area.contains(&at.origin), "{area:?} {at:?}");
+            assert!(area.contains(&at.bottom_right()), "{area:?} {at:?}");
+        }
+    }
+}

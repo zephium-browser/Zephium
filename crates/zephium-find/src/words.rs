@@ -110,11 +110,13 @@ pub fn site(sites: &[Suggestion]) -> Option<Meant> {
     })
 }
 
+/// Words that are something to do, without what only says so.
 pub fn task(words: &str) -> Option<String> {
-    let start = "new task ";
-    let begins = words.get(..start.len())?.eq_ignore_ascii_case(start);
-    let title = words.get(start.len()..)?.trim();
-    (begins && !title.is_empty()).then(|| title.to_owned())
+    ["new task ", "remind me to "].iter().find_map(|start| {
+        let begins = words.get(..start.len())?.eq_ignore_ascii_case(start);
+        let title = words.get(start.len()..)?.trim();
+        (begins && !title.is_empty()).then(|| title.to_owned())
+    })
 }
 
 /// A key nobody types as the first word of something else. A site's whole

@@ -518,6 +518,12 @@ pub(crate) fn extension_mark(
     Some(Arc::new(render(data)))
 }
 
+/// A site's icon as it is kept.
+pub fn site_mark(rgba: Vec<u8>) -> Option<RenderImage> {
+    zephium_core::icon::validated_rgba32(&rgba)?;
+    RgbaImage::from_raw(32, 32, rgba).map(render)
+}
+
 pub fn render(mut rgba: RgbaImage) -> RenderImage {
     for pixel in rgba.pixels_mut() {
         pixel.0.swap(0, 2);
