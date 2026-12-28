@@ -4,6 +4,7 @@
 //! where something is drawn, except where it says so.
 
 mod apps;
+pub mod clipboard;
 pub mod files;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -12,8 +13,9 @@ mod settings;
 mod windows;
 
 pub use apps::{App, Apps};
+pub use clipboard::Clipboard;
 pub use files::File;
-pub use settings::{display_off, lock, open_pane, panes, sleep, Pane};
+pub use settings::{display_off, lock, open_allows, open_pane, panes, sleep, Allows, Pane};
 
 #[cfg(target_os = "windows")]
 use self::windows as system;
@@ -42,6 +44,11 @@ pub fn icon(path: &str, side: u32) -> Option<Picture> {
 /// The icon of every file that ends like this one. The file isn't touched.
 pub fn icon_of_kind(ending: &str, folder: bool, side: u32) -> Option<Picture> {
     system::icon_of_kind(ending, folder, side)
+}
+
+/// Whether this program is signed as the ones we give out are.
+pub fn signed() -> bool {
+    system::signed()
 }
 
 /// The apps with windows that run now, by their [`App::id`], the one in

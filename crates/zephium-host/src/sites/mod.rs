@@ -27,7 +27,7 @@ pub struct Allowed {
 #[derive(Clone)]
 pub enum SiteAsk {
     #[cfg(windows)]
-    TakeDevices,
+    TakeDevices(watch::Receiver<bool>),
     Remember(Allowed),
     List,
     RefreshLists,
@@ -203,8 +203,11 @@ impl Service {
         let id = self.partition.profile();
         let origin = match &ask {
             #[cfg(windows)]
-            SiteAsk::TakeDevices => {
-                self.take_devices(id)?;
+            SiteAsk::TakeDevices(stopping) => {
+                if matches!(self.partition, Partition::Ephemeral(_)) {
+                    return Err(UNSUPPORTED);
+                }
+                self.take_devices(id, stopping)?;
                 return Ok(old.clone());
             }
             SiteAsk::Remember(grant) => {
@@ -402,7 +405,7 @@ impl Service {
                 unreachable!()
             }
             #[cfg(windows)]
-            SiteAsk::TakeDevices => return Err(STALE),
+            SiteAsk::TakeDevices(_) => return Err(STALE),
             SiteAsk::Remember(_) => return Err(STALE),
             SiteAsk::Inspect(_) => {}
             SiteAsk::Permission { kind, decision, .. } => {

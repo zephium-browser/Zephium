@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::shell::places::SettingsGroup as Group;
+use zephium_host::contract::Ask;
+use zephium_host::settings::SettingChange;
 
 pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     shots
@@ -53,6 +55,61 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.film("landed", 6)?;
     shots.take("landed")?;
+    Ok(())
+}
+
+/// The keys over every app as they can stand, and what is said about the
+/// clipboard. No key is taken, and the clipboard is one of its own.
+pub(super) fn everywhere(shots: &mut Shots) -> anyhow::Result<()> {
+    use crate::launcher::{made_clips, pretend, show, Stands};
+    use zephium_core::commands::{CLIPBOARD, LAUNCHER, LAUNCHER_KEYS};
+    let bind = |command: &str, keys: &str| {
+        Ask::Set(SettingChange::Bind {
+            command: command.into(),
+            accelerator: Some(keys.into()),
+            replace: None,
+        })
+    };
+    shots.bench.update(|s, _, cx| {
+        s.set_travel(Duration::ZERO, cx);
+        s.show_settings(Group::Keys, cx);
+    })?;
+    shots.rest()?;
+    shots
+        .bench
+        .update(|s, w, cx| s.find_setting("over any app", w, cx))?;
+    shots.take("a-deaf")?;
+    shots.bench.update(|_, _, cx| {
+        let _ = pretend(cx, |_, _| {});
+        cx.notify();
+    })?;
+    shots.take("a-none")?;
+    shots.bench.update(|s, _, cx| {
+        s.browse(bind(LAUNCHER, LAUNCHER_KEYS), cx);
+        s.browse(bind(CLIPBOARD, "CmdOrCtrl+Alt+V"), cx);
+    })?;
+    for (name, stands) in [
+        ("b-waiting", Stands::Waiting),
+        ("c-proven", Stands::Proven),
+        ("d-refused", Stands::Refused),
+    ] {
+        shots.rest()?;
+        shots.bench.update(|_, _, cx| {
+            show(LAUNCHER, stands, cx);
+            show(CLIPBOARD, Stands::Proven, cx);
+            cx.notify();
+        })?;
+        shots.take(name)?;
+    }
+    let desk = PathBuf::from(std::env::var("ZEPHIUM_DESK").unwrap_or_default());
+    for (name, on) in [("e-off", false), ("f-on", true)] {
+        shots.bench.update(|s, w, cx| {
+            made_clips(&desk, on, cx);
+            s.show_settings(Group::Privacy, cx);
+            s.find_setting("clipboard", w, cx);
+        })?;
+        shots.take(name)?;
+    }
     Ok(())
 }
 

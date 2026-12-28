@@ -232,6 +232,17 @@ The old code is available at `before-1.0-removal`. Use that tag when porting a f
 
 ### Private windows and failed opens
 
+Private window scratch files live in the current launch's private directory.
+Before opening a window, startup gives recovery of older directories two seconds
+and reports incomplete cleanup once. [The security model](security-model.md)
+describes the exit proof, Windows force attempt and bounded final save before
+an unproven private close stops the desktop.
+
+The launcher keeps the private window that opened it as its only destination.
+The clipboard key still shows previously kept items. Private copies stay out
+of history. Links open in that private window and fail if it has closed.
+Ask, remote suggestions and learned choices are unavailable there.
+
 The window request carries the originating window id. A private window opened from another private window follows the same named owner. The host keeps that owner open. The settings and site feeds are read-only projections in memory. The permission catalog carries the owner’s revision and only refusals. Moving a page transfers the request and its deadline, issues a new ticket in the destination and clears the old window’s prompt.
 
 | Settings in the catalog | Private behavior | Reason |
@@ -246,7 +257,7 @@ The window request carries the originating window id. A private window opened fr
 |---|---|
 | Settings, keys, proxy and icon routes | Follow the owner. Its public cards and private partitions resolve the same route. An unknown or retired id cannot create a view. WebKit updates existing stores. WebView2 refuses a different route while a matching environment is retained because it would keep using its original arguments. |
 | Blocker, policy, lists, sites, controls | Share the compiled catalog, follow the owner’s enabled switch and site preferences, and install rules per partition. The catalog has no further level setting. HTTPS and referrer rules are fixed by the navigation and reader paths. There are no separate preferences for them. |
-| Permissions, popup, app link and download decisions | Inherit denials only. No standing grants. Windows’ native permission callback gives only the capability, so private views deny those requests. |
+| Permissions, popup, app link and download decisions | Inherit denials only. No standing grants. Camera and microphone prompts require a live, visible document. Sealing the window withdraws them. Only persistent profiles take over earlier Windows decisions. |
 | Browser store, product, profile registry, registration, window slots, saved state, partition, validator, retirement, media, bookmarks, zoom | Fresh local state to separate cookies, content and lifetime. The default zoom follows the owner. Site levels stay behind. |
 | Downloads | Separate library. Explicit downloads survive closing. |
 | Credentials, history, extensions, migration, updates, jobs, runs | Local empty owners with private access restrictions. No saved fills, visit recording, extension restore, imports, update session, schedules, run service or outside bridge. |

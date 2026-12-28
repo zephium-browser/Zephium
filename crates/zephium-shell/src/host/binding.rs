@@ -444,6 +444,7 @@ impl Shell {
     ) -> impl Future<
         Output = std::result::Result<Option<(zephium_core::product::Scope, CardId)>, m::Error>,
     > + use<> {
+        self.cancel_voice(cx);
         let waiting = self.finish_tasks(cx);
         let starting = self.starting_task();
         self.updates.take();

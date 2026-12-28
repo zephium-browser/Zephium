@@ -96,6 +96,7 @@ const SCENES: &[(&str, Play)] = &[
     ("moves", settings::moves),
     ("settings", settings::scenes),
     ("passwords", settings::passwords),
+    ("everywhere", settings::everywhere),
     ("blank", blank::scenes),
     ("window", window::scenes),
     ("extensions", extensions::scenes),

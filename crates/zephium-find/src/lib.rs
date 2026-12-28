@@ -3,6 +3,7 @@
 //! launcher over other apps both ask here, so the same words find the same
 //! things in the same order. Nothing here waits, reads a file or draws.
 
+pub mod copied;
 pub mod doing;
 pub mod everywhere;
 pub mod fit;

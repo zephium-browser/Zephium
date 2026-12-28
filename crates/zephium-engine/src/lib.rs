@@ -18,6 +18,12 @@ mod data_kinds;
 #[cfg(all(target_os = "macos", feature = "native-agentic-work-resource-probe"))]
 mod diagnostics;
 mod erasure;
+#[cfg(windows)]
+mod private_close;
+#[cfg(windows)]
+pub use private_close::PrivateClose;
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+pub mod erasure_check;
 #[cfg(target_os = "macos")]
 pub use platform::macos::content_filter::{
     compile_piped_rules, prepare_rule_list, use_rule_helper, RULE_HELPER,
@@ -85,11 +91,8 @@ pub use platform::windows::{
 };
 #[cfg(all(feature = "agentic-browser", any(target_os = "windows", test)))]
 mod work_site_session;
-#[cfg(any(
-    target_os = "macos",
-    test,
-    all(target_os = "windows", feature = "agentic-browser")
-))]
+// Shared store validation also checks the Work folder without active Work views.
+#[cfg(any(target_os = "macos", windows, test))]
 mod work_website_data;
 
 pub use haptics::{haptic, Haptic};
@@ -1938,10 +1941,121 @@ impl InitialUserContent {
     }
 }
 
+/// Owned by one launch. Prepare before opening the first desktop window,
+/// then transfer the same generation (including its lease) to the page host.
+pub struct EngineStorage {
+    website_data: WebsiteData,
+    #[cfg(windows)]
+    private_runtime: zephium_core::webview2::RuntimeGeneration,
+    #[cfg(target_os = "macos")]
+    private_root: std::path::PathBuf,
+    cleanup_pending: bool,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+mod private_scratch;
+#[cfg(any(windows, target_os = "macos"))]
+pub use private_scratch::PrivateScratch;
+
+impl EngineStorage {
+    pub fn prepare(data: impl Into<WebsiteData>) -> std::io::Result<Self> {
+        let website_data = data.into();
+        #[cfg(any(windows, target_os = "macos"))]
+        let bound = std::time::Duration::from_secs(2);
+        #[cfg(windows)]
+        let private_runtime = zephium_core::webview2::RuntimeGeneration::prepare_private(
+            &website_data.root.join("private-runtime"),
+            platform::imp::WindowsLeftoverProcesses,
+            bound,
+        )?;
+        #[cfg(windows)]
+        let cleanup_pending = private_runtime.report().overdue.is_some();
+        #[cfg(target_os = "macos")]
+        let (private_root, cleanup_pending) =
+            host::prepare_private_scriptlets(&website_data.root, bound)?;
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let cleanup_pending = false;
+        Ok(Self {
+            website_data,
+            #[cfg(windows)]
+            private_runtime,
+            #[cfg(target_os = "macos")]
+            private_root,
+            cleanup_pending,
+        })
+    }
+
+    /// The profile registry opens after private recovery. Bind it without
+    /// changing the root or preparing another runtime generation.
+    pub fn with_shared_stores(mut self, shared: Arc<std::sync::OnceLock<SharedStores>>) -> Self {
+        self.website_data.shared = shared;
+        self
+    }
+
+    pub fn take_cleanup_notice(&mut self) -> Option<&'static str> {
+        std::mem::take(&mut self.cleanup_pending).then_some(
+            "Some private data could not be erased yet. Zephium will try again at the next start.",
+        )
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn private_root(&self) -> &std::path::Path {
+        #[cfg(windows)]
+        {
+            self.private_runtime.root()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            &self.private_root
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn private_cleanup_notice_is_shown_once_per_affected_launch() {
+    let temp = tempfile::tempdir().unwrap();
+    let launch = || EngineStorage::prepare(temp.path().to_owned()).unwrap();
+    let mut first = launch();
+    assert!(first.take_cleanup_notice().is_none());
+    let blocked = first.private_root().parent().unwrap().join("unowned");
+    drop(first);
+    std::fs::write(&blocked, b"unknown").unwrap();
+    for _ in 0..2 {
+        let mut next = launch();
+        assert_eq!(next.take_cleanup_notice(), Some("Some private data could not be erased yet. Zephium will try again at the next start."));
+        assert!(next.take_cleanup_notice().is_none());
+        assert!(blocked.is_file());
+    }
+    std::fs::remove_file(blocked).unwrap();
+    assert!(launch().take_cleanup_notice().is_none());
+}
+
 pub fn install(
     #[cfg(any(target_os = "macos", target_os = "windows"))] parent: RawWindowHandle,
     dispatch: MainThreadDispatch,
     data_root: impl Into<WebsiteData>,
+    runtime_security_advisories: RuntimeSecurityAdvisories,
+    initial_user_content: InitialUserContent,
+    sink: impl Fn(EngineEvent) + Send + Sync + 'static,
+    fatal_security_failure: impl Fn(&'static str) + Send + Sync + 'static,
+) -> Result<WebviewEngine, String> {
+    install_prepared(
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        parent,
+        dispatch,
+        EngineStorage::prepare(data_root).map_err(|_| "cannot prepare private storage")?,
+        runtime_security_advisories,
+        initial_user_content,
+        sink,
+        fatal_security_failure,
+    )
+}
+
+pub fn install_prepared(
+    #[cfg(any(target_os = "macos", target_os = "windows"))] parent: RawWindowHandle,
+    dispatch: MainThreadDispatch,
+    storage: EngineStorage,
     runtime_security_advisories: RuntimeSecurityAdvisories,
     initial_user_content: InitialUserContent,
     sink: impl Fn(EngineEvent) + Send + Sync + 'static,
@@ -1972,7 +2086,7 @@ pub fn install(
     let cleanup_advisory = host::install(
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         parent,
-        data_root.into(),
+        storage,
         dispatch.clone(),
         initial_user_content.generation,
         initial_user_content.content,
@@ -4500,6 +4614,48 @@ impl Engine for WebviewEngine {
         profile: ProfileId,
         done: Box<dyn FnOnce(ProfileDataErasureOutcome) + Send>,
     ) {
+        self.erase(profile, done, None);
+    }
+
+    fn shutdown(&self, done: Box<dyn FnOnce(bool) + Send>) {
+        self.shutdown_with_process_wait(done, |_| {});
+    }
+}
+
+struct PrivateErasure {
+    #[cfg(windows)]
+    settled: Option<std::sync::mpsc::Sender<ProfileId>>,
+    stop: Arc<dyn Fn() + Send + Sync>,
+    deadline: Option<std::time::Instant>,
+}
+
+impl WebviewEngine {
+    /// Only the desktop owner closing a private window grants this authority.
+    /// Ephemeral storage alone is insufficient (for example a temporary launch).
+    pub fn erase_private_profile_data(
+        &self,
+        profile: ProfileId,
+        done: Box<dyn FnOnce(ProfileDataErasureOutcome) + Send>,
+        stop: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        self.erase(
+            profile,
+            done,
+            Some(PrivateErasure {
+                #[cfg(windows)]
+                settled: None,
+                stop,
+                deadline: None,
+            }),
+        );
+    }
+
+    fn erase(
+        &self,
+        profile: ProfileId,
+        done: Box<dyn FnOnce(ProfileDataErasureOutcome) + Send>,
+        private: Option<PrivateErasure>,
+    ) {
         // This is the public retirement linearization point. It deliberately
         // waits for earlier event delivery, precedes completion allocation and
         // UI dispatch, and blocks later delivery behind the visible tombstone.
@@ -4540,33 +4696,39 @@ impl Engine for WebviewEngine {
         let timeout_delivery = self.event_delivery.clone();
         let timeout_fatal = self.fatal_security_failure.clone();
         let timeout_fatal_once = fatal_once.clone();
-        let completion = erasure::Completion::start(
-            Box::new(move |outcome| {
-                if outcome == ProfileDataErasureOutcome::TimedOut {
-                    // A bounded caller timeout cannot prove that existing
-                    // pages stopped. Seal content ingress behind the same
-                    // delivery barrier used by explicit retirement.
-                    if mutate_lifecycle_gate(&timeout_delivery, &timeout_retirement, |gate| {
-                        gate.seal_all_profiles()
-                    })
-                    .is_none()
-                    {
-                        seal_lifecycle_gate_terminally(&timeout_delivery, &timeout_retirement);
+        let private_deadline = private.as_ref().map(|close| {
+            close
+                .deadline
+                .unwrap_or_else(|| std::time::Instant::now() + erasure::ERASURE_TIMEOUT)
+        });
+        let report = Box::new(move |outcome| {
+            if outcome == ProfileDataErasureOutcome::TimedOut {
+                // Never wait behind a stalled main-thread event sink.
+                seal_lifecycle_gate_terminally(&timeout_delivery, &timeout_retirement);
+                dispatch_erasure_done(done, outcome);
+                if !timeout_fatal_once.swap(true, Ordering::AcqRel) {
+                    if let Some(close) = private {
+                        (close.stop)();
                     }
+                    timeout_fatal("profile erasure timed out with native content still unproven");
                 }
-                if outcome == ProfileDataErasureOutcome::TimedOut {
-                    dispatch_erasure_done(done, outcome);
-                    invoke_fatal_once(
-                        &timeout_fatal_once,
-                        timeout_fatal.as_ref(),
-                        "profile erasure timed out with native content still unproven",
-                    );
-                } else {
-                    done(outcome);
+            } else {
+                // On Windows a private native terminal follows process proof.
+                // A locked file still fails the close and needs a notice, but
+                // cannot justify stopping the other windows. Refusals before
+                // admission bypass this callback and never settle the watch.
+                #[cfg(windows)]
+                if let Some(settled) = private.and_then(|close| close.settled) {
+                    let _ = settled.send(profile);
                 }
-            }),
-            attempt,
-        );
+                done(outcome);
+            }
+        });
+        let completion = if let Some(deadline) = private_deadline {
+            erasure::Completion::start_until(report, attempt, deadline, true)
+        } else {
+            erasure::Completion::start(report, attempt)
+        };
         let dispatched = completion.clone();
         let dispatched_retirement = self.retirement.clone();
         let dispatched_delivery = self.event_delivery.clone();
@@ -4609,10 +4771,6 @@ impl Engine for WebviewEngine {
                 "profile erasure was not admitted by the main event loop",
             );
         }
-    }
-
-    fn shutdown(&self, done: Box<dyn FnOnce(bool) + Send>) {
-        self.shutdown_with_process_wait(done, |_| {});
     }
 }
 

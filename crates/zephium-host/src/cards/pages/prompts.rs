@@ -13,18 +13,27 @@ impl Question {
     }
 }
 
+impl Resident {
+    fn take_device(&mut self) -> Option<Question> {
+        if !self.prompt.as_ref()?.2.device() {
+            return None;
+        }
+        // Dropping the native panel refuses the request on Windows.
+        self.panel.take();
+        self.permission_revision = None;
+        self.prompt.take().map(|(_, _, question)| question)
+    }
+}
+
 impl CardPages {
     pub(crate) fn withdraw_device(&mut self, card: CardId) {
-        if self
-            .live
-            .get(&card)
-            .and_then(|p| p.prompt.as_ref())
-            .is_some_and(|(_, _, q)| q.device())
+        if let Some(page) = self.live.get_mut(&card)
+            && let Some(question) = page.take_device()
         {
-            self.withdraw(card);
-            if let Some(page) = self.live.get_mut(&card) {
-                page.admission(self.active, &self.engine);
-            }
+            let item = page.item;
+            page.admission(self.active, &self.engine);
+            self.deny(item, &question);
+            self.publish_prompts();
         }
     }
 
@@ -341,4 +350,34 @@ fn location_respects_private_and_public_cards_and_saved_refusals() {
     )
     .unwrap();
     assert_eq!(location_revision(false, false, Some(&refused), &site), None);
+}
+
+#[tokio::test]
+async fn closing_a_private_page_revokes_both_devices_and_rejects_a_second_answer() {
+    let (dir, _keep) = ProfileDirectory::throwaway().unwrap();
+    let owner = Profile::prepare(dir).await.unwrap();
+    let mut page = Resident::new(
+        ItemId::generate(),
+        false,
+        Weak::new(),
+        owner.settings.feed(),
+    );
+    let request = PagePermissionRequest {
+        id: PagePermissionRequestId::new(1).unwrap(),
+        origin: PageOrigin::from_url(&Url::parse("https://example.org").unwrap()).unwrap(),
+        kind: PagePermissionRequestKind::CameraAndMicrophone,
+        blocked_by_system: false,
+    };
+    page.permission_revision = PagePermissionCatalogRevision::new(9);
+    page.prompt = Some((
+        Ticket(1),
+        Instant::now(),
+        Question::Permission(request.clone()),
+    ));
+    assert!(matches!(page.take_device(), Some(Question::Permission(q)) if q == request));
+    assert!(page.prompt.is_none() && page.permission_revision.is_none());
+    assert!(page.take_device().is_none());
+    page.prompt = Some((Ticket(2), Instant::now(), Question::Unresponsive));
+    assert!(page.take_device().is_none() && page.prompt.is_some());
+    assert!(owner.close().await);
 }

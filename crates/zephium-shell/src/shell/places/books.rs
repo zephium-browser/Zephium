@@ -453,6 +453,12 @@ impl Shell {
             });
         }));
     }
+    /// The note the person sees, by its number and title.
+    pub(in crate::shell) fn note_in_sight(&self) -> Option<(ResourceId, String)> {
+        let books = &self.places.books;
+        let doc = books.doc.as_ref().filter(|_| self.in_sight(Panel::Notes))?;
+        Some((books.current_note()?, doc.summary.title.clone()))
+    }
     pub(crate) fn canvas_note_changed(
         &mut self,
         id: ResourceId,

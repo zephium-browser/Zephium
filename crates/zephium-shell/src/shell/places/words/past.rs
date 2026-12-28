@@ -3,11 +3,7 @@
 use super::*;
 
 /// The words without those that name days, and the first and last of the days.
-pub(in crate::shell) fn past(
-    text: &str,
-    today: Date,
-    week_start: u8,
-) -> Option<(String, Date, Date)> {
+pub(crate) fn past(text: &str, today: Date, week_start: u8) -> Option<(String, Date, Date)> {
     let said: Vec<&str> = text.split_whitespace().take(24).collect();
     let words: Vec<String> = said
         .iter()

@@ -442,7 +442,7 @@ impl MainThread {
         if active && !self.core.active_for_extensions() {
             self.reset_extension_focus();
         }
-        self.core.active(active || self.held);
+        self.core.active(!self.sealed && (active || self.held));
         self.extension_front();
     }
 
@@ -821,6 +821,10 @@ impl MainThread {
 
     pub fn seal_pages(&mut self) {
         self.sealed = true;
+        self.core.active(false);
+        for id in self.pages.keys() {
+            self.core.withdraw_device(*id);
+        }
     }
 
     pub fn edited_pdfs(&self) -> Vec<(CardId, u64)> {
@@ -1644,7 +1648,8 @@ impl Window {
         else {
             return false;
         };
-        if !self.owns(main, prompt.card)
+        if main.sealed
+            || !self.owns(main, prompt.card)
             || !self
                 .queue
                 .prompts

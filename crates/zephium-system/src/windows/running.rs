@@ -41,6 +41,31 @@ pub fn running() -> Vec<String> {
     ids
 }
 
+/// The app in front, and what its program calls itself.
+pub fn in_front() -> Option<(String, String)> {
+    let _com = Com::enter();
+    // SAFETY: only asks.
+    let front = unsafe { GetForegroundWindow() };
+    if front.is_invalid() {
+        return None;
+    }
+    let id = id(front)?;
+    let name = named(&id);
+    Some((id, name))
+}
+
+/// What this app is called.
+pub fn named(id: &str) -> String {
+    let known = KNOWN.lock().ok();
+    let known = known.as_ref().and_then(|known| known.as_ref());
+    known
+        .and_then(|known| known.names.get(id).cloned())
+        .unwrap_or_else(|| {
+            let file = id.rsplit('\\').next().unwrap_or(id);
+            file.strip_suffix(".exe").unwrap_or(file).to_owned()
+        })
+}
+
 /// Brings an app's window to the front, if it has one. COM has to be there.
 pub(super) fn show(path: &str) -> bool {
     let id = match path.strip_prefix(APPS) {
@@ -148,6 +173,12 @@ fn shown(window: HWND) -> bool {
         );
         asked.is_err() || cloaked == 0
     }
+}
+
+/// The app this window belongs to.
+pub(super) fn app_of(window: HWND) -> Option<String> {
+    let _com = Com::enter();
+    id(window)
 }
 
 /// The id of the app a window is of, the same as [`crate::App::id`] has.

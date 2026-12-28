@@ -1115,12 +1115,42 @@ pub fn enforce_navigation_pending(view: &wry::WebView) -> bool {
 #[derive(Clone)]
 pub(crate) struct BrowserProcess {
     id: u32,
-    // Erasure and app shutdown may overlap. Both retain the same opened
-    // kernel object; neither reopens a numeric PID or owns a second process.
+    private_record: Option<zephium_core::webview2::BrowserProcessRecord>,
+    // Both the early close watch and the erasure worker can reach the same
+    // generation. Sharing discovered after the snapshot revokes both.
+    force_available: Arc<std::sync::atomic::AtomicBool>,
+    // Both erasure and shutdown retain this kernel object. A handle with
+    // terminate rights must match it while the original is still held.
     handle: Arc<OwnedHandle>,
 }
 
 impl BrowserProcess {
+    pub(crate) fn record_private(
+        &mut self,
+        runtime: &zephium_core::webview2::RuntimeGeneration,
+    ) -> std::io::Result<()> {
+        if !self.is_running() || !leftover_processes::own_browser(&self.handle) {
+            return Err(std::io::Error::other("unconfirmed private browser owner"));
+        }
+        let record = zephium_core::webview2::BrowserProcessRecord {
+            id: self.id,
+            created: leftover_processes::created(&self.handle)
+                .ok_or_else(|| std::io::Error::other("missing browser creation time"))?,
+        };
+        runtime.record_browser_process(record)?;
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        crate::erasure_check::recorded(record.id);
+        self.private_record = Some(record);
+        self.force_available
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+
+    pub(crate) fn revoke_force(&self) {
+        self.force_available
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+
     pub(crate) fn id(&self) -> u32 {
         self.id
     }
@@ -1136,7 +1166,10 @@ impl BrowserProcess {
 
     fn wait_for_exit(&self, deadline: std::time::Instant) -> bool {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        let millis = remaining.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+        let millis = remaining
+            .as_nanos()
+            .div_ceil(1_000_000)
+            .min(u128::from(u32::MAX - 1)) as u32;
         self.wait_ms(millis)
     }
 
@@ -1146,6 +1179,23 @@ impl BrowserProcess {
         // value remain fail-closed; in particular they must not be collapsed
         // into "not running" at a deletion boundary.
         wait_result_proves_exit(unsafe { WaitForSingleObject(raw, millis) })
+    }
+
+    pub(crate) fn private_children_gone(&self) -> bool {
+        self.private_record.is_none() || leftover_processes::children_gone(self.id, &self.handle)
+    }
+
+    // A group exit event can race the last forced child. Do not treat
+    // the browser's own signal as permission to erase underneath it.
+    fn wait_for_children(&self, deadline: std::time::Instant) -> bool {
+        while !leftover_processes::children_gone(self.id, &self.handle) {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            std::thread::sleep(left.min(std::time::Duration::from_millis(10)));
+        }
+        true
     }
 
     /// Only for a terminal drain. A signalled browser alone says nothing
@@ -1195,6 +1245,8 @@ fn open_browser_process(id: u32) -> windows_core::Result<BrowserProcess> {
     let handle = unsafe { OwnedHandle::from_raw_handle(raw.0) };
     Ok(BrowserProcess {
         id,
+        private_record: None,
+        force_available: Default::default(),
         handle: Arc::new(handle),
     })
 }
@@ -1404,6 +1456,7 @@ struct SharedBrowserProcessExitProof {
 struct BrowserProcessExitProofData {
     state: BrowserProcessExitProofState,
     failed: bool,
+    forced: bool,
     // Independent terminal evidence must never synthesize an environment
     // callback or authorize ordinary profile recovery.
     drained_cleanly: Option<bool>,
@@ -1527,15 +1580,17 @@ impl BrowserProcessExitProof {
             .data
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        data.state == BrowserProcessExitProofState::Exited && !data.failed
+        data.state == BrowserProcessExitProofState::Exited && !data.failed && !data.forced
     }
 
     fn drain_result(&self) -> Option<bool> {
         let data = self.shared.data.lock().unwrap_or_else(|p| p.into_inner());
         match data.state {
             BrowserProcessExitProofState::Invalid => None,
-            BrowserProcessExitProofState::Exited => Some(!data.failed),
-            BrowserProcessExitProofState::Pending => data.drained_cleanly,
+            BrowserProcessExitProofState::Exited => Some(!data.failed && !data.forced),
+            BrowserProcessExitProofState::Pending => {
+                data.drained_cleanly.map(|clean| clean && !data.forced)
+            }
         }
     }
 
@@ -1645,6 +1700,7 @@ pub(crate) fn install_browser_process_exit_observer(
             data: std::sync::Mutex::new(BrowserProcessExitProofData {
                 state: BrowserProcessExitProofState::Pending,
                 failed: false,
+                forced: false,
                 drained_cleanly: None,
                 exit_action: None,
             }),
@@ -1653,6 +1709,11 @@ pub(crate) fn install_browser_process_exit_observer(
     };
     let callback_proof = proof.clone();
     let handler = BrowserProcessExitedEventHandler::create(Box::new(move |_, args| {
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if crate::erasure_check::omit_event(expected_process_id) {
+            println!("PASS private exit event withheld");
+            return Ok(());
+        }
         let event = args
             .and_then(|args| {
                 let mut process_id = 0_u32;
@@ -2062,8 +2123,42 @@ fn spawn_erasure(
         .name("zephium-webview2-erasure".into())
         .spawn(move || {
             if let Some(obligation) = obligation {
-                let deadline = std::time::Instant::now() + crate::erasure::ERASURE_TIMEOUT;
-                if !obligation.wait_for_group(deadline) {
+                let mut ending = None;
+                let proven = wait_for_erasure(
+                    completion.deadline,
+                    completion.private_window,
+                    |deadline| {
+                        obligation.wait_for_group(deadline)
+                            && obligation.process.wait_for_exit(deadline)
+                            && (!completion.private_window
+                                || obligation.process.wait_for_children(deadline))
+                            && obligation.exit_proof.drain_result().is_some()
+                    },
+                    || {
+                        // A request result never replaces the second proof wait.
+                        ending = obligation.force_private_group(completion.deadline);
+                    },
+                );
+                drop(ending);
+                // The watchdog owns a private timeout. A signal received
+                // afterwards cannot revive deletion or start another force.
+                if completion.private_window && std::time::Instant::now() >= completion.deadline {
+                    return;
+                }
+                #[cfg(all(debug_assertions, feature = "check-app"))]
+                if proven
+                    && completion.private_window
+                    && crate::erasure_check::recorded_browser(obligation.process.id())
+                {
+                    if obligation.exit_proof.snapshot() == BrowserProcessExitProofState::Pending {
+                        println!("PASS private drain without event");
+                    }
+                    println!("PASS private exit proven");
+                }
+                if !proven {
+                    if obligation.exit_proof.snapshot() != BrowserProcessExitProofState::Pending {
+                        return;
+                    }
                     // A late event can still settle the original attempt.
                     // Don't park a thread or retain a cycle through the proof.
                     let BrowserProcessShutdownObligation {
@@ -2081,11 +2176,6 @@ fn spawn_erasure(
                     }));
                     return;
                 }
-                if !obligation.process.wait_for_exit(deadline)
-                    || obligation.exit_proof.drain_result().is_none()
-                {
-                    return;
-                }
             }
 
             let outcome = if crate::erasure::remove_profile_directories_verified(&roots, profile) {
@@ -2097,7 +2187,7 @@ fn spawn_erasure(
         });
     if let Err(error) = spawned {
         eprintln!("privacy: could not start WebView2 erasure worker: {error}");
-        spawn_failure.finish(zephium_core::ports::engine::ProfileDataErasureOutcome::Failed);
+        spawn_failure.refuse_unproven();
     }
 }
 
@@ -2161,12 +2251,71 @@ pub(crate) fn erase_profile_data(
     }
 }
 
+fn wait_for_erasure(
+    deadline: std::time::Instant,
+    private_window: bool,
+    mut proven_by: impl FnMut(std::time::Instant) -> bool,
+    force: impl FnOnce(),
+) -> bool {
+    use crate::erasure::ERASURE_TIMEOUT;
+    if private_window {
+        if proven_by(deadline - ERASURE_TIMEOUT / 2) {
+            return true;
+        }
+        force();
+    }
+    proven_by(deadline)
+}
+
 pub(crate) struct BrowserProcessShutdownObligation {
     process: BrowserProcess,
     exit_proof: BrowserProcessExitProof,
 }
 
 impl BrowserProcessShutdownObligation {
+    pub(crate) fn force_private_group(
+        &self,
+        deadline: std::time::Instant,
+    ) -> Option<Vec<OwnedHandle>> {
+        let record = self.process.private_record?;
+        if std::time::Instant::now() >= deadline
+            || record.id != self.process.id
+            || self.exit_proof.snapshot() == BrowserProcessExitProofState::Invalid
+            || leftover_processes::created(&self.process.handle) != Some(record.created)
+            || self.process.drained_without_event().is_some()
+            || !self
+                .process
+                .force_available
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return None;
+        }
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        crate::erasure_check::step("force attempted");
+        // TerminateProcess requests exit. Only the subsequent group and
+        // retained-handle checks authorize deletion, even on success.
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if crate::erasure_check::suspend()
+            && crate::erasure_check::fault() != Some(crate::erasure_check::Fault::Hang)
+        {
+            println!("PASS private end refused");
+            return None;
+        }
+        WindowsLeftoverProcesses::request_group_end(record, deadline, || {
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            if crate::erasure_check::fault().is_some() {
+                println!("PASS private force attempted");
+            }
+            let mut data = self
+                .exit_proof
+                .shared
+                .data
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            data.forced = true;
+        })
+    }
+
     pub(crate) fn new(
         process: BrowserProcess,
         exit_proof: BrowserProcessExitProof,
@@ -2724,12 +2873,92 @@ mod process_exit_tests {
                 data: std::sync::Mutex::new(BrowserProcessExitProofData {
                     state: BrowserProcessExitProofState::Pending,
                     failed: false,
+                    forced: false,
                     drained_cleanly: None,
                     exit_action: None,
                 }),
                 ready: std::sync::Condvar::new(),
             }),
         }
+    }
+
+    #[test]
+    fn private_force_is_between_two_proof_waits_and_never_proof_itself() {
+        use std::cell::Cell;
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(8);
+        for (private, initial, ended) in [
+            (true, true, false),
+            (true, false, true),
+            (true, false, false),
+            (false, false, false),
+        ] {
+            let forced = Cell::new(false);
+            let proven = wait_for_erasure(
+                deadline,
+                private,
+                |deadline| {
+                    if private {
+                        assert_eq!(
+                            deadline - start,
+                            Duration::from_secs(if forced.get() { 8 } else { 4 })
+                        );
+                    }
+                    initial || forced.get() && ended
+                },
+                || assert!(!forced.replace(true)),
+            );
+            assert_eq!(forced.get(), private && !initial);
+            assert_eq!(proven, initial || ended);
+        }
+    }
+
+    #[test]
+    fn forced_drain_is_unclean_even_if_a_normal_event_arrives_late() {
+        let proof = proof(41);
+        {
+            let mut data = proof.shared.data.lock().unwrap();
+            data.forced = true;
+            data.drained_cleanly = Some(true);
+        }
+        assert_eq!(proof.drain_result(), Some(false));
+        proof.record(BrowserProcessExitEvent::Exited {
+            expected_process_id: 41,
+            generation: proof.generation(),
+            observed_process_id: 41,
+            failed: false,
+        });
+        assert_eq!(proof.drain_result(), Some(false));
+        assert!(!proof.exited_cleanly());
+    }
+
+    #[test]
+    fn a_matching_exit_event_cannot_release_an_unsignalled_browser() {
+        let id = std::process::id();
+        let process = open_browser_process(id).unwrap();
+        let proof = proof(id);
+        proof.record(BrowserProcessExitEvent::Exited {
+            expected_process_id: id,
+            generation: proof.generation(),
+            observed_process_id: id,
+            failed: false,
+        });
+        let obligation = BrowserProcessShutdownObligation::new(process, proof).unwrap();
+        assert_eq!(
+            wait_for_browser_process_shutdown(vec![obligation], std::time::Duration::ZERO, || {}),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn a_live_normal_browser_has_no_force_authority_even_with_a_matching_proof() {
+        let id = std::process::id();
+        let process = open_browser_process(id).unwrap();
+        let watch = BrowserProcessShutdownObligation::new(process, proof(id)).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        assert!(watch.force_private_group(deadline).is_none());
+        assert!(watch.process.is_running());
     }
 
     #[test]

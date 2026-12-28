@@ -786,6 +786,12 @@ pub const REGISTRY: &[CommandSpec] = &[
         Group::Global,
     ),
     command(
+        "launcher.clipboard",
+        "Open the clipboard history",
+        Keys::NONE,
+        Group::Global,
+    ),
+    command(
         "capture.task",
         "Capture a task from anywhere",
         Keys::NONE,
@@ -906,10 +912,12 @@ pub fn validate_binding(
     validate_binding_on(resolved, id, accelerator, Platform::CURRENT)
 }
 
-/// The command that is heard over every app, and the key suggested for it.
+/// The first command that is heard over every app, and the key suggested for it.
 /// Nothing of the app has the key by itself.
 pub const LAUNCHER: &str = "launcher.toggle";
 pub const LAUNCHER_KEYS: &str = "Alt+Space";
+/// The same launcher, with what was copied in it.
+pub const CLIPBOARD: &str = "launcher.clipboard";
 
 /// Whether this command can have these keys. Alt with Space writes a space
 /// nobody means to write, so it is free for the one command that is heard

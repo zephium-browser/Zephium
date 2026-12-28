@@ -460,6 +460,7 @@ fn validate_ephemeral_data_store(store: &WebsiteDataStore) -> Result<(), &'stati
 #[derive(Clone)]
 struct ProfileErasure {
     profile: zephium_core::ids::ProfileId,
+    packages: std::path::PathBuf,
     completion: Arc<crate::erasure::Completion>,
     attempt: Arc<AtomicBool>,
 }
@@ -467,18 +468,30 @@ struct ProfileErasure {
 impl ProfileErasure {
     fn new(
         profile: zephium_core::ids::ProfileId,
+        packages: std::path::PathBuf,
         completion: Arc<crate::erasure::Completion>,
     ) -> Self {
         Self {
             profile,
+            packages,
             attempt: completion.attempt_flag(),
             completion,
         }
     }
 
     fn finish(&self, outcome: zephium_core::ports::engine::ProfileDataErasureOutcome) {
+        use zephium_core::ports::engine::ProfileDataErasureOutcome;
+        if outcome == ProfileDataErasureOutcome::Verified
+            && !matches!(
+                std::fs::symlink_metadata(&self.packages),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            )
+        {
+            self.completion.finish(ProfileDataErasureOutcome::Failed);
+            return;
+        }
         self.completion.finish(outcome);
-        if outcome == zephium_core::ports::engine::ProfileDataErasureOutcome::Verified {
+        if outcome == ProfileDataErasureOutcome::Verified {
             // `finish` first marks this exact attempt inactive. The host then
             // generation-checks the Arc before releasing its last strong
             // store handle, so a late callback cannot erase a retry's proof.
@@ -565,9 +578,10 @@ fn apply_ephemeral_cohort_progress(progress: EphemeralCohortProgress, erasure: P
 pub(crate) fn erase_profile_data(
     profile: zephium_core::ids::ProfileId,
     mut ephemeral_stores: Vec<WebsiteDataStore>,
+    packages: std::path::PathBuf,
     completion: Arc<crate::erasure::Completion>,
 ) {
-    let erasure = ProfileErasure::new(profile, completion);
+    let erasure = ProfileErasure::new(profile, packages, completion);
     let mut seen = std::collections::HashSet::new();
     ephemeral_stores.retain(|store| seen.insert(Retained::as_ptr(store) as usize));
     if ephemeral_stores.is_empty() {
@@ -634,6 +648,11 @@ fn clear_and_verify_ephemeral_store(
 }
 
 fn erase_named_profile_data(erasure: ProfileErasure) {
+    // Private windows own only the anonymous stores just verified above.
+    if erasure.completion.private_window {
+        erasure.finish(zephium_core::ports::engine::ProfileDataErasureOutcome::Verified);
+        return;
+    }
     if initialize_data_store_enumeration().is_err() {
         erasure.finish(zephium_core::ports::engine::ProfileDataErasureOutcome::Failed);
         return;
@@ -782,7 +801,11 @@ mod tests {
         );
         apply_ephemeral_cohort_progress(
             progress,
-            ProfileErasure::new(zephium_core::ids::ProfileId::from(7), completion),
+            ProfileErasure::new(
+                zephium_core::ids::ProfileId::from(7),
+                std::path::PathBuf::new(),
+                completion,
+            ),
         );
 
         assert_eq!(

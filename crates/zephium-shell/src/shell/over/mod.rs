@@ -81,6 +81,18 @@ impl Shell {
         (page, focus)
     }
 
+    /// The address and the title of the page in front.
+    pub fn over_page_in_front(&self) -> Option<(String, String)> {
+        let id = self.open_page_id()?;
+        let title = self.page_state(id).map(|page| page.title.clone());
+        Some((self.page_address(id)?, title.unwrap_or_default()))
+    }
+
+    /// The note the person has open.
+    pub fn over_note(&self) -> Option<(zephium_core::product::ResourceId, String)> {
+        self.note_in_sight()
+    }
+
     /// Starts a round as long as the person's usual one, holds it or ends it.
     pub fn over_focus(&mut self, round: Round, cx: &mut Context<Self>) {
         match round {
@@ -155,6 +167,7 @@ impl Shell {
                 // Those are the computer's, the launcher's own or need no
                 // window.
                 What::App(_)
+                | What::Copied(_)
                 | What::File(_)
                 | What::Answer(_)
                 | What::Turn(..)

@@ -3,6 +3,7 @@
 //! `zephium-system`, and what is Zephium's own is done by its owners, or by a
 //! window where only a window can.
 
+mod copied;
 mod draw;
 mod find;
 mod first;
@@ -13,6 +14,7 @@ mod key;
 mod panel;
 #[cfg(test)]
 mod pictures;
+mod piece;
 #[cfg(test)]
 mod tests;
 mod with;
@@ -43,9 +45,16 @@ use commands::{Change, Here};
 pub use crate::shell::over::{
     commands, due as due_today, reader, task as task_of, today, waiting, wear,
 };
-pub use key::install;
-pub(crate) use key::{again, bind, refused};
+pub(crate) use key::{again, bind, stands};
+pub use key::{install, Stands};
+#[cfg(test)]
+pub(crate) use key::{pretend, show};
 pub use panel::Panel;
+#[cfg(test)]
+pub(crate) use pictures::made_clips;
+pub(crate) use piece::said_days;
+#[cfg(test)]
+pub(crate) use tests::made_panel;
 
 /// How long it says that something was done.
 const SAID: std::time::Duration = std::time::Duration::from_millis(900);
@@ -55,6 +64,9 @@ const FILES: usize = 40;
 /// What the launcher has around it: the person's own things, and what does
 /// with them as it is asked.
 pub trait Around {
+    fn private(&self) -> bool {
+        false
+    }
     fn mind(&self) -> Arc<Mind>;
     /// Reads the person's things again. What was known serves until then.
     fn refresh(&self, cx: &App);
@@ -122,6 +134,33 @@ pub enum Deed {
     See(SharedString),
 }
 
+impl Deed {
+    pub fn allowed_in_private(&self) -> bool {
+        matches!(
+            self,
+            Self::Behind(_)
+                | Self::Go(
+                    What::Page(_)
+                        | What::Site(_)
+                        | What::Search { .. }
+                        | What::Card(..)
+                        | What::Workspace(_)
+                        | What::Command(_)
+                )
+                | Self::With(_, Doing::Beside | Doing::Close | Doing::Place)
+        )
+    }
+}
+
+#[test]
+fn private_links_stay_available_without_sending_or_saving_words() {
+    let link = "https://example.org".to_owned();
+    assert!(Deed::Go(What::Page(link.clone())).allowed_in_private());
+    assert!(Deed::Behind(link.clone()).allowed_in_private());
+    assert!(!Deed::Ask(link.clone()).allowed_in_private());
+    assert!(!Deed::Note(link).allowed_in_private());
+}
+
 /// The computer's own things, kept from one time the launcher is open to the
 /// next. A run for trying things out brings its own.
 pub struct Computer {
@@ -187,6 +226,8 @@ enum At {
     Nowhere,
     /// An answer to what waits.
     Answer(usize),
+    /// What was just copied, and then what is likely done with it.
+    Just(usize),
     Tile(usize),
     Place(usize),
     /// A task that is due.
@@ -232,6 +273,9 @@ pub struct Launcher {
     here: Here,
     /// What the list is about, when it is about one thing.
     with: Option<with::With>,
+    copied: copied::Copied,
+    /// The person is asked whether Zephium may paste for them.
+    pastes: Option<copied::Pastes>,
     /// The part of history that was just cleared, by its command.
     cleared: Option<&'static str>,
     files: Named,
@@ -294,6 +338,8 @@ impl Launcher {
             running: Vec::new(),
             commands: Arc::default(),
             with: None,
+            copied: copied::Copied::default(),
+            pastes: None,
             cleared: None,
             files: Named::default(),
             folders: HashSet::new(),
@@ -320,6 +366,7 @@ impl Launcher {
         self.files = Named::default();
         self.around.refresh(cx);
         self.look_around(cx);
+        self.read_copied(cx);
         self.offer(cx);
         self.read_apps(cx);
         cx.notify();
@@ -352,6 +399,8 @@ impl Launcher {
     fn answer(&mut self, cx: &mut Context<Self>) {
         if self.with.is_some() {
             self.choices();
+        } else if self.copied.level.is_some() {
+            self.pieces();
         } else if self.typed.trim().is_empty() {
             self.files = Named::default();
             self.offer(cx);
@@ -364,7 +413,7 @@ impl Launcher {
     /// The person's things were read again. What is on screen stays as it is
     /// under their finger; the next letter finds the new ones.
     pub fn news(&mut self, cx: &mut Context<Self>) {
-        if !self.knew && self.with.is_none() {
+        if !self.knew && self.with.is_none() && self.copied.level.is_none() {
             self.answer(cx);
         }
     }
@@ -483,14 +532,20 @@ impl Launcher {
 
     /// Nothing is left of it but what was said, and it goes in a moment.
     fn is_done(&self) -> bool {
-        self.typed.is_empty() && self.doing.is_some() && self.said.is_some()
+        self.typed.is_empty()
+            && self.doing.is_some()
+            && self.said.as_ref().is_some_and(|said| said.0)
     }
 
     /// How many due tasks there is room for below the rest.
     fn dues_shown(&self) -> usize {
-        self.due
-            .len()
-            .min(if self.waits.is_empty() { 3 } else { 1 })
+        let most = match (self.waits.is_empty(), self.copied.just.is_none()) {
+            (true, true) => 3,
+            (true, false) => 2,
+            (false, true) => 1,
+            (false, false) => 0,
+        };
+        self.due.len().min(most)
     }
 
     fn many(&self) -> usize {
@@ -504,7 +559,7 @@ impl Launcher {
             At::Tile(i) => self.tiles.get(i),
             At::Place(i) => self.places.get(i),
             At::Due(i) => self.due.get(i),
-            At::Answer(_) | At::Nowhere => None,
+            At::Answer(_) | At::Just(_) | At::Nowhere => None,
         }
     }
 
@@ -522,8 +577,10 @@ impl Launcher {
     }
 
     fn pick(&mut self, found: Found, window: &mut Window, cx: &mut Context<Self>) {
-        if let What::Do(doing) = found.what {
-            return self.does(doing, window, cx);
+        match found.what {
+            What::Do(doing) => return self.does(doing, window, cx),
+            What::Copied(id) => return self.paste(id, false, window, cx),
+            _ => {}
         }
         // A search says that nothing these words led to was meant.
         let key = match &found.what {
@@ -552,7 +609,7 @@ impl Launcher {
             // Not worked out yet.
             What::Answer(quick) if quick.copy.is_empty() => return,
             What::Answer(quick) => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(quick.copy));
+                copy(quick.copy, cx);
             }
             What::Command(id) => return self.turn(id, None, window, cx),
             What::Turn(id, want) => return self.turn(id, Some(want), window, cx),
@@ -565,6 +622,11 @@ impl Launcher {
     /// The launcher closes with it, or says for a moment that it was done.
     fn deed(&mut self, deed: Deed, window: &mut Window, cx: &mut Context<Self>) {
         if self.doing.is_some() {
+            return;
+        }
+        if self.around.private() && !deed.allowed_in_private() {
+            self.said = Some((false, "This action needs a regular window.".into()));
+            cx.notify();
             return;
         }
         let (done, failed) = said(&deed);
@@ -622,9 +684,18 @@ impl Launcher {
     }
 }
 
+/// Puts words on the clipboard, and with what was copied before.
+fn copy(words: String, cx: &mut App) {
+    match crate::clips::Clips::of(cx) {
+        Some(clips) => clips.copy(words, cx).detach(),
+        None => cx.write_to_clipboard(gpui::ClipboardItem::new_string(words)),
+    }
+}
+
 /// What is said once it was done, and when it couldn't be.
 fn said(deed: &Deed) -> (SharedString, &'static str) {
     match deed {
+        Deed::Go(_) => ("Opened".into(), "The window is closed."),
         Deed::Note(_) => ("Note added".into(), "The note couldn’t be kept"),
         Deed::Behind(_) => ("Opened for later".into(), "The page couldn’t be opened"),
         Deed::With(of, doing) => {

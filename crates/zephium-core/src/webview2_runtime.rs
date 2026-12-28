@@ -151,6 +151,32 @@ fn is_reparse(metadata: &fs::Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
+/// Keep the entire canonical path in place while removing its children.
+/// Open from the volume down without following redirects or sharing delete.
+pub fn pin_runtime_directory(path: &Path) -> io::Result<Vec<File>> {
+    let parts: Vec<_> = path.ancestors().collect();
+    if !path.is_absolute() || parts.len() > 128 {
+        return Err(io::Error::other("invalid runtime directory"));
+    }
+    parts
+        .into_iter()
+        .rev()
+        .map(|dir| {
+            let handle = OpenOptions::new()
+                // Attribute-only opens do not participate in sharing checks.
+                .access_mode(0x80 | 0x20) // FILE_READ_ATTRIBUTES | FILE_TRAVERSE
+                .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE
+                .custom_flags(0x0200_0000 | 0x0020_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+                .open(dir)?;
+            let metadata = handle.metadata()?;
+            if !metadata.is_dir() || is_reparse(&metadata) {
+                return Err(io::Error::other("redirected runtime directory"));
+            }
+            Ok(handle)
+        })
+        .collect()
+}
+
 fn direct_directory(path: &Path) -> io::Result<PathBuf> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() || is_reparse(&metadata) {
@@ -341,6 +367,11 @@ fn reclaim_generation_with_scan(
 ) -> io::Result<()> {
     let mut last_error = None;
     for _ in 0..8 {
+        let mut pins = match pin_runtime_directory(root) {
+            Ok(pins) => pins,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
         let canonical = match direct_directory(root) {
             Ok(canonical) if canonical == root => canonical,
             Ok(_) => {
@@ -358,9 +389,6 @@ fn reclaim_generation_with_scan(
                 "WebView2 generation lost its exact ownership marker before deletion",
             ));
         }
-        // Reject every known reparse point immediately before recursive
-        // deletion. Same-UID path replacement remains a documented residual
-        // until descriptor-relative Windows tree deletion is implemented.
         let mut measured = QuarantineUsage::default();
         // An exact-exit or prior-boot generation is already authorized for
         // removal. Its size must not make the cleanup path self-defeating;
@@ -378,9 +406,11 @@ fn reclaim_generation_with_scan(
             }
             Err(error) => return Err(error),
         }
-        match fs::remove_dir_all(&canonical) {
+        if marker_status(&canonical, kind, generation)? != MarkerStatus::Matches {
+            return Err(io::Error::other("runtime ownership changed during scan"));
+        }
+        match remove_generation(&canonical, &mut pins) {
             Ok(()) => return Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => last_error = Some(error),
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -389,24 +419,69 @@ fn reclaim_generation_with_scan(
         .unwrap_or_else(|| io::Error::other("WebView2 generation deletion did not complete")))
 }
 
+// Recursive deletion can encounter a locked file after deleting the marker
+// and process record. Keep both until every payload has been removed so the
+// next launch can still verify and retry the same generation.
+fn remove_generation(root: &Path, pins: &mut Vec<File>) -> io::Result<()> {
+    for (index, entry) in fs::read_dir(root)?.enumerate() {
+        if index >= MAX_SCANNED_ENTRIES {
+            return Err(io::Error::other("too many runtime entries"));
+        }
+        let entry = entry?;
+        if entry.file_name() == GENERATION_MARKER || entry.file_name() == PROCESS_RECORD {
+            continue;
+        }
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path)?;
+        if is_reparse(&metadata) || metadata.file_type().is_symlink() {
+            return Err(io::Error::other("runtime entry changed during removal"));
+        }
+        if metadata.is_dir() {
+            fs::remove_dir_all(path)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+    }
+    match fs::remove_file(root.join(PROCESS_RECORD)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    fs::remove_file(root.join(GENERATION_MARKER))?;
+    // Only the empty directory itself needs delete sharing. A late child
+    // must cause failure, never an uninspected second recursive delete.
+    pins.pop();
+    fs::remove_dir(root)
+}
+
 /// Reclaims what earlier runs left in this root and measures what must stay.
 /// A leftover that cannot be inspected or removed stays put and makes the
 /// root overdue; it never stops this launch, whose own generation is new.
 fn maintain_generations(
-    generations: &Path,
-    boot: &RegKey,
+    current: &Path,
     kind: RuntimeGenerationKind,
     leftovers: &dyn LeftoverProcesses,
-    report: &mut GenerationReport,
-) -> io::Result<()> {
+    deadline: Option<std::time::Instant>,
+) -> io::Result<GenerationReport> {
+    let generations = current
+        .parent()
+        .ok_or_else(|| io::Error::other("missing runtime root"))?;
+    let boot = open_boot_registry(kind)?;
+    let mut report = GenerationReport::default();
     let mut usage = QuarantineUsage::default();
     let mut top_level_entries = 0_usize;
     for entry in fs::read_dir(generations)? {
         let entry = entry?;
+        if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+            note_overdue(&mut report, "private cleanup did not finish");
+            break;
+        }
+        if entry.path() == current {
+            continue;
+        }
         top_level_entries = top_level_entries.saturating_add(1);
         if top_level_entries > MAX_TOTAL_GENERATIONS + 1 {
             note_overdue(
-                report,
+                &mut report,
                 "the runtime folder holds more entries than one launch inspects",
             );
             break;
@@ -422,34 +497,39 @@ fn maintain_generations(
             usage.bytes = usage.bytes.saturating_add(metadata.len());
             continue;
         }
-        if let Err(error) = maintain_generation(
+        if maintain_generation(
             &entry.path(),
             &name,
-            boot,
+            &boot,
             kind,
             leftovers,
             &mut usage,
-            report,
-        ) {
+            &mut report,
+        )
+        .is_err()
+        {
             note_overdue(
-                report,
-                &format!("a leftover WebView2 generation could not be cleared ({error})"),
+                &mut report,
+                "a leftover WebView2 generation could not be cleared",
             );
         }
     }
     if usage.generations >= MAX_TOTAL_GENERATIONS {
-        note_overdue(report, "128 leftover WebView2 generations are waiting");
+        note_overdue(&mut report, "128 leftover WebView2 generations are waiting");
     }
     if usage.same_boot_generations >= MAX_SAME_BOOT_GENERATIONS {
         note_overdue(
-            report,
+            &mut report,
             "32 WebView2 generations from runs that did not close cleanly are waiting",
         );
     }
     if usage.over_budget || usage.bytes > MAX_QUARANTINE_BYTES {
-        note_overdue(report, "leftover WebView2 data is over its 2 GiB budget");
+        note_overdue(
+            &mut report,
+            "leftover WebView2 data is over its 2 GiB budget",
+        );
     }
-    Ok(())
+    Ok(report)
 }
 
 fn maintain_generation(
@@ -581,6 +661,20 @@ fn reclaim_same_boot(
     leftovers: &dyn LeftoverProcesses,
     report: &mut GenerationReport,
 ) -> io::Result<Option<SameBootReclaim>> {
+    // The volatile namespace is shared by installations, unlike the lease.
+    // A copy must neither end the original browser nor forget its boot key.
+    let mut witnessed = false;
+    if kind == RuntimeGenerationKind::RawPrivate {
+        let key = boot.open_subkey_with_flags(generation, KEY_READ)?;
+        match key.get_value::<std::ffi::OsString, _>("directory") {
+            Ok(dir) if dir == path.as_os_str() => witnessed = true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            _ => {
+                keep_unchecked(report, generation, "private directory identity unconfirmed");
+                return Ok(None);
+            }
+        }
+    }
     let Ok(unrecorded) = is_unrecorded(boot, generation) else {
         keep_unchecked(
             report,
@@ -622,15 +716,30 @@ fn reclaim_same_boot(
                 .collect::<Vec<_>>();
             if running.is_empty() {
                 SameBootReclaim::AfterExit
-            } else if running.iter().all(|process| leftovers.terminate(*process)) {
-                SameBootReclaim::AfterTermination
             } else {
-                report.kept_running.push(generation.to_owned());
-                note_overdue(
-                    report,
-                    "a browser left by an earlier run could not be ended",
-                );
-                return Ok(None);
+                // A file alone must never nominate a live browser to end.
+                // Older runs without an independent witness wait for exit.
+                if kind == RuntimeGenerationKind::RawPrivate {
+                    let key = boot.open_subkey_with_flags(generation, KEY_READ)?;
+                    if !witnessed
+                        || !running.iter().all(|process| {
+                            key.get_value::<u64, _>(format!("browser-{}", process.id))
+                                .is_ok_and(|created| created == process.created)
+                        })
+                    {
+                        keep_unchecked(report, generation, "private browser identity unconfirmed");
+                        return Ok(None);
+                    }
+                }
+                if !running.iter().all(|process| leftovers.terminate(*process)) {
+                    report.kept_running.push(generation.to_owned());
+                    note_overdue(
+                        report,
+                        "a browser left by an earlier run could not be ended",
+                    );
+                    return Ok(None);
+                }
+                SameBootReclaim::AfterTermination
             }
         }
         _ if quiet && holds_only_bookkeeping(path)? => SameBootReclaim::Empty,
@@ -794,14 +903,52 @@ fn holds_only_bookkeeping(root: &Path) -> io::Result<bool> {
 }
 
 impl RuntimeGeneration {
-    /// Clears what earlier runs left behind, then creates this run's
-    /// generation. `leftovers` checks the browser processes those runs
-    /// recorded; see [`GenerationReport`] for what happened to each.
+    /// Clear earlier runs under the same lease as this run.
     pub fn prepare(
         configured_root: &Path,
         kind: RuntimeGenerationKind,
         leftovers: &dyn LeftoverProcesses,
     ) -> io::Result<Self> {
+        let mut run = Self::create(configured_root, kind)?;
+        run.report = maintain_generations(&run.root, kind, leftovers, None)?;
+        Ok(run)
+    }
+
+    /// A slow filesystem must not hold up the first window. Even after
+    /// timeout the worker owns a duplicate lease and skips this run entirely.
+    pub fn prepare_private(
+        configured_root: &Path,
+        leftovers: impl LeftoverProcesses + Send + 'static,
+        bound: std::time::Duration,
+    ) -> io::Result<Self> {
+        let kind = RuntimeGenerationKind::RawPrivate;
+        let mut run = Self::create(configured_root, kind)?;
+        let lease = run
+            .lease
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .ok_or_else(|| io::Error::other("missing runtime lease"))?
+            .try_clone()?;
+        let root = run.root.clone();
+        let deadline = std::time::Instant::now() + bound;
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = std::thread::Builder::new().spawn(move || {
+            let result = maintain_generations(&root, kind, &leftovers, Some(deadline));
+            drop(lease);
+            let _ = send.send(result);
+        });
+        if worker.is_ok()
+            && let Ok(Ok(report)) = receive.recv_timeout(bound)
+        {
+            run.report = report;
+        } else {
+            note_overdue(&mut run.report, "private cleanup did not finish");
+        }
+        Ok(run)
+    }
+
+    fn create(configured_root: &Path, kind: RuntimeGenerationKind) -> io::Result<Self> {
         fs::create_dir_all(configured_root)?;
         let generations = direct_directory(configured_root)?;
         let operation = match kind {
@@ -828,12 +975,13 @@ impl RuntimeGeneration {
         // Absence from this root does not prove another root's generation dead.
         // Only an exact cleanup ticket or this run's own process proof removes
         // a marker; otherwise Windows retires the volatile registry at reboot.
-        let mut report = GenerationReport::default();
-        maintain_generations(&generations, &boot, kind, leftovers, &mut report)?;
-
         let generation = ProfileId::generate().to_string();
         mark_current_boot(&boot, &generation)?;
         let root = generations.join(&generation);
+        if kind == RuntimeGenerationKind::RawPrivate {
+            boot.open_subkey_with_flags(&generation, KEY_SET_VALUE)?
+                .set_value("directory", &root.as_os_str())?;
+        }
         fs::create_dir(&root)?;
         let root = direct_directory(&root)?;
         if root.parent() != Some(generations.as_path()) {
@@ -847,7 +995,7 @@ impl RuntimeGeneration {
             root,
             generation,
             kind,
-            report,
+            report: GenerationReport::default(),
             lease: Arc::new(Mutex::new(Some(lease))),
         })
     }
@@ -897,6 +1045,11 @@ impl RuntimeGeneration {
                     io::ErrorKind::InvalidData,
                     "a WebView2 browser started that this generation did not expect",
                 ));
+            }
+            if self.kind == RuntimeGenerationKind::RawPrivate {
+                open_boot_registry(self.kind)?
+                    .open_subkey_with_flags(&self.generation, KEY_SET_VALUE)?
+                    .set_value(format!("browser-{}", process.id), &process.created)?;
             }
             Ok(Some(format!(
                 "{} {}\nresolved\n",
@@ -1105,6 +1258,60 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_payload_preserves_same_boot_cleanup_authority() {
+        let temp = tempfile::tempdir().unwrap();
+        let left = unclean_run(
+            temp.path(),
+            RuntimeGenerationKind::RawPrivate,
+            Some(BROWSER),
+        );
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(left.root().join("private-data"))
+            .unwrap();
+        let launch = || {
+            RuntimeGeneration::prepare_private(
+                temp.path(),
+                NoLeftovers,
+                std::time::Duration::from_secs(2),
+            )
+            .unwrap()
+        };
+        let first = launch();
+        assert!(first.report().overdue.is_some());
+        assert!(left.root().join("private-data").exists());
+        first.cleanup_ticket().cleanup_after_proven_exit().unwrap();
+        drop(held);
+        let next = launch();
+        assert!(next.report().overdue.is_none());
+        assert!(!left.root().exists());
+        next.cleanup_ticket().cleanup_after_proven_exit().unwrap();
+    }
+
+    #[test]
+    fn refused_private_cleanup_is_reported_then_retried_in_a_fresh_generation() {
+        let temp = tempfile::tempdir().unwrap();
+        let left = unclean_run(
+            temp.path(),
+            RuntimeGenerationKind::RawPrivate,
+            Some(BROWSER),
+        );
+        let bound = std::time::Duration::from_secs(2);
+        let first =
+            RuntimeGeneration::prepare_private(temp.path(), Running::new(&[BROWSER], false), bound)
+                .unwrap();
+        assert!(first.report().overdue.is_some());
+        assert_ne!(first.root(), left.root());
+        assert!(left.root().join("private-data").exists());
+        first.cleanup_ticket().cleanup_after_proven_exit().unwrap();
+        let second = RuntimeGeneration::prepare_private(temp.path(), NoLeftovers, bound).unwrap();
+        assert!(second.report().overdue.is_none());
+        assert!(!left.root().exists());
+        second.cleanup_ticket().cleanup_after_proven_exit().unwrap();
+    }
+
+    #[test]
     fn a_reused_process_id_does_not_keep_a_generation() {
         let temp = tempfile::tempdir().unwrap();
         let kind = RuntimeGenerationKind::RawPrivate;
@@ -1121,6 +1328,70 @@ mod tests {
             next.report().reclaimed_after_exit,
             std::slice::from_ref(&left.generation)
         );
+        next.cleanup_ticket().cleanup_after_proven_exit().unwrap();
+    }
+
+    #[test]
+    fn copied_private_generation_has_no_authority_in_another_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let kind = RuntimeGenerationKind::RawPrivate;
+        let left = unclean_run(&temp.path().join("first"), kind, Some(BROWSER));
+        let other = temp.path().join("other");
+        let copy = other.join(&left.generation);
+        fs::create_dir_all(&copy).unwrap();
+        for name in [GENERATION_MARKER, PROCESS_RECORD] {
+            fs::copy(left.root().join(name), copy.join(name)).unwrap();
+        }
+        let running = Running::new(&[BROWSER], true);
+        for processes in [&running as &dyn LeftoverProcesses, &NoLeftovers] {
+            let next = RuntimeGeneration::prepare(&other, kind, processes).unwrap();
+            assert!(next.report().overdue.is_some() && copy.exists());
+            assert!(running.ended.borrow().is_empty() && boot_knows(kind, &left.generation));
+            next.cleanup_ticket().cleanup_after_proven_exit().unwrap();
+        }
+        left.cleanup_after_proven_exit().unwrap();
+    }
+
+    #[test]
+    fn marker_changed_during_a_successful_scan_preserves_payload() {
+        let temp = tempfile::tempdir().unwrap();
+        let kind = RuntimeGenerationKind::RawPrivate;
+        let left = unclean_run(temp.path(), kind, Some(BROWSER));
+        assert!(
+            reclaim_generation_with_scan(left.root(), kind, &left.generation, |root, _| fs::write(
+                root.join(GENERATION_MARKER),
+                b"changed"
+            ))
+            .is_err()
+        );
+        assert!(left.root().join("private-data").exists());
+        fs::write(
+            left.root().join(GENERATION_MARKER),
+            marker_bytes(kind, &left.generation),
+        )
+        .unwrap();
+        left.cleanup_after_proven_exit().unwrap();
+    }
+
+    #[test]
+    fn a_rewritten_private_record_cannot_target_another_live_browser() {
+        let temp = tempfile::tempdir().unwrap();
+        let kind = RuntimeGenerationKind::RawPrivate;
+        let left = unclean_run(temp.path(), kind, Some(BROWSER));
+        let other = BrowserProcessRecord {
+            created: BROWSER.created + 1,
+            ..BROWSER
+        };
+        fs::write(
+            left.root().join(PROCESS_RECORD),
+            format!("pending\n{} {}\nresolved\n", other.id, other.created),
+        )
+        .unwrap();
+        let running = Running::new(&[other], true);
+        let next = RuntimeGeneration::prepare(temp.path(), kind, &running).unwrap();
+        assert!(running.ended.borrow().is_empty());
+        assert!(left.root().exists() && next.report().overdue.is_some());
+        left.cleanup_after_proven_exit().unwrap();
         next.cleanup_ticket().cleanup_after_proven_exit().unwrap();
     }
 

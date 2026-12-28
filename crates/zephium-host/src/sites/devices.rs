@@ -21,9 +21,37 @@ fn transfer(
     Ok(())
 }
 
+// The owner runs on a blocking worker. Closing it must release a pending
+// native reply too, including a reply racing the stop.
+fn device_reply<T: Send + 'static>(
+    stopping: &watch::Receiver<bool>,
+    send: impl FnOnce(Box<dyn FnOnce(T) + Send>),
+) -> Result<T> {
+    let mut stop = stopping.clone();
+    if *stop.borrow() || stop.has_changed().is_err() {
+        return Err(STALE);
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    send(Box::new(move |value| {
+        let _ = tx.send(value);
+    }));
+    tokio::runtime::Handle::current().block_on(async {
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|v| *v) => Err(STALE),
+            result = tokio::time::timeout(std::time::Duration::from_secs(8), rx) =>
+                result.map_err(|_| READ)?.map_err(|_| READ),
+        }
+    })
+}
+
 #[cfg(windows)]
 impl Service {
-    pub(super) fn take_devices(&self, id: ProfileId) -> Result<()> {
+    pub(super) fn take_devices(
+        &self,
+        id: ProfileId,
+        stopping: &watch::Receiver<bool>,
+    ) -> Result<()> {
         let marker = format!("profile.{id}.devices.v1");
         match self.store.app_setting_readback(&marker) {
             AppSettingReadback::Value(v) if v == "done" => return Ok(()),
@@ -32,9 +60,8 @@ impl Service {
         }
         let engine = self.engine()?;
         let snapshot = || {
-            wait(|done| {
+            device_reply(stopping, |done| {
                 engine.site_permission_snapshot(id, done);
-                true
             })?
             .ok_or(READ)
         };
@@ -42,6 +69,9 @@ impl Service {
         transfer(
             &rows,
             |row| {
+                if *stopping.borrow() {
+                    return Err(STALE);
+                }
                 let catalog = self.catalog(id)?;
                 if let Some(change) = replacement(&catalog, row)? {
                     self.save_permissions(id, catalog, change)?;
@@ -49,9 +79,8 @@ impl Service {
                 Ok(())
             },
             |row| {
-                if !wait(|done| {
+                if !device_reply(stopping, |done| {
                     engine.set_site_permission(id, row.origin.clone(), row.kind, None, done);
-                    true
                 })? {
                     return Err(WRITE);
                 }
@@ -59,6 +88,7 @@ impl Service {
             },
         )?;
         if (rows.iter().any(device) && snapshot()?.iter().any(device))
+            || *stopping.borrow()
             || !self.store.set_app_setting(marker.clone(), "done".into())
             || !self.store.flush()
             || self.store.app_setting(&marker).as_deref() != Some("done")
@@ -120,4 +150,22 @@ fn interrupted_takeover_replays_without_overriding_either_refusal() {
         assert_eq!(catalog.decision(&origin, kind), Some(Deny));
     }
     assert!(transfer(&rows, |_| Err(WRITE), |_| panic!("lost a native refusal")).is_err());
+}
+
+#[tokio::test]
+async fn closing_during_takeover_ignores_a_ready_reply_and_starts_no_more_changes() {
+    let (stop, stopping) = watch::channel(false);
+    tokio::task::spawn_blocking(move || {
+        let result = device_reply(&stopping, |done| {
+            stop.send_replace(true);
+            done(true);
+        });
+        assert_eq!(result, Err(STALE));
+        assert_eq!(
+            device_reply::<bool>(&stopping, |_| panic!("late reset")),
+            Err(STALE)
+        );
+    })
+    .await
+    .unwrap();
 }

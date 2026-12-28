@@ -1,7 +1,10 @@
 //! macOS: the workspace, the bundles and Spotlight's index.
 
+mod board;
 mod keys;
+mod picture;
 mod power;
+mod signed;
 
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
@@ -26,8 +29,14 @@ use objc2_uniform_type_identifiers::{UTType, UTTypeFolder};
 
 use crate::{App, File, Picture};
 
+pub use board::{
+    ask_to_paste, in_front, keep_out_of_backups, may_paste, named, paste, untouched, Board,
+    NOT_FOR_HISTORY,
+};
 pub use keys::SpaceKey;
+pub use picture::convert;
 pub use power::{display_off, lock, sleep};
+pub use signed::signed;
 
 pub fn places() -> Vec<PathBuf> {
     let mut places: Vec<PathBuf> = [

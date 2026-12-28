@@ -1,8 +1,10 @@
 //! Windows: the shell, the windows of other apps and Windows Search.
 
 mod apps;
+mod board;
 mod find;
 mod icon;
+mod picture;
 mod power;
 mod running;
 
@@ -32,8 +34,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub use apps::read;
+pub use board::{
+    ask_to_paste, in_front, keep_out_of_backups, may_paste, named, paste, untouched, Board,
+    NOT_FOR_HISTORY,
+};
 pub use find::find;
 pub use icon::{icon, icon_of_kind};
+pub use picture::convert;
 pub use power::{display_off, lock, sleep};
 pub use running::{hide, quit, running};
 
@@ -222,6 +229,11 @@ impl Front {
             }
         }
     }
+}
+
+/// Its installer puts it where only a signed one is taken from.
+pub fn signed() -> bool {
+    true
 }
 
 /// Gives a window of this program the round corners of the system.

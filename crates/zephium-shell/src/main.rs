@@ -160,7 +160,35 @@ fn main() -> Result<()> {
         }
         println!("PASS previous session closed");
     }
+    // The instance owns the profile now. No window or page may precede
+    // recovery, including the opening frame of a temporary launch.
+    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    if checking && std::env::var("ZEPHIUM_CHECK_PART").as_deref() == Ok("erase") {
+        anyhow::ensure!(check && zephium_page_surface::erasure_check::arm());
+    }
+    let storage = zephium_host::cards::EngineStorage::prepare(root.join("web-content"))
+        .map_err(|_| anyhow::anyhow!("Could not secure private storage"))?;
+    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    if checking
+        && check
+        && let Ok(old) = std::env::var("ZEPHIUM_CHECK_LEFTOVER")
+    {
+        let id = zephium_core::ids::ProfileId::parse(&old)
+            .ok_or_else(|| anyhow::anyhow!("invalid check generation"))?;
+        let previous = storage.private_root().with_file_name(id.to_string());
+        anyhow::ensure!(previous != storage.private_root());
+        if previous.try_exists()? {
+            println!("PASS leftover retained before first window");
+        } else {
+            println!("PASS leftover erased before first window");
+        }
+    }
     let update_root = (!temporary && !cfg!(debug_assertions) && bundled()).then(|| root.clone());
+    let clipboard = windows::Kept::of(
+        update_root.clone().filter(|_| zephium_system::signed()),
+        cfg!(debug_assertions),
+        flags(),
+    );
     let (waiting, wait) = async_channel::bounded(1);
     let (retry, again) = async_channel::bounded(1);
     if update_root.is_some() {
@@ -232,6 +260,7 @@ fn main() -> Result<()> {
         product.launching = !interrupted;
         product.restore = first.as_ref().map(|v| v.front);
         Ok::<_, anyhow::Error>(Startup {
+            storage,
             saved,
             requests,
             updates,
@@ -242,6 +271,7 @@ fn main() -> Result<()> {
             interrupted,
             profile,
             temp,
+            clipboard,
             product,
             writer,
         })
@@ -400,6 +430,7 @@ impl Render for Opening {
 }
 
 struct Startup {
+    storage: zephium_host::cards::EngineStorage,
     saved: Vec<SavedWindow>,
     requests: async_channel::Receiver<Request>,
     updates: Option<zephium_host::updates::Session>,
@@ -409,6 +440,7 @@ struct Startup {
     interrupted: bool,
     profile: Profile,
     temp: Option<tempfile::TempDir>,
+    clipboard: windows::Kept,
     product: Product,
     writer: Writer,
 }
@@ -596,6 +628,7 @@ impl App {
     fn sync_front(&mut self, desktop: &Desktop, window: &mut Window, cx: &mut Context<Self>) {
         let front = window.is_window_active() && window.is_visible();
         self.host.borrow_mut().set_active(front);
+        desktop.moved_front(window.window_handle(), cx);
         if front {
             #[cfg(target_os = "macos")]
             zephium_host::extensions::extension_window(window, true);
