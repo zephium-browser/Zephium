@@ -55,6 +55,7 @@ fn a_refusal_never_grants_anything_and_every_question_says_who_asks() {
             site: "news.example".into(),
             question,
             inputs: vec![],
+            account_start: 0,
             #[cfg(all(debug_assertions, feature = "check-app"))]
             buttons: Default::default(),
             _subs: vec![],

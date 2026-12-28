@@ -388,7 +388,7 @@ impl Shell {
     pub(super) fn passkeys(&self, cx: &Context<Self>) -> Row {
         let state = self.store.state.credentials.passkeys;
         let (words, action) = match state {
-            Passkeys::Unchecked => ("Sign in to sites without a password.", None),
+            Passkeys::Unchecked => ("Checking whether passkeys are available…", None),
             Passkeys::Authorized => ("You can sign in to sites with them.", None),
             Passkeys::Denied => (
                 "Allow passkeys for Zephium in System Settings.",
@@ -399,7 +399,10 @@ impl Shell {
                 Some("Request approval…"),
             ),
             Passkeys::Pending => ("Waiting for your approval.", None),
-            Passkeys::SystemManaged => ("Windows manages passkeys on this computer.", None),
+            Passkeys::SystemManaged => (
+                "Windows handles passkeys with Windows Hello or a security key.",
+                None,
+            ),
             Passkeys::MissingEntitlement | Passkeys::Unavailable => (
                 "This copy of Zephium can’t use passkeys.",
                 Some("Check again"),

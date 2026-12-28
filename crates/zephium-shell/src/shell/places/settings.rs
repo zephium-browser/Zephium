@@ -315,7 +315,7 @@ pub(in crate::shell) struct Place {
     mark: Option<Option<std::sync::Arc<gpui::RenderImage>>>,
     editing: Option<String>,
     transfer: Option<gpui::Task<()>>,
-    find: Option<Entity<InputState>>,
+    pub(super) find: Option<Entity<InputState>>,
     /// The search has the keys because the page opened, not by a choice.
     offered: bool,
     /// The character on the page of the agent, while that page is open.
@@ -453,7 +453,8 @@ impl Shell {
     pub(super) fn settings_escape(&mut self, cx: &mut Context<Self>) -> bool {
         let place = &mut self.everyday.settings;
         place.key_save = None;
-        let left = place.refused.take().is_some()
+        let left = self.everyday.passwords.files.cancel()
+            || place.refused.take().is_some()
             || place.clash.take().is_some()
             || place.listens.take().is_some();
         if left {
@@ -912,24 +913,32 @@ impl Shell {
         };
         let columns = ((page + space::s12()) / (size::kept() * 1.4 + space::s12())) as u16;
         let columns = columns.clamp(1, 4);
-        let body = if words.is_empty() {
-            let parts = self.group_parts(group, columns, window, cx);
-            self.settings_page(parts, window, cx)
-        } else {
-            self.found_settings(columns, &words, window, cx)
-        };
         let title = if words.is_empty() {
             self.tr(group.name())
         } else {
             self.tr("Settings")
         };
-        let content = div()
-            .id("settings-page")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.places.hands.middle.scroll)
-            .child(body.pt(space::s16()).pb(space::s32() * 2.));
+        let content = if group == Group::Passwords
+            && words.is_empty()
+            && let Some(list) = self.password_list(page, window, cx)
+        {
+            list
+        } else {
+            let body = if words.is_empty() {
+                let parts = self.group_parts(group, columns, window, cx);
+                self.settings_page(parts, window, cx)
+            } else {
+                self.found_settings(columns, &words, window, cx)
+            };
+            div()
+                .id("settings-page")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.places.hands.middle.scroll)
+                .child(body.pt(space::s16()).pb(space::s32() * 2.))
+                .into_any_element()
+        };
         let index = if narrow {
             self.settings_menu(group, &find, find_hint, cx)
         } else {
@@ -1099,7 +1108,7 @@ impl Shell {
         }
     }
 
-    fn turn_group(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn turn_group(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_escape(cx);
         self.everyday.settings.group = group;
         self.everyday.settings.landed = None;
@@ -1109,6 +1118,18 @@ impl Shell {
             find.update(cx, |find, cx| find.set_value("", window, cx));
         }
         cx.notify();
+    }
+
+    pub(super) fn password_header(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let parts = self.password_parts(cx);
+        self.settings_page(parts, window, cx)
+            .pt(space::s16())
+            .pb(space::s24())
+            .into_any_element()
     }
 
     fn password_parts(&mut self, cx: &mut Context<Self>) -> Vec<Part> {

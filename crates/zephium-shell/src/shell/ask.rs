@@ -104,6 +104,7 @@ pub struct Asking {
     pub question: Question,
     /// The lines the person types into, for questions that take words.
     pub inputs: Vec<Entity<InputState>>,
+    account_start: usize,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) buttons: [super::check::Target; 3],
     _subs: Vec<gpui::Subscription>,
@@ -180,6 +181,7 @@ impl Shell {
                 site,
                 question,
                 inputs,
+                account_start: 0,
                 #[cfg(all(debug_assertions, feature = "check-app"))]
                 buttons: Default::default(),
                 _subs: subs,
@@ -425,17 +427,54 @@ impl Shell {
         if let Question::SignIn { accounts } = &a.question
             && !accounts.is_empty()
         {
-            let rows = accounts.iter().take(3).enumerate().map(|(i, name)| {
-                let row = ListRow::new(("account", i), name.clone())
-                    .lead(Avatar::new(name.clone()))
-                    .on_press(act(Answer::Account(i)));
-                #[cfg(all(debug_assertions, feature = "check-app"))]
-                if i == 0 {
-                    return super::check::locate(row, a.buttons[2].clone()).into_any_element();
+            const PAGE: usize = 3;
+            let start = a.account_start;
+            let rows = accounts
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(PAGE)
+                .map(|(i, name)| {
+                    let row = ListRow::new(("account", i), name.clone())
+                        .lead(Avatar::new(name.clone()))
+                        .on_press(act(Answer::Account(i)));
+                    #[cfg(all(debug_assertions, feature = "check-app"))]
+                    if i == 0 {
+                        return super::check::locate(row, a.buttons[2].clone()).into_any_element();
+                    }
+                    row.into_any_element()
+                });
+            let mut list = div().flex().flex_col().mx(-space::s8()).children(rows);
+            if accounts.len() > PAGE {
+                let mut controls = div().flex().gap(space::s8());
+                for (label, offset) in [
+                    ("Previous", start.checked_sub(PAGE)),
+                    (
+                        "Next",
+                        (start + PAGE < accounts.len()).then_some(start + PAGE),
+                    ),
+                ] {
+                    let Some(offset) = offset else { continue };
+                    let shell = shell.clone();
+                    controls =
+                        controls.child(Button::new(label, label).kind(ButtonKind::Bare).on_press(
+                            move |_, cx| {
+                                let _ = shell.update(cx, |this, cx| {
+                                    if let Some(q) = this
+                                        .asking
+                                        .iter_mut()
+                                        .find(|q| q.card == card && q.id == ticket)
+                                    {
+                                        q.account_start = offset;
+                                        cx.notify();
+                                    }
+                                });
+                            },
+                        ));
                 }
-                row.into_any_element()
-            });
-            sheet = sheet.inside(div().flex().flex_col().mx(-space::s8()).children(rows));
+                list = list.child(controls);
+            }
+            sheet = sheet.inside(list);
         }
         let labels: &[&'static str] = match a.question {
             Question::Credentials { .. } => &["Name", "Password"],

@@ -354,6 +354,13 @@ impl Surfaces {
     ) -> Option<tokio::sync::oneshot::Receiver<Option<String>>> {
         link.task_selection(&self.main.as_ref()?.borrow(), id)
     }
+    #[cfg(windows)]
+    pub fn clear_previous_passwords(
+        &self,
+        link: &Link,
+    ) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        link.clear_previous_passwords(&self.main.as_ref()?.borrow())
+    }
     pub fn system_passwords(&self, link: &Link, id: CardId) -> Result<(), &'static str> {
         match &self.main {
             #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -368,10 +375,11 @@ impl Surfaces {
         &self,
         link: &Link,
         id: CardId,
+        expected: zephium_core::ports::engine::NavigationPresentationId,
         filling: zephium_host::passwords::Filling,
     ) -> Result<tokio::sync::oneshot::Receiver<bool>, &'static str> {
         match &self.main {
-            Some(m) => link.fill_password(&mut m.borrow_mut(), id, filling),
+            Some(m) => link.fill_password(&mut m.borrow_mut(), id, expected, filling),
             None => Err("This page can’t be filled in."),
         }
     }

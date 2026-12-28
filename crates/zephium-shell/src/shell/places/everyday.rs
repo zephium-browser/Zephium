@@ -31,6 +31,7 @@ pub(in crate::shell) type Run = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<
 
 /// What was just done, and what takes it back.
 struct Said {
+    removed_password: Option<u64>,
     sign: Sign,
     words: SharedString,
     action: Option<(&'static str, Run)>,
@@ -124,7 +125,8 @@ impl Shell {
             }
             cx.notify();
         }
-        if !same(|v| std::sync::Arc::as_ptr(&v.history).cast())
+        if !same(|v| std::sync::Arc::as_ptr(&v.passwords.value).cast())
+            || !same(|v| std::sync::Arc::as_ptr(&v.history).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.bookmarks).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.profiles).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.bringing).cast())
@@ -196,6 +198,7 @@ impl Shell {
             let _ = this.update(cx, |this, cx| this.unsay(cx));
         });
         self.everyday.said = Some(Said {
+            removed_password: None,
             sign,
             words: words.into(),
             action,
@@ -204,9 +207,40 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn say_password_removed(
+        &mut self,
+        id: u64,
+        words: String,
+        back: Run,
+        cx: &mut Context<Self>,
+    ) {
+        self.say(Sign::Delete, words, Some(("Undo", back)), cx);
+        if let Some(said) = &mut self.everyday.said {
+            said.removed_password = Some(id)
+        }
+    }
+    fn current_notice(&self) -> Option<&Said> {
+        let said = self.everyday.said.as_ref()?;
+        if let Some(id) = said.removed_password
+            && self
+                .everyday
+                .view
+                .as_ref()?
+                .passwords
+                .value
+                .removed
+                .as_ref()?
+                .id
+                != id
+        {
+            return None;
+        }
+        Some(said)
+    }
+
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) fn check_undo(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(("Undo", run)) = self.everyday.said.as_ref().and_then(|s| s.action.clone()) else {
+        let Some(("Undo", run)) = self.current_notice().and_then(|s| s.action.clone()) else {
             return false;
         };
         run(self, w, cx);
@@ -654,7 +688,7 @@ impl Shell {
     }
 
     pub(super) fn render_said(&self, over: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
-        let said = self.everyday.said.as_ref()?;
+        let said = self.current_notice()?;
         let mut line = Notice::new("said-here", said.sign, said.words.clone());
         if let Some((name, run)) = &said.action {
             let run = run.clone();
