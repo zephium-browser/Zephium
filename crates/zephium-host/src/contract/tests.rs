@@ -2441,6 +2441,37 @@ async fn documents_reopen_large_pages_in_one_profile_and_failed_relink_preserves
         .unwrap(),
         Outcome::Done(_)
     ));
+    // A web link clicked in the document opens beside it.
+    let opened = link
+        .ask(Ask::Edit(Intent::Open {
+            content: Open::Page {
+                url: "https://example.org/terms".into(),
+                title: String::new(),
+            },
+            origin: Origin::Card(id),
+        }))
+        .open_in_front(true)
+        .settled
+        .await
+        .unwrap();
+    assert!(
+        matches!(&opened, Outcome::Done(done) if done.card.is_some()),
+        "{opened:?}"
+    );
+    link.advance();
+    let local = link
+        .ask(Ask::Edit(Intent::Open {
+            content: Open::Page {
+                url: "file:///etc/hosts".into(),
+                title: String::new(),
+            },
+            origin: Origin::Card(id),
+        }))
+        .settled
+        .await
+        .unwrap();
+    assert!(!matches!(local, Outcome::Done(_)));
+    link.advance();
     let bad = temp.path().join("bad.pdf");
     std::fs::write(&bad, b"").unwrap();
     assert!(!matches!(
