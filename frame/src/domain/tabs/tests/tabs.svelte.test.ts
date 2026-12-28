@@ -97,6 +97,25 @@ function tab(id: string, value: number, title = `Tab ${id}`): TabView {
   };
 }
 
+function items(value: number, tabs: TabView[], overrides: Partial<ItemsState> = {}): ItemsState {
+  return {
+    projection_revision: revision(value),
+    profile: { id: "profile-a", name: "Personal", kind: "default" },
+    spaces: [spaceFixture("space-a", "Main")],
+    active_space_id: "space-a",
+    nodes: tabs.map((candidate) => ({
+      id: candidate.id,
+      parent_id: null,
+      section: "today" as const,
+      kind: { type: "tab" as const, tab_id: candidate.id },
+    })),
+    tabs,
+    active: tabs[0]?.id ?? null,
+    split_group: null,
+    ...overrides,
+  };
+}
+
 describe("Svelte tab state lifecycle", () => {
   beforeEach(() => {
     vi.resetModules();
@@ -128,22 +147,56 @@ describe("Svelte tab state lifecycle", () => {
   it("offers no close on the window's one empty new tab", async () => {
     const state = await import("../tabs.svelte");
     await state.init();
-    const snapshot = (value: number, tabs: TabView[]): ItemsState => ({
-      projection_revision: revision(value),
-      profile: { id: "profile-a", name: "Personal", kind: "default" },
-      spaces: [spaceFixture("space-a", "Main")],
-      active_space_id: "space-a",
-      nodes: [],
-      tabs,
-      active: tabs[0]?.id ?? null,
-      split_group: null,
-    });
-    const empty = { ...tab("fresh", 1), url: null };
-    harness.listeners.items?.({ payload: snapshot(2, [empty]) });
+    const empty = (value: number) => ({ ...tab("fresh", value), url: null });
+    harness.listeners.items?.({ payload: items(2, [empty(2)]) });
     expect(state.loneNewTab("fresh")).toBe(true);
-    harness.listeners.items?.({ payload: snapshot(3, [tab("fresh", 3)]) });
+    harness.listeners.items?.({ payload: items(3, [tab("fresh", 3)]) });
     expect(state.loneNewTab("fresh")).toBe(false);
-    harness.listeners.items?.({ payload: snapshot(4, [empty, tab("page", 4)]) });
+    harness.listeners.items?.({ payload: items(4, [empty(4), tab("page", 4)]) });
+    expect(state.loneNewTab("fresh")).toBe(false);
+    state.dispose();
+  });
+
+  it("offers the lone new tab's close wherever native would close it", async () => {
+    const state = await import("../tabs.svelte");
+    await state.init();
+    const empty = (value: number) => ({ ...tab("fresh", value), url: null });
+
+    // A page on its way in is no longer untouched.
+    harness.listeners.items?.({ payload: items(2, [{ ...empty(2), loading: true }]) });
+    expect(state.loneNewTab("fresh")).toBe(false);
+
+    // A private window closes with its last tab instead of keeping one.
+    harness.listeners.items?.({
+      payload: items(3, [empty(3)], {
+        profile: { id: "profile-p", name: "Private", kind: "incognito" },
+      }),
+    });
+    expect(state.loneNewTab("fresh")).toBe(false);
+
+    // Only Today tabs stand in for the window; a kept site does not.
+    harness.listeners.items?.({
+      payload: items(4, [empty(4), tab("kept", 4)], {
+        nodes: [
+          {
+            id: "kept",
+            parent_id: null,
+            section: "favorites",
+            kind: { type: "tab", tab_id: "kept" },
+          },
+          {
+            id: "fresh",
+            parent_id: null,
+            section: "today",
+            kind: { type: "tab", tab_id: "fresh" },
+          },
+        ],
+      }),
+    });
+    expect(state.loneNewTab("fresh")).toBe(true);
+
+    // A tab that is not in front is not the window's one tab.
+    harness.listeners.items?.({ payload: items(5, [empty(5)], { active: null }) });
     expect(state.loneNewTab("fresh")).toBe(false);
     state.dispose();
   });
