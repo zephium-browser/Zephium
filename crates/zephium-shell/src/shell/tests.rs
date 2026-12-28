@@ -796,6 +796,205 @@ fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
 }
 
 #[test]
+fn quit_during_travel_saves_the_destination_and_seals_late_events() -> anyhow::Result<()> {
+    for chrome in [Chrome::Mac, Chrome::Windows] {
+        bench::run_window(bench::Stage::default(), chrome, false, |b| {
+            let (first, second) = pages(b)?;
+            b.settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+            let saving = b.update(|s, w, cx| {
+                s.show_page(second, w, cx);
+                s.set_travel(Duration::from_secs(5), cx);
+                s.open(first, w, cx);
+                assert_eq!(s.place, Place::Opening(first));
+                s.save_before_quit(cx);
+                let saving = s.seal_pages(cx);
+                s.arrived(Some(second), w, cx);
+                s.page_event(PageEvent::Closed { id: first }, w, cx);
+                s.open_page("https://late.invalid/".into(), Origin::Field);
+                assert_eq!(s.window_state().3, Some(first));
+                saving
+            })?;
+            tokio::runtime::Handle::current().block_on(saving).unwrap();
+            let frame = b.read(|s| s.store.link.latest());
+            assert_eq!(frame.canvas.front(), Some(first));
+            assert_eq!(frame.canvas.addresses.len(), 2);
+            assert!(frame.canvas.addresses.contains_key(&second));
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn quit_during_the_last_cards_return_keeps_the_requested_removal() -> anyhow::Result<()> {
+    for chrome in [Chrome::Mac, Chrome::Windows] {
+        bench::run_window(bench::Stage::default(), chrome, false, |b| {
+            b.update(|s, _, cx| {
+                s.set_travel(Duration::ZERO, cx);
+                s.open_page("https://closing.invalid/".into(), Origin::Field);
+            })?;
+            b.settle(
+                |_| true,
+                |s| matches!(s.place, Place::Open(_)) && s.waiting_edits.borrow().is_empty(),
+            )?;
+            let saving = b.update(|s, w, cx| {
+                s.set_travel(Duration::from_secs(5), cx);
+                s.close_card(w, cx);
+                assert!(matches!(s.place, Place::Closing(_)));
+                assert!(s.remove_after.is_some());
+                s.seal_pages(cx)
+            })?;
+            tokio::runtime::Handle::current().block_on(saving).unwrap();
+            let frame = b.read(|s| s.store.link.latest());
+            assert!(frame.canvas.cards.is_empty());
+            assert_eq!(frame.canvas.front(), None);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_external_page_can_finish_during_quit_without_a_frame() -> anyhow::Result<()> {
+    use zephium_host::launch::Target;
+    for chrome in [Chrome::Mac, Chrome::Windows] {
+        bench::run_window(bench::Stage::default(), chrome, false, |b| {
+            let saving = b.update(|s, _, cx| {
+                s.external(Target::Page("https://handed.invalid/".parse().unwrap()), cx);
+                s.save_before_quit(cx);
+                let saving = s.seal_pages(cx);
+                s.external(Target::Page("https://late.invalid/".parse().unwrap()), cx);
+                saving
+            })?;
+            let (scope, front) = tokio::runtime::Handle::current()
+                .block_on(saving)
+                .unwrap()
+                .unwrap();
+            let frame = b.read(|s| s.store.link.latest());
+            assert_eq!(frame.canvas.scope, scope);
+            assert_eq!(frame.canvas.front(), Some(front));
+            assert_eq!(frame.canvas.addresses.len(), 1);
+            assert_eq!(frame.canvas.addresses[&front], "https://handed.invalid/");
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_late_draft_is_refused_and_the_writer_reports_failure() -> anyhow::Result<()> {
+    use zephium_host::contract::Outcome;
+    for chrome in [Chrome::Mac, Chrome::Windows] {
+        let saved = bench::window_saved(bench::Stage::default(), chrome, false, |b| {
+            let saving = b.update(|s, _, cx| s.seal_pages(cx))?;
+            tokio::runtime::Handle::current().block_on(saving).unwrap();
+            let refused = b.read(|s| {
+                let place = zephium_core::product::FieldPlace {
+                    workspace: s.store.state.canvas.workspace.id,
+                    page: None,
+                };
+                s.store.link.ask(m::Ask::Draft(place, "last edit".into()))
+            });
+            assert!(matches!(
+                tokio::runtime::Handle::current().block_on(refused.settled),
+                Ok(Outcome::Failed(m::Error::Unavailable))
+            ));
+            Ok(())
+        })?;
+        assert!(!saved);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_missing_creation_receipt_times_out_and_fails_the_close() -> anyhow::Result<()> {
+    for chrome in [Chrome::Mac, Chrome::Windows] {
+        let saved = bench::window_saved(bench::Stage::default(), chrome, false, |b| {
+            let (hold, stalled) = tokio::sync::oneshot::channel();
+            let saving = b.update(|s, _, cx| {
+                s.open_page("https://pending.invalid/".into(), Origin::Field);
+                s.waiting_edits.get_mut().last_mut().unwrap().asked.settled = stalled;
+                s.seal_pages(cx)
+            })?;
+            let result = tokio::runtime::Handle::current().block_on(async {
+                tokio::time::timeout(zephium_host::cards::SHUTDOWN_WORK, saving).await
+            })?;
+            assert!(matches!(result, Err(m::Error::Unavailable)));
+            assert!(hold.is_closed());
+            Ok(())
+        })?;
+        assert!(!saved);
+    }
+    Ok(())
+}
+
+#[test]
+fn quit_keeps_queued_task_edits_and_a_tick_before_its_timer() -> anyhow::Result<()> {
+    use zephium_core::product::{PlannerEdit, TaskChange};
+    for chrome in [Chrome::Mac, Chrome::Windows] {
+        bench::run_window(bench::Stage::default(), chrome, false, |b| {
+            let (id, saving) = b.update(|s, _, cx| {
+                let words = places::words::read("Book the train", s.today());
+                let task = s.written_task(&words, false);
+                let id = task.id;
+                s.commit_plan(PlannerEdit::Add(vec![task], None), cx);
+                s.commit_plan(
+                    PlannerEdit::Change(vec![id], TaskChange::Duration(Some(45))),
+                    cx,
+                );
+                s.tick_task(id, false, cx);
+                (id, s.seal_pages(cx))
+            })?;
+            tokio::runtime::Handle::current().block_on(saving).unwrap();
+            let frame = b.read(|s| s.store.link.latest());
+            let task = &frame.attention.tasks[&id].0;
+            assert_eq!(task.plan.duration, Some(45));
+            assert!(task.state.closed());
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unsettled_visit_cannot_construct_an_anonymous_preview() -> anyhow::Result<()> {
+    run(|b| {
+        let asked = b.read(|s| {
+            s.store
+                .link
+                .ask(m::Ask::External(zephium_host::launch::Target::Page(
+                    "https://visit.invalid/".parse().unwrap(),
+                )))
+        });
+        let zephium_host::contract::Outcome::Done(done) = tokio::runtime::Handle::current()
+            .block_on(asked.settled)
+            .unwrap()
+        else {
+            panic!("launch failed")
+        };
+        let id = done.card.unwrap();
+        let saving = b.update(|s, w, cx| {
+            s.take_answers(w, cx);
+            assert!(s.store.state.canvas.bindings.anonymous.contains(&id));
+            s.open_card(id, w, cx);
+            assert!(s.pages.borrow_mut().start(id, s.well(), 1.));
+            s.prepare_pages(vec![id], w, cx);
+            assert!(s.pages.borrow().stand_in(id).is_none());
+            s.seal_pages(cx)
+        })?;
+        let (_, front) = tokio::runtime::Handle::current()
+            .block_on(saving)
+            .unwrap()
+            .unwrap();
+        assert_eq!(front, id);
+        let frame = b.read(|s| s.store.link.latest());
+        assert!(!frame.canvas.bindings.anonymous.contains(&id));
+        assert_eq!(frame.canvas.front(), Some(id));
+        Ok(())
+    })
+}
+
+#[test]
 fn a_page_the_canvas_does_not_show_opens_and_closes_at_once() -> anyhow::Result<()> {
     run(|b| {
         let (read, _) = pages(b)?;

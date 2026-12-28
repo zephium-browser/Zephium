@@ -663,15 +663,28 @@ fn reclaim_same_boot(
                 .collect::<Vec<_>>();
             if running.is_empty() {
                 SameBootReclaim::AfterExit
-            } else if running.iter().all(|process| leftovers.terminate(*process)) {
-                SameBootReclaim::AfterTermination
             } else {
-                report.kept_running.push(generation.to_owned());
-                note_overdue(
-                    report,
-                    "a browser left by an earlier run could not be ended",
-                );
-                return Ok(None);
+                // A file alone must never nominate a live browser to end.
+                // Older runs without an independent witness wait for exit.
+                if kind == RuntimeGenerationKind::RawPrivate {
+                    let key = boot.open_subkey_with_flags(generation, KEY_READ)?;
+                    if !running.iter().all(|process| {
+                        key.get_value::<u64, _>(format!("browser-{}", process.id))
+                            .is_ok_and(|created| created == process.created)
+                    }) {
+                        keep_unchecked(report, generation, "private browser identity unconfirmed");
+                        return Ok(None);
+                    }
+                }
+                if !running.iter().all(|process| leftovers.terminate(*process)) {
+                    report.kept_running.push(generation.to_owned());
+                    note_overdue(
+                        report,
+                        "a browser left by an earlier run could not be ended",
+                    );
+                    return Ok(None);
+                }
+                SameBootReclaim::AfterTermination
             }
         }
         _ if quiet && holds_only_bookkeeping(path)? => SameBootReclaim::Empty,
@@ -974,6 +987,11 @@ impl RuntimeGeneration {
                     "a WebView2 browser started that this generation did not expect",
                 ));
             }
+            if self.kind == RuntimeGenerationKind::RawPrivate {
+                open_boot_registry(self.kind)?
+                    .open_subkey_with_flags(&self.generation, KEY_SET_VALUE)?
+                    .set_value(format!("browser-{}", process.id), &process.created)?;
+            }
             Ok(Some(format!(
                 "{} {}\nresolved\n",
                 process.id, process.created
@@ -1251,6 +1269,28 @@ mod tests {
             next.report().reclaimed_after_exit,
             std::slice::from_ref(&left.generation)
         );
+        next.cleanup_ticket().cleanup_after_proven_exit().unwrap();
+    }
+
+    #[test]
+    fn a_rewritten_private_record_cannot_target_another_live_browser() {
+        let temp = tempfile::tempdir().unwrap();
+        let kind = RuntimeGenerationKind::RawPrivate;
+        let left = unclean_run(temp.path(), kind, Some(BROWSER));
+        let other = BrowserProcessRecord {
+            created: BROWSER.created + 1,
+            ..BROWSER
+        };
+        fs::write(
+            left.root().join(PROCESS_RECORD),
+            format!("pending\n{} {}\nresolved\n", other.id, other.created),
+        )
+        .unwrap();
+        let running = Running::new(&[other], true);
+        let next = RuntimeGeneration::prepare(temp.path(), kind, &running).unwrap();
+        assert!(running.ended.borrow().is_empty());
+        assert!(left.root().exists() && next.report().overdue.is_some());
+        left.cleanup_after_proven_exit().unwrap();
         next.cleanup_ticket().cleanup_after_proven_exit().unwrap();
     }
 

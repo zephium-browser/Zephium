@@ -37,15 +37,14 @@ impl LeftoverProcesses for WindowsLeftoverProcesses {
             process,
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
         ) {
-            Opened::Live(handle, _) | Opened::Ending(handle, _) => {
-                if exited(&handle, 0) {
-                    RecordedProcessState::Gone
-                } else {
-                    RecordedProcessState::Running
-                }
+            Opened::Live(handle, _) | Opened::Ending(handle, _) if !exited(&handle, 0) => {
+                RecordedProcessState::Running
             }
-            Opened::Gone => RecordedProcessState::Gone,
             Opened::Unknown => RecordedProcessState::Indeterminate,
+            // A crash can strand a renderer after its browser has exited.
+            // Without the original browser, only inspect, never end children.
+            _ if no_children(process) => RecordedProcessState::Gone,
+            _ => RecordedProcessState::Indeterminate,
         }
     }
 
@@ -68,7 +67,7 @@ impl WindowsLeftoverProcesses {
         let (browser, may_end) = match open_exact(process, access) {
             Opened::Live(handle, _) => (handle, true),
             Opened::Ending(handle, _) => (handle, false),
-            Opened::Gone => return true,
+            Opened::Gone => return no_children(process),
             Opened::Unknown => return false,
         };
         // A record names a WebView2 browser; anything else is left running.
@@ -106,7 +105,8 @@ impl WindowsLeftoverProcesses {
         // exit in time keeps the generation, though others may be gone.
         let mut forcing = Some(forcing);
         for (handle, start) in targets {
-            if !ending(&handle)
+            if Instant::now() < deadline
+                && !ending(&handle)
                 && created(&handle) == Some(start)
                 && parent_id(&handle) == Some(process.id)
             {
@@ -120,7 +120,11 @@ impl WindowsLeftoverProcesses {
             }
             waiting.push(handle);
         }
-        if may_end && !ending(&browser) && created(&browser) == Some(process.created) {
+        if may_end
+            && Instant::now() < deadline
+            && !ending(&browser)
+            && created(&browser) == Some(process.created)
+        {
             if let Some(mark) = forcing {
                 mark();
             }
@@ -139,12 +143,7 @@ impl WindowsLeftoverProcesses {
         });
         // A child started after the first listing was never ended. The
         // browser is still held open, so its id names only it.
-        all_exited
-            && children_of(
-                process,
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-            )
-            .is_some_and(|children| none_left(&children))
+        all_exited && no_children(process)
     }
 }
 
@@ -234,8 +233,12 @@ pub(super) fn children_gone(id: u32, handle: &OwnedHandle) -> bool {
     let Some(created) = created(handle) else {
         return false;
     };
+    no_children(BrowserProcessRecord { id, created })
+}
+
+fn no_children(process: BrowserProcessRecord) -> bool {
     children_of(
-        BrowserProcessRecord { id, created },
+        process,
         PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
     )
     .is_some_and(|children| none_left(&children))

@@ -101,7 +101,8 @@ pub fn defer_quit(tx: async_channel::Sender<()>) -> anyhow::Result<()> {
             {
                 let outside = asked_by_event();
                 DEFERRED.set(outside);
-                let _ = tx.try_send(());
+                let views = zephium_host::cards::ViewConstruction::current();
+                let _ = views.accept_quit(|| tx.try_send(()));
                 if outside {
                     2 // NSTerminateLater
                 } else {

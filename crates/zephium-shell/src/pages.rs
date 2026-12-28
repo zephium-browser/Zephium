@@ -798,7 +798,7 @@ impl Surfaces {
         {
             self.requested.extend(wanted.iter().copied());
             let prepare = move |w: &mut Window, cx: &mut App| {
-                let _ = shell.update(cx, |s, cx| s.prepare_pages(&wanted, w, cx));
+                let _ = shell.update(cx, |s, cx| s.prepare_pages(wanted, w, cx));
             };
             if self.starting.is_empty() {
                 window.on_next_frame(prepare);

@@ -254,6 +254,9 @@ impl Shell {
         waits: Option<SearchAsked>,
         cx: &mut Context<Self>,
     ) {
+        if self.store.link.sealed() {
+            return;
+        }
         self.search.update(cx, |l, cx| l.return_to_previous(cx));
         self.connected.map.current = self.search.read(cx).card();
         self.connected.map.unanswered = waits;
@@ -553,6 +556,7 @@ impl Shell {
                                 title,
                             },
                             pos,
+                            cx,
                         );
                     } else {
                         s.notice("Couldn’t open this result", cx);
@@ -571,7 +575,7 @@ impl Shell {
             if hit.first.item.keep != zephium_search::Keep::Always {
                 // The source page outlives the captured thumbnail.
                 if let Ok(link) = subject.image_link(item_id) {
-                    self.save_result(id, e.key, e.wish, link, pos);
+                    self.save_result(id, e.key, e.wish, link, pos, cx);
                 } else {
                     self.notice("Couldn’t keep the picture", cx);
                 }
@@ -591,7 +595,7 @@ impl Shell {
                         return;
                     }
                     match picture {
-                        Ok(picture) => s.save_result(id, key, wish, picture, pos),
+                        Ok(picture) => s.save_result(id, key, wish, picture, pos, cx),
                         Err(_) => s.notice("Couldn’t keep the picture", cx),
                     }
                 });
@@ -603,7 +607,7 @@ impl Shell {
             url: e.url.clone(),
             title: e.title.to_string(),
         };
-        self.save_result(id, e.key, e.wish, page, pos);
+        self.save_result(id, e.key, e.wish, page, pos, cx);
     }
 
     /// Makes a card of something that was found. It stays tied to what it
@@ -615,18 +619,33 @@ impl Shell {
         wish: search::Wish,
         what: p::Open,
         at: Option<p::Bounds>,
+        cx: &gpui::App,
     ) {
+        let page = matches!(what, p::Open::Page { .. });
+        if page && self.store.link.sealed() {
+            return;
+        }
+        let front = page
+            && self.current_search(search)
+            && (wish == search::Wish::Whole
+                || self.connected.map.whole == Some(key)
+                || wish == search::Wish::Open && self.search.read(cx).is_narrow());
         let edit = p::Intent::Open {
             content: p::Open::Batch(vec![(what, at)]),
             origin: p::Origin::Result(search, key),
         };
-        self.then(m::Ask::Edit(edit), move |this, done, w, cx| {
-            let whole = this.connected.map.whole.take_if(|k| *k == key).is_some();
-            let wish = if whole { search::Wish::Whole } else { wish };
-            let card = done.as_ref().and_then(|done| done.card);
-            this.result_saved(search, wish, done, w, cx);
-            this.page_came(key, card, w, cx);
-        });
+        let asked = self.store.link.ask(m::Ask::Edit(edit)).open_in_front(front);
+        self.track(
+            asked,
+            false,
+            Some(Box::new(move |this, done, w, cx| {
+                let whole = this.connected.map.whole.take_if(|k| *k == key).is_some();
+                let wish = if whole { search::Wish::Whole } else { wish };
+                let card = done.as_ref().and_then(|done| done.card);
+                this.result_saved(search, wish, done, w, cx);
+                this.page_came(key, card, w, cx);
+            })),
+        );
     }
 
     /// Shows a page that was opened from a search, the way it was asked for.

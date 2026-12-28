@@ -17,13 +17,15 @@ struct State {
     opening: Option<Task<()>>,
     pending: Vec<Target>,
 }
+type WindowRecord = Rc<RefCell<SavedWindow>>;
+
 struct Session {
     profiles: Vec<OpenProfile>,
     windows: Vec<Link>,
     retiring: Vec<Closing>,
     saves: Vec<Closing>,
     restoring: Vec<SavedWindow>,
-    last_closed: Option<SavedWindow>,
+    last_closed: Option<WindowRecord>,
     clean: bool,
     check: bool,
     dispatcher: Dispatcher,
@@ -198,8 +200,8 @@ impl Desktop {
             // Runs on the engine's erasure watchdog, never on the UI executor.
             save_then_stop(
                 &stop,
-                |reply| save.try_send(reply).is_ok(),
-                Duration::from_secs(2),
+                |reply, deadline| save.try_send((reply, deadline)).is_ok(),
+                PRIVATE_SAVE,
                 || {
                     #[cfg(all(windows, debug_assertions, feature = "check-app"))]
                     if zephium_page_surface::erasure_check::fault().is_some() {
@@ -278,7 +280,7 @@ impl Desktop {
         }
         let owner = desktop.clone();
         cx.spawn(async move |cx| {
-            if let Ok(reply) = requested.recv().await {
+            if let Ok((reply, deadline)) = requested.recv().await {
                 #[cfg(all(windows, debug_assertions, feature = "check-app"))]
                 {
                     use zephium_page_surface::erasure_check::{fault, Fault};
@@ -296,7 +298,10 @@ impl Desktop {
                         _ => {}
                     }
                 }
-                let saved = cx.update(|cx| owner.save_before_stop(cx)).wait().await;
+                let closing = cx.update(|cx| owner.save_before_stop(cx, deadline));
+                let saved = tokio::time::timeout_at(deadline.into(), closing.wait())
+                    .await
+                    .unwrap_or(false);
                 #[cfg(all(windows, debug_assertions, feature = "check-app"))]
                 if saved && zephium_page_surface::erasure_check::fault().is_some() {
                     println!("PASS private final save");
@@ -526,7 +531,7 @@ impl Desktop {
             let state = self.0.borrow();
             let s = state.session.as_ref()?;
             (s.windows.is_empty() && matches!(request, Request::NewWindow | Request::Show(_)))
-                .then(|| s.last_closed.clone())
+                .then(|| s.last_closed.as_ref().map(|row| row.borrow().clone()))
                 .flatten()
         });
         if let Err(error) = self.open(request, saved, origin.as_ref(), cx).await {
@@ -885,7 +890,7 @@ impl Desktop {
             // for native receipts. Keep its targets until that window can
             // actually present them, or the quit writer takes ownership.
             #[cfg(windows)]
-            if !link.host.borrow().core.ready() {
+            if state.shutdown.is_none() && !link.host.borrow().core.ready() {
                 return;
             }
             let _ = link.app.update(cx, |app, cx| {
@@ -1132,14 +1137,19 @@ impl Desktop {
         };
         s.saves.retain(|save| save.0.peek().is_none());
         s.saves.push(save.clone());
+        let was_private = link.private;
         let drain = link.finish(writer);
 
         let closing = Closing::new(async move {
             let saved = save.wait().await;
             let mut clean = drain.await && saved;
             for profile in private.into_iter().chain(named) {
-                for closing in &prior {
-                    clean &= closing.wait().await;
+                // Only the named owner depends on the earlier closes.
+                // Start private erasure without waiting for unrelated windows.
+                if !profile.core.private() {
+                    for closing in &prior {
+                        clean &= closing.wait().await;
+                    }
                 }
                 profile.core.begin_shutdown();
                 clean &= profile
@@ -1155,6 +1165,24 @@ impl Desktop {
             if let Some(s) = owner.0.borrow_mut().session.as_mut() {
                 s.clean &= clean;
                 s.retiring.retain(|v| !v.0.ptr_eq(&closing.0));
+            }
+            if was_private && !clean {
+                let target = owner
+                    .0
+                    .borrow()
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.windows.last().map(|link| link.app.clone()));
+                if let Some(target) = target {
+                    let _ = target.update(cx, |app, cx| {
+                        app.shell.update(cx, |shell, cx| {
+                            shell.window_failed(
+                                "The private window didn’t close cleanly. Some data may remain.",
+                                cx,
+                            )
+                        })
+                    });
+                }
             }
             #[cfg(windows)]
             if !wait_for_views(cx).await {
@@ -1258,8 +1286,8 @@ impl Desktop {
             // Close admission before SW_HIDE can pump a second launch.
             // Even a peer already past READY will get CLOSING on send.
             state.requests.close();
-            zephium_host::cards::ViewConstruction::current().stop();
         }
+        zephium_host::cards::ViewConstruction::current().stop();
         if state.session.is_some() {
             Self::watch_shutdown(deadline, &progress);
         }
@@ -1293,13 +1321,14 @@ impl Desktop {
         });
     }
 
-    fn save_before_stop(&self, cx: &mut gpui::App) -> Closing {
-        let mut state = self.0.borrow_mut();
-        if let Some(closing) = &state.closing {
-            return closing.clone();
+    fn save_before_stop(&self, cx: &mut gpui::App, deadline: Instant) -> Closing {
+        if let Some(closing) = self.0.borrow().closing.clone() {
+            return closing;
         }
-        state.requests.close();
-        state.opening.take();
+        self.begin_shutdown();
+        self.collect_pending(cx);
+        let mut state = self.0.borrow_mut();
+        let pending = std::mem::take(&mut state.pending);
         let Some(session) = state.session.as_mut() else {
             return Closing::new(std::future::ready(false));
         };
@@ -1308,21 +1337,37 @@ impl Desktop {
         let mut writers = Vec::new();
         for link in session.windows.iter().filter(|link| !link.private) {
             let (writer, row, save) = link.save(cx);
-            writers.push(writer);
             rows.extend(row);
             saves.push(save);
+            // Do not wait for native teardown on the emergency path.
+            if let Some(writer) = writer {
+                writers.push(Closing::new(writer.finish()));
+            }
         }
-        let record = session.save_layout(rows);
+        let progress = ShutdownProgress::default();
+        let record = session.save_layout(rows, pending, deadline, progress.clone());
         #[cfg(target_os = "macos")]
         cx.hide();
-        let closing = Closing::new(async move {
-            let saved = Closing::drain_all(saves).await;
-            let recorded = record.await.unwrap_or(false);
-            drop(writers);
-            saved && recorded
-        });
+        let closing = Closing::new(Closing::after_saves(
+            saves,
+            record,
+            progress,
+            move |saved, _| async move { Closing::drain_all(writers).await && saved },
+        ));
         state.closing = Some(closing.clone());
         closing
+    }
+
+    fn collect_pending(&self, cx: &mut gpui::App) {
+        {
+            let mut state = self.0.borrow_mut();
+            while let Ok(request) = state.requests.try_recv() {
+                if let Request::Show(targets) = request {
+                    state.pending.extend(targets);
+                }
+            }
+        }
+        self.deliver_pending(cx);
     }
 
     fn quit(&self, cx: &mut gpui::App) -> Option<Closing> {
@@ -1345,15 +1390,7 @@ impl Desktop {
         if zephium_shell::check::windows::asked() {
             println!("DRAIN");
         }
-        {
-            let mut state = self.0.borrow_mut();
-            while let Ok(request) = state.requests.try_recv() {
-                if let Request::Show(targets) = request {
-                    state.pending.extend(targets);
-                }
-            }
-        }
-        self.deliver_pending(cx);
+        self.collect_pending(cx);
         let mut state = self.0.borrow_mut();
         let mut session = state.session.take()?;
         session.clean &= progress.check(settled);
@@ -1382,10 +1419,10 @@ impl Desktop {
             let finish = link.finish(writer);
             session.retiring.push(Closing::new(finish));
         }
-        let record = session.save_layout(saved);
+        let record = session.save_layout(saved, pending, deadline, progress.clone());
         #[cfg(target_os = "macos")]
         cx.hide();
-        let closing = Closing::new(session.shutdown(record, pending, deadline, progress));
+        let closing = Closing::new(session.shutdown(record, deadline, progress));
         state.closing = Some(closing.clone());
         Some(closing)
     }
@@ -1416,8 +1453,8 @@ impl Link {
             let _ = self.app.update(cx, |app, cx| app.event(event, window, cx));
         });
     }
-    fn save(&self, cx: &mut gpui::App) -> (Option<Writer>, Option<SavedWindow>, Closing) {
-        let (writer, saved, note) = self
+    fn save(&self, cx: &mut gpui::App) -> (Option<Writer>, Option<WindowRecord>, Closing) {
+        let (writer, saved, note, pages) = self
             .app
             .update(cx, |app, cx| {
                 #[cfg(windows)]
@@ -1426,29 +1463,50 @@ impl Link {
                 }
                 app.live = false;
                 app.host.borrow_mut().set_active(false);
-                let mut note = None;
-                let saved = app.shell.update(cx, |shell, cx| {
+                app.host.borrow_mut().seal_pages();
+                let (saved, note, pages) = app.shell.update(cx, |shell, cx| {
                     shell.save_before_quit(cx);
-                    note = shell.finish_note();
+                    let note = shell.finish_note();
+                    let pages = shell.seal_pages(cx);
                     let (slot, scope, camera, front) = shell.window_state();
                     #[cfg(all(debug_assertions, feature = "check-app"))]
                     if !self.private && zephium_shell::check::windows::asked() {
                         println!("SEEN view saved slot={slot} zoom={}", camera.zoom_milli);
                     }
-                    (!self.private).then(|| SavedWindow {
-                        slot,
-                        scope,
-                        camera,
-                        front,
-                        frame: self.frame.bounds,
-                        screen: self.frame.screen.clone(),
-                        maximized: self.frame.maximized,
-                    })
+                    let saved = (!self.private).then(|| {
+                        Rc::new(RefCell::new(SavedWindow {
+                            slot,
+                            scope,
+                            camera,
+                            front,
+                            frame: self.frame.bounds,
+                            screen: self.frame.screen.clone(),
+                            maximized: self.frame.maximized,
+                        }))
+                    });
+                    (saved, note, pages)
                 });
-                (app.writer.take(), saved, note)
+                (app.writer.take(), saved, note, Some(pages))
             })
             .unwrap_or_default();
         let mut saves = vec![Closing::saving(&writer)];
+        if let Some(pages) = pages {
+            let record = saved.clone();
+            saves.push(Closing::new(async move {
+                match pages.await {
+                    Ok(Some((scope, id))) => {
+                        if let Some(row) = record {
+                            let mut row = row.borrow_mut();
+                            row.scope = scope;
+                            row.front = Some(id);
+                        }
+                        true
+                    }
+                    Ok(None) => true,
+                    Err(_) => false,
+                }
+            }));
+        }
         if let Some(note) = note {
             saves.push(Closing::new(note));
         }
@@ -1462,15 +1520,9 @@ impl Link {
     async fn finish_with_reads(
         self,
         writer: Option<Writer>,
-        reads: Vec<tokio::sync::oneshot::Receiver<bool>>,
+        reads: impl Future<Output = ()>,
     ) -> bool {
-        let limit = tokio::time::Instant::now() + Duration::from_secs(1);
-        let _ = tokio::time::timeout_at(limit, async move {
-            for read in reads {
-                let _ = read.await;
-            }
-        })
-        .await;
+        let positions = tokio::time::timeout(Duration::from_secs(1), reads).await;
         #[cfg(all(windows, debug_assertions, feature = "check-app"))]
         if self.private && zephium_page_surface::erasure_check::suspend() {
             // Let the final position read finish before freezing the browser.
@@ -1488,7 +1540,7 @@ impl Link {
         }
         self.host.borrow_mut().close_all();
         match writer {
-            Some(w) => w.finish().await,
+            Some(w) => w.finish().await && positions.is_ok(),
             None => false,
         }
     }
@@ -1525,16 +1577,19 @@ impl OpenProfile {
     }
 }
 
+const PRIVATE_SAVE: Duration = Duration::from_secs(2);
+
 fn save_then_stop(
     once: &std::sync::Once,
-    request: impl FnOnce(std::sync::mpsc::Sender<bool>) -> bool,
+    request: impl FnOnce(std::sync::mpsc::Sender<bool>, Instant) -> bool,
     bound: Duration,
     stop: impl FnOnce(),
 ) {
     once.call_once(|| {
+        let deadline = Instant::now() + bound;
         let (reply, result) = std::sync::mpsc::channel();
-        if request(reply) {
-            let _ = result.recv_timeout(bound);
+        if request(reply, deadline) {
+            let _ = result.recv_timeout(deadline.saturating_duration_since(Instant::now()));
         }
         stop();
     });
@@ -1549,7 +1604,7 @@ fn erasure_stops_once_after_a_save_even_if_it_fails_or_never_replies() {
         for _ in 0..2 {
             save_then_stop(
                 &once,
-                |reply| {
+                |reply, _| {
                     events.borrow_mut().push("save");
                     if let Some(saved) = outcome {
                         reply.send(saved).unwrap();
@@ -1569,25 +1624,82 @@ fn erasure_stops_once_after_a_save_even_if_it_fails_or_never_replies() {
     }
 }
 
+async fn save_pending(profile: &Profile, pending: Vec<Target>, rows: &mut [SavedWindow]) -> bool {
+    let Ok((mut product, writer)) = Product::restore(profile, Some(0), None, None).await else {
+        return false;
+    };
+    let accepted = pending
+        .into_iter()
+        .map(|target| {
+            product
+                .link
+                .ask(zephium_host::contract::Ask::External(target))
+        })
+        .collect();
+    let (saved, front) = tokio::join!(
+        writer.save_before_close(),
+        product.link.finish_open(accepted, Default::default()),
+    );
+    let finished = writer.finish().await;
+    if let Ok(Some((scope, id))) = front
+        && let Some(row) = rows
+            .iter_mut()
+            .find(|r| r.scope.profile == scope.profile && r.slot == 0)
+    {
+        row.scope = scope;
+        row.front = Some(id);
+    }
+    saved && finished && front.is_ok()
+}
+
 impl Session {
-    fn save_layout(&mut self, mut saved: Vec<SavedWindow>) -> tokio::task::JoinHandle<bool> {
+    fn save_layout(
+        &mut self,
+        mut saved: Vec<WindowRecord>,
+        pending: Vec<Target>,
+        deadline: Instant,
+        recording: ShutdownProgress,
+    ) -> impl Future<Output = std::result::Result<bool, tokio::task::JoinError>> + use<> {
         // A quit during startup must keep the windows still waiting their turn.
         for row in self.restoring.drain(..) {
             if saved.len() < 32
-                && !saved
-                    .iter()
-                    .any(|w| w.scope.profile == row.scope.profile && w.slot == row.slot)
+                && !saved.iter().any(|w| {
+                    let w = w.borrow();
+                    w.scope.profile == row.scope.profile && w.slot == row.slot
+                })
             {
-                saved.push(row);
+                saved.push(Rc::new(RefCell::new(row)));
             }
         }
-        self.profiles[0].core.profile().save_windows(saved)
+        let primary = self.profiles[0].core.clone();
+        let previous = (!pending.is_empty()).then(|| self.retiring.clone());
+        async move {
+            let mut rows: Vec<_> = saved.into_iter().map(|row| row.borrow().clone()).collect();
+            let mut clean = true;
+            if let Some(previous) = previous {
+                // No mounted regular window could receive this launch. Wait
+                // for its predecessor to release slot zero. Other slots keep
+                // their selection only in their saved window record.
+                recording.enter(ShutdownStep::Pending);
+                clean &= tokio::time::timeout_at(deadline.into(), async {
+                    let retired = Closing::drain_all(previous).await;
+                    save_pending(primary.profile(), pending, &mut rows).await && retired
+                })
+                .await
+                .unwrap_or(false);
+                recording.check(clean);
+                recording.enter(ShutdownStep::Record);
+            }
+            tokio::time::timeout_at(deadline.into(), primary.profile().save_windows(rows))
+                .await
+                .unwrap_or(Ok(false))
+                .map(|written| written && clean)
+        }
     }
 
     async fn shutdown(
         mut self,
-        record: tokio::task::JoinHandle<bool>,
-        pending: Vec<Target>,
+        record: impl Future<Output = std::result::Result<bool, tokio::task::JoinError>>,
         deadline: Instant,
         progress: ShutdownProgress,
     ) -> bool {
@@ -1608,20 +1720,6 @@ impl Session {
                                 .migration
                                 .ask(zephium_host::migration::MigrationAsk::Cancel),
                         );
-                    }
-                    if !pending.is_empty() {
-                        drain.enter(ShutdownStep::Pending);
-                        match Product::connect(self.profiles[0].core.profile()).await {
-                            Ok((product, writer)) => {
-                                for target in pending {
-                                    product
-                                        .link
-                                        .ask(zephium_host::contract::Ask::External(target));
-                                }
-                                clean &= writer.finish().await;
-                            }
-                            Err(_) => clean = false,
-                        }
                     }
                     drain.check(clean);
                     drain.enter(ShutdownStep::Pages);
@@ -1713,7 +1811,7 @@ impl Closing {
     }
     async fn after_saves<F: Future<Output = bool>>(
         saves: Vec<Self>,
-        record: tokio::task::JoinHandle<bool>,
+        record: impl Future<Output = std::result::Result<bool, tokio::task::JoinError>>,
         progress: ShutdownProgress,
         teardown: impl FnOnce(bool, ShutdownProgress) -> F,
     ) -> bool {
@@ -1874,6 +1972,23 @@ fn quit_keeps_the_foreground_executor_available_for_the_browser_reply() {
     app.run_until_parked();
     assert_eq!(hidden.get(), 2);
     assert!(finished.get());
+}
+
+#[tokio::test]
+async fn launch_without_a_mounted_window_is_restored_from_slot_zero() {
+    let (directory, temp) = zephium_host::ProfileDirectory::throwaway().unwrap();
+    let profile = Profile::prepare(directory).await.unwrap();
+    let page = Target::Page("https://handover.invalid/".parse().unwrap());
+    assert!(save_pending(&profile, vec![page], &mut []).await);
+    assert!(profile.close().await);
+    let directory = zephium_host::ProfileDirectory::temporary(&temp).unwrap();
+    let profile = Profile::prepare(directory).await.unwrap();
+    let (product, writer) = Product::connect(&profile).await.unwrap();
+    let front = product.link.current().canvas.front().unwrap();
+    assert_eq!(product.address(front), Some("https://handover.invalid/"));
+    assert!(writer.finish().await);
+    drop(product);
+    assert!(profile.close().await);
 }
 
 #[tokio::test]

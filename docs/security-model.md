@@ -756,9 +756,13 @@ generation whose run never proved its exit is reclaimed by the next launch, befo
 environment or view exists, only when that record proves it safe. A recorded process
 is gone only when its id names no process at all, or names one created at another
 time; a process that cannot be opened or queried for any other reason is never taken
-for gone, and keeps the generation. If every recorded process is gone, the data is
-deleted. A recorded process that still runs is an orphan of a dead run, because the
-exclusive root lease means no live Zephium instance owns anything in that root. If it
+for gone, and keeps the generation. Surviving children also keep the generation.
+Before ending a live private browser, recovery checks its id and creation time
+against the generation's volatile registry key. An older record without this
+second check waits for the browser to exit. If every recorded process and its
+children are gone, the data is deleted. The exclusive root lease means no live
+Zephium instance owns anything in that root, so a recorded browser that still
+runs is an orphan of an earlier launch. If it
 is an `msedgewebview2.exe`, every one of its direct child processes created after it
 is checked first: if the children cannot be listed, or one is not WebView2, cannot be
 opened to be ended, or does not itself name the browser as its parent, nothing is ended

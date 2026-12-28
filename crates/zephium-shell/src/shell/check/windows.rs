@@ -10,9 +10,9 @@ use zephium_host::{contract::Ask, settings::SettingChange};
 
 #[cfg(windows)]
 mod band;
+mod by_hand;
 #[cfg(windows)]
 mod erasure;
-mod by_hand;
 mod extensions;
 mod leaving;
 #[cfg(windows)]

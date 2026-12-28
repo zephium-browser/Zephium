@@ -518,6 +518,26 @@ impl EngineHost {
             }
         };
         let process_id = process.id();
+        // A shared browser cannot carry private termination authority.
+        // Keep both profiles unproven, including across a crash.
+        if let Some(other) = self
+            .browser_processes
+            .iter()
+            .chain(&self.unproven_browser_processes)
+            .find_map(|(&id, p)| (id != profile && p.id() == process_id).then_some(id))
+        {
+            self.unverifiable_browser_processes.extend([profile, other]);
+            self.unproven_environments
+                .entry(profile)
+                .or_insert(environment);
+            self.unproven_browser_processes
+                .entry(profile)
+                .or_insert(process);
+            let _ = self.private_runtime.invalidate_process_record();
+            return Err(windows_core::Error::from_hresult(
+                windows::Win32::Foundation::E_UNEXPECTED,
+            ));
+        }
         if let Some(deadline) = work_deadline {
             self.settle_idle_windows_work_generation(
                 profile,
@@ -1113,7 +1133,12 @@ impl EngineHost {
         #[cfg(all(target_os = "macos", feature = "agentic-browser"))]
         self.work_data_stores.remove(&profile);
         #[cfg(target_os = "macos")]
-        crate::platform::imp::erase_profile_data(profile, ephemeral_stores, completion);
+        crate::platform::imp::erase_profile_data(
+            profile,
+            ephemeral_stores,
+            self.scriptlets.private_dir(profile),
+            completion,
+        );
         #[cfg(all(unix, not(target_os = "macos")))]
         crate::platform::imp::erase_profile_data(
             managers,

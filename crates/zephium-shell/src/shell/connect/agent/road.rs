@@ -174,7 +174,7 @@ impl Shell {
                 return;
             };
             let _ = this.update(cx, |s, cx| {
-                if s.store.scope().0 != now.0 {
+                if s.store.link.sealed() || s.store.scope().0 != now.0 {
                     return;
                 }
                 let runs: Vec<_> = page.rows.iter().filter_map(|item| item.run).collect();
@@ -280,7 +280,7 @@ impl Shell {
             };
             let Some(folder) = paths.pop() else { return };
             let _ = this.update(cx, |s, _| {
-                if s.connected.agent.key != key {
+                if s.store.link.sealed() || s.connected.agent.key != key {
                     return;
                 }
                 let agent = coder.agent;

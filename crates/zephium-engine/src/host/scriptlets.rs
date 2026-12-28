@@ -134,15 +134,15 @@ impl Scriptlets {
     }
 
     /// Every private session ends with the engine.
-    pub(super) fn end_private(&mut self) {
+    pub(super) fn end_private(&mut self) -> bool {
         let profiles: Vec<ProfileId> = self.private.keys().copied().collect();
         for profile in profiles {
             self.forget(profile);
         }
-        empty(&self.private_root, None);
+        empty(&self.private_root, None)
     }
 
-    fn private_dir(&self, profile: ProfileId) -> PathBuf {
+    pub(super) fn private_dir(&self, profile: ProfileId) -> PathBuf {
         self.private_root.join(hex(&profile.bytes()))
     }
 
@@ -211,8 +211,9 @@ fn prune(dir: &Path, keep: &HashSet<PathBuf>) {
 }
 
 fn empty(dir: &Path, keep: Option<&Path>) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
     };
     let mut clean = true;
     for (index, entry) in entries.enumerate() {
@@ -515,7 +516,7 @@ mod tests {
         assert!(files(&temp.path().join("private")).is_empty());
 
         scriptlets.package(private, true, &program).unwrap();
-        scriptlets.end_private();
+        assert!(scriptlets.end_private());
         assert!(files(&temp.path().join("private")).is_empty());
     }
 

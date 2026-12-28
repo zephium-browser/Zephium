@@ -315,6 +315,11 @@ impl Completion {
                 .done
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // A late worker must not cancel a private watchdog that has
+            // reached its deadline but has not yet been scheduled.
+            if self.private_window && done.is_some() && std::time::Instant::now() >= self.deadline {
+                return;
+            }
             self.active.store(false, Ordering::Release);
             done.take()
         };
@@ -365,6 +370,11 @@ impl Completion {
     /// Report an outcome without claiming the platform operation settled.
     /// The attempt stays in flight and retries remain denied.
     pub(crate) fn report_unsettled(&self, outcome: ProfileDataErasureOutcome) {
+        // A failed readback leaves the private store unproven. Only the
+        // watchdog may take its callback while that debt is outstanding.
+        if self.private_window && outcome != ProfileDataErasureOutcome::TimedOut {
+            return;
+        }
         let done = self
             .done
             .lock()
@@ -751,12 +761,29 @@ mod tests {
             true,
         );
         completion.refuse_unproven();
+        completion.report_unsettled(ProfileDataErasureOutcome::Failed);
         assert!(completion.is_active());
         assert!(receive.try_recv().is_err());
         completion.report_unsettled(ProfileDataErasureOutcome::TimedOut);
         completion.finish(ProfileDataErasureOutcome::Verified);
         assert_eq!(receive.try_recv(), Ok(ProfileDataErasureOutcome::TimedOut));
         assert!(receive.try_recv().is_err());
+    }
+
+    #[test]
+    fn late_private_proof_cannot_cancel_the_stop() {
+        let (send, receive) = mpsc::channel();
+        let completion = Completion::start_until(
+            Box::new(move |outcome| send.send(outcome).unwrap()),
+            Arc::new(AtomicBool::new(true)),
+            std::time::Instant::now(),
+            true,
+        );
+        completion.finish(ProfileDataErasureOutcome::Verified);
+        assert_eq!(
+            receive.recv_timeout(Duration::from_secs(1)),
+            Ok(ProfileDataErasureOutcome::TimedOut)
+        );
     }
 
     #[test]

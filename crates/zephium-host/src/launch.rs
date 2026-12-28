@@ -344,6 +344,9 @@ async fn listen(
         app_version: version.to_owned(),
         profiles: vec![],
     })?;
+    // listen is entered on the UI thread, but the listener runs on a
+    // worker. Capture the UI gate before spawning, never the worker's TLS.
+    let views = zephium_engine::ViewConstruction::current();
     Ok(Some(tokio::spawn(async move {
         let mut waiting = Vec::new();
         loop {
@@ -374,7 +377,12 @@ async fn listen(
                 };
                 // QuitCheck only requests a quit. The desktop may still be
                 // waiting for an answer or for the first policy receipts.
-                match send.try_send(request) {
+                let sent = if matches!(request, Request::QuitCheck) {
+                    views.accept_quit(|| send.try_send(request))
+                } else {
+                    send.try_send(request)
+                };
+                match sent {
                     Ok(()) => {
                         stream.write_u8(ACCEPTED).await?;
                         stream.flush().await?;
@@ -496,6 +504,30 @@ mod tests {
             .unwrap()
             .is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn accepting_quit_seals_native_creation_before_the_ui_picks_up_the_launch() {
+        let launches = Launches::new("quit-admission");
+        let (send, requests) = async_channel::bounded(2);
+        let views = zephium_engine::ViewConstruction::current();
+        let owner = listen(
+            launches.id.clone(),
+            launches.files.clone(),
+            "test",
+            send,
+            true,
+            Some(&["https://last.invalid/".into()]),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!views.stopping());
+        launches.quit_check().await;
+        assert!(views.stopping());
+        assert!(matches!(requests.try_recv(), Ok(Request::Show(items)) if items.len() == 1));
+        assert!(matches!(requests.try_recv(), Ok(Request::QuitCheck)));
+        owner.abort();
     }
 
     async fn handover(case: &str, addresses: &[&'static str]) {
