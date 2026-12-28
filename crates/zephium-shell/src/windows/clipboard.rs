@@ -1,6 +1,7 @@
 //! What Zephium's windows know that decides what of the clipboard is kept,
 //! and which run of the program may keep it where.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -21,6 +22,32 @@ pub(crate) enum Kept {
     UntilQuit,
     /// Nothing of the person is read: a clipboard of its own, for checks.
     MadeUp,
+}
+
+impl Kept {
+    /// `installed` is where the signed and installed program keeps its things.
+    /// A copy with a profile that is thrown away is used by a person like any
+    /// other. Every other run with a word on its line only checks something.
+    pub fn of(
+        installed: Option<PathBuf>,
+        debug: bool,
+        mut flags: impl Iterator<Item = OsString>,
+    ) -> Self {
+        let checks = |flag: OsString| {
+            let flag = flag.to_string_lossy();
+            flag.starts_with("--") && flag != "--temporary"
+        };
+        match installed {
+            Some(root) => Self::Always(root),
+            None if debug || flags.any(checks) => Self::MadeUp,
+            None => Self::UntilQuit,
+        }
+    }
+
+    /// A run that only checks something never takes the person's key.
+    pub fn takes_keys(&self) -> bool {
+        !matches!(self, Self::MadeUp)
+    }
 }
 
 impl State {
@@ -83,5 +110,28 @@ impl Desktop {
         {
             clips.private_window(cx);
         }
+    }
+}
+
+#[test]
+fn a_temporary_copy_takes_the_key_and_a_check_never_does() {
+    let kept = |debug, flags: &[&str]| Kept::of(None, debug, flags.iter().map(Into::into));
+    for person in [
+        &["--temporary"][..],
+        &["--temporary", "https://example.org/"],
+    ] {
+        let kept = kept(false, person);
+        assert!(kept.takes_keys());
+        assert!(matches!(kept, Kept::UntilQuit));
+        assert!(!self::Kept::of(None, true, person.iter().map(Into::into)).takes_keys());
+    }
+    for check in [
+        "--check-app",
+        "--measure",
+        "--walk-launcher",
+        "--verify-start",
+        "--verify-install",
+    ] {
+        assert!(!kept(false, &["--temporary", check]).takes_keys());
     }
 }

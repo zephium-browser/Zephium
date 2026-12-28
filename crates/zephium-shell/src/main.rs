@@ -161,15 +161,11 @@ fn main() -> Result<()> {
         println!("PASS previous session closed");
     }
     let update_root = (!temporary && !cfg!(debug_assertions) && bundled()).then(|| root.clone());
-    let clipboard = if let Some(root) = &update_root
-        && zephium_system::signed()
-    {
-        windows::Kept::Always(root.clone())
-    } else if cfg!(debug_assertions) || checking || measuring || unseen || probe {
-        windows::Kept::MadeUp
-    } else {
-        windows::Kept::UntilQuit
-    };
+    let clipboard = windows::Kept::of(
+        update_root.clone().filter(|_| zephium_system::signed()),
+        cfg!(debug_assertions),
+        flags(),
+    );
     let (waiting, wait) = async_channel::bounded(1);
     let (retry, again) = async_channel::bounded(1);
     if update_root.is_some() {

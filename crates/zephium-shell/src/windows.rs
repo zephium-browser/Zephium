@@ -262,8 +262,7 @@ impl Desktop {
             writer,
             saved,
         } = start;
-        // A run that only checks something never takes the person's key.
-        let checks = matches!(clipboard, Kept::MadeUp);
+        let keys = clipboard.takes_keys();
         let (dispatcher, dispatch) = Dispatcher::new(cx);
         let (core, events) = CardHost::start(profile, window, dispatch, advisories)?;
         let core = Rc::new(core);
@@ -296,7 +295,7 @@ impl Desktop {
             deeds: Vec::new(),
         })));
         desktop.share_clipboard(clipboard, cx);
-        if !checks {
+        if keys {
             desktop.install_launcher(&core, cx);
         }
         #[cfg(feature = "measure")]
