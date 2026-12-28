@@ -1016,6 +1016,10 @@ mod tests {
     use zephium_core::ports::engine::{
         RunAt, ScriptOwner, ScriptPrincipal, UserScript as EngineUserScript, World,
     };
+    use zephium_core::runtime_security::{
+        RuntimeSecurityAdvisories, RuntimeSecurityAdvisory, RuntimeSecurityUpdateTarget,
+        RUNTIME_REVIEW_GRACE_SECONDS,
+    };
 
     fn test_principals() -> [ScriptPrincipal; 3] {
         [
@@ -1442,16 +1446,22 @@ mod tests {
         assert!(enforce_runtime_version((2, 53, 92), reviewed_at).is_err());
         assert_eq!(
             enforce_runtime_version((2, 54, 1), reviewed_at),
-            Ok(zephium_core::runtime_security::RuntimeSecurityAdvisories::new())
+            Ok(RuntimeSecurityAdvisories::from_advisory(
+                RuntimeSecurityAdvisory::update_recommended(
+                    RuntimeSecurityUpdateTarget::OperatingSystem
+                ),
+            ))
+        );
+        assert_eq!(
+            enforce_runtime_version(zephium_core::webkitgtk::LATEST_REVIEWED.into(), reviewed_at),
+            Ok(RuntimeSecurityAdvisories::new())
         );
         assert!(enforce_runtime_version((2, 55, 0), reviewed_at).is_err());
         assert_eq!(
             enforce_runtime_version((2, 56, 0), reviewed_at),
-            Ok(
-                zephium_core::runtime_security::RuntimeSecurityAdvisories::from_advisory(
-                    zephium_core::runtime_security::RuntimeSecurityAdvisory::unreviewed_runtime(),
-                ),
-            )
+            Ok(RuntimeSecurityAdvisories::from_advisory(
+                RuntimeSecurityAdvisory::unreviewed_runtime(),
+            ))
         );
         assert!(enforce_runtime_version((3, 0, 0), reviewed_at).is_err());
     }
@@ -1469,8 +1479,9 @@ mod tests {
             || None,
         )
         .is_ok());
-        let before_deadline =
-            zephium_core::webkitgtk::SECURITY_FLOOR_REVIEW_DEADLINE_EXCLUSIVE_UNIX_SECONDS - 1;
+        let deadline =
+            zephium_core::webkitgtk::SECURITY_FLOOR_REVIEW_DEADLINE_EXCLUSIVE_UNIX_SECONDS;
+        let before_deadline = deadline - 1;
         assert!(enforce_runtime_preconditions(before_deadline, || None).is_ok());
         assert!(enforce_runtime_preconditions(before_deadline, || Some(
             "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS".into()
@@ -1487,21 +1498,19 @@ mod tests {
         ))
         .unwrap_err()
         .contains("WEBKIT_INSPECTOR_SERVER"));
-        assert!(enforce_runtime_preconditions(
-            zephium_core::webkitgtk::SECURITY_FLOOR_REVIEW_DEADLINE_EXCLUSIVE_UNIX_SECONDS,
-            || None,
-        )
-        .is_ok());
+        assert!(enforce_runtime_preconditions(deadline, || None).is_ok());
+
+        let warning_at = deadline + RUNTIME_REVIEW_GRACE_SECONDS;
+        let current = zephium_core::webkitgtk::LATEST_REVIEWED.into();
         assert_eq!(
-            enforce_runtime_version(
-                (2, 54, 1),
-                zephium_core::webkitgtk::SECURITY_FLOOR_REVIEW_DEADLINE_EXCLUSIVE_UNIX_SECONDS,
-            ),
-            Ok(
-                zephium_core::runtime_security::RuntimeSecurityAdvisories::from_advisory(
-                    zephium_core::runtime_security::RuntimeSecurityAdvisory::review_overdue(),
-                ),
-            )
+            enforce_runtime_version(current, warning_at - 1),
+            Ok(RuntimeSecurityAdvisories::new())
+        );
+        assert_eq!(
+            enforce_runtime_version(current, warning_at),
+            Ok(RuntimeSecurityAdvisories::from_advisory(
+                RuntimeSecurityAdvisory::review_overdue(),
+            ))
         );
     }
 
