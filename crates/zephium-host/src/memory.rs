@@ -20,6 +20,8 @@ const PART: u32 = 1000;
 /// Notes and open tasks beyond this many are found in their own places.
 const THINGS: usize = 2000;
 const WAIT: Duration = Duration::from_secs(4);
+/// The places to come back to.
+const PLACES: usize = 8;
 
 #[derive(Clone, Debug)]
 pub enum MemoryAsk {
@@ -27,6 +29,12 @@ pub enum MemoryAsk {
     Read(Scope),
     /// The person typed this and picked that. Never sent from a private window.
     Picked { typed: String, key: String },
+    /// A short word of the person's own for something, or none any more.
+    Give {
+        word: String,
+        key: String,
+        name: String,
+    },
     /// Their history is gone, and what they picked from it goes with it.
     Forget,
 }
@@ -36,6 +44,18 @@ pub struct Mind {
     pub pages: Arc<Memory>,
     pub named: Arc<Named>,
     pub habits: Arc<Habits>,
+    pub now: Arc<Now>,
+}
+
+/// What a person comes back to, for when no window is there to say it.
+#[derive(Debug, Default)]
+pub struct Now {
+    /// The pages they had last, the last one first.
+    pub places: Vec<String>,
+    /// Their own open tasks for today, the late ones first.
+    pub due: Vec<TaskSummary>,
+    /// Work that waits for their answer, or for a look at it.
+    pub waits: Vec<(Attention, String)>,
 }
 pub type Memories = Owner<MemoryAsk, Mind>;
 
@@ -43,8 +63,9 @@ fn is_page(key: &str) -> bool {
     key.starts_with("page:")
 }
 
-/// Where the person has been, newest first.
-fn visits(store: &SqliteStore, profile: ProfileId, into: &mut Reading) {
+/// Where the person has been, newest first, and the last of it.
+fn visits(store: &SqliteStore, profile: ProfileId, into: &mut Reading) -> Vec<String> {
+    let mut last: Vec<String> = Vec::new();
     let mut before = None;
     let mut left = VISITS;
     while left > 0 {
@@ -56,8 +77,13 @@ fn visits(store: &SqliteStore, profile: ProfileId, into: &mut Reading) {
             limit: PART,
         };
         let part = store.visits_by_time(profile, span).unwrap_or_default();
-        let Some(last) = part.last() else { return };
-        before = Some((last.visited_at, last.id));
+        let Some(oldest) = part.last() else { break };
+        before = Some((oldest.visited_at, oldest.id));
+        for visit in &part {
+            if last.len() < PLACES && !last.contains(&visit.url) {
+                last.push(visit.url.clone());
+            }
+        }
         let full = part.len() == PART as usize;
         left = left.saturating_sub(part.len());
         into.take(part.into_iter().map(|v| FieldEntry {
@@ -66,9 +92,10 @@ fn visits(store: &SqliteStore, profile: ProfileId, into: &mut Reading) {
             target: FieldTarget::History,
         }));
         if !full {
-            return;
+            break;
         }
     }
+    last
 }
 
 /// A workspace by its name, or a day by what people call it.
@@ -122,38 +149,120 @@ async fn things(product: &Product, scope: Scope, into: &mut Vec<Thing>) {
     }
 }
 
-fn read(store: &SqliteStore, product: &Product, scope: Scope) -> crate::owner::Result<Mind> {
-    const READ: &str = "Couldn’t read what you have open.";
-    let runtime = tokio::runtime::Handle::current();
-    let rows = runtime
-        .block_on(async { tokio::time::timeout(WAIT, product.read(scope, Query::Field)).await });
-    let Ok(Ok(View::Field(rows))) = rows else {
-        return Err(READ);
+async fn now(product: &Product, scope: Scope, places: Vec<String>) -> Now {
+    let mut now = Now {
+        places,
+        ..Now::default()
     };
-    let mut pages = Reading::default();
-    // The workspaces' own rows hold no history; its store does. Without it,
-    // the bookmarks or the notes the rest is still worth having.
-    pages.take(
-        rows.into_iter()
-            .filter(|row| row.target != FieldTarget::History),
-    );
-    visits(store, scope.profile, &mut pages);
-    if let BookmarkReply::Entries(rows) =
-        store.bookmarks(scope.profile, BookmarkRequest::Recent { limit: BOOKMARKS })
-    {
-        pages.keep(rows);
+    let today = jiff::Zoned::now().date().to_string();
+    let query = Query::TaskList(TaskList::Today, 0, String::new());
+    if let Ok(View::TaskList(page)) = product.read(scope, query).await {
+        let due = |task: &TaskSummary| {
+            !task.state.closed() && task.due.is_some_and(|day| day.to_string() <= today)
+        };
+        now.due = page.rows.into_iter().filter(due).collect();
+        now.due.sort_by(|a, b| {
+            let when = |t: &TaskSummary| (t.due, t.time.is_none(), t.time.clone());
+            when(a).cmp(&when(b))
+        });
     }
-    let pages = pages.done();
-    let today = jiff::Zoned::now().date();
-    let rooms = pages.rooms.iter();
-    let mut named: Vec<Thing> = rooms.filter_map(|r| room(r, today)).collect();
-    let _ = runtime
-        .block_on(async { tokio::time::timeout(WAIT, things(product, scope, &mut named)).await });
-    Ok(Mind {
-        pages: Arc::new(pages),
-        named: Arc::new(Named(named)),
-        habits: Arc::default(),
-    })
+    if let Ok(View::NeedsMe(needs)) = product.read(scope, Query::NeedsMe).await {
+        for need in needs {
+            let id = match &need {
+                Attention::Decision(id) | Attention::Review(id) => *id,
+                Attention::Due(_) | Attention::Inbox(_) => continue,
+            };
+            if let Ok(View::Task(task)) = product.read(scope, Query::Task(id)).await {
+                now.waits.push((need, task.title.clone()));
+            }
+        }
+    }
+    now
+}
+
+/// The pages as they were read, and what was written then.
+struct Pages {
+    scope: Scope,
+    written: Option<i64>,
+    pages: Arc<Memory>,
+    places: Vec<String>,
+}
+
+/// Reads what changed. All that the person has read is many times the rest,
+/// and most of the time none of it is new.
+struct Reads {
+    store: Arc<SqliteStore>,
+    product: Product,
+    changes: tokio::sync::broadcast::Receiver<Operation>,
+    kept: Option<Pages>,
+}
+
+impl Reads {
+    fn pages(&mut self, scope: Scope) -> crate::owner::Result<&Pages> {
+        const READ: &str = "Couldn’t read what you have open.";
+        use tokio::sync::broadcast::error::TryRecvError;
+        // Nobody waits here, so more may have changed than it holds.
+        let mut same = true;
+        while !matches!(
+            self.changes.try_recv(),
+            Err(TryRecvError::Empty | TryRecvError::Closed)
+        ) {
+            same = false;
+        }
+        let written = self.store.written(scope.profile);
+        let fits =
+            |kept: &Pages| written.is_some() && (kept.scope, kept.written) == (scope, written);
+        if !same || !self.kept.as_ref().is_some_and(fits) {
+            let rows = tokio::runtime::Handle::current().block_on(async {
+                tokio::time::timeout(WAIT, self.product.read(scope, Query::Field)).await
+            });
+            let Ok(Ok(View::Field(rows))) = rows else {
+                self.kept = None;
+                return Err(READ);
+            };
+            let mut pages = Reading::default();
+            // The workspaces' own rows hold no history; its store does. Without
+            // it, the bookmarks or the notes the rest is still worth having.
+            pages.take(
+                rows.into_iter()
+                    .filter(|row| row.target != FieldTarget::History),
+            );
+            let places = visits(&self.store, scope.profile, &mut pages);
+            let recent = BookmarkRequest::Recent { limit: BOOKMARKS };
+            if let BookmarkReply::Entries(rows) = self.store.bookmarks(scope.profile, recent) {
+                pages.keep(rows);
+            }
+            self.kept = Some(Pages {
+                scope,
+                written,
+                pages: Arc::new(pages.done()),
+                places,
+            });
+        }
+        self.kept.as_ref().ok_or(READ)
+    }
+
+    fn mind(&mut self, scope: Scope) -> crate::owner::Result<Mind> {
+        let kept = self.pages(scope)?;
+        let (pages, places) = (kept.pages.clone(), kept.places.clone());
+        let today = jiff::Zoned::now().date();
+        let rooms = pages.rooms.iter();
+        let mut named: Vec<Thing> = rooms.filter_map(|r| room(r, today)).collect();
+        let product = &self.product;
+        let now = tokio::runtime::Handle::current().block_on(async {
+            tokio::time::timeout(WAIT, async {
+                things(product, scope, &mut named).await;
+                now(product, scope, places).await
+            })
+            .await
+        });
+        Ok(Mind {
+            pages,
+            named: Arc::new(Named(named)),
+            habits: Arc::default(),
+            now: Arc::new(now.unwrap_or_default()),
+        })
+    }
 }
 
 const PICKED: &str = "picked";
@@ -181,6 +290,12 @@ pub(crate) fn new(
 ) -> Memories {
     let name = format!("{prefix}{PICKED}");
     let mut kept: Option<Habits> = private.then(Habits::default);
+    let mut reads = Reads {
+        store: store.clone(),
+        changes: product.subscribe(),
+        product,
+        kept: None,
+    };
     Owner::new(Mind::default(), move |ask, old: &Mind| {
         let known = kept.get_or_insert_with(|| {
             let text = store.app_setting(&name).unwrap_or_default();
@@ -189,7 +304,7 @@ pub(crate) fn new(
         let mut save = false;
         let mut mind = match ask {
             MemoryAsk::Read(scope) => {
-                let mind = read(&store, &product, scope)?;
+                let mind = reads.mind(scope)?;
                 // What is gone from history is no longer remembered here.
                 save = known.forget(|key| is_page(key) && !mind.pages.has(&key["page:".len()..]));
                 mind
@@ -200,6 +315,13 @@ pub(crate) fn new(
                 old.clone()
             }
             MemoryAsk::Picked { .. } => old.clone(),
+            MemoryAsk::Give { word, key, name } => {
+                if private || !known.give(&word, &key, &name) {
+                    return Err("This word can’t be kept.");
+                }
+                save = true;
+                old.clone()
+            }
             MemoryAsk::Forget => {
                 save = known.forget(is_page);
                 old.clone()
