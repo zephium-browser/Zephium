@@ -201,7 +201,18 @@ impl<H: Capture> Check<'_, H> {
             s.page_zoom() > 100 && s.edited_pdfs().is_empty()
         })
         .await?;
-        self.update(|s, w, cx| s.leave_card(true, w, cx))?;
+        let left = self.update(|s, _, _| s.page_zoom())?;
+        // As a person leaves it: the whole card is what they come back to.
+        self.back().await?;
+        self.pause(300).await;
+        record(
+            "card whole after leaving",
+            self.update(|s, _, cx| {
+                let camera = s.canvas.read(cx).camera();
+                s.card(id)
+                    .is_some_and(|c| camera::shows(camera, c.bounds.rect(), s.area()))
+            })?,
+        );
         self.wait("cover ready", |s| {
             s.board.borrow().media.picture(id).is_some()
         })
@@ -215,11 +226,12 @@ impl<H: Capture> Check<'_, H> {
         self.wait("rested", |s| !s.pages.borrow().retains_page(id))
             .await?;
         self.open(id).await?;
-        record(
-            "returned",
-            self.ticket(id, false).await?.is_some()
-                && self.update(|s, _, _| s.page_zoom() > 100)?,
-        );
+        let drawn = self.ticket(id, false).await?.is_some();
+        // The bar follows once the viewer has taken the size.
+        let said = self
+            .wait("returned zoom", |s| s.page_zoom() == left)
+            .await?;
+        record("returned", drawn && said);
         self.update(|s, _, cx| s.zoom_keys(None, cx))?;
         self.wait("actual size", |s| s.page_zoom() == 100).await?;
 

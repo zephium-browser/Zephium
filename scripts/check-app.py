@@ -579,6 +579,9 @@ def report(out, log, status, samples, windows, *, camera=True):
     # an empty path. The check refuses one download, so a second line counts.
     only = os.getenv("ZEPHIUM_CHECK_ONLY")
     log = log.replace("sandbox_extension_issue_file failed for : 2 (No such file or directory)\n", "", 1)
+    # CoreGraphics writes this once about the damaged file the documents list opens.
+    if only == "documents":
+        log = log.replace('CoreGraphics PDF has logged an error. Set environment variable "CG_PDF_VERBOSE" to learn more.\n', "", 1)
     # A list that asks for a page that fails has its two lines about it, no more.
     for _ in range(log.count("\nPASS failed\n")):
         log = re.sub(r"view-create: [^\n]*navigation fail[^\n]*\n", "", log, count=2)
