@@ -171,6 +171,45 @@ mod windows {
             flags: u32,
         ) -> i32;
     }
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(
+            key: isize,
+            subkey: *const u16,
+            value: *const u16,
+            flags: u32,
+            kind: *mut u32,
+            data: *mut std::ffi::c_void,
+            size: *mut u32,
+        ) -> i32;
+    }
+
+    /// "Transparency effects" under colors in Settings. Only the registry has
+    /// it for a program like this one; it is on where nothing is said.
+    fn transparency() -> bool {
+        const CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
+        const ONLY_DWORD: u32 = 0x0000_0010;
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+        let name = wide("EnableTransparency");
+        let mut on = 1u32;
+        let mut size = size_of::<u32>() as u32;
+        // SAFETY: both names end in zero and outlive the call, and the value
+        // fits the size passed with it.
+        let failed = unsafe {
+            RegGetValueW(
+                CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                ONLY_DWORD,
+                std::ptr::null_mut(),
+                (&raw mut on).cast(),
+                &mut size,
+            )
+        };
+        failed != 0 || on != 0
+    }
+
     pub fn read() -> Platform {
         const GET_HIGH_CONTRAST: u32 = 0x0042;
         const GET_CLIENT_AREA_ANIMATION: u32 = 0x1042;
@@ -193,7 +232,7 @@ mod windows {
         Platform {
             high_contrast: contrast.flags & 1 != 0,
             reduce_motion: animate == 0,
-            reduce_transparency: contrast.flags & 1 != 0,
+            reduce_transparency: contrast.flags & 1 != 0 || !transparency(),
         }
     }
 }
