@@ -274,7 +274,7 @@ pub(crate) fn load_scoped(
     let imported = if prefix.is_empty() {
         BTreeMap::new()
     } else {
-        imported_display(&store, profile)?
+        imported_display(&store, profile).unwrap_or_default()
     };
     let values = read_values(&store, &prefix, &imported)?;
     let initial = Settings {

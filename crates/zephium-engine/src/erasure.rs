@@ -119,6 +119,8 @@ fn sync_removed_root(root: &Path) -> io::Result<()> {
 /// occupied; only a later native terminal callback releases admission, and it
 /// cannot invoke the public completion a second time.
 pub(crate) struct Completion {
+    // The native callback may outlive both the caller's timeout and the host.
+    pub(crate) stores: std::sync::OnceLock<Arc<std::sync::OnceLock<crate::SharedStores>>>,
     done: Mutex<Option<ErasureDone>>,
     #[cfg(target_os = "windows")]
     terminal: Mutex<(Option<ProfileDataErasureOutcome>, Vec<ErasureDone>)>,
@@ -140,6 +142,7 @@ impl Completion {
         timeout: Duration,
     ) -> Arc<Self> {
         let completion = Arc::new(Self {
+            stores: Default::default(),
             done: Mutex::new(Some(done)),
             #[cfg(target_os = "windows")]
             terminal: Mutex::new((None, Vec::new())),

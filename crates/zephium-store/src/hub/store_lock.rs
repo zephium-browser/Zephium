@@ -119,9 +119,9 @@ pub fn lock_import_destination(root: &Path) -> Result<File, StoreOpenError> {
     acquire_file(&root.join(".carry-lock"))
 }
 
-/// Cooperate with the exclusive lock used by 1.0, without creating or
-/// requesting write access to any part of its data directory.
-pub fn lock_legacy_store(root: &Path) -> Result<File, StoreOpenError> {
+/// Released builds use the single-instance endpoint. Honor an additional
+/// writer lock when present, without creating anything in the source.
+pub fn lock_legacy_store(root: &Path) -> Result<Option<File>, StoreOpenError> {
     let path = root.join(".store-lock");
     let mut options = OpenOptions::new();
     options.read(true);
@@ -131,10 +131,34 @@ pub fn lock_legacy_store(root: &Path) -> Result<File, StoreOpenError> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
-    let lock = options.open(&path).map_err(StoreOpenError::Lock)?;
+    let lock = match options.open(&path) {
+        Ok(lock) => lock,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(StoreOpenError::Lock(e)),
+    };
     match lock.try_lock_shared() {
-        Ok(()) if platform::matches_path(&lock, &path).map_err(StoreOpenError::Lock)? => Ok(lock),
+        Ok(()) if platform::matches_path(&lock, &path).map_err(StoreOpenError::Lock)? => {
+            Ok(Some(lock))
+        }
         Err(TryLockError::Error(e)) => Err(StoreOpenError::Lock(e)),
-        _ => Err(StoreOpenError::AlreadyOpen),
+        Err(TryLockError::WouldBlock) => Err(StoreOpenError::AlreadyOpen),
+        Ok(()) => Err(StoreOpenError::Lock(io::ErrorKind::InvalidData.into())),
+    }
+}
+
+/// Bind a confirmed import to the same filesystem object on later launches.
+pub fn legacy_directory_id(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        serde_json::to_string(&crate::windows_file_identity::verified_identity(
+            path, true,
+        )?)
+        .ok()
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = path.symlink_metadata().ok()?;
+        m.is_dir().then(|| format!("{}:{}", m.dev(), m.ino()))
     }
 }

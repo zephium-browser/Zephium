@@ -1266,7 +1266,7 @@ impl EngineHost {
             let profile = partition.profile();
             let root = match partition {
                 Partition::Ephemeral(_) => self.private_runtime.root(),
-                _ => &self.profiles_root,
+                _ => self.profile_root(profile),
             };
             let path = match crate::erasure::prepare_profile_directory(root, profile) {
                 Ok(path) => path,

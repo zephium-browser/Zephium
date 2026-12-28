@@ -891,6 +891,8 @@ pub(crate) struct EngineHost {
     erasure_tombstones: HashSet<ProfileId>,
     erasure_attempts: HashMap<ProfileId, Arc<std::sync::atomic::AtomicBool>>,
     sink: Sink,
+    // Dropped after the native controllers and their environments.
+    shared_stores: std::sync::Arc<std::sync::OnceLock<crate::SharedStores>>,
 }
 
 #[cfg(test)]

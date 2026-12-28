@@ -58,6 +58,7 @@ pub(in crate::shell) struct Everyday {
     pub(super) settings: super::settings::Place,
     pub(in crate::shell) added: super::extensions::Added,
     pub(super) start: Option<super::start::Start>,
+    pub(super) dismissed_start: bool,
     pub(super) halt: super::halt::Known,
     pub(super) lines: std::cell::RefCell<super::history::Lines>,
     pub(super) library: super::library::Library,

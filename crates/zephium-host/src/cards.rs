@@ -372,6 +372,14 @@ impl Profile {
         }
     }
 
+    pub fn take_site_data_notice(&self) -> Option<&'static str> {
+        self.registration
+            .profiles
+            .fresh
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+            .then_some("Your 1.0 folder is gone, so sites will ask you to sign in again.")
+    }
+
     pub async fn prepare(dir: ProfileDirectory) -> Result<Self> {
         Self::prepare_inner(dir, None, None, None).await
     }
@@ -392,6 +400,8 @@ impl Profile {
             ProfileDirectory {
                 path: self.dir.path.clone(),
                 temporary: self.dir.temporary,
+                gate: None,
+                legacy_source: self.dir.legacy_source.clone(),
             },
             Some((self.store.clone(), id, self.registration.profiles.clone())),
             None,
@@ -437,36 +447,48 @@ impl Profile {
     }
 
     async fn prepare_inner(
-        dir: ProfileDirectory,
+        mut dir: ProfileDirectory,
         sibling: Option<(Arc<SqliteStore>, ProfileId, crate::profiles::OpenProfiles)>,
         owner: Option<&Self>,
         layout: Option<oneshot::Sender<Option<SavedWindow>>>,
     ) -> Result<Self> {
         let private = owner.is_some();
         let shared_store = sibling.is_some();
-        let (store, profile, registration, permissions, sites, config, saved) =
+        let gate = dir.gate.take();
+        let mut source = dir.legacy_source.clone();
+        let (store, profile, registration, permissions, sites, config, saved, source) =
             tokio::task::spawn_blocking({
                 let root = dir.path.clone();
                 move || -> Result<_> {
+                    let mut layout = layout;
                     // Each store reconciles its own media tree against its own records.
-                    let (store, profile, registration, saved) =
-                        if let Some((store, id, open)) = sibling {
-                            let registration = open.register(id).map_err(anyhow::Error::msg)?;
-                            let selected = Self::from_registry(&store, id)?;
-                            (store, selected, registration, Vec::new())
+                    let (store, profile, registration, saved) = if let Some((store, id, open)) =
+                        sibling
+                    {
+                        let registration = open.register(id).map_err(anyhow::Error::msg)?;
+                        let selected = Self::from_registry(&store, id)?;
+                        (store, selected, registration, Vec::new())
+                    } else {
+                        let store = Arc::new(if private {
+                            SqliteStore::in_memory()?
                         } else {
-                            let store = Arc::new(if private {
-                                SqliteStore::in_memory()?
-                            } else {
-                                ProfileDirectory::private(root.join("product"))?;
-                                SqliteStore::open(&root)?
-                            });
-                            let (profile, saved) = registry(&store, layout)?;
-                            let registration = crate::profiles::OpenProfiles::default()
-                                .register(profile.id)
-                                .map_err(anyhow::Error::msg)?;
-                            (store, profile, registration, saved)
-                        };
+                            ProfileDirectory::private(root.join("product"))?;
+                            SqliteStore::open(&root)?
+                        });
+                        let open = crate::profiles::OpenProfiles::default();
+                        if let Some(gate) = gate {
+                            gate.acquire(|| {
+                                if let Some(layout) = layout.take() {
+                                    let _ = layout.send(None);
+                                }
+                            })?;
+                            source = crate::migration::original_folder();
+                            crate::migration::restore_shared(&store, source.as_deref(), &open);
+                        }
+                        let (profile, saved) = registry(&store, layout)?;
+                        let registration = open.register(profile.id).map_err(anyhow::Error::msg)?;
+                        (store, profile, registration, saved)
+                    };
                     let permissions = load_permissions(&store, profile.id)?;
                     let (send, recv) = std::sync::mpsc::channel();
                     ensure!(store.load_profile_blocker_sites(
@@ -490,10 +512,12 @@ impl Profile {
                         sites,
                         config,
                         saved,
+                        source,
                     ))
                 }
             })
             .await??;
+        dir.legacy_source = source.clone();
         let partition = if dir.temporary {
             Partition::Ephemeral(profile.id)
         } else {
@@ -609,10 +633,15 @@ impl Profile {
             owner: owner.map(Self::id),
             shared_store,
             saved,
-            registration,
             slots: Default::default(),
             windows: tokio::sync::watch::channel(Vec::new()).0,
-            migration: crate::migration::installed(&dir, store.clone(), &profiles, &settings),
+            migration: crate::migration::installed(
+                &dir,
+                source,
+                store.clone(),
+                &profiles,
+                &settings,
+            ),
             downloads: Arc::new(crate::downloads::Library::new(
                 retirement.clone(),
                 partition,
@@ -620,6 +649,7 @@ impl Profile {
             updates: Default::default(),
             retirement,
             extensions: crate::extensions::new(&dir.path, partition, validator.clone()),
+            registration,
             policy,
             controls,
             bookmarks: crate::bookmarks::new(store.clone(), partition.profile()),
@@ -945,7 +975,10 @@ impl CardHost {
         let mut engine = zephium_engine::install(
             window.window_handle()?.as_raw(),
             dispatch,
-            profile.dir.path.join("web-content"),
+            zephium_engine::WebsiteData {
+                root: profile.dir.path.join("web-content"),
+                shared: profile.registration.profiles.shared.clone(),
+            },
             advisories,
             InitialUserContent::new(
                 UserContentGeneration::new(1).context("generation")?,

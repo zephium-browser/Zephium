@@ -451,27 +451,42 @@ impl Drop for Writer {
         }
     }
 }
+pub struct CloseResult {
+    pub clean: bool,
+    pub unsaved: Vec<ropey::Rope>,
+}
 impl Writer {
     /// Settle workspace edits and settings before native teardown. Position
     /// replies still need this queue until the pages have closed.
-    pub fn save_before_close(&self) -> impl Future<Output = bool> + use<> {
+    pub fn save_before_close(&self) -> impl Future<Output = CloseResult> + use<> {
         let queue = self.queue.clone();
         let recovery = self.recovery.clone();
         async move {
             let clean = queue.save().await;
-            if !clean && let Some(service) = recovery {
+            let mut unsaved = Vec::new();
+            if !clean {
                 // Keep both versions. The failed edit still prevents installation.
                 for (scope, text) in queue.rejected_notes() {
+                    let Some(service) = &recovery else {
+                        unsaved.push(text);
+                        continue;
+                    };
+                    let draft = text.clone();
                     let copy = zephium_product::Book::Draft(Box::new(move || {
                         zephium_core::notes::NoteCall::Create {
                             request_id: ResourceId::generate().to_string(),
-                            markdown: text.to_string(),
+                            markdown: draft.to_string(),
                         }
                     }));
-                    let _ = service.book(scope, copy).await;
+                    if !matches!(
+                        service.book(scope, copy).await,
+                        Ok(zephium_core::notes::NoteResponse::Applied { .. })
+                    ) {
+                        unsaved.push(text);
+                    }
                 }
             }
-            clean
+            CloseResult { clean, unsaved }
         }
     }
 

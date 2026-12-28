@@ -349,14 +349,18 @@ impl Shell {
             );
         vec![
             (
-                "import bring bookmarks history from another browser data".into(),
-                SettingRow::new("import-browser", "Import from another browser")
-                    .about("Bookmarks, history and pinned sites. The other browser keeps its own.")
-                    .control(
-                        Button::new("bring-settings", "Import…")
-                            .on_press(act(cx, |this, _, cx| this.show_bringing(cx))),
-                    )
-                    .into_any_element(),
+                "import bring bookmarks history from another browser data zephium 1.0 profiles"
+                    .into(),
+                SettingRow::new(
+                    "import-browser",
+                    "Import from Zephium 1.0 or another browser",
+                )
+                .about("Review profiles, bookmarks and history before importing.")
+                .control(
+                    Button::new("bring-settings", "Import…")
+                        .on_press(act(cx, |this, _, cx| this.show_bringing(cx))),
+                )
+                .into_any_element(),
             ),
             (
                 "export bookmarks history html csv backup".into(),

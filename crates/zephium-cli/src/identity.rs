@@ -68,7 +68,10 @@ fn mac_bundle(exe: &Path) -> io::Result<Option<Identity>> {
     .map_err(|_| io::ErrorKind::InvalidData)?;
     let id = plist
         .as_dictionary()
-        .and_then(|d| d.get("CFBundleIdentifier"))
+        .and_then(|d| {
+            d.get("ZephiumControlIdentifier")
+                .or_else(|| d.get("CFBundleIdentifier"))
+        })
         .and_then(plist::Value::as_string)
         .ok_or(io::ErrorKind::InvalidData)?;
     Identity::parse(id).map(Some)
@@ -94,7 +97,7 @@ fn installed_identity(dir: &Path) -> io::Result<Option<Identity>> {
     let bytes = match read(&marker, 255) {
         Err(e)
             if e.kind() == io::ErrorKind::NotFound
-                && !dir.join("zephium-shell.exe").try_exists()? =>
+                && !dir.join("zephium-desktop.exe").try_exists()? =>
         {
             return Ok(None)
         }
@@ -161,7 +164,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let exe = root.join("zephium-cli.exe");
-        fs::write(root.join("zephium-shell.exe"), []).unwrap();
+        fs::write(root.join("zephium-desktop.exe"), []).unwrap();
         assert!(windows_install(&exe).is_err());
         for id in ["app.zephium", "app.zephium.dev", "org.example.qa"] {
             fs::write(root.join("zephium.identity"), id).unwrap();

@@ -1,6 +1,5 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -335,7 +334,7 @@ static PENDING_OVERFLOW_LOGS_REMAINING: AtomicUsize = AtomicUsize::new(4);
 )]
 pub(crate) fn install(
     #[cfg(any(target_os = "macos", target_os = "windows"))] parent: RawWindowHandle,
-    data_root: PathBuf,
+    storage: crate::WebsiteData,
     main_dispatch: crate::MainThreadDispatch,
     initial_user_content_generation: UserContentGeneration,
     initial_user_content: UserContent,
@@ -346,6 +345,7 @@ pub(crate) fn install(
     native_terminal_failure: Arc<dyn Fn(&'static str) + Send + Sync>,
 ) -> Result<Option<zephium_core::runtime_security::RuntimeSecurityAdvisory>, String> {
     let _install_claim = HostInstallClaim::acquire()?;
+    let data_root = storage.root;
     let user_content = super::scripts::UserContentRegistry::with_initial_global(
         initial_user_content_generation,
         initial_user_content,
@@ -426,6 +426,7 @@ pub(crate) fn install(
             parent_view:None,
             #[cfg(not(target_os = "macos"))]
             profiles_root,
+            shared_stores: storage.shared,
             #[cfg(not(target_os = "windows"))]
             content_rule_cache,
             #[cfg(target_os = "windows")]
@@ -2066,7 +2067,7 @@ mod tests {
             Arc::new(|reason| panic!("unexpected terminal failure: {reason}"));
         install(
             parent,
-            root.path().to_owned(),
+            root.path().to_owned().into(),
             dispatch.clone(),
             UserContentGeneration::new(1).unwrap(),
             UserContent::default(),

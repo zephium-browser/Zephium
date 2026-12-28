@@ -9,7 +9,7 @@
   ClearErrors
   FileOpen $0 "$INSTDIR\zephium.identity" w
   IfErrors cli_identity_error
-  FileWrite $0 "${BUNDLEID}"
+  FileWrite $0 "app.zephium.two"
   FileClose $0
   IfErrors cli_identity_error
   Goto cli_identity_ready
@@ -45,7 +45,7 @@
   ; The URL class is the one this product's capabilities name, and only while
   ; it is still the class Zephium wrote for it.
   ReadRegStr $R0 HKCU "Software\Clients\StartMenuInternet\${PRODUCTNAME}\Capabilities\URLAssociations" "https"
-  ${If} $R0 == "Zephium2URL"
+  ${If} $R0 == "ZephiumURL"
     ReadRegStr $R1 HKCU "Software\Classes\$R0" ""
     ${If} $R1 == "${PRODUCTNAME} Web Page"
       DeleteRegKey HKCU "Software\Classes\$R0"
