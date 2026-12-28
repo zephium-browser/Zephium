@@ -10535,6 +10535,7 @@ dependencies = [
 name = "zephium-public-fetch"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "brotli",
  "brotli-decompressor",
  "dom_query",
@@ -10550,6 +10551,7 @@ dependencies = [
  "url",
  "windows-sys 0.61.2",
  "zephium-core",
+ "zeroize",
 ]
 
 [[package]]

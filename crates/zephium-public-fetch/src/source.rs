@@ -1,7 +1,8 @@
 use std::{
+    collections::HashMap,
     fmt,
     future::{poll_fn, Future},
-    sync::{Arc, Weak},
+    sync::{Arc, Mutex, PoisonError, RwLock, Weak},
     task::Poll,
     time::Duration,
 };
@@ -14,6 +15,15 @@ use crate::limits::{SYSTEM_ROUTE_MIN_GAP, SYSTEM_ROUTE_REFRESH, SYSTEM_ROUTE_TIM
 use crate::route::{self, PublicRoute, Route};
 
 pub(crate) type SystemRead = Arc<dyn Fn() -> Route + Send + Sync>;
+/// What the system says for one address, where its settings alone don't.
+pub(crate) type SystemResolve = Arc<dyn Fn(&url::Url) -> Route + Send + Sync>;
+
+/// How long one address's answer is kept: a script can change under us.
+const ANSWER_LIFE: Duration = Duration::from_secs(60);
+const MAX_ANSWERS: usize = 256;
+
+/// Where nothing listens: a request sent here fails instead of going direct.
+const NOWHERE: &str = "http://0.0.0.0:0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Cadence {
@@ -63,6 +73,8 @@ struct Shared {
     state: watch::Sender<State>,
     class: watch::Sender<PublicRoute>,
     wake: mpsc::Sender<()>,
+    resolve: SystemResolve,
+    answers: Mutex<HashMap<String, (u64, std::time::Instant, Route)>>,
 }
 
 impl Shared {
@@ -79,7 +91,7 @@ impl Shared {
     }
 }
 
-/// The one route every anonymous reader takes: the proxy chosen in Zephium,
+/// The one route every request of ours takes: the proxy chosen in Zephium,
 /// else the operating system's, read on a blocking thread and refreshed.
 /// Unsupported until the app's setting is reported and, in system mode, the
 /// first system read has settled. Cheap to clone; the refresh task stops
@@ -95,6 +107,7 @@ impl RouteSource {
         Self::start(
             runtime,
             Arc::new(crate::platform::system_route),
+            Arc::new(crate::platform::resolve),
             Cadence::PRODUCT,
             None,
         )
@@ -103,6 +116,7 @@ impl RouteSource {
     fn start(
         runtime: &tokio::runtime::Handle,
         read: SystemRead,
+        resolve: SystemResolve,
         cadence: Cadence,
         primed: Option<Route>,
     ) -> Self {
@@ -118,6 +132,8 @@ impl RouteSource {
             }),
             class: watch::Sender::new(PublicRoute::Unsupported),
             wake,
+            resolve,
+            answers: Mutex::default(),
         });
         runtime.spawn(refresh(
             Arc::downgrade(&shared),
@@ -157,21 +173,14 @@ impl RouteSource {
         &self,
         builder: reqwest::ClientBuilder,
     ) -> Result<reqwest::Client, crate::ReadRefusal> {
-        use crate::ReadRefusal::{ProxyUnsupported, Transport};
         self.settled().await;
-        let (_, route) = self.current();
-        let builder = builder.no_proxy();
-        let builder = match &route {
-            Route::Direct => builder,
-            Route::Http { .. } => builder.proxy(
-                route
-                    .proxy_url()
-                    .and_then(|url| reqwest::Proxy::all(url).ok())
-                    .ok_or(ProxyUnsupported)?,
-            ),
-            Route::Unsupported => return Err(ProxyUnsupported),
-        };
-        builder.build().map_err(|_| Transport)
+        if self.current().1 == Route::Unsupported {
+            return Err(crate::ReadRefusal::ProxyUnsupported);
+        }
+        builder
+            .proxy(self.rule(true))
+            .build()
+            .map_err(|_| crate::ReadRefusal::Transport)
     }
 
     /// A client for Zephium's own service: through the proxy the person chose
@@ -181,14 +190,85 @@ impl RouteSource {
         &self,
         builder: reqwest::ClientBuilder,
     ) -> Result<reqwest::Client, crate::ReadRefusal> {
-        let free = {
+        self.settled().await;
+        builder
+            .proxy(self.rule(false))
+            .build()
+            .map_err(|_| crate::ReadRefusal::Transport)
+    }
+
+    /// For a client kept across requests to Zephium's own service or the
+    /// person's model: each takes this profile's route as it is then.
+    pub fn proxy(&self) -> reqwest::Proxy {
+        self.rule(false)
+    }
+
+    /// Each request takes the hop for its own address, as settings stand when
+    /// it is sent. `strict` sends nothing where the system can't be followed.
+    fn rule(&self, strict: bool) -> reqwest::Proxy {
+        let source = self.clone();
+        reqwest::Proxy::custom(move |url| through(&source.hop_now(url, strict), strict))
+    }
+
+    /// The hop for a caller that cannot await.
+    pub(crate) fn hop_now(&self, url: &url::Url, strict: bool) -> Route {
+        let revision = {
             let state = self.shared.state.borrow();
-            state.app == Some(None) && state.system == Some(Route::Unsupported)
+            match (&state.app, &state.system) {
+                (Some(Some(_)), _) => return state.effective.clone(),
+                (_, Some(Route::System(revision))) => *revision,
+                (_, Some(Route::Unsupported)) if !strict => 0,
+                (_, Some(other)) => return other.clone(),
+                (_, None) => 0,
+            }
         };
-        if free {
-            return builder.build().map_err(|_| crate::ReadRefusal::Transport);
+        wait_here(|| self.ask(url, revision))
+    }
+
+    /// The hop for one address on an admitted route.
+    pub(crate) async fn hop(&self, url: &url::Url, admitted: &Route) -> Route {
+        let Route::System(revision) = *admitted else {
+            return admitted.clone();
+        };
+        let (source, url) = (self.clone(), url.clone());
+        tokio::task::spawn_blocking(move || source.ask(&url, revision))
+            .await
+            .unwrap_or(Route::Unsupported)
+    }
+
+    /// Blocks while the system works it out: a script is fetched and run.
+    fn ask(&self, url: &url::Url, revision: u64) -> Route {
+        let Some(origin) = origin_of(url) else {
+            return Route::Unsupported;
+        };
+        if loopback(&origin) {
+            return Route::Direct;
         }
-        self.client(builder).await
+        let answers = || {
+            self.shared
+                .answers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        if let Some((known, at, route)) = answers().get(origin.as_str()) {
+            if *known == revision && at.elapsed() < ANSWER_LIFE {
+                return route.clone();
+            }
+        }
+        let route = match (self.shared.resolve)(&origin) {
+            Route::System(_) => Route::Unsupported,
+            route => route,
+        };
+        crate::sign_in::seen(&route);
+        let mut answers = answers();
+        if answers.len() >= MAX_ANSWERS {
+            answers.clear();
+        }
+        answers.insert(
+            origin.into(),
+            (revision, std::time::Instant::now(), route.clone()),
+        );
+        route
     }
 
     pub(crate) fn current(&self) -> (u64, Route) {
@@ -248,6 +328,81 @@ impl fmt::Debug for RouteSource {
             .debug_tuple("RouteSource")
             .field(&self.route())
             .finish()
+    }
+}
+
+/// The origin is all a proxy script is told: never a path or a query.
+fn origin_of(url: &url::Url) -> Option<url::Url> {
+    url::Url::parse(&url.origin().ascii_serialization())
+        .ok()
+        .or_else(|| {
+            let (host, port) = (url.host_str()?, url.port_or_known_default()?);
+            let scheme = if url.scheme() == "wss" {
+                "https"
+            } else {
+                "http"
+            };
+            url::Url::parse(&format!("{scheme}://{host}:{port}")).ok()
+        })
+}
+
+fn loopback(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
+}
+
+/// Runs a blocking question without stalling the runtime's other tasks.
+fn wait_here<T>(question: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(question)
+        }
+        _ => question(),
+    }
+}
+
+/// The proxy a request on `route` is sent to; `None` for a direct one.
+fn through(route: &Route, strict: bool) -> Option<url::Url> {
+    if *route == Route::Unsupported && strict {
+        return url::Url::parse(NOWHERE).ok();
+    }
+    let proxy = route.proxy_url()?;
+    crate::sign_in::signed(&proxy)
+}
+
+/// The route of requests that belong to no one profile, and whether it is the
+/// original profile's.
+static APP: RwLock<Option<(bool, RouteSource)>> = RwLock::new(None);
+
+/// Updates, lists, the account and the model go the way this profile does:
+/// the first one opened, until the original one is.
+pub fn follow_for_app(routes: &RouteSource, original: bool) {
+    let mut app = APP.write().unwrap_or_else(PoisonError::into_inner);
+    if app.as_ref().is_none_or(|(known, _)| original && !known) {
+        *app = Some((original, routes.clone()));
+    }
+}
+
+/// The rule for those requests.
+pub fn app_proxy() -> reqwest::Proxy {
+    reqwest::Proxy::custom(|url| through(&app_route(url), false))
+}
+
+/// The hop for one of those requests. Before any profile is known it is the
+/// system's own setting.
+pub(crate) fn app_route(url: &url::Url) -> Route {
+    let app = APP.read().unwrap_or_else(PoisonError::into_inner).clone();
+    match app {
+        Some((_, routes)) => routes.hop_now(url, false),
+        None => match origin_of(url) {
+            Some(origin) if !loopback(&origin) => wait_here(|| crate::platform::resolve(&origin)),
+            _ => Route::Direct,
+        },
     }
 }
 
@@ -326,19 +481,28 @@ impl RouteSource {
 
     /// Read once on the caller's thread, then refreshed as in the product.
     pub(crate) fn primed(read: SystemRead, cadence: Cadence) -> Self {
-        let route = read();
-        let source = Self::start(
-            &tokio::runtime::Handle::current(),
-            read,
-            cadence,
-            Some(route),
-        );
+        let source = Self::resolving(read, Arc::new(|_| Route::Direct), cadence);
         source.set_app_proxy(None);
         source
     }
 
+    /// As `primed`, with the system's per-address answers given, and the app's
+    /// setting not yet reported.
+    pub(crate) fn resolving(read: SystemRead, resolve: SystemResolve, cadence: Cadence) -> Self {
+        let route = read();
+        Self::start(
+            &tokio::runtime::Handle::current(),
+            read,
+            resolve,
+            cadence,
+            Some(route),
+        )
+    }
+
     pub(crate) fn unread(read: SystemRead, cadence: Cadence) -> Self {
-        Self::start(&tokio::runtime::Handle::current(), read, cadence, None)
+        let resolve: SystemResolve = Arc::new(|_| Route::Direct);
+        let runtime = tokio::runtime::Handle::current();
+        Self::start(&runtime, read, resolve, cadence, None)
     }
 
     pub(crate) fn reads(&self) -> u64 {
@@ -445,10 +609,10 @@ mod tests {
             .unwrap();
         assert_eq!(source.reads(), 0);
         source.set_app_proxy(from_settings("socks5", "127.0.0.1:9050"));
-        assert_eq!(source.route(), PublicRoute::Unsupported);
+        assert_eq!(source.route(), PublicRoute::Proxied);
         answer.send(Route::Direct).unwrap();
         eventually(|| source.reads() == 1).await;
-        assert_eq!(source.route(), PublicRoute::Unsupported);
+        assert_eq!(source.route(), PublicRoute::Proxied);
         source.set_app_proxy(None);
         assert_eq!(source.route(), PublicRoute::Direct);
     }
@@ -683,13 +847,107 @@ async fn other_requests_take_the_chosen_proxy_or_are_not_sent() {
         }
     }
     assert!(heard.await.unwrap().starts_with("GET http://words.test/q "));
-    routes.set_app_proxy(zephium_core::proxy::from_settings(
-        "socks5",
-        "127.0.0.1:9050",
-    ));
-    assert!(routes.client(reqwest::Client::builder()).await.is_err());
-    assert!(routes
-        .service_client(reqwest::Client::builder())
+    // A proxy that is not there: nothing goes around it.
+    routes.set_app_proxy(zephium_core::proxy::from_settings("socks5", &address));
+    for service in [false, true] {
+        let builder = reqwest::Client::builder();
+        let client = if service {
+            routes.service_client(builder).await
+        } else {
+            routes.client(builder).await
+        };
+        assert!(client
+            .unwrap()
+            .get("http://words.test/q")
+            .send()
+            .await
+            .is_err());
+    }
+}
+
+/// Reads one request's head and answers it.
+#[cfg(test)]
+async fn hear(listener: &tokio::net::TcpListener) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut stream, _) = listener.accept().await.unwrap();
+    let mut heard = Vec::new();
+    while !heard.ends_with(b"\r\n\r\n") {
+        assert_ne!(stream.read_buf(&mut heard).await.unwrap(), 0);
+    }
+    stream
+        .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
         .await
-        .is_err());
+        .unwrap();
+    String::from_utf8_lossy(&heard).into_owned()
+}
+
+#[cfg(test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_address_takes_the_hop_the_system_names_for_it() {
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = proxy.local_addr().unwrap().port();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let routes = RouteSource::resolving(
+        Arc::new(|| Route::System(1)),
+        Arc::new(move |url: &url::Url| {
+            seen.lock().unwrap().push(url.to_string());
+            match url.host_str() {
+                Some("through.test") => Route::Http {
+                    host: "127.0.0.1".into(),
+                    port,
+                },
+                _ => Route::Unsupported,
+            }
+        }),
+        RouteSource::FIXTURE,
+    );
+    routes.set_app_proxy(None);
+    assert_eq!(routes.route(), PublicRoute::Proxied);
+    let client = routes.client(reqwest::Client::builder()).await.unwrap();
+    for _ in 0..2 {
+        let heard = tokio::spawn({
+            let client = client.clone();
+            async move { client.get("http://through.test/path?secret=1").send().await }
+        });
+        assert!(hear(&proxy)
+            .await
+            .starts_with("GET http://through.test/path"));
+        assert_eq!(heard.await.unwrap().unwrap().status(), 204);
+    }
+    // A script is told the origin, once, and never a path or a query.
+    assert_eq!(*asked.lock().unwrap(), ["http://through.test/"]);
+    assert!(client.get("http://elsewhere.test/").send().await.is_err());
+    // This computer is never asked about and never proxied.
+    let local = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", local.local_addr().unwrap());
+    let reply = tokio::spawn(async move { client.get(url).send().await });
+    assert!(hear(&local).await.starts_with("GET / "));
+    assert!(reply.await.unwrap().is_ok());
+    assert_eq!(asked.lock().unwrap().len(), 2);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_proxy_sign_in_reaches_only_its_proxy_until_it_is_refused() {
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = proxy.local_addr().unwrap().to_string();
+    let credentials =
+        zephium_core::http_auth::HttpCredentials::new("corp\\ana".into(), "a b@c".into()).unwrap();
+    crate::remember_proxy_sign_in(&address, credentials);
+    let routes = RouteSource::primed(Arc::new(|| Route::Direct), RouteSource::FIXTURE);
+    routes.set_app_proxy(zephium_core::proxy::from_settings("http", &address));
+    let client = routes.client(reqwest::Client::builder()).await.unwrap();
+    for signed in [true, false] {
+        let request = tokio::spawn({
+            let client = client.clone();
+            async move { client.get("http://words.test/").send().await }
+        });
+        let heard = hear(&proxy).await.to_ascii_lowercase();
+        // "corp\ana:a b@c"
+        let sent = heard.contains("proxy-authorization: basic y29ycfxhbme6ysbiqgm=");
+        assert_eq!(sent, signed, "signed request");
+        request.await.unwrap().unwrap();
+        crate::forget_proxy_sign_in(&address);
+    }
 }

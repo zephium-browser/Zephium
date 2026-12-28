@@ -1,13 +1,18 @@
 use windows_sys::core::PWSTR;
-use windows_sys::Win32::Foundation::GlobalFree;
+use windows_sys::Win32::Foundation::{GetLastError, GlobalFree};
 use windows_sys::Win32::Networking::WinHttp::{
-    WinHttpDetectAutoProxyConfigUrl, WinHttpGetIEProxyConfigForCurrentUser,
-    ERROR_WINHTTP_AUTODETECTION_FAILED, WINHTTP_AUTO_DETECT_TYPE_DHCP,
-    WINHTTP_AUTO_DETECT_TYPE_DNS_A, WINHTTP_CURRENT_USER_IE_PROXY_CONFIG,
+    WinHttpCloseHandle, WinHttpDetectAutoProxyConfigUrl, WinHttpGetIEProxyConfigForCurrentUser,
+    WinHttpGetProxyForUrl, WinHttpOpen, WinHttpSetTimeouts, ERROR_WINHTTP_AUTODETECTION_FAILED,
+    WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_AUTOPROXY_AUTO_DETECT, WINHTTP_AUTOPROXY_CONFIG_URL,
+    WINHTTP_AUTOPROXY_OPTIONS, WINHTTP_AUTO_DETECT_TYPE_DHCP, WINHTTP_AUTO_DETECT_TYPE_DNS_A,
+    WINHTTP_CURRENT_USER_IE_PROXY_CONFIG, WINHTTP_PROXY_INFO,
 };
 
-use super::{windows_route, Discovery};
+use super::{revision_of, windows_manual, windows_route, Discovery};
 use crate::route::Route;
+
+/// A proxy script that takes longer than this at any step is given up.
+const SCRIPT_TIMEOUT_MS: i32 = 10_000;
 
 pub(crate) fn system_route() -> Route {
     let Some(settings) = settings() else {
@@ -17,21 +22,153 @@ pub(crate) fn system_route() -> Route {
         Some(settings.auto_detect),
         settings.auto_detect.then(discovered).flatten(),
     );
-    windows_route(
+    let route = windows_route(
         settings.auto_config.as_deref(),
-        settings.proxy.is_some(),
         settings.proxy.as_deref(),
         discovery,
-    )
+        revision_of(&settings),
+    );
+    if matches!(route, Route::System(_)) {
+        note_proxies(&settings);
+    }
+    route
+}
+
+/// A page's proxy asks for a sign-in by its address alone, so the addresses
+/// are learnt before any page asks: the listed ones, and what a script gives
+/// for an ordinary address. Nothing is sent there.
+fn note_proxies(settings: &Settings) {
+    for entry in settings.proxy.iter().flat_map(|server| server.split(';')) {
+        let address = entry.split_once('=').map_or(entry, |(_, address)| address);
+        crate::sign_in::seen(&crate::route::http_proxy(address.trim()));
+    }
+    if settings.auto_detect || settings.auto_config.is_some() {
+        if let Ok(ordinary) = url::Url::parse("http://www.example.com/") {
+            crate::sign_in::seen(&resolve(&ordinary));
+        }
+    }
+}
+
+/// In WinINET's order: discovery, then the script's address, then the manual
+/// proxy and its exceptions.
+pub(crate) fn resolve(url: &url::Url) -> Route {
+    let Some(settings) = settings() else {
+        return Route::Unsupported;
+    };
+    if settings.auto_detect {
+        match script(url, None) {
+            Script::Answered(route) => return route,
+            Script::NoneFound => {}
+            Script::Failed => return Route::Unsupported,
+        }
+    }
+    if let Some(address) = settings
+        .auto_config
+        .as_deref()
+        .filter(|address| !address.trim().is_empty())
+    {
+        return match script(url, Some(address)) {
+            Script::Answered(route) => route,
+            Script::NoneFound | Script::Failed => Route::Unsupported,
+        };
+    }
+    match settings.proxy.as_deref() {
+        Some(server) => windows_manual(server, settings.bypass.as_deref().unwrap_or(""), url),
+        None => Route::Direct,
+    }
+}
+
+enum Script {
+    Answered(Route),
+    NoneFound,
+    Failed,
+}
+
+/// Asks WinHTTP to fetch and run a proxy script: the one at `address`, or the
+/// one the network names. It never signs in to fetch it.
+fn script(url: &url::Url, address: Option<&str>) -> Script {
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let target = wide(url.as_str());
+    let address = address.map(wide);
+    // SAFETY: null agent and names are allowed; the handle is closed below.
+    let session = unsafe {
+        WinHttpOpen(
+            std::ptr::null(),
+            WINHTTP_ACCESS_TYPE_NO_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        )
+    };
+    if session.is_null() {
+        return Script::Failed;
+    }
+    // SAFETY: `session` is open.
+    unsafe {
+        WinHttpSetTimeouts(
+            session,
+            SCRIPT_TIMEOUT_MS,
+            SCRIPT_TIMEOUT_MS,
+            SCRIPT_TIMEOUT_MS,
+            SCRIPT_TIMEOUT_MS,
+        )
+    };
+    let mut options = WINHTTP_AUTOPROXY_OPTIONS {
+        dwFlags: match address {
+            Some(_) => WINHTTP_AUTOPROXY_CONFIG_URL,
+            None => WINHTTP_AUTOPROXY_AUTO_DETECT,
+        },
+        dwAutoDetectConfigType: match address {
+            Some(_) => 0,
+            None => WINHTTP_AUTO_DETECT_TYPE_DHCP | WINHTTP_AUTO_DETECT_TYPE_DNS_A,
+        },
+        lpszAutoConfigUrl: address.as_ref().map_or(std::ptr::null(), Vec::as_ptr),
+        ..Default::default()
+    };
+    let mut info = WINHTTP_PROXY_INFO::default();
+    // SAFETY: `target` and `address` are NUL-terminated and outlive the call;
+    // `info` is writable.
+    let answered =
+        unsafe { WinHttpGetProxyForUrl(session, target.as_ptr(), &mut options, &mut info) } != 0;
+    // SAFETY: read right after the call that may have failed.
+    let error = unsafe { GetLastError() };
+    // SAFETY: opened above and not used again.
+    unsafe { WinHttpCloseHandle(session) };
+    if !answered {
+        return if error == ERROR_WINHTTP_AUTODETECTION_FAILED {
+            Script::NoneFound
+        } else {
+            Script::Failed
+        };
+    }
+    // SAFETY: on success each string is null or a NUL-terminated buffer the
+    // caller owns.
+    let proxies = unsafe { text(info.lpszProxy) };
+    // SAFETY: as above; not used again.
+    unsafe { free(info.lpszProxy) };
+    // SAFETY: as above.
+    unsafe { free(info.lpszProxyBypass) };
+    if info.dwAccessType == WINHTTP_ACCESS_TYPE_NO_PROXY {
+        return Script::Answered(Route::Direct);
+    }
+    // The script's list, first choice first.
+    let first = proxies.flatten().and_then(|list| {
+        list.split([';', ' '])
+            .find(|entry| !entry.is_empty())
+            .map(str::to_owned)
+    });
+    Script::Answered(first.map_or(Route::Unsupported, |entry| windows_manual(&entry, "", url)))
 }
 
 /// The current user's settings for the active connection, as WinINET and
 /// WebView2 read them. A manual proxy or PAC address is only present while
 /// it is turned on.
+#[derive(Hash)]
 struct Settings {
     auto_detect: bool,
     auto_config: Option<String>,
     proxy: Option<String>,
+    bypass: Option<String>,
 }
 
 /// `None` when the settings cannot be read or a string in them is not UTF-16.
@@ -46,17 +183,20 @@ fn settings() -> Option<Settings> {
     let auto_config = unsafe { text(config.lpszAutoConfigUrl) };
     // SAFETY: as above.
     let proxy = unsafe { text(config.lpszProxy) };
+    // SAFETY: as above.
+    let bypass = unsafe { text(config.lpszProxyBypass) };
     // SAFETY: the call above handed this string to the caller; it was read
     // above if at all and is not used again.
     unsafe { free(config.lpszAutoConfigUrl) };
     // SAFETY: as above.
     unsafe { free(config.lpszProxy) };
-    // SAFETY: as above; the bypass list is never read.
+    // SAFETY: as above.
     unsafe { free(config.lpszProxyBypass) };
     Some(Settings {
         auto_detect: config.fAutoDetect != 0,
         auto_config: auto_config?,
         proxy: proxy?,
+        bypass: bypass?,
     })
 }
 
