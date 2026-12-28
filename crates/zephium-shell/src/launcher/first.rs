@@ -196,10 +196,8 @@ impl Launcher {
             let end = if self.at == At::Due(i) {
                 act(self.verb(&found.what).into(), cx)
             } else {
-                let more = due.len() - shown;
-                let more = (more > 0 && i + 1 == shown).then(|| format!("and {more} more today"));
                 let hour = Some(found.detail.clone()).filter(|hour| !hour.is_empty());
-                quiet(&look).children(hour).children(more)
+                quiet(&look).children(hour)
             };
             dues.push(self.offer_row(("launcher-due", i), found, false, Some(end), cx));
         }

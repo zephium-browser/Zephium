@@ -681,6 +681,8 @@ impl Launcher {
                 press: self.press(cx, |this, window, cx| this.begin_note("", window, cx)),
             };
             let tasks = Do {
+            // Those that don't stand above are counted where all of them are.
+            let due = self.due_today();
                 id: "do-tasks",
                 name: "Tasks".into(),
                 sign: Sign::Task,

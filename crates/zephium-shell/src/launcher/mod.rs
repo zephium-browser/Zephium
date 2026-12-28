@@ -764,6 +764,12 @@ impl Launcher {
     }
 
     fn many(&self) -> usize {
+    /// How many are due today and not ticked.
+    fn due_today(&self) -> usize {
+        let open = |row: &&Found| !matches!(row.what, What::Task(id) if self.is_ticked(id));
+        self.due.iter().filter(open).count()
+    }
+
         self.rows.len() + self.under.len() + self.phrases.len()
     }
 
