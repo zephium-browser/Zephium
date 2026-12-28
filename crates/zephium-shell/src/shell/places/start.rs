@@ -50,10 +50,7 @@ impl Step {
     }
     fn about(self) -> &'static str {
         match self {
-            Self::Bring => {
-                "Bookmarks and history from the browsers on this computer. They are copied, and \
-                 nothing changes there."
-            }
+            Self::Bring => "Choose what to bring now, or come back in Settings.",
             Self::Apps => "They stay at the side, one press away.",
             Self::Try => "Write where to go, what to find, or what you want done.",
         }
@@ -142,6 +139,7 @@ pub(in crate::shell) struct Start {
     way: Spring,
     /// Only bringing things over, from the menu.
     alone: bool,
+    show_left: bool,
     /// Which of a browser's profiles is taken.
     profiles: HashMap<Browser, usize>,
     brought: Vec<(Browser, Bringing)>,
@@ -165,6 +163,7 @@ impl Start {
             step,
             way: Spring::at(step as usize as f32, motion::open()),
             alone,
+            show_left: false,
             profiles: HashMap::new(),
             brought: Vec::new(),
             offers: Vec::new(),
@@ -180,7 +179,11 @@ impl Start {
 enum ImportStatus {
     Bring(&'static str),
     Progress(f32, bool),
-    Done(String),
+    Summary {
+        left: usize,
+        lines: Vec<String>,
+        guidance: Option<&'static str>,
+    },
 }
 
 fn many(n: usize, one: &str, more: &str) -> String {
@@ -202,7 +205,7 @@ impl Shell {
             v.settings.value.values.get(&Preference::FirstStart)
                 == Some(&PreferenceValue::Text("pending".into()))
         });
-        if pending && self.everyday.start.is_none() {
+        if pending && !self.everyday.dismissed_start && self.everyday.start.is_none() {
             self.show_start(Step::Bring, window, cx);
             self.greet(cx);
         }
@@ -295,6 +298,8 @@ impl Shell {
     ) {
         let alone = self.everyday.start.take().is_none_or(|s| s.alone);
         if !alone {
+            // The deferral and settings feeds can arrive in either order.
+            self.everyday.dismissed_start = true;
             self.set(
                 Preference::FirstStart,
                 PreferenceValue::Text("done".into()),
@@ -586,6 +591,11 @@ impl Shell {
         let view = self.everyday.view.as_ref()?;
         let ask = |id: &'static str, name: &'static str, ask: MigrationAsk| {
             Button::new(id, name)
+                .kind(if ask == MigrationAsk::Bring {
+                    ButtonKind::Main
+                } else {
+                    ButtonKind::Usual
+                })
                 .on_press(act(cx, move |this, _, cx| this.browse(Ask::Bring(ask), cx)))
                 .into_any_element()
         };
@@ -605,14 +615,65 @@ impl Shell {
                     Vec::new()
                 }
             }
-            ImportStatus::Done(help) => {
-                under = Some(
-                    div()
+            ImportStatus::Summary {
+                left,
+                lines,
+                guidance,
+            } => {
+                let open = self.everyday.start.as_ref().is_some_and(|s| s.show_left);
+                if let MigrationState::Review(n) | MigrationState::Done(n) = view.bringing.as_ref()
+                {
+                    let mut details = div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .pl(size::control_l() + space::s12())
+                        .gap(space::s4())
                         .step(text::body())
-                        .text_color(cx.look().ink.secondary)
-                        .child(help)
-                        .into_any_element(),
-                );
+                        .text_color(cx.look().ink.secondary);
+                    if n.profiles > 0 && !n.fresh_sites {
+                        details = details.child("You stay signed in to your sites.");
+                    }
+                    if left > 0 {
+                        details = details.child(
+                            div().ml(-size::pad_s().0).child(
+                                Button::new(
+                                    "left-before",
+                                    many(left, "thing stays in 1.0", "things stay in 1.0"),
+                                )
+                                .kind(ButtonKind::Bare)
+                                .size(ButtonSize::Small)
+                                .sign(if open { Sign::Up } else { Sign::Down })
+                                .on_press(act(
+                                    cx,
+                                    |this, _, cx| {
+                                        if let Some(start) = this.everyday.start.as_mut() {
+                                            start.show_left = !start.show_left;
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            ),
+                        );
+                        if open {
+                            details =
+                                details.children(lines.into_iter().map(|line| div().child(line)));
+                            if let Some(path) = n.folder.clone() {
+                                details = details.child(
+                                    div().mt(space::s8()).child(
+                                        Button::new("source-before", "Show 1.0 folder")
+                                            .size(ButtonSize::Small)
+                                            .sign(Sign::Folder)
+                                            .on_press(act(cx, move |_, _, cx| {
+                                                cx.reveal_path(&path)
+                                            })),
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    under = Some(details.children(guidance).into_any_element());
+                }
                 if matches!(view.bringing.as_ref(), MigrationState::Review(_)) {
                     vec![ask("confirm-before", "Bring", MigrationAsk::Bring)]
                 } else {
@@ -620,25 +681,14 @@ impl Shell {
                 }
             }
         };
-        if let Some(path) = zephium_host::migration::original_folder() {
-            under = Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(space::s8())
-                    .children(under)
-                    .child(
-                        Button::new("source-before", "Show 1.0 folder")
-                            .size(ButtonSize::Small)
-                            .on_press(act(cx, move |_, _, cx| cx.reveal_path(&path))),
-                    )
-                    .into_any_element(),
-            );
-        }
         let start = self.everyday.start.as_ref();
         let mine = start.and_then(|s| s.greeting.mark());
-        Some(self.source_row(999, ("Zephium 1.0", mine), about, end, under, cx))
+        let title = if matches!(view.bringing.as_ref(), MigrationState::Done(_)) {
+            "Brought from Zephium 1.0"
+        } else {
+            "Zephium 1.0"
+        };
+        Some(self.source_row(999, (title, mine), about, end, under, cx))
     }
 
     fn import_status(
@@ -649,7 +699,7 @@ impl Shell {
         Some(match state {
             MigrationState::Absent => return None,
             MigrationState::Available | MigrationState::NotNow => (
-                "Review your profiles first. You’ll need to sign in again. Passwords and passkeys aren’t copied.".to_owned(),
+                "Review your profiles before bringing them over.".to_owned(),
                 ImportStatus::Bring("Review"),
             ),
             MigrationState::Interrupted => (
@@ -676,112 +726,108 @@ impl Shell {
             ),
             MigrationState::Review(n) | MigrationState::Done(n) => {
                 let reviewing = matches!(state, MigrationState::Review(_));
-                let mut details = vec![
-                    many(n.profiles, "profile", "profiles"),
-                    many(n.spaces, "space", "spaces"),
+                let summary = [
                     many(n.pages, "page", "pages"),
+                    many(n.notes, "note", "notes"),
                     many(n.bookmarks, "bookmark", "bookmarks"),
                     many(n.visits, "visit", "visits"),
-                ];
-                if n.notes > 0 {
-                    details.push(many(n.notes, "note", "notes"));
-                }
-                for (count, one, more) in [
-                    (n.attachments, "attachment", "attachments"),
-                    (n.downloads, "download record", "download records"),
-                    (n.rounds, "focus round", "focus rounds"),
-                    (n.closed, "closed page", "closed pages"),
-                ] {
-                    if count > 0 {
-                        details.push(many(count, one, more));
-                    }
-                }
-                let mut help = String::new();
-                if reviewing {
-                    help.push_str("Check what will come over. ");
+                ]
+                .join(" · ");
+                let guidance = if reviewing {
+                    None
                 } else if n.reopen_for_changes {
-                    help.push_str("Reopen Zephium to refresh your profiles and settings. ");
+                    Some("Reopen Zephium to refresh your profiles and settings.")
                 } else if selected != current {
-                    help.push_str("In Settings, choose Profiles to open your imported profile. ");
-                }
-                if n.extensions_to_reinstall > 0 {
-                    help.push_str(&format!(
-                        "Reinstall {} in Extensions to review access. ",
-                        many(n.extensions_to_reinstall, "extension", "extensions")
-                    ));
-                }
-                let mut left = Vec::new();
-                if n.damaged_indexes > 0 {
-                    left.push(many(
-                        n.damaged_indexes,
-                        "damaged note index with pins",
-                        "damaged note indexes with pins",
-                    ));
-                }
+                    Some("Open your imported profile in Settings under Profiles.")
+                } else {
+                    None
+                };
+                let mut lines = Vec::new();
                 for (count, one, more) in [
-                    (n.skipped_notes, "unlisted note", "unlisted notes"),
+                    (
+                        n.skipped_notes,
+                        "note from a deleted profile",
+                        "notes from deleted profiles",
+                    ),
+                    (
+                        n.deleted_attachments,
+                        "attachment from a deleted profile",
+                        "attachments from deleted profiles",
+                    ),
                     (
                         n.hidden,
-                        "hidden or unsupported item",
-                        "hidden or unsupported items",
+                        "hidden item in the Notes folder",
+                        "hidden items in the Notes folder",
                     ),
-                    (n.skipped_pages, "internal page", "internal pages"),
                     (
-                        n.skipped_downloads,
-                        "unavailable download record",
-                        "unavailable download records",
+                        n.temporary_saves,
+                        "temporary note save",
+                        "temporary note saves",
                     ),
-                    (n.download_preferences, "download preference", "download preferences"),
-                    (n.skipped_settings, "unsupported setting", "unsupported settings"),
-                    (n.unfinished, "unfinished transfer", "unfinished transfers"),
+                    (
+                        n.unsupported_names,
+                        "item with an unsupported name",
+                        "items with unsupported names",
+                    ),
+                    (
+                        n.outside_library,
+                        "note copied as a file because of its name or folder depth",
+                        "notes copied as files because of their names or folder depth",
+                    ),
+                    (
+                        n.over_limit,
+                        "note copied as a file beyond the 10,000-note limit",
+                        "notes copied as files beyond the 10,000-note limit",
+                    ),
+                    (n.damaged_indexes, "set of note pins", "sets of note pins"),
+                    (n.skipped_pages, "internal page", "internal pages"),
+                    (n.folders, "page folder", "page folders"),
+                    (n.splits, "split view", "split views"),
+                    (n.skipped_downloads, "download record", "download records"),
+                    (n.unfinished, "unfinished download", "unfinished downloads"),
+                    (
+                        n.download_preferences,
+                        "download setting",
+                        "download settings",
+                    ),
+                    (n.skipped_settings, "setting", "settings"),
                     (n.scripts, "user script", "user scripts"),
-                    (n.splits, "split layout", "split layouts"),
                     (
                         n.unreadable_lists,
-                        "unreadable extension list",
-                        "unreadable extension lists",
-                    ),
-                    (
-                        n.extensions_to_reinstall,
-                        "extension’s data and access",
-                        "extensions’ data and access",
+                        "extension list we couldn’t read",
+                        "extension lists we couldn’t read",
                     ),
                 ] {
                     if count > 0 {
-                        left.push(many(count, one, more));
+                        lines.push(many(count, one, more));
                     }
                 }
-                if !left.is_empty() {
-                    help.push_str(&format!("Left in 1.0 — {}. ", left.join(", ")));
-                }
-                if n.folders > 0 {
-                    help.push_str(&format!(
-                        "Pages from {} lose their folder hierarchy. ",
-                        many(n.folders, "folder", "folders")
-                    ));
+                if n.extensions_to_reinstall > 0 {
+                    let count = many(n.extensions_to_reinstall, "extension", "extensions");
+                    lines.push(format!("Reinstall {count} in Extensions to review access."));
                 }
                 if n.read_only > 0 {
-                    help.push_str(&format!(
-                        "Read-only in Notes — {}. ",
-                        many(n.read_only, "file", "files")
+                    lines.push(many(
+                        n.read_only,
+                        "file you can only read here",
+                        "files you can only read here",
                     ));
                 }
                 if n.rich_notes > 0 {
-                    help.push_str(&format!(
-                        "Plain text in Notes — {}. ",
-                        many(n.rich_notes, "older note", "older notes")
+                    lines.push(format!(
+                        "Formatting in {}",
+                        many(n.rich_notes, "note", "notes")
                     ));
                 }
-                if n.rounds > 0 && n.profiles > 1 {
-                    help.push_str("Focus history goes to the last active 1.0 profile. ");
-                }
-                help.push_str("Your current settings and shortcuts take priority. You may need to allow system access again. ");
-                help.push_str(if cfg!(windows) {
-                    "Sites will ask you to sign in again. Passwords and forms saved in Zephium 1.0 are not copied."
-                } else {
-                    "Sites will ask you to sign in again. Passwords and passkeys stay with the system."
-                });
-                (details.join(" · "), ImportStatus::Done(help))
+
+                (
+                    summary,
+                    ImportStatus::Summary {
+                        left: lines.len(),
+                        lines,
+                        guidance,
+                    },
+                )
             }
         })
     }
@@ -1155,7 +1201,7 @@ impl Shell {
             Step::Try => self.try_step(cx),
         };
         let name = if alone {
-            "Bring from another browser"
+            "Bring what you have"
         } else {
             step.name()
         };
@@ -1272,7 +1318,13 @@ impl Shell {
             _ => "Continue",
         };
         let mut next = Button::new("start-on", on)
-            .kind(ButtonKind::Main)
+            .kind(
+                if step == Step::Bring && matches!(previous, Some(MigrationState::Review(_))) {
+                    ButtonKind::Bare
+                } else {
+                    ButtonKind::Main
+                },
+            )
             .size(ButtonSize::Large)
             .on_press(act(cx, move |this, window, cx| match (alone, step) {
                 (true, _) => this.end_start(None, window, cx),
@@ -1284,8 +1336,22 @@ impl Shell {
             next = next.busy(Some(Turning::Going));
         }
         let back = (!alone && !busy).then(|| match step {
-            Step::Bring => Button::new("start-skip", "Skip all")
-                .on_press(act(cx, |this, window, cx| this.end_start(None, window, cx))),
+            Step::Bring => Button::new("start-skip", if some { "Finish" } else { "Not now" })
+                .on_press(act(cx, |this, window, cx| {
+                    if this.everyday.view.as_ref().is_some_and(|v| {
+                        matches!(
+                            v.bringing.as_ref(),
+                            MigrationState::Available
+                                | MigrationState::Review(_)
+                                | MigrationState::Interrupted
+                                | MigrationState::Open { .. }
+                                | MigrationState::Failed { .. }
+                        )
+                    }) {
+                        this.browse(Ask::Bring(MigrationAsk::NotNow), cx);
+                    }
+                    this.end_start(None, window, cx);
+                })),
             Step::Apps => Button::new("start-back", "Back")
                 .on_press(act(cx, |this, window, cx| {
                     this.turn_start(Step::Bring, window, cx)
@@ -1421,6 +1487,21 @@ impl Shell {
 
 #[cfg(test)]
 impl Shell {
+    pub(in crate::shell) fn stage_upgrade(
+        &mut self,
+        state: MigrationState,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut view = self.store.link.latest();
+        Arc::make_mut(&mut view).bringing = Arc::new(state);
+        self.everyday.view = Some(view);
+        let mut start = Start::new(Step::Bring, false);
+        start.show_left = open;
+        self.everyday.start = Some(start);
+        cx.notify();
+    }
+
     /// A step without asking this computer for its browsers.
     pub(in crate::shell) fn stage_start(&mut self, step: Step, cx: &mut Context<Self>) {
         self.everyday.start = Some(Start::new(step, false));
@@ -1490,6 +1571,25 @@ fn first_start_navigation_stays_in_the_window_and_waits_for_the_copy() -> anyhow
             Some(Step::Bring)
         );
         assert_eq!(press(Step::Bring, MigrationState::Available, false)?, None);
+        // A late first-start snapshot must not send the person back into setup.
+        b.update(|s, w, cx| {
+            let mut frame = s.store.link.latest();
+            let view = Arc::make_mut(&mut frame);
+            let mut values = (*view.settings.value).clone();
+            values.values.insert(
+                Preference::FirstStart,
+                PreferenceValue::Text("pending".into()),
+            );
+            view.settings = Arc::new(zephium_host::owner::State {
+                revision: view.settings.revision,
+                value: Arc::new(values),
+                error: None,
+            });
+            view.bringing = Arc::new(MigrationState::NotNow);
+            s.everyday.view = Some(frame);
+            s.start_if_new(w, cx);
+            assert!(!s.starting());
+        })?;
         Ok(())
     })
 }
@@ -1503,32 +1603,61 @@ fn first_start_guidance_distinguishes_retry_from_a_completed_copy() {
     let (about, next) = Shell::import_status(&MigrationState::Interrupted, other, current).unwrap();
     assert!(matches!(next, ImportStatus::Bring("Try again")));
     assert!(about.contains("intact"));
-    let help = |selected, reopen_for_changes, extensions_to_reinstall| {
-        let state = MigrationState::Done(Migration {
-            reopen_for_changes,
-            extensions_to_reinstall,
-            ..Default::default()
-        });
-        let (_, ImportStatus::Done(help)) =
-            Shell::import_status(&state, selected, current).unwrap()
-        else {
-            panic!("a completed copy must not offer another import");
-        };
-        help
+    let report = Migration {
+        pages: 1,
+        notes: 0,
+        bookmarks: 3,
+        visits: 100_000,
+        ..Default::default()
     };
-    let here = help(current, false, 0);
-    assert!(
-        !here.contains("Reopen")
-            && !here.contains("choose Profiles")
-            && !here.contains("Reinstall")
-    );
-    assert!(here.contains("sign in again"));
-    assert_eq!(here.contains("are not copied"), cfg!(windows));
-    assert!(help(other, false, 0).contains("choose Profiles"));
-    assert!(help(current, false, 1).contains("Reinstall 1 extension"));
-    let stale = help(other, true, 2);
-    assert!(stale.contains("Reopen") && !stale.contains("choose Profiles"));
-    assert!(stale.contains("Reinstall 2 extensions"));
+    let (about, status) =
+        Shell::import_status(&MigrationState::Review(report.clone()), other, current).unwrap();
+    assert_eq!(about, "1 page · 0 notes · 3 bookmarks · 100,000 visits");
+    assert!(matches!(
+        status,
+        ImportStatus::Summary {
+            left: 0,
+            guidance: None,
+            ..
+        }
+    ));
+    let state = MigrationState::Done(Migration {
+        skipped_notes: 2,
+        extensions_to_reinstall: 1,
+        profiles: 1,
+        ..report
+    });
+    let (
+        _,
+        ImportStatus::Summary {
+            left,
+            lines,
+            guidance,
+        },
+    ) = Shell::import_status(&state, other, current).unwrap()
+    else {
+        panic!("a completed copy must not offer another import")
+    };
+    assert_eq!(left, 2);
+    assert_eq!(lines[0], "2 notes from deleted profiles");
+    assert!(lines[1].contains("Reinstall 1 extension"));
+    assert!(!lines.iter().any(|s| s.contains("sign in again")));
+    assert!(guidance.unwrap().contains("Profiles"));
+    let stale = MigrationState::Done(Migration {
+        reopen_for_changes: true,
+        ..Default::default()
+    });
+    let (
+        _,
+        ImportStatus::Summary {
+            guidance: Some(message),
+            ..
+        },
+    ) = Shell::import_status(&stale, other, current).unwrap()
+    else {
+        panic!("a stale view must say how to refresh it")
+    };
+    assert!(message.contains("Reopen"));
 }
 
 #[test]
