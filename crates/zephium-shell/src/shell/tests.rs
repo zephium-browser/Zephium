@@ -393,7 +393,8 @@ fn a_window_that_looks_at_this_one_takes_nothing_from_it() -> anyhow::Result<()>
     run(|b| {
         pages(b)?;
         let shell = b.shell.clone();
-        let size = gpui::size(gpui::px(400.), gpui::px(300.));
+        let side = zephium_ui::tokens::size::find();
+        let size = gpui::size(side, side);
         let other: gpui::AnyWindowHandle =
             b.cx.open_window(size, |_, cx| cx.new(|_| Looks(shell)))?
                 .into();

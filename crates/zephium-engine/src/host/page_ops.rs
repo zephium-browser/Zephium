@@ -670,7 +670,7 @@ mod tests {
                     query: "needle".into(),
                     forward: true,
                 }),
-                |query, matches, active| results.push((query, matches, active)),
+                |query, matches, active, _| results.push((query, matches, active)),
             );
             assert_eq!(
                 results,
@@ -680,7 +680,9 @@ mod tests {
                     vec![("needle".into(), 0, None)]
                 }
             );
-            super::report_find_refusal(false, None, |_, _, _| panic!("closing find has no result"));
+            super::report_find_refusal(false, None, |_, _, _, _| {
+                panic!("closing find has no result")
+            });
         }
     }
     #[cfg(target_os = "macos")]

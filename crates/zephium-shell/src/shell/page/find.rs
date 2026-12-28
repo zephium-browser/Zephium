@@ -156,12 +156,13 @@ fn aside(room: Bounds<Pixels>, wide: Pixels, found: Option<Rect>) -> Bounds<Pixe
 
 #[test]
 fn the_bar_makes_way_for_what_it_found() {
+    let wide = size::find();
     let room = Bounds::new(
-        point(gpui::px(200.), gpui::px(40.)),
-        gpui::size(gpui::px(1000.), gpui::px(800.)),
+        point(space::s12(), space::s8()),
+        gpui::size(wide * 3., wide * 2.),
     );
-    let at = |x, y| aside(room, gpui::px(320.), Some(Rect::new(x, y, 0.05, 0.02)));
-    let right = aside(room, gpui::px(320.), None);
+    let at = |x, y| aside(room, wide, Some(Rect::new(x, y, 0.05, 0.02)));
+    let right = aside(room, wide, None);
     assert_eq!(at(0.5, 0.02), right);
     assert_eq!(at(0.8, 0.5), right);
     let left = at(0.8, 0.02);
