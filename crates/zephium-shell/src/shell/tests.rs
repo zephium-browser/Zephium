@@ -722,17 +722,25 @@ fn a_page_used_on_the_canvas_and_then_opened_leaves_on_the_first_escape() -> any
     })
 }
 
+fn pages_on_canvas(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
+    let ids = pages(b)?;
+    b.update(|s, w, cx| s.leave_card(false, w, cx))?;
+    b.settle(|_| true, |s| s.place == Place::Canvas)?;
+    draw(b)?;
+    Ok(ids)
+}
+
 #[test]
 fn the_live_cards_question_takes_the_keyboard_and_escape_refuses() -> anyhow::Result<()> {
     run(|b| {
-        let (first, other) = pages(b)?;
-        b.update(|s, w, cx| s.leave_card(false, w, cx))?;
-        b.settle(|_| true, |s| s.place == Place::Canvas)?;
+        let (first, other) = pages_on_canvas(b)?;
+        b.update(|s, w, cx| s.use_here(Some(first), w, cx))?;
         draw(b)?;
-        b.settle(|_| true, |s| s.pages.borrow().stand_in(first).is_some())?;
+        // Placement hands the keyboard to the page on the next frame.
+        b.cx.update_window(b.window, |_, w, cx| w.simulate_next_frame(cx))?;
         b.update(|s, w, cx| {
-            let (page, ..) = s.pages.borrow().stand_in(first).unwrap();
-            page.focus(w, cx);
+            assert!(s.pages.borrow().presented(first));
+            assert!(s.pages.borrow().has_keyboard(first, w, cx));
             let question = ask::Question::Access(ask::Access::Microphone);
             s.ask(other, 1, "b.example".into(), question.clone(), w, cx);
             assert_eq!(s.asked_page(), None);
@@ -751,32 +759,30 @@ fn the_live_cards_question_takes_the_keyboard_and_escape_refuses() -> anyhow::Re
 #[test]
 fn a_press_on_a_picture_reaches_the_page_only_while_it_looks_the_same() -> anyhow::Result<()> {
     run(|b| {
-        let (first, _) = pages(b)?;
-        b.update(|s, w, cx| s.leave_card(false, w, cx))?;
-        b.settle(|_| true, |s| s.place == Place::Canvas)?;
+        let (first, _) = pages_on_canvas(b)?;
         let flat = |shade: u8| {
             let flat = image::RgbaImage::from_pixel(336, 252, image::Rgba([shade; 4]));
             Arc::new(media::render(flat))
         };
-        // The page is placed on the canvas before anyone can press it.
+        let at = Point::new(0.5, 0.4);
+        let press = |s: &mut Shell, w: &mut Window, cx: &mut Context<Shell>| {
+            let seen = media::Snapshot::small(image::RgbaImage::from_pixel(
+                336,
+                252,
+                image::Rgba([200; 4]),
+            ));
+            s.board
+                .borrow_mut()
+                .media
+                .set_snapshot(first, seen, &[first], cx);
+            s.press_page(first, at, 0.75, w, cx);
+            assert_eq!(s.board.borrow().in_use, Some(first));
+        };
+        // A still may never have had a surface. Pressing it brings the page live.
+        b.update(press)?;
         draw(b)?;
-        b.settle(|_| true, |s| s.pages.borrow().stand_in(first).is_some())?;
         b.update(|s, w, cx| {
-            let at = Point::new(0.5, 0.4);
-            let press = |s: &mut Shell, w: &mut Window, cx: &mut Context<Shell>| {
-                let seen = media::Snapshot::small(image::RgbaImage::from_pixel(
-                    336,
-                    252,
-                    image::Rgba([200; 4]),
-                ));
-                s.board
-                    .borrow_mut()
-                    .media
-                    .set_snapshot(first, seen, &[first], cx);
-                s.press_page(first, at, 0.75, w, cx);
-                assert_eq!(s.board.borrow().in_use, Some(first));
-            };
-            press(s, w, cx);
+            assert!(s.pages.borrow().presented(first));
             // It was read anew and shows something else there now.
             s.page_pictured(first, &flat(90), cx);
             assert!(s.pages.borrow().tapped.is_empty());
