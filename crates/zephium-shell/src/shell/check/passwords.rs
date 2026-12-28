@@ -204,10 +204,13 @@ impl<H: Capture> Check<'_, H> {
             .context("account isolation")?;
         ensure!(asked.await?.is_ok());
         let filling = fill.await?;
+        let document = self
+            .update(|s, _, _| s.store.link.sign_in_document(card))?
+            .context("sign-in document")?;
         let denied = self.update(|s, _, _| {
             s.pages
                 .borrow()
-                .fill_password(&s.store.link, card, filling)
+                .fill_password(&s.store.link, card, document, filling)
                 .is_err()
         })?;
         ensure!(record(label, denied));

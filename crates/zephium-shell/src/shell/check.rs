@@ -12,7 +12,7 @@ mod home;
 mod live;
 mod look;
 #[cfg(feature = "measure")]
-mod memory;
+pub(super) mod memory;
 mod morning;
 mod outside;
 mod pages;
