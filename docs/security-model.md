@@ -400,8 +400,9 @@ profile's revision-checked page-permission catalog; the catalog is loaded on dem
 for each request and a remembered Allow reaches WebKit only after the Shell re-observes
 the exact durable rows. Losing focus during a write denies the current request
 immediately. The Shell still reconciles the saved choice without sending a second
-answer. A one-time choice takes effect only after the native host confirms it for
-the same document. A remembered Never allow for either capability denies a
+answer. If profile deletion removes the catalog before that check, the request
+fails and other profiles can still ask. A one-time choice takes effect only
+after the native host confirms it for the same document. A remembered Never allow for either capability denies a
 combined camera-and-microphone request; a pair is allowed without asking only when both
 are remembered as allowed. Private profiles offer only the one-time choices and never
 read or write the catalog. A remembered decision still applies only to the focused
@@ -635,8 +636,9 @@ The wait ends after five minutes, when the page that started it navigates away o
 view goes (switching to another tab does not end it), or when another card (a sign-in,
 an app link, a blocked pop-up, a hung page) takes the slot, which refuses the download.
 Granting a request requires the active tab in a visible, focused window.
-A first navigation may download a file before presenting a page. After a
-redirect, the decision still belongs to the site the engine names on the card.
+A view's first navigation may download a file before committing a document,
+including when a restored tab already has a saved address. After a redirect,
+the decision still belongs to the site the engine names on the card.
 An Allow that arrives after the wait, or for a site blocked while the card waited, is
 taken as Not now and keeps nothing. Each card answer carries the per-tab serial of the
 request it showed, and the shell refuses one that does not match the request waiting. Block is set from Settings ▸ Privacy ▸ Site settings

@@ -743,6 +743,18 @@ fn lifecycle_overload_replaces_an_old_fact_with_the_latest_same_key() {
 }
 
 #[test]
+fn a_native_answer_wake_can_displace_presentation_but_not_accepted_work() {
+    let wake = Command::NativeAnswerReady;
+    assert!(command_is_critical(&wake));
+    let mut commands = VecDeque::from([Command::Tick, Command::Open]);
+    assert!(enqueue(&mut commands, wake, 2, true).is_ok());
+    assert!(matches!(commands.front(), Some(Command::Open)));
+    assert!(matches!(commands.back(), Some(Command::NativeAnswerReady)));
+    assert!(enqueue(&mut commands, Command::NativeAnswerReady, 2, true).is_err());
+    assert_eq!(commands.len(), 2);
+}
+
+#[test]
 fn critical_overload_never_evicts_an_accepted_user_mutation() {
     let id = ItemId::from(7);
     let window: WindowId = 1;

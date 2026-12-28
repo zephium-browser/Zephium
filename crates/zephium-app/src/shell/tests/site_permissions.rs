@@ -513,6 +513,79 @@ mod downloads {
     }
 
     #[test]
+    fn a_restored_view_can_answer_a_download_before_its_first_commit() {
+        let store = Arc::new(FakeStore::default());
+        let (mut original, _, screen) = setup_with(store.clone());
+        original.handle(Command::Bootstrap);
+        let id = active_id(&screen);
+        navigate_and_commit(&mut original, id, "https://files.example/report.pdf");
+        original.persist();
+
+        let (mut shell, engine, screen, _, _) = ready(store.clone());
+        shell.handle(Command::Activate(id));
+        let tab = shell.items.tab(id).unwrap();
+        assert!(tab.has_view() && tab.url.is_some());
+        assert!(!shell.presentation.presented_navigations.contains_key(&id));
+        shell.handle(Command::Engine(EngineEvent::DownloadPermissionRequested {
+            id,
+            prompt: prompt(1, "https://cdn.example", false, false),
+        }));
+        let serial = shown_serial(&shell, id);
+        let allow = |shell: &mut Shell, request| {
+            shell.operation_answer_page_request(id, request, crate::PageRequestDecision::Allow)
+        };
+        shell.handle(Command::SetWindowFocused(false));
+        assert_eq!(
+            allow(&mut shell, serial).reason,
+            OperationReason::InvalidScope
+        );
+        shell.handle(Command::SetWindowFocused(true));
+        assert_eq!(
+            allow(&mut shell, serial + 1).outcome,
+            OperationOutcome::Rejected
+        );
+        assert!(answers(&engine).is_empty());
+        assert!(matches!(
+            shown(&screen, id),
+            Some(PageRequestView::Download { .. })
+        ));
+        assert_eq!(allow(&mut shell, serial).outcome, OperationOutcome::Applied);
+        assert_eq!(
+            answers(&engine),
+            [format!("download-permission {id} 1 allow")]
+        );
+        let profile = shell.windows.focused().unwrap().profile;
+        assert_eq!(
+            store.download_sites.lock().unwrap().get(&profile).cloned(),
+            Some(vec![(origin("https://cdn.example"), true)])
+        );
+    }
+
+    #[test]
+    fn a_download_cannot_be_approved_between_commit_and_presentation() {
+        let (mut shell, engine, screen, _, _) = ready(Arc::new(FakeStore::default()));
+        let id = active_id(&screen);
+        let url = "https://files.example/";
+        shell.handle(Command::Navigate {
+            id,
+            input: url.into(),
+        });
+        commit_url(&mut shell, id, url);
+        shell.handle(Command::Engine(EngineEvent::DownloadPermissionRequested {
+            id,
+            prompt: prompt(2, "https://files.example", false, false),
+        }));
+        answer(&mut shell, id, crate::PageRequestDecision::Allow);
+        assert!(answers(&engine).is_empty());
+        present_committed(&mut shell, id, url);
+        answer(&mut shell, id, crate::PageRequestDecision::Allow);
+        assert_eq!(
+            answers(&engine),
+            [format!("download-permission {id} 2 allow")]
+        );
+    }
+
+    #[test]
     fn a_redirected_first_download_keeps_only_the_site_named_on_the_card() {
         let store = Arc::new(FakeStore::default());
         let (mut shell, engine, screen, _operations, _queue) = ready(store.clone());

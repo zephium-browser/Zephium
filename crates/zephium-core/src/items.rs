@@ -41,8 +41,9 @@ pub struct Items {
     pending_navigations: HashMap<ItemId, PendingNavigation>,
     /// The address a native view was created for, until its first document
     /// commits. A first load that fails has no page to show, so this is what
-    /// chrome names and offers again, also for restored tabs.
-    opening: HashMap<ItemId, Url>,
+    /// chrome names and offers again, also for restored tabs. Adopted popups
+    /// start without a browser-supplied address.
+    opening: HashMap<ItemId, Option<Url>>,
     next_navigation_request: u64,
 }
 
@@ -468,7 +469,7 @@ impl Items {
                 id,
                 url: url.to_string(),
             };
-            self.opening.insert(id, url);
+            self.opening.insert(id, Some(url));
             vec![effect]
         }
     }
@@ -507,6 +508,11 @@ impl Items {
         NavigationRequestId(self.next_navigation_request)
     }
 
+    /// The current view has yet to commit, even if the tab has a saved URL.
+    pub fn awaiting_first_document(&self, id: ItemId) -> bool {
+        self.opening.contains_key(&id)
+    }
+
     /// Attach a preconfigured native popup without issuing Create/Navigate or
     /// claiming a URL commit. Only later native observations attribute content.
     pub fn adopt_native_view(&mut self, id: ItemId) -> bool {
@@ -518,6 +524,7 @@ impl Items {
         }
         tab.view = true;
         tab.loading = true;
+        self.opening.insert(id, None);
         true
     }
 
@@ -544,7 +551,7 @@ impl Items {
                         id,
                         url: url.to_string(),
                     };
-                    self.opening.insert(id, url);
+                    self.opening.insert(id, Some(url));
                     return vec![effect];
                 }
             }
@@ -624,7 +631,7 @@ impl Items {
             .pending_navigations
             .remove(&id)
             .and_then(|pending| pending.url);
-        let opening = self.opening.remove(&id);
+        let opening = self.opening.remove(&id).flatten();
         if let Some(tab) = self.tab_mut(id) {
             tab.view = false;
             tab.capture = None;
@@ -801,7 +808,7 @@ impl Items {
             .pending_navigations
             .get(&id)
             .and_then(|pending| pending.url.clone())
-            .or_else(|| self.opening.get(&id).cloned());
+            .or_else(|| self.opening.get(&id).cloned().flatten());
         // A refused page requested nothing, and a tab's first one may be
         // refused before its view is counted; it covers either way.
         let refused = matches!(
@@ -866,7 +873,7 @@ impl Items {
                 // so a refusal where it redirects names none and is still it.
                 None => {
                     pending.url.as_ref() == Some(&url)
-                        || (pending.url.is_some() && self.opening.get(&id) == pending.url.as_ref())
+                        || (pending.url.is_some() && self.opening.get(&id) == Some(&pending.url))
                 }
             };
             if !current {
@@ -1255,9 +1262,28 @@ mod tests {
             [Effect::CreateView { url, .. }] if url == "https://app.slack.com/client"
         ));
 
+        assert!(items.awaiting_first_document(id(1)));
+        assert!(items.set_committed_url_str(id(1), "https://app.slack.com/client"));
+        assert!(!items.awaiting_first_document(id(1)));
+
         let script = Url::parse("javascript:alert(1)").unwrap();
         assert!(!items.insert_unloaded_tab(id(2), kept, script, "x"));
         assert!(items.tab(id(2)).is_none());
+    }
+
+    #[test]
+    fn an_adopted_popup_has_no_document_until_its_first_commit() {
+        let mut items = Items::default();
+        assert!(items.insert_tab(id(1), today()));
+        assert!(items.adopt_native_view(id(1)));
+        assert!(items.awaiting_first_document(id(1)));
+        assert!(items.set_committed_url_str(id(1), "https://files.example/"));
+        assert!(!items.awaiting_first_document(id(1)));
+        assert!(items.mark_view_discarded(id(1)));
+        items.ensure_view(id(1));
+        assert!(items.awaiting_first_document(id(1)));
+        assert!(items.mark_view_discarded(id(1)));
+        assert!(!items.awaiting_first_document(id(1)));
     }
 
     #[test]

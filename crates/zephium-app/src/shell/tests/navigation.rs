@@ -1471,6 +1471,15 @@ fn sign_in_waits_for_native_handoff_and_retries_the_same_challenge() {
     shell.handle(submit("before-presentation"));
     assert!(shown(&shell));
     assert!(answers.lock().unwrap().is_empty());
+    shell.handle(submit("duplicate"));
+    assert_eq!(
+        answers.lock().unwrap().pop(),
+        Some(OperationDisposition {
+            operation_id: "duplicate".into(),
+            outcome: OperationOutcome::Rejected,
+            reason: OperationReason::NativeWorkPending,
+        })
+    );
     engine.take_answer().finish(false);
     shell.handle(queue.try_recv().unwrap());
     assert!(shown(&shell));

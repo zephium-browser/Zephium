@@ -1597,3 +1597,182 @@ fn a_write_past_the_prompt_deadline_is_indeterminate_and_never_resent() {
         }]
     );
 }
+
+fn open_named_profile(shell: &mut Shell, queue: &CommandQueue) -> (ProfileId, ItemId) {
+    let work = add_inactive_named_profile(shell, 401);
+    shell.handle_operation(Command::SwitchProfile(work));
+    assert_eq!(shell.windows.focused().unwrap().profile, work);
+    let tab = shell.windows.focused().unwrap().active.unwrap();
+    while let Some(command) = queue.try_recv() {
+        shell.handle(command);
+    }
+    navigate_and_commit(shell, tab, "https://media.example/call");
+    (work, tab)
+}
+
+#[test]
+fn deleting_a_profile_during_a_write_does_not_disable_other_profiles() {
+    let store = Arc::new(FakeStore::default());
+    store.page_permission_load_outcomes.lock().unwrap().extend([
+        PagePermissionCatalogLoadOutcome::Loaded(empty_catalog()),
+        PagePermissionCatalogLoadOutcome::NotRegistered,
+        PagePermissionCatalogLoadOutcome::Loaded(empty_catalog()),
+    ]);
+    store
+        .page_permission_mutation_outcomes
+        .lock()
+        .unwrap()
+        .push_back(applied_mutation_outcome());
+    let (mut shell, engine, _, queue, personal, home) = ready_shell(store.clone());
+    let (work, tab) = open_named_profile(&mut shell, &queue);
+    let answers = watch_answers(&mut shell);
+    ask(&mut shell, work, tab, &camera(401));
+    shell.handle(queue.try_recv().unwrap());
+    assert!(shell.page_permissions.is_visible());
+    answer(
+        &mut shell,
+        work,
+        tab,
+        &camera(401),
+        PagePermissionPromptDecision::AlwaysAllow,
+    );
+
+    // The store accepted the write. Its callback is still in the mailbox.
+    shell.handle_operation(Command::SwitchProfile(personal));
+    assert_eq!(
+        shell.begin_profile_deletion(work, None).outcome,
+        OperationOutcome::Deferred
+    );
+    shell.apply_profile_tombstone(work);
+    assert!(shell.profiles.get(work).is_none());
+    while let Some(command) = queue.try_recv() {
+        shell.handle(command);
+    }
+    assert_eq!(
+        settled(&engine),
+        [(401, PagePermissionRequestSettlement::Deny)]
+    );
+    assert!(!shell.page_permissions.has_pending());
+    assert_eq!(
+        answers.lock().unwrap().as_slice(),
+        [OperationDisposition {
+            operation_id: "answer-401".into(),
+            outcome: OperationOutcome::Rejected,
+            reason: OperationReason::StoreReconciliationFailed,
+        }]
+    );
+    assert!(!shell.page_permissions.failed_until_restart());
+
+    navigate_and_commit(&mut shell, home, "https://media.example/call");
+    ask(&mut shell, personal, home, &camera(402));
+    shell.handle(queue.try_recv().unwrap());
+    assert!(shell.page_permissions.is_visible());
+    assert_eq!(
+        store.page_permission_load_calls.lock().unwrap().as_slice(),
+        [work, work, personal]
+    );
+}
+
+#[test]
+fn an_unavailable_catalog_for_a_live_profile_still_stops_prompts() {
+    for outcome in [
+        PagePermissionCatalogLoadOutcome::NotRegistered,
+        PagePermissionCatalogLoadOutcome::DegradedProfile,
+    ] {
+        let store = Arc::new(FakeStore::default());
+        store
+            .page_permission_load_outcomes
+            .lock()
+            .unwrap()
+            .push_back(outcome);
+        let (mut shell, engine, _, queue, profile, tab) = ready_shell(store);
+        ask(&mut shell, profile, tab, &camera(403));
+        shell.handle(queue.try_recv().unwrap());
+        assert!(shell.page_permissions.failed_until_restart());
+        assert_eq!(
+            settled(&engine),
+            [(403, PagePermissionRequestSettlement::Deny)]
+        );
+    }
+}
+
+#[test]
+fn a_quarantined_profile_cannot_open_another_permission_prompt() {
+    let store = Arc::new(FakeStore::default());
+    let (mut shell, engine, _, queue, personal, _) = ready_shell(store.clone());
+    let (retiring, tab) = open_named_profile(&mut shell, &queue);
+    let navigation = document(&shell, tab);
+    shell.handle_operation(Command::SwitchProfile(personal));
+    assert_eq!(
+        shell.begin_profile_deletion(retiring, None).outcome,
+        OperationOutcome::Deferred
+    );
+    assert!(shell.profile_deletion_quarantines(retiring));
+    shell.handle(Command::Engine(EngineEvent::PermissionRequested {
+        id: tab,
+        profile: retiring,
+        navigation,
+        request: camera(404),
+    }));
+    assert_eq!(
+        engine.page_permission_settlements(),
+        [(
+            retiring,
+            tab,
+            camera(404).id,
+            PagePermissionRequestSettlement::Deny
+        )]
+    );
+    assert!(!shell.page_permissions.has_pending());
+    assert!(store.page_permission_load_calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn shutdown_defers_each_unfinished_native_answer_exactly_once() {
+    let (mut shell, engine, _, queue, profile, id) = ready_shell(Arc::new(FakeStore::default()));
+    make_private(&mut shell, profile);
+    let answers = watch_answers(&mut shell);
+    engine.hold_answers();
+    shell.handle(Command::Engine(EngineEvent::HttpAuthRequested {
+        id,
+        prompt: zephium_core::http_auth::HttpAuthPrompt {
+            request: 1,
+            host: "media.example".into(),
+            insecure: false,
+            proxy: false,
+            retry: false,
+        },
+    }));
+    shell.handle(Command::Operation {
+        operation_id: "sign-in".into(),
+        command: Box::new(Command::AnswerHttpAuth {
+            id,
+            request: 1,
+            credentials: None,
+        }),
+    });
+    ask(&mut shell, profile, id, &camera(405));
+    answer(
+        &mut shell,
+        profile,
+        id,
+        &camera(405),
+        PagePermissionPromptDecision::AllowOnce,
+    );
+    assert!(answers.lock().unwrap().is_empty());
+    shell.finish_native_answers(true);
+    let expected = ["sign-in", "answer-405"].map(|operation_id| OperationDisposition {
+        operation_id: operation_id.into(),
+        outcome: OperationOutcome::Deferred,
+        reason: OperationReason::NativeWorkPending,
+    });
+    assert_eq!(answers.lock().unwrap().as_slice(), expected);
+
+    engine.take_answer().finish(true);
+    engine.take_answer().finish(true);
+    while let Some(command) = queue.try_recv() {
+        shell.handle(command);
+    }
+    assert_eq!(answers.lock().unwrap().as_slice(), expected);
+    assert_eq!(shell.page_permissions.remembered_documents(), 0);
+}

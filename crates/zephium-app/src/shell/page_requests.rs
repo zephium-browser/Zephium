@@ -412,7 +412,7 @@ impl Shell {
         // without ever committing a page. Its card names the transfer's site.
         self.presentation.presented_navigations.contains_key(&id)
             || (matches!(request, PageRequest::Download(_))
-                && self.items.tab(id).is_some_and(|tab| tab.url.is_none()))
+                && self.items.awaiting_first_document(id))
     }
 
     /// Keeps an Always allow for the site that asked. A download keeps its

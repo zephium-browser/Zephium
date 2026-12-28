@@ -4284,7 +4284,30 @@ mod tests {
         assert!(!lock_retirement_gate(&engine.retirement).allows_item(id));
     }
 
-    #[cfg(target_os = "macos")]
+    #[test]
+    fn unavailable_native_prompt_handlers_report_failure_once() {
+        use zephium_core::ports::engine::NativeDecisionCompletion;
+        let engine = test_engine();
+        let id = ItemId::from(1);
+        let (tx, rx) = mpsc::channel();
+        let done = |name| {
+            let tx = tx.clone();
+            NativeDecisionCompletion::new(move |applied| tx.send((name, applied)).unwrap())
+        };
+        engine.answer_http_auth(id, 1, None, done("sign-in"));
+        engine.settle_page_permission_request(
+            ProfileId::from(2),
+            id,
+            PagePermissionRequestId::new(1).unwrap(),
+            PagePermissionRequestSettlement::Allow,
+            done("permission"),
+        );
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [("sign-in", false), ("permission", false)]
+        );
+    }
+
     fn test_engine() -> WebviewEngine {
         WebviewEngine {
             dispatch: Arc::new(|_| false),

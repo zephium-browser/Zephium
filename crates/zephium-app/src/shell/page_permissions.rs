@@ -592,6 +592,11 @@ impl Shell {
             PagePermissionCatalogLoadOutcome::Loaded(catalog) => catalog,
             PagePermissionCatalogLoadOutcome::NotRegistered
             | PagePermissionCatalogLoadOutcome::DegradedProfile => {
+                // A write can outlive the profile that owned it. Its catalog
+                // disappearing during deletion says nothing about other profiles.
+                let deleted = matches!(outcome, PagePermissionCatalogLoadOutcome::NotRegistered)
+                    && (self.profile_deletion_quarantines(profile)
+                        || self.profiles.get(profile).is_none());
                 let operation_id = match phase {
                     PagePermissionPhase::Mutating { operation_id, .. }
                     | PagePermissionPhase::Reconciling { operation_id, .. } => Some(operation_id),
@@ -603,7 +608,7 @@ impl Shell {
                     request,
                     operation_id,
                     OperationReason::StoreReconciliationFailed,
-                    true,
+                    !deleted,
                 );
                 return;
             }
