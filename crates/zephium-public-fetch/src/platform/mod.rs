@@ -1,7 +1,8 @@
 //! The operating system's proxy, read the way each platform's web view reads
 //! it: one answer for the settings as a whole, and one for each address where
 //! the settings say the address decides. Anything it cannot follow exactly is
-//! `Unsupported`, never direct.
+//! `Unsupported`, never direct. A system script that cannot be fetched or
+//! asked is passed over, as the web views pass over it.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -159,6 +160,34 @@ pub(crate) fn windows_route(
         return Route::System(revision);
     }
     Route::Direct
+}
+
+/// What asking the system for a proxy script's answer came to.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) enum Script {
+    Answered(Route),
+    /// It could not be fetched or asked.
+    NotHad,
+    /// Anything else, which is never leave to go direct.
+    Failed,
+}
+
+/// Windows' order: discovery, the script's address, then what is set by hand.
+/// A script that could not be had is passed over.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_answer(
+    discovery: Option<&dyn Fn() -> Script>,
+    configured: Option<&dyn Fn() -> Script>,
+    manual: impl FnOnce() -> Route,
+) -> Route {
+    for ask in [discovery, configured].into_iter().flatten() {
+        match ask() {
+            Script::Answered(route) => return route,
+            Script::NotHad => {}
+            Script::Failed => return Route::Unsupported,
+        }
+    }
+    manual()
 }
 
 /// A manual `ProxyServer` value and its exceptions, for one address.
@@ -473,6 +502,21 @@ mod tests {
     #[test]
     fn reading_this_hosts_proxy_settings_does_not_fail_open_or_panic() {
         let _ = system_route();
+    }
+
+    #[test]
+    fn windows_passes_over_only_a_script_that_could_not_be_had() {
+        let gone = || Script::NotHad;
+        let failed = || Script::Failed;
+        let answered = || Script::Answered(http("p.test", 80));
+        let by_hand = || http("by-hand.test", 80);
+        let none = || Route::Direct;
+        let ask = |first, second, manual: &dyn Fn() -> Route| windows_answer(first, second, manual);
+        assert_eq!(ask(Some(&gone), Some(&gone), &none), Route::Direct);
+        assert_eq!(ask(None, Some(&gone), &by_hand), http("by-hand.test", 80));
+        assert_eq!(ask(Some(&gone), Some(&answered), &none), http("p.test", 80));
+        assert_eq!(ask(Some(&answered), None, &by_hand), http("p.test", 80));
+        assert_eq!(ask(None, Some(&failed), &none), Route::Unsupported);
     }
 
     proptest! {

@@ -5,12 +5,17 @@ use windows_sys::Win32::Foundation::{GetLastError, GlobalFree};
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpDetectAutoProxyConfigUrl, WinHttpGetIEProxyConfigForCurrentUser,
     WinHttpGetProxyForUrl, WinHttpOpen, WinHttpSetTimeouts, ERROR_WINHTTP_AUTODETECTION_FAILED,
+    ERROR_WINHTTP_AUTO_PROXY_SERVICE_ERROR, ERROR_WINHTTP_BAD_AUTO_PROXY_SCRIPT,
+    ERROR_WINHTTP_CANNOT_CONNECT, ERROR_WINHTTP_CONNECTION_ERROR, ERROR_WINHTTP_LOGIN_FAILURE,
+    ERROR_WINHTTP_NAME_NOT_RESOLVED, ERROR_WINHTTP_SECURE_FAILURE, ERROR_WINHTTP_TIMEOUT,
+    ERROR_WINHTTP_UNABLE_TO_DOWNLOAD_SCRIPT, ERROR_WINHTTP_UNRECOGNIZED_SCHEME,
     WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_AUTOPROXY_AUTO_DETECT, WINHTTP_AUTOPROXY_CONFIG_URL,
-    WINHTTP_AUTOPROXY_OPTIONS, WINHTTP_AUTO_DETECT_TYPE_DHCP, WINHTTP_AUTO_DETECT_TYPE_DNS_A,
+    WINHTTP_AUTOPROXY_OPTIONS, WINHTTP_AUTOPROXY_RUN_OUTPROCESS_ONLY,
+    WINHTTP_AUTO_DETECT_TYPE_DHCP, WINHTTP_AUTO_DETECT_TYPE_DNS_A,
     WINHTTP_CURRENT_USER_IE_PROXY_CONFIG, WINHTTP_PROXY_INFO,
 };
 
-use super::{revision_of, windows_manual, windows_route, Discovery};
+use super::{revision_of, windows_answer, windows_manual, windows_route, Discovery, Script};
 use crate::route::Route;
 
 /// A proxy script that takes longer than this at any step is given up.
@@ -61,37 +66,46 @@ pub(crate) fn resolve(url: &url::Url) -> Route {
     let Some(settings) = settings() else {
         return Route::Unsupported;
     };
-    if settings.auto_detect {
-        match script(url, None) {
-            Script::Answered(route) => return route,
-            Script::NoneFound => {}
-            Script::Failed => return Route::Unsupported,
-        }
-    }
-    if let Some(address) = settings
+    let discovery = || script(url, None);
+    let address = settings
         .auto_config
         .as_deref()
-        .filter(|address| !address.trim().is_empty())
-    {
-        return match script(url, Some(address)) {
-            Script::Answered(route) => route,
-            Script::NoneFound | Script::Failed => Route::Unsupported,
-        };
-    }
-    match settings.proxy.as_deref() {
-        Some(server) => windows_manual(server, settings.bypass.as_deref().unwrap_or(""), url),
-        None => Route::Direct,
-    }
+        .filter(|address| !address.trim().is_empty());
+    let configured = address.map(|address| move || script(url, Some(address)));
+    windows_answer(
+        settings
+            .auto_detect
+            .then_some(&discovery as &dyn Fn() -> Script),
+        configured.as_ref().map(|ask| ask as &dyn Fn() -> Script),
+        || match settings.proxy.as_deref() {
+            Some(server) => windows_manual(server, settings.bypass.as_deref().unwrap_or(""), url),
+            None => Route::Direct,
+        },
+    )
 }
 
-enum Script {
-    Answered(Route),
-    NoneFound,
-    Failed,
+/// The script, or the system service that runs it, was not there to ask.
+fn not_had(error: u32) -> bool {
+    matches!(
+        error,
+        ERROR_WINHTTP_AUTODETECTION_FAILED
+            | ERROR_WINHTTP_AUTO_PROXY_SERVICE_ERROR
+            | ERROR_WINHTTP_UNABLE_TO_DOWNLOAD_SCRIPT
+            | ERROR_WINHTTP_BAD_AUTO_PROXY_SCRIPT
+            | ERROR_WINHTTP_UNRECOGNIZED_SCHEME
+            | ERROR_WINHTTP_LOGIN_FAILURE
+            | ERROR_WINHTTP_NAME_NOT_RESOLVED
+            | ERROR_WINHTTP_CANNOT_CONNECT
+            | ERROR_WINHTTP_CONNECTION_ERROR
+            | ERROR_WINHTTP_SECURE_FAILURE
+            | ERROR_WINHTTP_TIMEOUT
+    )
 }
 
 /// Asks WinHTTP to fetch and run a proxy script: the one at `address`, or the
-/// one the network names. It never signs in to fetch it.
+/// one the network names. The script is the network's, not ours, so only the
+/// system's own service runs it, never this process. It never signs in to
+/// fetch it.
 fn script(url: &url::Url, address: Option<&str>) -> Script {
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let target = wide(url.as_str());
@@ -120,15 +134,17 @@ fn script(url: &url::Url, address: Option<&str>) -> Script {
         )
     };
     let mut options = WINHTTP_AUTOPROXY_OPTIONS {
-        dwFlags: match address {
-            Some(_) => WINHTTP_AUTOPROXY_CONFIG_URL,
-            None => WINHTTP_AUTOPROXY_AUTO_DETECT,
-        },
+        dwFlags: WINHTTP_AUTOPROXY_RUN_OUTPROCESS_ONLY
+            | match address {
+                Some(_) => WINHTTP_AUTOPROXY_CONFIG_URL,
+                None => WINHTTP_AUTOPROXY_AUTO_DETECT,
+            },
         dwAutoDetectFlags: match address {
             Some(_) => 0,
             None => WINHTTP_AUTO_DETECT_TYPE_DHCP | WINHTTP_AUTO_DETECT_TYPE_DNS_A,
         },
         lpszAutoConfigUrl: address.as_ref().map_or(std::ptr::null(), Vec::as_ptr),
+        fAutoLogonIfChallenged: 0,
         ..Default::default()
     };
     let mut info = WINHTTP_PROXY_INFO::default();
@@ -141,8 +157,8 @@ fn script(url: &url::Url, address: Option<&str>) -> Script {
     // SAFETY: opened above and not used again.
     unsafe { WinHttpCloseHandle(session) };
     if !answered {
-        return if error == ERROR_WINHTTP_AUTODETECTION_FAILED {
-            Script::NoneFound
+        return if not_had(error) {
+            Script::NotHad
         } else {
             Script::Failed
         };

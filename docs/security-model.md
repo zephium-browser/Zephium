@@ -1380,12 +1380,17 @@ pages cannot exhaust an engine renderer.
 **Page-derived native networking and images.** Pages the person did not open are read by
 `zephium-public-fetch` with no cookies, credentials, referrer, or profile state. It admits
 named public HTTPS hosts on port 443, re-checks every redirect hop (at most three), and on a
-direct connection refuses a DNS answer holding any non-public address. Reads are capped at
-30 seconds, 8 MiB decoded, and 16 at once (4 per host). They go through Zephium's HTTP or
-SOCKS proxy, else by the system's setting asked for each address: its exceptions, proxy
-script and discovery, with the script told the origin only. A per-domain or per-interface
-proxy, a script that cannot be fetched and an unreadable setting send nothing. These reads
-and Work's public image and YouTube title fetches take their route from one shared source
+direct connection refuses a DNS answer holding any non-public address. Reads are capped at 30
+seconds, 8 MiB decoded, and 16 at once (4 per host). They go through Zephium's HTTP or SOCKS
+proxy, else by the system's setting asked for each address: its exceptions, proxy script and
+discovery, with the script told the origin only. A per-domain or per-interface proxy and an
+unreadable setting send nothing. A system script that cannot be fetched or asked is passed
+over, as the pages pass over it: these reads take the proxy set beside it, else go direct.
+That never holds for a proxy set in Zephium, a script that answered with a proxy, or a proxy
+that refuses. A proxy script is the network's code and never runs in Zephium's process:
+Windows is asked to use its own service only, without signing in to fetch the script, and on
+macOS CFNetwork runs it in the system's `CFNetworkAgent` (measured on macOS 27.2;
+also [WebKit 174320](https://bugs.webkit.org/show_bug.cgi?id=174320)). These reads and Work's public image and YouTube title fetches take their route from one shared source
 that reads the system setting on a blocking thread at start, every 30 seconds and after a
 failed connection. Until the route is known, or while a system read exceeds 2 seconds,
 nothing is sent; a change refuses page reads in flight. Work's fetches connect only directly

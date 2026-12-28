@@ -190,15 +190,23 @@ fn cf_url(text: &str) -> Option<CFURL> {
     (!url.is_null()).then(|| unsafe { CFURL::wrap_under_create_rule(url) })
 }
 
-/// The first of the proxies listed: what the system would try first.
-fn first(list: CFArrayRef) -> Named {
-    let unsupported = Named::Route(Route::Unsupported);
+/// The first of the proxies a script listed: what the system would try first.
+fn first(list: CFArrayRef) -> Route {
     if list.is_null() {
-        return unsupported;
+        return Route::Unsupported;
     }
     // SAFETY: `list` is a live CFArray; the get rule takes our own reference.
     let list: CFArray<CFType> = unsafe { TCFType::wrap_under_get_rule(list) };
-    let Some(entry) = list.get(0).as_deref().and_then(dictionary) else {
+    match list.get(0).map(|entry| named(&entry)) {
+        Some(Named::Route(route)) => route,
+        _ => Route::Unsupported,
+    }
+}
+
+/// One entry of a proxy list.
+fn named(entry: &CFType) -> Named {
+    let unsupported = Named::Route(Route::Unsupported);
+    let Some(entry) = dictionary(entry) else {
         return unsupported;
     };
     let server = |kind: fn(Route) -> Route| {
@@ -247,26 +255,43 @@ fn resolve_with(proxies: &Settings, url: &url::Url) -> Route {
     }
     // SAFETY: non-null and owned by us; released when `owned` drops.
     let owned: CFArray<CFType> = unsafe { TCFType::wrap_under_create_rule(list) };
-    match first(owned.as_concrete_TypeRef()) {
-        Named::Route(route) => route,
-        Named::Script(script) => run(&script, &target),
+    follow(&owned, &target)
+}
+
+/// The system's list in its own order. A script that cannot be had leaves what
+/// is listed after it, as it does for the pages: a proxy set by hand, else
+/// none.
+fn follow(list: &CFArray<CFType>, target: &CFURL) -> Route {
+    let mut passed = false;
+    for entry in list.iter() {
+        match named(&entry) {
+            Named::Route(route) => return route,
+            Named::Script(script) => match run(&script, target) {
+                Some(route) => return route,
+                None => passed = true,
+            },
+        }
+    }
+    if passed {
+        Route::Direct
+    } else {
+        Route::Unsupported
     }
 }
 
-type Answer = RefCell<Option<Route>>;
+/// `Some(None)` once the script could not be fetched or run.
+type Answer = RefCell<Option<Option<Route>>>;
 
 unsafe extern "C" fn answered(info: *mut c_void, list: CFArrayRef, error: *const c_void) {
     // SAFETY: `info` is the `Answer` `run` keeps alive until the source is invalidated.
     let answer = unsafe { &*info.cast::<Answer>() };
-    let route = match first(list) {
-        Named::Route(route) if error.is_null() => route,
-        _ => Route::Unsupported,
-    };
-    *answer.borrow_mut() = Some(route);
+    *answer.borrow_mut() = Some(error.is_null().then(|| first(list)));
 }
 
-/// Runs a proxy script, fetched first when it is an address, on this thread.
-fn run(script: &CFType, target: &CFURL) -> Route {
+/// Has the system run a proxy script, fetching it first when it is an address,
+/// and waits on this thread. The script runs in the system's process, not ours.
+/// `None` when it cannot be had.
+fn run(script: &CFType, target: &CFURL) -> Option<Route> {
     let answer = Answer::default();
     let mut context = ClientContext {
         version: 0,
@@ -289,10 +314,10 @@ fn run(script: &CFType, target: &CFURL) -> Route {
             CFNetworkExecuteProxyAutoConfigurationScript(text, target, answered, &mut context)
         }
     } else {
-        return Route::Unsupported;
+        return Some(Route::Unsupported);
     };
     if source.is_null() {
-        return Route::Unsupported;
+        return None;
     }
     // SAFETY: non-null and returned retained.
     let source = unsafe { CFRunLoopSource::wrap_under_create_rule(source) };
@@ -310,7 +335,7 @@ fn run(script: &CFType, target: &CFURL) -> Route {
     }
     // SAFETY: invalidating keeps a late answer from reaching `answer`.
     unsafe { CFRunLoopSourceInvalidate(source.as_concrete_TypeRef()) };
-    answer.into_inner().unwrap_or(Route::Unsupported)
+    answer.into_inner().flatten()
 }
 
 #[cfg(test)]
@@ -405,6 +430,37 @@ mod tests {
             ("ProxyAutoConfigURLString", word(&address)),
         ]);
         assert_eq!(ask(&settings, "https://docs.test/"), http("p.test", 3128));
+    }
+
+    #[test]
+    fn a_script_that_cannot_be_had_leaves_what_the_system_lists_next() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let gone = format!("http://127.0.0.1:{port}/proxy.pac");
+        let mut pairs = vec![
+            ("ProxyAutoConfigEnable", on()),
+            ("ProxyAutoConfigURLString", word(&gone)),
+        ];
+        let url = "https://docs.test/";
+        assert_eq!(ask(&settings_of(&pairs), url), Route::Direct);
+        let broken = settings_of(&[
+            ("ProxyAutoConfigEnable", on()),
+            (
+                "ProxyAutoConfigJavaScript",
+                word("function FindProxyForURL(url, host) { throw 1; }"),
+            ),
+        ]);
+        assert_eq!(ask(&broken, url), Route::Direct);
+        // A proxy set beside it is what the pages take, so never around it.
+        pairs.extend([
+            ("HTTPSEnable", on()),
+            ("HTTPSProxy", word("p.test")),
+            ("HTTPSPort", CFNumber::from(8080).into_CFType()),
+        ]);
+        assert_eq!(ask(&settings_of(&pairs), url), http("p.test", 8080));
     }
 
     #[test]

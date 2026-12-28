@@ -959,3 +959,67 @@ async fn a_proxy_sign_in_reaches_only_its_proxy_until_it_is_refused() {
         crate::forget_proxy_sign_in(&address);
     }
 }
+
+/// A system script that cannot be had is answered as no proxy (see
+/// `platform`); only then does a request reach the site itself.
+#[cfg(test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_proxy_is_gone_around_where_a_lost_script_goes_direct() {
+    use tokio::net::TcpListener;
+    let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = site.local_addr().unwrap();
+    let url = format!("http://docs.test:{}/", at.port());
+    let shut = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let system = |answer: Route| {
+        let source = RouteSource::resolving(
+            Arc::new(|| Route::System(1)),
+            Arc::new(move |_: &url::Url| answer.clone()),
+            RouteSource::FIXTURE,
+        );
+        source.set_app_proxy(None);
+        source
+    };
+    let send = |source: RouteSource| {
+        let url = url.clone();
+        async move {
+            let builder = reqwest::Client::builder().resolve("docs.test", at);
+            source.client(builder).await.unwrap().get(url).send().await
+        }
+    };
+    let chosen = system(Route::Direct);
+    let address = format!("127.0.0.1:{shut}");
+    chosen.set_app_proxy(zephium_core::proxy::from_settings("http", &address));
+    assert!(send(chosen).await.is_err(), "the proxy chosen in Zephium");
+    let named = system(Route::Http {
+        host: "127.0.0.1".into(),
+        port: shut,
+    });
+    assert!(send(named).await.is_err(), "the proxy a script named");
+    let refusing = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let denied = system(Route::Http {
+        host: "127.0.0.1".into(),
+        port: refusing.local_addr().unwrap().port(),
+    });
+    let proxy = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut stream, _) = refusing.accept().await.unwrap();
+        let mut heard = Vec::new();
+        while !heard.ends_with(b"\r\n\r\n") {
+            assert_ne!(stream.read_buf(&mut heard).await.unwrap(), 0);
+        }
+        stream
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    assert_eq!(send(denied).await.unwrap().status(), 403, "a proxy's no");
+    proxy.await.unwrap();
+    let reached = tokio::time::timeout(Duration::from_millis(100), site.accept()).await;
+    assert!(reached.is_err(), "none of them reached the site");
+    let lost = tokio::spawn(send(system(Route::Direct)));
+    assert!(hear(&site).await.starts_with("GET / "));
+    assert_eq!(lost.await.unwrap().unwrap().status(), 204);
+}
