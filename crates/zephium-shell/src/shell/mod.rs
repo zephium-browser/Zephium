@@ -582,6 +582,7 @@ impl Shell {
                 #[cfg(windows)]
                 if active {
                     zephium_ui::theme::set_platform(crate::system::read(), cx);
+                    this.wear_theme(cx);
                 }
                 if !active {
                     this.voice_blur(cx);

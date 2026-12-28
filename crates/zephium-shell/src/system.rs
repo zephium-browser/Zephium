@@ -147,6 +147,8 @@ mod mac {
                     && msg_send![workspace, accessibilityDisplayShouldIncreaseContrast],
                 reduce_motion,
                 reduce_transparency,
+                // Apps are given no size of text to follow.
+                large_text: false,
             }
         }
     }
@@ -184,15 +186,13 @@ mod windows {
         ) -> i32;
     }
 
-    /// "Transparency effects" under colors in Settings. Only the registry has
-    /// it for a program like this one; it is on where nothing is said.
-    fn transparency() -> bool {
+    /// A number of this person's own settings, where it has been written.
+    fn dword(key: &str, name: &str) -> Option<u32> {
         const CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
         const ONLY_DWORD: u32 = 0x0000_0010;
         let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-        let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-        let name = wide("EnableTransparency");
-        let mut on = 1u32;
+        let (key, name) = (wide(key), wide(name));
+        let mut value = 0u32;
         let mut size = size_of::<u32>() as u32;
         // SAFETY: both names end in zero and outlive the call, and the value
         // fits the size passed with it.
@@ -203,11 +203,26 @@ mod windows {
                 name.as_ptr(),
                 ONLY_DWORD,
                 std::ptr::null_mut(),
-                (&raw mut on).cast(),
+                (&raw mut value).cast(),
                 &mut size,
             )
         };
-        failed != 0 || on != 0
+        (failed == 0).then_some(value)
+    }
+
+    /// "Transparency effects" under colors in Settings. Only the registry has
+    /// it for a program like this one; it is on where nothing is said.
+    fn transparency() -> bool {
+        dword(
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "EnableTransparency",
+        ) != Some(0)
+    }
+
+    /// "Text size" under accessibility in Settings, in percent. It is written
+    /// only once somebody has moved it.
+    fn text_scale() -> u32 {
+        dword(r"Software\Microsoft\Accessibility", "TextScaleFactor").unwrap_or(100)
     }
 
     pub fn read() -> Platform {
@@ -233,6 +248,7 @@ mod windows {
             high_contrast: contrast.flags & 1 != 0,
             reduce_motion: animate == 0,
             reduce_transparency: contrast.flags & 1 != 0 || !transparency(),
+            large_text: text_scale() >= 125,
         }
     }
 }

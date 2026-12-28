@@ -220,13 +220,7 @@ impl Shell {
                 cx,
                 |recipe, i| recipe.face = Face::ALL[i],
             ),
-            self.among(
-                ["Text size", "", "font type larger smaller"],
-                Type::ALL.iter().map(|v| v.label()),
-                now.text as usize,
-                cx,
-                |recipe, i| recipe.text = Type::ALL[i],
-            ),
+            self.size_row(cx),
             self.among(
                 ["Spacing", "", "density compact room"],
                 Density::ALL.iter().map(|v| v.label()),
@@ -280,11 +274,24 @@ impl Shell {
     /// One of a few that are all in sight.
     pub(super) fn among(
         &self,
-        [name, about, words]: [&'static str; 3],
+        texts: [&'static str; 3],
         of: impl Iterator<Item = &'static str>,
         now: usize,
         cx: &Context<Self>,
         edit: fn(&mut Recipe, usize),
+    ) -> Row {
+        self.one_of(texts, of, now, cx, move |this, i, cx| {
+            this.adjust(cx, |recipe| edit(recipe, i))
+        })
+    }
+
+    pub(super) fn one_of(
+        &self,
+        [name, about, words]: [&'static str; 3],
+        of: impl Iterator<Item = &'static str>,
+        now: usize,
+        cx: &Context<Self>,
+        pick: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
     ) -> Row {
         let shell = cx.weak_entity();
         let names: Vec<_> = of.collect();
@@ -296,7 +303,7 @@ impl Shell {
             now,
         )
         .on_change(move |i, _, cx| {
-            let _ = shell.update(cx, |this, cx| this.adjust(cx, |recipe| edit(recipe, i)));
+            let _ = shell.update(cx, |this, cx| pick(this, i, cx));
         });
         let mut row = SettingRow::new(format!("pick-{name}"), name).control(choice);
         if !about.is_empty() {
