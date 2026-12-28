@@ -629,9 +629,10 @@ pub fn run_macos_page_permission_probe() -> Result<(), String> {
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+mod website_data;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+pub use website_data::{SharedStores, WebsiteData};
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use raw_window_handle::RawWindowHandle;
@@ -1923,7 +1924,7 @@ impl InitialUserContent {
 pub fn install(
     #[cfg(any(target_os = "macos", target_os = "windows"))] parent: RawWindowHandle,
     dispatch: MainThreadDispatch,
-    data_root: PathBuf,
+    data_root: impl Into<WebsiteData>,
     runtime_security_advisories: RuntimeSecurityAdvisories,
     initial_user_content: InitialUserContent,
     sink: impl Fn(EngineEvent) + Send + Sync + 'static,
@@ -1954,7 +1955,7 @@ pub fn install(
     let cleanup_advisory = host::install(
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         parent,
-        data_root,
+        data_root.into(),
         dispatch.clone(),
         initial_user_content.generation,
         initial_user_content.content,
