@@ -59,6 +59,22 @@ fn apply<T: 'static>(model: &Entity<Arc<T>>, value: &Arc<T>, cx: &mut Context<Sh
 }
 
 impl Shell {
+    /// Tells `news` of what this window redraws for, and of what its runs
+    /// take in, their streamed words too.
+    pub fn over_hear(
+        shell: &Entity<Self>,
+        news: impl Fn(&mut gpui::App) + 'static,
+        cx: &mut gpui::App,
+    ) -> gpui::Subscription {
+        let news = std::rc::Rc::new(news);
+        let runs = shell.read(cx).models.runs.clone();
+        let also = news.clone();
+        gpui::Subscription::join(
+            gpui::App::observe(cx, shell, move |_, cx| news(cx)),
+            gpui::App::observe(cx, &runs, move |_, cx| also(cx)),
+        )
+    }
+
     pub(super) fn shortcut(&self, id: &str) -> gpui::SharedString {
         self.keys_of(id).unwrap_or_default()
     }
@@ -641,8 +657,9 @@ impl Shell {
             self.project_runs(window, cx);
         }
         // The launcher, the bell and the side read any run, also one this
-        // window does not show.
-        if places || pending || attention || runs || self.sound_changed() {
+        // window does not show. Streamed words redraw only the run in view.
+        let told = runs && frame.runs.differs_besides_words(&old.runs);
+        if self.sound_changed() || places || pending || attention || told {
             cx.notify()
         }
         self.hear(&old, window, cx);

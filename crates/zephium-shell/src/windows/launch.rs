@@ -292,7 +292,7 @@ impl Around for Launch {
     fn hear(&self, news: Box<dyn Fn(&mut App)>, cx: &mut App) -> Option<Subscription> {
         let app = self.window()?.app.upgrade()?;
         let shell = app.read(cx).shell.clone();
-        Some(cx.observe(&shell, move |_, cx| news(cx)))
+        Some(zephium_shell::Shell::over_hear(&shell, news, cx))
     }
 
     fn page(&self, card: CardId, cx: &App) -> Option<Found> {

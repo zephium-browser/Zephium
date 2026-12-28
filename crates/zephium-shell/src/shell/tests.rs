@@ -3535,3 +3535,57 @@ fn whoever_listens_is_told_how_a_run_ended() -> anyhow::Result<()> {
         Ok(())
     })
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn streamed_words_of_a_run_out_of_view_redraw_nothing() -> anyhow::Result<()> {
+    use std::{cell::Cell, rc::Rc};
+    use zephium_host::cards::runs::{Event, Update};
+    run(|b| {
+        let made = |b: &mut Bench| {
+            let run = b.read(|s| s.store.link.made_up_run());
+            run.ok_or_else(|| anyhow::anyhow!("no run"))
+        };
+        let (shown, _shown) = made(b)?;
+        b.settle(
+            |_| true,
+            |s| {
+                s.connected
+                    .agent
+                    .key
+                    .is_some_and(|key| key.run == shown.run)
+            },
+        )?;
+        let (asked, mut drive) = made(b)?;
+        let says = |words: &str| Update::Agent(Event::Text(words.into()));
+        let said = |words: &'static str| {
+            move |s: &Shell| {
+                s.over_told(asked.run)
+                    .is_some_and(|told| told.words == words)
+            }
+        };
+        // The first piece also changes what the run says it is doing.
+        drive(says("The"));
+        b.settle(|_| true, said("The"))?;
+        let (drawn, heard) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(None)));
+        let _listens = b.cx.update({
+            let (drawn, heard, shell) = (drawn.clone(), heard.clone(), b.shell.clone());
+            move |cx| {
+                let draws = cx.observe(&shell, move |_, _| drawn.set(drawn.get() + 1));
+                let read = shell.clone();
+                let news = move |cx: &mut gpui::App| {
+                    heard.set(read.read(cx).over_told(asked.run).map(|told| told.words));
+                };
+                (draws, Shell::over_hear(&shell, news, cx))
+            }
+        });
+        drive(says("The body"));
+        b.settle(|_| true, said("The body"))?;
+        assert_eq!(drawn.get(), 0);
+        let last = heard.take();
+        assert_eq!(last.as_deref(), Some("The body"));
+        drive(Update::Agent(Event::Plan(vec!["Look".into()])));
+        b.settle(|_| true, |_| drawn.get() > 0)?;
+        Ok(())
+    })
+}
