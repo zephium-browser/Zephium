@@ -108,6 +108,7 @@ mod mac {
         let mtm = MainThreadMarker::new().unwrap();
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+        let mut wrong = Vec::new();
         for (what, body, expected) in PAGES {
             let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(400., 300.));
             let window = Heard::alloc(mtm).set_ivars(Cell::new(0));
@@ -146,12 +147,11 @@ mod mac {
             for (press, expected) in expected.iter().enumerate() {
                 strike(&window);
                 pause(Duration::from_millis(700));
-                assert_eq!(
-                    window.ivars().get(),
-                    *expected,
-                    "{what}, press {}",
-                    press + 1
-                );
+                let heard = window.ivars().get();
+                if heard != *expected {
+                    let press = press + 1;
+                    wrong.push(format!("{what}, press {press}: {heard}, not {expected}"));
+                }
             }
             // A key that never reached the page would prove nothing.
             if !what.starts_with("a frame") {
@@ -160,6 +160,7 @@ mod mac {
             stage.removeFromSuperview();
             window.close();
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
         println!("test native_an_escape_a_page_had_no_use_for_reaches_the_window ... ok");
     }
 

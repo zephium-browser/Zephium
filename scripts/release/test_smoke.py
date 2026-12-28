@@ -2,6 +2,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -48,9 +49,13 @@ class Diagnostics(unittest.TestCase):
         out, err = StringIO(), StringIO()
         with self.assertRaisesRegex(RuntimeError, "ended with 1"):
             self.exercise(1, out, err)
-        self.assertEqual(err.getvalue().splitlines(), [
-            "launch 1", "launch 2", "quit requested",
+        log = [re.sub(r"^STEP +[\d.]+ s  ", "- ", line) for line in err.getvalue().splitlines()]
+        self.assertEqual(log, [
+            "launch 1", "- first launch started", "- 1 of 2 cards stored",
+            "launch 2", "- second launch handed over", "- 2 of 2 cards stored",
+            "- quit asked", "quit requested", "- quit handed over",
             "Browser shutdown timed out during engine processes",
+            "- first instance ended with 1",
         ])
         self.assertRegex(out.getvalue(), r"Quit wait \d+ ms")
 
