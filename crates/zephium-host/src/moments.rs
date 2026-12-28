@@ -18,6 +18,10 @@ use zephium_core::{
     tasks::Date,
 };
 
+/// A report of waking can be missed, and sleep does not count in a wait. So no
+/// wait is longer than this before it looks at the clock again.
+const LONGEST: Duration = Duration::from_secs(15 * 60);
+
 type Signal = LazyLock<watch::Sender<u64>>;
 static CLOCK: Signal = LazyLock::new(|| watch::Sender::new(0));
 static SUPPLY: Signal = LazyLock::new(|| watch::Sender::new(0));
@@ -67,7 +71,7 @@ pub async fn until(ms: i64) {
             return;
         }
         tokio::select! {
-            _ = tokio::time::sleep(Duration::from_millis(left as u64)) => {}
+            _ = tokio::time::sleep(Duration::from_millis(left as u64).min(LONGEST)) => {}
             _ = clock.changed() => {}
         }
     }
