@@ -177,6 +177,7 @@ jobs:
 
       - name: Build, sign and notarize
         env:
+          APPLE_PASSKEY_PROFILE: ${{ vars.APPLE_PASSKEY_PROFILE }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
@@ -209,6 +210,7 @@ jobs:
 
       - name: Verify signing, notarization and entitlements
         env:
+          APPLE_PASSKEY_PROFILE: ${{ vars.APPLE_PASSKEY_PROFILE }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
@@ -232,6 +234,10 @@ jobs:
           }
           main="${APP}/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${APP}/Contents/Info.plist")"
           allowed="com.apple.security.device.audio-input=True com.apple.security.device.camera=True com.apple.security.personal-information.location=True"
+          if [[ -n "${APPLE_PASSKEY_PROFILE}" ]]; then
+            cmp "${APPLE_PASSKEY_PROFILE}" "${APP}/Contents/embedded.provisionprofile"
+            allowed="com.apple.application-identifier=${APPLE_TEAM_ID}.app.zephium com.apple.developer.team-identifier=${APPLE_TEAM_ID} com.apple.developer.web-browser.public-key-credential=True ${allowed}"
+          fi
           failed=0
           while IFS= read -r -d '' file; do
             [[ "$(file -b "${file}")" == Mach-O* ]] || continue
