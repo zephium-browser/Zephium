@@ -25,6 +25,78 @@ impl<H: Capture> Check<'_, H> {
 }
 
 impl Walk<'_> {
+    pub(super) async fn find_keys(&mut self, page: CardId) -> Result<()> {
+        let handle = self.eyes[0].handle;
+        self.at(0).key("ctrl-f")?;
+        self.pause(1500).await;
+        ensure!(self.at(0).update(|s, w, cx| s.editing_find("", w, cx))?);
+        for ch in "Where".chars() {
+            system::find_letter(handle, self.cx, ch)?;
+            self.pause(12).await;
+        }
+        ensure!(
+            self.at(0)
+                .wait("find by letter", |s| {
+                    s.front.tools.query == "Where" && s.front.tools.matches == Some((1, Some(1)))
+                })
+                .await?
+        );
+        for key in ["enter", "shift-enter", "ctrl-g", "ctrl-shift-g"] {
+            self.at(0).key(key)?;
+            self.pause(35).await;
+            ensure!(self
+                .at(0)
+                .update(|s, w, cx| s.editing_find("Where", w, cx))?);
+        }
+        system::find_letter(handle, self.cx, 'z')?;
+        ensure!(
+            self.at(0)
+                .wait("find missing", |s| {
+                    s.front.tools.query == "Wherez" && s.front.tools.matches == Some((0, None))
+                })
+                .await?
+        );
+        let before = self.at(0).update(|s, _, _| said(&title(s, page), "born"))?;
+        let reload = self
+            .at(0)
+            .cx
+            .update(|w, _| {
+                w.debug_accessible_elements()
+                    .find_map(|(role, name, bounds)| {
+                        (role == gpui::Role::Button && name == Some("Reload"))
+                            .then(|| bounds.center())
+                    })
+            })?
+            .context("missing Reload")?;
+        self.at(0).click(reload).await?;
+        ensure!(
+            self.at(0)
+                .wait("reload with find open", |s| {
+                    let born = said(&title(s, page), "born");
+                    !born.is_empty() && born != before && s.pages.borrow().presented(page)
+                })
+                .await?
+        );
+        system::find_letter(handle, self.cx, 'x')?;
+        self.pause(100).await;
+        ensure!(self
+            .at(0)
+            .update(|s, w, cx| s.editing_find("Wherezx", w, cx))?);
+        self.at(0).press_page(page, super::two::WORDS).await?;
+        self.pause(100).await;
+        ensure!(self.at(0).update(|s, w, cx| {
+            let pages = s.pages.borrow();
+            pages.has_keyboard(page, w, cx) && pages.native_keyboard(page)
+        })?);
+        self.at(0).key("escape")?;
+        ensure!(
+            self.at(0)
+                .wait("find closed", |s| s.front.find.is_none())
+                .await?
+        );
+        Ok(())
+    }
+
     pub(super) async fn minimise_first(&mut self) -> Result<()> {
         let handle = self.eyes[0].handle;
         handle.update(self.cx, |_, w, _| w.minimize_window())?;

@@ -37,6 +37,8 @@ impl Walk<'_> {
         let page = self.at(0).enter(&page).await?;
         #[cfg(windows)]
         scene("page band", self.at(0).check_band("page").await);
+        #[cfg(windows)]
+        self.find_keys(page).await?;
         self.at(0).back().await?;
         self.at(0).update(|s, _, _| s.new_note("Bread".into()))?;
         let cards = |s: &Shell| s.cards().len() == 2;

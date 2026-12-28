@@ -27,10 +27,12 @@ use windows_numerics::Matrix3x2;
 
 mod accessibility;
 mod drag;
+mod find_focus;
 mod input;
 mod material;
 mod overlay;
 mod pointer;
+pub use find_focus::FindFocus;
 pub use material::{MaterialCard, MaterialLayer};
 pub use overlay::EdgeSlide;
 
@@ -401,6 +403,7 @@ impl Page {
                 let Some(page) = weak.upgrade() else { return };
                 if page.live().is_none()
                     || !page.keyboard.get()
+                    || FindFocus::held(page.hwnd)
                     || unsafe { GetForegroundWindow() } != page.hwnd
                 {
                     return;
@@ -443,6 +446,9 @@ impl Page {
         binding: &Binding,
         reason: COREWEBVIEW2_MOVE_FOCUS_REASON,
     ) -> windows_core::Result<()> {
+        // A real press or keyboard traversal wins even before the next draw
+        // reports the editor's blur.
+        FindFocus::release(self.hwnd);
         self.returning.set(None);
         unsafe { binding.controller.MoveFocus(reason) }
     }
