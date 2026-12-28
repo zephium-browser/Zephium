@@ -56,6 +56,12 @@ pub(crate) fn microphone_permission() -> Permission {
     }
 }
 
+/// Whether listening would make the system ask the person.
+pub(crate) fn asks_microphone() -> bool {
+    microphone_permission() == Permission::Undetermined
+        && asks_for_itself("NSMicrophoneUsageDescription")
+}
+
 pub(crate) fn ask_microphone() -> Result<(), Fault> {
     match microphone_permission() {
         Permission::Granted => return Ok(()),

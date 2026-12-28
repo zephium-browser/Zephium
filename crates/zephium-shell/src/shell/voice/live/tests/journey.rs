@@ -1,0 +1,381 @@
+//! What a person does in a few minutes of talking, from sound files. The
+//! server's `scripts/live-voice.ts` makes the files and runs this.
+use super::*;
+use std::collections::VecDeque;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc, Mutex,
+};
+use zephium_host::voice::live::{Audio, Link};
+
+/// Samples in a frame, and the time it lasts.
+const FRAME: usize = 480;
+fn frame_time() -> Duration {
+    Duration::from_secs(1) * FRAME as u32 / 24_000
+}
+
+/// Speaks the files into the session as a microphone in a room would: with a
+/// little noise, and with a rest of what the speakers play.
+struct Files {
+    requests: Mutex<mpsc::Receiver<Vec<i16>>>,
+    ended: mpsc::Sender<(Instant, Instant)>,
+    sound: mpsc::Sender<Instant>,
+}
+
+impl Audio for Files {
+    fn run(&self, port: &Arc<Link>) -> Result<(), Fault> {
+        let mut input = vec![].into_iter();
+        let mut waiting = false;
+        let mut next = Instant::now();
+        let mut started = next;
+        let mut echo: VecDeque<i16> = std::iter::repeat_n(0, FRAME * 3).collect();
+        let mut noise = 1_u32;
+        let requests = self.requests.lock().map_err(|_| Fault::DeviceLost)?;
+        while port.active() {
+            if let Ok(samples) = requests.try_recv() {
+                started = Instant::now();
+                input = samples.into_iter();
+            }
+            let before = input.len();
+            let frame = std::array::from_fn(|_| {
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let room = (noise >> 24) as i16 / 2 - 64;
+                let back = echo.pop_front().unwrap_or_default();
+                let said: i16 = input.next().unwrap_or_default();
+                said.saturating_add(back).saturating_add(room)
+            });
+            if !port.capture(&frame) {
+                return Ok(());
+            }
+            if before > 0 && input.len() == 0 {
+                let _ = self.ended.send((started, Instant::now()));
+                waiting = true;
+            }
+            let mut output = [0.; FRAME];
+            port.render(&mut output);
+            echo.extend(output.map(|v| (v * 0.04 * 32767.) as i16));
+            if waiting && input.len() == 0 && output.iter().any(|v| v.abs() > 0.001) {
+                let _ = self.sound.send(Instant::now());
+                waiting = false;
+            }
+            next += frame_time();
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+        Ok(())
+    }
+}
+
+/// Passes everything on until the line is cut.
+fn line(to: u16, cut: Arc<AtomicBool>) -> anyhow::Result<u16> {
+    let runtime = tokio::runtime::Handle::current();
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
+    let port = listener.local_addr()?.port();
+    runtime.spawn(async move {
+        while let Ok((mut near, _)) = listener.accept().await {
+            let cut = cut.clone();
+            tokio::spawn(async move {
+                let Ok(mut far) = tokio::net::TcpStream::connect(("127.0.0.1", to)).await else {
+                    return;
+                };
+                let _ = near.set_nodelay(true);
+                let _ = far.set_nodelay(true);
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut near, &mut far) => {}
+                    _ = async {
+                        while !cut.swap(false, Ordering::AcqRel) {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    } => {}
+                }
+            });
+        }
+    });
+    Ok(port)
+}
+
+struct Step {
+    say: String,
+    expect: Vec<String>,
+    over: bool,
+    results: bool,
+    silence: u64,
+    click: bool,
+    broken: bool,
+}
+impl From<&serde_json::Value> for Step {
+    fn from(v: &serde_json::Value) -> Self {
+        let is = |name: &str| v[name].as_bool().unwrap_or_default();
+        let expect = v["expect"].as_array().into_iter().flatten();
+        Self {
+            say: v["say"].as_str().unwrap_or_default().into(),
+            expect: expect.filter_map(|e| Some(e.as_str()?.into())).collect(),
+            over: is("over"),
+            results: is("results"),
+            silence: v["silence"].as_u64().unwrap_or_default(),
+            click: is("click"),
+            broken: is("broken"),
+        }
+    }
+}
+
+struct Talk<'a> {
+    b: &'a mut bench::Bench,
+    events: tokio::sync::mpsc::Receiver<Event>,
+    /// What the island said, in order.
+    states: Vec<String>,
+    usage: u64,
+}
+
+/// What came of one thing that was said.
+#[derive(Default)]
+struct Came {
+    thinking: Option<Instant>,
+    words: Option<Instant>,
+    drawn: Option<Instant>,
+    speaking: bool,
+    settled: bool,
+    ended: Option<Failure>,
+    calls: Vec<(String, String, String)>,
+}
+
+impl Talk<'_> {
+    fn pump(&mut self, came: &mut Came) -> anyhow::Result<bool> {
+        let Ok(event) = self.events.try_recv() else {
+            self.b.cx.run_until_parked();
+            std::thread::sleep(frame_time() / 10);
+            return Ok(false);
+        };
+        let mut call = None;
+        let now = Instant::now();
+        match &event {
+            Event::Thinking => came.thinking = Some(now),
+            Event::Hearing => came.settled = false,
+            Event::Caption { own: true, .. } => {
+                came.words.get_or_insert(now);
+            }
+            Event::Call(c) => {
+                let name = serde_json::to_value(c.action)?;
+                call = Some((name.as_str().unwrap_or_default().to_owned(), c.text.clone()));
+            }
+            Event::Usage(micros) => self.usage = *micros,
+            Event::Speaking => came.speaking = true,
+            Event::Waiting => came.settled = true,
+            Event::Ended(e) => came.ended = Some(*e),
+            _ => {}
+        }
+        self.b.update(|s, w, cx| s.live_event(event, w, cx))?;
+        let said = self.b.update(|s, _, cx| match &s.island.voice {
+            Some(Voice::Live(line, _)) => line.read(cx).words.to_string(),
+            Some(Voice::Disconnected(why, _)) => (*why).to_owned(),
+            _ => String::new(),
+        })?;
+        if let Some((name, text)) = call {
+            came.calls.push((name, text, said.clone()));
+            self.b.cx.run_until_parked();
+            let window = self.b.window;
+            self.b
+                .cx
+                .update_window(window, |_, w, cx| w.draw(cx).clear(cx))?;
+            came.drawn.get_or_insert_with(Instant::now);
+        }
+        if self.states.last() != Some(&said) {
+            self.states.push(said);
+        }
+        Ok(true)
+    }
+
+    fn until(
+        &mut self,
+        came: &mut Came,
+        most: Duration,
+        done: impl Fn(&Came) -> bool,
+    ) -> anyhow::Result<bool> {
+        let began = Instant::now();
+        while !done(came) {
+            if began.elapsed() > most {
+                return Ok(false);
+            }
+            self.pump(came)?;
+        }
+        Ok(true)
+    }
+}
+
+#[test]
+#[ignore = "uses the local live voice server and its sound files"]
+fn spoken() -> anyhow::Result<()> {
+    let path = std::path::PathBuf::from(std::env::var("VOICE_FILES")?);
+    let server = std::env::var("VOICE_PORT")?.parse()?;
+    let flag = |name| std::env::var(name).as_deref() == Ok("1");
+    let steps: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(path.join("steps.json"))?)?;
+    let steps: Vec<Step> = steps.iter().map(Step::from).collect();
+    bench::run(|b| {
+        let cut = Arc::new(AtomicBool::new(false));
+        let port = line(server, cut.clone())?;
+        let (start, requests) = mpsc::channel();
+        let (ended, ends) = mpsc::channel();
+        let (sound, sounds) = mpsc::channel();
+        let (session, events) = Session::with_audio(
+            port,
+            m::ResourceId::generate().to_string(),
+            Arc::default(),
+            Arc::new(Files {
+                requests: Mutex::new(requests),
+                ended,
+                sound,
+            }),
+        );
+        b.update(|s, _, cx| {
+            s.draw_searches(true);
+            s.attach_live(session, cx)
+        })?;
+        let mut talk = Talk {
+            b,
+            events,
+            states: vec![],
+            usage: 0,
+        };
+        let mut missed = 0;
+        let ready = Duration::from_secs(12);
+        let listens = |t: &mut Talk| -> anyhow::Result<()> {
+            let began = Instant::now();
+            loop {
+                t.pump(&mut Came::default())?;
+                if t.states.last().is_some_and(|s| s == "Listening") {
+                    return Ok(());
+                }
+                anyhow::ensure!(began.elapsed() < ready, "never listened: {:?}", t.states);
+            }
+        };
+        listens(&mut talk)?;
+        if flag("VOICE_LIMIT") {
+            let mut came = Came::default();
+            talk.until(&mut came, Duration::from_secs(20), |c| c.ended.is_some())?;
+            println!("limit: {:?}, states {:?}", came.ended, talk.states);
+            anyhow::ensure!(came.ended == Some(Failure::Limit));
+            return Ok(());
+        }
+        for (i, step) in steps.iter().enumerate() {
+            let n = i + 1;
+            let mut came = Came::default();
+            if step.broken {
+                talk.states.clear();
+                let at = Instant::now();
+                cut.store(true, Ordering::Release);
+                while !talk.states.iter().any(|s| s.contains("again")) {
+                    talk.pump(&mut came)?;
+                    anyhow::ensure!(at.elapsed() < ready, "the loss went unseen");
+                }
+                listens(&mut talk)?;
+                println!("     connection back after {} ms", at.elapsed().as_millis());
+            }
+            talk.states.clear();
+            if step.silence > 0 {
+                let before = talk.usage;
+                if step.click {
+                    start.send(vec![20_000; FRAME])?;
+                }
+                let most = Duration::from_secs(step.silence);
+                let heard = talk.until(&mut came, most, |c| c.settled || c.speaking)?;
+                println!(
+                    "{n:2}. silence: states {:?}, cost {}",
+                    talk.states,
+                    talk.usage - before
+                );
+                missed += usize::from(heard || !came.calls.is_empty());
+                let _ = ends.recv_timeout(Duration::from_millis(1));
+                continue;
+            }
+            let bytes = std::fs::read(path.join(format!("{n}.pcm")))?;
+            anyhow::ensure!(!bytes.is_empty() && bytes.len() < 480_000);
+            while sounds.try_recv().is_ok() {}
+            let samples = bytes.as_chunks::<2>().0.iter();
+            start.send(samples.map(|p| i16::from_le_bytes(*p)).collect())?;
+            let (_, end) = loop {
+                if let Ok(at) = ends.try_recv() {
+                    break at;
+                }
+                talk.pump(&mut came)?;
+                anyhow::ensure!(
+                    came.ended.is_none() && !talk.states.iter().any(|s| s.contains("again")),
+                    "lost while speaking: {:?} {:?}",
+                    came.ended,
+                    talk.states
+                );
+            };
+            let early = came.speaking && !step.over;
+            let calls = came.calls.len();
+            came.speaking = false;
+            came.settled = false;
+            // The next one talks into this answer: stop at its first sound.
+            let next = steps.get(n).is_some_and(|s| s.over);
+            let done = talk.until(&mut came, Duration::from_secs(16), |c| {
+                c.ended.is_some() || c.speaking && (next || c.settled)
+            })?;
+            let ms = |at: Option<Instant>| {
+                at.map_or_else(
+                    || "-".to_owned(),
+                    |at| at.saturating_duration_since(end).as_millis().to_string(),
+                )
+            };
+            let actions: Vec<_> = came.calls.iter().map(|(name, ..)| name.as_str()).collect();
+            let right = match actions[..] {
+                [] => step.expect.iter().any(|e| e == "spoken"),
+                [one] => step.expect.iter().any(|e| e == one) && came.calls[0].2 != REFUSED,
+                _ => false,
+            } && done
+                && came.ended.is_none();
+            missed += usize::from(!right);
+            println!(
+                "{n:2}. {} “{}”\n     thinking {} words {} action {} sound {} ms, USD {:.4}{}{}\n     {:?}\n     {:?}",
+                if right { "ok  " } else { "MISS" },
+                step.say,
+                ms(came.thinking),
+                ms(came.words),
+                ms(came.drawn),
+                ms(sounds.recv_timeout(Duration::from_millis(200)).ok()),
+                talk.usage as f64 / 1e6,
+                if early { ", spoke before the end" } else { "" },
+                if calls > 0 { ", acted before the end" } else { "" },
+                came.calls,
+                talk.states,
+            );
+            if let Some((_, text, _)) = came.calls.iter().find(|(name, ..)| name == "task") {
+                let words = text.replace('\n', " ");
+                let today = talk.b.read(|s| s.today());
+                let task = places::words::read(&words, today);
+                println!("     task “{}” due {:?}", task.title, task.due);
+                missed += usize::from(task.due != today.add_days(1));
+            }
+            if let Some(why) = came.ended {
+                anyhow::bail!("ended {why:?}");
+            }
+            if step.results {
+                let rows = [
+                    ("sound.example/quiet", "Quiet headphones, compared"),
+                    ("shop.example/hush", "Hush 4 headphones"),
+                    ("forum.example/trains", "Headphones for trains"),
+                ];
+                let found = crate::shell::search::tests::found("quiet headphones", &rows)?;
+                let found = found.as_ref().clone();
+                crate::shell::pictures::search::stand(talk.b, "", found, None, false)?;
+                let window = talk.b.window;
+                for _ in 0..4 {
+                    talk.b.cx.run_until_parked();
+                    talk.b.cx.update_window(window, |_, w, cx| {
+                        w.simulate_next_frame(cx);
+                        w.draw(cx).clear(cx)
+                    })?;
+                }
+            }
+        }
+        talk.b.update(|s, _, cx| {
+            let cards: Vec<_> = s.cards().iter().map(|c| c.title.to_string()).collect();
+            println!("cards {cards:?}");
+            s.cancel_voice(cx)
+        })?;
+        anyhow::ensure!(missed == 0, "{missed} steps went wrong");
+        Ok(())
+    })
+}

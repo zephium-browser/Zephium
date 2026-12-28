@@ -23,10 +23,11 @@ mod extensions;
 mod field;
 mod first;
 mod library;
-mod search;
+pub(super) mod search;
 mod sessions;
 mod settings;
 mod tools;
+mod voice;
 mod window;
 
 type Play = fn(&mut Shots) -> anyhow::Result<()>;
@@ -98,6 +99,7 @@ const SCENES: &[(&str, Play)] = &[
     ("passwords", settings::passwords),
     ("everywhere", settings::everywhere),
     ("blank", blank::scenes),
+    ("voice", voice::scenes),
     ("window", window::scenes),
     ("extensions", extensions::scenes),
     ("sessions", sessions::scenes),

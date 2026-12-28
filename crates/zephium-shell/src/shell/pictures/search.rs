@@ -119,7 +119,7 @@ pub(super) fn ask(bench: &mut Bench, name: &str, time: Option<&str>) -> anyhow::
     asked_for(bench, name, time, false).map(|(card, _)| card)
 }
 
-type Looks = Vec<(url::Url, gpui::RenderImage)>;
+pub(in crate::shell) type Looks = Vec<(url::Url, gpui::RenderImage)>;
 
 /// The pictures of a search.
 fn looks(name: &str, subject: &Subject) -> Looks {
@@ -197,7 +197,18 @@ fn asked_for(
     time: Option<&str>,
     late: bool,
 ) -> anyhow::Result<(CardId, Looks)> {
-    let prepared = search::reads::Prepared::new(found(name)?);
+    stand(bench, name, found(name)?, time, late)
+}
+
+/// Puts what a search found on the canvas.
+pub(in crate::shell) fn stand(
+    bench: &mut Bench,
+    name: &str,
+    found: Subject,
+    time: Option<&str>,
+    late: bool,
+) -> anyhow::Result<(CardId, Looks)> {
+    let prepared = search::reads::Prepared::new(found);
     let subject = prepared.subject.clone();
     let asked = connect::maps::asked(&subject);
     let query = asked.query.to_string();
