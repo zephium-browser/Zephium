@@ -1,7 +1,8 @@
 //! Answers to recorded pages, drawn by the product as it draws its own.
 //!
 //! `ZEPHIUM_ANSWERS` names a directory with one directory for each answer:
-//! `asked.txt` and what they `said.txt`, `answer.json` (its blocks) and `pages.json` (what was read),
+//! `asked.txt` and what they `said.txt`, which way it `leans.txt` on the way
+//! and what it `asks.txt` at the end, `answer.json` (its blocks) and `pages.json` (what was read),
 //! `N.img` for what page N looks like and, for the way to it, `run.json`: what
 //! was looked for and what was taken from each page. `ZEPHIUM_ANSWER` keeps those whose
 //! name contains it, and `film:writing` draws one while it is made.
@@ -32,6 +33,8 @@ struct Kept {
     pages: Vec<Source>,
     /// What they asked, and what they said on the way.
     theirs: String,
+    /// Which way it leaned before it wrote.
+    leans: Option<SharedString>,
 }
 
 /// How many of its blocks there are while it is written.
@@ -128,7 +131,20 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
         Ok(said) => format!("{asked}\n{}", String::from_utf8(said)?.trim()),
         Err(_) => asked.clone(),
     };
+    let line = |name: &str| {
+        read(name)
+            .ok()
+            .and_then(|line| String::from_utf8(line).ok())
+    };
+    let mut layout = Layout::of(&blocks, &pages, &theirs);
+    if let Some(asks) = line("asks.txt") {
+        let asks = vec![zephium_host::cards::runs::Span::Plain(
+            asks.trim().to_owned(),
+        )];
+        layout.asks.get_or_insert(asks);
+    }
     Ok(Kept {
+        leans: line("leans.txt").map(|line| line.trim().to_owned().into()),
         name: dir
             .file_name()
             .unwrap_or_default()
@@ -141,7 +157,7 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
             sources,
             said: None,
             next: None,
-            stands: answer::stands_as(Layout::of(&blocks, &pages, &theirs)),
+            stands: answer::stands_as(layout),
             road,
         },
         threads,
@@ -282,6 +298,7 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
     let question = QuestionCard {
         hits,
         early: None,
+        leans: None,
         asks: None,
         threads: kept.threads.clone(),
         pages: vec![],
@@ -395,10 +412,12 @@ fn comes(shots: &mut Shots, kept: &mut Kept) -> anyhow::Result<()> {
         }
         let threads = kept.threads.clone();
         let words = kept.view.asked.clone();
+        let leans = kept.leans.clone().filter(|_| n == 1);
         shots.bench.update(|s, _, cx| {
             let question = QuestionCard {
                 hits,
                 early: None,
+                leans,
                 asks: None,
                 threads,
                 pages: vec![],

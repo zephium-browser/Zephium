@@ -736,7 +736,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let boundary = zephium_agentic::PageDataBoundary::for_run(self.key().run.bytes());
         let page = boundary.evidence(model::early::page(title, &source.text));
         let today = jiff::Zoned::now().strftime("%A, %-d %B %Y").to_string();
-        let words = self.state.words();
+        let mut words = self.state.words();
+        if let Some(aim) = &self.state.chat.aim {
+            words = format!(
+                "{words}\n\nWhat decides for them: {}.",
+                aim.decides.join("; ")
+            );
+        }
         let request = model::early::of_page(model, (&words, &today), page);
         let lead = model.clone();
         (self.work.early).spawn(async move {
@@ -1120,7 +1126,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return Ok(());
         }
         // What stood there so far was a word on the way to it.
-        let named = matches!(call.name.as_str(), "name_workspace" | "ask_person");
+        let named = matches!(
+            call.name.as_str(),
+            "name_workspace" | "ask_person" | "aim" | "lean"
+        );
         let beside = shows || offers || named;
         if !beside && !std::mem::replace(&mut turn.gathers, true) {
             self.unwrite()?;
@@ -1198,6 +1207,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             Tool::AskPerson { .. } => {
                 r.body = json!("They see it. Go on with all that does not hang on it, and never repeat it in the answer: it stands there until they say it.");
+            }
+            Tool::Lean { .. } => {
+                r.body = json!(format!("They see it.{}", speech::TURNS));
             }
             Tool::ReadResults { urls } => r.more = urls.clone(),
             Tool::Publish { block } => {

@@ -1076,6 +1076,7 @@ impl Shell {
         let question = answer::QuestionCard {
             hits,
             early,
+            leans: row.leans.clone().map(Into::into),
             asks: row.asks.clone().map(Into::into),
             threads,
             pages: open.into_iter().map(|(id, url, _)| (id, url)).collect(),
@@ -1158,8 +1159,12 @@ impl Shell {
             self.draw_answer(cx);
             // One that turned out wider than it began needs more of the view.
             let grew = was.is_some() && was < wide(self, cx);
+            // What it only began may be taken back, and the question with its
+            // view returns. So the view waits for what it comes to.
+            let begun = self.connected.agent.live && !self.answer_layer.read(cx).says();
             let agent = &mut self.connected.agent;
-            if (std::mem::take(&mut agent.faces) || agent.live && grew)
+            if !begun
+                && (std::mem::take(&mut agent.faces) || agent.live && grew)
                 && !self.canvas.read(cx).touched()
                 && self.place == Place::Canvas
             {

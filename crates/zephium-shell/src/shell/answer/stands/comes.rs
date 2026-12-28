@@ -311,8 +311,14 @@ impl AnswerLayer {
         };
         let asked = look::words(asked, step, 4, look.ink.primary, s);
         let asked = self.coming("asked", asked, sight);
-        let early = q.early.as_ref().filter(|_| !q.done);
+        let early = q.early.as_ref().filter(|_| !q.done && q.leans.is_none());
         let early = early.map(|early| self.early(early, q, sight, cx));
+        let leans = q.leans.clone().filter(|_| !q.done);
+        let early = early.or_else(|| {
+            // It is said, and not yet a headline.
+            let said = look::words(leans.clone()?, text::lead(), 3, look.ink.primary, s);
+            Some(self.opening(("leans", &leans?), said))
+        });
         let asks = q.asks.clone().filter(|_| !q.done);
         let asks = asks.map(|asks| self.asks_first(asks, sight, cx));
         let state = self.state(q, sight).map(IntoElement::into_any_element);
@@ -320,8 +326,11 @@ impl AnswerLayer {
         let now = state.or_else(|| {
             let mark = creature::small(creature::State::Reads, s.of(size::control_s()));
             let step = self.step_now()?;
-            let step = look::words(step, text::lead(), 1, look.ink.secondary, s);
-            Some(doing(mark, step, s).into_any_element())
+            let line = text::lead();
+            let step = look::words(step, line, 1, look.ink.secondary, s);
+            let high = f32::from(line.line.max(size::control_s()));
+            // It makes room together with the pages under it.
+            Some(self.glide(key("now"), width, high, doing(mark, step, s), sight))
         });
         let rooted = now.is_some() && !ended;
         let reads = self.reads_of(q, width, rooted, sight, cx);
@@ -375,7 +384,7 @@ impl AnswerLayer {
             .gap(s.of(space::s6()))
             .child(said)
             .child(from);
-        self.coming(("early", &early.words), both, sight)
+        self.opening(("early", &early.words), both)
     }
 
     /// What only they know, asked while the work goes on, and the line they
@@ -426,7 +435,7 @@ impl AnswerLayer {
                     .child(says)
                     .child(field),
             );
-        self.coming(("asks", &asks), both, sight)
+        self.opening(("asks", &asks), both)
     }
 
     fn focus_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -926,6 +935,7 @@ mod tests {
             shows: hits[2].card,
             threads: vec!["One".into(), "Two".into()],
             hits,
+            leans: None,
             early: None,
             asks: None,
             pages: vec![],

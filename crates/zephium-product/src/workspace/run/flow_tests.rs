@@ -988,7 +988,7 @@ fn standing(run: &Run<Web>) -> Vec<String> {
     let says = |place: &Place| match place {
         Place::Known(known) => crate::workspace::spoken(known.words()),
         Place::Said(words) => crate::workspace::spoken(words),
-        Place::Open | Place::Empty => String::new(),
+        Place::Open | Place::Unsaid | Place::Empty => String::new(),
         Place::Due(Lacking::Written) => "comes".into(),
         Place::Due(Lacking::Sought) => "sought".into(),
         Place::Due(Lacking::Checked(_)) => "checked".into(),
@@ -1050,8 +1050,8 @@ async fn a_table_stands_there_while_it_is_filled_and_nothing_moves() {
     };
     let want = [
         price("comes", "comes"),
-        price("boils slowly", "sought"),
-        price("boils slowly", "$29.50"),
+        price("Boils slowly", "sought"),
+        price("Boils slowly", "$29.50"),
     ];
     assert_eq!(seen, want);
     // Nobody could say how fast the first one is, and that stays open.
@@ -1070,21 +1070,29 @@ async fn a_table_stands_there_while_it_is_filled_and_nothing_moves() {
 
 #[tokio::test]
 async fn a_late_value_turns_it_round_and_it_says_why() {
-    use crate::workspace::{spoken, Layout, Stands};
+    use crate::workspace::{spoken, Layout, Place, Stands};
     let head = "| One; Two | Price | Boils in |\n|---|---|---|\n";
-    let first = format!("# Take the first\n\nIt is quick.\n\n{head}| **One** [1] | $19.50 [1] | 90 s [1] |\n| Two [2] | | 80 s [2] |\n");
-    let then = format!("# Take the second\n\nturned: One was ahead until the price of Two came in: it costs $9.50.\n\nIt is quicker as well.\n\n{head}| One [1] | $19.50 [1] | 90 s [1] |\n| **Two** [2] | $9.50 [2] | 80 s [2] |\n");
+    let first = format!("# Take the second\n\nIt is quick.\n\n{head}| One [1] | | 90 s [1] |\n| **Two** [2] | $19.50 [2] | 80 s [2] |\n");
+    let then = format!("# Take the first\n\nturned: Two was ahead until the price of One came in: it costs $9.50.\n\nIt is hardly slower.\n\n{head}| **One** [1] | $9.50 [1] | 90 s [1] |\n");
+    let last = "| Two [2] | $19.50 [2] | 80 s [2] |\n";
     let (_dir, service, mut run, lead, script) = run(vec![
         (0, vec![("say", json!(first))]),
-        (40, vec![("say", json!(then))]),
+        (
+            40,
+            vec![
+                ("say", json!(then)),
+                ("say", json!(last)),
+                ("say", json!("\nMeasure your shelf.")),
+            ],
+        ),
         (0, vec![("say", json!("{\"fixes\":[]}"))]),
     ])
     .await;
     run.state.sources = vec![
-        page("Kettle 1 costs $19.50 and boils in 90 s."),
-        page("Kettle 2 costs $9.50 and boils in 80 s."),
+        page("Kettle 1 costs $9.50 and boils in 90 s."),
+        page("Kettle 2 costs $19.50 and boils in 80 s."),
     ];
-    let mut seen = vec![];
+    let (mut seen, mut most) = (vec![], 0);
     while !run.state.status.closed() {
         let events = tokio::time::timeout(Duration::from_secs(8), run.advance(&lead));
         events.await.unwrap().unwrap();
@@ -1097,19 +1105,26 @@ async fn a_late_value_turns_it_round_and_it_says_why() {
             pick.map(|i| things[i].name.clone()),
             layout.turned.as_ref().map(|w| spoken(w)),
         );
+        // What stood there stays, and the last value never comes under the
+        // head it had before.
+        let places = things.iter().flat_map(|t| &t.places);
+        let known = places.filter(|p| matches!(p.1, Place::Known(_))).count();
+        assert!(known >= most || seen.is_empty(), "a value went away");
+        most = known;
+        assert!(known < 4 || now.0 == "Take the first");
         if seen.last() != Some(&now) {
             seen.push(now);
         }
     }
-    let why = "One was ahead until the price of Two came in: it costs $9.50.";
+    let why = "Two was ahead until the price of One came in: it costs $9.50.";
     let state = |head: &str, pick: &str, why: Option<&str>| {
         let why = why.map(str::to_owned);
         (head.to_owned(), Some(pick.to_owned()), why)
     };
     // What it says, what it takes and why change in one step.
     let want = [
-        state("Take the first", "One", None),
-        state("Take the second", "Two", Some(why)),
+        state("Take the second", "Two", None),
+        state("Take the first", "One", Some(why)),
     ];
     assert_eq!(seen, want);
     {
@@ -1240,6 +1255,79 @@ async fn what_only_they_know_is_asked_while_the_work_goes_on() {
         run.state.asked.as_deref(),
         Some("Which address has your site?")
     );
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn what_decides_is_set_out_first_and_where_it_leans_is_told_and_put_right() {
+    let decides = "quiet beside a bed";
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (
+            0,
+            vec![
+                (
+                    "aim",
+                    json!({"wanted":"tea at night","decides":[decides,"boils fast"]}),
+                ),
+                look().1.remove(0),
+            ],
+        ),
+        (
+            0,
+            vec![
+                (
+                    "lean",
+                    json!({"to":"Kettle 2","says":"Leaning to the Kettle 2: it is quiet"}),
+                ),
+                (
+                    "web_search",
+                    json!({"query":"kettle noise","step":"How loud they are"}),
+                ),
+            ],
+        ),
+    ])
+    .await;
+    let mut leans = false;
+    while !leans {
+        for event in run.advance(&lead).await.unwrap() {
+            leans |= matches!(event, Event::Leans(says) if says.contains("it is quiet"));
+        }
+    }
+    let (a, b) = (source_of(&run, "Kettle 2"), source_of(&run, "Kettle 3"));
+    let page = format!("# Take the Kettle 3\n\nIt boils while you wait [{b}].\n\n| Two tested | Boils in |\n|---|---|\n| **Kettle 3** [{b}] | 3 minutes [{b}] |\n| Kettle 2 [{a}] | 2 minutes [{a}] |\n");
+    let fixes =
+        json!({"fixes":[{"wrong":"It boils while you wait","right":"Nobody says how loud it is"}]});
+    script.0.lock().unwrap().extend([
+        (0, vec![("say", json!(page))]),
+        (0, vec![("say", json!(fixes.to_string()))]),
+    ]);
+    while !run.state.status.closed() {
+        run.advance(&lead).await.unwrap();
+    }
+    {
+        let turns = script.1.lock().unwrap();
+        let told = |i: usize| match turns[i].messages.last() {
+            Some(WorkModelMessage::User(parts)) => match &parts[..] {
+                [WorkModelPart::Text(words)] => words.clone(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        };
+        // It is reminded of it when it has read, and held to it at the end.
+        assert!(told(1).contains(decides) && told(turns.len() - 1).contains(decides));
+    }
+    let says: Vec<_> = (run.answer().blocks().iter())
+        .filter_map(|b| match &b.part {
+            Part::Written {
+                section: Section::Turned { words } | Section::Text { words },
+            } => Some(answer::spoken(words)),
+            _ => None,
+        })
+        .collect();
+    let [turned, why] = &says[..] else {
+        panic!("{says:?}")
+    };
+    assert!(turned.starts_with("Kettle 2 was ahead") && why.starts_with("Nobody says"));
     service.product.close().await.unwrap();
 }
 

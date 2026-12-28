@@ -189,6 +189,7 @@ pub(crate) struct Pages<'a> {
     missing: std::cell::RefCell<Vec<String>>,
     unproven: std::cell::RefCell<Vec<String>>,
     unlike: std::cell::RefCell<Vec<String>>,
+    fuller: std::cell::RefCell<Vec<String>>,
     pub(super) stage: Stage,
 }
 
@@ -221,6 +222,8 @@ pub(crate) struct Left {
     pub(crate) unproven: Vec<String>,
     /// Words where another of the things has a measured figure.
     pub(crate) unlike: Vec<String>,
+    /// They tell more than another one that was asked the same.
+    pub(crate) fuller: Vec<String>,
 }
 
 /// Only its letters and figures, so that how something is set, spaced and
@@ -254,6 +257,7 @@ impl<'a> Pages<'a> {
             missing: Default::default(),
             unproven: Default::default(),
             unlike: Default::default(),
+            fuller: Default::default(),
             stage: Stage::Written,
         }
     }
@@ -279,6 +283,7 @@ impl<'a> Pages<'a> {
             missing: self.missing.into_inner(),
             unproven: self.unproven.into_inner(),
             unlike: self.unlike.into_inner(),
+            fuller: self.fuller.into_inner(),
         }
     }
 
@@ -310,7 +315,13 @@ impl<'a> Pages<'a> {
             .filter(|c| c.is_alphanumeric())
             .map(char::len_utf8)
             .sum();
-        long >= 6
+        // A mark such as IPX8 is short and says one thing only.
+        let mark = |of: fn(char) -> bool| words.contains(of);
+        let mark = long > 3
+            && mark(char::is_alphabetic)
+            && mark(char::is_numeric)
+            && !mark(char::is_whitespace);
+        (mark || long >= 6)
             && parts.all(|part| match text[from..].find(&part) {
                 // The space that ends one begins the next.
                 Some(at) => {
@@ -1525,6 +1536,8 @@ fn grounded(mut section: Section, pages: &Pages) -> Option<Section> {
                     let of = |c: usize| spoken(&rows[r].cells[c]);
                     format!("{} | {}", of(0), of(c + 1))
                 };
+                let fuller = measures::fuller(&places, across);
+                (pages.fuller.borrow_mut()).extend(fuller.into_iter().map(line));
                 let unlike = measures::unlike(&places, across);
                 let mut said = pages.unlike.borrow_mut();
                 said.extend(unlike.into_iter().map(line));
@@ -1670,7 +1683,7 @@ fn fill(words: &mut Words, place: Place, pages: &Pages) -> bool {
     *words = match place {
         Place::Known(known) => known.words().to_vec(),
         Place::Said(words) => words,
-        Place::Open => vec![Span::Plain(spoken(words))],
+        Place::Open | Place::Unsaid => vec![Span::Plain(spoken(words))],
         Place::Empty | Place::Due(_) => vec![],
     };
     is_said(words)
@@ -2061,8 +2074,20 @@ pub(super) mod tests {
         }
         answer.write(read(first, &sought)).expect("the first");
         steps.push((true, answer.blocks().to_vec()));
+        let took = turned::took(answer.blocks().iter().map(|b| &b.part));
         for end in ends(words) {
             let new = read(&words[..end], &writes);
+            let there = answer.blocks().iter().map(|b| &b.part);
+            let whole = turned::lines(&new) >= turned::lines(there);
+            let another = turned::another(&new, took.as_deref());
+            if another && whole {
+                answer.write(new).expect("another one");
+                steps.push((true, answer.blocks().to_vec()));
+                continue;
+            }
+            if !whole && (another || turned::told(&new)) {
+                continue;
+            }
             let new = new.iter().find_map(|part| {
                 match part {
                     Part::Written { section } => Some(section),

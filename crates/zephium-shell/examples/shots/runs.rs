@@ -166,6 +166,7 @@ impl Run {
         QuestionCard {
             asks: None,
             early: None,
+            leans: None,
             hits,
             threads: vec![],
             shows: None,

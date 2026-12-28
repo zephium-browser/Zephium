@@ -18,9 +18,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if !words.is_empty() && !safe(words, 32 * 1024) {
             return Ok(());
         }
+        let words = turned::carried(words, &self.state.chat.page);
         // All of it is there now, and only values may be missing.
-        self.state.chat.page = words.to_owned();
-        let mut parts = written::read(words, &self.paper().sought());
+        let mut parts = written::read(&words, &self.paper().sought());
+        self.state.chat.page = words.into_owned();
         turned::settle(&mut parts, self.state.chat.took.as_deref());
         let before = self.events.len();
         self.put(parts).await?;
@@ -46,11 +47,25 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     /// It is written anew because values were missing. What stands there keeps
     /// its things and its lines, and takes only the values it waits for.
+    /// Where its last value has it take another one, all of it changes with
+    /// that value and goes on from there.
     async fn fill_in(&mut self, words: &str) -> Result<()> {
         let parts = {
             let pages = self.paper().writes();
-            let new = written::read(words, &pages);
-            let new = new.iter().find_map(|part| {
+            let mut anew = written::read(words, &pages);
+            let there = self.answer().blocks().iter().map(|b| &b.part);
+            let whole = turned::lines(&anew) >= turned::lines(there.clone());
+            let took = self.state.chat.took.as_deref();
+            let another = turned::another(&anew, took);
+            if another && whole {
+                turned::settle(&mut anew, took);
+                return self.put(anew).await;
+            }
+            // No value comes under a head that is about to change.
+            if !whole && (another || turned::told(&anew)) {
+                return Ok(());
+            }
+            let new = anew.iter().find_map(|part| {
                 match part {
                     Part::Written { section } => Some(section),
                     _ => None,
@@ -61,8 +76,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 return Ok(());
             };
             let mut took = false;
-            let there = self.answer().blocks().iter().map(|b| b.part.clone());
             let parts: Vec<Part> = there
+                .cloned()
                 .map(|part| match part {
                     Part::Written { section } => {
                         let filled = section.filled(new, &pages).filter(|_| !took);
@@ -116,7 +131,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         self.state.answer.write(vec![])?;
         self.state.chat.page.clear();
-        self.state.chat.took = None;
+        self.state.chat.took = self.state.chat.leans.clone();
         if std::mem::take(&mut self.written) {
             self.events.push(Event::Unwritten);
         }
@@ -266,7 +281,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .filter_map(|(_, place)| match place {
                 answer::Place::Known(known) => Some(answer::spoken(known.words())),
                 answer::Place::Said(words) => Some(answer::spoken(words)),
-                answer::Place::Open | answer::Place::Empty | answer::Place::Due(_) => None,
+                answer::Place::Open
+                | answer::Place::Unsaid
+                | answer::Place::Empty
+                | answer::Place::Due(_) => None,
             })
             .map(|words| words.split_whitespace().count())
             .collect();
@@ -328,7 +346,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         );
         (choice.is_some() || !doubtful.is_empty() || !missing.is_empty()).then(|| {
             let took = self.state.chat.took.as_deref();
-            model::review::ask(&doubtful, &left, &unsold, choice == Some(false), took)
+            let aim = self
+                .state
+                .chat
+                .aim
+                .as_ref()
+                .map(super::conversation::Aim::said);
+            let reason = choice.is_some().then(|| aim.unwrap_or_default());
+            let unmarked = choice == Some(false);
+            model::review::ask(&doubtful, &left, &unsold, unmarked, took, reason.as_deref())
         })
     }
 
@@ -353,7 +379,7 @@ const MOST_GAPS: usize = 8;
 const FEW_GUESSES: usize = 3;
 const MOST_GUESSES: usize = 24;
 /// Said with whatever sends it to look for values once more.
-pub(super) const TURNS: &str = " They see your choice already. If what you find makes you take another of these, take that one, and say so in the first line. Then one line of its own stands right under the first line: \"turned: \" and one short sentence, said to them, with what turned it round and the name of the one before. If your choice stays, there is no such line.";
+pub(super) const TURNS: &str = " They know which one you take so far. If what you find makes you take another of these, take that one, and say so in the first line. Then one line of its own stands right under the first line: \"turned: \" and one short sentence, said to them, with what turned it round and the name of the one before. If your choice stays, there is no such line.";
 const LOOK_FIRST: &str = "Not yet. What you began rests on nothing you read, and nobody has seen it. Look first, as far as this needs: at those who make it, those who use it, those who measured it. Then write it whole. Only if they gave you all it takes, or it cannot be found, write it as it is, and say what you could not find out.";
 
 /// Whether this lays out what is on sale, on the way, due or to be shown:

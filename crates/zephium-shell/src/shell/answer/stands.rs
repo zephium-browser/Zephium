@@ -141,6 +141,13 @@ impl AnswerLayer {
             .child(el)
     }
 
+    /// `el` as it comes in where something else stood, once that has gone on.
+    fn opening(&mut self, what: impl Hash, el: impl IntoElement) -> Div {
+        const GONE_ON: f32 = 0.7;
+        let part = (self.came(what) - GONE_ON) / (1. - GONE_ON);
+        div().opacity(part.max(0.)).child(el)
+    }
+
     /// `el` in a place of this size, on its way there if it stood elsewhere.
     fn glide(&self, key: u64, wide: f32, high: f32, el: Div, sight: &Sight) -> AnyElement {
         let size = gpui::size(sight.scale.at(wide), sight.scale.at(high));
@@ -595,7 +602,10 @@ impl AnswerLayer {
             .children(told);
         let says: Vec<String> = words.iter().map(|w| spoken(w)).collect();
         let told = told.opacity(self.renewed.part("told", says));
-        Some(self.coming("told", told, on.sight))
+        Some(match layout.stands {
+            Stands::Coming => self.opening("told", told),
+            _ => self.coming("told", told, on.sight),
+        })
     }
 
     /// The words without several marks in a row of pages that each stand below

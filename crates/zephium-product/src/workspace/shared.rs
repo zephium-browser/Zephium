@@ -37,6 +37,8 @@ const ONLY_OURS: &[(&str, &str)] = &[
         "ask_person",
         "another program asks where the person talks to it",
     ),
+    ("aim", "what it sets out for itself"),
+    ("lean", "it speaks to the person about its own answer"),
     (
         "propose_watch",
         "a check needs a schedule the person sees; another program asks our agent for it",

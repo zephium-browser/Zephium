@@ -42,9 +42,25 @@ pub enum Place {
     Said(Words),
     /// Another of the things was measured in this, and this one was not.
     Open,
+    /// Something is said of another in this, and nothing of this one.
+    Unsaid,
     Empty,
     /// It stands there before its value does, while the agent is at work.
     Due(Lacking),
+}
+
+impl Place {
+    /// Its words as a cell begins.
+    pub(super) fn begun(self) -> Self {
+        match self {
+            Self::Known(Known { words, basis }) => Self::Known(Known {
+                words: super::each::begun(words),
+                basis,
+            }),
+            Self::Said(words) => Self::Said(super::each::begun(words)),
+            other => other,
+        }
+    }
 }
 
 /// What a place waits for.
@@ -443,8 +459,9 @@ impl Pages<'_> {
                 words.push(says.clone());
                 return known(words, from);
             }
-            let itself =
-                |n: &&Citation| text.split_whitespace().count() > 1 && self.says(**n, &text);
+            // One word alone proves nothing, unless it is a mark such as IPX8.
+            let exact = text.contains(char::is_whitespace) || text.contains(char::is_numeric);
+            let itself = |n: &&Citation| exact && self.says(**n, &text);
             return named
                 .iter()
                 .find(itself)
@@ -613,7 +630,7 @@ mod tests {
             ),
             page(
                 "https://models.example/run",
-                "qwen3:32b runs on 24 GB. Downloaded 23,114 times.",
+                "qwen3:32b runs on 24 GB. Downloaded 23,114 times. Its case is rated IPX8.",
                 false,
             ),
         ];
@@ -645,6 +662,7 @@ mod tests {
             ("176", 2),
             ("32B", 3),
             ("23K", 3),
+            ("IPX8", 3),
         ] {
             assert_eq!(basis(words, n), from(n), "{words}");
         }

@@ -25,9 +25,18 @@ pub(super) struct Conversation {
     /// until it has written it again.
     #[serde(default)]
     pub filling: bool,
+    /// The one it told them it leans to, before it wrote.
+    #[serde(default)]
+    pub leans: Option<String>,
     /// The one they saw it take first.
     #[serde(default)]
     pub took: Option<String>,
+    /// What decides for what they want, set out before it looked.
+    #[serde(default)]
+    pub aim: Option<Aim>,
+    /// What it asked them, as it stands under an answer made without that.
+    #[serde(default)]
+    pub standing: String,
     /// It was told once to answer before it offers a way there.
     #[serde(default)]
     pub early: bool,
@@ -39,6 +48,23 @@ pub(super) struct Conversation {
     #[serde(default)]
     pub page: String,
     pub memories: Vec<ResourceId>,
+}
+
+/// What they want it for, and what has to be true of it for that, the
+/// weightiest first.
+#[derive(Clone, Serialize, Deserialize)]
+pub(in crate::workspace) struct Aim {
+    pub wanted: String,
+    pub decides: Vec<String>,
+}
+
+impl Aim {
+    /// As it is reminded of it.
+    pub fn said(&self) -> String {
+        let decides = self.decides.join("; ");
+        let wanted = self.wanted.trim_end_matches('.');
+        format!(" They want this: {wanted}. For that, as you set out yourself, these decide, the weightiest first: {decides}.")
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -133,7 +159,7 @@ pub(super) fn evidence(i: usize, s: &Source) -> Value {
     value
 }
 
-const ENOUGH: &str = "If this leaves their question open, look on. If they will buy or book, and what you would weigh against each other is not here on pages that offer it today where they live, look all of it up now, at once. If it settles it, write the answer now in its three parts, no longer than the two examples, and what there is to choose from in one table. Only a plan, a text or an explanation they asked for runs on.";
+const ENOUGH: &str = "If this leaves their question open, look on, and if it already leans one way, say so beside those calls (lean). If they will buy or book, and what you would weigh against each other is not here on pages that offer it today where they live, look all of it up now, at once. If it settles it, write the answer now in its three parts, no longer than the two examples, and what there is to choose from in one table. Only a plan, a text or an explanation they asked for runs on.";
 
 impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) async fn conversation(&mut self, canvas: &Canvas) -> Result<()> {
@@ -358,7 +384,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             chat.messages.push(ToolResults(results));
             // Pages are long. What an answer looks like is far behind them.
             if read && !self.state.request.beside {
-                chat.messages.push(User(vec![Text(ENOUGH.into())]));
+                let aims = chat.aim.as_ref().map(|aim| {
+                    let said = aim.said();
+                    format!("{} While no page has told you the first of these for each of them, look for that. It opens your reason and your table. ", said.trim_start())
+                });
+                let words = aims.unwrap_or_default() + ENOUGH;
+                chat.messages.push(User(vec![Text(words)]));
             }
         }
         for words in self.state.corrections.iter().skip(chat.corrections) {
@@ -390,7 +421,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         chat.messages.push(WorkModelMessage::User(parts));
         (chat.renews, chat.filling, chat.conclude) = (true, true, false);
-        chat.took = None;
+        (chat.took, chat.leans) = (None, None);
         self.state.answer.turns();
         Ok(())
     }

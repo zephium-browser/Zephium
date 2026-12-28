@@ -90,6 +90,8 @@ pub struct RunView {
     /// What a result says outright, with its address and its name, until
     /// the answer stands.
     pub early: Option<(String, String, String)>,
+    /// Which way it leans and why, until the answer stands.
+    pub leans: Option<String>,
     /// What it asks them while it goes on.
     pub asks: Option<String>,
     read: HashSet<String>,
@@ -716,6 +718,7 @@ impl RunView {
             pages: vec![],
             findings: IndexMap::new(),
             early: None,
+            leans: None,
             asks: None,
             read: HashSet::new(),
             results: HashMap::new(),
@@ -880,6 +883,9 @@ impl RunView {
             Update::Agent(Event::Early(words, url, title)) => {
                 self.early = Some((words, url, title));
             }
+            Update::Agent(Event::Leans(words)) => {
+                self.leans = Some(words).filter(|words| !words.is_empty());
+            }
             Update::Agent(Event::Asks(words)) => {
                 self.asks = Some(words).filter(|words| !words.is_empty());
             }
@@ -976,7 +982,7 @@ impl RunView {
             Update::Agent(_) => {}
             Update::End(result) => {
                 self.streaming = "".into();
-                self.early = None;
+                (self.early, self.leans) = (None, None);
                 self.live = false;
                 self.permission = None;
                 self.acts = false;

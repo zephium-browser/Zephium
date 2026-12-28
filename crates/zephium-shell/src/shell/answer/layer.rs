@@ -358,6 +358,7 @@ impl AnswerLayer {
             let next = QuestionCard {
                 hits: vec![],
                 early: None,
+                leans: None,
                 asks: None,
                 threads: vec![],
                 pages: vec![],
@@ -631,6 +632,11 @@ impl AnswerLayer {
     /// picked when they were written.
     pub(super) fn outdated(&self, view: &AnswerView) -> bool {
         self.first.as_ref().is_some_and(|f| f.name != view.name())
+    }
+
+    /// Whether it says yet what it comes to.
+    pub(in crate::shell) fn says(&self) -> bool {
+        (self.doc.as_ref()).is_some_and(|(doc, _)| doc.stands.is_some())
     }
 
     /// Whether one line says all of it.

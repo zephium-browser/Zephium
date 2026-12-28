@@ -24,8 +24,10 @@ pub(in crate::workspace) fn ask(
     unsold: &[String],
     unmarked: bool,
     took: Option<&str>,
+    // Where they choose: what decides for them, as it was set out.
+    reason: Option<&str>,
 ) -> String {
-    let mut text = "Read your page once more, as someone who will act on it, against what you read. Wrong is a figure, name, date or condition nobody states and you do not know for certain, a feature given to the wrong thing, a value that does not answer its column or label, your own opinion where a value belongs, a claim turned around, a choice that what you read speaks against. A sum from their figures is right if the arithmetic is.".to_owned();
+    let mut text = "Read your page once more, as someone who will act on it, against what you read. Wrong is a figure, name, date or condition nobody states and you do not know for certain, a feature given to the wrong thing, a value that does not answer its column or label, a row that tells more of one than of the others (what holds for one alone goes into a sentence, or the other's cell says exactly: not stated), your own opinion where a value belongs, a claim turned around, a choice that what you read speaks against. A sum from their figures is right if the arithmetic is.".to_owned();
     if !doubtful.is_empty() {
         text.push_str(" These lines hold figures found nowhere you looked; what you know for certain may stand:\n");
         for line in doubtful {
@@ -38,6 +40,7 @@ pub(in crate::workspace) fn ask(
         missing,
         unproven,
         unlike,
+        fuller,
     } = left;
     if !missing.is_empty() {
         text.push_str(" These places in your tables, facts and charts stay empty, because neither the page you named nor they themselves give the figure. Put the page that gives it, as [n], or the words without the figure. Several cells can be put right at once, each by its own words:\n");
@@ -63,6 +66,14 @@ pub(in crate::workspace) fn ask(
             text.push('\n');
         }
     }
+    if !fuller.is_empty() {
+        text.push_str(" These cells tell more than the others in their row do. Leave there only what the others tell too. The rest goes into a sentence, if it changes anything for them:\n");
+        for line in fuller.iter().take(12) {
+            text.push_str("- ");
+            text.push_str(&truncate(line, 160).0);
+            text.push('\n');
+        }
+    }
     if !unsold.is_empty() {
         text.push_str(" The page you took the price from says that nobody can buy these today, or only used. They leave the table by themselves: leave them out of your sentences too, and take another where one of them is your choice:\n");
         for name in unsold.iter().take(12) {
@@ -73,6 +84,13 @@ pub(in crate::workspace) fn ask(
     }
     if unmarked {
         text.push_str(" No name in your table is marked. If your first line would have them take one of these, put its name in the table in **bold**: wrong is the bar before it and the name, \"| Fold One\", right the same with the name in bold, \"| **Fold One**\".");
+    }
+    if let Some(decides) = reason {
+        text.push_str(
+            " Then ask yourself: what do they want it for, and does the reason you give name that?",
+        );
+        text.push_str(decides);
+        text.push_str(" A reason that would be as good for any other use is none. If what you read says how these compare in what decides, and your paragraph does not, wrong is its first sentence as it stands and right the one that says it, with its page. If it speaks for another one, that is the choice, and the first line and the bold name change with it. If nothing you read says it, the sentence says in a few words that nobody does.");
     }
     if let Some(took) = took {
         text.push_str(&format!(" They have seen you take {}. Only if your corrections make it another one, correct the first line with them and add to the reply \"turned\":\"one short sentence, said to them, with what turned it round and the name of the one before\".", truncate(took, 100).0));

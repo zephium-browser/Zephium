@@ -424,6 +424,8 @@ pub struct QuestionCard {
     pub hits: Vec<Hit>,
     /// What a page says outright, while it is still made sure of.
     pub early: Option<Early>,
+    /// Which way it leans so far, and why.
+    pub leans: Option<SharedString>,
     /// What it asks them while it goes on.
     pub asks: Option<SharedString>,
     /// What is looked for, each in a search of its own.
