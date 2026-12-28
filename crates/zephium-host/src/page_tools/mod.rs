@@ -57,6 +57,8 @@ pub struct PageState {
         zephium_core::certificates::CertificateProblem,
     )>,
     pub matches: Option<(u32, Option<u32>)>,
+    /// Where the present one is seen, in parts of the page's view.
+    pub found: Option<zephium_core::geometry::Rect>,
     pub zoom: Option<u16>,
     pub in_picture: Option<bool>,
     pub reading: Option<Reading>,
@@ -611,14 +613,16 @@ impl Tools {
                 ))?;
                 update(&self.tx, |s| {
                     s.query = query;
-                    s.matches = None
+                    s.matches = None;
+                    s.found = None
                 });
             }
             PageAsk::EndFind => {
                 scheduled(engine.find(id, None))?;
                 update(&self.tx, |s| {
                     s.query.clear();
-                    s.matches = None
+                    s.matches = None;
+                    s.found = None
                 });
             }
             PageAsk::Zoom(_) | PageAsk::ZoomStep(_) | PageAsk::ResetZoom => {
@@ -726,10 +730,12 @@ impl Tools {
                 query,
                 matches,
                 active,
+                at,
                 ..
-            } if self.tx.borrow().query == *query => {
-                update(&self.tx, |s| s.matches = Some((*matches, *active)))
-            }
+            } if self.tx.borrow().query == *query => update(&self.tx, |s| {
+                s.matches = Some((*matches, *active));
+                s.found = *at
+            }),
             MediaChanged { media, .. } => update(&self.tx, |s| {
                 s.in_picture = media.as_ref().map(|m| m.in_pip)
             }),

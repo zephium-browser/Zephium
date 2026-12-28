@@ -1,5 +1,6 @@
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
 
+use zephium_core::geometry::Rect;
 use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::{
     DocumentReadId, DocumentReadRefusal, DocumentSnapshot, EngineEvent, FindRequest,
@@ -82,10 +83,10 @@ fn settled_zoom_scale(previous: f64, requested: f64, succeeded: bool) -> f64 {
 fn report_find_refusal(
     accepted: bool,
     request: Option<FindRequest>,
-    report: impl FnOnce(String, u32, Option<u32>),
+    report: impl FnOnce(String, u32, Option<u32>, Option<Rect>),
 ) {
     if !accepted && let Some(request) = request {
-        report(request.query, 0, None);
+        report(request.query, 0, None, None);
     }
 }
 
@@ -508,7 +509,7 @@ impl EngineHost {
         let sink = self.sink.clone();
         let permit = view.event_permit.clone();
         let report = move || -> crate::platform::imp::FindReport {
-            Box::new(move |query, matches, active| {
+            Box::new(move |query, matches, active, at| {
                 permit.emit(
                     &sink,
                     EngineEvent::FindResult {
@@ -516,6 +517,7 @@ impl EngineHost {
                         query,
                         matches,
                         active,
+                        at,
                     },
                 );
             })
