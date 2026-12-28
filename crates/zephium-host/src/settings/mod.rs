@@ -471,8 +471,13 @@ pub(crate) fn load_scoped(
             {
                 next.page_languages(engine, profile);
             }
-            if proxy && let Some(routes) = network.get() {
-                routes.set_app_proxy(next.checked_proxy()?);
+            // A half-typed manual proxy leaves our requests on the route they
+            // had; the engine has already refused it where pages exist.
+            if proxy
+                && let Some(routes) = network.get()
+                && let Ok(chosen) = next.checked_proxy()
+            {
+                routes.set_app_proxy(chosen);
             }
             if let Some(engine) = engine
                 && matches!(

@@ -6,9 +6,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{AnyWindowHandle, App};
+use gpui::{AnyWindowHandle, App, Entity};
 use zephium_host::clipboard::{History, SystemVault};
 use zephium_shell::clips::{Clips, Front, Hands};
+use zephium_shell::Shell;
 use zephium_system::Clipboard;
 
 use super::{Desktop, State};
@@ -18,7 +19,8 @@ pub(crate) enum Kept {
     /// Encrypted in this folder, with its key in the system's vault. Only the
     /// signed and installed program.
     Always(PathBuf),
-    /// In memory. The vault isn't even looked at.
+    /// Encrypted in a folder that goes when this copy quits, with a key that is
+    /// only in memory. The vault isn't even looked at.
     UntilQuit,
     /// Nothing of the person is read: a clipboard of its own, for checks.
     MadeUp,
@@ -48,6 +50,12 @@ impl Kept {
 }
 
 impl State {
+    fn shell_in_front(&self, active: Option<AnyWindowHandle>, cx: &App) -> Option<Entity<Shell>> {
+        let mut windows = self.session.iter().flat_map(|session| &session.windows);
+        let link = windows.find(|w| Some(w.handle) == active && !w.private)?;
+        Some(link.app.upgrade()?.read(cx).shell.clone())
+    }
+
     /// The window of ours in front of every other program, if one is.
     fn in_front(&self, active: Option<AnyWindowHandle>, cx: &App) -> Front {
         let windows = self.session.iter().flat_map(|session| &session.windows);
@@ -76,13 +84,20 @@ impl Desktop {
                 Hands::of_the_person(),
             ),
             Kept::UntilQuit => (
-                History::in_memory(),
+                History::passing(),
                 Clipboard::of_the_person(),
                 Hands::of_the_person(),
             ),
-            Kept::MadeUp => (History::in_memory(), Clipboard::made_up(), Hands::none()),
+            Kept::MadeUp => (History::passing(), Clipboard::made_up(), Hands::none()),
         };
         let state = Rc::downgrade(&self.0);
+        let own = state.clone();
+        let spots = move |cx: &App| {
+            let state = own.upgrade()?;
+            let state = state.try_borrow().ok()?;
+            let shell = state.shell_in_front(cx.active_window(), cx)?;
+            shell.read(cx).over_spot_in_front(cx)
+        };
         let front = move |cx: &App| {
             let state = state.upgrade();
             let front = state.as_ref().and_then(|state| {
@@ -95,7 +110,9 @@ impl Desktop {
                 ..Front::default()
             })
         };
-        Clips::new(board, history, hands, front, cx).share(cx);
+        Clips::new(board, history, hands, front, cx)
+            .with_spots(spots)
+            .share(cx);
     }
 
     /// A window came to the front or went from there.

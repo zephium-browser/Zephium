@@ -22,8 +22,9 @@ const LEADING: [&str; 16] = [
 ];
 
 fn begins(text: &str, word: &str) -> bool {
-    text.split(|c: char| !c.is_alphanumeric())
-        .any(|own| own.starts_with(word))
+    let before = |at: usize| text[..at].chars().next_back();
+    text.match_indices(word)
+        .any(|(at, _)| !before(at).is_some_and(char::is_alphanumeric))
 }
 
 /// The words as they are compared, once for all pieces.

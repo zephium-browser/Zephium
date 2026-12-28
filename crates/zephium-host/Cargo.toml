@@ -41,6 +41,7 @@ zephium-find.workspace = true
 zephium-workflows.workspace = true
 zephium-public-fetch = { version = "=0.1.0", path = "../zephium-public-fetch" }
 zephium-store.workspace = true
+zephium-system.workspace = true
 zephium-blocker-service = { workspace = true, features = ["official-https"] }
 serde.workspace = true
 serde_json.workspace = true

@@ -9,6 +9,7 @@ pub mod diagnostics;
 mod door;
 pub mod keymap;
 pub mod login_item;
+pub mod network;
 #[cfg(windows)]
 mod private_windows;
 mod profile;
@@ -48,6 +49,7 @@ pub mod passwords;
 pub mod profiles;
 pub mod settings;
 pub mod sites;
+pub mod spot;
 pub mod updates;
 pub use webext::management as extensions;
 pub mod memory;

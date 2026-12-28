@@ -995,6 +995,16 @@ impl Shell {
             );
             cx.notify();
         };
+        let open = move |this: &mut Self, url, words, cx: &mut Context<Self>| {
+            let page = Intent::Open {
+                content: Open::Page {
+                    url,
+                    title: String::new(),
+                },
+                origin: Origin::Field,
+            };
+            create(this, Ask::Edit(page), words, cx)
+        };
         // Sent words stop being a draft once what they asked for is under way;
         // the agent's only once its run is accepted.
         let mut sent = true;
@@ -1038,7 +1048,11 @@ impl Shell {
                 Pick::Go(url) | Pick::Site(url) | Pick::Engine(url) | Pick::Search { url, .. },
                 Target::Page(id),
             ) => {
-                sent = self.pages.borrow_mut().navigate(id, &url);
+                if !self.pages.borrow_mut().navigate(id, &url) {
+                    // A document holds only its file, and a page may have
+                    // gone. The address opens beside it then.
+                    return open(self, url, typed, cx);
+                }
                 self.return_focus(window, cx);
             }
             (
@@ -1048,20 +1062,7 @@ impl Shell {
                 | Pick::Engine(url)
                 | Pick::Search { url, .. },
                 Target::New,
-            ) => {
-                return create(
-                    self,
-                    Ask::Edit(Intent::Open {
-                        content: Open::Page {
-                            url,
-                            title: String::new(),
-                        },
-                        origin: Origin::Field,
-                    }),
-                    typed,
-                    cx,
-                );
-            }
+            ) => return open(self, url, typed, cx),
             (Pick::Agent(words), _) => {
                 sent = false;
                 self.field.pending = Some((at, typed.clone()));

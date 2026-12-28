@@ -4,17 +4,23 @@
 //! where something is drawn, except where it says so.
 
 mod apps;
+mod big;
 pub mod clipboard;
 pub mod files;
+pub mod helper;
+mod lines;
 #[cfg(target_os = "macos")]
 mod mac;
+pub mod power;
 mod settings;
 #[cfg(target_os = "windows")]
 mod windows;
 
 pub use apps::{App, Apps};
+pub use big::Big;
 pub use clipboard::Clipboard;
 pub use files::File;
+pub use helper::{look, Looked};
 pub use settings::{display_off, lock, open_allows, open_pane, panes, sleep, Allows, Pane};
 
 #[cfg(target_os = "windows")]

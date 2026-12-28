@@ -64,6 +64,32 @@ impl Over {
         async move { matches!(kept.await, Ok(NoteResponse::Applied { .. })) }
     }
 
+    /// The same, and it lies in this workspace.
+    pub async fn note_in(&self, space: SpaceId, room: WorkspaceId, words: &str) -> bool {
+        let scope = self.at(space, room);
+        let create = NoteCall::Create {
+            request_id: ResourceId::generate().to_string(),
+            markdown: format!("# {}\n", line(words)),
+        };
+        let Ok(NoteResponse::Applied { summary, .. }) =
+            self.product.book(scope, Book::Call(create)).await
+        else {
+            return false;
+        };
+        let Some(id) = ResourceId::parse(&summary.id) else {
+            return false;
+        };
+        let open = Intent::Open {
+            content: zephium_core::product::Open::Note {
+                profile: self.id,
+                id,
+                title: summary.title,
+            },
+            origin: zephium_core::product::Origin::Field,
+        };
+        self.edit(scope, CanvasEdit::Intent(open)).await
+    }
+
     /// Adds a line at the end of a note. Someone may be writing in it just
     /// now, so it is read again where it changed in between.
     pub async fn add_to_note(&self, scope: Scope, note: ResourceId, words: String) -> bool {

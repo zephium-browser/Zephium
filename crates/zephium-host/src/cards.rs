@@ -453,6 +453,7 @@ impl Profile {
         owner: Option<&Self>,
         layout: Option<oneshot::Sender<Option<SavedWindow>>>,
     ) -> Result<Self> {
+        crate::network::install();
         let private = owner.is_some();
         let shared_store = sibling.is_some();
         let gate = dir.gate.take();
@@ -604,6 +605,17 @@ impl Profile {
         })
         .await?
         .map_err(anyhow::Error::msg)?;
+        // A private window keeps its owner's network; the app follows the
+        // original profile, or the first one opened.
+        if !private {
+            let routes = network.get_or_init(|| {
+                zephium_public_fetch::RouteSource::new(&tokio::runtime::Handle::current())
+            });
+            if let Ok(proxy) = settings.latest().value.checked_proxy() {
+                routes.set_app_proxy(proxy);
+            }
+            zephium_public_fetch::follow_for_app(routes, own.is_empty());
+        }
         let blocker = Arc::new(OnceLock::new());
         let (policy_tx, policy) = tokio::sync::watch::channel(config);
         let grant = crate::sites::Permissions::new(permissions);

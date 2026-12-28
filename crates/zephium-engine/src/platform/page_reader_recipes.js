@@ -1,5 +1,5 @@
-// Fixed Ask panel recipes for the private world: the selected text, a quote
-// scrolled to and marked, the page's outline for a style turn, numbered marks
+// Fixed Ask panel recipes for the private world: the selected text, where it
+// stands, a quote scrolled to and marked, the page's outline for a style turn, numbered marks
 // around items, and the person's pick of an element. Reached only through
 // closed `Q1:` invocations; every page string is data.
 (() => {
@@ -13,6 +13,9 @@
   const query = Document.prototype.querySelectorAll, queryIn = Element.prototype.querySelectorAll;
   const MAX_SELECTION = 4096, MAX_QUOTE = 2048, MAX_HAY = 2000000, MAX_TEXT_NODES = 100000;
   const MAX_NODES = 48, MAX_SCAN = 3000, MAX_OUTLINE_BYTES = 24 * 1024;
+  // Sent to Rust with more around than is kept, so that it can see whether
+  // the words are part of a secret.
+  const MAX_SPOT_TEXT = 400, MAX_SPOT_SEEN = 200;
   const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA", "INPUT", "SELECT", "OPTION", "SVG", "CANVAS"]);
   const TEXT_TYPES = new Set(["", "text", "search", "url", "email"]);
   const SECRET_HINT = /(?:pass|pwd|otp|one-?time|pin|cvv|cvc|csc|card|ccnum|cc-|security.?code|verification)/i;
@@ -160,14 +163,94 @@
     return end ? [segment.node, data.length] : null;
   }
 
-  function find(index, quote) {
+  // How far into the collapsed text a boundary of a range stands.
+  function position(index, container, offset) {
+    const point = doc.createRange();
+    point.setStart(container, offset);
+    const segments = index.segments;
+    let low = 0, high = segments.length;
+    while (low < high) {
+      const middle = (low + high) >> 1, node = segments[middle].node;
+      if (point.comparePoint(node, node.data.length) > 0) high = middle; else low = middle + 1;
+    }
+    const segment = segments[low];
+    if (!segment) return index.hay.length;
+    let at = segment.start, gap = segment.gap;
+    if (segment.node !== container) return at;
+    for (let raw = 0; raw < offset; raw += 1) {
+      const white = space(container.data.charCodeAt(raw));
+      if (white && gap) continue;
+      at += 1;
+      gap = white;
+    }
+    return at;
+  }
+
+  // Half of a two-unit character is never handed on.
+  const whole = (text) => text.replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g, "");
+
+  // Where the selected words stand: they and what is on each side of them,
+  // from the same text a mark looks through. A field's own text is no part of
+  // it, so a selection in one has no place to go back to.
+  function spot() {
+    const active = doc.activeElement;
+    const tag = active && active.tagName;
+    if (tag === "TEXTAREA" || (tag === "INPUT" && TEXT_TYPES.has(lower(active.type)))) {
+      if (protectedField(active) || active.selectionEnd > active.selectionStart) return "N";
+    }
+    const current = getSelection();
+    const root = doc.body || doc.documentElement;
+    if (!root || !current || current.isCollapsed || current.rangeCount === 0) return "N";
+    const chosen = current.getRangeAt(0);
+    const index = textIndex(root), hay = index.hay;
+    let from = position(index, chosen.startContainer, chosen.startOffset);
+    let to = position(index, chosen.endContainer, chosen.endOffset);
+    while (from < to && hay[from] === " ") from += 1;
+    while (to > from && hay[to - 1] === " ") to -= 1;
+    if (to - from < 2) return "N";
+    const text = whole(hay.slice(from, Math.min(to, from + MAX_SPOT_TEXT)));
+    const end = from + text.length;
+    return "S:" + stringify([
+      whole(hay.slice(Math.max(0, from - MAX_SPOT_SEEN), from)),
+      text,
+      whole(hay.slice(end, end + MAX_SPOT_SEEN))
+    ]);
+  }
+
+  const bare = (text) => text.replace(/\s+/gu, "");
+
+  // How much of what stood around the words stands around this place too.
+  function alike(hay, at, size, before, after) {
+    const left = bare(hay.slice(Math.max(0, at - 240), at));
+    const right = bare(hay.slice(at + size, at + size + 240));
+    let first = 0, last = 0;
+    while (first < before.length && left[left.length - 1 - first] === before[before.length - 1 - first]) first += 1;
+    while (last < after.length && right[last] === after[last]) last += 1;
+    return first + last;
+  }
+
+  // The first place of `needle` or, told what stood around it, the one whose
+  // surroundings match best.
+  function placeOf(hay, needle, before, after) {
+    let best = hay.indexOf(needle);
+    if (!before && !after) return best;
+    let most = -1;
+    for (let at = best, tried = 0; at >= 0 && tried < 2000; at = hay.indexOf(needle, at + 1), tried += 1) {
+      const score = alike(hay, at, needle.length, before, after);
+      if (score > most) { most = score; best = at; }
+    }
+    return best;
+  }
+
+  function find(index, quote, before = "", after = "") {
     const needle = quote.replace(/\s+/gu, " ").trim();
     if (needle.length < 2) return null;
-    let at = index.hay.indexOf(needle), size = needle.length;
-    if (at < 0) at = lower(index.hay).indexOf(lower(needle));
+    const left = bare(before), right = bare(after);
+    let at = placeOf(index.hay, needle, left, right), size = needle.length;
+    if (at < 0) at = placeOf(lower(index.hay), lower(needle), lower(left), lower(right));
     if (at < 0 && needle.length > 120) {
       const head = needle.slice(0, 120);
-      at = index.hay.indexOf(head);
+      at = placeOf(index.hay, head, left, "");
       size = head.length;
     }
     if (at < 0) return null;
@@ -237,14 +320,16 @@
   // A soft highlight under the quote's own text: no element is added, so
   // nothing reflows. It eases in, holds, then fades and is gone.
   function markQuote(encoded) {
-    let quote;
+    let quote, before = "", after = "";
     try { quote = parse(encoded); } catch (_) { return "E"; }
     const preview = Array.isArray(quote) && quote.length === 1;
     if (preview) quote = quote[0];
+    else if (quote && typeof quote === "object") ({ q: quote, b: before, a: after } = quote);
     if (typeof quote !== "string" || quote.length > MAX_QUOTE) return "E";
+    if (typeof before !== "string" || typeof after !== "string" || before.length + after.length > MAX_QUOTE) return "E";
     const root = doc.body || doc.documentElement;
     if (!root) return "0";
-    const range = find(textIndex(root), quote);
+    const range = find(textIndex(root), quote, before, after);
     if (range === null) return "0";
     unmark();
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1087,6 +1172,7 @@
     if (encoded === "Q1:captions") return captions();
     if (encoded === "Q1:kind") return pageKind();
     if (encoded === "Q1:selection") return selection();
+    if (encoded === "Q1:spot") return spot();
     if (encoded === "Q1:outline") return outline();
     if (encoded === "Q1:picked") return picked();
     if (encoded === "Q1:pickcancel") { endPick("C"); return "1"; }

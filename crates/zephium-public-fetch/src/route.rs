@@ -4,25 +4,36 @@ use zephium_core::proxy::{ProxyKind, ProxyServer};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
     Direct,
-    /// HTTP CONNECT through one proxy for every https request.
+    /// HTTP CONNECT through one proxy.
     Http {
         host: String,
         port: u16,
     },
-    /// A setting that cannot be reproduced exactly (PAC, discovery, SOCKS,
-    /// an unreadable configuration). Reads refuse rather than go direct.
+    /// SOCKS 5 through one proxy, which also looks up the names.
+    Socks {
+        host: String,
+        port: u16,
+    },
+    /// The system answers for each address: exceptions, a script, discovery.
+    /// The number names the settings the answers come from.
+    System(u64),
+    /// A setting that cannot be followed exactly (a per-domain or per-interface
+    /// proxy, an unreadable configuration). Reads refuse rather than go direct.
     Unsupported,
 }
 
 impl Route {
     pub(crate) fn proxy_url(&self) -> Option<String> {
-        match self {
-            Route::Http { host, port } if host.contains(':') => {
-                Some(format!("http://[{host}]:{port}"))
-            }
-            Route::Http { host, port } => Some(format!("http://{host}:{port}")),
-            Route::Direct | Route::Unsupported => None,
-        }
+        let (scheme, host, port) = match self {
+            Route::Http { host, port } => ("http", host, port),
+            Route::Socks { host, port } => ("socks5h", host, port),
+            Route::Direct | Route::System(_) | Route::Unsupported => return None,
+        };
+        Some(if host.contains(':') {
+            format!("{scheme}://[{host}]:{port}")
+        } else {
+            format!("{scheme}://{host}:{port}")
+        })
     }
 }
 
@@ -39,7 +50,7 @@ impl PublicRoute {
     pub(crate) fn of(route: &Route) -> Self {
         match route {
             Route::Direct => PublicRoute::Direct,
-            Route::Http { .. } => PublicRoute::Proxied,
+            Route::Http { .. } | Route::Socks { .. } | Route::System(_) => PublicRoute::Proxied,
             Route::Unsupported => PublicRoute::Unsupported,
         }
     }
@@ -59,8 +70,12 @@ pub(crate) fn route(manual: Option<&ProxyServer>, system: impl FnOnce() -> Route
         },
         Some(ProxyServer {
             kind: ProxyKind::Socks5,
-            ..
-        }) => Route::Unsupported,
+            host,
+            port,
+        }) => Route::Socks {
+            host: host.clone(),
+            port: *port,
+        },
         None => system(),
     }
 }
@@ -97,7 +112,7 @@ mod tests {
     use zephium_core::proxy::from_settings;
 
     #[test]
-    fn the_apps_proxy_wins_and_socks_is_never_bypassed() {
+    fn the_apps_proxy_wins_over_the_system() {
         let system = || Route::Direct;
         assert_eq!(route(None, system), Route::Direct);
         assert_eq!(
@@ -111,8 +126,10 @@ mod tests {
             }
         );
         assert_eq!(
-            route(from_settings("socks5", "127.0.0.1:9050").as_ref(), system),
-            Route::Unsupported
+            route(from_settings("socks5", "127.0.0.1:9050").as_ref(), system)
+                .proxy_url()
+                .as_deref(),
+            Some("socks5h://127.0.0.1:9050")
         );
         assert_eq!(route(None, || Route::Unsupported), Route::Unsupported);
     }

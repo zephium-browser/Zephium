@@ -472,6 +472,7 @@ pub struct Shell {
     front: page::Front,
     screen: page::screen::Screen,
     remove_after: Option<CardId>,
+    returning: Option<over::Returning>,
 
     notes: HashMap<CardId, (Entity<NoteView>, Subscription)>,
     /// The title the system has for this window.
@@ -873,6 +874,7 @@ impl Shell {
             front: Default::default(),
             screen: Default::default(),
             remove_after: None,
+            returning: None,
 
             notes: HashMap::new(),
             titled: String::new(),
@@ -2204,7 +2206,13 @@ impl Shell {
             return;
         }
         match command {
-            Command::Field => self.edit_field(window, cx),
+            Command::Field => {
+                self.edit_field(window, cx);
+                // By key all of it is taken, also words left there before.
+                self.field
+                    .input
+                    .update(cx, |s, cx| s.select_all(window, cx));
+            }
             Command::New => self.new_field(window, cx),
             Command::Close => self.close_card(window, cx),
             Command::Sidebar => self.toggle_sidebar(window, cx),

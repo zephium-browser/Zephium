@@ -44,6 +44,7 @@ impl ExtensionPackages {
             return Err(Error::InvalidBaseUrl);
         }
         let client = Client::builder()
+            .proxy(zephium_public_fetch::app_proxy())
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .referer(false)

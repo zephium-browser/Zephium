@@ -1755,15 +1755,19 @@ impl Window {
         Some(recv)
     }
 
-    pub fn task_selection(
+    /// Whether words of a card's page may be taken from it: never in a
+    /// private window, nor from a page read without an account.
+    pub(super) fn may_quote(&self, id: CardId) -> bool {
+        !self.private && !self.issued.canvas.bindings.anonymous.contains(&id)
+    }
+
+    /// The document on screen on a card, when words may be taken from it.
+    fn quotable(
         &self,
         main: &MainThread,
         id: CardId,
-    ) -> Option<tokio::sync::oneshot::Receiver<Option<String>>> {
-        if self.private
-            || !self.owns(main, id)
-            || self.issued.canvas.bindings.anonymous.contains(&id)
-        {
+    ) -> Option<(ItemId, NavigationPresentationId)> {
+        if !self.may_quote(id) || !self.owns(main, id) {
             return None;
         }
         let page = main.resident(id).filter(|_| !main.core.own(id))?;
@@ -1771,15 +1775,50 @@ impl Window {
         if !page.shown || self.issued.pages.cards.get(&id)?.navigation != Some(nav) {
             return None;
         }
+        Some((page.item, nav))
+    }
+
+    pub fn task_selection(
+        &self,
+        main: &MainThread,
+        id: CardId,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<String>>> {
+        let (item, nav) = self.quotable(main, id)?;
         let (send, recv) = tokio::sync::oneshot::channel();
         main.engine
-            .page_selection(page.item, nav.into_raw(), move |text| {
+            .page_selection(item, nav.into_raw(), move |text| {
                 let _ = send.send(text.filter(|s| {
                     s.len() <= 16384
                         && !s.contains('\0')
                         && !zephium_agents::contains_recognized_secret(s)
                 }));
             });
+        Some(recv)
+    }
+
+    /// Where the words selected on a card's page stand, under the same terms
+    /// as [`Self::task_selection`].
+    pub fn task_spot(
+        &self,
+        main: &MainThread,
+        id: CardId,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<crate::spot::Spot>>> {
+        let (item, nav) = self.quotable(main, id)?;
+        let (send, recv) = tokio::sync::oneshot::channel();
+        main.engine.page_spot(item, nav.into_raw(), move |words| {
+            let spot = words.filter(|words| {
+                let whole = words.concat();
+                !whole.contains('\0') && !zephium_agents::contains_recognized_secret(&whole)
+            });
+            let _ = send.send(spot.and_then(|[before, text, after]| {
+                crate::spot::Spot {
+                    before,
+                    text,
+                    after,
+                }
+                .bounded()
+            }));
+        });
         Some(recv)
     }
 

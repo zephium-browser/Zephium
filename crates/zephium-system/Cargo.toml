@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[dependencies]
+memmap2 = "0.9"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
@@ -14,9 +17,21 @@ objc2-core-graphics = "0.3"
 objc2-core-services = { version = "0.3", default-features = false, features = ["std", "Metadata", "MDItem", "MDQuery"] }
 objc2-foundation = "0.3"
 objc2-uniform-type-identifiers = "0.3"
+objc2-vision = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "VNObservation",
+    "VNRecognizeTextRequest",
+    "VNRequest",
+    "VNRequestHandler",
+    "VNTypes",
+] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "=0.61.3", features = [
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Dwm",

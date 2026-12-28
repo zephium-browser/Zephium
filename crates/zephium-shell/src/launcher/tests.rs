@@ -1,6 +1,5 @@
 //! What a wrong key or an early press must never do.
 
-use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -38,70 +37,44 @@ async fn opening_during_the_first_read_gets_the_same_apps(cx: &mut gpui::TestApp
     assert!(!cx.update(|cx| computer.read_again(cx)).await);
 }
 
-/// The window gets its height only after a frame was drawn. In none of them
-/// the row at the bottom is cut, whatever is typed first, and it is there with
-/// the next one.
+/// Nothing that is always there moves, whatever is typed and found.
 #[gpui::test]
-fn the_row_at_the_bottom_is_never_cut(cx: &mut gpui::TestAppContext) {
+fn the_line_and_the_foot_never_move(cx: &mut gpui::TestAppContext) {
     use zephium_ui::tokens::size;
     cx.update(|cx| {
         gpui_component::init(cx);
         zephium_ui::theme::install(Appearance::Dark, cx);
     });
-    let firsts = ('a'..='z').chain('0'..='9').map(String::from);
-    for typed in firsts.chain(["zzqq".to_owned()]) {
-        let wants = Rc::new(Cell::new(None));
-        let asks = wants.clone();
-        let (_, cx) = cx.add_window_view(|window, cx| {
-            let made = Rc::new(Made::new(&PathBuf::new(), false, true));
-            // Nothing to begin with, so it is as low as it gets.
-            let apps = zephium_system::Apps::within(Vec::new());
-            let computer = Computer::new(apps, Vec::new, Arc::new(|_| Vec::new()));
-            let computer = Rc::new(computer);
-            let launcher = cx.new(|cx| {
-                let mut launcher = Launcher::new(made, computer, window, cx);
-                launcher.come(window, cx);
-                launcher
-            });
-            cx.subscribe(&launcher, move |_, _, asked: &Asked, _| {
-                if let Asked::High(high, _) = asked {
-                    asks.set(Some(*high));
-                }
-            })
-            .detach();
-            gpui_component::Root::new(launcher, window, cx)
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let made = Rc::new(Made::new(&PathBuf::new(), true, false));
+        let apps = zephium_system::Apps::within(Vec::new());
+        let computer = Rc::new(Computer::new(apps, Vec::new, Arc::new(|_| Vec::new())));
+        let launcher = cx.new(|cx| {
+            let mut launcher = Launcher::new(made, computer, window, cx);
+            launcher.come(window, cx);
+            launcher
         });
-        let wide = size::launcher();
-        let mut high = size::launcher_line();
-        cx.simulate_resize(gpui::size(wide, high));
-        let mut settle = |frames: usize, cx: &mut gpui::VisualTestContext| {
-            let mut seen = None;
-            for frame in 0..frames {
-                cx.update(|window, cx| {
-                    window.refresh();
-                    window.draw(cx).clear(cx);
-                });
-                if let Some(foot) = cx.debug_bounds("launcher-foot") {
-                    assert!(foot.bottom() <= high, "{typed}: {foot:?} in {high:?}");
-                    seen.get_or_insert(frame);
-                }
-                if let Some(wanted) = wants.take() {
-                    high = wanted;
-                    cx.simulate_resize(gpui::size(wide, high));
-                }
-            }
-            seen
-        };
-        settle(4, cx);
-        assert!(
-            cx.update(|window, _| window.viewport_size().height) < size::launcher_line() * 2.,
-            "there is something to begin with"
-        );
-        for c in typed.chars() {
-            cx.simulate_input(&c.to_string());
-        }
-        let seen = settle(4, cx);
-        assert!(seen.is_some_and(|frame| frame <= 1), "{typed}: {seen:?}");
+        gpui_component::Root::new(launcher, window, cx)
+    });
+    let whole = gpui::size(size::launcher(), size::launcher_high());
+    cx.simulate_resize(whole);
+    let stands = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let foot = cx.debug_bounds("launcher-foot").expect("a foot");
+        assert_eq!(foot.bottom(), whole.height);
+        foot
+    };
+    let foot = stands(cx);
+    for c in "coast".chars().chain("zzqq".chars()) {
+        cx.simulate_input(&c.to_string());
+        assert_eq!(stands(cx), foot);
+    }
+    for key in ["escape", "cmd-shift-v", "escape"] {
+        cx.simulate_keystrokes(key);
+        assert_eq!(stands(cx), foot);
     }
 }
 
@@ -179,4 +152,68 @@ fn words_about_a_note_go_into_it() -> anyhow::Result<()> {
     assert!(matches!(of.what, What::Note(_)));
     assert_eq!(words, "ab");
     Ok(())
+}
+
+/// What is still being composed keeps its own keys, and who listens to the
+/// screen hears what is in front.
+#[gpui::test]
+fn a_composition_keeps_its_keys(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        zephium_ui::theme::install(Appearance::Dark, cx);
+    });
+    let made = Rc::new(Made::new(&PathBuf::new(), false, false));
+    let acts = made.acts.clone();
+    let mut launcher = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let apps = zephium_system::Apps::within(Vec::new());
+        let computer = Rc::new(Computer::new(apps, Vec::new, Arc::new(|_| Vec::new())));
+        let view = cx.new(|cx| {
+            let mut launcher = Launcher::new(made, computer, window, cx);
+            launcher.come(window, cx);
+            launcher
+        });
+        launcher = Some(view.clone());
+        gpui_component::Root::new(view, window, cx)
+    });
+    let launcher = launcher.unwrap();
+    cx.simulate_input("coast");
+    let at = cx.update(|_, cx| launcher.read(cx).at);
+    let done = acts.borrow().len();
+    for key in ["down", "escape", "enter", "cmd-enter", "tab"] {
+        // The system's own method takes these keys first; here they arrive.
+        cx.update(|window, cx| {
+            let input = launcher.read(cx).input.clone();
+            input.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(None, "e", Some(1..1), window, cx);
+                assert!(input.is_composing());
+            });
+        });
+        cx.simulate_keystrokes(key);
+        cx.update(|_, cx| {
+            let launcher = launcher.read(cx);
+            assert_eq!(launcher.at, at, "{key}");
+            assert!(launcher.with.is_none() && launcher.typed.starts_with("coast"));
+        });
+        assert_eq!(acts.borrow().len(), done, "{key}");
+    }
+    for (words, front) in [("coast", None), ("zzqq", Some("Nothing fits these words."))] {
+        cx.update(|window, cx| {
+            launcher.update(cx, |this, cx| {
+                this.write(words, window, cx);
+                this.answer(cx);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|_, cx| {
+            let this = launcher.read(cx);
+            let name = this.chosen().map(|found| found.name.clone());
+            match front {
+                Some(front) => assert!(name.is_some() || this.announcer.said() == front),
+                None => assert!(this.announcer.said().starts_with(&name.unwrap())),
+            }
+        });
+    }
 }

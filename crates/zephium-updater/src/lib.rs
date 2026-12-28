@@ -15,6 +15,21 @@ use std::time::Duration;
 const SETTINGS: &str = include_str!("../../../packaging/release.json");
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 
+static PROXY: std::sync::OnceLock<reqwest::Proxy> = std::sync::OnceLock::new();
+
+/// The app sets the way update checks and downloads leave this computer.
+pub fn use_proxy(proxy: reqwest::Proxy) {
+    let _ = PROXY.set(proxy);
+}
+
+fn client_builder() -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder();
+    match PROXY.get() {
+        Some(proxy) => builder.proxy(proxy.clone()),
+        None => builder,
+    }
+}
+
 pub struct Pending {
     version: Version,
     payload: artifact::Artifact,
@@ -62,7 +77,7 @@ async fn check(
     let endpoint = updater["endpoints"][0]
         .as_str()
         .ok_or("missing release endpoint")?;
-    let mut response = reqwest::Client::builder()
+    let mut response = client_builder()
         .https_only(true)
         .timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::limited(5))

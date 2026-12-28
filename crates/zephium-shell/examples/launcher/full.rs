@@ -8,7 +8,8 @@ use std::time::Instant;
 
 use gpui::{AnyWindowHandle, AsyncApp, Keystroke};
 use zephium_host::clipboard::{Closed, Content, History, Key, New, Vault};
-use zephium_shell::clips::{Clips, Front, Hands};
+use zephium_shell::clips::{Clips, Front, Hands, Just};
+use zephium_system::{Big, Clipboard};
 
 use super::{cost, drawn, launcher, main_window, wait};
 
@@ -57,9 +58,6 @@ fn words(noise: &mut Noise, many: usize) -> String {
 
 fn text(noise: &mut Noise, n: usize, many: usize) -> New {
     New {
-        content: Content::Text(format!("number {n} {}", words(noise, many))),
-        dress: Vec::new(),
-        small: None,
         app: Some(("com.example.pens".into(), "Pens".into())),
         page: Some((
             format!(
@@ -68,19 +66,20 @@ fn text(noise: &mut Noise, n: usize, many: usize) -> New {
             ),
             words(noise, 6),
         )),
+        ..New::of(Content::Text(format!("number {n} {}", words(noise, many))))
     }
 }
 
-/// A thousand of them, 200 MB: a tenth are pictures.
+/// Three thousand of them, 600 MB: a tenth are pictures.
 fn fill(history: &History, picture: &[u8]) -> usize {
     let mut noise = Noise(0x9e37_79b9_7f4a_7c15);
-    let small = zephium_system::clipboard::small(picture, 480);
+    let small = zephium_system::clipboard::small(picture, 960);
     let now = jiff::Timestamp::now().as_millisecond();
-    for n in 0..1000 {
+    for n in 0..3000 {
         let new = if n % 10 == 0 {
             let many = (2 << 20) - small.as_ref().map_or(0, |(bytes, _)| bytes.len()) - 40_000;
             New {
-                content: Content::Picture(noise.bytes(many)),
+                content: Content::Picture(noise.bytes(many).into()),
                 small: small.clone(),
                 ..text(&mut noise, n, 0)
             }
@@ -88,7 +87,7 @@ fn fill(history: &History, picture: &[u8]) -> usize {
             let many = 20 + (noise.next() % 400) as usize;
             text(&mut noise, n, many)
         };
-        history.keep_at(new, now - (1000 - n as i64) * 300_000);
+        history.keep_at(new, now - (3000 - n as i64) * 100_000);
     }
     history.list().len()
 }
@@ -195,8 +194,61 @@ fn full() -> anyhow::Result<(tempfile::TempDir, History)> {
 }
 
 fn share(history: History, cx: &mut gpui::App) {
-    let board = zephium_system::Clipboard::made_up();
+    let board = Clipboard::made_up();
     Clips::new(board, history, Hands::none(), |_| Front::default(), cx).share(cx);
+}
+
+/// The pictures `1.png` to `10.png` of a folder are copied, one after the other, and each goes the
+/// whole way: off the board, made small, sealed and written.
+fn ten(cx: &mut gpui::HeadlessAppContext) -> anyhow::Result<()> {
+    let folder = tempfile::tempdir()?;
+    let history = History::at(folder.path(), Arc::new(Own::default()));
+    anyhow::ensure!(history.turn_on(), "it didn't turn on");
+    let board = Clipboard::made_up();
+    let clips = cx.update(|cx| {
+        let (board, hands) = (board.clone(), Hands::none());
+        let clips = Clips::new(board, history, hands, |_| Front::default(), cx);
+        clips.share(cx);
+        clips
+    });
+    let ten = std::path::PathBuf::from(std::env::var("ZEPHIUM_TEN").unwrap_or_default());
+    println!("before ten pictures: {:.2} MB", cost().0);
+    for n in 1..=10 {
+        let picture = [zephium_system::clipboard::Content::Picture(file(
+            &ten.join(format!("{n}.png")),
+        )?)];
+        anyhow::ensure!(board.put(&picture, &[], false).is_some(), "not copied");
+        drop(picture);
+        let began = Instant::now();
+        let kept = match cx.update(|cx| clips.just(cx)) {
+            Just::Coming(read) => {
+                cx.run_until_parked();
+                cx.foreground_executor().block_on(read)
+            }
+            _ => None,
+        };
+        anyhow::ensure!(kept.is_some(), "picture {n} wasn't kept");
+        let took = began.elapsed();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        println!("after {n}: {:.2} MB, took {took:.0?}", cost().0);
+    }
+    let done = zephium_system::clipboard::Content::Text("done".into());
+    board.put(&[done], &[], false);
+    Ok(())
+}
+
+/// Reading it leaves nothing behind either.
+fn file(path: &Path) -> anyhow::Result<Big> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut all = Big::room(file.metadata()?.len() as usize);
+    let mut part = [0; 16 << 10];
+    loop {
+        match file.read(&mut part)? {
+            0 => return Ok(all),
+            many => all.extend_from_slice(&part[..many]),
+        }
+    }
 }
 
 /// The same without any window, for when somebody has Zephium open: the
@@ -209,6 +261,9 @@ pub fn unseen(rest: u64) -> anyhow::Result<()> {
         gpui_platform::current_headless_renderer,
     );
     let panel = cx.update(super::ready);
+    if std::env::args().any(|a| a == "ten") {
+        return ten(&mut cx);
+    }
     let (_folder, history) = full()?;
     cx.update(|cx| share(history, cx));
     cx.run_until_parked();
