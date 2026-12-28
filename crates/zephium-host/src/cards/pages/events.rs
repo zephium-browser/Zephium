@@ -231,6 +231,7 @@ impl CardPages {
                     p.capture_document = Some(*navigation);
                 }
                 p.document = Some(*navigation);
+                p.pdf = (p.local_pdf || crate::documents::web_pdf(url)).then(Arc::default);
                 #[cfg(target_os = "macos")]
                 if !anonymous
                     && !self.private
@@ -278,6 +279,9 @@ impl CardPages {
                         || p.audible
                         || p.capturing
                         || p.prompt.is_some()
+                        || p.pdf
+                            .as_ref()
+                            .is_some_and(|input| input.revision().is_some())
                         || p.picker.available_permits() == 0
                         || self.visible.in_use(id)
                         || !self.engine.discard_view(id, *probe))

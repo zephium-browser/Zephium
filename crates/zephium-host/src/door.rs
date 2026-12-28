@@ -227,6 +227,9 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
             .as_ref()
             .is_some_and(|(s, r, _)| s == id && r == rev),
         Ask::Today(s) => frame.places.spaces.iter().any(|space| space.id == *s),
+        Ask::Document(_, _, replace) => {
+            replace.is_none_or(|id| frame.canvas.documents.contains_key(&id))
+        }
         Ask::Remember(_) | Ask::Undo | Ask::External(_) | Ask::NewSpace(_) | Ask::Media(..) => true,
     };
     window_scope(id, frame.window, in_scope)

@@ -67,7 +67,7 @@ impl Library {
                 Ok(path) => path,
                 Err(face) => return face,
             };
-            tokio::task::spawn_blocking(move || draw(&path).unwrap_or(Face::Unknown))
+            tokio::task::spawn_blocking(move || draw(&path, SIDE).unwrap_or(Face::Unknown))
                 .await
                 .unwrap_or(Face::Unknown)
         }
@@ -80,7 +80,7 @@ fn fits(image: image::RgbaImage) -> Option<Arc<image::RgbaImage>> {
 }
 
 #[cfg(target_os = "macos")]
-fn draw(path: &Path) -> Option<Face> {
+pub(crate) fn draw(path: &Path, side: u32) -> Option<Face> {
     use block2::RcBlock;
     use objc2::rc::{autoreleasepool, Allocated, Retained};
     use objc2::runtime::AnyObject;
@@ -117,7 +117,7 @@ fn draw(path: &Path) -> Option<Face> {
     let (send, read) = std::sync::mpsc::sync_channel::<Option<Face>>(1);
     autoreleasepool(|_| {
         let url = NSURL::fileURLWithPath(&NSString::from_str(&path));
-        let side = NSSize::new(f64::from(SIDE), f64::from(SIDE));
+        let side = NSSize::new(f64::from(side), f64::from(side));
         let done = RcBlock::new(move |found: *mut AnyObject, _: *mut NSError| {
             // SAFETY: the system gives a representation that is valid during
             // this call, or null.
@@ -158,7 +158,7 @@ fn draw(path: &Path) -> Option<Face> {
 }
 
 #[cfg(target_os = "windows")]
-fn draw(path: &Path) -> Option<Face> {
+pub(crate) fn draw(path: &Path, side: u32) -> Option<Face> {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::{
@@ -236,8 +236,8 @@ fn draw(path: &Path) -> Option<Face> {
     let name = path.to_str()?;
     let name = HSTRING::from(name.strip_prefix(r"\\?\").unwrap_or(name));
     let side = SIZE {
-        cx: SIDE as i32,
-        cy: SIDE as i32,
+        cx: side as i32,
+        cy: side as i32,
     };
     // SAFETY: every interface made here is dropped before the apartment that
     // was entered is left, and a bitmap handed out is given back once.

@@ -14,7 +14,7 @@ use zephium_core::{
     navigation,
     permissions::*,
 };
-pub use zephium_engine::panels::{Dialog, Panel};
+pub use zephium_engine::panels::{Dialog, Panel, PRINT_QUESTION};
 use zephium_engine::panels::{PanelRequest, Reply};
 use zephium_public_fetch::{Expect, PublicReader, ReadRequest, RouteSource};
 
@@ -100,6 +100,8 @@ struct Resident {
     open: bool,
     capture_access: Option<Arc<()>>,
     capture_document: Option<NavigationPresentationId>,
+    pdf: Option<Arc<zephium_engine::PdfInput>>,
+    local_pdf: bool,
     document: Option<NavigationPresentationId>,
     acknowledged: bool,
     url: String,
@@ -108,6 +110,27 @@ struct Resident {
     permission_revision: Option<PagePermissionCatalogRevision>,
     prompt: Option<(Ticket, Instant, Question)>,
     sign_in: Option<sign_in::Sent>,
+}
+
+// An ordinary page goes first, even if the document has been idle longer.
+fn rest_priority(local: bool, input: Option<&zephium_engine::PdfInput>) -> Option<bool> {
+    if input.is_some_and(|input| input.revision().is_some()) {
+        return None;
+    }
+    Some(local || input.is_some())
+}
+
+#[test]
+fn documents_rest_after_pages_and_only_until_the_first_edit() {
+    let input = zephium_engine::PdfInput::default();
+    let now = Instant::now();
+    let old = now - Duration::from_secs(30);
+    let order = |local, input, used| rest_priority(local, input).map(|rank| (rank, used));
+    assert!(order(false, None, now).unwrap() < order(true, Some(&input), old).unwrap());
+    assert!(order(false, None, now).unwrap() < order(false, Some(&input), old).unwrap());
+    input.edit();
+    assert!(order(true, Some(&input), old).is_none());
+    assert!(order(false, Some(&input), old).is_none());
 }
 
 impl Resident {
@@ -133,6 +156,8 @@ impl Resident {
             open: false,
             capture_access: None,
             capture_document: None,
+            pdf: None,
+            local_pdf: false,
             document: None,
             acknowledged: false,
             url: String::new(),
@@ -523,6 +548,15 @@ impl CardPages {
             .settle(public, requested, settlement, &self.ready)
     }
     pub fn open(&mut self, card: CardId, url: &str, viewport: Option<Rect>) -> Option<ItemId> {
+        self.open_with_document(card, url, viewport, None)
+    }
+    pub(crate) fn open_with_document(
+        &mut self,
+        card: CardId,
+        url: &str,
+        viewport: Option<Rect>,
+        document: Option<zephium_engine::Document>,
+    ) -> Option<ItemId> {
         let own = navigation::extension_page(url).is_some();
         if !self.ready()
             || !(navigation::is_allowed_str(url) || own && !self.private && !self.anonymous(card))
@@ -551,12 +585,19 @@ impl CardPages {
             .map(|(_, id)| *id)
             .or_else(|| self.named.get(&card).copied())
             .unwrap_or_else(ItemId::generate);
-        if !self.engine.create_view(
-            item,
-            partition,
-            &runs::page_url(url),
-            viewport.unwrap_or(Rect::new(0., 0., 1200., 800.)),
-        ) {
+        let bounds = viewport.unwrap_or(Rect::new(0., 0., 1200., 800.));
+        let local_pdf = document.is_some();
+        let created = match document {
+            Some(file) => {
+                partition == self.public
+                    && url == "about:blank"
+                    && self.engine.open_document(item, partition, file, bounds)
+            }
+            None => self
+                .engine
+                .create_view(item, partition, &runs::page_url(url), bounds),
+        };
+        if !created {
             return None;
         }
         self.discarded.shift_remove(&card);
@@ -568,6 +609,9 @@ impl CardPages {
             viewport.is_some(),
             own,
         );
+        if let Some(page) = self.live.get_mut(&card) {
+            page.local_pdf = local_pdf;
+        }
         Some(item)
     }
     fn attach(&mut self, card: CardId, item: ItemId, anonymous: bool, starting: bool, own: bool) {
@@ -721,6 +765,7 @@ impl CardPages {
                 .filter(|p| {
                     !p.visible
                         && !p.starting
+                        && rest_priority(p.local_pdf, p.pdf.as_deref()).is_some()
                         && !p.own
                         && !p.audible
                         && !p.capturing
@@ -749,10 +794,26 @@ impl CardPages {
             }
         }
     }
+    pub fn pdf_input(&self, card: CardId) -> Option<&Arc<zephium_engine::PdfInput>> {
+        self.live.get(&card)?.pdf.as_ref()
+    }
+
+    pub(crate) fn rest_priority(&self, card: CardId) -> Option<bool> {
+        let page = self.live.get(&card)?;
+        rest_priority(page.local_pdf, page.pdf.as_deref())
+    }
+
+    pub(crate) fn due(&self, card: CardId) -> bool {
+        self.live
+            .get(&card)
+            .is_some_and(|p| p.hidden_since.elapsed() >= self.settings.borrow().value.sleep_after())
+    }
+
     pub(crate) fn discardable(&self, card: CardId) -> bool {
         self.live.get(&card).is_some_and(|p| {
             !p.visible
                 && !p.starting
+                && rest_priority(p.local_pdf, p.pdf.as_deref()).is_some()
                 && !p.own
                 && self.settings.borrow().value.may_sleep(&p.url)
                 && !p.audible
@@ -766,6 +827,7 @@ impl CardPages {
     pub fn discard(&mut self, card: CardId) {
         if self.discardable(card)
             && let Some(p) = self.live.get_mut(&card)
+            && !p.local_pdf
         {
             self.serial += 1;
             let probe = DiscardProbeId(self.serial);

@@ -162,6 +162,7 @@ pub struct Attention {
 
 #[derive(Clone)]
 pub struct CanvasView {
+    pub documents: Arc<BTreeMap<CardId, Arc<zephium_core::product::LocalPdf>>>,
     /// Cards that went to another workspace while this one was open. Their
     /// pages live on there.
     pub(crate) moved: Arc<BTreeMap<CardId, Scope>>,
@@ -310,6 +311,7 @@ pub enum Ask {
     RestoreSpace(SpaceId, Revision),
     NewSpace(String),
     Media(String, Vec<u8>, (i32, i32)),
+    Document(std::path::PathBuf, (i32, i32), Option<CardId>),
     External(crate::launch::Target),
     Peek(WorkspaceId),
 }

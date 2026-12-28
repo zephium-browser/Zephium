@@ -34,6 +34,7 @@ pub mod product {
         TOLD,
     };
 }
+pub mod documents;
 pub mod launch;
 pub use zephium_updater as updater;
 pub mod bookmarks;

@@ -61,6 +61,11 @@ impl From<Vec<u8>> for PictureBytes {
 /// What pages report.
 #[derive(Clone, Debug)]
 pub enum PageEvent {
+    Document(
+        CardId,
+        u64,
+        Result<crate::documents::Opened, crate::documents::Problem>,
+    ),
     Notification {
         card: CardId,
         item: ItemId,
@@ -132,6 +137,7 @@ pub enum PageEvent {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PageState {
+    pub document_error: Option<crate::documents::Problem>,
     pub url: String,
     pub title: String,
     pub loading: bool,
@@ -248,6 +254,7 @@ struct Playback {
 }
 
 pub struct Page {
+    document: Option<crate::documents::Opened>,
     playback: Playback,
     /// Where its icon may be, best first, while none has been drawn.
     named_icons: Vec<String>,
@@ -353,6 +360,8 @@ struct PendingChild {
 }
 
 pub struct MainThread {
+    reading: HashMap<CardId, (u64, tokio::task::JoinHandle<()>)>,
+    ready: HashMap<CardId, crate::documents::Opened>,
     sealed: bool,
     pub engine: Arc<WebviewEngine>,
     pub core: CardPages,
@@ -394,6 +403,8 @@ impl MainThread {
     ) -> Self {
         Self {
             sealed: false,
+            reading: Default::default(),
+            ready: Default::default(),
             extensions: Default::default(),
             engine: core.engine(),
             core,
@@ -582,6 +593,19 @@ impl MainThread {
             return;
         }
         let canvas = &window.issued.canvas;
+        if !Arc::ptr_eq(&self.canvas.documents, &canvas.documents) {
+            let previous = self.canvas.documents.clone();
+            for (&id, old) in previous.iter() {
+                if canvas.documents.get(&id) == Some(old) {
+                    continue;
+                }
+                self.cancel_document(id);
+                self.stopped.remove(&id);
+                if canvas.documents.contains_key(&id) {
+                    self.close(id)
+                }
+            }
+        }
         if self.canvas.scope != canvas.scope {
             self.end_screen();
             self.frame.clear();
@@ -686,13 +710,42 @@ impl MainThread {
                 .pages
                 .iter()
                 .filter(|(id, p)| !p.shown && self.core.discardable(**id))
-                .min_by_key(|(_, p)| p.used)
-                .map(|(id, _)| *id)
+                .filter_map(|(id, p)| Some(((self.core.rest_priority(*id)?, p.used), *id)))
+                .min_by_key(|(priority, _)| *priority)
+                .map(|(_, id)| id)
             else {
                 return;
             };
-            self.sample(oldest);
-            self.core.discard(oldest);
+            self.rest(oldest);
+        }
+    }
+
+    // A local viewer has no script world to probe and no replayable URL.
+    // Keep the position and reopen the reference under a fresh origin.
+    fn rest(&mut self, id: CardId) {
+        self.sample(id);
+        if self.pages.get(&id).is_some_and(|p| p.document.is_some()) {
+            self.release(id);
+            self.publish();
+        } else {
+            self.core.discard(id);
+        }
+    }
+
+    pub fn rest_documents(&mut self, pressure: bool) {
+        let due = self
+            .pages
+            .iter()
+            .filter(|(id, p)| {
+                p.document.is_some()
+                    && !p.shown
+                    && (pressure || self.core.due(**id))
+                    && self.core.discardable(**id)
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        for id in due {
+            self.rest(id);
         }
     }
 
@@ -739,7 +792,8 @@ impl MainThread {
         if !self.covered
             && p.shown
             && p.pending == Some(navigation)
-            && (p.url == url
+            && (p.document.is_some() && url == "about:blank"
+                || p.url == url
                 || self.core.anonymous(page) && p.url == crate::cards::runs::page_url(url))
             && self.core.present(page, navigation)
         {
@@ -769,7 +823,61 @@ impl MainThread {
         self.sealed = true;
     }
 
+    pub fn edited_pdfs(&self) -> Vec<(CardId, u64)> {
+        self.pages
+            .keys()
+            .filter_map(|&id| Some((id, self.core.pdf_input(id)?.revision()?)))
+            .collect()
+    }
+    pub fn document(&self, id: CardId) -> Option<&crate::documents::Opened> {
+        self.resident(id)?.document.as_ref()
+    }
+
+    pub fn resolved(
+        &mut self,
+        id: CardId,
+        serial: u64,
+        result: Result<crate::documents::Opened, crate::documents::Problem>,
+    ) -> bool {
+        if self.sealed || !self.reading.get(&id).is_some_and(|(key, _)| *key == serial) {
+            return false;
+        }
+        self.reading.remove(&id);
+        let Some(source) = self.canvas.documents.get(&id) else {
+            return false;
+        };
+        match result {
+            Ok(file) if *source == file.source => {
+                self.ready.insert(id, file);
+            }
+            Ok(_) => return false,
+            Err(error) => {
+                self.stopped.insert(
+                    id,
+                    Arc::new(PageState {
+                        failed: true,
+                        document_error: Some(error),
+                        ..Default::default()
+                    }),
+                );
+                self.publish();
+            }
+        }
+        true
+    }
+
+    pub fn cancel_document(&mut self, id: CardId) {
+        if let Some((_, task)) = self.reading.remove(&id) {
+            task.abort()
+        }
+        self.ready.remove(&id);
+    }
+
     pub fn close_all(&mut self) {
+        for (_, (_, task)) in self.reading.drain() {
+            task.abort()
+        }
+        self.ready.clear();
         self.leave_extensions();
         self.core.stop();
         let ids: Vec<_> = self.pages.keys().copied().collect();
@@ -847,7 +955,37 @@ impl MainThread {
         } else {
             None
         };
-        let Some(item) = self.core.open(id, url, viewport) else {
+        let document = if let Some(source) = self.canvas.documents.get(&id) {
+            if let Some(file) = self.ready.remove(&id).filter(|f| f.source == *source) {
+                Some(file)
+            } else {
+                if !self.reading.contains_key(&id) && self.reading.len() + self.ready.len() < 32 {
+                    let source = source.clone();
+                    let tx = self.pictures.clone();
+                    self.next += 1;
+                    let serial = self.next;
+                    let task = tokio::spawn(async move {
+                        let read =
+                            tokio::task::spawn_blocking(move || crate::documents::resolve(source));
+                        let result = tokio::time::timeout(std::time::Duration::from_secs(15), read)
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .unwrap_or(Err(crate::documents::Problem::Unreadable));
+                        let _ = tx.send(PageEvent::Document(id, serial, result)).await;
+                    });
+                    self.reading.insert(id, (serial, task));
+                }
+                return false;
+            }
+        } else {
+            None
+        };
+        let native = document
+            .as_ref()
+            .map(|f| zephium_engine::Document::new(f.file.clone(), f.len));
+        let native_url = native.as_ref().map(|d| d.url().to_owned());
+        let Some(item) = self.core.open_with_document(id, url, viewport, native) else {
             return false;
         };
         let muted = match self.canvas.app(id) {
@@ -862,6 +1000,7 @@ impl MainThread {
         self.pages.insert(
             id,
             Page {
+                document,
                 playback: Default::default(),
                 named_icons: vec![],
                 app,
@@ -878,7 +1017,9 @@ impl MainThread {
                         .unwrap_or_default(),
                     ..Default::default()
                 }),
-                url: if self.core.anonymous(id) {
+                url: if let Some(target) = native_url {
+                    target
+                } else if self.core.anonymous(id) {
                     crate::cards::runs::page_url(url)
                 } else {
                     String::new()
@@ -924,6 +1065,7 @@ impl MainThread {
         self.pages.insert(
             id,
             Page {
+                document: None,
                 playback: Default::default(),
                 named_icons: vec![],
                 app: None,
@@ -984,6 +1126,9 @@ impl MainThread {
     }
 
     pub fn navigate(&mut self, id: CardId, url: &str) -> bool {
+        if self.canvas.documents.contains_key(&id) {
+            return false;
+        }
         let Some(item) = self.resident(id).map(|p| p.item) else {
             return false;
         };
@@ -1037,6 +1182,9 @@ impl MainThread {
         }
     }
     pub fn hard_reload(&mut self, id: CardId) {
+        if self.canvas.documents.contains_key(&id) {
+            return self.reload(id);
+        }
         if let Some(item) = self.resident(id).map(|p| p.item) {
             self.stopped.remove(&id);
             self.core.withdraw(id);
@@ -1062,6 +1210,12 @@ impl MainThread {
     }
 
     pub fn reload(&mut self, id: CardId) {
+        if self.canvas.documents.contains_key(&id) {
+            self.sample(id);
+            self.close(id);
+            self.publish();
+            return;
+        }
         if !self.canvas.bindings.pages.contains(&id) {
             return;
         }
@@ -1177,6 +1331,7 @@ impl MainThread {
     }
 
     fn close(&mut self, id: CardId) {
+        self.cancel_document(id);
         self.positions.forget(id);
         self.stopped.remove(&id);
         self.muted.remove(&id);
@@ -1224,7 +1379,7 @@ impl MainThread {
             return false;
         };
         // An extension's page may hold what nobody else should see.
-        if !p.shown || p.url.is_empty() || self.core.own(id) {
+        if !p.shown || p.document.is_some() || p.url.is_empty() || self.core.own(id) {
             return false;
         }
         let tx = self.pictures.clone();
@@ -1687,6 +1842,7 @@ fn moving_a_live_document_keeps_its_item_and_navigation_but_retires_its_stage() 
     let mut a = HashMap::from([(
         id,
         Page {
+            document: None,
             playback: Default::default(),
             named_icons: vec![],
             app: None,

@@ -84,6 +84,11 @@ impl Positions {
         };
         let page = entry.page;
         let url = p.url.clone();
+        let saved_url = if p.document.is_some() {
+            "about:blank".to_owned()
+        } else {
+            url.clone()
+        };
         let read = self
             .reads
             .get_or_insert_with(|| watch::channel(()).0)
@@ -104,7 +109,7 @@ impl Positions {
                     && generation == current.0
                 {
                     current.1 = position;
-                    writer.save(page, url, position);
+                    writer.save(page, saved_url, position);
                 }
             }),
         );

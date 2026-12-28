@@ -38,13 +38,22 @@ pub fn identifier() -> &'static str {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Target {
     Page(url::Url),
     File(PathBuf),
 }
 
-fn target(raw: &str) -> Option<Target> {
+impl std::fmt::Debug for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::File(_) => "File",
+            Self::Page(_) => "Page",
+        })
+    }
+}
+
+pub(crate) fn target(raw: &str) -> Option<Target> {
     if raw.len() > MAX_URL_BYTES || raw.chars().any(char::is_control) {
         return None;
     }
@@ -395,7 +404,9 @@ async fn listen(
                 };
                 // QuitCheck only requests a quit. The desktop may still be
                 // waiting for an answer or for the first policy receipts.
-                let sent = if matches!(request, Request::QuitCheck) {
+                let sent = if matches!(request, Request::QuitCheck)
+                    && !crate::documents::PdfInput::any_edited()
+                {
                     views.accept_quit(|| send.try_send(request))
                 } else {
                     send.try_send(request)
