@@ -138,7 +138,10 @@ impl Menu {
 }
 
 impl RenderOnce for Menu {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use crate::parts::menu::width::{fit, Row};
+        use crate::tokens::Step;
+
         let p = cx.look().palette;
         let any_checked = self.items.iter().any(|i| {
             matches!(
@@ -154,12 +157,49 @@ impl RenderOnce for Menu {
             .iter()
             .any(|i| matches!(i, MenuItem::Action { icon: Some(_), .. }));
         let row_radius = radius::inset_radius(radius::PANEL, size::MENU_CHROME);
+        let padding = (window.pixel_snap(crate::look::line::EDGE)
+            + window.pixel_snap(size::MENU_CHROME)
+            + window.pixel_snap(space::S8))
+            * 2.;
+        let gap = window.pixel_snap(space::S6);
+        let mut fixed = padding;
+        if any_checked {
+            fixed += window.pixel_snap(space::S12) + gap;
+        }
+        if any_icon {
+            fixed += window.pixel_snap(size::ICON) + gap;
+        }
+        let body = Step {
+            size: text::BODY.size,
+            line: text::BODY.line,
+            weight: window.text_style().font_weight.0,
+        };
+        let header = Step {
+            size: text::SUBHEAD.size,
+            line: text::SUBHEAD.line,
+            weight: gpui::FontWeight::SEMIBOLD.0,
+        };
+        let rows = self.items.iter().filter_map(|item| match item {
+            MenuItem::Separator => None,
+            MenuItem::Header(label) => Some(Row::new(label, header, padding)),
+            MenuItem::Action {
+                label, shortcut, ..
+            } => {
+                let mut row = Row::new(label, body, fixed);
+                if let Some(keys) = shortcut {
+                    row.fixed += gap;
+                    row.end = Some((keys, body));
+                }
+                Some(row)
+            }
+        });
+        let width = fit(&self.id, self.width, rows, window);
         let on = p.text.on_accent;
         panel(cx)
             .id(self.id)
             .role(Role::Menu)
             .aria_label(self.label)
-            .w(self.width)
+            .w(width)
             .rounded(radius::PANEL)
             .p(size::MENU_CHROME)
             .flex()
@@ -181,6 +221,7 @@ impl RenderOnce for Menu {
                         .text_step(text::SUBHEAD)
                         .semibold()
                         .text_color(p.text.tertiary)
+                        .one_line()
                         .child(label)
                         .into_any_element(),
                     MenuItem::Action {
@@ -249,7 +290,7 @@ impl RenderOnce for Menu {
                             })
                             .when(!disabled, |el| el.hover(move |s| s.bg(fill).text_color(on)))
                             .when(any_checked, |el| {
-                                el.child(div().w(px(12.)).flex_none().when(
+                                el.child(div().w(space::S12).flex_none().when(
                                     checked == Some(true),
                                     |el| {
                                         el.child(tint(

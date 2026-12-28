@@ -101,9 +101,8 @@ impl RenderOnce for Dot {
 #[derive(IntoElement)]
 pub struct KeyHint(pub SharedString);
 
-impl RenderOnce for KeyHint {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
+impl KeyHint {
+    pub(super) fn caps(&self) -> Vec<String> {
         // Signs stand alone; a named key like "Tab" stays one word.
         let mut caps: Vec<String> = Vec::new();
         let mut word = false;
@@ -119,11 +118,18 @@ impl RenderOnce for KeyHint {
             }
             word = letter;
         }
+        caps
+    }
+}
+
+impl RenderOnce for KeyHint {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
         div()
             .flex()
             .flex_none()
             .gap(space::s2())
-            .children(caps.into_iter().map(move |cap| {
+            .children(self.caps().into_iter().map(move |cap| {
                 div()
                     .flex()
                     .items_center()

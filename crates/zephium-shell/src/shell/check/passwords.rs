@@ -263,6 +263,8 @@ impl<H: Capture> Check<'_, H> {
         let id = self
             .update(|s, _, _| s.asking.iter().find(|q| q.card == page).map(|q| q.id))?
             .context("account lost")?;
+        // The menu may reach over the account, and takes presses until it is gone.
+        self.pause(300).await;
         ensure!(self.press(id, 2).await?);
         self.outcome(page, "Filled").await?;
         self.access_to_form(page, false).await?;

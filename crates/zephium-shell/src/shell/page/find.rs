@@ -16,6 +16,8 @@ use crate::shell::Shell;
 
 pub(in crate::shell) struct Find {
     input: Entity<InputState>,
+    #[cfg(windows)]
+    keyboard: Option<zephium_page_surface::FindFocus>,
     /// What was looked for last.
     asked: String,
     _typed: Subscription,
@@ -31,13 +33,25 @@ impl Shell {
         self.follow_page(cx);
         if self.front.find.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in this page"));
-            let typed = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| match e {
-                InputEvent::Change => this.find_typed(cx),
-                InputEvent::PressEnter { shift, .. } => this.find_next(!shift, cx),
-                _ => {}
-            });
+            let typed =
+                cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _w, cx| match e {
+                    InputEvent::Change => this.find_typed(cx),
+                    InputEvent::PressEnter { shift, .. } => this.find_next(!shift, cx),
+                    #[cfg(windows)]
+                    InputEvent::Focus => this.keep_find_focus(_w, cx),
+                    #[cfg(windows)]
+                    InputEvent::Blur => {
+                        if let Some(find) = &mut this.front.find {
+                            find.keyboard = None;
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    _ => {}
+                });
             self.front.find = Some(Find {
                 input,
+                #[cfg(windows)]
+                keyboard: None,
                 asked: String::new(),
                 _typed: typed,
             });
@@ -48,7 +62,37 @@ impl Shell {
                 input.focus(window, cx);
             });
         }
+        #[cfg(windows)]
+        self.keep_find_focus(window, cx);
         cx.notify();
+    }
+
+    #[cfg(windows)]
+    fn keep_find_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.front.find else {
+            return;
+        };
+        if let Some(keyboard) = &find.keyboard {
+            keyboard.resume();
+            return;
+        }
+        match zephium_page_surface::FindFocus::hold(window) {
+            Ok(keyboard) => find.keyboard = keyboard,
+            Err(_) => {
+                self.front.find = None;
+                self.ask_page(PageAsk::EndFind, cx);
+                self.notice("Couldn’t keep the keyboard in Find. Try again.", cx);
+            }
+        }
+    }
+
+    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn editing_find(&self, words: &str, w: &Window, cx: &gpui::App) -> bool {
+        use gpui::Focusable as _;
+        self.front.find.as_ref().is_some_and(|find| {
+            let input = find.input.read(cx);
+            input.focus_handle(cx).is_focused(w) && input.value() == words
+        })
     }
 
     /// Other words are looked for at once; the same ones only when asked.

@@ -21,7 +21,7 @@ pub mod inline;
 pub mod island;
 pub mod launcher;
 mod marks;
-mod menu;
+pub(crate) mod menu;
 mod month;
 mod name;
 mod notice;

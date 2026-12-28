@@ -86,7 +86,7 @@ impl Page {
         }
     }
 
-    pub(super) fn route(&self, event: &PlatformInput, focus: bool) -> Result<bool> {
+    pub(super) fn route(self: &Rc<Self>, event: &PlatformInput, focus: bool) -> Result<bool> {
         let Some(binding) = self.live() else {
             return Ok(false);
         };

@@ -76,6 +76,11 @@ impl Panel {
 
     /// Reads what the computer has, so the first time is like every other.
     pub fn ready(&self, cx: &mut App) {
+        #[cfg(windows)]
+        if self.0.computer.apps.borrow().is_some() || self.0.computer.reading.borrow().is_some() {
+            // An early opening already started (or finished) the first read.
+            return;
+        }
         self.0.computer.read_again(cx).detach();
     }
 

@@ -687,6 +687,7 @@ numbers! {
     named_room: Pixels,
         menu_choices: Pixels,
         menu_wide: Pixels,
+        menu_max: Pixels,
         peek: Pixels,
         indent: Pixels,
         pad_s: (Pixels, Pixels),

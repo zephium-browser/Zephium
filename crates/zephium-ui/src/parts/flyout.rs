@@ -878,7 +878,7 @@ fn beneath(anchor: Anchor) -> (Placement, Align) {
 /// or the other way where the window ends.
 pub fn menu_at(
     flyout: &Entity<Flyout>,
-    menu: Menu,
+    mut menu: Menu,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
