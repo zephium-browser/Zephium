@@ -96,6 +96,7 @@ impl Worker {
             removed_workspace: snap.removed_workspace,
         };
         let mut canvas = CanvasView {
+            moved: Default::default(),
             closed: self.closed_pages(scope).await?,
             scope,
             revision,
@@ -345,14 +346,50 @@ impl Worker {
         }
         Ok(true)
     }
+    /// Cards this change touched here and in another workspace.
+    async fn moved(&self, scope: Scope, changes: &[Change]) -> Result<BTreeMap<CardId, Scope>> {
+        let mut moved = BTreeMap::new();
+        let mut to: Option<Scope> = None;
+        for change in changes {
+            let &Change::Card(w, id) = change else {
+                continue;
+            };
+            if Some(w) == scope.workspace || !changes.iter().any(|c| matches!(c, Change::Card(here, card) if *card == id && Some(*here) == scope.workspace)) {
+                continue;
+            }
+            if to.is_none_or(|to| to.workspace != Some(w)) {
+                let all = Scope {
+                    workspace: None,
+                    ..scope
+                };
+                let View::Workspace(ws) = self.service.read(all, Query::Workspace(w)).await? else {
+                    return Err(Error::Unavailable);
+                };
+                to = Some(Scope {
+                    space: ws.space,
+                    workspace: Some(w),
+                    ..scope
+                });
+            }
+            moved.extend(to.map(|to| (id, to)));
+        }
+        Ok(moved)
+    }
+
     pub(super) async fn patch(&mut self, state: &mut State, op: Operation) -> Result<()> {
         if op.revision <= state.revision {
             return Ok(());
         }
         let scope = state.canvas.scope;
+        let moved = self.moved(scope, &op.changes).await?;
         if op.revision != state.revision + 1 {
             *state = self.load(scope).await?;
+            Arc::make_mut(&mut state.canvas).moved = Arc::new(moved);
             return Ok(());
+        }
+        if !moved.is_empty() {
+            let v = Arc::make_mut(&mut state.canvas);
+            Arc::make_mut(&mut v.moved).extend(moved);
         }
         let mut menu = false;
         let mut outline = false;
@@ -541,6 +578,7 @@ impl Worker {
                         if let Some(i) = state.places.active.iter().position(|w| w.id == id)
                             && (state.places.active[i].name != ws.name
                                 || state.places.active[i].hint != ws.hint
+                                || state.places.active[i].pages != ws.pages
                                 || state.places.active[i].site != ws.site
                                 || state.places.active[i].opened_ms != ws.opened_ms)
                         {

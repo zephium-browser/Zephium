@@ -1,0 +1,33 @@
+# After quitting the page is a picture, too small to be live. A press wakes it,
+# brings it nearer and still arrives.
+expect cards 1
+wait 400
+expect asleep
+card 0.375 0.375
+expect named Square 1 1
+key escape
+# The field asked for while a page is still on its way back keeps the keyboard.
+key secondary-t
+type {site}/long
+key enter
+loads 10
+escape
+key secondary-t
+type {site}/dialog
+key enter
+loads 10
+expect cards 3
+# The page takes the keyboard with the first frame it is seen in.
+expect typing
+escape
+expect page
+escape
+expect canvas
+# The same beside other pages. The page left last is in the middle and the first
+# one has slid out of the window: the keyboard brings it back, still a picture.
+wait 1500
+key home
+wait 900
+expect asleep
+card 0.625 0.375
+expect named Square 2 1

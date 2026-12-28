@@ -67,7 +67,12 @@ impl<H: Capture> Check<'_, H> {
                 self.update(|s, _, cx| s.choose_access(id, true, true, cx))?;
             }
             let stop = self.update(|s, _, _| s.flow.stop.as_ref().map(|q| q.kind))?;
-            if let Some(kind) = stop {
+            // The page is to change before they answer.
+            let held = stop.is_some() && self.out.join("outside-hold").exists();
+            if held {
+                std::fs::write(self.out.join("outside-asked"), "")?;
+            }
+            if let Some(kind) = stop.filter(|_| !held) {
                 let first = if kind == flow::Consequence::LetRead {
                     !std::mem::replace(&mut asked, true)
                 } else {
@@ -81,7 +86,7 @@ impl<H: Capture> Check<'_, H> {
                     };
                     self.picture(name, None).await?;
                 }
-                self.flow(FlowIntent::AllowOnce)?;
+                self.update(|s, _, cx| s.flow_intent(FlowIntent::AllowOnce(s.flow_serial()), cx))?;
             }
             // A page as the person sees it is read only where they see it.
             let wanted = self.update(|s, _, _| match s.running.as_ref().map(|r| &r.view.now) {

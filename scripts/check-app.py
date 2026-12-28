@@ -1,19 +1,22 @@
 """Supervise just this throwaway shell. No desktop automation or screen capture."""
 import ctypes
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import datetime
 import http.server
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
 # Other scripts run this file by its path, without its folder to import from.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_outside
+import check_sessions
 import check_windows
 import check_quit
 
@@ -35,6 +38,22 @@ color:#174c42;border:0;border-radius:8px;font:18px/48px system-ui;text-align:cen
 <button style="top:260px" onclick="window.open('/window')">Open the map</button>
 <button style="top:320px" onclick="document.title=confirm('Keep this walk?')?'Kept':'Discarded'">Keep walk</button>
 <button style="top:380px" onclick="document.title=prompt('Name this walk','Cliffs')??'Skipped'">Name walk</button>"""
+
+
+def paper():
+    """The least a reader takes for a document, one line of it for each mile."""
+    lines = b"".join(b"(Mile %d, and then the coast.) Tj T* " % n for n in range(1, 13))
+    words = b"BT /F 14 Tf 60 720 Td 40 TL " + lines + b"ET"
+    parts = (b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+             b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>",
+             b"<</Length %d>>stream\n%s\nendstream" % (len(words), words),
+             b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>")
+    data, at = b"%PDF-1.4\n", []
+    for n, part in enumerate(parts, 1):
+        at.append(len(data))
+        data += b"%d 0 obj%s endobj\n" % (n, part)
+    table = b"".join(b"%010d 00000 n \n" % n for n in at)
+    return data + b"xref\n0 6\n0000000000 65535 f \n%strailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % (table, len(data))
 
 
 # Only fake values. The browser reports fixed outcomes, never form contents.
@@ -109,9 +128,11 @@ class Site(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         if self.path == "/a7-iii" and length == 0 and hasattr(self.server, "agent_tick"):
             self.server.agent_tick.touch()
-            self.send_response(204)
-            self.end_headers()
-            return
+            try:
+                change = (self.server.agent_tick.parent / "outside-changes").read_bytes()
+            except OSError:
+                change = b""
+            return self.html(change)
         if self.path == "/next" and length == 0:
             return self.html(sign_in("Password only", secret="fixture-one", split=True))
         if self.path == "/try" and 0 < length <= 128:
@@ -130,6 +151,21 @@ class Site(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == "/locked":
+            # Opens for nobody, and has nothing to say to who leaves again.
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="Fixture"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/paper.pdf":
+            data = paper()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path == "/quit/loading/0":
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
@@ -172,7 +208,7 @@ class Site(http.server.BaseHTTPRequestHandler):
             # Live captures verify the same green as Field notes. Leave enough
             # room to move away from the cited passage before clicking it.
             style = ""
-            if os.getenv("ZEPHIUM_CHECK_ONLY") in ("talk", "voice"):
+            if os.getenv("ZEPHIUM_CHECK_ONLY", "talk") in ("talk", "voice"):
                 style = ' style="background:#174c42;color:white;padding:48px;min-height:250vh;font:20px system-ui"'
             data = (f'<title>{name} body</title><main{style}><p>product: {body} | body only</p><label>'
                     '<input type="checkbox" aria-label="Compare body">Compare body</label></main>').encode()
@@ -180,8 +216,13 @@ class Site(http.server.BaseHTTPRequestHandler):
                 data += b"""<script>
                 let ticks = 0;
                 const timer = setInterval(() => {
-                    if (++ticks >= 180) clearInterval(timer);
-                    fetch(location.pathname, {method: "POST", credentials: "omit"});
+                    if (++ticks >= 480) clearInterval(timer);
+                    fetch("/a7-iii", {method: "POST", credentials: "omit"}).then(r => r.text()).then(what => {
+                        if (what === "control")
+                            document.querySelector("input").setAttribute("aria-label", "Order body");
+                        if (what === "address" && location.pathname === "/a7-iii")
+                            history.pushState({}, "", "/a7-iii/order");
+                    });
                 }, 250);
                 </script>"""
         elif self.path == "/results":
@@ -210,6 +251,16 @@ class Site(http.server.BaseHTTPRequestHandler):
             <button id="listen" style="top:230px" onclick="sample.play().catch(e => document.title = e.name)">Play recording</button>
             <aside id="banner" style="padding:24px 48px;background:white">Weekly bulletin</aside>
             <audio id="sample" loop src="data:audio/wav;base64,""" + recording() + b""""></audio>"""
+        elif self.path.split("?")[0] == "/words":
+            # The page itself says which of its words is selected.
+            data = b"<!doctype html><title>Words</title><style>p{margin:0;padding:24px}</style>" + b"".join(
+                b"<p data-n='%d'>Mile %d, and then the coast.</p>" % (n, n) for n in range(1, 13)) + b"""<script>
+                document.onselectionchange = () => {
+                    const at = getSelection();
+                    const mile = at.rangeCount && !at.isCollapsed && at.anchorNode.parentElement.dataset.n;
+                    if (mile) document.title = `Mile ${mile} ${at}`;
+                };
+                </script>"""
         elif self.path == "/long":
             # Tall enough to scroll, with the place written down its side.
             data = (SITE.split(b"<a ")[0].replace(b"Field notes", b"Long walk")
@@ -245,6 +296,28 @@ class Site(http.server.BaseHTTPRequestHandler):
                 gaps = [];
             };
             </script>"""
+        elif self.path.startswith("/late"):
+            # Loads at once and stands white until its script has drawn it.
+            data = (b"<!doctype html><title>Late</title><body style='margin:0'><script>"
+                    b"setTimeout(() => document.body.innerHTML = `<h1 style='margin:0;"
+                    b"padding:48px;height:60vh;background:#174c42;color:white'>Arrived"
+                    b" late</h1>`, 3000);</script>")
+        elif self.path == "/squares":
+            # Four by four, each a little other: a press names the one it hit.
+            data = (b"<!doctype html><title>Squares</title><style>body{margin:0;height:100vh;"
+                    b"display:grid;grid:repeat(4,1fr)/repeat(4,1fr)}p{margin:0;padding:12px;"
+                    b"font:32px sans-serif;color:white}</style>"
+                    + b"".join(b"<p data-at='%d %d' style='background:%s'>%d</p>"
+                               % (n % 4, n // 4, (b"#174c42", b"#2c6a5d", b"#8a4b2a")[n % 3], n)
+                               for n in range(16))
+                    + b"<script>onclick = e => { const at = e.target.dataset.at;"
+                      b" if (at) document.title = `Square ${at}`; }</script>")
+        elif self.path == "/dialog":
+            data = b"""<!doctype html><title>Dialog</title><dialog>Keep this walk?</dialog>
+            <script>document.querySelector('dialog').showModal()</script>"""
+        elif self.path == "/framed":
+            data = b"""<!doctype html><title>Framed</title>
+            <iframe srcdoc="<input autofocus>" style="width:80%;height:200px"></iframe>"""
         elif self.path == "/journal.txt":
             slow = getattr(self.server, "slow_journal", False)
             data = b"Coastal walks\n" * 2048 if slow else b"Coastal walks"
@@ -390,7 +463,10 @@ PARTS = {
     ),
     "evening": (
         "programs let in", "work given away", "work reported", "work is one day",
-        "only the question waits", "looked at and done", "taken back",
+        "only the question waits", "answered from the task", "looked at and done", "taken back",
+    ),
+    "start": (
+        "taken in",
     ),
     "watch": (
         "watch saved", "watch baseline", "watch changed", "watch seen",
@@ -426,11 +502,28 @@ PARTS = {
     "map": (
         "search map", "searches come back",
     ),
+    "sessions": (
+        "agents found", "it asks", "early key is no answer", "answered with a key", "it is ready", "changes told",
+        "its page is found", "its page is on the canvas", "back with one key", "can be taken back", "taken back",
+        "no change is left",
+        "works again", "stopped", "a question", "chosen", "asks to delete", "refused",
+        "asks to test", "the same is not asked again", "more than the same is asked", "asks to change",
+        "no yes to what is not shown", "answered where all is shown", "many steps done", "limit reached",
+        "it quit", "goes on after it quit", "five at once", "all ready",
+        "the first is at work", "the second waits", "the second starts after the first", "nobody is let in from outside",
+        "the agent has what was given", "still there", "still says what was taken back",
+    ),
     "live": (
         "live search 1",
     ),
+    "asks": (
+        "question 0",
+    ),
     "passwords": (),
     "stand": (),
+    "feel": (),
+    "walk": (),
+    "everyday": (),
 }
 WINDOWS_VOICE = (
     "voice page releases", "voice repeat", "voice deactivated", "voice minimised", "voice page closed",
@@ -452,7 +545,8 @@ def required_steps(only):
         if only == "voice" and windows:
             steps += WINDOWS_VOICE
         if only == "outside" and "ZEPHIUM_CHECK_ERRANDS" not in os.environ:
-            steps += ("outside asked before a press", "outside work stopped", "outside stays stopped")
+            steps += ("outside asked before a press", "outside refuses another control",
+                      "outside refuses another address", "outside work stopped", "outside stays stopped")
         if not windows:
             steps += {"passwords": ("saved passwords",), "profiles": ("private sign in",)}.get(only, ())
         return done + steps
@@ -462,9 +556,13 @@ def required_steps(only):
     if asked and "ZEPHIUM_CHECK_LIVE_ONLY" in os.environ:
         return done + live
     return (*done, *(() if windows else ("saved passwords", "private sign in")), "Today", *AGENT,
-            *(live if asked else ("not set up",)), *WORKFLOW,
+            *(live if asked else ("not set up",)), *PARTS["talk"], *WORKFLOW,
             "tasks", "knowledge corrected", "knowledge forgotten", "search map",
             "page place kept", "page stopped", "page reloaded", "page place restored")
+
+
+# What a line about trouble says, whoever wrote it.
+TROUBLE = ("error", "failed", "refused", "panic", "unavailable", "incomplete", "cannot", "could not", "no longer waits", "timed out")
 
 
 def report(out, log, status, samples, windows, *, camera=True):
@@ -473,7 +571,11 @@ def report(out, log, status, samples, windows, *, camera=True):
     elapsed = "missing"
     # WebKit prints this once when a download is refused: no destination means
     # an empty path. The check refuses one download, so a second line counts.
+    only = os.getenv("ZEPHIUM_CHECK_ONLY")
     log = log.replace("sandbox_extension_issue_file failed for : 2 (No such file or directory)\n", "", 1)
+    # A list that asks for a page that fails has its two lines about it, no more.
+    for _ in range(log.count("\nPASS failed\n")):
+        log = re.sub(r"view-create: [^\n]*navigation fail[^\n]*\n", "", log, count=2)
     for line in log.splitlines():
         if re.fullmatch(r"(PASS|FAIL) [a-zA-Z0-9 -]{1,80}", line):
             (passes if line.startswith("PASS ") else failures).append(line[5:])
@@ -486,12 +588,13 @@ def report(out, log, status, samples, windows, *, camera=True):
             steps.setdefault(run, []).append(f"{what} {int(ms) / 1000:.1f} s")
         elif re.match(r"extension [a-p]{32} ", line):
             continue  # What an extension writes about itself.
-        elif any(s in line.lower() for s in ("error", "failed", "refused", "panic", "unavailable", "incomplete", "cannot", "could not", "no longer waits", "timed out")):
+        elif only == "sessions" and re.fullmatch(r"agent session=\w+ provider=\w+ (phase=|exit |handshake_ms=|failed step=|stderr=).*", line):
+            continue  # Two of them fail on purpose, and the steps tell which.
+        elif any(s in line.lower() for s in TROUBLE):
             # Keep diagnostics categorical. Never persist URLs, paths or arbitrary site text.
             errors.append(next((term for term in ("panic", "shutdown", "cleanup", "workspace", "policy", "page", "window", "profile") if term in line.lower()), "other"))
     if status != 0:
         failures.append(f"process exit {status}")
-    only = os.getenv("ZEPHIUM_CHECK_ONLY")
     if only and only != "quit" and only not in PARTS:
         failures.append("no such part")
         required = ()
@@ -541,7 +644,7 @@ def report(out, log, status, samples, windows, *, camera=True):
             header = stream.read(24)
         # A live search is kept as sharp as it was.
         wide = int.from_bytes(header[16:20], "big")
-        if (header[:8] != b"\x89PNG\r\n\x1a\n" or (wide < 1500 if only == "live" else wide != 1500)
+        if (header[:8] != b"\x89PNG\r\n\x1a\n" or (wide < 1500 if only in ("live", "asks") else wide != 1500)
                 or not int.from_bytes(header[20:24], "big")):
             failures.append(f"invalid picture {picture.stem}")
             continue
@@ -621,7 +724,32 @@ def main():
         return int(result or any(f"MEASURE {kind} {name} " not in lines
                                  for kind in ("memory", "end") for name in checkpoints)
                    or any(f"MEASURE pan {name} " not in lines for name in ("forty", "hundred")))
+    if only == "walk":
+        return walked(binary, out, os.environ["ZEPHIUM_CHECK_WALK"].split(os.pathsep))
+    if only == "everyday":
+        failed = 0
+        for walk in sorted((ROOT / "scripts/walks").iterdir()):
+            print("everyday", walk.name, flush=True)
+            failed |= walked(binary, out / walk.name, sorted(map(str, walk.glob("*.txt"))))
+        return failed
     return run(binary, out, windows=only is None)
+
+
+def walked(binary, out, walks):
+    """One start for each list of steps, all on one throwaway profile."""
+    failed = 0
+    with tempfile.TemporaryDirectory(prefix="zw-", dir="/private/tmp" if sys.platform == "darwin" else None) as temp:
+        folder = Path(temp).resolve()
+        token = secrets.token_hex(16)
+        (folder / f"zephium-check-{token}").mkdir(mode=0o700)
+        os.environ.update(ZEPHIUM_BUNDLE_CHECK=token, TMPDIR=f"{folder}/", TMP=str(folder), TEMP=str(folder))
+        # One site for all of them: a page that comes back is still there.
+        with environment(out) as env:
+            for n, steps in enumerate(walks, 1):
+                start = out / str(n)
+                start.mkdir(parents=True)
+                failed |= run(binary, start, env=dict(env, ZEPHIUM_CHECK_WALK=steps, ZEPHIUM_CHECK_OUT=str(start)))
+    return failed
 
 
 # Seconds without a word from the app, and seconds for everything.
@@ -671,14 +799,18 @@ def environment(out, *, camera=True, quit_kind=None, site_type=Site):
         if env.get("ZEPHIUM_CHECK_ONLY") == "extensions":
             env["ZEPHIUM_CHECK_PART"] = "extensions"
             env.setdefault("ZEPHIUM_CHECK_EXTENSIONS", str(ROOT / "target" / "webext-suite"))
+        if env.get("ZEPHIUM_CHECK_ONLY") in ("walk", "everyday"):
+            env["ZEPHIUM_CHECK_PART"] = "walk"
         # A live run searches through the local service; otherwise a recording answers.
         if not ("ZEPHIUM_MODEL_ORIGIN" in env and env.get("ZEPHIUM_SEARCH_ORIGIN") in local):
             env["ZEPHIUM_SEARCH_ORIGIN"] = f"http://127.0.0.1:{site.server_port}"
         else:
             env["ZEPHIUM_SEARCH_ORIGIN"] = local[0]
         # What asks the real web goes the way an ordinary window goes.
-        if "ZEPHIUM_CHECK_ERRANDS" in env or env.get("ZEPHIUM_CHECK_ONLY") == "live":
+        if "ZEPHIUM_CHECK_ERRANDS" in env or env.get("ZEPHIUM_CHECK_ONLY") in ("live", "asks"):
             env.pop("ZEPHIUM_SEARCH_ORIGIN")
+        if env.get("ZEPHIUM_CHECK_ONLY") == "sessions":
+            env.update(check_sessions.prepare(out))
         for server in (other, site):
             threading.Thread(target=server.serve_forever, args=(0.05 if quit_kind else 0.5,), daemon=True).start()
         try:
@@ -688,7 +820,7 @@ def environment(out, *, camera=True, quit_kind=None, site_type=Site):
             other.shutdown()
 
 
-def run(binary, out, sample=None, windows=False, *, camera=True):
+def run(binary, out, sample=None, windows=False, *, camera=True, env=None):
     if os.getenv("ZEPHIUM_CHECK_ONLY") == "quit":
         kind = os.getenv("ZEPHIUM_QUIT_WITH", "nothing")
         if kind not in check_quit.KINDS:
@@ -700,7 +832,7 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
         return report(out, result.log, result.status, {}, None)
     samples = {}
     scenes = threading.Event()
-    with environment(out, camera=camera) as env:
+    with nullcontext(env) if env else environment(out, camera=camera) as env:
         started = time.monotonic()
         # A busy machine is slow but keeps reporting; only silence means a hang.
         heard = [started]
@@ -729,6 +861,10 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
                         # Only the check's own pages and the extensions' are open.
                         if only_extensions and line.startswith("extension"):
                             print(line.rstrip()[:400], flush=True)
+                        # These lists open nothing but the check's own pages.
+                        if env.get("ZEPHIUM_CHECK_ONLY") in ("everyday", "map") and not line.startswith(("PASS ", "SEEN ")) \
+                                and any(s in line.lower() for s in TROUBLE):
+                            print("SEEN", line.rstrip()[:400], flush=True)
                         if line.startswith(("SEEN ", "Browser shutdown", "Temporary storage", "Cannot", "Could not")):
                             print(line.rstrip()[:600], flush=True)
                         if sample and scenes.is_set() and line.startswith(("MEASURE ", "PASS ", "FAIL ")):

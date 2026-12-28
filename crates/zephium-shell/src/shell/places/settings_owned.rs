@@ -82,6 +82,7 @@ pub(super) fn reach(hosts: &[String]) -> Option<String> {
 impl Shell {
     /// Asks the owners for what settings shows, when it opens.
     pub(super) fn read_settings(&mut self, cx: &mut Context<Self>) {
+        self.find_coders(cx);
         self.locate_notices(cx);
         // The preferences arrive through the window's normal downloads projection.
         self.store

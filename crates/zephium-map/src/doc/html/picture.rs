@@ -77,3 +77,11 @@ pub(super) fn image(builder: &mut DocBuilder, n: &NodeRef, base: &Url) -> (Optio
     }
     (builder.resolve(n, "src", base), width.is_some_and(large))
 }
+
+/// The source of a set whose width is nearest to `wide`, in pixels.
+pub(super) fn nearest(set: &str, wide: u32) -> Option<&str> {
+    let of = |(url, descriptor)| Some((source_width(descriptor, None)?, url));
+    let all = candidates(set).take(32).filter_map(of);
+    all.min_by_key(|(px, _)| (*px < wide, px.abs_diff(wide)))
+        .map(|(_, url)| url)
+}

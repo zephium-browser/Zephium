@@ -41,6 +41,9 @@ pub(super) fn safe(text: &str) -> bool {
         && !text.contains('\0')
         && !zephium_agentic::contains_recognized_secret(text)
 }
+/// A file of words longer than this is not read.
+const MOST_FILE: usize = 256 * 1024;
+
 fn reading(text: String) -> Result<Reading> {
     reading_within(text, MAX_CONTEXT_ITEM_BYTES)
 }
@@ -161,6 +164,7 @@ impl Host {
         let revision = (mode == ReadMode::Workspace).then_some(s.changed);
         let current = || visible.page(key.scope(), s.card, revision);
         let mut started = Instant::now();
+        let mut settled = started;
         let mut asked = None::<Instant>;
         let mut waiting = None;
         let page = loop {
@@ -208,7 +212,17 @@ impl Host {
             if waiting.is_some() {
                 started = Instant::now();
             }
-            if started.elapsed() > Duration::from_secs(25) {
+            // It went on to another address, and stays there.
+            let elsewhere = current().is_some_and(|page| {
+                page_reader::readable(page.item)
+                    && !page_reader::matches_document(page.item, page.epoch, &url)
+            });
+            if !elsewhere {
+                settled = Instant::now();
+            }
+            if started.elapsed() > Duration::from_secs(25)
+                || mode != ReadMode::Workspace && settled.elapsed() > Duration::from_secs(4)
+            {
                 return Err(Error::Unavailable);
             }
             tokio::time::sleep(Duration::from_millis(60)).await;
@@ -253,7 +267,7 @@ impl Host {
             match self.runs.refuse_cookies(key, s.card, page).await? {
                 pages::Banner::Stays => return Err(Error::Consent),
                 pages::Banner::Shut => return Err(Error::Invalid),
-                pages::Banner::None | pages::Banner::Refused => {}
+                pages::Banner::None | pages::Banner::Refused | pages::Banner::Empty => {}
             }
         }
         // A site opened as the person is read. Acting on it needs a page
@@ -457,6 +471,9 @@ impl Host {
         cancel: watch::Receiver<bool>,
     ) -> Result<String> {
         let o = consume(&self.offers, key, card, changed, &action)?;
+        if *cancel.borrow() || cancel.has_changed().is_err() {
+            return Err(Error::Stale);
+        }
         self.card(key, card, changed).await?;
         let page = o.page;
         let visible = self.runs.visible.clone();
@@ -474,12 +491,21 @@ impl Host {
         {
             return Err(Error::Stale);
         }
-        let step = StepRequest {
+        // The surrounding page can change the consequence of a press.
+        // Reclassify it, but never dispatch against the replacement read:
+        // the engine must still revalidate the original native node.
+        let current = StepRequest {
             read: fresh.read,
             ..o.step.clone()
         };
-        let (plan, effect) = plan(page.anonymous, page.item, page.epoch, &step)?;
-        if effect != o.effect || plan.resolved.label != o.preview {
+        let (now, consequence) = plan(page.anonymous, page.item, page.epoch, &current)?;
+        let step = &o.step;
+        let (plan, effect) = plan(page.anonymous, page.item, page.epoch, step)?;
+        if effect != o.effect
+            || consequence != effect
+            || now.resolved != plan.resolved
+            || plan.resolved.label != o.preview
+        {
             return Err(Error::Stale);
         }
         self.card(key, card, changed).await?;
@@ -509,7 +535,7 @@ impl Host {
                     issued: o.issued,
                     effect,
                     approved,
-                    cancel: Some(cancel),
+                    cancel,
                 },
                 &read,
                 plan.proposal,
@@ -765,6 +791,11 @@ impl w::Host for Host {
                 .await
         }
     }
+    fn watch(&self, key: Key, card: CardId) -> impl Future<Output = w::Shown> + Send + 'static {
+        let (runs, events) = (self.runs.clone(), self.events.clone());
+        let held = self.web.held.clone();
+        async move { runs.watch(key, card, events, held).await }
+    }
     async fn read(&self, key: Key, mode: ReadMode, s: Selection) -> Result<Reading> {
         self.offers.lock().map_err(|_| Error::Unavailable)?.clear();
         let mut s = s;
@@ -787,6 +818,20 @@ impl w::Host for Host {
                     return Err(Error::Missing);
                 };
                 let card = s.card;
+                // Nobody has to look on while a task is done: with another
+                // workspace in the window, its pages are read as anyone can.
+                if mode == ReadMode::Workspace
+                    && s.quote.is_none()
+                    && self.runs.product.assignment().is_some()
+                    && !self.runs.visible.active_scope(key.scope())
+                {
+                    let found = self.read_result(key, None, url).await?;
+                    if found.blocked() {
+                        return Err(Error::Invalid);
+                    }
+                    let words = found.passages.iter().map(|p| p.text.as_str());
+                    return reading(words.collect::<Vec<_>>().join("\n"));
+                }
                 let read = self.page(key, mode, s, url);
                 // A page the run opened is not waited for once it has died.
                 let read = tokio::select! {
@@ -820,7 +865,7 @@ impl w::Host for Host {
                         let (subject, reader) = self
                             .runs
                             .search
-                            .results(request, &mut update)
+                            .agent_results(request, &mut update)
                             .await
                             .map_err(|e| match e {
                                 // Another program can only pass on why.
@@ -888,6 +933,30 @@ impl w::Host for Host {
                     return Err(Error::Invalid);
                 };
                 reading(document.plain_text())
+            }
+            p::CardKind::Table(id) if mode == ReadMode::Workspace => {
+                let View::Resource(r) = get(Query::Resource(id)).await? else {
+                    return Err(Error::Missing);
+                };
+                let ResourceContent::Object { object } = r.draft.content else {
+                    return Err(Error::Invalid);
+                };
+                reading(object.data.plain_text())
+            }
+            p::CardKind::File(id) if mode == ReadMode::Workspace => {
+                let View::Resource(r) = get(Query::Resource(id)).await? else {
+                    return Err(Error::Missing);
+                };
+                let ResourceContent::Media { asset } = r.draft.content else {
+                    return Err(Error::Invalid);
+                };
+                let (media, profile) = (self.runs.media.clone(), key.profile);
+                let bytes = tokio::task::spawn_blocking(move || {
+                    media.read(profile, &asset.digest, MOST_FILE)
+                });
+                let bytes = bytes.await.map_err(|_| Error::Unavailable)?;
+                let text = String::from_utf8(bytes.ok_or(Error::Missing)?);
+                reading(text.map_err(|_| Error::Invalid)?)
             }
             p::CardKind::WorkflowBoard(id) if mode == ReadMode::Workspace => {
                 let View::Workflow(d) = get(Query::Workflow(id)).await? else {

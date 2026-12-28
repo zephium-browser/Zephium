@@ -9,6 +9,7 @@ use zephium_public_fetch::PublicReader;
 pub struct Pictures {
     pub(crate) io: PublicIo,
     pub(crate) robots: media::RobotsBook,
+    films: bool,
 }
 
 pub struct Fetched {
@@ -38,7 +39,17 @@ impl Pictures {
         Self {
             io: PublicIo::new(reader).only(media::admitted),
             robots: Default::default(),
+            films: false,
         }
+    }
+
+    /// Whether the site a film is at may be asked for its still.
+    pub fn with_films(self, films: bool) -> Self {
+        Self { films, ..self }
+    }
+
+    pub fn has_films(&self) -> bool {
+        self.films
     }
 
     /// The picture the page at `url` names as its own.

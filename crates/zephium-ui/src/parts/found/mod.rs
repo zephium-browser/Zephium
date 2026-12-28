@@ -11,24 +11,30 @@ mod fit;
 mod held;
 mod order;
 mod picture;
+mod read;
 mod sheet;
 mod spans;
+mod steps;
 mod things;
 mod versus;
+mod watch;
 
 pub use cable::{cables, paint_cable, Cable};
 pub use course::{Course, Moment};
 pub use facts::{Fact, Facts, Source};
 pub use fit::{fit, fit_line, fit_told};
-pub use held::{Held, HeldName};
+pub use held::{below, cell, Held, HeldName, DRAWN};
 pub use order::Order;
-pub use picture::{ground_for, Pane, Still};
+pub use picture::{ground_for, Pane, Still, Top};
+pub use read::{PageSeen, Taken};
 pub use sheet::{
     heading, width, ClipRow, Foot, Head, PageRow, Shelf, Short, Shot, Strip, Told, MARGIN,
 };
 pub use spans::Span;
+pub use steps::{Film, Needs, OneStep, StepCard};
 pub use things::{Mark, PageCard, Way, Whose};
 pub use versus::{Party, Versus, VersusRow};
+pub use watch::ClipCard;
 
 use std::sync::Arc;
 

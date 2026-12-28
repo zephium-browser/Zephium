@@ -18,6 +18,8 @@ struct Web {
     read: Mutex<Vec<String>>,
     /// How opened pages come to stand, the first one first.
     stands: Mutex<Vec<Shown>>,
+    /// How the next page that stood clear turns out later.
+    turns: Mutex<Option<Shown>>,
     /// Sites the person lets be opened as them when they name them.
     enters: Mutex<Vec<String>>,
 }
@@ -58,6 +60,10 @@ impl Host for Web {
             shown.unwrap_or(Shown::Clear)
         }
     }
+    fn watch(&self, _: Key, _: CardId) -> impl Future<Output = Shown> + Send + 'static {
+        let shown = self.turns.lock().unwrap().take();
+        async move { shown.unwrap_or(Shown::Clear) }
+    }
     async fn read_result(&self, _: Key, _: Option<CardId>, url: String) -> Result<Found> {
         self.read.lock().unwrap().push(url.clone());
         let now = self.reading.fetch_add(1, Ordering::SeqCst) + 1;
@@ -95,6 +101,26 @@ impl WorkModelClient for Script {
         events: &'a (dyn Fn(WorkModelEvent) + Send + Sync),
     ) -> WorkModelFuture<'a> {
         Box::pin(async move {
+            // Quick looks at what was found, and at each page, are beside the
+            // conversation.
+            if request.tools.is_empty() && request.max_output_tokens <= 256 {
+                let looks = if request.system[0].text.contains("a page was just read") {
+                    "glance"
+                } else {
+                    "early"
+                };
+                let early =
+                    self.0.lock().unwrap().iter().position(|(_, calls)| {
+                        calls.first().is_some_and(|(name, _)| *name == looks)
+                    });
+                let early = early.map(|i| self.0.lock().unwrap().remove(i).1.remove(0).1);
+                let said = early.unwrap_or(json!({})).to_string();
+                return Ok(WorkModelOutcome {
+                    stop: WorkModelStop::EndTurn,
+                    usage: WorkModelUsage::default(),
+                    assistant: vec![WorkModelPart::Text(said)],
+                });
+            }
             self.1.lock().unwrap().push(request);
             let next = {
                 let mut left = self.0.lock().unwrap();
@@ -220,6 +246,7 @@ async fn run(
             most: AtomicUsize::new(0),
             read: Mutex::default(),
             stands: Mutex::default(),
+            turns: Mutex::default(),
             enters: Mutex::default(),
         }),
     );
@@ -230,6 +257,7 @@ async fn run(
         beside: false,
         workspace: false,
         workflows: vec![],
+        before: vec![],
     };
     let run = service.start(scope, request).await.unwrap();
     let script = Arc::new(Script(Mutex::new(replies), Mutex::default()));
@@ -399,6 +427,7 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
                 beside: false,
                 workspace: false,
                 workflows: vec![],
+                before: vec![],
             },
         )
         .await
@@ -512,6 +541,17 @@ async fn what_is_said_on_the_way_does_not_stay_on_the_page() {
 }
 
 #[tokio::test]
+async fn pausing_before_the_first_turn_cannot_start_a_model_on_a_late_poll() {
+    let (_dir, service, mut run, lead, script) = run(vec![]).await;
+    run.control().pause().unwrap();
+    run.advance(&lead).await.unwrap();
+    assert_eq!(run.status_now(), TaskState::Waiting);
+    assert!(run.advance(&lead).await.is_err());
+    assert!(script.1.lock().unwrap().is_empty());
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_new_direction_and_a_stop_take_effect_at_once_and_keep_what_was_read() {
     let (_dir, service, mut run, lead, script) = run(vec![look()]).await;
     while run.pages() < 3 || run.turn.is_none() {
@@ -596,7 +636,7 @@ fn a_bad_table_leaves_the_other_one_intact() {
 fn a_search_under_way_is_not_cut_off_by_the_pages_already_read() {
     let seconds = |pages, searching| flow::patience(pages, searching).as_secs();
     assert_eq!((seconds(9, false), seconds(9, true)), (3, 10));
-    assert_eq!((seconds(0, false), seconds(0, true)), (40, 40));
+    assert_eq!((seconds(0, false), seconds(0, true)), (25, 25));
 }
 
 fn page(text: &str) -> Source {
@@ -674,6 +714,80 @@ async fn a_page_under_a_consent_wall_leaves_the_canvas_and_stays_a_source() {
     }
     run.save().await.unwrap();
     service.load(run.key()).await.unwrap();
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_page_that_turns_empty_leaves_the_canvas_and_stays_a_source() {
+    let (_dir, service, mut run, lead, _script) = run(vec![look()]).await;
+    *run.host.turns.lock().unwrap() = Some(Shown::Blank);
+    let scope = run.key().scope();
+    let mut read = vec![];
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let gone = 'gone: loop {
+        assert!(std::time::Instant::now() < until, "it stayed");
+        for event in run.advance(&lead).await.unwrap() {
+            match event {
+                Event::Step(Activity::Read(id, _)) => read.push(id),
+                Event::Step(Activity::Declining) => panic!("it asked for nothing"),
+                _ => {}
+            }
+        }
+        for id in &read {
+            if card(&service.product, scope, *id).await.is_err() {
+                break 'gone *id;
+            }
+        }
+    };
+    assert!(run.state.sources.iter().all(|s| s.card != gone));
+    let pages = run.state.sources.iter().filter(|s| s.page.is_some());
+    assert!(pages.count() >= read.len());
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_short_answer_stands_early_only_where_a_second_site_says_it_too() {
+    let costs = |n: u8| format!("Kettle {n} costs ${n}9.50 and boils in {n} minutes.");
+    let glance = |line: String, answer: &str| -> Reply {
+        (0, vec![("glance", json!({"line":line,"answer":answer}))])
+    };
+    let (_dir, service, mut run, lead, script) = run(vec![look()]).await;
+    run.state.request.words = "What does Kettle 2 cost?".into();
+    let made = glance("Kettle 2 is the best of all.".into(), "$29.50");
+    script.0.lock().unwrap().push(made);
+    script.0.lock().unwrap().push(glance(costs(2), "$29.50"));
+    script.0.lock().unwrap().push(glance(costs(3), "$39.50"));
+    let (mut lines, mut early) = (vec![], vec![]);
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < until && !script.0.lock().unwrap().is_empty() {
+        for event in run.advance(&lead).await.unwrap() {
+            match event {
+                Event::Finding(_, _, _, line) if !line.is_empty() => lines.push(line),
+                Event::Early(words, ..) => early.push(words),
+                _ => {}
+            }
+        }
+    }
+    // Which page is read first is chance; a line only ever stands in its own.
+    for line in &lines {
+        assert!(run.state.sources.iter().any(|s| s.text.contains(line)));
+    }
+    assert!(!lines.iter().any(|line| line.contains("best of all")));
+    assert!(early.is_empty(), "one page alone: {early:?}");
+    let n = source_of(&run, "Kettle 2");
+    let source = run.state.sources[n - 1].clone();
+    let at = |run: &mut Run<Web>| {
+        let said = json!({"line":costs(2),"answer":"$29.50"}).to_string();
+        run.events.clear();
+        run.glanced(flow::Glance::Page(source.card, n as Citation), &said);
+        run.events.iter().any(|e| matches!(e, Event::Early(..)))
+    };
+    assert!(!at(&mut run));
+    let mut second = source.clone();
+    second.page = Some(("https://other.example.org/kettles".into(), "Prices".into()));
+    run.state.sources.push(second);
+    assert!(at(&mut run));
+    assert!(!at(&mut run), "it stands already");
     service.product.close().await.unwrap();
 }
 
@@ -790,6 +904,488 @@ async fn a_guide_is_opened_once_and_stays_out_of_the_initial_context() {
         assert!(turns[1].tools.iter().any(|t| t.name == "skill"));
         assert_eq!(run.pages(), 0);
     }
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_way_there_is_offered_after_the_answer_and_not_in_its_place() {
+    let step = json!({"title":"Record it","doer":"person","after":[],"makes":""});
+    let offer = json!({"steps":[step]});
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (0, vec![("propose_plan", offer.clone())]),
+        (
+            0,
+            vec![
+                ("say", json!("Here is what you say.")),
+                ("propose_plan", offer),
+            ],
+        ),
+    ])
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !run.state.status.closed() {
+            run.advance(&lead).await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(&script.1.lock().unwrap()[1].messages[..],
+        [.., WorkModelMessage::ToolResults(results)] if results[0].content.contains("Too early")));
+    assert!(run.has_answer() && run.state.road.is_some());
+    assert_eq!(run.state.chat.page, "Here is what you say.");
+    service.product.close().await.unwrap();
+}
+
+async fn through(run: &mut Run<Web>, lead: &LeadModel) {
+    while !run.state.status.closed() {
+        tokio::time::timeout(Duration::from_secs(8), run.advance(lead))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_value_that_is_missing_is_looked_up_once_and_a_guess_is_not_drawn() {
+    let table = |two: &str| {
+        json!(format!(
+            "# Take the first\n\n| | **One** [1] | Two [2] |\n|---|---|---|\n| Price | $19.50 [1] | {two} |\n| Handle | cool | cool |"
+        ))
+    };
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (0, vec![("say", table(""))]),
+        (0, vec![("say", table("$29.50 [2]"))]),
+        (0, vec![("say", json!("{\"fixes\":[]}"))]),
+    ])
+    .await;
+    run.state.sources = vec![
+        page("Kettle 1 costs $19.50 and boils fast."),
+        page("Kettle 2 costs $29.50 and boils slowly."),
+    ];
+    through(&mut run, &lead).await;
+    {
+        let turns = script.1.lock().unwrap();
+        let WorkModelMessage::User(asked) = turns[1].messages.last().unwrap() else {
+            panic!("nothing asked")
+        };
+        let WorkModelPart::Text(asked) = &asked[0] else {
+            panic!("no words")
+        };
+        assert!(asked.contains("- Two: Price") && !asked.contains("One: Price"));
+    }
+    let layout = crate::workspace::Layout::of(run.answer().blocks(), &run.state.sources, "");
+    let crate::workspace::Stands::Choice { things, .. } = layout.stands else {
+        panic!(
+            "no choice: {}",
+            serde_json::to_string(run.answer().blocks()).unwrap()
+        )
+    };
+    // That both handles stay cool stands on no page.
+    let labels = |i: usize| things[i].places.iter().map(|p| p.0.as_str());
+    assert_eq!(labels(1).collect::<Vec<_>>(), ["Price"]);
+    service.product.close().await.unwrap();
+}
+
+/// What each place of the things says while the run is at work.
+fn standing(run: &Run<Web>) -> Vec<String> {
+    use crate::workspace::{Lacking, Layout, Place, Stands};
+    let written = !run.state.chat.page.is_empty();
+    let blocks = run.answer().blocks();
+    let Stands::Choice { things, .. } =
+        Layout::so_far(blocks, &run.state.sources, "", written).stands
+    else {
+        return vec![];
+    };
+    let says = |place: &Place| match place {
+        Place::Known(known) => crate::workspace::spoken(known.words()),
+        Place::Said(words) => crate::workspace::spoken(words),
+        Place::Open | Place::Unsaid | Place::Empty => String::new(),
+        Place::Due(Lacking::Written) => "comes".into(),
+        Place::Due(Lacking::Sought) => "sought".into(),
+        Place::Due(Lacking::Checked(_)) => "checked".into(),
+    };
+    let of = things.iter().map(|t| {
+        let places: Vec<_> = t.places.iter().map(|(_, place)| says(place)).collect();
+        format!("{}: {}", t.name, places.join(", "))
+    });
+    of.collect()
+}
+
+#[tokio::test]
+async fn a_table_stands_there_while_it_is_filled_and_nothing_moves() {
+    let head = "# Take the first\n\n| One; Two | Price | Speed |\n|---|---|---|\n";
+    let first = format!("{head}| **One** [1] | $19.50 [1] | fast enough |\n");
+    let (_dir, service, mut run, lead, _script) = run(vec![
+        (
+            40,
+            vec![
+                ("say", json!(first)),
+                ("say", json!("| Two [2] | | boils slowly [2] |")),
+            ],
+        ),
+        (
+            40,
+            vec![
+                ("say", json!(first)),
+                (
+                    "say",
+                    json!("| Two [2] | $29.50 [2] | boils slowly [2] |\n"),
+                ),
+                ("say", json!("\nMeasure your shelf.")),
+            ],
+        ),
+        (0, vec![("say", json!("{\"fixes\":[]}"))]),
+    ])
+    .await;
+    run.state.sources = vec![
+        page("Kettle 1 costs $19.50 and boils fast."),
+        page("Kettle 2 costs $29.50 and boils slowly."),
+    ];
+    let mut seen: Vec<Vec<String>> = vec![];
+    while !run.state.status.closed() {
+        let events = tokio::time::timeout(Duration::from_secs(8), run.advance(&lead));
+        let events = events.await.unwrap().unwrap();
+        // The canvas looks again only when a part came.
+        if !run.state.status.closed() && events.iter().any(|e| matches!(e, Event::Part(..))) {
+            let now = standing(&run);
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+        }
+    }
+    let price = |of: &str, two: &str| {
+        vec![
+            "One: $19.50, checked".to_owned(),
+            format!("Two: {two}, {of}"),
+        ]
+    };
+    let want = [
+        price("comes", "comes"),
+        price("Boils slowly", "sought"),
+        price("Boils slowly", "$29.50"),
+    ];
+    assert_eq!(seen, want);
+    // Nobody could say how fast the first one is, and that stays open.
+    let layout = crate::workspace::Layout::of(run.answer().blocks(), &run.state.sources, "");
+    let crate::workspace::Stands::Choice { things, .. } = layout.stands else {
+        panic!("no choice")
+    };
+    assert!(matches!(
+        things[0].places[1].1,
+        crate::workspace::Place::Empty
+    ));
+    let written = |a: &&Activity| matches!(a, Activity::Part(_));
+    assert!(run.state.record.iter().filter(written).count() < 5);
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_late_value_turns_it_round_and_it_says_why() {
+    use crate::workspace::{spoken, Layout, Place, Stands};
+    let head = "| One; Two | Price | Boils in |\n|---|---|---|\n";
+    let first = format!("# Take the second\n\nIt is quick.\n\n{head}| One [1] | | 90 s [1] |\n| **Two** [2] | $19.50 [2] | 80 s [2] |\n");
+    let then = format!("# Take the first\n\nturned: Two was ahead until the price of One came in: it costs $9.50.\n\nIt is hardly slower.\n\n{head}| **One** [1] | $9.50 [1] | 90 s [1] |\n");
+    let last = "| Two [2] | $19.50 [2] | 80 s [2] |\n";
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (0, vec![("say", json!(first))]),
+        (
+            40,
+            vec![
+                ("say", json!(then)),
+                ("say", json!(last)),
+                ("say", json!("\nMeasure your shelf.")),
+            ],
+        ),
+        (0, vec![("say", json!("{\"fixes\":[]}"))]),
+    ])
+    .await;
+    run.state.sources = vec![
+        page("Kettle 1 costs $9.50 and boils in 90 s."),
+        page("Kettle 2 costs $19.50 and boils in 80 s."),
+    ];
+    let (mut seen, mut most) = (vec![], 0);
+    while !run.state.status.closed() {
+        let events = tokio::time::timeout(Duration::from_secs(8), run.advance(&lead));
+        events.await.unwrap().unwrap();
+        let layout = Layout::of(run.answer().blocks(), &run.state.sources, "");
+        let Stands::Choice { things, pick, .. } = &layout.stands else {
+            continue;
+        };
+        let now = (
+            layout.head.clone().unwrap(),
+            pick.map(|i| things[i].name.clone()),
+            layout.turned.as_ref().map(|w| spoken(w)),
+        );
+        // What stood there stays, and the last value never comes under the
+        // head it had before.
+        let places = things.iter().flat_map(|t| &t.places);
+        let known = places.filter(|p| matches!(p.1, Place::Known(_))).count();
+        assert!(known >= most || seen.is_empty(), "a value went away");
+        most = known;
+        assert!(known < 4 || now.0 == "Take the first");
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+    }
+    let why = "Two was ahead until the price of One came in: it costs $9.50.";
+    let state = |head: &str, pick: &str, why: Option<&str>| {
+        let why = why.map(str::to_owned);
+        (head.to_owned(), Some(pick.to_owned()), why)
+    };
+    // What it says, what it takes and why change in one step.
+    let want = [
+        state("Take the second", "Two", None),
+        state("Take the first", "One", Some(why)),
+    ];
+    assert_eq!(seen, want);
+    {
+        let turns = script.1.lock().unwrap();
+        let WorkModelMessage::User(asked) = turns[1].messages.last().unwrap() else {
+            panic!("nothing asked")
+        };
+        assert!(matches!(&asked[0], WorkModelPart::Text(t) if t.contains("turned: ")));
+    }
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_text_they_asked_for_is_a_note_of_theirs() {
+    let script_of = "## 0:00 Hello\n\nSay who you are.\n\n## 0:20 Why now\n\nTell them.";
+    let said = json!(format!(
+        "# Your script\n\n```note Kettle talk\n{script_of}\n```"
+    ));
+    let (_dir, service, mut run, lead, _) = run(vec![(0, vec![("say", said)])]).await;
+    run.state.sources = vec![page("Kettle 1 costs $19.50.")];
+    through(&mut run, &lead).await;
+    let note = run.state.record.iter().find_map(|a| match a {
+        Activity::Note(card) => Some(*card),
+        _ => None,
+    });
+    let canvas = service.product.snapshot(run.key().scope()).await.unwrap();
+    let cards = canvas.canvas.unwrap().cards;
+    let card = cards.iter().find(|c| Some(c.id) == note).unwrap();
+    assert!(matches!(card.kind, CardKind::Note(_)));
+    assert_eq!(card.origin, Origin::Card(run.state.card.unwrap().0));
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reply_to_what_it_asks_changes_the_answer_where_it_stands() {
+    let said = |head: &str, text: &str, end: &str| {
+        let said = format!("# {head}\n\n```note Kettle talk\n{text}\n```\n\n{end}");
+        (0, vec![("say", json!(said))])
+    };
+    let first = said(
+        "Your talk",
+        "Good morning to all of you.",
+        "How long is it?",
+    );
+    let (_dir, service, mut run, lead, script) = run(vec![first]).await;
+    run.state.sources = vec![page("Kettle 1 costs $19.50.")];
+    through(&mut run, &lead).await;
+    let (key, card) = (run.key(), run.state.card);
+    let first = run.answer().blocks().to_vec();
+    drop(run);
+
+    // Until there is another, the one they had stands.
+    let mut run = service.reply(key, "Half a minute".into()).await.unwrap();
+    assert!(!run.state.status.closed() && *run.answer().blocks() == *first);
+    run.command(Command::Pause).await.unwrap();
+    run.save().await.unwrap();
+    assert_eq!(run.state.status, TaskState::Done);
+    assert!(*run.answer().blocks() == *first && !run.answer().goes_back());
+    drop(run);
+
+    let second = said("Your short talk", "Good morning.", "");
+    script.0.lock().unwrap().push(second);
+    let mut run = service.reply(key, "Half a minute".into()).await.unwrap();
+    through(&mut run, &lead).await;
+    assert!(run.state.card == card && *run.answer().blocks() != *first);
+    let told = {
+        let turns = script.1.lock().unwrap();
+        serde_json::to_string(&turns.last().unwrap().messages).unwrap()
+    };
+    assert!(told.contains("Your talk") && told.contains("Half a minute"));
+    // The text lies in the same note, and all of it can be had back.
+    let scope = key.scope();
+    let canvas = service.product.snapshot(scope).await.unwrap().canvas;
+    let notes = canvas
+        .unwrap()
+        .cards
+        .into_iter()
+        .filter_map(|c| match c.kind {
+            CardKind::Note(id) => Some(id),
+            _ => None,
+        });
+    let notes: Vec<_> = notes.collect();
+    let View::Resource(note) = (service.product.read(scope, Query::Resource(notes[0])))
+        .await
+        .unwrap()
+    else {
+        panic!("no note")
+    };
+    let zephium_core::resources::ResourceContent::Note { document } = &note.draft.content else {
+        panic!("no text")
+    };
+    let text = document.plain_text();
+    assert!(notes.len() == 1 && text.contains("Good morning.") && !text.contains("all of you"));
+    run.state.answer.by_hand(&answer::Hand::Back).unwrap();
+    assert!(*run.answer().blocks() == *first);
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn stopping_a_revision_does_not_replace_a_saved_note() {
+    let first = "# Talk\n\n```note Kettle talk\nGood morning.\n```";
+    let (_dir, service, mut run, lead, _) = run(vec![(0, vec![("say", json!(first))])]).await;
+    run.state.sources = vec![page("Kettle 1 costs $19.50.")];
+    through(&mut run, &lead).await;
+    let key = run.key();
+    let note = run
+        .state
+        .record
+        .iter()
+        .find_map(|a| match a {
+            Activity::Note(id) => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    let CardKind::Note(resource) = card(&service.product, key.scope(), note)
+        .await
+        .unwrap()
+        .kind
+    else {
+        panic!("missing note")
+    };
+    drop(run);
+    let mut revision = service.reply(key, "Make it shorter".into()).await.unwrap();
+    revision
+        .write("# Talk\n\n```note Kettle talk\nHi.\n```")
+        .await
+        .unwrap();
+    assert!(!revision.answer().unturned());
+    revision.control().stop().unwrap();
+    revision.advance(&lead).await.unwrap();
+    let View::Resource(saved) = service
+        .product
+        .read(key.scope(), Query::Resource(resource))
+        .await
+        .unwrap()
+    else {
+        panic!("missing resource")
+    };
+    let zephium_core::resources::ResourceContent::Note { document } = &saved.draft.content else {
+        panic!("no text")
+    };
+    assert!(document.plain_text().contains("Good morning."));
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn what_only_they_know_is_asked_while_the_work_goes_on() {
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (
+            0,
+            vec![(
+                "ask_person",
+                json!({"question":"Which address has your site?"}),
+            )],
+        ),
+        (
+            0,
+            vec![(
+                "say",
+                json!("Here is how it goes, whatever your address is."),
+            )],
+        ),
+    ])
+    .await;
+    run.state.sources = vec![page("Kettle 1 costs $19.50.")];
+    let mut asked = false;
+    while !run.state.status.closed() {
+        let steps = tokio::time::timeout(Duration::from_secs(8), run.advance(&lead)).await;
+        asked |= steps.unwrap().unwrap().iter().any(
+            |step| matches!(step, Event::Asks(words) if words == "Which address has your site?"),
+        );
+    }
+    assert!(asked && script.1.lock().unwrap().len() >= 2);
+    assert_eq!(
+        run.state.asked.as_deref(),
+        Some("Which address has your site?")
+    );
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn what_decides_is_set_out_first_and_where_it_leans_is_told_and_put_right() {
+    let decides = "quiet beside a bed";
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (
+            0,
+            vec![
+                (
+                    "aim",
+                    json!({"wanted":"tea at night","decides":[decides,"boils fast"]}),
+                ),
+                look().1.remove(0),
+            ],
+        ),
+        (
+            0,
+            vec![
+                (
+                    "lean",
+                    json!({"to":"Kettle 2","says":"Leaning to the Kettle 2: it is quiet"}),
+                ),
+                (
+                    "web_search",
+                    json!({"query":"kettle noise","step":"How loud they are"}),
+                ),
+            ],
+        ),
+    ])
+    .await;
+    let mut leans = false;
+    while !leans {
+        for event in run.advance(&lead).await.unwrap() {
+            leans |= matches!(event, Event::Leans(says) if says.contains("it is quiet"));
+        }
+    }
+    let (a, b) = (source_of(&run, "Kettle 2"), source_of(&run, "Kettle 3"));
+    let page = format!("# Take the Kettle 3\n\nIt boils while you wait [{b}].\n\n| Two tested | Boils in |\n|---|---|\n| **Kettle 3** [{b}] | 3 minutes [{b}] |\n| Kettle 2 [{a}] | 2 minutes [{a}] |\n");
+    let fixes =
+        json!({"fixes":[{"wrong":"It boils while you wait","right":"Nobody says how loud it is"}]});
+    script.0.lock().unwrap().extend([
+        (0, vec![("say", json!(page))]),
+        (0, vec![("say", json!(fixes.to_string()))]),
+    ]);
+    while !run.state.status.closed() {
+        run.advance(&lead).await.unwrap();
+    }
+    {
+        let turns = script.1.lock().unwrap();
+        let told = |i: usize| match turns[i].messages.last() {
+            Some(WorkModelMessage::User(parts)) => match &parts[..] {
+                [WorkModelPart::Text(words)] => words.clone(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        };
+        // It is reminded of it when it has read, and held to it at the end.
+        assert!(told(1).contains(decides) && told(turns.len() - 1).contains(decides));
+    }
+    let says: Vec<_> = (run.answer().blocks().iter())
+        .filter_map(|b| match &b.part {
+            Part::Written {
+                section: Section::Turned { words } | Section::Text { words },
+            } => Some(answer::spoken(words)),
+            _ => None,
+        })
+        .collect();
+    let [turned, why] = &says[..] else {
+        panic!("{says:?}")
+    };
+    assert!(turned.starts_with("Kettle 2 was ahead") && why.starts_with("Nobody says"));
     service.product.close().await.unwrap();
 }
 
@@ -979,6 +1575,60 @@ async fn an_answer_cut_off_is_written_once_more_whole_and_without_tools() {
 }
 
 #[tokio::test]
+async fn what_rests_on_pages_is_not_shown_before_any_was_read() {
+    let laid = "# A film\n\n```parts\n0:00-0:20 | Opening\nsaid: One frame.\n```\n";
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (150, vec![("say", json!(laid)), ("say", json!("More."))]),
+        (0, vec![("say", json!(laid))]),
+    ])
+    .await;
+    let mut shown = 0;
+    while !run.state.status.closed() {
+        let events = tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
+            .await
+            .unwrap()
+            .unwrap();
+        if script.1.lock().unwrap().len() == 1 {
+            shown += events
+                .iter()
+                .filter(|e| {
+                    matches!(e, Event::Part(..)) || matches!(e, Event::Text(t) if !t.is_empty())
+                })
+                .count();
+        }
+    }
+    assert_eq!(shown, 0);
+    assert!(run.answer().blocks().len() > 1);
+    assert_eq!(script.1.lock().unwrap().len(), 2);
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn who_looked_and_read_nothing_is_sent_back_once() {
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (0, vec![("say", json!("The one you want is A."))]),
+        (0, vec![("say", json!("I could not find it out."))]),
+    ])
+    .await;
+    run.log(Activity::Search(CardId::generate()));
+    while !run.state.status.closed() {
+        tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let saved = service.load(run.key()).await.unwrap();
+    assert_eq!(saved.chat.page, "I could not find it out.");
+    {
+        let turns = script.1.lock().unwrap();
+        assert_eq!(turns.len(), 2);
+        // It can look again, and is not only told to.
+        assert!(!turns[1].tools.is_empty());
+    }
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn what_was_too_long_is_tried_once_more_shorter() {
     let (_dir, service, mut run, lead, script) = run(vec![
         (0, vec![("too_long", Value::Null)]),
@@ -1018,6 +1668,7 @@ fn a_long_letter_may_be_pasted_and_no_more_than_can_be_read() {
         workspace: false,
         workflows: vec![],
         typed: false,
+        before: vec![],
     };
     asked("word ".repeat(6000)).validate().unwrap();
     assert!(asked("w".repeat(MOST_WORDS + 1)).validate().is_err());

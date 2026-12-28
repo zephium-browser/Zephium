@@ -49,18 +49,24 @@ impl Server {
             effort: None,
             mode: ModeId("ask".into()),
             mcp: None,
+            own_setup: false,
             #[cfg(target_os = "macos")]
             group_record: None,
+            place: Default::default(),
+            copy_of: None,
             attachments_dir: PathBuf::new(),
         };
         let mut link = Link::open(
             loc,
             &spec,
-            if loc.provider == Provider::Codex {
-                codex::args(&spec)?
-            } else {
-                vec![]
-            },
+            (
+                if loc.provider == Provider::Codex {
+                    codex::args(&spec)?
+                } else {
+                    vec![]
+                },
+                vec![],
+            ),
             None,
         )
         .await?;

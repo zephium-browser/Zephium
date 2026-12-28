@@ -18,13 +18,16 @@ pub(crate) async fn sign_in(loc: Located, url: oneshot::Sender<String>) -> Resul
         effort: None,
         mode: ModeId("ask".into()),
         mcp: None,
+        own_setup: false,
         #[cfg(target_os = "macos")]
         group_record: None,
+        place: Default::default(),
+        copy_of: None,
         attachments_dir: PathBuf::new(),
     };
     match loc.provider {
         Provider::Codex => {
-            let mut link = Link::open(&loc, &spec, codex::args(&spec)?, None).await?;
+            let mut link = Link::open(&loc, &spec, (codex::args(&spec)?, vec![]), None).await?;
             let mut backlog = vec![];
             codex::initialize(&mut link, &mut backlog).await?;
             let result = link

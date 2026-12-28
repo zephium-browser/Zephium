@@ -3411,3 +3411,167 @@ fn a_cached_view_in_a_deferred_draw_stays_cached_while_its_root_is_rebuilt() {
     assert_ne!(changed, reused);
     assert_eq!(changed, fresh(&mut cx));
 }
+
+/// What the host of [`a_view_whose_parts_write_its_model_as_they_draw_is_drawn_around_another_part`]
+/// renders, and its parts write as they are drawn.
+struct Drawn {
+    prepaints: usize,
+}
+
+/// A part whose canvas notes in `drawn` that it was prepainted.
+struct DrawingPart {
+    drawn: Entity<Drawn>,
+}
+
+impl Render for DrawingPart {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let drawn = self.drawn.clone();
+        div().size(px(20.)).child(
+            crate::canvas(
+                move |_, _, cx| drawn.update(cx, |drawn, _| drawn.prepaints += 1),
+                |_, _, _, _| {},
+            )
+            .size_full(),
+        )
+    }
+}
+
+/// A part that draws `value`.
+struct PlainPart {
+    value: u32,
+}
+
+impl Render for PlainPart {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size(px(20.)).bg(crate::rgb(self.value))
+    }
+}
+
+/// A count nothing in the host's window reads.
+struct Elsewhere {
+    prepaints: usize,
+}
+
+/// A view of another window that notes in `elsewhere` that it was
+/// prepainted: a write made after the host's window was drawn.
+struct ElsewhereWriter {
+    elsewhere: Entity<Elsewhere>,
+}
+
+impl Render for ElsewhereWriter {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let elsewhere = self.elsewhere.clone();
+        div().size(px(20.)).child(
+            crate::canvas(
+                move |_, _, cx| elsewhere.update(cx, |elsewhere, _| elsewhere.prepaints += 1),
+                |_, _, _, _| {},
+            )
+            .size_full(),
+        )
+    }
+}
+
+/// A host that reads `drawn` as it renders and draws its two parts as cached
+/// views. Its own prepaint reads nothing: everything it prepaints is in the
+/// parts.
+struct DrawnHost {
+    drawn: Entity<Drawn>,
+    writer: Entity<DrawingPart>,
+    other: Entity<PlainPart>,
+    renders: Rc<Cell<usize>>,
+}
+
+impl Render for DrawnHost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders.set(self.renders.get() + 1);
+        let drawn = self.drawn.read(cx);
+        let width = px(40. + drawn.prepaints.min(1) as f32);
+        let part = || StyleRefinement::default().w(px(20.)).h(px(20.));
+        div()
+            .flex()
+            .w(width)
+            .child(crate::AnyView::from(self.writer.clone()).cached(part()))
+            .child(crate::AnyView::from(self.other.clone()).cached(part()))
+    }
+}
+
+/// What a view's parts write into a model it reads, as they are prepainted
+/// while it is built, is part of building it, as what they write as they
+/// render is: drawing another part afterwards draws the view from last frame
+/// around it. Its own prepaint reads nothing, so the writes are all that
+/// recording it adds to what the view read. Another window writes something
+/// else after the host's window was drawn, so the next frame compares the
+/// host's writes with newer ones.
+#[test]
+fn a_view_whose_parts_write_its_model_as_they_draw_is_drawn_around_another_part() {
+    let mut cx = TestAppContext::single();
+    let renders = Rc::new(Cell::new(0));
+    let window = cx.add_window({
+        let renders = renders.clone();
+        move |_, cx| {
+            let drawn = cx.new(|_| Drawn { prepaints: 0 });
+            DrawnHost {
+                writer: cx.new(|_| DrawingPart {
+                    drawn: drawn.clone(),
+                }),
+                other: cx.new(|_| PlainPart { value: 0x100 }),
+                drawn,
+                renders,
+            }
+        }
+    });
+    let draw = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap()
+    };
+    draw(&mut cx);
+    draw(&mut cx);
+
+    // The host and its writing part are notified at once and built in one
+    // frame: the part's canvas writes the model the host read while the host
+    // is prepainted. (Notified one after the other, the host would be drawn
+    // first and the part in a frame of its own.)
+    let (writer, other, drawn) = window
+        .read_with(&cx, |host, _| {
+            (host.writer.clone(), host.other.clone(), host.drawn.clone())
+        })
+        .unwrap();
+    let before = drawn.read_with(&cx, |drawn, _| drawn.prepaints);
+    // Updating the app draws the windows it made dirty: drawing again here
+    // would draw the host from last frame, which takes every write so far as
+    // seen, and hide what this test is about.
+    cx.update(|cx| {
+        window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        writer.update(cx, |_, cx| cx.notify());
+    });
+    let after = drawn.read_with(&cx, |drawn, _| drawn.prepaints);
+    assert!(
+        after > before,
+        "the part wrote the model as it was prepainted"
+    );
+    let built = renders.get();
+
+    // Another window is drawn, and writes as it is drawn.
+    let elsewhere = cx.new(|_| Elsewhere { prepaints: 0 });
+    let writer_window = cx.add_window(|_, _| ElsewhereWriter {
+        elsewhere: elsewhere.clone(),
+    });
+    cx.update_window(writer_window.into(), |_, window, cx| {
+        window.draw(cx).clear(cx)
+    })
+    .unwrap();
+    assert!(elsewhere.read_with(&cx, |elsewhere, _| elsewhere.prepaints) > 0);
+
+    for value in 1..=3 {
+        other.update(&mut cx, |other, cx| {
+            other.value = 0x100 + value;
+            cx.notify();
+        });
+        draw(&mut cx);
+    }
+    assert_eq!(
+        renders.get(),
+        built,
+        "the host is drawn from last frame around the other part"
+    );
+}

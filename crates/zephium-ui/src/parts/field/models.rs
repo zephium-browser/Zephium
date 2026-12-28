@@ -1,13 +1,14 @@
 //! Choosing who answers: the makers by their marks, their models, and how
 //! hard the chosen one thinks.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, fill, point, size as area, App, Bounds, Div, Entity, InteractiveElement,
-    IntoElement, ParentElement, Pixels, RenderOnce, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    canvas, div, fill, point, size as area, AccessibleAction, App, Bounds, Div, Entity,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::input::{Input, InputState};
 
@@ -16,6 +17,7 @@ use crate::maker::{Maker, MakerMark};
 use crate::material::{focus_ring, Lit, Reach, Relief};
 use crate::movement::Spring;
 use crate::parts::slip::Ground;
+use crate::parts::{release, Release};
 use crate::parts::{
     Badge, Button, ButtonSize, Changed, Handler, Held, Place, Slider, Slip, Tone, Tooltip, Touch,
     Typed,
@@ -256,6 +258,13 @@ impl Models {
         let corner = corner();
         // A maker's own shelf needs no mark on every line.
         let marked = self.finding || !matches!(self.shelf, Shelf::Of(_));
+        // The press that opened it may let go over a model.
+        let armed = window
+            .use_keyed_state("models-release", cx, |window, _| {
+                Rc::new(Cell::new(Release::out_at(window.mouse_position())))
+            })
+            .read(cx)
+            .clone();
         let rows: Vec<_> = self
             .models
             .iter()
@@ -328,7 +337,14 @@ impl Models {
                             .text_color(look.ink.tertiary)
                             .children(model.about.clone()),
                     )
-                    .children(star)
+                    // Keeping a model is not choosing it.
+                    .children(star.map(|star| {
+                        div()
+                            .flex_none()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(star)
+                    }))
                     .children(model.plan.clone().map(|plan| Badge::new(plan, Tone::Plain)))
                     .child(
                         div()
@@ -338,7 +354,12 @@ impl Models {
                                 el.child(Glyph::new(Sign::Tick).color(look.ink.primary))
                             }),
                     );
-                touch.wire(el, Some(Rc::new(move |window, cx| pick(i, window, cx))))
+                let take: Handler = Rc::new(move |window, cx| pick(i, window, cx));
+                let said = take.clone();
+                release::line(touch.wire(el, None), &armed, take)
+                    .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                        said(window, cx)
+                    })
             })
             .collect();
         let none = rows.is_empty();
@@ -660,6 +681,14 @@ impl RenderOnce for ModelButton {
             .when(touch.shows_focus(window), |el| {
                 el.child(focus_ring(round, &look))
             });
-        touch.wire(el, self.press)
+        // It opens on the way down, as every menu does.
+        match self.press {
+            Some(press) => touch.opens(
+                el,
+                Default::default(),
+                Rc::new(move |_, window, cx| press(window, cx)),
+            ),
+            None => touch.wire(el, None),
+        }
     }
 }

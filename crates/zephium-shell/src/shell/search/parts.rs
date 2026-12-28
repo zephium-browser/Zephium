@@ -7,8 +7,8 @@ use url::Url;
 use zephium_host::cards::runs::regional;
 use zephium_search::{answers::Meet, Clip, Jump, Page};
 use zephium_ui::parts::found::{
-    ClipRow, Fact, Facts, Foot, Head, Mark, PageCard, PageRow, Party, Scale, Shelf, Short, Still,
-    Told, Versus, VersusRow, Way, Whose,
+    ClipCard, ClipRow, Fact, Facts, Foot, Head, Mark, PageCard, PageRow, Party, Scale, Shelf,
+    Short, Still, Told, Versus, VersusRow, Way, Whose,
 };
 use zephium_ui::sign::Sign;
 
@@ -62,6 +62,7 @@ impl SearchLayer {
         Some(Head {
             name: row.name(),
             grand: false,
+            next: SharedString::default(),
             icon: None,
             about: SharedString::default(),
             words: SharedString::default(),
@@ -98,6 +99,9 @@ impl SearchLayer {
         let words = sheet.words.clone();
         let apart = self.is_told(sheet) || self.told(scale).is_some();
         let words = words.filter(|_| sheet.thing && !apart);
+        let note_said = self
+            .steps_said()
+            .or_else(|| sheet.note.clone().map(Into::into));
         Some(Head {
             grand: sheet.thing || sheet.is_chain,
             icon: self.own_icon(sheet),
@@ -106,7 +110,7 @@ impl SearchLayer {
             said,
             sign: self.sky(),
             meanings,
-            state,
+            state: note_said.unwrap_or(state),
             ..bare
         })
     }
@@ -364,12 +368,21 @@ impl SearchLayer {
                 .iter()
                 .map(|(name, value)| Fact {
                     name: name.clone().into(),
-                    value: regional(value).into(),
+                    value: match (&sheet.hours, &**name) {
+                        // Its days stand under each other.
+                        (Some(_), "Hours") => value.replace(" · ", "\n").into(),
+                        _ => regional(value).into(),
+                    },
                     page: None,
                 })
                 .collect(),
-            // One alone, such as where a word comes from, is told in full.
-            lines: if facts.len() == 1 { 6 } else { Facts::LINES },
+            // One alone, such as where a word comes from, is told in full,
+            // and the hours of a week to its last day.
+            lines: match (facts.len(), &sheet.hours) {
+                (1, _) => 6,
+                (_, Some(_)) => 7,
+                _ => Facts::LINES,
+            },
             open: None,
             trace: None,
             scale,
@@ -405,6 +418,10 @@ impl SearchLayer {
             Below::Together(n) => (format!("Open {n} beside each other"), Some(Sign::Split)),
             Below::Bookmark => ("Bookmark".to_owned(), Some(Sign::Bookmark)),
             Below::Leave => ("Choose none".to_owned(), Some(Sign::Close)),
+            Below::One => ("One at a time".to_owned(), Some(Sign::Whole)),
+            Below::Page => ("Open the page".to_owned(), Some(Sign::Open)),
+            Below::Pages(1) => ("The page found".to_owned(), Some(Sign::Search)),
+            Below::Pages(n) => (format!("The {n} pages found"), Some(Sign::Search)),
             Below::Agent => (crate::shell::creature::ask().to_string(), Some(Sign::Agent)),
             Below::Engine => {
                 let engine = self.subject().and_then(|s| s.engine());
@@ -456,10 +473,18 @@ impl SearchLayer {
                 page.text.clone().unwrap_or_default(),
             )
         };
-        // Where a match or a chain is the answer, no page is.
+        // Where a match, a chain or a list is the answer, no page is.
         let is_led = self
             .sheet()
-            .is_some_and(|sheet| sheet.is_chain || !sheet.meets.is_empty());
+            .is_some_and(|sheet| sheet.is_chain || !sheet.meets.is_empty() || sheet.led > 0);
+        // The first of a list that was asked for, all of one kind.
+        let led = self.sheet().map(|sheet| &sheet.pages[..sheet.led]);
+        let led = led.filter(|led| i < led.len()).unwrap_or_default();
+        // A place has no site, and how people rate it stands there.
+        let site = match page.rated().filter(|_| page.ask.is_some()) {
+            Some(rated) => regional(&rated),
+            None => site,
+        };
         PageRow {
             first: i == 0 && !is_led && !(site.is_empty() && page.site.is_empty()),
             title: title.into(),
@@ -471,7 +496,9 @@ impl SearchLayer {
             },
             words: words.into(),
             icon,
+            sign: page.ask.is_some().then_some(Sign::Pin),
             picture,
+            keeps: led.iter().any(|page| page.picture.is_some()),
             slight: page.is_story,
             wide: 0.,
             slim_from: self.is_beside().then_some(self.breadth.list),
@@ -480,14 +507,41 @@ impl SearchLayer {
         }
     }
 
-    pub(super) fn clip_row(clip: &Clip, picture: Still, shelf: Shelf, scale: Scale) -> ClipRow {
-        ClipRow {
+    /// Something to watch. Its mark is the one the page of results had for
+    /// it, and shows where there is no still.
+    pub(super) fn clip_card(
+        &self,
+        clip: &Clip,
+        picture: Still,
+        shelf: Shelf,
+        scale: Scale,
+    ) -> ClipCard {
+        let icon = self.site_icon(&clip.url, clip.icon.as_ref());
+        let known = (clip.site == "YouTube").then(|| self.icons.bundled("youtube.com"));
+        ClipCard {
             title: clip.title.clone().into(),
-            by: [clip.length.as_ref(), Some(&clip.by), clip.when.as_ref()]
+            by: [Some(&clip.by), clip.when.as_ref()]
                 .into_iter()
                 .flatten()
                 .map(|w| w.clone().into())
                 .collect(),
+            length: clip.length.clone().unwrap_or_default().into(),
+            picture,
+            icon: icon.or_else(|| known.flatten()),
+            site: clip.site.clone().into(),
+            wide: 0.,
+            shelf,
+            scale,
+        }
+    }
+
+    /// What something costs, and how people rate it.
+    pub(super) fn ware_row(ware: &Page, picture: Still, shelf: Shelf, scale: Scale) -> ClipRow {
+        let price = ware.price.as_deref().map(regional);
+        let rated = ware.rated().map(|rated| regional(&rated));
+        ClipRow {
+            title: ware.title.clone().into(),
+            by: price.into_iter().chain(rated).map(Into::into).collect(),
             picture,
             wide: 0.,
             shelf,
@@ -508,7 +562,7 @@ impl SearchLayer {
                 let offer = sheet.offers.get(i)?;
                 (offer.shop.clone(), regional(&offer.price))
             }
-            Beside::Clips | Beside::Voices | Beside::About => return None,
+            Beside::Wares | Beside::Clips | Beside::Voices | Beside::About => return None,
         };
         Some(Short {
             words: words.into(),

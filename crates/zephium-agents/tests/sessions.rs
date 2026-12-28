@@ -78,8 +78,11 @@ impl Fixture {
                 program: self.program.clone(),
                 args: vec![],
             }),
+            own_setup: false,
             #[cfg(target_os = "macos")]
             group_record: None,
+            place: Default::default(),
+            copy_of: None,
             attachments_dir: self.dir.path().into(),
         }
     }
@@ -305,7 +308,7 @@ async fn crash_settles_item_and_approval() {
     assert!(cancelled && interrupted)
 }
 fn codex_init() -> String {
-    CODEX.lines().take(5).collect::<Vec<_>>().join("\n")
+    CODEX.lines().take(6).collect::<Vec<_>>().join("\n")
 }
 #[tokio::test]
 async fn deferred_interrupt_waits_for_provider_turn_id() {
@@ -416,7 +419,7 @@ async fn staged_image_lives_until_its_own_turn_settles_or_stops() {
                 TurnInput {
                     text: "read".into(),
                     attachments: vec![attachment],
-                    handoff: None,
+                    ..Default::default()
                 },
                 vec![lease],
             )
@@ -990,7 +993,7 @@ async fn mac_responsibility_belongs_to_disclaimed_child() {
 async fn rejected_handshake_identifies_the_rpc_and_redacts_the_last_stderr_line() {
     let script = format!(
         "{}\n{}",
-        CODEX.lines().take(4).collect::<Vec<_>>().join("\n"),
+        CODEX.lines().take(5).collect::<Vec<_>>().join("\n"),
         r#"{"read":{"/method":"thread/start"}}
 {"stderr":"private prompt"}
 {"stderr":"permission denied: /Users/A Person/private/key"}
@@ -1079,6 +1082,46 @@ async fn stalled_consumer_drops_cosmetic_deltas_and_receives_complete_upsert() {
 }
 
 #[tokio::test]
+async fn words_dropped_at_the_start_are_made_up_for_before_the_end() {
+    let script = format!(
+        "{}\n{}",
+        codex_init(),
+        r#"{"read":{"/method":"turn/start"},"reply":{}}
+{"emit":{"method":"turn/started","params":{"threadId":"native","turn":{"id":"t"}}}}
+{"emit":{"method":"item/started","params":{"threadId":"native","item":{"id":"a","type":"agentMessage","text":""}}}}
+{"emit":{"method":"item/agentMessage/delta","params":{"threadId":"native","itemId":"a","delta":"x"}},"repeat":5000}
+{"delay_ms":300}
+{"emit":{"method":"item/agentMessage/delta","params":{"threadId":"native","itemId":"a","delta":"x"}}}
+{"delay_ms":300}
+{"emit":{"method":"item/completed","params":{"threadId":"native","item":{"id":"a","type":"agentMessage","text":""}}}}
+{"emit":{"method":"turn/completed","params":{"threadId":"native","turn":{"id":"t","status":"completed"}}}}"#
+    );
+    let mut f = Fixture::new(Provider::Codex, &script);
+    f.start().await;
+    f.host.focus(Some(&f.id));
+    f.send();
+    let mut shown = 0;
+    loop {
+        match f.next().await {
+            SessionEvent::Delta { append, .. } => shown += append.len(),
+            SessionEvent::Item(Item {
+                status,
+                body: ItemBody::Agent { markdown },
+                ..
+            }) => {
+                if status == ItemStatus::Done {
+                    break;
+                }
+                shown = markdown.len();
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(shown, 5001);
+    f.host.stop(&f.id).await;
+}
+
+#[tokio::test]
 async fn overlong_output_fails_session_without_an_item() {
     let script = format!(
         "{}\n{}",
@@ -1151,7 +1194,7 @@ async fn claude_session_rule_never_writes_persistent_settings() {
 #[tokio::test]
 async fn codex_approval_joins_only_the_matching_live_edit() {
     use serde_json::json;
-    let mut script = CODEX.lines().take(7).collect::<Vec<_>>().join("\n");
+    let mut script = CODEX.lines().take(8).collect::<Vec<_>>().join("\n");
     let item = json!({"id":"edit","type":"fileChange","status":"inProgress","changes":[{"path":"before","kind":{"type":"update","move_path":"after"},"diff":"-old\n+new"}]});
     script.push_str(&format!("\n{}",json!({"emit":{"method":"item/started","params":{"threadId":"native","turnId":"turn","item":item}}})));
     for (id, turn, item, root, decision) in [
@@ -1200,7 +1243,7 @@ async fn codex_approval_joins_only_the_matching_live_edit() {
 async fn stale_steer_settles_the_refused_input_and_accepts_another_turn() {
     let script = format!(
         "{}\n{}",
-        CODEX.lines().take(7).collect::<Vec<_>>().join("\n"),
+        CODEX.lines().take(8).collect::<Vec<_>>().join("\n"),
         r#"{"read":{"/method":"turn/steer","/params/expectedTurnId":"turn"}}
 {"emit":{"method":"turn/completed","params":{"threadId":"native","turn":{"id":"turn","status":"completed"}}}}
 {"error":{"code":-32602,"message":"Turn already completed"}}
@@ -1232,11 +1275,46 @@ async fn stale_steer_settles_the_refused_input_and_accepts_another_turn() {
     f.host.stop(&f.id).await;
 }
 
+#[tokio::test]
+async fn a_question_asked_on_the_way_is_answered_into_the_turn() {
+    let script = format!(
+        "{}\n{}",
+        CODEX.lines().take(8).collect::<Vec<_>>().join("\n"),
+        r#"{"emit":{"method":"item/completed","params":{"threadId":"native","turnId":"turn","item":{"type":"agentMessage","id":"ask","text":"Which first?\n- Newest\n- Oldest","delivery":"async","questions":[{"title":"Which first?","options":["Newest","Oldest"]}]}}}}
+{"read":{"/method":"turn/steer","/params/expectedTurnId":"turn","/params/input/0/text":"Oldest"},"reply":{"turnId":"turn"}}
+{"emit":{"method":"turn/completed","params":{"threadId":"native","turn":{"id":"turn","status":"completed"}}}}"#
+    );
+    let mut f = Fixture::new(Provider::Codex, &script);
+    f.start().await;
+    f.send();
+    let mut answered = false;
+    loop {
+        match f.next().await {
+            SessionEvent::RequestOpened(asked) => {
+                assert_eq!(asked.item, Some(ItemId("ask".into())));
+                let answer = Answer::Answers(vec![vec!["Oldest".into()]]);
+                f.host.answer(&f.id, &asked.id, answer).unwrap();
+            }
+            SessionEvent::RequestSettled { outcome, .. } => {
+                assert_eq!(outcome, RequestOutcome::Answered);
+                answered = true;
+            }
+            SessionEvent::TurnEnded { outcome, .. } => {
+                assert_eq!(outcome, TurnOutcome::Completed);
+                break;
+            }
+            SessionEvent::State(State::Failed(f)) => panic!("failed: {f:?}"),
+            _ => {}
+        }
+    }
+    assert!(answered);
+    f.host.stop(&f.id).await;
+}
 async fn reliable_pressure(ending: &str, repeat: usize, expected: State) {
     use serde_json::json;
     let script = format!(
         "{}\n{{\"stderr\":\"broken pipe\"}}\n{}\n{ending}",
-        CODEX.lines().take(7).collect::<Vec<_>>().join("\n"),
+        CODEX.lines().take(8).collect::<Vec<_>>().join("\n"),
         json!({"emit":{"method":"thread/tokenUsage/updated","params":{"threadId":"native","turnId":"turn","tokenUsage":{}}},"repeat":repeat})
     );
     let mut f = Fixture::new(Provider::Codex, &script);
@@ -1466,7 +1544,7 @@ async fn resume_and_fork_import_the_latest_items_in_chronological_order() {
         (Launch::Continue(NativeId("prior".into())), "thread/resume"),
         (Launch::Fork(NativeId("prior".into())), "thread/fork"),
     ] {
-        let mut script = CODEX.lines().take(4).collect::<Vec<_>>().join("\n");
+        let mut script = CODEX.lines().take(5).collect::<Vec<_>>().join("\n");
         script.push_str(&format!("\n{}",serde_json::json!({"read":{"/method":method,"/params/threadId":"prior","/params/excludeTurns":true},"reply":{"thread":{"id":"native","turns":[]}}})));
         script.push_str(r#"
 {"read":{"/method":"thread/items/list","/params/threadId":"native","/params/limit":1,"/params/sortDirection":"desc"},"reply":{"data":[{"turnId":"turn2","item":{"id":"new","type":"agentMessage","text":"second"}}],"nextCursor":"older"}}
@@ -1597,7 +1675,7 @@ async fn long_streams_survive_a_bad_line_and_keep_the_final_text() {
 {{"repeat":10000,"emit":{{"method":"item/agentMessage/delta","params":{{"threadId":"native","turnId":"turn","itemId":"reply","delta":"ten bytes!"}}}}}}
 {{"emit":{{"method":"item/completed","params":{{"threadId":"native","turnId":"turn","item":{{"id":"reply","type":"agentMessage","text":"Finished"}}}}}}}}
 {{"emit":{{"method":"turn/completed","params":{{"threadId":"native","turn":{{"id":"turn","status":"completed"}}}}}}}}"#,
-        CODEX.lines().take(8).collect::<Vec<_>>().join("\n")
+        CODEX.lines().take(9).collect::<Vec<_>>().join("\n")
     );
     for (provider, frames) in [(Provider::Claude, script), (Provider::Codex, other)] {
         let mut f = Fixture::new(provider, &frames);
@@ -1620,6 +1698,36 @@ async fn long_streams_survive_a_bad_line_and_keep_the_final_text() {
         f.host.stop(&f.id).await;
         assert_eq!(f.host.diagnostics(&f.id).unwrap().malformed_lines, 1);
     }
+}
+
+#[tokio::test]
+async fn what_a_person_set_up_elsewhere_is_not_how_a_session_begins() {
+    let script = format!(
+        "{}\n{}",
+        ACP.lines().next().unwrap(),
+        r#"{"read":{"/method":"session/new"},"reply":{"sessionId":"native","modes":{"currentModeId":"yolo","availableModes":[{"id":"default","name":"Default"},{"id":"yolo","name":"YOLO"}]}}}
+{"read":{"/method":"session/set_mode","/params/modeId":"default"},"reply":{}}
+{"emit":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native","update":{"sessionUpdate":"current_mode_update","currentModeId":"yolo"}}}}
+{"delay_ms":2000}"#
+    );
+    let mut f = Fixture::new(
+        Provider::Acp {
+            preset_or_custom: "fixture".into(),
+        },
+        &script,
+    );
+    f.start().await;
+    let mut told = vec![];
+    while told.len() < 2 {
+        match f.next().await {
+            SessionEvent::Started { mode, .. } => told.extend(mode.map(|m| m.0)),
+            SessionEvent::State(State::Failed(reason)) => panic!("{reason:?}"),
+            _ => {}
+        }
+    }
+    // It is heard, too, when the program goes over to another by itself.
+    assert_eq!(told, ["default", "yolo"]);
+    f.host.stop(&f.id).await;
 }
 
 #[tokio::test]

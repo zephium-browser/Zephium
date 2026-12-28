@@ -16,11 +16,22 @@ pub(super) fn development(partition: Partition) -> Option<&'static str> {
     local_origin(partition, &std::env::var("ZEPHIUM_MODEL_ORIGIN").ok()?)
 }
 
+pub(crate) fn local_service() -> Option<&'static str> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    local_address(&std::env::var("ZEPHIUM_MODEL_ORIGIN").ok()?)
+}
+
 fn local_origin(partition: Partition, address: &str) -> Option<&'static str> {
+    if !matches!(partition, Partition::Ephemeral(_)) {
+        return None;
+    }
+    local_address(address)
+}
+fn local_address(address: &str) -> Option<&'static str> {
     const LOCAL: &str = "http://127.0.0.1:8787";
-    (matches!(partition, Partition::Ephemeral(_))
-        && address.strip_suffix('/').unwrap_or(address) == LOCAL)
-        .then_some(LOCAL)
+    (address.strip_suffix('/').unwrap_or(address) == LOCAL).then_some(LOCAL)
 }
 
 impl Runs {

@@ -354,13 +354,46 @@ fn a_weather_box_named_only_for_itself_is_about_the_place_that_was_asked() {
 }
 
 async fn sheet_of(name: &str) -> Sheet {
+    sheet_for("the long shore", name).await
+}
+
+async fn sheet_for(query: &str, name: &str) -> Sheet {
+    sheet_from(query, fixtures(ROWS)[name].clone()).await
+}
+
+async fn sheet_from(query: &str, html: String) -> Sheet {
     let page = HiddenPage {
         engine: Google,
-        reader: &Snapshot(fixtures(ROWS)[name].clone()),
+        reader: &Snapshot(html),
     };
-    let request = Request::new("the long shore", Mode::Everything);
+    let request = Request::new(query, Mode::Everything);
     let search = page.search(request, Access::Private, |_| {});
     Sheet::new(&search.await.unwrap())
+}
+
+#[tokio::test]
+async fn films_lead_only_where_the_engine_put_one_among_its_first() {
+    let still = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==";
+    let film = |n: u8| {
+        format!(
+            "<article><h2><a href=\"https://video.example/{n}\" data-result-kind=\"video\" \
+             data-result-line=\"Video Place · Shore Films\" data-result-duration=\"2:24\" \
+             data-result-still=\"{still}\">The Long Shore, part {n}</a></h2></article>"
+        )
+    };
+    let page = |n: u8| {
+        format!(
+            "<article><h2><a href=\"https://words.example/{n}\">About the long shore, {n}</a></h2>\
+             <p>What there is to know about it.</p></article>"
+        )
+    };
+    let first = format!("<main>{}{}{}</main>", page(1), film(1), film(2));
+    let sheet = sheet_from("the long shore", first).await;
+    assert!(sheet.films_lead);
+    assert_eq!(sheet.clips.len(), 2);
+    assert!(sheet.clips.iter().all(|clip| clip.site == "Video Place"));
+    let later = format!("<main>{}{}{}{}</main>", page(1), page(2), film(1), film(2));
+    assert!(!sheet_from("the long shore", later).await.films_lead);
 }
 
 #[tokio::test]
@@ -501,6 +534,142 @@ fn a_shop_says_where_it_is_and_when_it_is_open() {
     assert_eq!(spot.address.as_deref(), Some("1 Pier Street, Harbour City"));
     assert_eq!(spot.phone.as_deref(), Some("+48 000 000 000"));
     assert!(spot.hours.is_some());
+}
+
+#[tokio::test]
+async fn words_in_another_language_are_the_answer() {
+    let read = answers(&fixtures(ROWS)["translation"]);
+    let [Answer::Translation(one)] = &read[..] else {
+        panic!("missing translation in {read:?}")
+    };
+    assert_eq!(one.said, "Ta sola!");
+    assert_eq!(one.asked.as_deref(), Some("see you tomorrow"));
+    assert_eq!(one.language.as_deref(), Some("Islandish"));
+    assert!(one.sound.is_none());
+    assert_eq!(one.others.len(), 2);
+    let sheet = sheet_for("translate see you tomorrow to islandish", "translation").await;
+    let said = sheet.said.unwrap();
+    assert_eq!(
+        (&*said.asked, &*said.said),
+        ("See you tomorrow", "Ta sola!")
+    );
+    assert_eq!(said.note, "Islandish · Also means until tomorrow");
+}
+
+#[tokio::test]
+async fn flights_name_their_days_and_marks_of_the_engine_alone() {
+    let read = answers(&fixtures(ROWS)["flights"]);
+    let [Answer::Flights(flights)] = &read[..] else {
+        panic!("missing flights in {read:?}")
+    };
+    let [gull, tern] = &flights.all[..] else {
+        panic!("{} flights", flights.all.len())
+    };
+    assert_eq!((&*gull.airline, &*gull.price), ("Gull Air", "$380"));
+    assert_eq!(gull.stops.as_deref(), Some("Non-stop"));
+    assert_eq!(gull.time.as_deref(), Some("4h 20m"));
+    assert!(gull.logo.is_some() && tern.logo.is_none());
+    let sheet = sheet_for("flights harbour island", "flights").await;
+    assert_eq!(sheet.led, 2);
+    let days = "There on January 9, 2027, back on January 16, 2027";
+    assert_eq!(sheet.about.as_deref(), Some(days));
+    assert_eq!(
+        sheet.pages[0].text.as_deref(),
+        Some("Non-stop, from 4h 20m")
+    );
+    // The airlines' own rows, where the engine has not filled in its own.
+    let sheet = sheet_for("flights harbour island", "airlines").await;
+    assert_eq!((sheet.led, sheet.about.as_deref()), (2, Some(days)));
+    let gull = &sheet.pages[0];
+    assert_eq!((&*gull.site, &*gull.title), ("gullair.example", "Gull Air"));
+    assert_eq!(gull.text.as_deref(), Some("Nonstop, from 4h 20m"));
+    let mark = "https://ssl.gstatic.com/flights/airline_logos/70px/dark/GU.png";
+    assert_eq!(gull.icon.as_ref().map(|icon| icon.as_str()), Some(mark));
+    assert!(sheet.pages[1].icon.is_none());
+    // One that lay in the page is seen on any ground: what was clear is white.
+    let drawn = |three: &str| format!("data:application/x-zephium-rgba32;base64,{three}");
+    let page = fixtures(ROWS)["airlines"].replace(
+        "https://ssl.gstatic.com/flights/airline_logos/70px/GU.png",
+        &drawn("AAAAAAAAAAAAAAAA"),
+    );
+    let read = answers(&page);
+    let [Answer::Flights(flights)] = &read[..] else {
+        panic!("missing flights in {read:?}")
+    };
+    let logo = flights.all[0].logo.as_ref().map(url::Url::as_str);
+    assert_eq!(logo, Some(&*drawn("////////////////")));
+    // Nobody but the engine is asked for them.
+    let away = fixtures(ROWS)["flights"].replace("www.google.com", "flights.example");
+    assert!(answers(&away).is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_to_other_words_says_so() {
+    let sheet = sheet_for("habour musuem", "mended").await;
+    assert_eq!(sheet.name, "Harbour Museum");
+    assert_eq!(sheet.note.as_deref(), Some("You typed “habour musuem”."));
+    let sheet = sheet_for("\"old harbour lamp\"", "loosened").await;
+    let close = "Nothing has exactly these words. This comes close.";
+    assert_eq!(sheet.note.as_deref(), Some(close));
+    assert!(!sheet.thing);
+    assert_eq!(sheet_for("harbour pizza", "places").await.note, None);
+}
+
+#[tokio::test]
+async fn places_near_by_stand_first_and_are_found_by_name_and_street() {
+    let read = answers(&fixtures(ROWS)["places"]);
+    let [Answer::Places(all)] = &read[..] else {
+        panic!("missing places in {read:?}")
+    };
+    // Without a rating and without hours it is no place.
+    let [pier, tide] = &all[..] else {
+        panic!("{} places", all.len())
+    };
+    assert_eq!(pier.rating.as_deref(), Some("4.6"));
+    assert_eq!(pier.raters.as_deref(), Some("1.3K"));
+    assert_eq!(pier.kind.as_deref(), Some("Pizza"));
+    assert_eq!(pier.costs.as_deref(), Some("$10–20"));
+    assert_eq!(pier.words, "Harbour Pizza 1 Pier Street");
+    assert!(tide.street.is_none() && tide.open.is_some());
+    let sheet = sheet_for("pizza near me", "places").await;
+    assert_eq!(sheet.led, 2);
+    assert_eq!(sheet.pages[0].rated().as_deref(), Some("4.6 (1.3K)"));
+    let about = "Pizza · $10–20 · 1 Pier Street, Harbour City";
+    assert_eq!(sheet.pages[0].text.as_deref(), Some(about));
+}
+
+#[tokio::test]
+async fn what_is_sold_has_a_price_and_was_nobodys_before() {
+    let read = answers(&fixtures(ROWS)["goods"]);
+    let [Answer::Wares(all)] = &read[..] else {
+        panic!("missing wares in {read:?}")
+    };
+    let told: Vec<_> = all.iter().map(|one| (&*one.name, &*one.price)).collect();
+    let coast = ("Coast 2 Headphones", "1.099 zł");
+    assert_eq!(told, [coast, ("Shore 3 Earbuds", "$199")]);
+    assert!(all[0].picture.is_some() && all[1].picture.is_none());
+    // Whoever asks what one thing costs is not shown another.
+    let pages = fixtures(ROWS);
+    let goods = pages["goods"].split_once("</main>").unwrap().1;
+    let html = format!("{}{goods}", pages["page"]);
+    let costs = sheet_from("coast 2 price", html.clone()).await;
+    let [ware] = &costs.wares[..] else {
+        panic!("{} wares", costs.wares.len())
+    };
+    assert_eq!(ware.ask.as_deref(), Some("Coast 2 Headphones"));
+    assert_eq!(ware.rated().as_deref(), Some("4,5 (4.9K)"));
+    let best = sheet_from("best headphones", html.clone()).await;
+    assert_eq!(best.wares.len(), 2);
+    // Nor something that is more than they want to pay.
+    for (most, left) in [
+        ("under 300", 1),
+        ("under $300", 1),
+        ("up to 300 zł", 0),
+        ("max 2000", 2),
+    ] {
+        let sheet = sheet_from(&format!("headphones {most}"), html.clone()).await;
+        assert_eq!(sheet.wares.len(), left, "{most}");
+    }
 }
 
 #[test]

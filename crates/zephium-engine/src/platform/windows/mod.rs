@@ -28,6 +28,8 @@ pub(crate) mod browsing_data;
 mod cdp;
 mod certificates;
 mod content_filter;
+mod escape;
+pub(crate) use escape::script as escape_script;
 mod find;
 mod leftover_processes;
 mod starting;
@@ -161,9 +163,9 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_FAILED, COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP,
-    COREWEBVIEW2_PDF_TOOLBAR_ITEMS_PRINT, COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE,
-    COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE_AS, COREWEBVIEW2_PROCESS_FAILED_KIND,
-    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PDF_TOOLBAR_ITEMS, COREWEBVIEW2_PDF_TOOLBAR_ITEMS_PRINT,
+    COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE, COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE_AS,
+    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
@@ -194,7 +196,7 @@ use windows::Win32::{
 };
 use windows_core::{IUnknown, Interface, HSTRING, PWSTR};
 use wry::WebViewExtWindows;
-use zephium_core::ports::engine::{EngineEvent, Shortcut};
+use zephium_core::ports::engine::{EngineEvent, Shortcut, PAGE_ESCAPE};
 
 const PAGE_URL_UTF16_LIMIT: usize = zephium_core::navigation::MAX_URL_BYTES;
 const PAGE_URL_UTF8_LIMIT: usize = zephium_core::navigation::MAX_URL_BYTES;
@@ -417,6 +419,16 @@ fn configure_with_credential_denied(
     unsafe {
         settings.SetAreHostObjectsAllowed(false)?;
         settings.SetIsWebMessageEnabled(false)?;
+        // Require an explicit false from both getters before the first navigation.
+        let mut host_objects_allowed = windows_core::BOOL::from(true);
+        let mut web_messages_enabled = windows_core::BOOL::from(true);
+        settings.AreHostObjectsAllowed(&mut host_objects_allowed)?;
+        settings.IsWebMessageEnabled(&mut web_messages_enabled)?;
+        if host_objects_allowed.as_bool() || web_messages_enabled.as_bool() {
+            return Err(windows_core::Error::from_hresult(
+                windows::Win32::Foundation::E_ACCESSDENIED,
+            ));
+        }
         // Password/form UI and suggestions are profile-persistent native
         // surfaces. A caller preference is insufficient: require Settings4,
         // disable both independent controls, and verify the runtime applied
@@ -440,11 +452,17 @@ fn configure_with_credential_denied(
         // Native modal dialogs are likewise disabled until browser chrome has
         // an origin-labelled, rate-limited dialog broker.
         settings.SetAreDefaultScriptDialogsEnabled(false)?;
-        settings7.SetHiddenPdfToolbarItems(
-            COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE
-                | COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE_AS
-                | COREWEBVIEW2_PDF_TOOLBAR_ITEMS_PRINT,
-        )?;
+        let required = COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE
+            | COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE_AS
+            | COREWEBVIEW2_PDF_TOOLBAR_ITEMS_PRINT;
+        settings7.SetHiddenPdfToolbarItems(required)?;
+        let mut hidden = COREWEBVIEW2_PDF_TOOLBAR_ITEMS::default();
+        settings7.HiddenPdfToolbarItems(&mut hidden)?;
+        if !hidden.contains(required) {
+            return Err(windows_core::Error::from_hresult(
+                windows::Win32::Foundation::E_ACCESSDENIED,
+            ));
+        }
     }
 
     // Wry's navigation callback covers top-level navigations. WebView2 has a
@@ -2508,6 +2526,25 @@ pub fn install_accelerators(
             });
             return Ok(());
         }
+        // The page has its turn with Escape; asked afterwards, it says whether
+        // it took it. A held key is one press.
+        if key == u32::from(VK_ESCAPE.0) && !ctrl && !shift && !alt {
+            let mut flags = 0;
+            unsafe { args.KeyEventLParam(&mut flags)? };
+            let core = controller
+                .as_ref()
+                .and_then(|controller| unsafe { controller.CoreWebView2() }.ok());
+            if let Some(core) = core.filter(|_| flags & (1 << 30) == 0) {
+                let (sink, item) = (sink.clone(), item());
+                escape::ask(&core, move || {
+                    sink(EngineEvent::ShortcutPressed {
+                        item,
+                        command: PAGE_ESCAPE.to_owned(),
+                        at,
+                    });
+                });
+            }
+        }
         forward_caption_key(controller.as_ref(), &args, key, (ctrl, shift, alt))
     }));
     let mut token = Default::default();
@@ -2724,12 +2761,21 @@ pub fn set_media_suspended(view: &wry::WebView, suspended: bool) {
     }
 }
 
-/// Permission UI belongs to the actual foreground browser window, rather
-/// than whichever logical tab was last selected while another app is active.
+/// A minimized window can still have WS_VISIBLE during a focus change.
 pub(crate) fn permission_window_is_foreground(hwnd: isize) -> bool {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    hwnd != 0 && unsafe { GetForegroundWindow() == HWND(hwnd as *mut std::ffi::c_void) }
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
+
+    if hwnd == 0 {
+        return false;
+    }
+    let window = HWND(hwnd as *mut std::ffi::c_void);
+    // SAFETY: Win32 validates the borrowed handle. These queries never activate the window.
+    unsafe {
+        GetForegroundWindow() == window
+            && IsWindowVisible(window).as_bool()
+            && !IsIconic(window).as_bool()
+    }
 }
 
 /// WebView2's native audio bit cannot be overridden by page JavaScript. API
@@ -3163,6 +3209,9 @@ pub(crate) mod tab_preview {
     pub(crate) struct ResultsCapture;
     impl ResultsCapture {
         pub(crate) fn cancel(&self) {}
+        pub(crate) fn is_open(&self) -> bool {
+            false
+        }
     }
     pub(crate) fn capture_results(
         _view: &wry::WebView,

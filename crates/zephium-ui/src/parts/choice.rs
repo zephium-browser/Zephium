@@ -4,13 +4,13 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, fill, App, Bounds, ContentMask, ElementId, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
-    TextAlign, TextRun, Toggled, Window,
+    ParentElement, Pixels, Point, RenderOnce, Role, SharedString, StatefulInteractiveElement,
+    Styled, TextAlign, TextRun, Toggled, Window,
 };
 
 use super::button::ground;
 use super::slide::{paint_slab, slide, Piece};
-use super::{held, Changed, Handler, Held, Pointer, Touch, Typed, Warm};
+use super::{flyout, held, Changed, Handler, Held, OpensAt, Pointer, Touch, Typed, Warm};
 use crate::material::{focus_ring, Edge, Lit};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{line, opacity, radius, size, space, text, ActiveLook, Depth, Near};
@@ -490,6 +490,7 @@ pub struct Chip {
     removable: bool,
     held: Held,
     press: Option<Handler>,
+    open: Option<OpensAt>,
 }
 
 held!(Chip);
@@ -507,7 +508,16 @@ impl Chip {
             removable: false,
             held: Held::default(),
             press: None,
+            open: None,
         }
+    }
+    /// What it opens at a point, on the way down, in place of a press.
+    pub fn on_open(
+        mut self,
+        open: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.open = Some(Rc::new(open));
+        self
     }
     pub fn sign(mut self, sign: Sign) -> Self {
         self.sign = Some(sign);
@@ -557,6 +567,10 @@ impl RenderOnce for Chip {
         let words = if self.on { ink.primary } else { ink.secondary };
         let words = warm.tone(words, ink.primary, ink.primary);
         let round = size::control_s() / 2.;
+        let from = self
+            .open
+            .as_ref()
+            .map(|_| flyout::opener(&self.id, window, cx));
         let lead = self.sign.is_some() || self.picture.is_some();
         let el = div()
             .id(self.id)
@@ -601,7 +615,10 @@ impl RenderOnce for Chip {
             .when(touch.shows_focus(window), |el| {
                 el.child(focus_ring(round, &look))
             });
-        touch.wire(el, self.press)
+        match (self.open, from) {
+            (Some(open), Some((spot, records))) => touch.opens(el.child(records), spot, open),
+            _ => touch.wire(el, self.press),
+        }
     }
 }
 

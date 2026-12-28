@@ -355,6 +355,8 @@ fn a_search_goes_on_once_the_engine_was_answered() -> anyhow::Result<()> {
                 assert!(s.answered_engine(page).is_none(), "{page}");
             }
             leave(s, Some(asked()), cx);
+            // It waits only on the page that was opened for it.
+            assert!(!s.waits_on(CardId::generate()));
             let answered = s.answered_engine(results).expect("it was answered");
             s.ask_again(&answered, cx);
             assert!(s.search.read(cx).is_shown());
@@ -538,13 +540,19 @@ fn the_view_settling_leaves_the_keyboard_to_who_is_typing() -> anyhow::Result<()
             s.field.focused(w, cx)
         })?;
         assert!(typing);
-        // Coming back from a page is what hands it to the canvas.
-        let typing = b.update(|s, w, cx| {
-            s.place = Place::Closing(CardId::generate());
-            s.arrived(None, w, cx);
-            s.field.focused(w, cx)
-        })?;
-        assert!(!typing);
+        // Coming back from a page is what hands it to the canvas, from a field
+        // that was put away as the page was left. One opened since keeps it.
+        for open in [true, false] {
+            let typing = b.update(|s, w, cx| {
+                if !open {
+                    s.field.close(w, cx);
+                }
+                s.place = Place::Closing(CardId::generate());
+                s.arrived(None, w, cx);
+                s.field.focused(w, cx)
+            })?;
+            assert_eq!(typing, open);
+        }
         Ok(())
     })
 }
@@ -691,6 +699,86 @@ fn each_of_two_pages_answers_its_own_question() -> anyhow::Result<()> {
     })
 }
 
+#[test]
+fn a_page_used_on_the_canvas_and_then_opened_leaves_on_the_first_escape() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.use_here(Some(first), w, cx);
+            s.open(first, w, cx);
+        })?;
+        draw(b)?;
+        b.update(|s, w, cx| {
+            assert_eq!(s.place, Place::Open(first));
+            s.command(Command::Escape, w, cx);
+            assert_ne!(s.place, Place::Open(first));
+        })
+    })
+}
+
+#[test]
+fn a_press_on_a_picture_reaches_the_page_only_while_it_looks_the_same() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        b.update(|s, w, cx| s.leave_card(false, w, cx))?;
+        b.settle(|_| true, |s| s.place == Place::Canvas)?;
+        let flat = |shade: u8| {
+            let flat = image::RgbaImage::from_pixel(336, 252, image::Rgba([shade; 4]));
+            Arc::new(media::render(flat))
+        };
+        // The page is placed on the canvas before anyone can press it.
+        draw(b)?;
+        b.settle(|_| true, |s| s.pages.borrow().stand_in(first).is_some())?;
+        b.update(|s, w, cx| {
+            let at = Point::new(0.5, 0.4);
+            let press = |s: &mut Shell, w: &mut Window, cx: &mut Context<Shell>| {
+                let seen = media::Snapshot::small(image::RgbaImage::from_pixel(
+                    336,
+                    252,
+                    image::Rgba([200; 4]),
+                ));
+                s.board
+                    .borrow_mut()
+                    .media
+                    .set_snapshot(first, seen, &[first], cx);
+                s.press_page(first, at, 0.75, w, cx);
+                assert_eq!(s.board.borrow().in_use, Some(first));
+            };
+            press(s, w, cx);
+            // It was read anew and shows something else there now.
+            s.page_pictured(first, &flat(90), cx);
+            assert!(s.pages.borrow().tapped.is_empty());
+            s.page_pictured(first, &flat(200), cx);
+            assert_eq!(s.pages.borrow().tapped, [(first, 0.5, 0.4)]);
+            // Once only.
+            s.page_pictured(first, &flat(200), cx);
+            assert_eq!(s.pages.borrow().tapped.len(), 1);
+            // Nor once the person has left the page.
+            press(s, w, cx);
+            s.command(Command::Escape, w, cx);
+            s.page_pictured(first, &flat(200), cx);
+            assert_eq!(s.pages.borrow().tapped.len(), 1);
+            press(s, w, cx);
+            s.canvas
+                .update(cx, |c, _| c.selection.select(canvas_id(first), false));
+        })?;
+        // A key the page in use leaves does not reach its card.
+        draw(b)?;
+        b.update(|s, w, cx| assert!(s.pages.borrow().has_keyboard(first, w, cx)))?;
+        b.cx.update_window(b.window, |_, w, cx| {
+            w.dispatch_keystroke(gpui::Keystroke::parse("backspace").unwrap(), cx)
+        })?;
+        // The store takes asks in turn: a third page comes after any removal.
+        b.update(|s, _, _| s.open_page("https://c.example/".into(), Origin::Field))?;
+        b.settle(
+            |_| true,
+            |s| s.cards().iter().any(|c| c.title.contains("c.example")),
+        )?;
+        assert_eq!(b.read(|s| s.cards().len()), 3);
+        Ok(())
+    })
+}
+
 fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
     b.update(|s, _, cx| {
         s.set_travel(Duration::ZERO, cx);
@@ -698,8 +786,44 @@ fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
             s.open_page(url.into(), Origin::Field);
         }
     })?;
-    b.settle(|_| true, |s| s.cards().len() == 2)?;
+    // The cards can arrive before page_saved opens the second page.
+    // Leaving it earlier lets that callback take the canvas back.
+    b.settle(
+        |_| true,
+        |s| s.cards().len() == 2 && s.waiting_edits.borrow().is_empty(),
+    )?;
     Ok(b.read(|s| (s.cards()[0].id, s.cards()[1].id)))
+}
+
+#[test]
+fn a_page_the_canvas_does_not_show_opens_and_closes_at_once() -> anyhow::Result<()> {
+    run(|b| {
+        let (read, _) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.leave_card(true, w, cx);
+            s.unlaid.insert(read);
+            s.focus_canvas(w, cx);
+            s.enter_card(read, w, cx);
+            // It must never wait for a way that leads nowhere.
+            assert_eq!(s.place, Place::Open(read));
+        })?;
+        draw(b)?;
+        b.update(|s, w, cx| {
+            // Nor leave the keyboard with the canvas, which isn't drawn now.
+            let canvas = s.canvas.read(cx).focus_handle(cx);
+            assert!(!canvas.contains_focused(w, cx));
+            s.leave_card(false, w, cx);
+            assert_eq!(s.place, Place::Canvas);
+            // Nor for one that went while it was on its way.
+            s.unlaid.remove(&read);
+            s.set_travel(zephium_ui::tokens::motion::open(), cx);
+            s.enter_card(read, w, cx);
+            assert_eq!(s.place, Place::Opening(read));
+            s.unlaid.insert(read);
+            s.open_without_way(w, cx);
+            assert_eq!(s.place, Place::Open(read));
+        })
+    })
 }
 
 #[test]
@@ -1147,6 +1271,107 @@ fn the_same_page_appears_on_the_first_frame_at_rest() -> anyhow::Result<()> {
     })
 }
 
+/// Whether the window's own shortcuts are heard, a few frames later.
+fn hears(b: &mut Bench) -> anyhow::Result<bool> {
+    for _ in 0..3 {
+        draw(b)?;
+    }
+    b.cx.update_window(b.window, |_, w, cx| {
+        w.is_action_available(&actions::FocusField, cx)
+    })
+}
+
+fn page_fails(s: &mut Shell, id: CardId, failed: bool, cx: &mut Context<Shell>) {
+    let pages = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).pages);
+    let page = Arc::make_mut(pages.cards.entry(id).or_default());
+    page.failed = failed;
+    cx.notify();
+}
+
+#[test]
+fn a_window_that_comes_back_hears_its_shortcuts() -> anyhow::Result<()> {
+    run(|b| {
+        pages(b)?;
+        b.update(|s, w, cx| s.go_back(w, cx))?;
+        b.cx.update_window(b.window, |_, w, cx| w.blur(cx))?;
+        assert!(hears(b)?);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_page_that_cannot_be_shown_leaves_the_keyboard_to_the_window() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, second) = pages(b)?;
+        let holds =
+            |b: &mut Bench, id| b.update(move |s, w, cx| s.pages.borrow().has_keyboard(id, w, cx));
+        // It fails before it was ever there, opened from the field.
+        b.update(|s, w, cx| {
+            page_fails(s, first, true, cx);
+            s.command(Command::Field, w, cx);
+            s.field.close(w, cx);
+            s.show_page(first, w, cx);
+        })?;
+        assert!(hears(b)?, "a page that never came");
+        // It is there after all.
+        b.update(|s, _, cx| page_fails(s, first, false, cx))?;
+        assert!(hears(b)?);
+        assert!(holds(b, first)?, "the page came and has no keyboard");
+        // One that was there and had the keyboard.
+        b.update(|s, w, cx| s.open(second, w, cx))?;
+        assert!(hears(b)?);
+        assert!(holds(b, second)?);
+        b.update(|s, _, cx| page_fails(s, second, true, cx))?;
+        assert!(hears(b)?, "a page that went");
+        Ok(())
+    })
+}
+
+#[test]
+fn a_page_that_fails_once_its_question_is_gone_leaves_no_shortcut_behind() -> anyhow::Result<()> {
+    use super::ask::Question;
+    run(|b| {
+        let (first, _) = pages(b)?;
+        b.update(|s, w, cx| s.open(first, w, cx))?;
+        assert!(hears(b)?);
+        b.update(|s, w, cx| {
+            let sign_in = Question::Credentials {
+                proxy: false,
+                insecure: false,
+                retry: false,
+            };
+            s.ask(first, 1, "a.example".into(), sign_in, w, cx)
+        })?;
+        assert!(hears(b)?);
+        // Refused. The page has the keyboard again as the sheet goes, and is
+        // known to have failed before anything more is drawn.
+        b.update(|s, _, cx| assert!(s.dismiss_question(cx)))?;
+        b.update(|s, _, cx| page_fails(s, first, true, cx))?;
+        assert!(hears(b)?, "on a page that had the keyboard a moment");
+        Ok(())
+    })
+}
+
+#[test]
+fn a_page_without_a_place_on_the_canvas_leaves_no_shortcut_behind() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        b.update(|s, w, cx| s.go_back(w, cx))?;
+        assert!(hears(b)?);
+        b.update(|s, w, cx| {
+            s.unlaid.insert(first);
+            assert!(s.canvas.read(cx).focus_handle(cx).is_focused(w));
+            page_fails(s, first, true, cx);
+            s.show_page(first, w, cx);
+        })?;
+        assert!(hears(b)?, "on a page that never came");
+        assert!(b.read(|s| s.place == Place::Open(first)));
+        b.update(|s, _, cx| page_fails(s, first, false, cx))?;
+        assert!(hears(b)?);
+        b.update(|s, w, cx| assert!(s.pages.borrow().has_keyboard(first, w, cx)))
+    })
+}
+
 #[test]
 fn two_new_pages_wait_for_the_divider_at_their_final_widths() -> anyhow::Result<()> {
     run(|b| {
@@ -1366,6 +1591,182 @@ fn the_sidebar_follows_the_host_and_never_promotes_a_search() -> anyhow::Result<
 }
 
 #[test]
+fn a_search_keeps_its_first_words_in_a_window_that_narrows() -> anyhow::Result<()> {
+    run(|b| {
+        let size = |b: &mut Bench, wide: f32, high: f32| {
+            b.update(|_, w, _| w.resize(gpui::size(gpui::px(wide), gpui::px(high))))?;
+            for _ in 0..80 {
+                draw(b)?;
+                b.cx.advance_clock(zephium_ui::motion::LOADER_FRAME);
+            }
+            anyhow::Ok(())
+        };
+        size(b, 1280., 820.)?;
+        b.update(|s, _, cx| {
+            s.place = Place::Canvas;
+            let mode = search::Mode::Everything;
+            let query = "kyoto".into();
+            s.begin_search(search::Search { query, mode }, cx);
+            let to = s.stands(rest::Asked::Search, cx).unwrap();
+            s.canvas.update(cx, |c, cx| c.set_camera(to, cx));
+        })?;
+        let stands = |b: &mut Bench| {
+            b.update(|s, _, cx| {
+                let (area, camera) = (s.area(), s.canvas.read(cx).camera());
+                let first = s.search.read(cx).first_view().unwrap();
+                let at = area.view.center() + (first.origin - camera.center).scaled(camera.zoom());
+                (at - area.free.origin, first.size.x - area.free.size.x)
+            })
+        };
+        let (before, _) = stands(b)?;
+        for (wide, high) in [(800., 640.), (1100., 760.), (740., 520.), (1280., 820.)] {
+            size(b, wide, high)?;
+            let (at, over) = stands(b)?;
+            assert!((at.x - before.x).abs() < 2. && (at.y - before.y).abs() < 2.);
+            assert!(over < 1., "{over} at {wide}");
+        }
+        Ok(())
+    })
+}
+
+/// An answer of a few paragraphs.
+fn an_answer(paragraphs: u16) -> answer::AnswerView {
+    use answer::{AnswerView, Block, Part};
+    let block = |id| Block {
+        id,
+        part: Part::Text {
+            title: format!("Route {id}").into(),
+            text: "The direct train saves twenty minutes each way.".into(),
+            sources: Vec::new(),
+            live: false,
+        },
+    };
+    AnswerView {
+        card: CardId::from(1u128),
+        asked: "Which route has the shortest travel time?".into(),
+        blocks: (1..=paragraphs).map(block).collect(),
+        sources: Vec::new(),
+        next: None,
+        said: None,
+        stands: None,
+        road: None,
+    }
+}
+
+/// What was asked last rests whole over the bar, until the person takes the
+/// view themselves.
+#[test]
+fn what_was_asked_last_rests_over_the_bar() -> anyhow::Result<()> {
+    fn rest(b: &mut Bench) -> anyhow::Result<()> {
+        for _ in 0..2 {
+            for _ in 0..40 {
+                draw(b)?;
+                b.cx.advance_clock(zephium_ui::motion::LOADER_FRAME);
+            }
+            // What is new in an answer is marked by the real clock.
+            std::thread::sleep(zephium_ui::tokens::motion::fresh());
+        }
+        for _ in 0..40 {
+            draw(b)?;
+            b.cx.advance_clock(zephium_ui::motion::LOADER_FRAME);
+        }
+        Ok(())
+    }
+    /// The room left over its first line and under its last one.
+    fn left(b: &mut Bench, of: rest::Asked) -> anyhow::Result<(f32, f32)> {
+        b.update(|s, _, cx| {
+            let rect = match of {
+                rest::Asked::Search => s.search.read(cx).first_view(),
+                rest::Asked::Answer => s.answer_bounds(cx),
+            };
+            let (area, camera) = (s.area(), s.canvas.read(cx).camera());
+            let seen = camera.project(rect.unwrap(), area.view);
+            let free = area.free;
+            (seen.origin.y - free.origin.y, free.end().y - seen.end().y)
+        })
+    }
+    let pages: Vec<(String, String)> = (0..9)
+        .map(|i| (format!("{i}.example/a"), format!("Descale it in {i} steps")))
+        .collect();
+    let rows: Vec<(&str, &str)> = pages.iter().map(|(a, b)| (&a[..], &b[..])).collect();
+    for (wide, high) in [(1280., 820.), (800., 700.)] {
+        run(|b| {
+            let subject = search::tests::found("descale a kettle", &rows)?;
+            b.update(|s, w, _| {
+                s.place = Place::Canvas;
+                w.resize(gpui::size(gpui::px(wide), gpui::px(high)));
+            })?;
+            rest(b)?;
+            let fill = |b: &mut Bench| {
+                b.update(|s, _, cx| {
+                    s.search.update(cx, |l, cx| {
+                        l.fill(None, subject.clone(), cx);
+                        l.finish(None, cx);
+                    });
+                })
+            };
+            b.update(|s, _, cx| {
+                let query = "descale a kettle".into();
+                let mode = search::Mode::Everything;
+                s.begin_search(search::Search { query, mode }, cx);
+            })?;
+            fill(b)?;
+            rest(b)?;
+            let (over, under) = left(b, rest::Asked::Search)?;
+            assert!(over >= 0. && under >= -0.5, "search {wide}: {over} {under}");
+
+            // The answer grows after the view went to it.
+            b.update(|s, _, cx| {
+                s.show_answer(Some(an_answer(1)), cx);
+                s.face_answer(cx);
+            })?;
+            rest(b)?;
+            b.update(|s, _, cx| s.show_answer(Some(an_answer(5)), cx))?;
+            rest(b)?;
+            let (over, under) = left(b, rest::Asked::Answer)?;
+            assert!(over >= 0. && under >= -0.5, "answer {wide}: {over} {under}");
+
+            // What they say to one that is too long stands at its end.
+            b.update(|s, _, cx| {
+                let said = Some("And by night?".into());
+                s.show_answer(
+                    Some(answer::AnswerView {
+                        said,
+                        ..an_answer(14)
+                    }),
+                    cx,
+                );
+                s.face_answer(cx);
+            })?;
+            rest(b)?;
+            let (over, under) = left(b, rest::Asked::Answer)?;
+            assert!(
+                over < 0. && under.abs() < 0.5,
+                "reply {wide}: {over} {under}"
+            );
+
+            // Once the person has moved the view it is theirs.
+            let mine = b.update(|s, _, cx| {
+                s.canvas.update(cx, |c, cx| {
+                    let mut camera = c.camera();
+                    camera.pan(Point::new(0., 60.));
+                    c.touch();
+                    c.set_camera(camera, cx);
+                    camera
+                })
+            })?;
+            b.update(|s, _, cx| s.show_answer(Some(an_answer(3)), cx))?;
+            fill(b)?;
+            rest(b)?;
+            let now = b.update(|s, _, cx| s.canvas.read(cx).camera())?;
+            assert_eq!(now, mine);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
 fn one_app_returns_in_its_space_without_a_canvas_placement() -> anyhow::Result<()> {
     use anyhow::Context as _;
     use zephium_ui::parts::sidebar::{Carry, Target};
@@ -1488,7 +1889,9 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                     card: page,
                     asked: "What’s included?".into(),
                     next: None,
+                    said: None,
                     stands: None,
+                    road: None,
                     sources: vec![answer::Source {
                         card: Some(page),
                         title: "Camera".into(),
@@ -1510,12 +1913,14 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                     }],
                 };
                 s.pretend_talk(Default::default(), Some((view, "Body only".into())), w, cx);
+                assert!(s.aside_out());
+                s.tools.aside.jump(true);
                 s.front.talk.as_ref().unwrap().citation.set(None);
                 cx.notify();
             })?;
             // Where the talk comes to rest, not on its way in.
             for _ in 0..40 {
-                b.cx.advance_clock(std::time::Duration::from_millis(16));
+                b.cx.advance_clock(std::time::Duration::from_secs_f64(1. / 60.));
                 b.cx.run_until_parked();
                 draw(b)?;
             }
@@ -1523,8 +1928,8 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                 let t = s.front.talk.as_ref().unwrap();
                 let at = t.citation.get().unwrap();
                 // The talk stands beside the page, never over it.
-                let card = gpui::px(s.size.0) - size::agent() - size::rim()..gpui::px(s.size.0);
-                assert!(card.contains(&at.x) && !s.well().contains(&at));
+                let card = s.aside_at(gpui::size(s.size.0.into(), s.size.1.into()));
+                assert!(card.contains(&at) && !s.well().contains(&at));
                 assert!(at.y < t.keep.get().unwrap().y);
                 at
             }))
@@ -1668,6 +2073,49 @@ fn sidebar_swipe_cost() -> anyhow::Result<()> {
 }
 
 #[test]
+fn the_keys_choose_an_offer_wherever_the_pointer_rests() -> anyhow::Result<()> {
+    run(|b| {
+        let first = b.read(|s| s.workspace());
+        b.update(Shell::create_workspace)?;
+        b.settle(|_| true, |s| s.workspace() != first)?;
+        b.update(|s, w, cx| {
+            s.escape(w, cx);
+            s.focus_canvas(w, cx);
+        })?;
+        draw(b)?;
+        let point = |b: &mut Bench, at| {
+            let event = gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: at,
+                ..Default::default()
+            });
+            b.cx.update_window(b.window, |_, w, cx| {
+                w.dispatch_event(event, cx);
+            })?;
+            draw(b)
+        };
+        let well = b.update(|s, _, _| s.area().view)?;
+        // On the last of the papers at the edge, and then beside it.
+        let at = gpui::point(
+            gpui::px(well.origin.x + well.size.x * 0.8),
+            gpui::px(well.end().y) - zephium_ui::tokens::space::s12(),
+        );
+        point(b, at)?;
+        point(
+            b,
+            at - gpui::point(gpui::px(0.), gpui::px(well.size.y / 2.)),
+        )?;
+        assert_eq!(b.read(|s| s.field.tile), None);
+        for next in 0..3 {
+            let key = gpui::Keystroke::parse("down")?;
+            b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+            point(b, at)?;
+            assert_eq!(b.read(|s| s.field.tile), Some(next));
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn dragging_a_row_can_be_cancelled_or_undone() -> anyhow::Result<()> {
     use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
     run(|b| {
@@ -1739,6 +2187,69 @@ fn dragging_a_row_can_be_cancelled_or_undone() -> anyhow::Result<()> {
         )?;
         b.update(|s, w, cx| s.undo(w, cx))?;
         b.settle(|_| true, |s| s.store.state.canvas.outline.as_ref() == order)
+    })
+}
+
+/// Somebody who opens a workspace to ask something types before it is there.
+#[test]
+fn words_typed_right_after_a_new_workspace_all_arrive() -> anyhow::Result<()> {
+    run(|b| {
+        notes(b, 1)?;
+        b.settle(|_| true, |s| s.notes.len() == 1 && s.focus_note.is_none())?;
+        b.update(|s, w, cx| s.focus_canvas(w, cx))?;
+        let words = "how do tides work";
+        for (at, c) in words.chars().enumerate() {
+            if at == 0 {
+                b.update(|s, w, cx| s.create_workspace(w, cx))?;
+            }
+            let key = gpui::Keystroke {
+                key: if c == ' ' {
+                    "space".into()
+                } else {
+                    c.to_string()
+                },
+                key_char: Some(c.to_string()),
+                ..Default::default()
+            };
+            b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+            // Some of them before it is there, the others after.
+            if at > 8 {
+                b.settle(|_| true, |s| s.cards().is_empty())?;
+            }
+            draw(b)?;
+        }
+        b.settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+        b.update(|s, _, cx| {
+            assert_eq!(s.field.text(cx), words);
+            assert!(s.field.open && s.cards().is_empty());
+        })
+    })
+}
+
+#[test]
+fn a_note_keeps_up_with_what_is_written_and_undo_leaves_its_height() -> anyhow::Result<()> {
+    run(|b| {
+        let id = notes(b, 1)?[0].0;
+        b.settle(|_| true, |s| s.notes.len() == 1 && s.focus_note.is_none())?;
+        let height = |b: &mut Bench| b.read(|s| s.card(id).unwrap().bounds.height);
+        let before = height(b);
+        for _ in 0..12 {
+            b.update(|s, w, cx| {
+                let note = s.notes[&id].0.clone();
+                note.update(cx, |n, cx| n.write("One more line\n".into(), w, cx));
+            })?;
+            for _ in 0..3 {
+                b.cx.advance_clock(zephium_ui::motion::FADE);
+                draw(b)?;
+            }
+        }
+        b.settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+        let grown = height(b);
+        assert!(grown > before, "{before} {grown}");
+        // It is where the store has it, too, and no step of its own.
+        b.settle(|_| true, |s| s.store.placing.is_empty())?;
+        assert_eq!(height(b), grown);
+        Ok(())
     })
 }
 
@@ -1845,7 +2356,9 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
                 entered: false,
             }],
             next: None,
+            said: None,
             stands: None,
+            road: None,
         };
         b.update(|s, w, cx| {
             s.set_travel(Duration::ZERO, cx);
@@ -1864,6 +2377,7 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
             assert!(s.has_tools(cx));
         })?;
         let before_shell = bench::SHELL.get();
+        let before_answer = bench::ANSWER.get();
         let before_counts = (bench::SIDE.get(), bench::FIELD.get());
         let steps = 8u32;
         for i in 1..=steps {
@@ -1874,9 +2388,184 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
                 });
             })?;
             draw(b)?;
+            // Each camera step draws the answer once without rebuilding the shell.
+            assert_eq!(bench::ANSWER.get() - before_answer, i);
         }
-        assert_eq!(bench::SHELL.get() - before_shell, steps);
+        assert_eq!(bench::SHELL.get(), before_shell);
         assert_eq!((bench::SIDE.get(), bench::FIELD.get()), before_counts);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_finished_answer_is_seen_at_its_size_or_waits_behind_a_quiet_sign() -> anyhow::Result<()> {
+    run(|b| {
+        use answer::{AnswerView, Block, Now, Part, RunView};
+        let doc = |lines: usize| AnswerView {
+            card: CardId::from(1u128),
+            asked: "Which of them?".into(),
+            blocks: (1..=lines as u16)
+                .map(|id| Block {
+                    id,
+                    part: Part::Text {
+                        title: format!("Part {id}").into(),
+                        text: "One line that says something.".into(),
+                        sources: vec![],
+                        live: false,
+                    },
+                })
+                .collect(),
+            sources: vec![],
+            next: None,
+            said: None,
+            stands: None,
+            road: None,
+        };
+        let at = |now: Now| {
+            Some(RunView {
+                id: 7,
+                asked: "Which of them?".into(),
+                now,
+                pages: vec![],
+            })
+        };
+        let camera = |b: &mut Bench| b.update(|s, _, cx| s.canvas.read(cx).camera());
+        let settle = |b: &mut Bench| -> anyhow::Result<()> {
+            for _ in 0..4 {
+                b.cx.advance_clock(zephium_ui::motion::FADE);
+                draw(b)?;
+            }
+            Ok(())
+        };
+        b.update(|s, _, cx| s.set_travel(Duration::ZERO, cx))?;
+        // However high it is: a little more than the canvas, or far more.
+        for lines in [2, 6, 7, 8, 9, 10, 24] {
+            b.update(|s, w, cx| {
+                s.set_run(at(Now::Working("Reading".into())), w, cx);
+                s.show_answer(Some(doc(lines)), cx);
+            })?;
+            settle(b)?;
+            b.update(|s, _, cx| s.face_answer(cx))?;
+            settle(b)?;
+            // Smaller only where all of it is seen for that.
+            let (now, at, free) = b.update(|s, _, cx| {
+                let (now, area) = (s.canvas.read(cx).camera(), s.area());
+                let at = s.answer_bounds(cx).unwrap();
+                (now.zoom(), now.project(at, area.view), area.free)
+            })?;
+            let whole = at.origin.y >= free.origin.y - 1. && at.end().y <= free.end().y + 1.;
+            assert!(
+                now > 0.99 || whole && now >= rest::LEAST,
+                "{lines} parts at {now}: {at:?} in {free:?}"
+            );
+            assert!(b.update(|s, _, cx| s.answer_in_sight(cx))?, "{lines} parts");
+            b.update(|s, w, cx| {
+                s.set_run(None, w, cx);
+                s.show_answer(None, cx);
+            })?;
+        }
+        // They looked somewhere else while it was at work, and stay there.
+        let away = Camera::new(Point::new(9000., 9000.), 1.);
+        b.update(|s, w, cx| {
+            s.set_run(at(Now::Working("Reading".into())), w, cx);
+            s.show_answer(Some(doc(4)), cx);
+            s.canvas.update(cx, |c, cx| {
+                c.touch();
+                c.set_camera(away, cx);
+            });
+        })?;
+        settle(b)?;
+        b.update(|s, w, cx| s.set_run(at(Now::Done("Part 1".into())), w, cx))?;
+        settle(b)?;
+        assert_eq!(camera(b)?, away);
+        // The bar says what was found until they have seen it.
+        let sign = |s: &mut Shell| {
+            assert!(matches!(
+                s.run_line(),
+                Some(status::RunLine::Done { id: 7, .. })
+            ));
+            s.island.had.is_none()
+        };
+        assert!(b.update(|s, _, _| sign(s))?);
+        b.update(|s, _, cx| s.face_answer(cx))?;
+        settle(b)?;
+        assert!(b.update(|s, _, cx| s.answer_in_sight(cx))?);
+        assert!(!b.update(|s, _, _| sign(s))?);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_question_that_stands_there_again_is_seen_whole() -> anyhow::Result<()> {
+    run(|b| {
+        use answer::{AnswerView, Block, Part, QuestionCard};
+        let asked = QuestionCard {
+            hits: vec![],
+            early: None,
+            leans: None,
+            asks: None,
+            threads: vec![],
+            pages: vec![],
+            shows: None,
+            at: Point::new(0., 0.),
+            words: "Which of these two should I take for long walks with a heavy bag?".into(),
+            plan: vec![],
+            done: false,
+        };
+        let begun = AnswerView {
+            card: CardId::from(1u128),
+            asked: asked.words.clone(),
+            blocks: vec![Block {
+                id: 1,
+                part: Part::Text {
+                    title: "".into(),
+                    text: "Let me see what others say.".into(),
+                    sources: vec![],
+                    live: false,
+                },
+            }],
+            sources: vec![],
+            next: None,
+            said: None,
+            stands: None,
+            road: None,
+        };
+        let settle = |b: &mut Bench| -> anyhow::Result<Camera> {
+            for _ in 0..4 {
+                b.cx.advance_clock(zephium_ui::motion::FADE);
+                draw(b)?;
+            }
+            b.update(|s, _, cx| s.canvas.read(cx).camera())
+        };
+        b.update(|s, _, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            let at = asked.at;
+            (s.answer_layer).update(cx, |l, cx| l.set_question(Some(asked), cx));
+            s.face_question(at, cx);
+        })?;
+        let first = settle(b)?;
+        let begin = |b: &mut Bench| {
+            let view = begun.clone();
+            b.update(|s, _, cx| {
+                s.show_answer(Some(view), cx);
+                s.face_answer(cx);
+            })
+        };
+        begin(b)?;
+        assert_ne!(settle(b)?.center.x, first.center.x);
+        b.update(|s, _, cx| s.take_back_answer(cx))?;
+        assert_eq!(settle(b)?, first);
+        // Where they moved it themselves it stays.
+        begin(b)?;
+        let away = Camera::new(Point::new(9000., 9000.), 1.);
+        b.update(|s, _, cx| {
+            s.canvas.update(cx, |c, cx| {
+                c.touch();
+                c.set_camera(away, cx);
+            });
+            s.take_back_answer(cx);
+        })?;
+        assert_eq!(settle(b)?, away);
         Ok(())
     })
 }
@@ -2009,7 +2698,7 @@ fn edge_drops_keep_four_disjoint_live_pages_and_close_only_the_focused_one() -> 
 fn closing_the_switcher_selection_keeps_the_front_and_reopens_the_same_page() -> anyhow::Result<()>
 {
     fn press(b: &mut Bench, key: &'static str) -> anyhow::Result<()> {
-        let key = gpui::Keystroke::parse(key)?;
+        let key = gpui::Keystroke::parse(key).map_err(|e| anyhow::anyhow!("{e}"))?;
         b.cx.update_window(b.window, |_, w, cx| {
             w.draw(cx).clear(cx);
             w.dispatch_keystroke(key, cx)
@@ -2184,5 +2873,205 @@ fn a_save_settles_without_drawing() -> anyhow::Result<()> {
             );
             std::thread::sleep(zephium_ui::motion::LOADER_FRAME);
         }
+    })
+}
+
+#[test]
+fn escape_closes_what_opened_last() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        let open = |b: &mut Bench| {
+            b.update(|s, _, _| {
+                let place = s.places.open.is_some();
+                (s.downloads_place.open, place, s.front.find.is_some())
+            })
+        };
+        let escape = |b: &mut Bench| {
+            b.update(|s, w, cx| s.command(Command::Escape, w, cx))?;
+            draw(b)
+        };
+        // Over a page, the list of downloads goes before the page does.
+        b.update(|s, w, cx| s.open(first, w, cx))?;
+        draw(b)?;
+        b.update(|s, w, cx| s.find_words(w, cx))?;
+        draw(b)?;
+        b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
+        draw(b)?;
+        assert_eq!(open(b)?, (true, false, true));
+        escape(b)?;
+        assert_eq!(open(b)?, (false, false, true));
+        escape(b)?;
+        assert_eq!(open(b)?, (false, false, false));
+        assert!(b.update(|s, _, _| s.place == Place::Open(first))?);
+        // The other way round the line for finding words goes first.
+        b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
+        draw(b)?;
+        b.update(|s, w, cx| s.find_words(w, cx))?;
+        draw(b)?;
+        escape(b)?;
+        assert_eq!(open(b)?, (true, false, false));
+        // Somewhere else the list is gone, and what came last closes.
+        b.update(|s, _, cx| s.show_panel(Some(places::Panel::History), cx))?;
+        draw(b)?;
+        assert_eq!(open(b)?, (false, true, false));
+        escape(b)?;
+        assert_eq!(open(b)?, (false, false, false));
+        assert!(b.update(|s, _, _| s.place == Place::Open(first))?);
+        // A coding agent that is begun on the canvas is left the same way.
+        escape(b)?;
+        b.settle(|_| true, |s| s.place == Place::Canvas)?;
+        let provider = zephium_host::cards::outside::protocol::Provider::Codex;
+        b.update(|s, w, cx| s.begin_session(provider, w, cx))?;
+        draw(b)?;
+        b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
+        draw(b)?;
+        escape(b)?;
+        assert_eq!(open(b)?, (false, false, false));
+        assert!(b.read(|s| s.working.new.is_some()));
+        escape(b)?;
+        assert!(b.read(|s| s.working.new.is_none()));
+        Ok(())
+    })
+}
+
+#[test]
+fn a_page_that_comes_back_shows_what_was_seen_of_it() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, second) = pages(b)?;
+        let flat = image::RgbaImage::from_pixel(960, 700, [180, 60, 40, 255].into());
+        // A heading across its top.
+        let mut seen = flat.clone();
+        for (x, y) in (60..600).flat_map(|x| (60..110).map(move |y| (x, y))) {
+            seen.put_pixel(x, y, [250, 250, 250, 255].into());
+        }
+        let mut keep = |id, picture: image::RgbaImage| {
+            let keep = b.read(|s| {
+                let url = s.store.address(id).unwrap().to_owned();
+                s.store.link.keep_page_picture(url, || Some(picture))
+            });
+            assert!(tokio::runtime::Handle::current().block_on(keep));
+        };
+        keep(first, seen);
+        // As after a start: neither has drawn itself yet.
+        b.update(|s, w, cx| {
+            for id in [first, second] {
+                s.board.borrow_mut().media.forget(id, cx);
+                s.reads.remove(&id);
+                s.read_card(id, w, cx);
+            }
+        })?;
+        b.settle(|_| true, |s| s.reads.is_empty())?;
+        let mut has = |id| b.read(|s| s.board.borrow().media.picture(id).is_some());
+        assert!(has(first) && !has(second));
+        // One kept of a page that had drawn nothing is not shown.
+        let keep = b.read(|s| {
+            let url = s.store.address(second).unwrap().to_owned();
+            s.store.link.keep_page_picture(url, || Some(flat))
+        });
+        assert!(tokio::runtime::Handle::current().block_on(keep));
+        b.update(|s, w, cx| s.read_card(second, w, cx))?;
+        b.settle(|_| true, |s| s.reads.is_empty())?;
+        let shown = b.read(|s| s.board.borrow().media.picture(second).is_some());
+        assert!(!shown);
+        Ok(())
+    })
+}
+
+#[test]
+fn every_page_has_its_row_in_an_order_that_stays() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, _, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            for n in 0..12 {
+                s.open_page(format!("https://{n}.example/"), Origin::Field);
+            }
+        })?;
+        b.settle(|_| true, |s| s.cards().len() == 12)?;
+        let ids: Vec<_> = b.read(|s| s.cards().iter().map(|c| c.id).collect());
+        let rows = |b: &mut Bench| {
+            b.update(|s, w, cx| {
+                let model = s.sidebar_model(w, cx);
+                let inside = model.rows.into_iter().flat_map(|r| r.inside);
+                inside.map(|r| r.key).collect::<Vec<_>>()
+            })
+        };
+        let order: Vec<_> = ids.iter().map(|id| side::card_key(*id)).collect();
+        assert_eq!(rows(b)?, order);
+        b.update(|s, w, cx| s.open(ids[9], w, cx))?;
+        draw(b)?;
+        assert_eq!(rows(b)?, order);
+        // What was put away has no row, and the others stay where they are.
+        b.update(|s, _, _| s.working.away.insert(ids[3]))?;
+        let left: Vec<_> = order.iter().copied().filter(|k| *k != order[3]).collect();
+        assert_eq!(rows(b)?, left);
+        Ok(())
+    })
+}
+
+/// One step has the canvas to itself: Space goes on, a press anywhere too, and
+/// Escape leads back. The screen is on for just as long.
+#[test]
+fn one_step_is_read_with_full_hands() -> anyhow::Result<()> {
+    fn key(b: &mut Bench, key: &'static str) -> anyhow::Result<()> {
+        let key = gpui::Keystroke::parse(key)?;
+        b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+        draw(b)
+    }
+    run(|b| {
+        let rows = [
+            ("one.example/a", "How to descale a kettle"),
+            ("two.example/b", "A kettle and what it costs"),
+        ];
+        let subject = search::tests::found("how to descale a kettle", &rows)?;
+        b.update(|s, _, cx| {
+            s.place = Place::Canvas;
+            s.dock.jump(1.);
+            let query = "how to descale a kettle".into();
+            let mode = search::Mode::Everything;
+            s.begin_search(search::Search { query, mode }, cx);
+            s.search.update(cx, |l, cx| {
+                l.fill(None, subject, cx);
+                l.finish(None, cx);
+                l.ask_steps(cx);
+                l.learned(Some(search::tests::a_guide(1)), cx);
+            });
+        })?;
+        draw(b)?;
+        let at = |b: &mut Bench| b.update(|s, _, cx| s.search.read(cx).alone_at());
+        assert!(b.update(|s, _, cx| s.has_tools(cx) && !s.is_lit())?);
+        b.update(|s, _, cx| s.search.update(cx, |l, cx| l.look_alone(None, cx)))?;
+        draw(b)?;
+        assert!(b.update(|s, _, cx| !s.has_tools(cx) && s.is_lit())?);
+        key(b, "space")?;
+        key(b, "right")?;
+        key(b, "k")?;
+        assert_eq!(at(b)?, Some(2));
+        key(b, "left")?;
+        assert_eq!(at(b)?, Some(1));
+        let press = gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: b.read(|s| s.well().center()),
+            modifiers: Default::default(),
+            click_count: 1,
+            first_mouse: false,
+        };
+        b.cx.update_window(b.window, |_, w, cx| {
+            w.dispatch_event(gpui::PlatformInput::MouseDown(press), cx);
+        })?;
+        draw(b)?;
+        assert_eq!(at(b)?, Some(2));
+        // Nobody has gone on for hours.
+        b.cx.advance_clock(Duration::from_secs(2 * 60 * 60));
+        draw(b)?;
+        assert!(!b.update(|s, _, _| s.is_lit())?);
+        key(b, "space")?;
+        assert!(b.update(|s, _, _| s.is_lit())?);
+        key(b, "escape")?;
+        assert_eq!(at(b)?, None);
+        assert!(b.update(|s, _, cx| s.search.read(cx).has_steps() && !s.is_lit())?);
+        b.update(|s, w, cx| s.escape(w, cx))?;
+        draw(b)?;
+        assert!(!b.update(|s, _, cx| s.search.read(cx).has_steps())?);
+        Ok(())
     })
 }

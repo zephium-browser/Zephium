@@ -5,7 +5,7 @@ use crate::{
     history::{History, HistoryBudget},
     locate::{self, Located},
     protocol::*,
-    *,
+    setup, *,
 };
 use serde_json::json;
 use std::{
@@ -306,6 +306,7 @@ impl Runtime {
             first_attachments: leases,
             auto_refused: self.auto_refused.clone(),
             pending: Default::default(),
+            behind: Default::default(),
             finish: None,
             entry: e,
             events: self.events.clone(),
@@ -506,7 +507,12 @@ fn submit(e: &Entry, cmd: Intent) -> Result<(), SessionRefusal> {
     })
 }
 fn valid_spec(spec: &StartSpec) -> bool {
-    process::local(&spec.folder)
+    matches!(
+        (&spec.place, &spec.copy_of),
+        (crate::Place::Folder, None) | (crate::Place::OwnCopy, Some(_))
+    ) && spec.copy_of.as_ref().is_none_or(|p| {
+        process::local(p) && !spec.folder.starts_with(p) && !p.starts_with(&spec.folder)
+    }) && process::local(&spec.folder)
         && spec.folder.is_dir()
         && spec.folder.parent().is_some()
         && spec
@@ -641,6 +647,8 @@ struct SessionEnv {
     custom: Option<Located>,
     auto_refused: RejectedAutoMode,
     pending: Mutex<Option<HostEvent>>,
+    /// The item some new words of which were not sent on.
+    behind: Mutex<Option<ItemId>>,
     entry: Arc<Entry>,
     events: Arc<Delivery>,
     finish: Option<watch::Sender<bool>>,
@@ -670,7 +678,8 @@ impl SessionEnv {
             self.log.state(state);
         }
         let id = self.entry.id.clone();
-        if matches!(event, SessionEvent::Delta { .. }) {
+        if let SessionEvent::Delta { item, .. } = &event {
+            let item = item.clone();
             if self.events.staged.capacity() == bounds::EVENTS
                 && self.events.output.capacity() > 1
                 && self.events.output.max_capacity() - self.events.output.capacity()
@@ -678,9 +687,23 @@ impl SessionEnv {
                 && (Arc::strong_count(&self.entry.observers) > 1
                     || self.focus.lock().expect("focus").as_ref() == Some(&id))
             {
+                // What was dropped before is made up for by the item as it is now.
+                let behind = self.behind.lock().expect("behind").take();
+                let whole = behind.filter(|b| *b == item).and_then(|b| {
+                    let view = self.entry.view.lock().expect("view");
+                    view.history.live(&b).map(SessionEvent::Item)
+                });
+                let event = whole.unwrap_or(event);
                 // Use the same FIFO as the item so a delta cannot overtake its start.
-                let _ = self.events.stage(HostEvent::Session { id, event });
+                if self
+                    .events
+                    .stage(HostEvent::Session { id, event })
+                    .is_none()
+                {
+                    return Ok(());
+                }
             }
+            *self.behind.lock().expect("behind") = Some(item);
             return Ok(());
         }
         let event = HostEvent::Session { id, event };
@@ -712,6 +735,9 @@ impl SessionEnv {
         Ok(())
     }
     async fn apply(&self, d: &mut Driver, batch: Vec<SessionEvent>) -> Result<(), Failure> {
+        if let Some(line) = d.brings.take() {
+            self.log.write(format_args!("{line}"));
+        }
         for mut event in batch {
             let mut state = None;
             let mut failure = None;
@@ -848,20 +874,38 @@ async fn initialize(
     env.emit(SessionEvent::State(State::Starting(Phase::Launching)))
         .await?;
     let open = async |fallback: bool, native: &NativeId| {
+        let mut places = vec![];
         let args = match spec.provider {
-            Provider::Codex => codex::args(spec)?,
-            Provider::Claude => claude::args(spec, native, fallback)?,
+            Provider::Codex => {
+                places = setup::own_temp(spec)?;
+                let mut args = vec![];
+                #[cfg(target_os = "macos")]
+                {
+                    let folder = spec.folder.clone();
+                    let kept = tokio::task::spawn_blocking(move || crate::reads::kept(&folder));
+                    let kept = kept.await.map_err(|_| Failure::Storage)?;
+                    args.extend(crate::reads::boxes(spec, &kept)?);
+                }
+                args.extend(codex::args(spec)?);
+                args
+            }
+            Provider::Claude => {
+                let mut args = claude::args(spec, native, fallback)?;
+                args.extend(setup::claude(spec)?);
+                args
+            }
             Provider::Acp {
                 ref preset_or_custom,
-            } if preset_or_custom == acp::presets::GEMINI && spec.mcp.is_some() => spec
-                .mcp
-                .iter()
-                .flat_map(|m| m.tools())
-                .map(|name| format!("--allowed-tools=mcp_zephium_{name}"))
-                .collect(),
+            } if preset_or_custom == acp::presets::GEMINI => {
+                let (mut args, set) = setup::gemini(spec)?;
+                places = set;
+                let tools = spec.mcp.iter().flat_map(|m| m.tools());
+                args.extend(tools.map(|name| format!("--allowed-tools=mcp_zephium_{name}")));
+                args
+            }
             Provider::Acp { .. } => vec![],
         };
-        let link = Link::open(loc, spec, args, Some(env.log)).await?;
+        let link = Link::open(loc, spec, (args, places), Some(env.log)).await?;
         {
             let mut v = env.entry.view.lock().expect("view");
             v.diagnostics.program = Some(loc.program.clone());
@@ -873,6 +917,8 @@ async fn initialize(
         Ok::<_, Failure>(link)
     };
     if spec.provider == Provider::Claude {
+        let found = crate::found::before(loc, spec).await;
+        env.log.write(format_args!("{found}"));
         d.native = match &spec.launch {
             Launch::Continue(id) => id.clone(),
             Launch::Fork(_) => NativeId(String::new()),
@@ -1376,9 +1422,13 @@ async fn run(
     } else {
         None
     };
-    if failure.is_some() {
+    if let Some(failure) = &failure {
+        // Its name alone: the rest can hold words of the program.
+        let why = format!("{failure:?}");
+        let why = why.split(|c: char| !c.is_alphanumeric()).next();
         env.log.write(format_args!(
-            "failed step={step} stderr={}",
+            "failed step={step} why={} stderr={}",
+            why.unwrap_or("-"),
             line.as_deref().unwrap_or("-")
         ));
         let mut v = env.entry.view.lock().expect("view");

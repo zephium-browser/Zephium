@@ -226,6 +226,22 @@ pub struct Message {
     pub selected: Vec<Selected>,
     pub attachments: Vec<Attachment>,
     pub queue: bool,
+    /// What the steps before it came to. Data, as the cards are.
+    pub before: Vec<String>,
+    /// The files whose last change the person took back since. No agent finds
+    /// that out by itself: it goes on with what it wrote.
+    pub undone: Vec<String>,
+}
+
+fn took_back(files: &[String]) -> Option<String> {
+    let files: Vec<_> = files.iter().filter(|f| safe(f, 4096)).take(64).collect();
+    let named = serde_json::to_string(&files).ok()?;
+    (!files.is_empty()).then(|| {
+        format!(
+            "The person took back your last change of the files named here. They are as they were \
+             before it. Read them again before you rely on them: {named}\n"
+        )
+    })
 }
 
 /// Subscribe before reading the current tail. On lag replace the tail from
@@ -453,10 +469,23 @@ impl Sessions {
             items: self.host.items(&id, None, agent::bounds::PAGE),
         })
     }
+    /// Where nobody edits freely it goes on asking.
+    pub(crate) fn allows(&self, key: Session, change: &agent::ConfigChange) -> bool {
+        let live = self.id(key).ok().and_then(|id| self.live.get(&id));
+        live.is_some_and(|l| {
+            !l.guarded
+                && (l.place == Place::Folder
+                    || matches!(change,agent::ConfigChange::Mode(m) if m.0=="edits"))
+        }) || !matches!(change, agent::ConfigChange::Mode(m) if !careful(m))
+    }
+
     pub fn configure(&self, key: Session, change: agent::ConfigChange) -> Result<(), Error> {
         let id = self.id(key)?;
         if !self.live.get(&id).is_some_and(|s| s.pending.is_empty()) {
             return Err(Error::Conflict);
+        }
+        if !self.allows(key, &change) {
+            return Err(Error::Invalid);
         }
         self.host.configure(&id, change).map_err(|_| Error::Invalid)
     }
@@ -472,6 +501,8 @@ impl Sessions {
             attachments,
             queue,
             review,
+            undone,
+            before,
         } = message;
         let draft = (!words.contains("://")).then(|| words.clone());
         let Prompt {
@@ -481,9 +512,22 @@ impl Sessions {
             .product
             .on_worker(move |w| {
                 w.session(key)?;
-                w.input(key.scope, words, &selected, None)
+                w.input(key.scope, words, (&selected, &before), None)
             })
             .await?;
+        if let Some(told) = took_back(&undone) {
+            input.about.insert_str(0, &told);
+            self.product
+                .on_worker(move |w| {
+                    let session = w.records.sessions.get_mut(&key.run);
+                    let back = &mut session.ok_or(Error::Missing)?.conversation.back;
+                    for back in back {
+                        back.untold.retain(|f| !undone.contains(f));
+                    }
+                    Ok(())
+                })
+                .await?;
+        }
         let root = self.live.get(&id).ok_or(Error::Missing)?.staging.clone();
         let leases = attach(
             &mut input,
@@ -551,6 +595,52 @@ impl Sessions {
         }
         live.paused = false;
         Ok(sent)
+    }
+
+    /// Remembers that the files of a turn are as they were before it.
+    pub async fn took_back(
+        &self,
+        key: Session,
+        turn: agent::TurnId,
+        mut files: Vec<String>,
+    ) -> Result<(), Error> {
+        files.retain(|f| safe(f, 4096));
+        files.truncate(64);
+        self.product
+            .on_worker(move |w| {
+                w.session(key)?;
+                let session = w.records.sessions.get_mut(&key.run);
+                let back = &mut session.ok_or(Error::Missing)?.conversation.back;
+                back.retain(|b| b.turn != turn);
+                back.push(TakenBack {
+                    turn,
+                    untold: files,
+                });
+                let old = back.len().saturating_sub(256);
+                back.drain(..old);
+                Ok(())
+            })
+            .await
+    }
+
+    /// Takes back the last message that still waits. False once all were sent.
+    pub async fn take_back(&mut self, key: Session) -> Result<bool, Error> {
+        let id = self.id(key)?;
+        let live = self.live.get_mut(&id).ok_or(Error::Missing)?;
+        let Some(last) = live.queue.pop_back() else {
+            return Ok(false);
+        };
+        if last.saved {
+            self.product
+                .on_worker(move |w| {
+                    w.session(key)?;
+                    let session = w.records.sessions.get_mut(&key.run);
+                    session.ok_or(Error::Missing)?.conversation.unsent.pop();
+                    Ok(())
+                })
+                .await?;
+        }
+        Ok(true)
     }
 
     pub async fn finish(&mut self, key: Session) -> Result<(), Error> {

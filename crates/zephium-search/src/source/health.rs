@@ -2,7 +2,7 @@
 //! writes its page leaves rows without the words, the names or the addresses
 //! that stand on every one of them, and such rows are worse than the page.
 
-use zephium_map::results::Row;
+use zephium_map::results::{Organic, Row};
 use zephium_map::FirstLayer;
 
 use crate::is_result_redirect;
@@ -40,7 +40,19 @@ const ENOUGH: usize = 3;
 /// What a general results page of an engine lacks, if it was read badly.
 pub(super) fn judge(layer: &FirstLayer) -> Option<Broken> {
     let rows = layer.organic.iter();
-    let rows: Vec<_> = rows.filter(|row| row.brand.row == Row::Page).collect();
+    let rows = rows.filter(|row| row.brand.row == Row::Page);
+    // Links in a box of the engine's own have only a name. Where most rows are
+    // like that, the page is read badly.
+    let is_bare = |row: &&Organic| {
+        let brand = &row.brand;
+        let all = [&row.snippet, &brand.note, &brand.site, &brand.shown_address];
+        all.iter()
+            .all(|part| part.as_ref().is_none_or(|part| part.trim().is_empty()))
+    };
+    let (bare, mut rows): (Vec<_>, Vec<_>) = rows.partition(is_bare);
+    if rows.len() < ENOUGH || bare.len() >= rows.len() {
+        rows.extend(bare);
+    }
     if rows.len() < ENOUGH {
         let others = layer.organic.len() - rows.len() + layer.video.len() + layer.images.len();
         return (rows.is_empty() && others > ENOUGH).then_some(Broken::Rows);

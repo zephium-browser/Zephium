@@ -48,7 +48,7 @@ pub fn stop_previews() {
     platform::windows::tab_preview::stop_previews();
 }
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub use host::{stage_screen_bounds, ResultsFrame, ResultsRegion};
+pub use host::{stage_screen_bounds, PagePicture, ResultsFrame, ResultsRegion};
 #[cfg(target_os = "windows")]
 pub use wry::WebView2CompositionHost;
 mod layout_queue;

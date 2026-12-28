@@ -42,6 +42,7 @@ mod page_reader_probe;
 pub(crate) use page_reader_probe::run as run_page_reader_probe;
 pub(crate) mod audio;
 pub(crate) mod capture;
+pub(crate) mod escape;
 pub(crate) mod fullscreen;
 pub(crate) use automatic_pip::{after_document_fullscreen, automatic_pip};
 pub(crate) use fullscreen::{exit as exit_fullscreen, state as fullscreen_state};

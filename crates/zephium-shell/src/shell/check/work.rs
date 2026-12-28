@@ -3,7 +3,7 @@ use crate::pages::runs::{
     replay::{self, Scripted},
     Activity, Output,
 };
-use answer::{Now, RunIntent};
+use answer::{AnswerIntent, Now, RunIntent};
 use field::Pick;
 use flow::FlowIntent;
 use places::{Panel, PlaceIntent};
@@ -13,6 +13,9 @@ use zephium_host::product as p;
 
 /// A place on the canvas that no card of the check is near.
 const AWAY: f32 = 40_000.;
+
+/// A window beside another one.
+const NARROW: f32 = 820.;
 
 impl<H: Capture> Check<'_, H> {
     pub(super) async fn fresh(&mut self) -> Result<()> {
@@ -280,7 +283,10 @@ impl<H: Capture> Check<'_, H> {
         self.ask(words)?;
         // The sheet names the site, never its address.
         let site = media::site_name(&self.url).context("check site")?;
-        for (calls, choice) in [(2, FlowIntent::DoItMyself), (5, FlowIntent::AllowOnce)] {
+        for (calls, choice) in [
+            (2, FlowIntent::DoItMyself as fn(u64) -> FlowIntent),
+            (5, FlowIntent::AllowOnce),
+        ] {
             let asks = self
                 .wait("host permission", |s| {
                     script.calls() == calls
@@ -306,7 +312,7 @@ impl<H: Capture> Check<'_, H> {
                     s.look_at(model::Rect { origin, size }, cx);
                 })?;
             }
-            self.flow(choice)?;
+            self.update(|s, _, cx| s.flow_intent(choice(s.flow_serial()), cx))?;
         }
         ensure!(
             self.wait("model waiting", |s| script.calls() == 6
@@ -335,7 +341,7 @@ impl<H: Capture> Check<'_, H> {
         );
         ensure!(
             self.wait("workspace named from the question", |s| {
-                s.store.state.canvas.workspace.name == "Compare the A7C II and A7 III"
+                s.store.state.canvas.workspace.name == "A7C II, A7 III"
             })
             .await?
         );
@@ -406,13 +412,25 @@ impl<H: Capture> Check<'_, H> {
     }
 
     /// Someone who asked and touched nothing sees the whole width of the
-    /// answer at a size that can be read, without asking for it.
+    /// answer without asking for it: at its full size, or a little smaller
+    /// where all of it is seen for that, down to its last row.
     async fn answer_shown(&mut self, name: &str) -> Result<()> {
         self.pause(1200).await;
-        let shown = self.update(|s, _, cx| {
-            s.answer_in_sight(cx) && s.canvas.read(cx).camera().zoom() >= 0.99
+        let (shown, how) = self.update(|s, _, cx| {
+            let canvas = s.canvas.read(cx);
+            let (camera, area) = (canvas.camera(), s.area());
+            let at = s.answer_bounds(cx).map(|r| camera.project(r, area.view));
+            let whole = at.is_some_and(|at| {
+                at.origin.y >= area.free.origin.y - 1. && at.end().y <= area.free.end().y + 1.
+            });
+            let zoom = camera.zoom();
+            let shown = s.answer_in_sight(cx)
+                && (zoom >= 0.99 || whole && zoom >= crate::shell::rest::LEAST);
+            let (free, touched) = (area.free, canvas.touched());
+            let how = format!("zoom {zoom} at {at:?} in {free:?}, touched {touched}");
+            (shown, how)
         })?;
-        ensure!(record(name, shown), "{name}");
+        ensure!(record(name, shown), "{name}: {how}");
         Ok(())
     }
 
@@ -460,7 +478,8 @@ impl<H: Capture> Check<'_, H> {
     /// A real question through the local service, pictured at every stage.
     /// `n` numbers the pictures; the second question follows the first. A
     /// `short` one ends with its answer, seen near and from afar.
-    pub(super) async fn live_agent(&mut self, words: &str, n: u8, short: bool) -> Result<()> {
+    /// Asks it in the field, once whatever ran before has settled.
+    async fn put_to_agent(&mut self, words: &str, picture: &str) -> Result<()> {
         // The last run closes its journal after its answer is shown.
         for _ in 0..250 {
             if self
@@ -480,7 +499,6 @@ impl<H: Capture> Check<'_, H> {
             }
             self.pause(80).await;
         }
-        let name = |i: u8, what: &str| format!("{}-{what}", n + i);
         self.update(|s, w, cx| {
             s.connected.agent.script = None;
             s.new_field(w, cx);
@@ -495,7 +513,7 @@ impl<H: Capture> Check<'_, H> {
                 .context("missing agent choice")?;
             Ok::<_, anyhow::Error>(())
         })??;
-        self.picture(&name(0, "question"), None).await?;
+        self.picture(picture, None).await?;
         // The rows may have settled while the picture was taken.
         self.update(|s, w, cx| {
             s.field.highlight = s
@@ -507,6 +525,269 @@ impl<H: Capture> Check<'_, H> {
             s.accept_field(w, cx);
             Ok::<_, anyhow::Error>(())
         })??;
+        Ok(())
+    }
+
+    /// One real question from beginning to end, looked at all the way: while
+    /// it reads, its answer, and the way there once that is started. What
+    /// stands behind ">>" is said to it while it works, and what stands behind
+    /// "<<" is the reply to what the answer asks at its end.
+    pub(super) async fn asked(&mut self, words: &str, n: usize) -> Result<()> {
+        let (words, reply) = match words.split_once(" << ") {
+            Some((words, reply)) => (words, Some(reply)),
+            None => (words, None),
+        };
+        let (words, said) = match words.split_once(" >> ") {
+            Some((words, said)) => (words, Some(said)),
+            None => (words, None),
+        };
+        let name = |what: &str| format!("asked-{n}-{what}");
+        self.put_to_agent(words, &name("question")).await?;
+        self.answered(n, "at", said).await?;
+        self.pause(900).await;
+        self.picture(&name("answer"), None).await?;
+        self.lower(n, "answer").await?;
+        self.spent(n).await?;
+        self.recorded(n)?;
+        if let Some(words) = reply {
+            self.update(|s, _, cx| {
+                let card = s.connected.agent.answer.context("no answer")?;
+                s.answer_layer.update(cx, |layer, cx| {
+                    let layer = layer.doc.as_ref().is_some_and(|(doc, _)| doc.asks_back());
+                    let (words, typed) = (words.to_owned(), true);
+                    cx.emit(AnswerIntent::Further { card, words, typed });
+                    layer.then_some(()).context("it asks nothing back")
+                })
+            })??;
+            self.answered(n, "again", None).await?;
+            self.pause(900).await;
+            self.picture(&name("changed"), None).await?;
+            self.lower(n, "changed").await?;
+            self.spent(n).await?;
+            self.recorded(n + 50)?;
+        }
+        let whole = self.cx.update(|w, _| w.viewport_size())?;
+        let small = gpui::size(gpui::px(NARROW), whole.height);
+        self.update(|_, w, _| w.resize(small))?;
+        self.pause(1200).await;
+        self.update(|s, _, cx| {
+            let Some(answer) = s.answer_bounds(cx) else {
+                return;
+            };
+            s.canvas.update(cx, |c, cx| {
+                let high = c.viewport().size.y / c.camera().zoom();
+                let middle = answer.origin.x + answer.size.x / 2.;
+                let to = model::Point::new(middle, answer.origin.y - 72. + high / 2.);
+                c.glide(Camera::new(to, c.camera().zoom()), cx);
+            });
+        })?;
+        self.pause(900).await;
+        self.picture(&name("narrow"), None).await?;
+        self.lower(n, "narrow").await?;
+        self.update(|_, w, _| w.resize(whole))?;
+        self.pause(900).await;
+        self.begins(n).await
+    }
+
+    /// Looks on until the answer is there.
+    async fn answered(&mut self, n: usize, what: &str, mut said: Option<&str>) -> Result<()> {
+        const EACH: Duration = Duration::from_secs(2);
+        const SAID: Duration = Duration::from_secs(9);
+        let started = Instant::now();
+        let mut looks = 0;
+        loop {
+            self.host()?.borrow_mut().hold_active();
+            let (done, over) = self.update(|s, _, _| {
+                let a = &s.connected.agent;
+                let done = a.done && a.load.is_none() && a.document.is_some();
+                (done, !a.live && a.start.is_none() && !a.done)
+            })?;
+            if done {
+                break;
+            }
+            println!("STEP {n} look {}", started.elapsed().as_millis());
+            if let Some(text) = said.take_if(|_| started.elapsed() > SAID) {
+                self.update(|s, w, cx| {
+                    let run = s.running.as_ref().map(|r| r.view.id);
+                    let run = run.context("nothing works that could be told")?;
+                    let text = text.to_owned();
+                    s.run_intent(RunIntent::Say { run, text }, w, cx);
+                    Ok::<_, anyhow::Error>(())
+                })??;
+                println!("STEP {n} said {}", started.elapsed().as_millis());
+            }
+            let name = format!("asked-{n}-{what}-{looks:02}");
+            self.picture(&name, None).await?;
+            looks += 1;
+            if over || started.elapsed() > Duration::from_secs(400) {
+                self.spent(n).await?;
+                anyhow::bail!("the run ended without an answer");
+            }
+            self.pause(EACH.as_millis() as u64).await;
+        }
+        println!("STEP {n} answer {}", started.elapsed().as_millis());
+        Ok(())
+    }
+
+    /// All it takes to draw the run again without asking anything.
+    fn recorded(&mut self, n: usize) -> Result<()> {
+        use p::Doer;
+        let to = self.out.join(format!("recorded-{n}"));
+        std::fs::create_dir_all(&to)?;
+        let (files, looks) = self.update(|s, _, cx| {
+            let layer = s.answer_layer.read(cx);
+            let doc = s.connected.agent.document.clone();
+            let (doc, asked) = (doc.context("no answer")?, layer.question.as_ref());
+            let asked = asked.context("no question")?;
+            let of = |url: &str| {
+                let same = |s: &core::Source| s.page.as_ref().is_some_and(|p| p.0 == url);
+                doc.sources.iter().position(same).map(|i| i + 1)
+            };
+            let pages: Vec<_> = asked
+                .hits
+                .iter()
+                .filter_map(|hit| {
+                    let page = of(&hit.url)?;
+                    Some(serde_json::json!({
+                        "page": page, "thread": hit.thread,
+                        "found": hit.found.as_ref(), "says": hit.says.as_ref(),
+                    }))
+                })
+                .collect();
+            let road: Vec<_> = doc
+                .road
+                .iter()
+                .flat_map(|road| &road.legs)
+                .map(|leg| {
+                    let by = match &leg.step.assignment.doer {
+                        Doer::Person => "you",
+                        Doer::Coding { .. } => "codex",
+                        _ => "zephium",
+                    };
+                    serde_json::json!({
+                        "title": leg.step.title, "by": by, "at": "todo", "makes": leg.makes,
+                    })
+                })
+                .collect();
+            let threads: Vec<&str> = asked.threads.iter().map(AsRef::as_ref).collect();
+            let run = serde_json::json!({ "threads": threads, "pages": pages, "road": road });
+            let files = [
+                ("asked.txt", asked.words.to_string()),
+                (
+                    "answer.json",
+                    serde_json::to_string_pretty(doc.answer.blocks())?,
+                ),
+                ("pages.json", serde_json::to_string_pretty(&doc.sources)?),
+                ("run.json", serde_json::to_string_pretty(&run)?),
+            ];
+            let look = |(i, s): (usize, &core::Source)| {
+                let (url, _) = s.page.as_ref()?;
+                Some((i + 1, layer.look_now(url)?))
+            };
+            let looks: Vec<_> = doc.sources.iter().enumerate().filter_map(look).collect();
+            Ok::<_, anyhow::Error>((files, looks))
+        })??;
+        for (name, held) in files {
+            std::fs::write(to.join(name), held)?;
+        }
+        for (i, picture) in looks {
+            let size = picture.size(0);
+            let mut bytes = picture.as_bytes(0).unwrap_or_default().to_vec();
+            for px in bytes.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+            }
+            let (wide, high) = (size.width.0 as u32, size.height.0 as u32);
+            if let Some(image) = image::RgbaImage::from_raw(wide, high, bytes) {
+                image.save_with_format(to.join(format!("{i}.img")), image::ImageFormat::Png)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What stands further down, a window at a time.
+    async fn lower(&mut self, n: usize, what: &str) -> Result<()> {
+        for i in 1..5 {
+            let more = self.update(|s, _, cx| {
+                let Some(answer) = s.answer_bounds(cx) else {
+                    return false;
+                };
+                s.canvas.update(cx, |c, cx| {
+                    let (camera, view) = (c.camera(), c.viewport().size);
+                    let (at, high) = (camera.center, view.y / camera.zoom());
+                    let below = at.y + high / 2. < answer.origin.y + answer.size.y;
+                    if below {
+                        let to = model::Point::new(at.x, at.y + high * 0.75);
+                        c.glide(Camera::new(to, camera.zoom()), cx);
+                    }
+                    below
+                })
+            })?;
+            if !more {
+                break;
+            }
+            self.pause(900).await;
+            self.picture(&format!("asked-{n}-{what}-{i}"), None).await?;
+        }
+        Ok(())
+    }
+
+    /// Starts what it proposed. Work on code stays with the person here.
+    async fn begins(&mut self, n: usize) -> Result<()> {
+        use p::Doer;
+        let begun = self.update(|s, _, _| {
+            let doc = s.connected.agent.document.as_ref()?;
+            let road = doc.road.as_ref()?;
+            let code = road.legs.iter().enumerate().filter(|(_, leg)| leg.code);
+            let theirs: Vec<usize> = code.map(|(i, _)| i).collect();
+            for leg in &road.legs {
+                println!(
+                    "SEEN step {} for {:?}",
+                    leg.step.title, leg.step.assignment.doer
+                );
+            }
+            s.on_the_way((!theirs.is_empty()).then_some((theirs, Doer::Person)), true);
+            Some(())
+        })?;
+        if begun.is_none() {
+            println!("SEEN no way there was proposed");
+            return Ok(());
+        }
+        let begun = self
+            .wait("the way begun", |s| {
+                let doc = s.connected.agent.document.as_ref();
+                doc.and_then(|doc| doc.road.as_ref())
+                    .is_some_and(|road| !road.tasks.is_empty())
+            })
+            .await?;
+        ensure!(record("the way begun", begun));
+        self.picture(&format!("asked-{n}-begun"), None).await?;
+        self.pause(20_000).await;
+        self.picture(&format!("asked-{n}-later"), None).await?;
+        self.lower(n, "later").await
+    }
+
+    /// What it did, and what it came to in money.
+    async fn spent(&mut self, n: usize) -> Result<()> {
+        use zephium_host::cards::runs::Activity;
+        let run = self.update(|s, _, _| Some((s.runs()?, s.connected.agent.key?)))?;
+        if let Some((runs, key)) = run
+            && let Ok(log) = runs.history(key).await
+        {
+            let cost = log.iter().fold(0u64, |sum, step| match step {
+                Activity::Model(usage) => sum + u64::from(usage.cost_micro_usd),
+                _ => sum,
+            });
+            println!("SEEN question {n} cost {} cents", cost as f64 / 10_000.);
+            for step in log {
+                println!("SEEN {}", step.words());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn live_agent(&mut self, words: &str, n: u8) -> Result<()> {
+        let name = |i: u8, what: &str| format!("{}-{what}", n + i);
+        self.put_to_agent(words, &name(0, "question")).await?;
         let started = Instant::now();
         let mut plan = false;
         let mut page = false;
@@ -566,18 +847,6 @@ impl<H: Capture> Check<'_, H> {
         self.pause(900).await;
         self.picture(&name(4, "answer"), None).await?;
         self.check_answer()?;
-        if short {
-            self.update(|s, _, cx| {
-                if let Some(answer) = s.answer_bounds(cx) {
-                    s.canvas.update(cx, |c, cx| {
-                        c.glide(Camera::new(answer.center(), 0.34), cx);
-                    });
-                }
-            })?;
-            self.pause(900).await;
-            self.picture(&name(5, "far"), None).await?;
-            return Ok(());
-        }
         let folded = self.update(|s, _, cx| {
             let map = s.search.read(cx);
             let work = s.answer_layer.read(cx);

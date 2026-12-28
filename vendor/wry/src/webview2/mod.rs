@@ -403,6 +403,7 @@ fn web_error_failure(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> Option<crate::Nav
       Failure::Certificate(crate::CertificateProblem::Untrusted)
     }
     COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS => Failure::Insecure,
+    COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED => Failure::SignIn,
     _ => Failure::Other,
   })
 }

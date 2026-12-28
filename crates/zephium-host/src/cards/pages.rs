@@ -248,6 +248,7 @@ pub struct CardPages {
     permissions: tokio::sync::watch::Receiver<crate::sites::Catalog>,
     extensions: Arc<webext::WebExtensions>,
     store: Arc<SqliteStore>,
+    media: zephium_store::MediaStore,
     pub(crate) ready: Arc<AtomicBool>,
     live: HashMap<CardId, Resident>,
     discarded: indexmap::IndexMap<CardId, (zephium_core::ids::ProfileId, ItemId)>,
@@ -317,6 +318,7 @@ impl CardPages {
             permissions: profile.permissions.clone(),
             extensions: Arc::new(webext::WebExtensions::new(&profile.dir.path)),
             store: profile.store.clone(),
+            media: profile.media(),
             ready: Default::default(),
             live: HashMap::new(),
             discarded: Default::default(),
@@ -398,7 +400,7 @@ impl CardPages {
             self.jobs.clone(),
             self.partition,
             search.anonymous(self.public),
-            self.store.clone(),
+            (self.store.clone(), self.media.clone()),
         )
     }
     pub(crate) fn profile(&self) -> zephium_core::ids::ProfileId {
@@ -783,8 +785,10 @@ impl CardPages {
         if super::search::check_results(self.partition).is_some() {
             return None;
         }
+        // Nobody else learns what is looked at in a private window.
+        let films = !self.private && !matches!(self.partition, Partition::Ephemeral(_));
         self.ready()
-            .then(|| zephium_search::Pictures::new(&self.icons.reader))
+            .then(|| zephium_search::Pictures::new(&self.icons.reader).with_films(films))
     }
 
     pub fn downloads(
@@ -843,12 +847,24 @@ impl Icons {
         if let Some(rgba) = self.stored(url).await {
             return Some(rgba);
         }
-        let url = Url::parse(url).ok()?;
+        let icon = Url::parse(url).ok()?.join("/favicon.ico").ok()?;
+        self.ask(url, icon).await
+    }
+    /// The first of these addresses that answers with a picture.
+    pub async fn first_of(&self, url: &str, icons: &[String]) -> Option<Vec<u8>> {
+        for icon in icons.iter().filter_map(|icon| Url::parse(icon).ok()) {
+            if let Some(rgba) = self.ask(url, icon).await {
+                return Some(rgba);
+            }
+        }
+        None
+    }
+    async fn ask(&self, url: &str, icon: Url) -> Option<Vec<u8>> {
         self.routes.settled().await;
         let body = self
             .reader
             .read(ReadRequest {
-                url: url.join("/favicon.ico").ok()?,
+                url: icon,
                 expect: Expect::Raster,
                 max_bytes: 256 * 1024,
                 deadline: Instant::now() + Duration::from_secs(5),
@@ -858,11 +874,7 @@ impl Icons {
         if body.truncated {
             return None;
         }
-        let rgba = tokio::task::spawn_blocking(move || crate::raster::icon(&body.bytes))
-            .await
-            .ok()??;
-        self.save(url.as_str(), &rgba);
-        Some(rgba)
+        self.decode(url, body.bytes).await
     }
 }
 

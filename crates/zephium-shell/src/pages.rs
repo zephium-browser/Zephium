@@ -90,6 +90,9 @@ pub struct Surfaces {
     focus_on_show: Option<FocusOnShow>,
     #[cfg(test)]
     stand_ins: HashMap<CardId, (FocusHandle, Rect, f64)>,
+    /// The presses passed on to stand-ins.
+    #[cfg(test)]
+    pub(crate) tapped: Vec<(CardId, f32, f32)>,
     pub(crate) drawn: Arc<zephium_host::contract::PagesView>,
     shell: Option<gpui::WeakEntity<crate::Shell>>,
     #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -308,6 +311,12 @@ impl Surfaces {
             m.borrow_mut().reload(id)
         }
     }
+    /// Whether the page could be turned silent, or loud again.
+    pub fn mute(&mut self, id: CardId, muted: bool) -> bool {
+        let main = self.main.as_ref();
+        let done = zephium_core::ports::engine::NativeDispatch::Scheduled;
+        main.is_some_and(|m| m.borrow_mut().mute(id, muted) == done)
+    }
     pub fn leave_screen(&self, id: CardId, request: u64) {
         if let Some(m) = &self.main {
             m.borrow().leave_screen(id, request)
@@ -365,6 +374,10 @@ impl Surfaces {
             Some(m) => link.fill_password(&mut m.borrow_mut(), id, filling),
             None => Err("This page can’t be filled in."),
         }
+    }
+    /// The page of a card that is open in this window.
+    pub fn item(&self, id: CardId) -> Option<zephium_core::ids::ItemId> {
+        Some(self.main.as_ref()?.borrow().resident(id)?.item)
     }
     pub(crate) fn owns_item(&self, id: CardId, item: zephium_core::ids::ItemId) -> bool {
         self.main
@@ -432,6 +445,10 @@ impl Surfaces {
                 .resident(id)
                 .is_some_and(|p| p.stage == stage && p.presented == Some(nav))
         })
+    }
+    /// See [`Surfaces::covered`].
+    pub fn covered(&self, id: CardId) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        self.main.as_ref()?.borrow().covered(id)
     }
     pub fn capture(&self, id: CardId) -> bool {
         self.main
@@ -857,6 +874,8 @@ impl Surfaces {
         };
         #[cfg(target_os = "macos")]
         surface.drawn_by(window.current_view());
+        // Open, a pinch zooms the page. On the canvas it zooms the canvas.
+        surface.pinch_zooms(live.foot);
         let placed = surface.place(placement, window).and_then(|_| {
             if main.covered {
                 surface.hide()
@@ -907,8 +926,7 @@ impl Surfaces {
             return;
         }
         self.focus_on_show.take_if(|r| {
-            !window.is_window_active()
-                || window.focused(cx) != r.prior
+            window.focused(cx) != r.prior
                 || self.faults.contains_key(&r.card)
                 || self
                     .drawn
@@ -935,6 +953,10 @@ impl Surfaces {
                 .get(id)
                 .is_some_and(|p| p.navigation == Some(*nav))
         });
+        let mut pages = self.surfaces.values().map(|(_, page)| page);
+        if let Some(page) = pages.find(|page| page.has_keyboard(window, cx)) {
+            page.take_keyboard();
+        }
         if (refresh || !drawn.is_empty())
             && let Some(shell) = self.shell.clone()
         {
@@ -950,6 +972,19 @@ impl Surfaces {
             });
         }
     }
+    /// Passes a press on to the page, at shares of its width and height. What
+    /// is returned sends it, and is called outside any borrow of this.
+    pub(crate) fn tap(&mut self, id: CardId, x: f32, y: f32) -> Option<Box<dyn FnOnce()>> {
+        #[cfg(test)]
+        if self.stand_ins.contains_key(&id) {
+            self.tapped.push((id, x, y));
+            return Some(Box::new(|| ()));
+        }
+        let (_, surface) = self.surfaces.get(&id)?;
+        let tap = surface.tap(x.into(), y.into())?;
+        Some(Box::new(move || tap.send()))
+    }
+
     pub fn focus(&mut self, id: CardId, window: &mut Window, cx: &mut App) {
         // Opening a page asks for this before the page is made.
         if !self.frame.contains(&id) || self.main.as_ref().is_some_and(|m| m.borrow().covered) {
@@ -1005,15 +1040,19 @@ impl Surfaces {
             return;
         };
         let id = request.card;
-        if front != Some(id)
-            || !window.is_visible()
-            || !window.is_window_active()
-            || window.focused(cx) != request.prior
-        {
+        if front != Some(id) || window.focused(cx) != request.prior {
             return;
         }
-        if request.when == When::Beside && !self.presented(id) {
-            self.focus_on_show = Some(request);
+        // Another app is in front, or the page is not there yet: it waits.
+        if !window.is_visible()
+            || !window.is_window_active()
+            || request.when == When::Beside && !self.presented(id)
+        {
+            let when = match request.when {
+                When::Beside => When::Beside,
+                When::Arrived | When::Placed => When::Placed,
+            };
+            self.focus_on_show = Some(FocusOnShow { when, ..request });
             return;
         }
         self.focus(id, window, cx);
@@ -1022,6 +1061,33 @@ impl Surfaces {
     #[cfg(target_os = "macos")]
     pub fn undo(&mut self, redo: bool) -> bool {
         undo_in_page(redo)
+    }
+
+    /// Whoever had the keyboard is not drawn any more, so `to` has it. A page
+    /// that was to have it next still is.
+    pub(crate) fn keep_keyboard(
+        &mut self,
+        front: Option<CardId>,
+        to: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let gone = window.focused(cx);
+        let covered = self.main.as_ref().is_some_and(|m| m.borrow().covered);
+        let front = front.filter(|id| self.frame.contains(id) && !covered);
+        let waits = self.focus_on_show.take().filter(|r| r.prior == gone);
+        if let Some(id) = front {
+            return self.focus(id, window, cx);
+        }
+        let mut pages = self.surfaces.values().map(|(_, page)| page);
+        match pages.find(|page| page.has_keyboard(window, cx)) {
+            Some(page) => page.blur(to, window, cx),
+            None => to.focus(window, cx),
+        }
+        self.focus_on_show = waits.map(|r| FocusOnShow {
+            prior: Some(to.clone()),
+            ..r
+        });
     }
 
     pub(crate) fn cancel_focus(&mut self, id: CardId) {

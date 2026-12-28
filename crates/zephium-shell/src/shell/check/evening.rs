@@ -145,21 +145,25 @@ impl<H: Capture> Check<'_, H> {
         let mut steps: Vec<_> = GIVEN
             .iter()
             .map(|[title, who, ..]| PlanStep {
+                due: None,
                 title: (*title).into(),
                 assignment: Assignment {
                     doer: Doer::Offered(ids[who.parse::<usize>().unwrap_or(0)]),
                     review: true,
                     start_ms: None,
+                    without: vec![],
                 },
                 after: vec![],
             })
             .collect();
         steps.push(PlanStep {
+            due: None,
             title: "Write what is new".into(),
             assignment: Assignment {
                 doer: Doer::Person,
                 review: false,
                 start_ms: None,
+                without: vec![],
             },
             after: vec![2],
         });
@@ -194,10 +198,15 @@ impl<H: Capture> Check<'_, H> {
         record("work is one day", self.wait("the day has it", once).await?);
         // What is ready or broken is told, and only a question waits.
         let waits = self.update(|s, _, _| {
-            let waits = s.waits().into_iter().map(|need| need.asks);
+            let waits = s.waits().into_iter().map(|need| need.asked);
             waits.collect::<Vec<_>>()
         })?;
-        let question = matches!(&*waits, [asks] if asks == GIVEN[0][4]);
+        let asked = self.update(|s, _, _| {
+            let run = (*waits.first()?)?;
+            s.asked_by_program(run).cloned()
+        })?;
+        let words = asked.as_ref().map(|q| q.words.as_str());
+        let question = waits.len() == 1 && words == Some(GIVEN[0][4]);
         record("only the question waits", question);
         self.update(|s, _, cx| {
             s.show_all(cx);
@@ -220,6 +229,38 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, _, cx| s.show_panel(Some(Panel::Needs), cx))?;
         self.pause(400).await;
         self.picture("evening-4-bell", None).await?;
+        // The same question stands in the opened task, and is answered there.
+        if let Some(asked) = asked {
+            let id = self.update(|s, _, _| {
+                let mut given = s.work.given.iter();
+                given.find(|i| i.run == Some(asked.run)).map(|i| i.task)
+            })?;
+            let id = id.context("the task it asks about is gone")?;
+            self.update(|s, w, cx| {
+                s.show_panel(Some(Panel::Tasks), cx);
+                s.unfold(id, false, w, cx)
+            })?;
+            self.wait("task opened", |s| s.places.task_open()).await?;
+            self.pause(700).await;
+            self.picture("evening-7-asked", None).await?;
+            self.update(|s, _, cx| {
+                let choice = crate::shell::sessions::Pick::Choice(1);
+                s.answer_program(asked.run, asked.id, choice, cx)
+            })?;
+            let there = |s: &Shell| s.asked_by_program(id).is_none_or(|q| q.answered);
+            record(
+                "answered from the task",
+                self.wait("the answer is kept", there).await?,
+            );
+            self.pause(500).await;
+            self.picture("evening-8-answered", None).await?;
+            let start = Instant::now();
+            while !self.out.join("evening-collected").exists() {
+                ensure!(start.elapsed() < Duration::from_secs(60), "not collected");
+                self.pause(100).await;
+            }
+            self.key("escape")?;
+        }
         self.update(|s, w, cx| {
             s.show_panel(None, cx);
             if let Some(today) = today {

@@ -446,7 +446,20 @@ impl Shell {
                     )),
                 )
             });
-        parts.push(Part::new("What it may do", may.collect()));
+        let mut may: Vec<Row> = may.collect();
+        may.push(row(
+            "cookies refuse reject optional banner consent",
+            SettingRow::new("refuse-cookies", "Refuse optional cookies")
+                .about("Only on pages it opens for itself. It never accepts any.")
+                .control(self.rule_switch(
+                    "refuse-cookies-switch",
+                    "Refuse optional cookies",
+                    Rule::Cookies,
+                    rules.refuses_cookies(),
+                    cx,
+                )),
+        ));
+        parts.push(Part::new("What it may do", may));
         parts.push(Part::new(
             "Sites it may read",
             self.reading_rows(&rules, cx),

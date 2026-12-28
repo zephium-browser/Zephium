@@ -122,6 +122,8 @@ pub struct ShownWorkspace {
 #[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceRow {
     pub site: Option<String>,
+    /// What its first pages are called.
+    pub pages: Vec<Arc<str>>,
     pub opened_ms: Option<i64>,
     pub hint: Option<Arc<str>>,
     pub id: WorkspaceId,
@@ -134,6 +136,7 @@ impl From<&Workspace> for WorkspaceRow {
     fn from(w: &Workspace) -> Self {
         Self {
             site: w.site.clone(),
+            pages: w.pages.clone(),
             opened_ms: w.opened_ms,
             id: w.id,
             space: w.space,
@@ -159,6 +162,9 @@ pub struct Attention {
 
 #[derive(Clone)]
 pub struct CanvasView {
+    /// Cards that went to another workspace while this one was open. Their
+    /// pages live on there.
+    pub(crate) moved: Arc<BTreeMap<CardId, Scope>>,
     pub closed: Arc<[zephium_core::product::ClosedPage]>,
     pub revision: Revision,
     pub scope: Scope,
@@ -279,6 +285,11 @@ pub enum Ask {
     Draft(FieldPlace, String),
     Position(ItemId, String, PagePosition),
     Place(Vec<(CardId, Bounds)>),
+    /// A note takes the room its words need, which is no step to undo.
+    Grow(CardId, u16),
+    /// Pages of other workspaces move into the open one, which takes this
+    /// name if it has none.
+    TakeIn(Vec<(WorkspaceId, CardId)>, String),
     Background(String),
     Reopen(CardId, Revision),
     Remove(Vec<CardId>),
@@ -604,6 +615,7 @@ impl Window {
                     | Ask::RenameRow(..)
                     | Ask::ReorderRow { .. }
                     | Ask::Place(_)
+                    | Ask::Grow(..)
                     | Ask::Remove(_)
                     | Ask::Undo
                     | Ask::BringBack(_)
@@ -1005,6 +1017,50 @@ impl Positions {
             Ask::Position(page, url, at),
             None,
             allowed,
+        )
+    }
+}
+
+impl Window {
+    /// Resolve credentials off the UI thread, against this window's store.
+    /// Temporary windows never consult a signed-in profile.
+    pub fn live_voice(
+        &self,
+        control: Arc<crate::voice::Control>,
+    ) -> (
+        crate::voice::live::Session,
+        tokio::sync::mpsc::Receiver<crate::voice::live::Event>,
+    ) {
+        use crate::voice::live::{Failure, Service, Session};
+        use zephium_agentic::lead::keys;
+        let (private, temporary, store) = (self.private, self.temporary, self.export_store.clone());
+        Session::start(
+            async move {
+                if private {
+                    return Err(Failure::Service);
+                }
+                if temporary {
+                    runs::local_service().ok_or(Failure::Service)?;
+                    return Service::local(8787, &ResourceId::generate().to_string());
+                }
+                keys::read_before(
+                    tokio::time::Instant::now() + keys::KEY_READ_TIMEOUT,
+                    move || {
+                        let profile = store.upgrade().ok_or(Failure::Stopped)?;
+                        let hosted =
+                            crate::account::card_session(&profile).ok_or(Failure::Account)?;
+                        let token = hosted.session().bearer().map_err(|_| Failure::Account)?;
+                        Service::hosted(
+                            &hosted.base(),
+                            token.expose(),
+                            &ResourceId::generate().to_string(),
+                        )
+                    },
+                )
+                .await
+                .map_err(|_| Failure::Account)?
+            },
+            control,
         )
     }
 }

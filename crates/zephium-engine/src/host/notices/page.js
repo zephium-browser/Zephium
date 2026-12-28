@@ -12,14 +12,18 @@
     };
     const handler = (name) => {
         const callbacks = new WeakMap();
+        function dispatch(event) {
+            if (Reflect.apply(callbacks.get(this), this, [event]) === false) event.preventDefault();
+        }
         return {
             get() { return callbacks.get(this) ?? null; },
             set(fn) {
-                this.removeEventListener(name, callbacks.get(this));
                 if (typeof fn === "function") {
+                    if (!callbacks.has(this)) this.addEventListener(name, dispatch);
                     callbacks.set(this, fn);
-                    this.addEventListener(name, fn);
-                } else callbacks.delete(this);
+                } else if (callbacks.delete(this)) {
+                    this.removeEventListener(name, dispatch);
+                }
             }
         };
     };
@@ -78,7 +82,7 @@
         if (id === 0) { decide(kind); return; }
         if (next !== id || !current) return;
         if (kind === "close") finish(current);
-        else current.dispatchEvent(new Event(kind));
+        else current.dispatchEvent(new Event(kind, {cancelable: kind === "click"}));
     }});
     Object.defineProperty(window, "Notification", {value: Notification, configurable:true});
 })();

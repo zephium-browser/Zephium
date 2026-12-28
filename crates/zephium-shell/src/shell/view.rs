@@ -76,11 +76,17 @@ impl Shell {
             }
             window.request_animation_frame();
         }
-        let room = self.area().free.size;
+        let room = self.room();
         if self.search.read(cx).room != room {
-            let search = self.search.clone();
-            cx.defer(move |cx| search.update(cx, |l, cx| l.set_room(room, cx)));
+            let shell = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = shell.update(cx, |this, cx| {
+                    this.search.update(cx, |l, cx| l.set_room(room, cx));
+                    this.rest_again(true, cx);
+                });
+            });
         }
+        self.hold_sides(resized, cx);
         let well = self.well();
         let (cw, ch) = (f32::from(well.size.width), f32::from(well.size.height));
         let settled_well = self.settled_well();
@@ -156,6 +162,20 @@ impl Shell {
                     seen: (*at + well.origin).intersect(&well),
                 })
                 .collect();
+            // The page of an agent whose work is open in full.
+            let staged = self.session_layer.read(cx).staged();
+            let staged = staged.filter(|_| self.place == Place::Canvas && !placed);
+            if let Some((id, _)) = staged {
+                self.tell_stage(id, cx);
+            }
+            // One that failed gives its place to what is said about that.
+            let fails = |id| self.page_state(id).is_some_and(|p| p.failed);
+            let staged = staged.filter(|(id, _)| !fails(*id));
+            board.staged = staged.is_some();
+            let tiles = match staged {
+                Some((id, at)) => vec![super::board::Beside { id, at, seen: at }],
+                None => tiles,
+            };
             let slides = self.tools.kept.moving() || self.tools.aside.moving();
             // Elsewhere a page keeps its layout until everything lies still.
             let ahead: Vec<_> = if slides && cfg!(target_os = "macos") {
@@ -198,6 +218,21 @@ impl Shell {
                 cx.defer(move |cx| canvas.update(cx, |_, cx| cx.notify()));
             }
         }
+        // Work that is open in full covers every page but its own.
+        if self.place == Place::Canvas
+            && let Some(talk) = self.whole_talk(well.size.width, cx)
+        {
+            let page = self.board.borrow().staged;
+            let bar = head::bar() + size::control_l() + tokens::space::s12();
+            let part = if page {
+                gpui::Bounds::new(Default::default(), gpui::size(talk, well.size.height))
+            } else {
+                gpui::Bounds::new(Default::default(), well.size)
+            };
+            let above = gpui::Bounds::new(Default::default(), gpui::size(well.size.width, bar));
+            overlays.push(part);
+            overlays.push(above);
+        }
         let mut stopped: Vec<_> = Vec::new();
         let mut replaced = Vec::new();
         for (id, room) in sides.iter().copied().filter(|_| settled) {
@@ -212,6 +247,19 @@ impl Shell {
                 board.stopped = replaced;
                 let canvas = self.canvas.clone();
                 cx.defer(move |cx| canvas.update(cx, |_, cx| cx.notify()));
+                // The window had the keyboard for a page that is there again.
+                if self.focus.is_focused(window) && self.switcher.is_none() {
+                    cx.defer_in(window, Self::return_focus);
+                }
+                // And takes it from a page whose place is taken. One given the
+                // keyboard since the last frame is not missed when it goes.
+                let pages = self.pages.borrow();
+                let mut taken = board.stopped.iter().copied();
+                if let Some(id) = taken.find(|id| pages.has_keyboard(*id, window, cx)) {
+                    cx.defer_in(window, move |s, w, cx| {
+                        s.pages.borrow_mut().blur(id, &s.focus, w, cx)
+                    });
+                }
             }
         }
         if settled {
@@ -223,6 +271,7 @@ impl Shell {
                 stopped.push((el, Default::default()));
             }
         }
+        stopped.extend(self.render_alone(well.size, cx));
         let stopped: Vec<_> = stopped
             .into_iter()
             .map(|(el, b)| {
@@ -291,23 +340,35 @@ impl Shell {
         };
         let empty = (1. - self.dock.value()).clamp(0., 1.);
         let today = self.is_today();
-        let private = today && self.store.link.private;
+        let private = self.store.link.private;
         let beside = self.beside_card(cx);
-        let offers = (empty > 0.01
+        let offers = ((empty > 0.01 || self.paper_rises())
             && (!today || private)
             && self.place == Place::Canvas
             && !self.search.read(cx).is_shown())
         .then(|| {
-            // It steps back while the field is open over it.
+            // The words are gone before they lie over what has come. They step
+            // back while the field is open over them.
+            let gone = self.dock.target() > 0.5;
+            let empty = if gone {
+                (empty * 2. - 1.).max(0.)
+            } else {
+                empty
+            };
             let strong = empty * (1. - 0.75 * self.field_part());
             if private {
-                self.render_private(strong)
+                self.render_private(well, strong, cx)
             } else {
-                self.render_offers(well, strong, cx)
+                self.render_offers(well, strong, window, cx)
             }
         });
         let content = place()
             .id("content")
+            .when(self.speaks_to_session(), |el| {
+                el.capture_any_mouse_down(cx.listener(|this, e: &gpui::MouseDownEvent, w, cx| {
+                    this.press_beside(e, w, cx)
+                }))
+            })
             .drag_over::<zephium_ui::parts::sidebar::Carry>({
                 let ink = look.ink.secondary;
                 let active = self.place == Place::Canvas && !placed;
@@ -339,7 +400,7 @@ impl Shell {
                 this.drop_files(paths.paths().to_vec(), at, window, cx);
             }))
             .children(self.beside_ground(cx))
-            .child(if matches!(self.place, Place::Open(id) if self.store.state.canvas.app(id).is_some()) {
+            .child(if matches!(self.place, Place::Open(id) if self.has_no_place(id)) {
                 div().size_full().rounded(tokens::radius::well()).bg(look.tone.well)
                     .child(self.page_surfaces(sides, false)).into_any_element()
             } else {
@@ -361,8 +422,10 @@ impl Shell {
                     .size_full()
                     .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                         let plain = !e.keystroke.modifiers.modified();
+                        // A page used where it lies keeps the keys it leaves.
                         if plain
                             && !this.account_open()
+                            && this.board.borrow().in_use.is_none()
                             && this.place == Place::Canvas
                             && this.dock.target() < 0.5
                             && if this.is_today() {
@@ -376,29 +439,19 @@ impl Shell {
                     }))
                     .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                         if matches!(e.keystroke.key.as_str(), "backspace" | "delete")
+                            && this.board.borrow().in_use.is_none()
                             && !this.account_open()
                             && this.place == Place::Canvas
                         {
                             this.close_card(window, cx);
                         }
                     }))
-                    .child({
-                        // The first card waits until the field has left the middle.
-                        let d = self.dock.value().clamp(0., 1.);
-                        let arriving = !today
-                            && self.place == Place::Canvas
-                            && self.dock.target() > 0.5
-                            && d < 1.;
+                    .child(
                         div()
-                            .size_full()
-                            .when(arriving, |el| el.opacity(((d - 0.7) / 0.3).clamp(0., 1.)))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(self.first_width(well.size.width))
-                                    .child(self.canvas.clone().cached(gpui::StyleRefinement::default().size_full())),
-                            )
-                    })
+                            .h_full()
+                            .w(self.first_width(well.size.width))
+                            .child(self.canvas.clone().cached(gpui::StyleRefinement::default().size_full())),
+                    )
                     .when(beside > 0., |el| {
                         let mut layers = div().absolute().inset_0().opacity(beside);
                         let fill = || gpui::StyleRefinement::default().absolute().size_full();
@@ -417,6 +470,9 @@ impl Shell {
                         if !self.answer_layer.read(cx).is_empty() {
                             layers = layers.child(self.answer_layer.clone().cached(fill()));
                         }
+                        if !self.session_layer.read(cx).is_empty() {
+                            layers = layers.child(self.session_layer.clone().cached(fill()));
+                        }
                         el.child(layers)
                     })
                     .on_mouse_down(
@@ -431,6 +487,24 @@ impl Shell {
             .children(panel)
             .children(stopped)
             .child(head);
+        // The tools of the canvas come with its first card, where the papers
+        // have made room.
+        let comes = if self.dock.target() > 0.5 && !today {
+            let gone = super::blank::GONE;
+            let part = self.paper_part().unwrap_or(self.dock.value());
+            ((part - gone) / (1. - gone)).clamp(0., 1.)
+        } else {
+            1.
+        };
+        let island = island.map(|el| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .when(comes < 1., |layer| layer.opacity(comes))
+                .child(el)
+        });
         let over = place()
             .children(island)
             .children(switcher)
@@ -478,6 +552,7 @@ impl Render for Shell {
         #[cfg(any(test, feature = "measure"))]
         crate::shell::bench::SHELL.with(|n| n.set(n.get() + 1));
         self.account_time(window);
+        self.follow_layers(window, cx);
         self.tell_extensions();
         let access = self
             .access_sheet(window, cx)
@@ -680,11 +755,12 @@ impl Shell {
                 );
             }
         }
-        let pages = selected
+        let pages: Vec<_> = selected
             .iter()
             .copied()
-            .filter(|id| matches!(self.card(*id).map(|c| &c.kind), Some(CardKind::Page(_))));
-        if let ([a, b], 2) = (pages.collect::<Vec<_>>().as_slice(), many) {
+            .filter(|id| matches!(self.card(*id).map(|c| &c.kind), Some(CardKind::Page(_))))
+            .collect();
+        if let ([a, b], 2) = (pages.as_slice(), many) {
             let (a, b) = (*a, *b);
             let both = self.item("both", "Open side by side", cx, move |this, window, cx| {
                 this.open_both(a, b, window, cx)
@@ -699,15 +775,18 @@ impl Shell {
             with.push(group.sign(Sign::Folder).keys(keys("G")));
         }
         if many > 0 {
-            let remove = self.item("remove", "Remove", cx, |this, window, cx| {
-                this.close_card(window, cx)
+            let close = pages.len() == many;
+            let name = if close { "Close" } else { "Remove" };
+            let remove = self
+                .item("remove", name, cx, |this, window, cx| {
+                    this.close_card(window, cx)
+                })
+                .keys(if cfg!(windows) { "Delete" } else { "⌫" });
+            with.push(if close {
+                remove.sign(Sign::Close)
+            } else {
+                remove.sign(Sign::Delete).danger()
             });
-            with.push(
-                remove
-                    .sign(Sign::Delete)
-                    .keys(if cfg!(windows) { "Delete" } else { "⌫" })
-                    .danger(),
-            );
         }
         let note = self.item("note", "New note", cx, |this, _, _| {
             this.new_note(String::new())

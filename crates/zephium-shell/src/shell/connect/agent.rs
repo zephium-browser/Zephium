@@ -1,5 +1,6 @@
 use super::*;
 mod conversation;
+mod road;
 use runs::{Activity, RunAsk};
 use std::sync::Arc;
 use zephium_host::cards::runs as core;
@@ -47,6 +48,10 @@ pub(in crate::shell) struct Agent {
     pub(in crate::shell) permission: Option<p::ResourceId>,
     pub(in crate::shell) start: Option<Ticket>,
     pub(in crate::shell) edit: Option<Ticket>,
+    /// The last thing they did was to change the answer by hand, where these
+    /// two are the same.
+    hand: Option<Ticket>,
+    pub(in crate::shell) latest: std::cell::Cell<Option<Ticket>>,
     pub(in crate::shell) load: Option<Ticket>,
     pub(in crate::shell) projected: Option<Arc<runs::RunView>>,
     /// They asked here and have not been shown yet what came of it. A quick
@@ -55,7 +60,9 @@ pub(in crate::shell) struct Agent {
     /// The view is to go to the answer as soon as it is drawn.
     faces: bool,
     /// The page of the run the view last went to.
-    shown: Option<CardId>,
+    /// The card the view went to, and where the pages of a program from
+    /// outside lay then: they are followed where it puts them.
+    shown: Option<(CardId, Option<Rect>)>,
     requested: std::collections::HashSet<p::ResourceId>,
     pub(in crate::shell) page: Option<CardId>,
     pub(in crate::shell) words: String,
@@ -65,8 +72,11 @@ pub(in crate::shell) struct Agent {
     /// Sites whose icons were asked for.
     icons: std::collections::HashSet<String>,
     pub(in crate::shell) done: bool,
+    /// What they replied to the answer, which is gone through again with it.
+    said: Option<gpui::SharedString>,
     /// They just let another program read a page. It is read from the screen.
     pub(in crate::shell) let_read: bool,
+    road: road::Road,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) script: Option<runs::replay::Scripted>,
 }
@@ -133,7 +143,7 @@ impl Shell {
                     .update(cx, |l, cx| l.extend_answer(words.clone().into(), at, cx));
                 // They asked for it, so the view goes along.
                 self.canvas.update(cx, |c, _| c.untouch());
-                self.face(Rect::new(at.x, at.y, answer::WIDE, 420.), cx);
+                self.face_question(at, cx);
             } else {
                 self.answer_layer
                     .update(cx, |l, cx| l.set_question(None, cx));
@@ -144,6 +154,7 @@ impl Shell {
             agent.permission = None;
             agent.live = false;
             agent.done = false;
+            agent.said = None;
             agent.load = None;
             agent.edit = None;
             agent.answer = None;
@@ -156,6 +167,7 @@ impl Shell {
             beside: page.is_some(),
             workspace: false,
             workflows: vec![],
+            before: vec![],
         };
         let ask = resume.map_or(RunAsk::Start(request), RunAsk::Continue);
         #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -169,6 +181,7 @@ impl Shell {
                     beside: false,
                     workspace: false,
                     workflows: vec![],
+                    before: vec![],
                 },
             };
             RunAsk::Script(script, request, resume)
@@ -199,6 +212,76 @@ impl Shell {
             cx,
         );
     }
+    /// Asks on from a finished answer. What comes stands beside it.
+    fn ask_on(
+        &mut self,
+        card: CardId,
+        words: String,
+        typed: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let agent = &self.connected.agent;
+        let bindings = &self.store.state.canvas.bindings;
+        let changed = bindings.cards.get(&card);
+        let changed = changed.filter(|_| agent.answer == Some(card) && agent.done);
+        let Some(&changed) = changed else {
+            return self.notice("This answer has changed", cx);
+        };
+        let selected = runs::Selection {
+            card,
+            changed,
+            quote: None,
+        };
+        self.begin_agent(words, None, (vec![selected], typed), w, cx)
+    }
+
+    /// Whether this is the answer in front, and it asks them something.
+    fn waits_for_reply(&self, card: CardId, cx: &gpui::App) -> bool {
+        let agent = &self.connected.agent;
+        let layer = self.answer_layer.read(cx);
+        agent.answer == Some(card)
+            && agent.done
+            && agent.page.is_none()
+            && (layer.doc.as_ref()).is_some_and(|(doc, _)| doc.card == card && doc.asks_back())
+    }
+
+    /// Goes through the answer again with their reply to what it asks. It
+    /// stays where it is, and as it is until the new one is whole.
+    fn go_through_again(&mut self, words: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.connected.agent.key else {
+            return;
+        };
+        if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
+            return self.notice("Finish the current run first", cx);
+        }
+        self.stop_before(None, cx);
+        let ask = RunAsk::Reply(key, words.clone());
+        let pending = Some((self.store.state.canvas.scope, ask.clone()));
+        let ticket = self.track(self.store.link.ask(m::Ask::Run(ask)), true, None);
+        self.question_serial += 1;
+        let a = &mut self.connected.agent;
+        (a.serial, a.start, a.pending) = (self.question_serial, Some(ticket), pending);
+        a.said = Some(words.into());
+        a.stop_after_start = None;
+        a.projected = None;
+        (a.live, a.done) = (true, false);
+        (a.waits, a.faces) = (true, false);
+        a.shown = None;
+        let asked = a.words.clone();
+        self.set_run(
+            Some(RunView {
+                id: self.question_serial,
+                asked: asked.into(),
+                now: Now::Starting,
+                pages: vec![],
+            }),
+            window,
+            cx,
+        );
+        self.draw_answer(cx);
+    }
+
     pub(in crate::shell) fn run_settled(
         &mut self,
         ticket: Ticket,
@@ -215,6 +298,20 @@ impl Shell {
                 && agent.stop_after_start.is_none()
                 && self.store.link.persistent();
             let ok = matches!(result, Outcome::Done(_));
+            if let Some((_, RunAsk::Reply(_, words))) = pending.as_ref().filter(|_| !ok) {
+                // The answer stands as it did.
+                (agent.live, agent.done, agent.said) = (false, true, None);
+                let full = matches!(
+                    result,
+                    Outcome::Refused(Refusal::Run(runs::Error::Capacity))
+                );
+                if let Some(card) = agent.answer.filter(|_| full) {
+                    let words = words.clone();
+                    return self.ask_on(card, words, true, w, cx);
+                }
+                self.draw_answer(cx);
+            }
+            let agent = &mut self.connected.agent;
             let draft = if agent.page.is_some() {
                 None
             } else if sign_in {
@@ -328,7 +425,7 @@ impl Shell {
             return None;
         }
         Some(Now::Failed {
-            what: format!("Reached its limit. {}.", self.stopped_words()).into(),
+            what: self.ended("Reached its limit").into(),
             remedies: vec![answer::Remedy::Continue],
         })
     }
@@ -362,26 +459,49 @@ impl Shell {
         )
     }
 
-    /// What a stopped run finished and kept, as the field says it after
-    /// its state.
-    fn stopped_words(&self) -> String {
-        let parts = self
-            .connected
-            .agent
-            .document
-            .as_ref()
-            .map_or(0, |d| d.answer.blocks().len());
-        let read = match self.pages_read() {
-            0 => "Nothing read yet".to_string(),
-            1 => "Read 1 page".to_string(),
-            n => format!("Read {n} pages"),
+    /// How a run ended and how far it had come. What it has stands on the
+    /// canvas.
+    fn ended(&self, how: &str) -> String {
+        match self.pages_read() {
+            0 => format!("{how} before it read a page"),
+            1 => format!("{how} after 1 page"),
+            n => format!("{how} after {n} pages"),
+        }
+    }
+
+    /// A page the person's own agent opened to read, which they never went to
+    /// themselves. It belongs to the answer and is no card of theirs.
+    pub(crate) fn read_for_answer(&self, card: &crate::model::Card) -> bool {
+        let canvas = &self.store.state.canvas;
+        if !canvas.bindings.anonymous.contains(&card.id) {
+            return false;
+        }
+        let of = |id: CardId| canvas.run_cards.get(&id);
+        let Some(from) = card.origin.parent().and_then(of) else {
+            return false;
         };
-        let kept = match parts {
-            0 => "nothing written yet".to_string(),
-            1 => "the first part of the answer is kept".to_string(),
-            n => format!("{n} parts of the answer are kept"),
+        let session = match (&from.kind, from.origin) {
+            (p::CardKind::AgentSession(_), _) => Some(from),
+            (_, p::Origin::Agent(session)) => of(session),
+            _ => None,
         };
-        format!("{read}; {kept}")
+        let Some(p::CardKind::AgentSession(run)) = session.map(|s| s.kind.clone()) else {
+            return false;
+        };
+        // A program from outside has no answer its pages could belong to.
+        match self.store.state.runs.entries.get(&run) {
+            Some(row) => row.by.is_none(),
+            None => canvas.run_cards.values().any(|c| {
+                matches!(c.kind, p::CardKind::Answer(_))
+                    && c.origin == p::Origin::Agent(session.map_or(from.id, |s| s.id))
+            }),
+        }
+    }
+
+    /// Whether the canvas shows this card: what an agent read stands there
+    /// only while the answer gives it a place.
+    pub(crate) fn laid(&self, card: &crate::model::Card) -> bool {
+        self.store.seats.contains_key(&card.id) || !self.read_for_answer(card)
     }
 
     /// The address of a card the run opened.
@@ -412,6 +532,17 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // One from outside is shown as the work it is.
+        let session = self.working.live.values().find(|l| l.key.run == id);
+        if let Some(card) = session.map(|l| l.key.card) {
+            self.reach_session(card, w, cx);
+            return;
+        }
+        if self.works_outside(id) {
+            self.working.shows = Some(id);
+            self.read_sessions(cx);
+            return;
+        }
         if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
             return;
         }
@@ -444,6 +575,7 @@ impl Shell {
         let agent = &mut self.connected.agent;
         agent.live = false;
         agent.done = false;
+        agent.said = None;
         agent.answer = None;
         agent.load = None;
         agent.permission = None;
@@ -488,7 +620,7 @@ impl Shell {
                 }
                 state.canvas.bindings.anonymous.contains(&id).then_some((
                     (
-                        r.permission.is_some(),
+                        r.permission.is_some() || r.acts,
                         r.needs_page.is_some(),
                         r.reading.is_some(),
                         Some(r.key) == self.connected.agent.key,
@@ -538,7 +670,7 @@ impl Shell {
                             .values()
                             .filter_map(|c| match c.kind {
                                 p::CardKind::AgentSession(id)
-                                    if !matches!(c.origin, p::Origin::Card(page) if state.canvas.bindings.pages.contains(&page)) =>
+                                    if !self.works_outside(id) && !matches!(c.origin, p::Origin::Card(page) if state.canvas.bindings.pages.contains(&page)) =>
                                         Some((c.changed, id)),
                                 _ => None,
                             })
@@ -579,10 +711,12 @@ impl Shell {
             .as_ref()
             .is_none_or(|old| !Arc::ptr_eq(old, row));
         // One that was there before is left as the person last saw it.
+        let mut ended = false;
         if changed && row.document.is_some() {
             let live = row.live || agent.live;
             let ends = !agent.done && row.state == p::TaskState::Done;
-            agent.faces |= live && agent.document.is_none() || ends && (live || agent.waits);
+            ended = ends && (live || agent.waits);
+            agent.faces |= live && agent.document.is_none() || ended;
             agent.waits &= !ends;
         }
         if changed {
@@ -590,6 +724,9 @@ impl Shell {
             agent.words = row.words.clone();
             agent.live = row.live;
             agent.done = row.state == p::TaskState::Done && row.error.is_none();
+            if agent.done {
+                agent.said = None;
+            }
             if agent.edit.is_none() {
                 agent.document = row.document.clone();
             }
@@ -617,6 +754,8 @@ impl Shell {
                         return flow::StopView {
                             command: "".into(),
                             step: format!("Let {by} read {site} as you?").into(),
+                            page: None,
+                            why: None,
                             site: "".into(),
                             target: None,
                             always: None,
@@ -629,6 +768,8 @@ impl Shell {
                         return flow::StopView {
                             command: "".into(),
                             step: format!("Open {site} signed in as you?").into(),
+                            page: None,
+                            why: None,
                             site: "".into(),
                             target: Some(pages.collect::<Vec<_>>().join("\n").into()),
                             always: q
@@ -645,9 +786,28 @@ impl Shell {
                         target: None,
                         always: None,
                         kind,
+                        page: q
+                            .card
+                            .and_then(|id| self.card(id))
+                            .map(|c| {
+                                zephium_core::work::desk::desk_display(
+                                    &c.title,
+                                    80,
+                                    zephium_host::voice::contains_recognized_secret,
+                                )
+                                .into()
+                            })
+                            .filter(|title: &SharedString| !title.is_empty()),
+                        why: Some(q.why.clone().into())
+                            .filter(|why: &SharedString| !why.is_empty()),
                         step: match &row.by {
-                            Some(by) => format!("{by}: {}", q.preview).into(),
-                            None => q.preview.clone().into(),
+                            Some(by) => {
+                                let mut does = q.preview.chars();
+                                let first = does.next().map(|c| c.to_lowercase().to_string());
+                                let does = first.unwrap_or_default() + does.as_str();
+                                format!("{by} wants to {does}").into()
+                            }
+                            None => format!("{}?", q.preview).into(),
                         },
                     }
                 });
@@ -661,6 +821,8 @@ impl Shell {
                     cx.defer_in(w, move |this, w, cx| this.open_card(id, w, cx));
                 }
                 Now::NeedsPage(id)
+            } else if let Some(by) = row.by.as_ref().filter(|_| row.live && row.rests) {
+                Now::Rests(format!("{by} · {}", row.status).into())
             } else if row.live {
                 Now::Working(match &row.by {
                     Some(by) => format!("{by} · {}", doing(row, &self.store)).into(),
@@ -678,7 +840,7 @@ impl Shell {
             } else if self.connected.agent.page.is_some() {
                 Now::Stopped("Stopped".into())
             } else {
-                Now::Stopped(self.stopped_words().into())
+                Now::Stopped(self.ended("Stopped").into())
             };
             let a = &self.connected.agent;
             if row.state == p::TaskState::Cancelled {
@@ -708,13 +870,24 @@ impl Shell {
             return;
         }
         // The run may name a page before its card is on the canvas.
-        if row.show != self.connected.agent.shown
-            && let Some(id) = row.show
-            && let Some(card) = self.card(id)
+        let seen = row.show.and_then(|id| {
+            let page = self.card(id)?.bounds.rect();
+            let all = row.by.is_some().then(|| {
+                let made = self.cards().iter().filter(|card| self.is_run_card(card));
+                made.fold(page, |all, card| {
+                    crate::model::union(all, card.bounds.rect())
+                })
+            });
+            Some((id, page, all))
+        });
+        // What the person's own agent reads comes to where they asked, and the
+        // view stays where they left it. A program from outside has no place
+        // of its own, so there the view goes along.
+        if let Some((id, page, all)) = seen.filter(|_| row.by.is_some())
+            && self.connected.agent.shown != Some((id, all))
         {
-            let page = card.bounds.rect();
             let asked = self.answer_layer.read(cx).paper();
-            self.connected.agent.shown = Some(id);
+            self.connected.agent.shown = Some((id, all));
             // What was asked stays in sight beside the page. Once there is
             // something to read, the view stays with it.
             if self.place == Place::Canvas
@@ -723,6 +896,8 @@ impl Shell {
             {
                 match asked {
                     Some(asked) => self.follow(crate::model::union(asked, page), 0.55, cx),
+                    // Everything it works on is seen, as long as it can be read.
+                    None if all.is_some() => self.follow(page, 0.45, cx),
                     None => self.follow_card(page, cx),
                 }
             }
@@ -742,7 +917,7 @@ impl Shell {
                 c.origin == p::Origin::Agent(parent) && matches!(c.kind, p::CardKind::Answer(_))
             })
             .map(|c| c.id);
-        let open: Vec<(CardId, Option<String>)> = self
+        let open: Vec<(CardId, Option<String>, Origin)> = self
             .cards()
             .iter()
             .filter(|c| {
@@ -755,9 +930,49 @@ impl Shell {
                 })
             })
             .filter(|c| matches!(c.kind, CardKind::Page(_)))
-            .map(|c| (c.id, self.card_url(c.id)))
+            .map(|c| (c.id, self.card_url(c.id), c.origin))
             .collect();
         let agent = &self.connected.agent;
+        // Each search looks for one thing: the step of the plan it serves, or
+        // simply what it was asked.
+        let mut threads: Vec<SharedString> = Vec::new();
+        let mut thread_of: HashMap<CardId, usize> = HashMap::new();
+        let mut queries: Vec<&str> = Vec::new();
+        for step in &row.activity {
+            let Activity::Search(id) = step else { continue };
+            let subject = self.store.search_results(*id);
+            queries.extend(subject.map(|s| s.request().query.as_str()));
+            let planned = row.serves.get(id).and_then(|n| row.plan.get(*n));
+            // A sentence is no heading. What was asked for says it shorter.
+            let short = |name: &&String| name.split_whitespace().count() <= 6;
+            let name = planned.filter(short).cloned();
+            let name = name.or_else(|| Some(subject?.request().query.clone()));
+            let name = SharedString::from(name.unwrap_or_default());
+            let at = threads.iter().position(|t| *t == name);
+            let at = at.unwrap_or_else(|| {
+                threads.push(name);
+                threads.len() - 1
+            });
+            thread_of.insert(*id, at);
+        }
+        // What something is called was looked for too, not only said over it.
+        let named = |word: &str| {
+            let mut words = (queries.iter()).flat_map(|q| q.split(|c: char| !c.is_alphanumeric()));
+            words.any(|w| w.eq_ignore_ascii_case(word))
+        };
+        let (threads, about) = answer::subjects(&threads, named);
+        // A page that no search led to stands with what it is about, or with
+        // the next that comes.
+        let loose = std::cell::Cell::new(0);
+        let thread = |id: Option<CardId>, url: &str, title: &str| {
+            let of = id.and_then(|id| about.get(*thread_of.get(&id)?).copied());
+            of.or_else(|| answer::belongs(&threads, url, title))
+                .unwrap_or_else(|| {
+                    let next = loose.get();
+                    loose.set(next + 1);
+                    next % threads.len().max(1)
+                })
+        };
         let hits: Vec<_> = {
             let board = self.board.borrow();
             let media = &board.media;
@@ -765,11 +980,15 @@ impl Shell {
             for (url, (id, title, found)) in &row.findings {
                 let live = open
                     .iter()
-                    .find(|(_, at)| at.as_ref() == Some(url))
-                    .map(|(card, _)| *card);
+                    .find(|(card, at, _)| card == id || at.as_ref() == Some(url));
+                let from = live.map_or(Some(*id), |(.., origin)| origin.parent());
+                let live = live.map(|(card, ..)| *card);
                 let host = media::site(url);
                 hits.push(answer::Hit {
                     url: url.clone(),
+                    card: live,
+                    thread: thread(from, url, title),
+                    says: SharedString::default(),
                     title: title.clone().into(),
                     found: found.clone().into(),
                     site: media::site_name(url).unwrap_or_default().into(),
@@ -787,10 +1006,38 @@ impl Shell {
                     )),
                 });
             }
+            // Open, and still being read.
+            for (card, url, origin) in &open {
+                let there = |h: &answer::Hit| h.card == Some(*card);
+                let Some(url) = url.as_ref().filter(|_| !hits.iter().any(there)) else {
+                    continue;
+                };
+                let host = media::site(url);
+                let title = self.card(*card).map(|c| c.title.clone());
+                let title = title.unwrap_or_default();
+                hits.push(answer::Hit {
+                    url: url.clone(),
+                    card: Some(*card),
+                    thread: thread(origin.parent(), url, &title),
+                    title: title.into(),
+                    site: media::site_name(url).unwrap_or_default().into(),
+                    icon: media.icon(*card, host.as_deref()),
+                    picture: media.picture(*card),
+                    fate: match row.live {
+                        true => answer::Fate::Reading,
+                        false => answer::Fate::Failed,
+                    },
+                    open: Some(AnswerIntent::OpenSource(*card)),
+                    ..Default::default()
+                });
+            }
             for (id, results) in &row.results {
                 let subject = self.store.search_results(*id);
                 for (url, fate) in results {
-                    if *fate != answer::Fate::Failed || hits.iter().any(|h| h.url == *url) {
+                    // What was read has said what it gave. One that did not
+                    // is known by another address.
+                    let read = row.live && matches!(fate, answer::Fate::Read);
+                    if read || hits.iter().any(|h| h.url == *url) {
                         continue;
                     }
                     let hit = subject
@@ -798,18 +1045,30 @@ impl Shell {
                         .flat_map(|s| s.hits())
                         .find(|h| h.first.item.url.as_str() == url);
                     let site = media::site_name(url).unwrap_or_default();
+                    let host = media::site(url);
+                    let icon = host.as_deref().and_then(|h| {
+                        let known = media.site_icon(h);
+                        known.or_else(|| board.icons.bundled(h))
+                    });
+                    let says = hit.as_ref().and_then(|h| h.first.item.text.clone());
                     hits.push(answer::Hit {
                         url: url.clone(),
+                        thread: thread(Some(*id), url, ""),
+                        says: says.unwrap_or_default().into(),
                         title: hit
                             .as_ref()
                             .map_or_else(|| site.clone(), |h| h.first.item.title.clone())
                             .into(),
                         site: site.into(),
-                        icon: None,
-                        picture: None,
-                        found: SharedString::default(),
-                        fate: *fate,
+                        icon,
+                        // One that is still to be read when the run ends
+                        // was not read.
+                        fate: match fate {
+                            answer::Fate::Reading if !row.live => answer::Fate::Failed,
+                            fate => *fate,
+                        },
                         open: hit.map(|h| AnswerIntent::Result(*id, h.first.item.id.clone())),
+                        ..Default::default()
                     });
                 }
             }
@@ -817,12 +1076,22 @@ impl Shell {
         };
         let missing = hits
             .iter()
-            .filter(|h| h.fate == answer::Fate::Read && h.icon.is_none())
+            .filter(|h| h.fate != answer::Fate::Failed && h.icon.is_none())
             .map(|h| h.url.clone())
             .collect();
+        let early = row.early.as_ref().map(|(words, url, title)| answer::Early {
+            words: words.clone().into(),
+            url: url.clone(),
+            title: title.clone().into(),
+        });
         let question = answer::QuestionCard {
             hits,
-            pages: open,
+            early,
+            leans: row.leans.clone().map(Into::into),
+            asks: row.asks.clone().map(Into::into),
+            threads,
+            pages: open.into_iter().map(|(id, url, _)| (id, url)).collect(),
+            shows: row.show.filter(|_| row.live),
             at: self
                 .answer_layer
                 .read(cx)
@@ -838,7 +1107,6 @@ impl Shell {
                 }),
             words: agent.words.clone().into(),
             plan: row.plan.iter().cloned().map(Into::into).collect(),
-            kept: format!("{}.", self.stopped_words()).into(),
             done: agent.done,
         };
         let first = self.answer_layer.read(cx).question.is_none();
@@ -850,7 +1118,7 @@ impl Shell {
             && self.place == Place::Canvas
         {
             let at = question.at;
-            self.face(Rect::new(at.x, at.y, answer::WIDE, 420.), cx);
+            self.face_question(at, cx);
         }
         let reader = self.pages.borrow().search_pictures();
         self.answer_layer.update(cx, |l, cx| {
@@ -889,14 +1157,25 @@ impl Shell {
             drop(board);
             self.canvas.update(cx, |_, cx| cx.notify());
         }
+        // What it began was taken back, and it goes on looking.
+        let withdrawn = row.document.is_none()
+            && (row.live || matches!(row.state, p::TaskState::Cancelled | p::TaskState::Waiting));
+        let stands = self.answer_layer.read(cx).place();
+        if withdrawn && stands.is_some_and(|(card, _)| Some(card) == row.answer) {
+            self.take_back_answer(cx);
+        }
         if answer.is_some() && answer == row.answer {
             let wide = |this: &Self, cx: &gpui::App| Some(this.answer_bounds(cx)?.size.x);
             let was = wide(self, cx);
             self.draw_answer(cx);
             // One that turned out wider than it began needs more of the view.
             let grew = was.is_some() && was < wide(self, cx);
+            // What it only began may be taken back, and the question with its
+            // view returns. So the view waits for what it comes to.
+            let begun = self.connected.agent.live && !self.answer_layer.read(cx).says();
             let agent = &mut self.connected.agent;
-            if (std::mem::take(&mut agent.faces) || agent.live && grew)
+            if !begun
+                && (std::mem::take(&mut agent.faces) || agent.live && grew)
                 && !self.canvas.read(cx).touched()
                 && self.place == Place::Canvas
             {
@@ -904,7 +1183,13 @@ impl Shell {
                 if self.connected.place.review == Some(key.run) && self.connected.agent.done {
                     self.connected.place.review = None;
                     self.enqueue(m::Ask::Edit(p::Intent::Reviewed(key.run)));
+                    ended = false;
                 }
+            }
+            // One line they saw come leaves nothing to come back to, and no row
+            // that says so.
+            if ended && self.answer_in_sight(cx) && self.answer_layer.read(cx).is_a_line() {
+                self.enqueue(m::Ask::Edit(p::Intent::Reviewed(key.run)));
             }
         } else if self.answer_layer.read(cx).doc.is_some() {
             self.show_answer(None, cx)
@@ -912,6 +1197,7 @@ impl Shell {
             let cards = self
                 .cards()
                 .iter()
+                .filter(|c| self.laid(c))
                 .map(|c| (c.id, c.bounds.rect()))
                 .collect();
             self.answer_layer.update(cx, |l, cx| l.set_cards(cards, cx));
@@ -931,6 +1217,31 @@ impl Shell {
             }
         }
     }
+    /// Tells the answer which note holds what it wrote.
+    pub(in crate::shell) fn link_note(&mut self, cx: &mut Context<Self>) {
+        let note = self.connected.agent.answer.and_then(|a| self.kept_note(a));
+        let lies = |id: &CardId| {
+            let card = self.card(*id);
+            card.is_some_and(|c| c.placed_by != crate::model::PlacedBy::Person)
+        };
+        let note = note.filter(lies);
+        for (id, (view, _)) in &self.notes {
+            let whole = note == Some(*id);
+            if view.read(cx).whole != whole {
+                view.update(cx, |view, cx| {
+                    view.whole = whole;
+                    cx.notify();
+                });
+            }
+        }
+        let note = note.map(|id| {
+            let view = self.notes.get(&id);
+            let words = view.map(|(view, _)| view.read(cx).state.read(cx).text().to_string());
+            (id, words.map(SharedString::from))
+        });
+        self.answer_layer.update(cx, |l, cx| l.set_note(note, cx));
+    }
+
     fn draw_answer(&mut self, cx: &mut Context<Self>) {
         let agent = &self.connected.agent;
         let Some(card) = agent
@@ -954,8 +1265,43 @@ impl Shell {
             None => "Working on it".into(),
         };
         view.next = agent.live.then_some(next);
-        if agent.live {
-            view.stands = answer::stands_as(doc.layout_so_far());
+        view.road = self.road_view(doc, agent.done);
+        view.said = agent.said.clone().filter(|_| agent.live);
+        // The one they replied to is whole, and so is the one after it.
+        if agent.live && agent.said.is_none() {
+            let layout = doc.layout_so_far();
+            // Reading a page says more of what goes on than that.
+            let checks = |a: &runs::Activity| matches!(a, runs::Activity::Checking);
+            let last = agent.projected.as_ref().and_then(|row| row.activity.last());
+            if let (Some(says), Some(next)) = (still_due(&layout), &mut view.next)
+                && !next.starts_with("Reading")
+                && !last.is_some_and(checks)
+            {
+                *next = says;
+            }
+            view.stands = answer::stands_as(layout);
+        }
+        // Stopped before it said anything, it has begun no answer. The question
+        // stands there with what was read.
+        if !agent.live
+            && !agent.done
+            && view.stands.is_none()
+            && view
+                .blocks
+                .iter()
+                .all(|block| matches!(block.part, answer::Part::Control { .. }))
+        {
+            let place = self.answer_layer.read(cx).place();
+            if place.is_some_and(|(shown, _)| shown == card) {
+                self.take_back_answer(cx);
+            }
+            return;
+        }
+        // What they have not said yet is asked under the answer too.
+        let asked = agent.projected.as_ref().filter(|_| agent.done);
+        let asked = asked.and_then(|row| row.asks.clone());
+        if let (Some(asked), Some(layout)) = (asked, view.stands.as_mut().and_then(Arc::get_mut)) {
+            (layout.asks).get_or_insert_with(|| vec![runs::Span::Plain(asked)]);
         }
         let written = doc
             .answer
@@ -976,6 +1322,7 @@ impl Shell {
         if agent.done {
             self.speak_answer(agent.serial, &view, cx);
         }
+        self.link_note(cx);
         self.ask_icons(missing);
         self.show_answer(Some(view), cx)
     }
@@ -1014,6 +1361,33 @@ impl Shell {
                 }
             });
         }
+    }
+    /// Opens where somebody asks and puts the answer into the field there. They
+    /// send it themselves.
+    fn answer_there(&self, from: CardId, url: String, words: String) {
+        let origin = Origin::Card(from);
+        let open = m::Ask::Edit(Intent::Open {
+            content: Open::Page {
+                url: url.clone(),
+                title: String::new(),
+            },
+            origin,
+        });
+        self.then(open, move |this, done, w, cx| {
+            let Some(card) = done.as_ref().and_then(|d| d.card) else {
+                return this.notice("The page could not be opened", cx);
+            };
+            this.page_saved(origin, None, done, w, cx);
+            this.show_page(card, w, cx);
+            let write = m::Ask::Run(RunAsk::Answer(card, url, words.clone()));
+            this.then(write, move |this, written, _, cx| {
+                if written.is_some() {
+                    return this.notice("Your answer is in the field. Read it, then send it.", cx);
+                }
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(words));
+                this.notice("There is no free field for your answer. It is copied.", cx)
+            });
+        });
     }
     pub(super) fn handle_answer(
         &mut self,
@@ -1056,9 +1430,7 @@ impl Shell {
             }
             // Their words are theirs to send, so they go along to be pasted.
             AnswerIntent::Reply { card, url, words } => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(words.clone()));
-                self.open_page(url.clone(), Origin::Card(*card));
-                return self.notice("Your answer is copied. Paste it there.", cx);
+                return self.answer_there(*card, url.clone(), words.clone());
             }
             AnswerIntent::Tasks(card, block) => return self.make_tasks(*card, *block),
             AnswerIntent::Task(card, name) => {
@@ -1075,31 +1447,26 @@ impl Shell {
                     this.notice(says, cx)
                 });
             }
+            AnswerIntent::Road(card, does) => {
+                if self.connected.agent.answer == Some(*card) {
+                    self.on_road(*does, w, cx);
+                }
+                return;
+            }
             AnswerIntent::Keep(words) => return self.new_note(words.clone()),
+            AnswerIntent::Said(text) => {
+                let (run, text) = (self.connected.agent.serial, text.clone());
+                return self.run_intent(RunIntent::Say { run, text }, w, cx);
+            }
             AnswerIntent::Further { card, words, typed } => {
-                let Some(&changed) =
-                    self.store
-                        .state
-                        .canvas
-                        .bindings
-                        .cards
-                        .get(card)
-                        .filter(|_| {
-                            self.connected.agent.answer == Some(*card) && self.connected.agent.done
-                        })
-                else {
-                    return self.notice("This answer has changed", cx);
-                };
-                let selected = runs::Selection {
-                    card: *card,
-                    changed,
-                    quote: None,
-                };
-                return self.begin_agent(words.clone(), None, (vec![selected], *typed), w, cx);
+                if *typed && self.waits_for_reply(*card, cx) {
+                    return self.go_through_again(words.clone(), w, cx);
+                }
+                return self.ask_on(*card, words.clone(), *typed, w, cx);
             }
             AnswerIntent::Look(_) | AnswerIntent::Run(_) => return,
             AnswerIntent::OpenSource(id) => return self.open_card(*id, w, cx),
-            AnswerIntent::Set { card, .. } => *card,
+            AnswerIntent::Set { card, .. } | AnswerIntent::Hand(card, _) => *card,
         };
         if self
             .connected
@@ -1122,14 +1489,43 @@ impl Shell {
         {
             return self.draw_answer(cx);
         }
+        if let AnswerIntent::Hand(_, hand) = i {
+            let document = a.document.as_mut();
+            if document.is_none_or(|doc| Arc::make_mut(doc).by_hand(hand).is_err()) {
+                self.draw_answer(cx);
+                return self.notice("That could not be changed", cx);
+            }
+        }
         let Some(key) = a.key else { return };
         let ask = match i {
+            AnswerIntent::Hand(_, hand) => RunAsk::Hand(key, hand.clone()),
             AnswerIntent::Set { block, value, .. } => RunAsk::Adjust(key, *block, *value),
             _ => return,
         };
-        self.connected.agent.edit =
-            Some(self.track(self.store.link.ask(m::Ask::Run(ask)), false, None));
+        let ticket = self.track(self.store.link.ask(m::Ask::Run(ask)), false, None);
+        self.connected.agent.edit = Some(ticket);
+        if matches!(i, AnswerIntent::Hand(..)) {
+            self.connected.agent.hand = Some(ticket);
+        }
         self.draw_answer(cx);
+    }
+    /// Takes back what they changed in the answer, where that was the last
+    /// thing they did.
+    pub(in crate::shell) fn undo_by_hand(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let agent = &self.connected.agent;
+        let (Some(card), Some(doc)) = (agent.answer, &agent.document) else {
+            return false;
+        };
+        let last = agent.hand.is_some() && agent.hand == agent.latest.get();
+        if !last || !doc.answer.goes_back() {
+            return false;
+        }
+        self.handle_answer(&AnswerIntent::Hand(card, runs::Hand::Back), w, cx);
+        true
     }
     /// A plan's steps, saved as the person's own tasks in this workspace.
     fn make_tasks(&mut self, card: CardId, block: u16) {
@@ -1277,6 +1673,20 @@ pub(in crate::shell) fn asks(row: &runs::RunView) -> Option<gpui::SharedString> 
     })
 }
 
+/// What values it still looks for, where all of the answer but these is there.
+pub(in crate::shell) fn still_due(layout: &runs::Layout) -> Option<gpui::SharedString> {
+    let runs::Stands::Choice { things, .. } = &layout.stands else {
+        return None;
+    };
+    let due = |place: &runs::Place| matches!(place, runs::Place::Due(runs::Lacking::Sought));
+    let places = things.iter().flat_map(|t| &t.places);
+    match places.filter(|(_, place)| due(place)).count() {
+        0 => None,
+        1 => Some("Looking up the last value".into()),
+        n => Some(format!("Looking up {n} values").into()),
+    }
+}
+
 /// What a run is at, in a few words: what goes on, not what was logged last.
 pub(in crate::shell) fn doing(row: &runs::RunView, store: &Product) -> gpui::SharedString {
     let results = row.results.values().flatten();
@@ -1299,7 +1709,7 @@ pub(in crate::shell) fn doing(row: &runs::RunView, store: &Product) -> gpui::Sha
         return format!("Reading {site} as you").into();
     }
     match row.activity.last() {
-        None | Some(Activity::Started(_)) => "Making a plan".into(),
+        None | Some(Activity::Started(_) | Activity::Corrected) => "Thinking it through".into(),
         Some(Activity::Search(_)) => "Looking for pages".into(),
         Some(Activity::Opened(_) | Activity::Read(..) | Activity::Reading) => {
             "Reading what it found".into()
@@ -1310,7 +1720,13 @@ pub(in crate::shell) fn doing(row: &runs::RunView, store: &Product) -> gpui::Sha
         Some(Activity::Visited(_)) => "Reading as you".into(),
         Some(Activity::Checking) => "Checking it against the pages".into(),
         Some(Activity::Model(_)) if written => "Writing the answer".into(),
-        Some(Activity::Model(_)) if row.pages.is_empty() => "Making a plan".into(),
+        Some(Activity::Model(_)) if row.pages.is_empty() => {
+            let looks = |a: &Activity| matches!(a, Activity::Search(_) | Activity::Opened(_));
+            match row.activity.iter().any(looks) {
+                true => "Looking for pages".into(),
+                false => "Thinking it through".into(),
+            }
+        }
         Some(Activity::Model(_)) => "Comparing what the pages say".into(),
         _ if row.status.is_empty() => "Working on it".into(),
         _ => row.status.clone().into(),

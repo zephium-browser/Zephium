@@ -86,6 +86,7 @@ async fn main() {
                 name,
                 values: [a, b],
                 share,
+                ..
             } in pair.rows
             {
                 println!("  held {name} | {} | {} | {share:?}", a.value, b.value);
@@ -99,6 +100,12 @@ async fn main() {
             "  thing {} word {} town {} behind {}",
             sheet.thing, sheet.is_word, sheet.wants_town, sheet.behind
         );
+        if let Some(i) = guide(&query, &sheet, |_| false) {
+            println!(
+                "  steps from {}: {}",
+                sheet.pages[i].site, sheet.pages[i].title
+            );
+        }
         for meet in &sheet.meets {
             let [a, b] = &meet.sides;
             let told = (&meet.state, &meet.day, &meet.time, &meet.cup);

@@ -12,10 +12,10 @@ use gpui::{
     ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     ParentElement, Pixels, Point, RenderOnce, Size, Styled, Window,
 };
-use gpui_base::{Align, Placement, Popup, Positioner, POPUP_PRIORITY};
+use gpui_base::{popups_beyond_window, Align, Placement, Positioner, POPUP_PRIORITY};
 
 use super::menu::Menu;
-use super::Handler;
+use super::{Handler, Release};
 use crate::material::{Lit, Reach, Relief};
 use crate::movement::{Arrival, Shown};
 use crate::tokens::{motion, radius, size, space, ActiveLook, Depth};
@@ -29,6 +29,15 @@ struct Beside {
     opening: Arrival,
 }
 
+/// What a release may still take in a menu that is out.
+type Armed = Rc<Cell<Release>>;
+
+fn went(armed: &Armed, to: Point<Pixels>) {
+    let mut now = armed.get();
+    now.moved(to);
+    armed.set(now);
+}
+
 /// Where a button or an open menu lies.
 type Spot = Rc<Cell<Bounds<Pixels>>>;
 /// The same, for as long as its owner is there.
@@ -38,6 +47,9 @@ thread_local! {
     /// The buttons that open something. A press on one of them closes what
     /// another has open and opens its own at once.
     static BUTTONS: RefCell<Vec<Lent>> = const { RefCell::new(Vec::new()) };
+    /// The control that is opening something at a place right now, and whether
+    /// the keys asked for it.
+    static OPENING: RefCell<Option<(Lent, bool)>> = const { RefCell::new(None) };
     /// When the last flyout closed, and whose it was.
     static CLOSED: RefCell<Option<(Instant, Lent)>> = const { RefCell::new(None) };
     /// Where every panel that is out was placed last.
@@ -53,6 +65,33 @@ pub fn menus_open() -> bool {
         let mut there = menus.iter().filter_map(Weak::upgrade);
         there.any(|menu| !menu.get().is_empty())
     })
+}
+
+/// Where a control that opens something at a place stands: a button at the end
+/// of a row, a chip. The second value records it, laid over the control.
+pub(super) fn opener(id: &ElementId, window: &mut Window, cx: &mut App) -> (Spot, AnyElement) {
+    let spot: Spot = window
+        .use_keyed_state((id.clone(), "opener"), cx, |_, _| {
+            let spot = Spot::default();
+            BUTTONS.with_borrow_mut(|buttons| buttons.push(Rc::downgrade(&spot)));
+            spot
+        })
+        .read(cx)
+        .clone();
+    let out = spot.clone();
+    let records = canvas(move |bounds, _, _| out.set(bounds), |_, (), _, _| {})
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+    (spot, records.into_any_element())
+}
+
+/// Runs `open` as that control's, so what it opens closes on a press there.
+pub(super) fn opening(from: &Spot, by_keys: bool, open: impl FnOnce()) {
+    OPENING.with_borrow_mut(|opening| *opening = Some((Rc::downgrade(from), by_keys)));
+    open();
+    OPENING.with_borrow_mut(|opening| *opening = None);
 }
 
 /// Remembers where something that lies over the window stands, for as long as
@@ -123,6 +162,15 @@ pub struct Flyout {
     /// Where its panel was placed.
     out: Spot,
     rows: Places,
+    release: Armed,
+    /// The same for the submenu, which may come out under the pointer too.
+    beside_release: Armed,
+    /// The control it was opened from, where that is not its own button.
+    opener: Option<Lent>,
+    /// The button has been laid out, so `trigger` is where it is.
+    seen: Rc<Cell<bool>>,
+    /// The side of its button it last came out on.
+    side: Rc<Cell<Option<Placement>>>,
 }
 
 impl Flyout {
@@ -148,6 +196,11 @@ impl Flyout {
             submenu,
             out,
             rows: Places::default(),
+            release: Armed::default(),
+            beside_release: Armed::default(),
+            opener: None,
+            seen: Rc::default(),
+            side: Rc::default(),
         }
     }
 
@@ -174,6 +227,8 @@ impl Flyout {
             self.beside = None;
             self.gone = None;
             self.pointer = window.mouse_position();
+            self.release.set(Release::out_at(self.pointer));
+            self.side.set(None);
             window.focus(&self.focus, cx);
         } else if let Some(before) = self.before.take() {
             window.focus(&before, cx);
@@ -215,7 +270,14 @@ impl Flyout {
         self.open = false;
         self.opening = Arrival::new();
         self.trigger.set(Bounds::default());
+        let by = OPENING.with_borrow(Clone::clone);
+        self.opener = by.as_ref().map(|(from, _)| from.clone());
         self.turn(true, window, cx);
+        // Opened with the keys, its first line is marked.
+        if by.is_some_and(|(_, keys)| keys) {
+            self.active = Some(0);
+            self.by_keys = true;
+        }
     }
 }
 
@@ -241,15 +303,6 @@ pub enum From {
     Below,
     /// A line of another menu, to its left.
     Beside,
-}
-
-impl From {
-    fn of(anchor: Anchor) -> Self {
-        match anchor {
-            Anchor::BottomLeft | Anchor::BottomRight => Self::Below,
-            _ => Self::Above,
-        }
-    }
 }
 
 /// A raised panel on its way out of its button. It has its whole size from
@@ -330,10 +383,17 @@ fn pick(flyout: &Entity<Flyout>, lines: &[Line], at: usize, window: &mut Window,
     }
 }
 
-fn open_beside(flyout: &mut Flyout, line: usize, first: Option<usize>, reduce: bool) {
+fn open_beside(
+    flyout: &mut Flyout,
+    line: usize,
+    first: Option<usize>,
+    pointer: Point<Pixels>,
+    reduce: bool,
+) {
     if flyout.beside.is_some_and(|beside| beside.line == line) {
         return;
     }
+    flyout.beside_release.set(Release::out_at(pointer));
     // Back to the one that is fading, or straight to the next one.
     let back = flyout.gone.take().filter(|gone| gone.line == line);
     let next = flyout.beside.is_some();
@@ -389,15 +449,21 @@ fn keys(
         }
         "right" | "enter" | "space" => {
             cx.stop_propagation();
+            // The key that opened it is often still down: only a press of
+            // its own uses a line.
+            if event.is_held {
+                return;
+            }
             let Some(at) = at else { return };
             if beside.is_none() && !inner[at].inside.is_empty() {
                 let first = next(&inner[at].inside, None, true);
+                let pointer = window.mouse_position();
                 flyout.update(cx, |flyout, cx| {
                     if let Some(beside) = flyout.beside.as_mut().filter(|b| b.line == at) {
                         beside.active = first;
                         beside.by_keys = true;
                     }
-                    open_beside(flyout, at, first, reduce);
+                    open_beside(flyout, at, first, pointer, reduce);
                     cx.notify();
                 });
             } else if key != "right" {
@@ -436,9 +502,17 @@ fn come_to(flyout: &Entity<Flyout>, at: usize, holds: bool, window: &Window, cx:
         if !flyout.open {
             return;
         }
-        let went = pointer - flyout.pointer;
+        went(&flyout.release, pointer);
+        let moved = pointer - flyout.pointer;
         flyout.pointer = pointer;
-        let toward = went.x > px(0.) && went.x > went.y.abs() / 2.;
+        // A submenu that had no room on the right stands on the left.
+        let sub = flyout.submenu.get();
+        let ahead = if !sub.is_empty() && sub.center().x < pointer.x {
+            -moved.x
+        } else {
+            moved.x
+        };
+        let toward = ahead > px(0.) && ahead > moved.y.abs() / 2.;
         if flyout.beside.is_some_and(|beside| beside.line != at) && toward {
             return;
         }
@@ -452,7 +526,7 @@ fn come_to(flyout: &Entity<Flyout>, at: usize, holds: bool, window: &Window, cx:
             if let Some(beside) = flyout.beside.as_mut().filter(|b| b.line == at) {
                 beside.active = None;
             }
-            open_beside(flyout, at, None, reduce);
+            open_beside(flyout, at, None, pointer, reduce);
         } else {
             flyout.let_go(reduce);
         }
@@ -518,6 +592,10 @@ fn surface(
                     (menu, place(gone.line))
                 });
             }
+            let (release, beside_release) = {
+                let flyout = flyout.read(cx);
+                (flyout.release.clone(), flyout.beside_release.clone())
+            };
             if let Some(beside) = beside {
                 inner = menu.take_inside(beside.line).map(|menu| {
                     let (enter, leave) = (flyout.clone(), flyout.clone());
@@ -525,8 +603,10 @@ fn surface(
                     let menu = menu
                         .shown(beside.opening.shown())
                         .from(From::Beside)
-                        .guided(beside.active, !beside.by_keys, move |at, _, cx| {
+                        .guided(beside.active, !beside.by_keys, move |at, window, cx| {
+                            let pointer = window.mouse_position();
                             enter.update(cx, |flyout, cx| {
+                                went(&flyout.beside_release, pointer);
                                 let Some(beside) = &mut flyout.beside else {
                                     return;
                                 };
@@ -537,7 +617,9 @@ fn surface(
                                 }
                             });
                         })
-                        .picked(move |at, window, cx| pick(&leave, &inside, at, window, cx));
+                        .picked(beside_release, move |at, window, cx| {
+                            pick(&leave, &inside, at, window, cx)
+                        });
                     (menu, place(beside.line))
                 });
             }
@@ -549,13 +631,16 @@ fn surface(
                 .guided(active, at_once, move |at, window, cx| {
                     come_to(&come, at, !held[at].inside.is_empty(), window, cx)
                 })
-                .picked(move |at, window, cx| pick(&take, &picked, at, window, cx))
+                .picked(release, move |at, window, cx| {
+                    pick(&take, &picked, at, window, cx)
+                })
                 .into_any_element()
         }
     };
     let is_menu = !lines.is_empty();
     let (hear, out) = (flyout.clone(), flyout.clone());
     let seen = submenu.clone();
+    let opener = flyout.read(cx).opener.clone();
     let out_at = flyout.read(cx).out.clone();
     Some(
         div()
@@ -576,8 +661,12 @@ fn surface(
                     return;
                 }
                 // A press outside only closes the menu, unless it is meant
-                // for another one.
-                if !on_button(event.position) {
+                // for another one. On what opened it, it only closes.
+                let again = opener
+                    .as_ref()
+                    .and_then(Weak::upgrade)
+                    .is_some_and(|from| from.get().contains(&event.position));
+                if again || !on_button(event.position) {
                     cx.stop_propagation();
                 }
                 close(&out, window, cx);
@@ -690,7 +779,6 @@ impl RenderOnce for Opens {
                 cx.notify();
             })
         };
-        let place = flyout.read(cx).trigger.clone();
         let trigger = div()
             .child((self.trigger)(
                 open,
@@ -709,42 +797,85 @@ impl RenderOnce for Opens {
                 cx.stop_propagation();
                 toggle(&press, window, cx)
             });
-        if let Some(align) = self.beside {
-            let at = place.get();
-            let content = surface(&flyout, self.body, From::Beside, window, cx);
-            return div()
-                .relative()
-                .child(trigger)
-                .child(
-                    canvas(move |bounds, _, _| place.set(bounds), |_, _, _, _| ())
-                        .absolute()
-                        .inset_0()
-                        .size_full(),
+        let (place, seen, side) = {
+            let flyout = flyout.read(cx);
+            (
+                flyout.trigger.clone(),
+                flyout.seen.clone(),
+                flyout.side.clone(),
+            )
+        };
+        let (at, known) = (place.get(), seen.get());
+        let (wanted, align) = match self.beside {
+            Some(align) => (Placement::Right, align),
+            None => beneath(self.anchor),
+        };
+        let from = match side.get().unwrap_or(wanted) {
+            Placement::Bottom => From::Above,
+            Placement::Top => From::Below,
+            Placement::Left | Placement::Right => From::Beside,
+        };
+        let content = surface(&flyout, self.body, from, window, cx);
+        if content.is_some() && !known {
+            window.request_animation_frame();
+        }
+        let leaves = self.beside.is_none() && popups_beyond_window(cx);
+        let there = content.is_some();
+        div()
+            .id(self.id)
+            .relative()
+            .child(trigger)
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        // What is out follows a button that moves.
+                        if (!seen.replace(true) || place.get() != bounds) && there {
+                            window.request_animation_frame();
+                        }
+                        place.set(bounds);
+                    },
+                    |_, _, _, _| (),
                 )
-                .children(content.map(|content| {
-                    let beside = Positioner::side(at)
-                        .placement(Placement::Right)
-                        .align(align)
-                        .offset(space::s4())
-                        .margin(space::s8())
-                        .occlude();
-                    deferred(beside.child(content)).with_priority(POPUP_PRIORITY)
-                }))
-                .into_any_element();
-        }
-        let content = surface(&flyout, self.body, From::of(self.anchor), window, cx);
-        let popup = Popup::new(self.id, trigger)
-            .anchor(self.anchor)
-            .offset(space::s4())
-            .on_position(move |_, trigger| place.set(trigger));
-        match content {
-            Some(content) => popup.content(content).into_any_element(),
-            None => popup.into_any_element(),
-        }
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .children(content.filter(|_| known).map(|content| {
+                let placed = Positioner::side(at)
+                    .placement(wanted)
+                    .align(align)
+                    .offset(space::s4())
+                    .margin(space::s8())
+                    .on_position(move |position| side.set(position.placement))
+                    .occlude()
+                    .child(content);
+                let out = deferred(placed).with_priority(POPUP_PRIORITY);
+                // A menu under its button may reach past the window.
+                if leaves {
+                    out.beyond_window()
+                } else {
+                    out
+                }
+            }))
     }
 }
 
-/// A menu that opens where the pointer was pressed.
+/// The side of its button a menu wants, and how it lines up with it, for the
+/// corner it was said to hang from.
+fn beneath(anchor: Anchor) -> (Placement, Align) {
+    match anchor {
+        Anchor::TopLeft | Anchor::LeftCenter => (Placement::Bottom, Align::Start),
+        Anchor::TopCenter => (Placement::Bottom, Align::Center),
+        Anchor::TopRight | Anchor::RightCenter => (Placement::Bottom, Align::End),
+        Anchor::BottomLeft => (Placement::Top, Align::Start),
+        Anchor::BottomCenter => (Placement::Top, Align::Center),
+        Anchor::BottomRight => (Placement::Top, Align::End),
+    }
+}
+
+/// A menu that opens where the pointer was pressed: under it and to the right,
+/// or the other way where the window ends.
 pub fn menu_at(
     flyout: &Entity<Flyout>,
     menu: Menu,
@@ -752,11 +883,28 @@ pub fn menu_at(
     cx: &mut App,
 ) -> Option<AnyElement> {
     let from = flyout.read(cx).from;
-    let content = surface(flyout, Body::Menu(menu), From::default(), window, cx)?;
+    let view = window.viewport_size();
+    let (wide, high) = menu.size(window);
+    let margin = space::s8();
+    let over = |from: Pixels, need: Pixels, room: Pixels| {
+        from + need + margin > room && from - need - margin >= px(0.)
+    };
+    let (up, left) = (
+        over(from.y, high, view.height),
+        over(from.x, wide, view.width),
+    );
+    let anchor = match (up, left) {
+        (false, false) => Anchor::TopLeft,
+        (false, true) => Anchor::TopRight,
+        (true, false) => Anchor::BottomLeft,
+        (true, true) => Anchor::BottomRight,
+    };
+    let comes = if up { From::Below } else { From::Above };
+    let content = surface(flyout, Body::Menu(menu), comes, window, cx)?;
     Some(
         deferred(
-            Positioner::corner(Anchor::TopLeft, from)
-                .margin(space::s8())
+            Positioner::corner(anchor, from)
+                .margin(margin)
                 .occlude()
                 .child(content),
         )
@@ -769,3 +917,6 @@ pub fn menu_at(
 pub fn panel_size(width: Pixels, rows: usize) -> Size<Pixels> {
     area(width, space::s8() * 2. + size::control_l() * rows as f32)
 }
+
+#[cfg(test)]
+mod tests;

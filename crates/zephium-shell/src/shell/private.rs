@@ -1,48 +1,17 @@
-//! What a private window says about itself: in the field at any time, and on
-//! its canvas until something is opened.
+//! What a private window says about itself on its canvas until something is
+//! opened. Its name stands over the list, or beside the field without one.
 
 use gpui::{
-    div, relative, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, StatefulInteractiveElement as _, Styled as _,
+    div, AnyElement, Bounds, Context, IntoElement, ParentElement as _, Pixels, Styled as _,
 };
 use zephium_ui::parts::place::{Empty, PlaceHead};
-use zephium_ui::parts::{Statement, Tooltip, Typed as _};
-use zephium_ui::sign::{Glyph, Sign};
+use zephium_ui::parts::Typed as _;
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 use super::places::Panel;
 use super::Shell;
 
 impl Shell {
-    /// The mark in the closed field, whatever the window shows.
-    pub(super) fn private_mark(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        if !self.store.link.private {
-            return None;
-        }
-        let look = cx.look();
-        Some(
-            div()
-                .id("private")
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::s4())
-                .px(space::s6())
-                .step(text::small())
-                .text_color(look.ink.secondary)
-                .child(
-                    Glyph::new(Sign::Private)
-                        .size(size::icon_s())
-                        .color(look.ink.secondary),
-                )
-                .child("Private")
-                .tooltip(|_, cx| {
-                    Tooltip::new("Forgotten when this window closes. Downloads stay.").view(cx)
-                })
-                .into_any_element(),
-        )
-    }
-
     /// A place that only other windows have.
     pub(super) fn render_not_here(
         &mut self,
@@ -79,26 +48,40 @@ impl Shell {
             .into_any_element()
     }
 
-    pub(super) fn render_private(&self, fade: f32) -> AnyElement {
-        let note = Statement::new(
-            Sign::Private,
-            "This window is private",
-            "When you close it, Zephium forgets everything you did in it.",
-        )
-        .fact("Forgotten", "Pages, searches, sign-ins and notes")
-        .fact("Stays", "Files you download, in your downloads folder")
-        .fact(
-            "Not hidden",
-            "Sites and your network can still see your visits",
-        );
+    /// Its empty canvas: what it is, and what it forgets.
+    pub(super) fn render_private(
+        &self,
+        well: Bounds<Pixels>,
+        fade: f32,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let look = cx.look();
         div()
             .absolute()
-            .top_0()
+            .opacity(fade)
             .left_0()
-            .size_full()
+            .right_0()
+            .bottom(super::blank::words_from(well))
             .flex()
-            .justify_center()
-            .child(div().pt(relative(0.2)).opacity(fade).child(note))
+            .flex_col()
+            .items_center()
+            .gap(space::s16())
+            .child(
+                div()
+                    .step(text::display())
+                    .text_color(look.ink.primary)
+                    .child("Private"),
+            )
+            .child(
+                div()
+                    .h(size::control_m())
+                    .step(text::body())
+                    .text_color(look.ink.secondary)
+                    .child(
+                        "What you do here is forgotten when you close the window. \
+                         Files you download stay.",
+                    ),
+            )
             .into_any_element()
     }
 }

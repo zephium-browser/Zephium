@@ -1,5 +1,5 @@
 use super::*;
-use crate::workspace::evidence::same_page;
+use crate::workspace::{answer::layout, evidence::same_page};
 use zephium_core::{
     resources::{ResourceContent, ResourceDraft, WorkObjectV1},
     work::{
@@ -248,22 +248,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         ))?;
         // A missing page is not a source.
         if page.as_ref().is_some_and(|(_, title)| {
-            if access_challenge(title, &text) {
-                return true;
-            }
-            let t = title.to_lowercase();
-            [
-                "not found",
-                "404",
-                "page unavailable",
-                "access denied",
-                "just a moment",
-                "attention required",
-                "verify you are human",
-                "are you a robot",
-            ]
-            .iter()
-            .any(|w| t.contains(w))
+            access_challenge(title, &text) || !own && evidence::says_nothing(title, &text)
         }) {
             return Err(why("that page did not open; choose another".into()));
         }
@@ -295,9 +280,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if let Some((url, title)) = &page
             && !own
         {
-            let line = evidence::finding(&text, &self.state.request.words);
+            // Its line follows once it was looked for.
+            let line = String::new();
             self.events
                 .push(Event::Finding(item.id, url.clone(), title.clone(), line));
+            self.work.fresh.push((item.id, source));
         }
         self.state.sources.push(Source {
             card: item.id,
@@ -319,19 +306,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     pub(super) async fn command(&mut self, command: Command) -> Result<()> {
-        match command {
-            Command::Pause => {
-                self.halt();
-                self.status(TaskState::Waiting).await?;
-                self.log(Activity::Paused);
-            }
-            Command::Stop => {
-                self.halt();
-                self.give_up_waiting().await?;
-                self.close_early(false).await;
-                self.status(TaskState::Cancelled).await?;
-                self.log(Activity::Stopped);
-            }
+        match self.recv.interruption().unwrap_or(command) {
+            command @ (Command::Pause | Command::Stop) => return self.stop_run(command).await,
             Command::Correct(words) => {
                 if self.state.corrections.len() >= 16 {
                     return Err(Error::Capacity);
@@ -343,8 +319,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.turn = None;
                 self.closing = false;
                 self.written = false;
+                self.state.chat.filling = self.state.chat.renews;
                 self.events.push(Event::Text(String::new()));
+                self.state.answer.heard(&words);
                 self.state.corrections.push(words);
+                // What it takes now follows from what they said.
+                (self.state.chat.took, self.state.chat.leans) = (None, None);
+                self.events.push(Event::Leans(String::new()));
+                if self.state.asked.as_ref().is_some_and(|a| !a.is_empty()) {
+                    self.state.asked = Some(String::new());
+                    self.events.push(Event::Asks(String::new()));
+                }
                 if self.state.status != TaskState::Running {
                     self.status(TaskState::Running).await?;
                 }
@@ -377,8 +362,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
 
-    /// A cookie wall may hide a separately verified public source.
-    pub(super) async fn covered(&mut self, id: CardId, n: Citation) -> Result<()> {
+    /// Takes a page off the canvas that is nothing to look at: a cookie wall
+    /// lies over it, or it stays empty. What was read of it elsewhere remains
+    /// a source.
+    pub(super) async fn unseen(&mut self, id: CardId, n: Citation, walled: bool) -> Result<()> {
         let scope = self.key().scope();
         let mut search = None;
         let from = card(&self.product, scope, id).await.ok().map(|c| c.origin);
@@ -420,19 +407,56 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.events
                 .push(Event::Result(search.id, url, Fetch::Read(n)));
         }
-        self.log(Activity::Declining);
+        if walled {
+            self.log(Activity::Declining);
+        }
         // Gone already is as good.
         let _ = self.submit(Intent::Remove(id)).await;
         Ok(())
     }
 
+    async fn stop_run(&mut self, command: Command) -> Result<()> {
+        self.halt();
+        match command {
+            // What they had stands as it was.
+            Command::Pause | Command::Stop if self.state.chat.renews => {
+                self.give_up_waiting().await?;
+                self.log(Activity::Stopped);
+                if self.state.answer.unturned() {
+                    self.state.answer.by_hand(&answer::Hand::Back)?;
+                } else {
+                    // Settle what is already on the canvas. Completing a
+                    // revision would also write to the person's saved note.
+                    self.prove().await?;
+                }
+                self.state.chat.renews = false;
+                self.status(TaskState::Done).await?;
+                self.log(Activity::Finished);
+            }
+            Command::Pause => {
+                self.status(TaskState::Waiting).await?;
+                self.log(Activity::Paused);
+            }
+            Command::Stop => {
+                self.give_up_waiting().await?;
+                self.close_early(false).await;
+                self.status(TaskState::Cancelled).await?;
+                self.log(Activity::Stopped);
+            }
+            _ => return Err(Error::Invalid),
+        }
+        Ok(())
+    }
+
     /// Ends what is under way. What was found stays in the journal.
-    fn halt(&mut self) {
+    pub(super) fn halt(&mut self) {
+        self.events
+            .retain(|event| !matches!(event, Event::Permission(_)));
         self.pending = None;
         self.actions.clear();
         self.turn = None;
         self.closing = false;
-        self.work.clear();
+        self.work = flow::Work::default();
     }
 
     async fn use_action(&mut self, offer: Offer, approved: bool) -> Result<()> {
@@ -471,15 +495,32 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.state.dispatching = true;
         self.actions.clear();
         self.save().await?;
+        if let Some(command) = self.recv.interruption() {
+            self.state.dispatching = false;
+            self.stop_run(command).await?;
+            return Ok(None);
+        }
         let (cancel, rx) = watch::channel(false);
         let key = self.key();
         let result = {
-            let work = self.host.perform(key, job, rx);
+            let host = self.host.clone();
+            let control = self.control.clone();
+            let work = async move {
+                // A command can win the select before the first poll. Only
+                // already admitted work needs a receipt after cancellation.
+                if control.stopping() || *rx.borrow() {
+                    return Err(Error::Stale);
+                }
+                host.perform(key, job, rx).await
+            };
             tokio::pin!(work);
             tokio::select! {
                 biased;
                 cmd=self.recv.recv()=>{
                     cancel.send_replace(true);
+                    if matches!(cmd, Some(Command::Pause | Command::Stop)) {
+                        self.halt();
+                    }
                     let grace=if matches!(cmd,Some(Command::Pause)){3}else{15};
                     let status=tokio::time::timeout(Duration::from_secs(grace),work).await.unwrap_or(Err(Error::Unknown));
                     (status,cmd)
@@ -505,22 +546,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
         };
         self.state.dispatching = false;
-        if let Some(cmd) = result.1 {
+        if let Some(cmd) = self.recv.interruption().or(result.1) {
             match cmd {
-                Command::Pause => {
-                    self.pending = None;
-                    self.actions.clear();
-                    self.status(TaskState::Waiting).await?;
-                    self.log(Activity::Paused);
-                }
-                Command::Stop => {
-                    self.status(TaskState::Cancelled).await?;
-                    self.log(Activity::Stopped);
+                Command::Pause | Command::Stop => {
+                    self.stop_run(cmd).await?;
                 }
                 Command::Correct(words) => {
                     if self.state.corrections.len() >= 16 {
                         return Err(Error::Capacity);
                     }
+                    self.state.answer.heard(&words);
                     self.state.corrections.push(words);
                     self.log(Activity::Corrected);
                 }
@@ -531,6 +566,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     pub(super) async fn execute(&mut self, tool: Tool) -> Result<()> {
+        require(!self.control.stopping())?;
         let key = self.key();
         if matches!(
             tool,
@@ -552,6 +588,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 | Tool::Learned { .. }
                 | Tool::ProposePlan { .. }
                 | Tool::ProposeWatch { .. }
+                | Tool::AskPerson { .. }
+                | Tool::Aim { .. }
+                | Tool::Lean { .. }
                 | Tool::NameWorkspace { .. }
                 | Tool::Workflow { .. } => return Err(Error::Invalid),
                 _ => {}
@@ -572,8 +611,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                         .as_ref()
                         .is_some_and(|c| self.state.can_name(c)),
                 )?;
-                self.submit(Intent::RenameWorkspace(name.clone())).await?;
-                self.state.named = Some(name);
+                // It is a name now, wherever in the sentence it stood.
+                let mut letters = name.chars();
+                let name: String = (letters.next().into_iter().flat_map(char::to_uppercase))
+                    .chain(letters)
+                    .collect();
+                self.called = Some(name);
             }
             Tool::Skill { name } => {
                 require(
@@ -832,7 +875,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 if let Some(text) = self.perform(Job::Workflow(detail.workflow)).await? {
                     self.log(Activity::Workflow(id));
                     self.save().await?;
-                    if self.state.status.closed() || !safe(&text, MAX_CONTEXT_ITEM_BYTES) {
+                    if self.state.status != TaskState::Running
+                        || self.control.stopping()
+                        || !safe(&text, MAX_CONTEXT_ITEM_BYTES)
+                    {
                         return Ok(());
                     }
                     let item = self
@@ -849,7 +895,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.log(Activity::Read(id, source));
                 }
             }
-            Tool::Use { source, index } => {
+            Tool::Use { source, index, why } => {
                 require(self.actions.get(index).is_some_and(|a| a.source == source))?;
                 let offer = self.actions.remove(index);
                 self.actions.clear();
@@ -880,20 +926,48 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             effect,
                             target,
                             preview,
+                            why: if safe(&why, 160)
+                                && zephium_core::work::desk::desk_exact_preview(&why, 160)
+                            {
+                                why
+                            } else {
+                                String::new()
+                            },
                         }));
                         self.log(Activity::Asked(card, effect));
                     }
                 }
             }
             Tool::ProposePlan { steps } => {
-                require(steps.iter().all(|s| match s.assignment.doer {
-                    Doer::Person | Doer::Zephium => true,
-                    Doer::Workflow(id) => self.state.request.workflows.contains(&id),
-                    _ => false,
-                }))?;
-                self.product
-                    .propose(key.scope(), Proposal::Plan(steps))
-                    .await?;
+                let mut road = Road::proposed(steps, &self.state.request)?;
+                road.offer(&self.product, key.scope()).await?;
+                self.state.road = Some(road);
+            }
+            Tool::Aim { wanted, decides } => {
+                let line = |words: &str, most| safe(words, most) && !words.contains('\n');
+                require(
+                    line(&wanted, 240)
+                        && (1..=4).contains(&decides.len())
+                        && decides.iter().all(|what| line(what, 120)),
+                )?;
+                self.state.chat.aim = Some(super::conversation::Aim { wanted, decides });
+            }
+            Tool::Lean { to, says } => {
+                let line = |words: &str, most| safe(words, most) && !words.contains('\n');
+                require(
+                    line(&to, 120) && line(&says, 160) && self.pages() > 0 && !self.has_answer(),
+                )?;
+                self.events.push(Event::Leans(says));
+                self.state.chat.leans = Some(to.clone());
+                self.state.chat.took = Some(to);
+            }
+            Tool::AskPerson { question, standing } => {
+                let question = question.trim().to_owned();
+                require(self.state.asked.is_none() && safe(&question, 240))?;
+                let standing = Some(standing).filter(|s| safe(s, 240) && !s.contains('\n'));
+                self.state.chat.standing = standing.unwrap_or_default();
+                self.events.push(Event::Asks(question.clone()));
+                self.state.asked = Some(question);
             }
             Tool::ProposeWatch {
                 source,
@@ -1216,6 +1290,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             effect: Effect::Enter,
             target: format!("https://{site}"),
             preview: pages.join("\n"),
+            why: String::new(),
         }));
         self.pending = Some((id, Pending::Pages(pages)));
         self.log(Activity::Asked(card, Effect::Enter));
@@ -1227,6 +1302,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     async fn enter(&mut self, pages: Vec<String>) -> Result<()> {
         let scope = self.key().scope();
         for url in pages {
+            if let Some(command) = self.recv.interruption() {
+                return self.stop_run(command).await;
+            }
             let title = crate::sites::site_of(&url)
                 .map(|s| crate::sites::site_name(&s))
                 .ok_or(Error::Invalid)?;
@@ -1247,6 +1325,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 return Err(Error::Missing);
             };
             require(now == url)?;
+            if let Some(command) = self.recv.interruption() {
+                return self.stop_run(command).await;
+            }
             let site = crate::sites::site_of(&url).ok_or(Error::Invalid)?;
             if !self.state.entered.contains(&site) {
                 self.state.entered.push(site);
@@ -1294,7 +1375,71 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         });
     }
 
+    /// What it wrote for them to keep becomes a note of theirs, once.
+    async fn keep_note(&mut self) -> Result<()> {
+        let kept = |a: &Activity| matches!(a, Activity::Note(_));
+        let Some((answer, _)) = self.state.card else {
+            return Ok(());
+        };
+        let before = self.state.record.iter().rev().copied().find(kept);
+        if self.state.request.beside || before.is_some() && !self.state.chat.renews {
+            return Ok(());
+        }
+        let noted = |blocks: &[Block]| {
+            blocks.iter().find_map(|b| match &b.part {
+                Part::Written {
+                    section: Section::Note { title, text },
+                } => Some(match title.is_empty() {
+                    true => text.clone(),
+                    false => format!("# {title}\n\n{text}"),
+                }),
+                _ => None,
+            })
+        };
+        let Some(words) = noted(self.answer().blocks()) else {
+            return Ok(());
+        };
+        let was = self.answer().earlier().and_then(noted);
+        if was.as_ref() == Some(&words) {
+            return Ok(());
+        }
+        // The text of before lies in a note. This takes its place there,
+        // unless they wrote on in it: then it is theirs, and this another.
+        if let (Some(Activity::Note(id)), Some(was)) = (before, was)
+            && let Ok(CardKind::Note(note)) = card(&self.product, self.key().scope(), id)
+                .await
+                .map(|c| c.kind)
+            && let Ok(View::Resource(kept)) =
+                (self.product.read(self.key().scope(), Query::Resource(note))).await
+            && let ResourceContent::Note { document } = &kept.draft.content
+            && letters(&document.plain_text()).eq(letters(&was))
+        {
+            require(!self.control.stopping())?;
+            let edit = CanvasEdit::TypedNote(note, words);
+            let scope = self.key().scope();
+            let op = self.product.edit(scope, self.state.revision, edit).await?;
+            self.state.revision = op.revision;
+            return Ok(());
+        }
+        require(!self.control.stopping())?;
+        let edit = CanvasEdit::KeepNote(answer, words);
+        let scope = self.key().scope();
+        let op = self.product.edit(scope, self.state.revision, edit).await?;
+        self.state.revision = op.revision;
+        let item = self.new_card(&op).await?;
+        self.log(Activity::Note(item.id));
+        Ok(())
+    }
+
     pub(super) async fn complete(&mut self) -> Result<()> {
+        if let Some(command) = self.recv.interruption() {
+            return self.stop_run(command).await;
+        }
+        if let Err(why) = self.keep_note().await {
+            // The words stand in the answer all the same.
+            self.trace(|| format!("the note was not kept: {why:?}"));
+        }
+        self.prove().await?;
         if self.state.named.is_none() {
             let snapshot = self.product.snapshot(self.key().scope()).await?;
             if let Some(canvas) = snapshot.canvas.as_ref()
@@ -1302,18 +1447,31 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 && canvas.workspace.name.is_empty()
             {
                 let question = self.state.request.words.trim();
-                let mut name: String = question
-                    .chars()
-                    .take_while(|c| !matches!(c, '/' | '\n' | '\r' | '?'))
-                    .take(40)
-                    .collect();
-                if question[name.len()..].starts_with(char::is_alphanumeric)
-                    && let Some((head, _)) = name.rsplit_once(char::is_whitespace)
-                {
-                    name.truncate(head.len());
-                }
-                let name = name.trim().to_owned();
-                if safe(&name, 160)
+                let (blocks, sources) = (self.answer().blocks(), &self.state.sources);
+                let layout = layout::Layout::of(blocks, sources, question);
+                // One line answers it, so there is nothing to come back to
+                // and it is no work with a name.
+                let short = matches!(
+                    layout.stands,
+                    layout::Stands::Fact(_) | layout::Stands::Said
+                );
+                let named = layout.name(question).or(self.called.take());
+                let name = named.unwrap_or_else(|| {
+                    let mut name: String = question
+                        .chars()
+                        .take_while(|c| !matches!(c, '/' | '\n' | '\r' | '?'))
+                        .take(40)
+                        .collect();
+                    if question[name.len()..].starts_with(char::is_alphanumeric)
+                        && let Some((head, _)) = name.rsplit_once(char::is_whitespace)
+                    {
+                        name.truncate(head.len());
+                    }
+                    zephium_search::search_name(&name, "")
+                });
+                if !short
+                    && !self.control.stopping()
+                    && safe(&name, 160)
                     && self
                         .submit(Intent::RenameWorkspace(name.clone()))
                         .await
@@ -1322,6 +1480,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.state.named = Some(name);
                 }
             }
+        }
+        if let Some(command) = self.recv.interruption() {
+            return self.stop_run(command).await;
+        }
+        self.state.chat.renews = false;
+        // Nobody told it, so it says what it took instead.
+        let standing = std::mem::take(&mut self.state.chat.standing);
+        if !standing.is_empty() && self.state.asked.as_ref().is_some_and(|a| !a.is_empty()) {
+            self.events.push(Event::Asks(standing.clone()));
+            self.state.asked = Some(standing);
         }
         self.status(TaskState::Done).await?;
         self.log(Activity::Finished);
@@ -1443,9 +1611,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.events.push(Event::Part(b.clone(), output));
             }
         }
-        self.log(Activity::Part(changed));
+        // A table comes line by line, and is one thing it wrote.
+        if self.state.record.last() != Some(&Activity::Part(changed)) {
+            self.log(Activity::Part(changed));
+        }
         Ok(())
     }
+}
+
+/// What two ways to write the same words have in common.
+fn letters(words: &str) -> impl Iterator<Item = char> + '_ {
+    words.chars().filter(|c| c.is_alphanumeric())
 }
 
 pub(super) fn answer_resource(title: &str) -> ResourceDraft {

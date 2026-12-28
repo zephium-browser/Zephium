@@ -1,23 +1,49 @@
 //! Where the view of the canvas goes: to a card, to everything, along with a
 //! run, and never under the field or the island.
 
-use gpui::{Context, Window};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{Context, RenderImage, Task, Window};
 use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_ui::parts::ground::Layout;
 use zephium_ui::tokens::{motion, size, space};
 
 use super::board::{FOLLOWED, READABLE};
+use super::rest::Asked;
 use super::{camera, canvas_id, join, Place, Shell};
+use crate::media;
 use crate::model::{self as m, CanvasBounds as _, CardId};
 
 /// The nearest the view goes along with a run.
 const CALM: f32 = 0.8;
 /// The room it leaves around what a run made.
 const AIR: f32 = 24.;
+/// How long a press on a page's picture waits for the page.
+const WAITS: Duration = Duration::from_secs(4);
+
+/// A click on the picture of a page. It goes on to the page once that is up
+/// and shows there what was pressed, and is dropped otherwise: a page read
+/// anew may have something else under the same point.
+pub(super) struct Pressed {
+    card: CardId,
+    /// Where, in shares of the page's width and height.
+    at: Point,
+    /// The page's height over its width.
+    high: f32,
+    seen: Arc<RenderImage>,
+    since: Instant,
+    _wait: Task<()>,
+}
 
 impl Shell {
     /// The canvas and the part of it nothing covers, as the layout is heading.
     pub(super) fn area(&self) -> camera::Area {
+        self.area_over(self.island.settled())
+    }
+
+    /// The same over a bar that is this high.
+    pub(super) fn area_over(&self, bar: gpui::Pixels) -> camera::Area {
         let well = self.settled_well();
         let side = |v: gpui::Pixels| f32::from(v);
         let (x, y) = (side(well.left()), side(well.top()));
@@ -27,7 +53,7 @@ impl Shell {
         );
         // Clear of the field hanging from the top edge and of the island.
         let (air, top) = (side(space::s32()), side(size::field_bar() + space::s24()));
-        let foot = air.max(side(self.island.settled() + space::s16() * 2.));
+        let foot = air.max(side(bar + space::s16() * 2.));
         let free = Rect::new(
             x + air,
             y + top,
@@ -74,6 +100,61 @@ impl Shell {
         .well()
     }
 
+    /// A side takes room from the canvas or gives it back. What lies on it
+    /// stays where it is beside the edge it is read from, and wherever the
+    /// view is on its way to is found under the new middle.
+    pub(super) fn bear_sides(&mut self, before: gpui::Pixels, cx: &mut Context<Self>) {
+        let by = f32::from(self.settled_well().size.width - before) / 2.;
+        if by != 0. {
+            let by = zephium_canvas::model::Point::new(by, 0.);
+            self.stay_at_rest(|this, cx| this.canvas.update(cx, |c, _| c.bear(by)), cx);
+        }
+    }
+
+    /// The same while the side slides. A window that changes its size keeps
+    /// what is in its middle, and a search somebody reads its first words.
+    pub(super) fn hold_sides(&mut self, resized: bool, cx: &mut Context<Self>) {
+        let now = self.well().size;
+        let was = std::mem::replace(&mut self.held, now);
+        if was == now || was.width <= gpui::px(0.) || resized && !self.reads_search(cx) {
+            return;
+        }
+        let half = |now: gpui::Pixels, was: gpui::Pixels| f32::from(now - was) / 2.;
+        let high = if resized {
+            half(now.height, was.height)
+        } else {
+            0.
+        };
+        let by = zephium_canvas::model::Point::new(half(now.width, was.width), high);
+        self.stay_at_rest(
+            |this, cx| this.canvas.update(cx, |c, cx| c.lean(by, cx)),
+            cx,
+        );
+    }
+
+    /// Whether the search that is open lies in the view from side to side.
+    fn reads_search(&self, cx: &Context<Self>) -> bool {
+        /// So far to the side is still the same place.
+        const NEAR: f32 = 24.;
+        let camera = self.canvas.read(cx).camera();
+        let first = self.search.read(cx).first_view();
+        self.place == Place::Canvas
+            && first.is_some_and(|first| {
+                (first.center().x - camera.center.x).abs() * camera.zoom() < NEAR
+            })
+    }
+
+    /// `to` as it has to be now, so that it is `to` once the sides that move
+    /// lie still.
+    pub(super) fn before_sides(&self, to: Camera) -> Camera {
+        if self.held.width <= gpui::px(0.) {
+            return to;
+        }
+        let rest = f32::from(self.settled_well().size.width - self.held.width) / 2.;
+        let off = zephium_canvas::model::Point::new(rest / to.zoom(), 0.);
+        Camera::new(to.center - off, to.zoom())
+    }
+
     /// The canvas without the sides that are on their way: as wide as it gets
     /// before everything lies still.
     pub(super) fn widest_well(&self) -> gpui::Bounds<gpui::Pixels> {
@@ -97,17 +178,19 @@ impl Shell {
     }
 
     /// The island grows over a run, or goes back: what is followed moves
-    /// clear of it.
+    /// clear of it, and so does what was asked last.
     pub(super) fn keep_clear(&mut self, cx: &mut Context<Self>) {
         let island = self.island.settled();
-        if std::mem::replace(&mut self.cleared, island) != island
-            && let Some((newest, least)) = self.followed
-        {
-            let shell = cx.weak_entity();
-            cx.defer(move |cx| {
-                let _ = shell.update(cx, |this, cx| this.follow(newest, least, cx));
-            });
+        if std::mem::replace(&mut self.cleared, island) == island {
+            return;
         }
+        let shell = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = shell.update(cx, |this, cx| match this.followed {
+                Some((newest, least)) => this.follow(newest, least, cx),
+                None => this.rest_again(false, cx),
+            });
+        });
     }
 
     /// Lets the page on this card have the pointer and the keyboard where it
@@ -136,6 +219,98 @@ impl Shell {
             None => self.focus_canvas(window, cx),
         }
         self.canvas.update(cx, |_, cx| cx.notify());
+    }
+
+    /// A click on a page that could not take it: the page is used from here
+    /// on, and gets the click if it still shows what was clicked.
+    pub(super) fn press_page(
+        &mut self,
+        card: CardId,
+        at: Point,
+        high: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let seen = self.board.borrow().media.picture(card);
+        self.use_here(Some(card), window, cx);
+        // Where there was no picture, nothing on the page was pressed.
+        self.pressed = seen.map(|seen| {
+            let wait = cx.spawn(async move |this, cx| loop {
+                // As long as a picture of a page that just came waits.
+                cx.background_executor().timer(motion::open()).await;
+                if !this
+                    .update(cx, |this, cx| this.look_at_pressed(cx))
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            });
+            Pressed {
+                card,
+                at,
+                high,
+                seen,
+                since: cx.background_executor().now(),
+                _wait: wait,
+            }
+        });
+    }
+
+    /// The press that still waits: nothing else was pressed since, the page is
+    /// still the one in use, and it has not been too long.
+    fn awaits_press(&self, cx: &mut Context<Self>) -> Option<&Pressed> {
+        let press = self.pressed.as_ref()?;
+        let waited = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(press.since);
+        // Also one inside a page, which the canvas never hears of.
+        // The press waited for is older than the wait, any newer one is not.
+        let again =
+            !cfg!(test) && zephium_page_surface::last_press().is_some_and(|ago| ago < waited);
+        let stands = !again
+            && waited < WAITS
+            && self.place == Place::Canvas
+            && self.board.borrow().in_use == Some(press.card);
+        stands.then_some(press)
+    }
+
+    /// Takes a picture of the waiting page, once there is something to see.
+    /// Returns whether to look again.
+    fn look_at_pressed(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(card) = self.awaits_press(cx).map(|press| press.card) else {
+            self.pressed = None;
+            return false;
+        };
+        let up = self.pages.borrow().presented(card)
+            && self.board.borrow().reveals.contains_key(&card)
+            && !self.canvas.read(cx).manipulating();
+        if up && !self.decoding.contains_key(&card) {
+            self.pages.borrow().capture(card);
+        }
+        true
+    }
+
+    /// A picture was just taken of the page on `card`.
+    pub(super) fn page_pictured(
+        &mut self,
+        card: CardId,
+        now: &RenderImage,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(press) = self.awaits_press(cx).filter(|press| press.card == card) else {
+            return;
+        };
+        let at = (press.at.x, press.at.y);
+        if !media::same_spot(&press.seen, now, at, press.high) {
+            return;
+        }
+        let tap = self.pages.borrow_mut().tap(card, at.0, at.1);
+        if let Some(tap) = tap {
+            self.pressed = None;
+            // A page may draw the window from within the press.
+            cx.defer(move |_| tap());
+        }
     }
 
     /// Goes along with a run until the person takes the view themselves. Shows
@@ -186,6 +361,7 @@ impl Shell {
         let all = self
             .cards()
             .iter()
+            .filter(|c| self.laid(c))
             .map(|c| c.bounds.rect())
             .fold(world, join)
             .expand(air);
@@ -256,7 +432,7 @@ impl Shell {
             .search
             .read(cx)
             .unseen()
-            .then(|| self.map_camera(cx))
+            .then(|| self.stands(Asked::Search, cx))
             .flatten();
         let Some(from) = self.left.take().filter(|_| !self.reduce()) else {
             if let Some(to) = map {
@@ -293,6 +469,7 @@ impl Shell {
         let all = self
             .cards()
             .iter()
+            .filter(|c| self.laid(c))
             .map(|c| c.bounds.rect())
             .chain(self.day_rect())
             .reduce(crate::model::union);
@@ -303,7 +480,8 @@ impl Shell {
         if whole.zoom() >= min {
             return whole;
         }
-        let latest = self.cards().iter().max_by_key(|c| c.changed);
+        let laid = self.cards().iter().filter(|c| self.laid(c));
+        let latest = laid.max_by_key(|c| c.changed);
         match latest.and_then(|c| self.surroundings(c.id)) {
             Some((_, near)) => camera::fit(near, area, min, 1.),
             None => whole,
@@ -351,13 +529,19 @@ impl Shell {
             return;
         }
         self.canvas.update(cx, |c, cx| {
-            let now = c.camera();
+            // Pressed again on its way, it goes on from where that leads.
+            let now = c.heading();
             let to = Camera::new(now.center, (now.zoom() * factor).clamp(0.1, 2.));
             c.glide(to, cx);
         });
     }
 
     /// Goes to one card: framed at a size you can read, centred in the free area.
+    /// The view with this card in the middle.
+    pub(super) fn over_card(&self, card: Rect) -> Camera {
+        camera::fit(card.expand(Point::new(24., 24.)), self.area(), 0.3, 1.)
+    }
+
     pub(super) fn go_to(&mut self, id: CardId, cx: &mut Context<Self>) {
         self.canvas.update(cx, |canvas, _| canvas.touch());
         // A search is shown by its map, never by a card of its own.
@@ -372,7 +556,7 @@ impl Shell {
         let Some(card) = self.card(id).map(|c| c.bounds.rect()) else {
             return;
         };
-        let to = camera::fit(card.expand(Point::new(24., 24.)), self.area(), 0.3, 1.);
+        let to = self.over_card(card);
         self.canvas.update(cx, |c, cx| {
             c.selection.select(canvas_id(id), false);
             c.glide(to, cx);

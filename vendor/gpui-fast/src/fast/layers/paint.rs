@@ -26,8 +26,8 @@ use crate::{
             policy::{self, Decision},
             record::LayerRecord,
             scene::{
-                LayerContent, LayerFrame, LayerKey, decode_layer_tile, layer_tile_id,
-                layer_tile_texture_id, translate_primitive, visible_bounds,
+                LayerContent, LayerFrame, LayerKey, decode_layer_tile, insert_clipped,
+                layer_tile_id, layer_tile_texture_id, translate_primitive, visible_bounds,
             },
             tiles::{dirty_tiles, tile_hashes},
         },
@@ -619,9 +619,7 @@ fn insert_overlay(
     viewports: Viewports,
 ) {
     for primitive in overlay {
-        let mut primitive = translate_primitive(primitive, translation);
-        clip_primitive(&mut primitive, viewports);
-        scene.insert_primitive(primitive);
+        insert_clipped(scene, primitive, translation, &viewports);
     }
 }
 
@@ -630,9 +628,9 @@ fn insert_overlay(
 /// primitive's but a path's, and on [`snap_path`]'s grid, as
 /// `Window::paint_path` takes it, for paths.
 #[derive(Clone, Copy)]
-struct Viewports {
-    snapped: Bounds<ScaledPixels>,
-    exact: Bounds<ScaledPixels>,
+pub(super) struct Viewports {
+    pub(super) snapped: Bounds<ScaledPixels>,
+    pub(super) exact: Bounds<ScaledPixels>,
 }
 
 fn viewports(window: &Window) -> Viewports {
@@ -810,21 +808,22 @@ pub(crate) fn draw_into_frame<'a>(
     let scene = &mut window.next_frame.scene;
     // A split quad's pieces are inserted together, as they were painted.
     let mut quads = crate::fast::scene::QuadRun::default();
-    for operation in operations {
-        if let PaintOperation::Primitive(primitive @ Primitive::Quad(_)) = operation {
-            let mut primitive = translate_primitive(primitive, delta);
-            clip_primitive(&mut primitive, viewports);
-            if let Primitive::Quad(quad) = primitive {
-                quads.push(scene, quad);
-            }
+    let mut operations = operations.into_iter().peekable();
+    while let Some(operation) = operations.next() {
+        if let PaintOperation::Primitive(Primitive::Quad(quad)) = operation {
+            let mut quad = *quad;
+            quad.bounds.origin = quad.bounds.origin + delta;
+            quad.content_mask.bounds.origin = quad.content_mask.bounds.origin + delta;
+            quad.content_mask.bounds = quad.content_mask.bounds.intersect(&viewport);
+            quads.push(scene, quad);
             continue;
         }
         quads.flush(scene);
         match operation {
             PaintOperation::Primitive(primitive) => {
-                let mut primitive = translate_primitive(primitive, delta);
-                clip_primitive(&mut primitive, viewports);
-                scene.insert_primitive(primitive);
+                if !scene.insert_text_run(primitive, &mut operations, delta, viewport) {
+                    insert_clipped(scene, primitive, delta, &viewports);
+                }
             }
             PaintOperation::StartLayer(bounds) => {
                 let bounds = Bounds {
@@ -840,28 +839,6 @@ pub(crate) fn draw_into_frame<'a>(
         }
     }
     quads.flush(scene);
-}
-
-/// Narrows every content mask `primitive` carries to `viewports`.
-fn clip_primitive(primitive: &mut Primitive, viewports: Viewports) {
-    let mask = match primitive {
-        Primitive::Path(_) => &viewports.exact,
-        _ => &viewports.snapped,
-    };
-    let clip = |content_mask: &mut ContentMask<ScaledPixels>| {
-        content_mask.bounds = content_mask.bounds.intersect(mask);
-    };
-    match primitive {
-        Primitive::Shadow(p) => clip(&mut p.content_mask),
-        Primitive::Quad(p) => clip(&mut p.content_mask),
-        Primitive::Path(p) => p.clip_content_mask(mask),
-        Primitive::Underline(p) => clip(&mut p.content_mask),
-        Primitive::MonochromeSprite(p) => clip(&mut p.content_mask),
-        Primitive::SubpixelSprite(p) => clip(&mut p.content_mask),
-        Primitive::PolychromeSprite(p) => clip(&mut p.content_mask),
-        Primitive::Surface(p) => clip(&mut p.content_mask),
-        Primitive::NativeView(p) => clip(&mut p.content_mask),
-    }
 }
 
 /// Every tile of `hashes`, sorted.
@@ -959,6 +936,7 @@ fn repaint(
         hovers,
         dependencies: painting.dependencies.union(&paint_dependencies),
         views,
+        handing: RenderDependencies::default(),
         has_paths,
         overlay,
         view_layouts: Rc::new(mem::take(&mut painting.view_layouts)),

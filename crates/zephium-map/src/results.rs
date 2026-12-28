@@ -952,6 +952,9 @@ fn read(
                 wall: Wall::LoginRequired,
             };
         }
+        // A page still on its way already repeats what was asked, and whoever
+        // asks about cookies has not met a wall.
+        let asked = query.terms().join(" ");
         for (phrases, wall) in [
             (CHALLENGE, Wall::Challenge),
             (NO_RESULTS, Wall::NoResults),
@@ -967,7 +970,7 @@ fn read(
                 )
                 .any(|s| {
                     let s = flatten(s).to_lowercase();
-                    phrases.iter().any(|p| s.contains(p))
+                    phrases.iter().any(|p| !asked.contains(p) && s.contains(p))
                 })
             {
                 return ResultsRead::Wall { wall };

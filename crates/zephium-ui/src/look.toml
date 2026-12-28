@@ -37,9 +37,13 @@ picture_line = 0.08
 accent = { solid = "#4d9ff5", text = "#78b7fa", wash = 0.16 }
 # What falls from the sky, and nothing else.
 water = { solid = "#4b82ad", text = "#7fb2d8", wash = 0.16 }
+# Code: its own words, what is quoted in it, and its numbers.
+code = { word = "#a3b6d1", string = "#a9bf9d", value = "#d0b592" }
 # The ring of keyboard focus, and the ground of marked words.
 focus = "grey 120"
 marked = "white 0.2"
+# The ground of words taken from a page, as they are marked on the page.
+taken = "#facc15 0.3"
 # The light on the main button.
 main_edge = { near = 1, far = 0, base = 0 }
 
@@ -155,8 +159,10 @@ check_line = 0.52
 picture_line = 0.08
 accent = { solid = "#1670d6", text = "#0f5fb8", wash = 0.1 }
 water = { solid = "#7fb0d6", text = "#2f6f9f", wash = 0.1 }
+code = { word = "#3d5a85", string = "#4a6b40", value = "#855a22" }
 focus = "grey 92"
 marked = "black 0.13"
+taken = "#ffd666 0.62"
 main_edge = { near = 0.4, far = 0, base = 0 }
 
 [light.tone]
@@ -336,6 +342,11 @@ menu_row = 30
 menu_tall = 34
 # Between a menu's edge and its rows.
 menu_pad = 5
+# How far the pointer goes from where a menu came out under it before letting
+# go takes what is there.
+menu_slop = 6
+# A canvas narrower than this leaves the names off the bar at its foot.
+named_room = 760
 # How wide a menu is: of a few choices, and of things to do with their keys.
 menu_choices = 200
 menu_wide = 220
@@ -474,6 +485,11 @@ menu_next = 160
 takes_long = 400
 # How long something that has just changed stays marked.
 fresh = 1100
+# How long a question stands there before it takes an answer, so that a press
+# that was meant for the one before it is none for this one.
+settles = 400
+# How long the pen takes along the words that are taken from a page.
+pen = 620
 # How long the pointer rests on a workspace before a quick look at it opens.
 peek = 500
 # The hidden card comes for a pointer that rests on the line of tools: this
@@ -489,6 +505,8 @@ card_stays = 480
 # How fast a thing warms under the pointer, and how slowly it cools again.
 warm = 60
 cool = 180
+# A paper that comes up from the edge and becomes a note.
+rise = 480
 # Rows that fold away.
 fold = 220
 # A card, lifted and put down.
@@ -551,3 +569,5 @@ lean = 0.35
 disabled = 0.38
 # A button's words while it works.
 busy_words = 0.6
+# The ground of a few white words on a picture.
+on_picture = 0.74

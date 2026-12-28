@@ -176,6 +176,7 @@ impl Subject {
                 Answer::Video(v) => v.url == *url,
                 Answer::TopStory(s) => s.url == *url,
                 Answer::Product(p) => p.offers.iter().any(|o| o.url == *url),
+                Answer::Flights(f) => f.all.iter().any(|f| f.url == *url),
                 _ => false,
             })
     }

@@ -101,6 +101,8 @@ pub(super) struct Glide {
     pub spots: Rc<RefCell<Spots>>,
     pub sight: (Camera, Rect),
     pub still: bool,
+    /// What it stands in moves it.
+    pub rides: bool,
     pub child: AnyElement,
 }
 
@@ -148,7 +150,13 @@ impl Element for Glide {
             size: Point::new(bounds.size.width.into(), bounds.size.height.into())
                 .scaled(zoom.recip()),
         };
-        let now = self.spots.borrow_mut().go(self.key, to, self.still);
+        let now = match self.rides {
+            true => {
+                self.spots.borrow_mut().note(self.key, to);
+                to
+            }
+            false => self.spots.borrow_mut().go(self.key, to, self.still),
+        };
         let (origin, room) = if now == to {
             (bounds.origin, bounds.size)
         } else {

@@ -14,6 +14,7 @@ use zephium_host::product::{words, Book};
 use zephium_ui::parts::inline::{InputEvent, TextareaState};
 use zephium_ui::parts::inline::{Rope, RopeExt};
 
+mod blank;
 mod commands;
 mod draw;
 mod list;
@@ -30,7 +31,6 @@ pub(super) struct Books {
     next: Option<String>,
     search: String,
     loaded: bool,
-    opened: bool,
     menu: bool,
     /// There is room for the list or for a note, not for both.
     narrow: bool,
@@ -271,6 +271,18 @@ impl Document {
 fn clean(source: &str) -> String {
     source.replace("\r\n","\n").replace('\r',"\n").chars().filter(|c|matches!(c,'\n'|'\t')||!c.is_control()&&!matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{200b}'|'\u{feff}')).collect()
 }
+#[cfg(test)]
+impl Shell {
+    pub(in crate::shell) fn write_note(
+        &mut self,
+        text: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.read_note(command(text.into()), w, cx);
+    }
+}
+
 fn command(text: String) -> Call {
     Call::Create {
         request_id: ResourceId::generate().to_string(),
@@ -429,17 +441,10 @@ impl Shell {
                         && b.doc.is_none()
                         && b.opening.is_none()
                         && s.places.open == Some(Panel::Notes)
+                        && let Some(note) = s.places.books.items.iter().find(|r| r.editable)
                     {
-                        if let Some(note) = s.places.books.items.iter().find(|r| r.editable) {
-                            let id = note.id.clone();
-                            s.read_note(Call::Get { id }, w, cx);
-                        } else if !s.places.books.opened
-                            && s.places.books.items.is_empty()
-                            && search.is_empty()
-                            && !more
-                        {
-                            s.blank_note(w, cx);
-                        }
+                        let id = note.id.clone();
+                        s.read_note(Call::Get { id }, w, cx);
                     }
                 } else {
                     b.error = Some("Couldn’t load notes");
@@ -560,7 +565,6 @@ impl Shell {
                     b.error = None;
                     return cx.notify();
                 }
-                b.opened = true;
                 let empty = record.markdown.is_empty();
                 let caret = b
                     .doc
@@ -615,7 +619,6 @@ impl Shell {
         }
         b.menu = false;
         b.opening = None;
-        b.opened = true;
         b.copy = false;
         b.error = None;
         b.doc = Some(Document::new(NoteRecord {
@@ -1321,6 +1324,10 @@ impl Books {
 
 impl super::PlacesState {
     #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn notes_kept(&self) -> usize {
+        self.books.items.len()
+    }
+    #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) fn shows_text(&self, text: &str) -> bool {
         self.books
             .doc
@@ -1331,6 +1338,9 @@ impl super::PlacesState {
 
 #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
 impl Shell {
+    pub(in crate::shell) fn show_all_notes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.show_notes(w, cx)
+    }
     /// Pastes in place of the line one writes in.
     pub(in crate::shell) fn write_paragraph(
         &mut self,
@@ -1419,9 +1429,6 @@ impl Shell {
         }
         b.error = Some("The last changes aren’t saved yet.");
         cx.notify()
-    }
-    pub(in crate::shell) fn show_all_notes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.show_notes(w, cx)
     }
 }
 
@@ -1860,7 +1867,7 @@ mod tests {
             b.settle(|_| true, |s| !s.notes.is_empty() && s.focus_note.is_none())?;
             let id = b.update(|s, w, cx| {
                 let (&id, (note, _)) = s.notes.iter().next().unwrap();
-                note.update(cx, |v, cx| v.write(" two".into(), w, cx));
+                note.update(cx, |v, cx| v.write("two".into(), w, cx));
                 id
             })?;
             b.cx.run_until_parked();
@@ -1871,7 +1878,7 @@ mod tests {
             )?;
             assert_eq!(
                 b.read(|s| s.places.books.doc.as_ref().unwrap().body.to_string()),
-                "# Proof two"
+                "# Proof\n\ntwo"
             );
             Ok(())
         })

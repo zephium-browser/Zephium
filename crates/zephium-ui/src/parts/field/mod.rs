@@ -482,7 +482,8 @@ impl RenderOnce for Field {
                 )
             });
         // Open, the line belongs to the words in it.
-        let line = if !writes {
+        // Waiting for the first letter it is still the closed line.
+        let line = if !writes || (open == 0. && !typed) {
             bar.wire(line, self.open).into_any_element()
         } else {
             line.into_any_element()

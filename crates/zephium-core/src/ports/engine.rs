@@ -1572,6 +1572,8 @@ pub enum NavigationFailureReason {
     Certificate(crate::certificates::CertificateProblem),
     /// The person's filter lists refused the page.
     Blocked(NavigationBlockReason),
+    /// The server wants a name and a password, and got none it takes.
+    SignIn,
     Other,
 }
 
@@ -1707,6 +1709,10 @@ impl std::fmt::Debug for PageNotice {
         f.write_str("PageNotice")
     }
 }
+
+/// The command of a [`EngineEvent::ShortcutPressed`] that says a page had an
+/// Escape and did nothing with it.
+pub const PAGE_ESCAPE: &str = "page.escape";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineEvent {

@@ -54,6 +54,9 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// How something is done, as a page tells it.
+pub use zephium_map::doc::steps;
+
 /// Plain title for pages read through any transport.
 pub use zephium_public_fetch::page_title;
 

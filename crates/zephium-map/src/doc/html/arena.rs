@@ -59,6 +59,7 @@ const ATTRIBUTE_NAMES: &[&str] = &[
     "download",
     "srcset",
     "sizes",
+    "data-src",
 ];
 const ATTRIBUTES_PER_ELEMENT_BUDGET: usize = 4;
 
@@ -322,7 +323,8 @@ impl Arena {
             let Some(key) = ATTRIBUTE_NAMES.iter().position(|&k| k == name) else {
                 continue;
             };
-            if (name == "srcset" && (!self.limits.article_content || self.node(id).tag() != "img"))
+            let is_picture = self.limits.article_content && self.node(id).tag() == "img";
+            if (matches!(name, "srcset" | "data-src") && !is_picture)
                 || (name == "sizes" && self.node(id).tag() != "link")
             {
                 continue;
@@ -533,7 +535,11 @@ impl Arena {
             } else {
                 0
             };
-            let json_room = (self.limits.node_text_bytes as usize).saturating_sub(used);
+            let most = match self.limits.whole_records {
+                true => self.limits.arena_text_bytes,
+                false => self.limits.node_text_bytes,
+            };
+            let json_room = (most as usize).saturating_sub(used);
             if value.len() > json_room {
                 self.records[parent as usize].flags |= LOSS;
                 self.truncations.insert(Truncation::NodeTextBytes);

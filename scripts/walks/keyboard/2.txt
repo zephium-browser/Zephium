@@ -1,0 +1,9 @@
+# Back on the canvas after quitting.
+expect canvas
+expect field empty
+expect shortcuts
+key secondary-t
+expect field open
+type {site}
+key enter
+expect page

@@ -149,6 +149,14 @@ impl<H: Capture> Check<'_, H> {
             )
             .context("moving the camera page before hover")?;
         self.scroll_at(id, 500).await?;
+        // The answer is whole a frame before its buttons are drawn.
+        self.talk_step("answer drawn", "the buttons under the answer", |s| {
+            s.front
+                .talk
+                .as_ref()
+                .is_some_and(|t| t.keep.get().is_some())
+        })
+        .await?;
         let at = self.citation()?;
         println!("SEEN the mark of the page at {at:?}");
         self.talk_step("passage lit", "hover matched the passage", |s| {
@@ -354,10 +362,12 @@ impl<H: Capture> Check<'_, H> {
             "page thread restored",
             "both camera answers and Keep button",
             |s| {
-                s.front
-                    .talk
-                    .as_ref()
-                    .is_some_and(|t| t.keep.get().is_some())
+                // While it slides, a press is nobody's.
+                !s.tools.aside.moving()
+                    && s.front
+                        .talk
+                        .as_ref()
+                        .is_some_and(|t| t.keep.get().is_some())
                     && [FIRST, SECOND].iter().all(|words| {
                         s.run_cards().values().any(|c| {
                             let CardKind::AgentSession(run) = c.kind else {

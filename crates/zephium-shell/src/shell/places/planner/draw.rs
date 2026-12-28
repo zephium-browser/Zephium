@@ -1,5 +1,5 @@
 use super::super::{
-    act,
+    act, act_at,
     words::{say_day, say_whole_day},
 };
 use super::lines::{day, works};
@@ -230,6 +230,7 @@ impl Shell {
         self.load_list(cx);
         if !cx.has_active_drag() {
             self.places.planner.gap = None;
+            self.places.planner.leaf = None;
         }
         let folded = side || place::narrow(room);
         let nav = !folded && !apart;
@@ -280,8 +281,12 @@ impl Shell {
         let outside = open
             .filter(|e| !on_board && !plan.visible().contains(&e.task.id))
             .map(|e| self.render_opened(e, two_lines, window, cx));
-        let body = if plan.rows().is_empty() {
-            self.no_tasks(cx)
+        // The days ahead take the place of what the list folds away for later.
+        let ahead = !on_board && plan.days_ahead(self.today());
+        let free = ahead && plan.lines.is_empty();
+        let after = (ahead && !free).then(|| self.days_ahead("", wide, cx));
+        let body = if free || plan.rows().is_empty() {
+            self.no_tasks(wide, cx)
         } else if on_board {
             self.task_board(wide, cx)
         } else {
@@ -322,6 +327,7 @@ impl Shell {
                     .child(body),
             )
             .children(self.list_foot(cx))
+            .children(after)
             .children(over);
         self.place_frame(At::Tasks, "tasks-place", cx)
             .flex_row()
@@ -397,7 +403,10 @@ impl Shell {
                             .size(size::icon_s())
                             .color(look.ink.tertiary),
                     )
-                    .on_click(move |_, w, cx| lists(w, cx))
+                    .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                        cx.stop_propagation();
+                        lists(w, cx)
+                    })
             });
         let title = self
             .spot(TaskMenu::Lists.key(), title.into_any_element())
@@ -435,7 +444,7 @@ impl Shell {
                     TaskMenu::List.key(),
                     icon("list-more", Sign::More, "More")
                         .on(self.menu_subject(cx) == Some(Subject::Task(TaskMenu::List)))
-                        .on_press(act(cx, |s, w, cx| s.task_menu(TaskMenu::List, w, cx)))
+                        .on_open(act_at(cx, |s, _, w, cx| s.task_menu(TaskMenu::List, w, cx)))
                         .into_any_element(),
                 ),
             )
@@ -510,7 +519,7 @@ impl Shell {
         })
     }
 
-    fn no_tasks(&self, cx: &Context<Self>) -> AnyElement {
+    fn no_tasks(&self, room: Pixels, cx: &Context<Self>) -> AnyElement {
         let plan = &self.places.planner;
         if plan.page.is_none() {
             // It is read in a moment, which needs no words.
@@ -530,13 +539,13 @@ impl Shell {
             return Empty::new("Nothing found", "Try another word or a label.").into_any_element();
         }
         let (name, about) = match plan.list {
-            List::Today => ("A free day", "What you add here is for today."),
+            List::Today => ("A free day", ""),
             List::Upcoming => (
                 "Nothing ahead",
                 "Write a day with a task, like “Friday 15:00”.",
             ),
             List::Anytime | List::Someday => ("Nothing waits", "Tasks without a day stand here."),
-            List::All => ("No tasks yet", "Write the first one above."),
+            List::All => ("No tasks yet", ""),
             List::Done => ("Nothing done yet", "What you finish is kept here."),
             List::Trash => (
                 "Nothing removed",
@@ -544,6 +553,9 @@ impl Shell {
             ),
             List::Project(_) => ("An empty project", "Write its first task above."),
         };
+        if matches!(plan.list, List::Today | List::All) {
+            return self.days_ahead(name, room, cx);
+        }
         Empty::new(name, about).into_any_element()
     }
 
@@ -566,8 +578,10 @@ impl Shell {
             }
             let _ = weak.update(cx, |s, cx| {
                 s.fold_task(cx);
+                let today = s.today();
                 let plan = &mut s.places.planner;
                 plan.board = i == 1;
+                plan.lay(None, today);
                 if plan.board && matches!(plan.list, List::Done | List::Trash) {
                     return s.show_list(List::Today, 0, w, cx);
                 }
@@ -662,7 +676,7 @@ impl Shell {
             }))
             .child(div().h(space::s16()))
             // Nothing speaks of an agent before one has worked.
-            .when(plan.runs || !self.places.tasks.tasks.is_empty(), |el| {
+            .when(plan.runs || self.agent_worked(), |el| {
                 el.child(
                     ListRow::new("agent-work", "Agent’s work")
                         .slim(slim)
@@ -1090,6 +1104,8 @@ impl Shell {
                     cx.stop_propagation();
                 }),
             );
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let row = crate::shell::check::locate(row, self.places.row.clone());
         let row = if self.places.hands.tasks.cursor == Some(id) {
             self.spot("row", row.into_any_element()).into_any_element()
         } else {

@@ -126,8 +126,14 @@ impl Edit<'_> {
     ) -> Result<()> {
         let db = self.db;
         let t = tasks::task(db, id)?;
+        // A finished answer goes on once the person replied to what it asks.
+        let again = t.state == TaskState::Done
+            && state == TaskState::Running
+            && t.context.owner == Owner::Agent;
         require(
-            t.run && !t.state.closed() && !matches!(state, TaskState::Inbox | TaskState::Ready),
+            t.run
+                && (again || !t.state.closed())
+                && !matches!(state, TaskState::Inbox | TaskState::Ready),
         )?;
         let w = t.context.workspace.ok_or(DbError::InvalidQuery)?;
         canvas::workspace(db, w, Some(self.scope.space))?;

@@ -1,0 +1,72 @@
+//! The bar at the foot of the canvas: its tools, and what it says of each.
+
+use super::*;
+
+/// From the middle of the canvas to each tool, with Voice named or not.
+const NAMED: [(&str, f32); 5] = [
+    ("pointer", -121.),
+    ("note", -78.),
+    ("voice", -23.),
+    ("agents", 35.),
+    ("zoom", 98.),
+];
+const BARE: [(&str, f32); 5] = [
+    ("pointer", -101.),
+    ("note", -58.),
+    ("voice", -22.),
+    ("agents", 15.),
+    ("zoom", 78.),
+];
+/// How far above the window's end the tools stand.
+const FOOT: f32 = 46.;
+
+pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
+    shots.take("rest")?;
+    let (middle, high, wide) = shots.bench.update(|s, w, _| {
+        let view = s.area().view;
+        let size = w.viewport_size();
+        (view.center().x, f32::from(size.height), view.size.x)
+    })?;
+    let tools = if wide >= f32::from(zephium_ui::tokens::size::named_room()) {
+        NAMED
+    } else {
+        BARE
+    };
+    let at = |x: f32| {
+        gpui::point(
+            gpui::Pixels::from(middle + x),
+            gpui::Pixels::from(high - FOOT),
+        )
+    };
+    for (name, x) in tools {
+        shots.point(at(x))?;
+        shots.take(&format!("tip-{name}"))?;
+    }
+    let pointer = at(tools[0].1);
+    click(shots, pointer)?;
+    shots.point(gpui::Point::default())?;
+    shots.take("hand")?;
+    shots.point(pointer)?;
+    shots.take("tip-hand")
+}
+
+fn click(shots: &mut Shots, position: gpui::Point<gpui::Pixels>) -> anyhow::Result<()> {
+    shots.point(position)?;
+    shots.rest()?;
+    let b = &mut *shots.bench;
+    b.cx.update_window(b.window, |_, w, cx| {
+        let down = gpui::MouseDownEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        };
+        let up = gpui::MouseUpEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        };
+        w.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+        w.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+    })?;
+    Ok(())
+}

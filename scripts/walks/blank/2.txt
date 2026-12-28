@@ -1,0 +1,4 @@
+# After quitting one card shows its picture and the other its site's mark.
+expect cards 2
+expect pictures 1
+photo came-back-marked

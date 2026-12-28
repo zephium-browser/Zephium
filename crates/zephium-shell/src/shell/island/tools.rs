@@ -1,8 +1,10 @@
 //! What the island holds at rest: choosing or moving the canvas, adding to
 //! it, asking an agent, and how near the canvas is.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{div, Anchor, AppContext as _, Context, IntoElement, ParentElement, Styled};
 use zephium_canvas::model::Camera;
+use zephium_ui::maker::MakerMark;
 use zephium_ui::parts::{Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem, Opens};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space};
@@ -11,22 +13,57 @@ use crate::shell::field::Pick;
 use crate::shell::Shell;
 
 impl Shell {
-    /// Choosing things on the canvas, or moving it by hand.
-    pub(super) fn pointers(&self, cx: &mut Context<Self>) -> [Button; 2] {
+    /// Choosing things on the canvas, or moving it by hand: one button that
+    /// shows which of the two is on, and a press changes to the other.
+    pub(super) fn pointer_tool(&self, cx: &mut Context<Self>) -> Button {
         let hand = self.island.hand;
-        let tool = |id, sign, name: &'static str, to: bool, cx: &mut Context<Self>| {
-            Button::icon(id, sign, name)
-                .on(hand == to)
-                .on_press(self.on_shell(cx, move |this, _, cx| {
-                    this.island.hand = to;
-                    this.canvas.update(cx, |canvas, cx| canvas.set_hand(to, cx));
-                    cx.notify();
-                }))
+        let (sign, name, help) = if hand {
+            (
+                Sign::Hand,
+                "Move the canvas",
+                "Move the canvas · click to select",
+            )
+        } else {
+            (Sign::Pointer, "Select", "Select · click to move the canvas")
         };
-        [
-            tool("tool-select", Sign::Pointer, "Select", false, cx),
-            tool("tool-hand", Sign::Hand, "Move the canvas", true, cx).help_keys("Space"),
-        ]
+        // No letter switches them: a letter typed on the canvas begins a
+        // search with it. Holding Space moves the canvas for as long.
+        Button::icon("tool-pointer", sign, name)
+            .softly()
+            .help(help)
+            .help_above()
+            .when(!hand, |b| b.help_keys("Space"))
+            .on_press(self.on_shell(cx, move |this, _, cx| {
+                this.island.hand = !hand;
+                this.canvas
+                    .update(cx, |canvas, cx| canvas.set_hand(!hand, cx));
+                cx.notify();
+            }))
+    }
+
+    /// Talking to the browser. It is named where the bar has room.
+    pub(super) fn talk_tool(&self, named: bool, cx: &mut Context<Self>) -> Button {
+        let live = self.live_available();
+        let help = if live {
+            "Live voice · Send audio to Zephium"
+        } else {
+            "Talk or dictate"
+        };
+        let button = if named {
+            Button::new("island-voice", "Voice")
+                .sign(Sign::Speak)
+                .kind(ButtonKind::Bare)
+        } else {
+            Button::icon("island-voice", Sign::Speak, "Voice")
+        };
+        button
+            .spoken(format!("Voice. {help}"))
+            .help(help)
+            .help_above()
+            .when(!live, |b| {
+                b.when_some(self.keys_of("work.dictate"), |b, k| b.help_keys(k))
+            })
+            .on_press(self.on_shell(cx, |s, w, cx| s.start_live(w, cx)))
     }
 
     pub(super) fn adds(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -48,6 +85,7 @@ impl Shell {
             |open, key| {
                 Button::icon("island-add", Sign::Add, "Add")
                     .on(open)
+                    .when(!open, |b| b.help("Add to the canvas").help_above())
                     .on_press(move |window, cx| key(window, cx))
             },
             Body::Menu(Menu::new("island-add-menu", size::menu_choices()).group(items)),
@@ -57,14 +95,61 @@ impl Shell {
 
     /// The field, ready to ask an agent.
     pub(super) fn asks(&self, cx: &mut Context<Self>) -> Button {
-        Button::icon("island-agent", Sign::Agent, "Ask an agent").on_press(self.on_shell(
-            cx,
-            |this, window, cx| {
+        Button::icon("island-agent", Sign::Agent, "Ask an agent")
+            .help_above()
+            .on_press(self.on_shell(cx, |this, window, cx| {
                 this.new_field(window, cx);
                 this.field.agent = Some(true);
                 this.suggest(cx);
-            },
-        ))
+            }))
+    }
+
+    /// The coding agents of this computer, joined to one. It opens the choice
+    /// of who is told what to do.
+    pub(super) fn starts(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        use crate::shell::sessions::known;
+        let all = &self.working.installed;
+        if all.is_empty() {
+            return None;
+        }
+        let begun = self.working.new.as_ref().map(|n| &n.provider);
+        let makers: Vec<_> = all.iter().map(|p| known(p).0).take(4).collect();
+        let items = all.iter().enumerate().map(|(i, provider)| {
+            let (maker, who) = known(provider);
+            let item = MenuItem::new(("island-start", i), who)
+                .lead(MakerMark::new(maker).size(size::icon_s()));
+            let chosen = begun == Some(provider);
+            let provider = provider.clone();
+            let item = item.on_press(self.on_shell(cx, move |s, w, cx| {
+                s.begin_session(provider.clone(), w, cx);
+            }));
+            if chosen {
+                item.ticked()
+            } else {
+                item
+            }
+        });
+        let items = items.collect();
+        let on = begun.is_some();
+        let mut menu = Menu::new("island-start-menu", size::menu_choices()).group(items);
+        let earlier = self.earlier_sessions(cx);
+        if !earlier.is_empty() {
+            menu = menu.titled("Put away", earlier);
+        }
+        Some(
+            Opens::new(
+                "island-starts",
+                move |open, key| {
+                    Button::icon("island-start", Sign::Agent, "Coding agents")
+                        .makers(makers.clone())
+                        .on(open || on)
+                        .when(!open, |b| b.help("Coding agents").help_above())
+                        .on_press(move |window, cx| key(window, cx))
+                },
+                Body::Menu(menu),
+            )
+            .anchor(Anchor::BottomLeft),
+        )
     }
 
     /// How near the canvas is, and the ways to see more or less of it.
@@ -106,8 +191,27 @@ impl Shell {
 struct ZoomTrigger(Zoom);
 
 impl gpui::RenderOnce for ZoomTrigger {
-    fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
-        cx.new(|_| self.0).cached(
+    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        // One view for as long as the bar stands: a new one each time would
+        // forget that the pointer rests on it, and no help would come.
+        let ZoomTrigger(now) = self;
+        let kept = window.use_keyed_state("zoom-kept", cx, |_, cx| {
+            cx.new(|_| Zoom {
+                percent: now.percent.clone(),
+                open: now.open,
+                key: now.key.clone(),
+            })
+        });
+        let view = kept.read(cx).clone();
+        view.update(cx, |view, cx| {
+            view.key = now.key;
+            if view.open != now.open || view.percent != now.percent {
+                view.open = now.open;
+                view.percent = now.percent;
+                cx.notify();
+            }
+        });
+        gpui::AnyView::from(view).cached(
             gpui::StyleRefinement::default()
                 .w(size::control_s() * 3.)
                 .h(size::control_m()),
@@ -134,8 +238,13 @@ impl gpui::Render for Zoom {
                 MenuButton::new("zoom", format!("{}%", self.percent.read(cx)))
                     .size(ButtonSize::Small)
                     .kind(ButtonKind::Bare)
+                    .help("Zoom")
+                    .help_above()
                     .open(self.open)
                     .on_press(move |window, cx| key(window, cx)),
             )
     }
 }
+
+#[cfg(test)]
+mod tests;

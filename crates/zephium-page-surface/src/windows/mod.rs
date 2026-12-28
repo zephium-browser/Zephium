@@ -1146,19 +1146,31 @@ impl Host {
 
     pub(super) fn letter(&self, letter: char) -> Result<()> {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
         let page = self.page.as_ref().context("missing page")?;
-        ensure!(letter.is_ascii_alphabetic());
+        // Escape is struck as from a keyboard, wherever that is just now.
+        let escape = letter == '\u{1b}';
+        ensure!(letter.is_ascii_alphabetic() || escape);
         ensure!(page.showing(), "page not shown");
         ensure!(
             unsafe { GetForegroundWindow() } == self.hwnd,
             "window not in front"
         );
-        ensure!(page.keyboard.get(), "page has no native keyboard focus");
+        ensure!(
+            escape || page.keyboard.get(),
+            "page has no native keyboard focus"
+        );
         // Only the focused child of this check window, never global input.
         unsafe {
             let focus = GetFocus();
-            ensure!(IsChild(self.hwnd, focus).as_bool());
-            PostMessageW(Some(focus), WM_CHAR, WPARAM(letter as usize), LPARAM(1))?;
+            ensure!(escape || IsChild(self.hwnd, focus).as_bool());
+            if escape {
+                let key = WPARAM(VK_ESCAPE.0.into());
+                PostMessageW(Some(focus), WM_KEYDOWN, key, LPARAM(0x0001_0001))?;
+                PostMessageW(Some(focus), WM_KEYUP, key, LPARAM(0xc001_0001_u32 as isize))?;
+            } else {
+                PostMessageW(Some(focus), WM_CHAR, WPARAM(letter as usize), LPARAM(1))?;
+            }
         }
         Ok(())
     }
@@ -1177,7 +1189,28 @@ impl Host {
     }
 }
 
-#[cfg(any(feature = "measure", all(debug_assertions, feature = "check-app")))]
+/// A press on a page and its release, ready to be sent.
+pub struct Tap {
+    page: Rc<Page>,
+    x: f64,
+    y: f64,
+}
+
+impl Tap {
+    pub fn send(self) {
+        let _ = Page::click(&self.page, self.x, self.y, true);
+    }
+}
+
+impl Host {
+    /// `x` and `y` are from the top left of the page as it is drawn. A page in
+    /// a window of its own takes only the pointer the system gives it.
+    pub(super) fn tap(&self, x: f64, y: f64, _: Placement) -> Option<Tap> {
+        let page = self.page.clone()?;
+        Some(Tap { page, x, y })
+    }
+}
+
 impl Page {
     fn click(page: &Rc<Self>, x: f64, y: f64, focus: bool) -> Result<()> {
         use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};

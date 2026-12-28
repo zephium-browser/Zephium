@@ -1,18 +1,21 @@
 #[path = "macos/accessibility.rs"]
 mod accessibility;
+#[path = "macos/hold.rs"]
+mod hold;
 #[path = "macos/veil.rs"]
 mod veil;
 use super::*;
 use anyhow::Context;
 use gpui::{rgb, Focusable, FutureExt as _, NativeView};
 use objc2::{
-    define_class, msg_send, rc::Retained, runtime::AnyClass, MainThreadMarker, MainThreadOnly,
+    define_class, msg_send,
+    rc::{Retained, Weak},
+    runtime::AnyClass,
+    DefinedClass as _, MainThreadMarker, MainThreadOnly,
 };
-use objc2_app_kit::{NSColor, NSView};
+use objc2_app_kit::{NSColor, NSEvent, NSResponder, NSView};
 use objc2_foundation::{NSObjectProtocol as _, NSPoint, NSRect, NSSize};
-use objc2_quartz_core::{
-    CACornerMask, CALayer, CATransaction, CATransform3D, CATransform3DIdentity,
-};
+use objc2_quartz_core::{CACornerMask, CALayer, CATransaction};
 use raw_window_handle::{AppKitWindowHandle, RawWindowHandle};
 use std::{
     cell::{Cell, RefCell},
@@ -52,6 +55,7 @@ define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "ZephiumPageFrame"]
+    #[ivars = Weak<NSView>]
     struct Frame;
 
     impl Frame {
@@ -68,6 +72,22 @@ define_class!(
             hit
         }
 
+        /// A page that leaves a pinch be sends it here, and it is the
+        /// window's: on the canvas it moves the canvas.
+        #[unsafe(method(magnifyWithEvent:))]
+        fn magnify(&self, event: &NSEvent) {
+            if let Some(window) = self.ivars().load() {
+                window.magnifyWithEvent(event);
+            }
+        }
+
+        /// The keyboard waits here for a page that is not there yet. Refused
+        /// once, it is never offered again.
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
         #[unsafe(method(becomeFirstResponder))]
         fn become_first_responder(&self) -> bool {
             self.hand_over();
@@ -77,25 +97,49 @@ define_class!(
 );
 
 impl Frame {
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+    fn new(mtm: MainThreadMarker, window: Weak<NSView>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(window);
         // SAFETY: NSView's own initializer, on the main thread.
-        unsafe { msg_send![Self::alloc(mtm), init] }
+        unsafe { msg_send![super(this), init] }
     }
 
     /// Gives the keyboard to the page inside, if there is one yet.
     fn hand_over(&self) {
-        if let Some((window, page)) = self.window().zip(page_in(self)) {
+        // Hidden with all it lies in it would refuse, and is never asked again.
+        let page = page_in(self).filter(|page| !page.isHiddenOrHasHiddenAncestor());
+        if let Some((window, page)) = self.window().zip(page) {
             window.makeFirstResponder(Some(&page));
         }
     }
 
     /// A page can arrive after the keyboard did.
     fn settle(&self) {
-        let holder = self.window().and_then(|w| w.firstResponder());
-        if holder.is_some_and(|h| std::ptr::eq(Retained::as_ptr(&h).cast(), &raw const *self)) {
+        if self.holder().is_some_and(|holder| same(&holder, self)) {
             self.hand_over();
         }
     }
+
+    /// The keyboard is meant for this page. It lies with the window while the
+    /// page cannot be seen.
+    fn take(&self) {
+        let nobody = self.holder().is_none_or(|holder| {
+            let view = self.ivars().load();
+            same(&holder, self)
+                || self.window().is_some_and(|window| same(&holder, &window))
+                || view.is_some_and(|view| same(&holder, &view))
+        });
+        if nobody {
+            self.hand_over();
+        }
+    }
+
+    fn holder(&self) -> Option<Retained<NSResponder>> {
+        self.window()?.firstResponder()
+    }
+}
+
+fn same(a: &NSResponder, b: &NSResponder) -> bool {
+    std::ptr::eq(a, b)
 }
 
 /// The page shown inside `view`.
@@ -153,7 +197,9 @@ pub(super) struct Host {
     native: NativeView,
     accessibility: std::rc::Rc<accessibility::Page>,
     scaler: Retained<NSView>,
-    /// Cuts the page off and draws it larger while it is on its way.
+    /// Draws what is in it at another size; see [`hold::hold`].
+    shrink: Retained<NSView>,
+    /// Cuts the page off.
     root: Retained<Frame>,
     ground: RefCell<Option<Over>>,
     previous: Cell<Option<Placement>>,
@@ -168,11 +214,13 @@ impl Host {
         cx: &mut App,
     ) -> Result<Self> {
         let mtm = MainThreadMarker::new().context("off AppKit thread")?;
-        let root = Frame::new(mtm);
+        let root = Frame::new(mtm, window_view(window));
+        let shrink = hold::holder(mtm);
         let scaler = NSView::new(mtm);
         root.setWantsLayer(true);
         scaler.setWantsLayer(true);
-        root.addSubview(&scaler);
+        shrink.addSubview(&scaler);
+        root.addSubview(&shrink);
         // GPUI owns the outer frame. The inner view clips in window points.
         let native = unsafe { NativeView::new(NonNull::from(&*root).cast(), window, cx)? };
         native.set_background(rgb(0xf4f5f8), cx);
@@ -191,6 +239,7 @@ impl Host {
             ground: RefCell::default(),
             native,
             scaler,
+            shrink,
             root,
             accessibility,
         })
@@ -205,28 +254,16 @@ impl Host {
         if previous != Some(p) {
             self.accessibility.place(p);
         }
-        let along = p.bounds.x - p.frame().x;
-        let frame = NSRect::new(NSPoint::new(along, 0.), NSSize::new(v.width, v.height));
-        if self.scaler.frame() != frame {
-            self.scaler.setFrame(frame);
-        }
-        let layer = self.root.layer().context("missing page layer")?;
         // Both begin at the foot, the page hangs from its top.
         let (stretch, foot) = (p.stretch(), p.bounds.height - v.height * p.stretch());
-        if previous.is_none_or(|old| {
-            old.laid != p.laid || old.stretch() != stretch || old.bounds.height != p.bounds.height
-        }) {
-            layer.setSublayerTransform(if p.laid.is_some() {
-                CATransform3D {
-                    m11: stretch,
-                    m22: stretch,
-                    m42: foot,
-                    ..unsafe { CATransform3DIdentity }
-                }
-            } else {
-                unsafe { CATransform3DIdentity }
-            });
-        }
+        let along = p.bounds.x - p.frame().x;
+        let seen = NSRect::new(
+            NSPoint::new(along, if p.laid.is_some() { foot } else { 0. }),
+            NSSize::new(v.width * stretch, v.height * stretch),
+        );
+        let laid = NSSize::new(v.width, v.height);
+        hold::hold(&self.shrink, &self.scaler, seen, laid);
+        let layer = self.root.layer().context("missing page layer")?;
         if previous.is_none() {
             layer.setMasksToBounds(true);
         }
@@ -259,6 +296,11 @@ impl Host {
         self.previous.set(Some(p));
         self.root.settle();
         Ok(())
+    }
+
+    /// Gives the page the keyboard that is meant for it.
+    pub fn take_keyboard(&self) {
+        self.root.take();
     }
 
     /// Rounds what is seen of the page. The view around it ends where that
@@ -331,6 +373,19 @@ impl Host {
         Rest {
             answer,
             _wait: wait,
+        }
+    }
+
+    /// Whether a pinch over the page zooms it, or is left to the canvas.
+    pub fn pinch_zooms(&self, zooms: bool) {
+        if let Some(page) = page_in(&self.scaler) {
+            // SAFETY: page_in found a live WKWebView on the main thread.
+            unsafe {
+                let now: bool = msg_send![&*page, allowsMagnification];
+                if now != zooms {
+                    let _: () = msg_send![&*page, setAllowsMagnification: zooms];
+                }
+            }
         }
     }
 
@@ -456,6 +511,19 @@ impl Host {
     }
 }
 
+/// The view the window draws in, which takes what a page passes up.
+fn window_view(window: &Window) -> Weak<NSView> {
+    use raw_window_handle::HasWindowHandle;
+    let view = match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+        // SAFETY: the window's own view is alive while the window is.
+        Ok(RawWindowHandle::AppKit(handle)) => {
+            Some(unsafe { handle.ns_view.cast::<NSView>().as_ref() })
+        }
+        _ => None,
+    };
+    view.map_or_else(Weak::default, Weak::from)
+}
+
 pub fn configure_frame(window: &Window) -> Result<()> {
     use objc2_app_kit::{NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua};
     use raw_window_handle::HasWindowHandle;
@@ -537,16 +605,72 @@ impl Sent {
     }
 }
 
-#[cfg(any(feature = "measure", all(debug_assertions, feature = "check-app")))]
+/// A press on a page and its release, ready to be sent.
+pub struct Tap {
+    hit: Retained<NSView>,
+    events: [Retained<objc2_app_kit::NSEvent>; 2],
+}
+
+impl Tap {
+    pub fn send(self) {
+        let [down, up] = self.events;
+        self.hit.mouseDown(&down);
+        self.hit.mouseUp(&up);
+    }
+}
+
 impl Host {
+    /// `x` and `y` are from the top left of the page as it is drawn.
+    pub(super) fn tap(&self, x: f64, y: f64, p: Placement) -> Option<Tap> {
+        let stretch = p.stretch();
+        let height = self.scaler.bounds().size.height;
+        self.aim(NSPoint::new(x / stretch, height - y / stretch))
+            .ok()
+    }
+
+    /// Nothing but the page takes it: while something of ours covers the page,
+    /// there is no press to send.
+    fn aim(&self, local: NSPoint) -> Result<Tap> {
+        let hit = self
+            .page_hit(local)
+            .context("press did not hit the live page")?;
+        Ok(Tap {
+            hit,
+            events: self.mouse(local)?,
+        })
+    }
+
     fn page_hit(&self, local: NSPoint) -> Option<Retained<NSView>> {
         let hit = self
             .scaler
-            .hitTest(self.scaler.convertPoint_toView(local, Some(&self.root)))?;
+            .hitTest(self.scaler.convertPoint_toView(local, Some(&self.shrink)))?;
         let page = page_in(&self.scaler)?;
         hit.isDescendantOf(&page).then_some(hit)
     }
 
+    fn mouse(&self, local: NSPoint) -> Result<[Retained<objc2_app_kit::NSEvent>; 2]> {
+        use objc2_app_kit::{NSEvent, NSEventType};
+        use objc2_foundation::NSProcessInfo;
+        let window = self.scaler.window().context("missing window")?;
+        let point = self.scaler.convertPoint_toView(local, None);
+        // Each press has its own number, as a mouse gives them.
+        static PRESS: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(1);
+        let press = PRESS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let event = |kind| {
+            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind, point, objc2_app_kit::NSEventModifierFlags::empty(), NSProcessInfo::processInfo().systemUptime(),
+                window.windowNumber(), None, press, 1, 1.,
+            ).context("missing event")
+        };
+        Ok([
+            event(NSEventType::LeftMouseDown)?,
+            event(NSEventType::LeftMouseUp)?,
+        ])
+    }
+}
+
+#[cfg(any(feature = "measure", all(debug_assertions, feature = "check-app")))]
+impl Host {
     #[cfg(feature = "measure")]
     pub(super) fn renderer(&self) -> Option<i32> {
         let page = page_in(&self.scaler)?;
@@ -598,24 +722,33 @@ impl Host {
     /// Straight to the page, even if another window is in front.
     fn send_click(&self, x: f64, y: f64) -> Result<()> {
         let local = NSPoint::new(x, self.scaler.bounds().size.height - y);
-        let hit = self
-            .page_hit(local)
-            .context("press did not hit the live page")?;
-        let [down, up] = self.mouse(local)?;
-        hit.mouseDown(&down);
-        hit.mouseUp(&up);
+        self.aim(local)?.send();
         Ok(())
     }
 }
 #[cfg(all(debug_assertions, feature = "check-app"))]
 impl Host {
+    /// A point of the window, from its top left, as the page is laid out.
+    pub(super) fn page_point(&self, x: f64, y: f64) -> Result<(f64, f64)> {
+        let window = self.scaler.window().context("missing window")?;
+        let content = window.contentView().context("missing content")?;
+        let y = if content.isFlipped() {
+            y
+        } else {
+            content.bounds().size.height - y
+        };
+        let at = content.convertPoint_toView(NSPoint::new(x, y), None);
+        let at = self.scaler.convertPoint_fromView(at, None);
+        Ok((at.x, self.scaler.bounds().size.height - at.y))
+    }
+
     /// What the window is sent when a person presses there.
     pub(super) fn press(&self, x: f64, y: f64) -> Result<Option<Sent>> {
         let local = NSPoint::new(x, self.scaler.bounds().size.height - y);
         let window = self.scaler.window().context("missing window")?;
         let hit = self
             .scaler
-            .hitTest(self.scaler.convertPoint_toView(local, Some(&self.root)));
+            .hitTest(self.scaler.convertPoint_toView(local, Some(&self.shrink)));
         // A commit and even a scroll event can precede the first paint.
         // Never send a press through the stage's input-eating cover.
         if hit
@@ -647,7 +780,11 @@ impl Host {
         use objc2_foundation::{NSProcessInfo, NSString};
         let window = self.scaler.window().context("missing window")?;
         ensure!(window.isKeyWindow(), "page window is not key");
-        ensure!(self.native_keyboard(), "page does not have the keyboard");
+        // Escape is struck as from a keyboard, wherever that is just now.
+        ensure!(
+            letter == '\u{1b}' || self.native_keyboard(),
+            "page does not have the keyboard"
+        );
         // HIToolbox Events.h, kVK_ANSI_* for the fixture's keys.
         let code = match letter {
             'a' => 0x00,
@@ -657,6 +794,7 @@ impl Host {
             't' => 0x11,
             'o' => 0x1f,
             'p' => 0x23,
+            '\u{1b}' => 0x35,
             _ => anyhow::bail!("unknown fixture key"),
         };
         let text = NSString::from_str(&letter.to_string());
@@ -674,27 +812,5 @@ impl Host {
             events,
             frame: self.root.clone(),
         })
-    }
-}
-#[cfg(any(feature = "measure", all(debug_assertions, feature = "check-app")))]
-impl Host {
-    fn mouse(&self, local: NSPoint) -> Result<[Retained<objc2_app_kit::NSEvent>; 2]> {
-        use objc2_app_kit::{NSEvent, NSEventType};
-        use objc2_foundation::NSProcessInfo;
-        let window = self.scaler.window().context("missing window")?;
-        let point = self.scaler.convertPoint_toView(local, None);
-        // Each press has its own number, as a mouse gives them.
-        static PRESS: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(1);
-        let press = PRESS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let event = |kind| {
-            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-                kind, point, objc2_app_kit::NSEventModifierFlags::empty(), NSProcessInfo::processInfo().systemUptime(),
-                window.windowNumber(), None, press, 1, 1.,
-            ).context("missing event")
-        };
-        Ok([
-            event(NSEventType::LeftMouseDown)?,
-            event(NSEventType::LeftMouseUp)?,
-        ])
     }
 }

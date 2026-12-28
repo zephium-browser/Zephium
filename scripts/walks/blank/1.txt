@@ -1,0 +1,20 @@
+# A page is left once it has drawn: its card has a picture.
+key secondary-t
+type {site}/late
+key enter
+loads 10
+wait 3500
+escape
+expect canvas
+wait 800
+expect pictures 1
+# Another is left while it still stands white: no picture is taken of that.
+key secondary-t
+type {site}/late/again
+key enter
+loads 10
+escape
+expect canvas
+wait 800
+expect pictures 1
+photo left-white

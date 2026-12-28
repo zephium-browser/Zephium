@@ -91,7 +91,26 @@ fn whole(price: &str) -> String {
     static GROUP: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(\d) (\d{3})\b").expect("a pattern"));
     let price = CENTS.replace_all(price, "$1");
-    GROUP.replace_all(&price, "$1\u{a0}$2").into_owned()
+    let price = GROUP.replace_all(&price, "$1\u{a0}$2").into_owned();
+    // The shops of one page write their money in both ways.
+    let signs = [("PLN", "zł"), ("EUR", "€"), ("CZK", "Kč"), ("UAH", "₴")];
+    let sign = signs.iter().find(|(code, _)| price.ends_with(code));
+    match sign {
+        Some((code, sign)) => price.replace(code, sign),
+        None => price,
+    }
+}
+
+/// A price that is nothing else, as it is told here.
+pub(crate) fn price(text: &str) -> Option<String> {
+    static PRICE: LazyLock<Regex> = LazyLock::new(|| {
+        let number = r"[0-9]{1,3}(?:[ .,\u{a0}\u{202f}]?[0-9]{3})*(?:[.,][0-9]{2})?";
+        let one = format!(
+            r"(?:(?:US)?[$€£]\u{{a0}}?{number}|{number}[ \u{{a0}}\u{{202f}}]?(?:€|£|zł|₴|kr|Kč|[A-Z]{{3}}))"
+        );
+        Regex::new(&format!(r"^{one}(?: (?:to|à|bis|a|do|–|-) {one})?$")).expect("a pattern")
+    });
+    PRICE.is_match(text).then(|| whole(text))
 }
 
 /// Reads "$829.00 · In stock · 4.7 (36,565) · Free delivery". How a shop is
@@ -103,13 +122,6 @@ pub(super) fn under(note: &str) -> Noted {
             r"\(([0-9][0-9.,\u{a0}\u{202f} ]*[KkM]?)\)$"
         ))
         .expect("a pattern")
-    });
-    static PRICE: LazyLock<Regex> = LazyLock::new(|| {
-        let number = r"[0-9]{1,3}(?:[ .,\u{a0}\u{202f}]?[0-9]{3})*(?:[.,][0-9]{2})?";
-        let one = format!(
-            r"(?:(?:US)?[$€£]\u{{a0}}?{number}|{number}[ \u{{a0}}\u{{202f}}]?(?:€|£|zł|₴|kr|Kč))"
-        );
-        Regex::new(&format!(r"^{one}(?: (?:to|à|bis|a|do|–|-) {one})?$")).expect("a pattern")
     });
     let mut noted = Noted::default();
     let mut pieces = note.split(" · ").map(str::trim);
@@ -127,8 +139,8 @@ pub(super) fn under(note: &str) -> Noted {
         if let Some(found) = RATING.captures(piece) {
             let part = |i: usize| found[i].trim().to_owned();
             noted.rating.get_or_insert((part(1), part(2)));
-        } else if PRICE.is_match(piece) {
-            noted.price.get_or_insert(whole(piece));
+        } else if let Some(price) = price(piece) {
+            noted.price.get_or_insert(price);
         } else {
             rest.push(piece.replace("(s)", "s"));
         }

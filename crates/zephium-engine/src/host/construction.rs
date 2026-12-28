@@ -1909,6 +1909,13 @@ impl EngineHost {
                 !script.all_frames,
             );
         }
+        #[cfg(windows)]
+        if !workflow {
+            builder = builder.with_initialization_script_for_main_only(
+                crate::platform::imp::escape_script(),
+                false,
+            );
+        }
         #[cfg(all(
             feature = "blocker-bench",
             any(target_os = "macos", target_os = "windows")
@@ -3004,6 +3011,10 @@ impl EngineHost {
                 &crate::platform::imp::native_webview(&view),
                 partition.profile(),
             );
+        }
+        #[cfg(target_os = "macos")]
+        if !workflow {
+            crate::platform::macos::escape::install(&crate::platform::imp::native_webview(&view));
         }
         #[cfg(target_os = "macos")]
         let sign_in = (!workflow
@@ -4127,6 +4138,7 @@ fn failure_reason(failure: wry::NavigationFailure) -> NavigationFailureReason {
         wry::NavigationFailure::Blocked => NavigationFailureReason::Blocked(
             zephium_core::ports::engine::NavigationBlockReason::FilterLists,
         ),
+        wry::NavigationFailure::SignIn => NavigationFailureReason::SignIn,
         wry::NavigationFailure::Other => NavigationFailureReason::Other,
     }
 }

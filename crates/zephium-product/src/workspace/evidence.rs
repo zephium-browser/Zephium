@@ -16,7 +16,7 @@ pub struct Passage {
 }
 
 /// The words a question turns on, with how often they were asked.
-pub(super) struct Terms(Vec<String>);
+pub(super) struct Terms(Vec<String>, HashSet<String>);
 
 /// The start of a word stands for its other forms.
 fn stem(word: &str) -> String {
@@ -39,10 +39,18 @@ impl Terms {
             "good", "find", "plan", "compare", "der", "die", "das", "und", "mit", "für", "von",
             "les", "des", "una", "para", "con", "que", "per", "not", "into",
         ];
+        let texts: Vec<Vec<String>> = texts.map(|text| split(text).collect()).collect();
+        // What a site would be called that is the thing's own.
+        let runs = texts.iter().flat_map(|words| {
+            let runs = |n: usize| words.windows(n).map(|run| run.concat());
+            runs(1).chain(runs(2)).chain(runs(3))
+        });
+        let names = runs.filter(|name| name.chars().count() > 3).collect();
         let mut seen = HashSet::new();
         Self(
             texts
-                .flat_map(split)
+                .into_iter()
+                .flatten()
                 .filter(|w| {
                     (w.chars().count() > 2 || w.bytes().any(|b| b.is_ascii_digit()))
                         && !PLAIN.contains(&w.as_str())
@@ -51,7 +59,21 @@ impl Terms {
                 .filter(|w| seen.insert(w.clone()))
                 .take(64)
                 .collect(),
+            names,
         )
+    }
+
+    /// Whether the site carries the name of what was asked about, so that
+    /// whoever makes or decides it speaks there.
+    pub(super) fn own(&self, url: &Url) -> bool {
+        let mut labels = site(url).rsplit('.').skip(1);
+        let name = match labels.next() {
+            // co.uk, com.au
+            Some(short) if short.len() < 4 => labels.next().unwrap_or(short),
+            Some(name) => name,
+            None => return false,
+        };
+        self.1.contains(&name.replace('-', ""))
     }
 
     fn within(&self, text: &str) -> Vec<usize> {
@@ -189,31 +211,6 @@ fn ranked(passages: &[Passage], terms: &Terms, room: usize, mut remaining: usize
     )
 }
 
-pub(super) fn finding(text: &str, question: &str) -> String {
-    let terms = Terms::new(std::iter::once(question));
-    let best = text
-        .lines()
-        .flat_map(|line| line.split_inclusive(". "))
-        .map(str::trim)
-        .filter(|l| !l.contains("://") && l.len() >= 8)
-        .max_by_key(|l| {
-            (
-                terms.within(l).len(),
-                l.contains(|c: char| c.is_ascii_digit()),
-                l.len().min(120),
-            )
-        });
-    let line = best.unwrap_or_default();
-    if line.len() <= 240 {
-        return line.to_owned();
-    }
-    let head = &line[..line.floor_char_boundary(237)];
-    format!(
-        "{}…",
-        head.rsplit_once(char::is_whitespace).map_or(head, |v| v.0)
-    )
-}
-
 fn joined<'a>(lines: impl Iterator<Item = &'a str>) -> String {
     let mut out = String::new();
     for line in lines {
@@ -230,7 +227,8 @@ fn joined<'a>(lines: impl Iterator<Item = &'a str>) -> String {
 pub(super) struct Hit {
     pub title: String,
     pub url: Url,
-    said: String,
+    /// What the search said of it.
+    pub said: String,
 }
 
 pub(super) fn hits(list: &str) -> Vec<Hit> {
@@ -302,16 +300,24 @@ pub(super) fn choose(
                     .is_some_and(|rest| rest.ends_with('.'))
         })
     };
+    let words = |h: &Hit| format!("{} {}", h.title, h.said);
+    let names: Vec<usize> = (hits.iter())
+        .map(|h| terms.within(&words(h)).len())
+        .collect();
+    // An engine fills up a list that ran dry with whatever is popular.
+    let least = names.iter().max().copied().unwrap_or(0).div_ceil(3);
     let mut ranked: Vec<(f32, &Hit)> = hits
         .iter()
         .enumerate()
+        .filter(|(i, h)| names[*i] >= least || known(&h.url) || terms.own(&h.url))
         .map(|(i, h)| {
-            let words = format!("{} {}", h.title, h.said);
+            let words = words(h);
             let path = h.url.path().to_ascii_lowercase();
             let mut score = 4. / (1. + i as f32 * 0.35);
-            score += terms.within(&words).len() as f32 * 0.35;
+            score += names[i] as f32 * 0.35;
             score += if priced(&words) { 0.8 } else { 0. };
             score += if known(&h.url) { 4. } else { 0. };
+            score += if terms.own(&h.url) { 2. } else { 0. };
             let parts = || path.split('/');
             if parts().any(|p| {
                 matches!(
@@ -394,8 +400,86 @@ pub fn access_challenge(title: &str, text: &str) -> bool {
             .to_ascii_lowercase()
             .contains("performing security verification")
 }
+/// A page that only says it has nothing: an error, a door to sign in at, a
+/// notice about cookies, a blank one. It is no source, whatever its site is
+/// worth.
+pub(super) fn says_nothing(title: &str, text: &str) -> bool {
+    const ERRORS: [&str; 26] = [
+        "not found",
+        "404",
+        "error 500",
+        "server error",
+        "bad gateway",
+        "page unavailable",
+        "service unavailable",
+        "temporarily unavailable",
+        "access denied",
+        "just a moment",
+        "attention required",
+        "verify you are human",
+        "are you a robot",
+        "nothing here",
+        "page doesn't exist",
+        "page doesn’t exist",
+        "page does not exist",
+        "page isn't available",
+        "page isn’t available",
+        "something went wrong",
+        "nicht gefunden",
+        "introuvable",
+        "no encontrada",
+        "não encontrada",
+        "non trovata",
+        "не найдена",
+    ];
+    const DOORS: [&str; 18] = [
+        "log in",
+        "login",
+        "sign in",
+        "cookie",
+        "enable javascript",
+        "anmelden",
+        "einloggen",
+        "se connecter",
+        "connexion",
+        "iniciar sesión",
+        "inicia sesión",
+        "iniciar sessão",
+        "accedi",
+        "inloggen",
+        "zaloguj",
+        "войти",
+        "увійти",
+        "ログイン",
+    ];
+    // Said this way it means the page itself, wherever it stands on it.
+    const GONE: [&str; 7] = [
+        "does not contain the path",
+        "page you were looking for",
+        "page you are looking for",
+        "page you're looking for",
+        "page you’re looking for",
+        "couldn't find that page",
+        "couldn’t find that page",
+    ];
+    let title = title.to_lowercase();
+    let start = text[..text.floor_char_boundary(2048)].to_lowercase();
+    let words = split(text).take(250).count();
+    let has = |of: &[&str], s: &str| of.iter().any(|w| s.contains(w));
+    // A long page may well write about a missing page.
+    has(&ERRORS, &title) && words < 120
+        || words < 120
+            && start
+                .lines()
+                .take(6)
+                .any(|l| l.len() < 80 && has(&ERRORS, l))
+        || words < 250 && has(&GONE, &start)
+        || words < 60 && (has(&DOORS, &title) || has(&DOORS, &start))
+        || words == 0
+}
+
 impl super::Found {
-    pub(super) fn blocked(&self) -> bool {
+    pub fn blocked(&self) -> bool {
         self.passages
             .iter()
             .take(8)
@@ -413,6 +497,25 @@ mod tests {
             heading: false,
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn a_page_that_has_nothing_is_no_source() {
+        let shut = "Plausible logo\n404\nOops! There's nothing here\nLog in\nGo to homepage";
+        assert!(says_nothing("Plausible · Web analytics", shut));
+        assert!(says_nothing(
+            "Sign in · Shop",
+            "Welcome back\nEmail\nPassword"
+        ));
+        assert!(says_nothing("Seite nicht gefunden", "Zur Startseite"));
+        assert!(says_nothing("Shop", ""));
+        let menu = "Code\nIssues\nPull requests\nActions\nProjects\nSecurity\n".repeat(20);
+        let gone = format!("{menu}The main branch of shop does not contain the path crates/till.");
+        assert!(says_nothing("shop/crates at main", &gone));
+        let long = "How to answer a missing page\n".to_owned()
+            + &"A good 404 page tells people where to go next. ".repeat(30);
+        assert!(!says_nothing("What a 404 is", &long));
+        assert!(!says_nothing("Metro", "A ride costs €1.90"));
     }
 
     #[test]
@@ -443,6 +546,36 @@ mod tests {
         assert!(beside.lines().count() <= 12 && beside.len() <= PAGE_ROOM);
         // A short page is kept whole.
         assert_eq!(cut(&page[..2], &terms, 600).lines().count(), 2);
+    }
+
+    #[test]
+    fn the_things_own_site_is_read_before_those_who_write_about_it() {
+        let list = "Everything about the first race https://formula1.fans.example.com/a | Formula 1 race\n\
+            F1 2027 first race https://racing.example.org/2027 | Formula 1 first race 2027\n\
+            Race calendar https://www.formula1.com/en/racing/2027 | Formula 1 race 2027\n";
+        let terms = Terms::new(["When is the first Formula 1 race of 2027?"].into_iter());
+        let first = choose(&hits(list), &terms, &[], &[], 1);
+        assert_eq!(site(&first[0]), "formula1.com");
+        let own =
+            |asked: &str, url: &str| Terms::new([asked].into_iter()).own(&Url::parse(url).unwrap());
+        assert!(own("Is Umami free?", "https://cloud.umami.is/pricing"));
+        assert!(own(
+            "Marks and Spencer returns",
+            "https://www.marks-and-spencer.co.uk/"
+        ));
+        assert!(!own("Is Umami free?", "https://umami.example.com/pricing"));
+    }
+
+    #[test]
+    fn what_an_engine_only_fills_its_list_with_is_not_read() {
+        let list = "City card, price for 48 hours https://a.example.com/card | 48 hours: €24\n\
+            Is the city card worth it? https://b.example.net/worth | The card for 48 hours\n\
+            Convert a price https://money.example.org/rates | Live rates of today\n\
+            A famous player https://wiki.example.org/player | Born in 1985\n";
+        let terms = Terms::new(["City card price 48 hours online"].into_iter());
+        let read = choose(&hits(list), &terms, &[], &[], 9);
+        let sites: Vec<_> = read.iter().map(site).collect();
+        assert_eq!(sites, ["a.example.com", "b.example.net"]);
     }
 
     #[test]

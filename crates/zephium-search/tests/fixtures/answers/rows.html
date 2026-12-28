@@ -66,7 +66,7 @@
     <div id="wob_loc">Weather</div><div id="wob_dts">Tuesday 7:00 AM</div><span id="wob_dc">Cloudy</span>
     <div id="wob_gs"><svg><text aria-label="40°Fahrenheit Tuesday 7:00 AM">40</text><text aria-label="4°Celsius Tuesday 7:00 AM" style="display:none">4</text><text aria-label="43°Fahrenheit Tuesday 10:00 AM">43</text><text aria-label="soon">x</text><text aria-label="39°Fahrenheit Wednesday 1:00 AM">39</text></svg></div>
     <div id="wob_pg"><div class="wob_hw"><div aria-label="15% Tuesday 7:00 AM"></div></div><div class="wob_hw"><div aria-label="60% Tuesday 10:00 AM"></div></div><div class="wob_hw"><div aria-label="70% Wednesday 4:00 AM"></div></div></div>
-    <div id="wob_wg"><div class="wob_hw"><span class="wob_t" aria-label="7 mph From south Tuesday 7:00 AM">7 mph</span><span class="wob_t" style="display:none" aria-label="11 km/h From south Tuesday 7:00 AM">11 km/h</span><img style="transform:rotate(-90deg)"></div><div class="wob_hw"><span class="wob_t" aria-label="9 mph Wednesday 1:00 AM">9 mph</span></div></div>
+    <div id="wob_wg"><div hidden class="wob_hw"><span class="wob_t" aria-label="2 mph From south Tuesday 7:00 AM"></span></div><div class="wob_hw"><span class="wob_t" style="display:none" aria-label="11 km/h From south Tuesday 7:00 AM">11 km/h</span><span class="wob_t" aria-label="7 mph From south Tuesday 7:00 AM">7 mph</span><img style="transform:rotate(-90deg)"></div><div class="wob_hw"><span class="wob_t" aria-label="9 mph Wednesday 1:00 AM">9 mph</span></div></div>
     <div id="wob_dp"><div class="wob_df"><div aria-label="Tuesday">Tue</div><img alt="Cloudy" src="//images.example/c.png">
       <div class="ho95cb"><span class="wob_t" style="display:inline">46</span><span class="wob_t" style="display:none">8</span>°</div>
       <div class="qGLnBf"><span class="wob_t" style="display:inline">38</span><span class="wob_t" style="display:none">3</span>°</div></div>
@@ -144,4 +144,42 @@
   <div><a class="WlydOe" href="/goto?url=CAESold"><div class="MgUUmf"><span>Harbour Post</span></div><div role="heading">The ferry sails again</div><div class="UqSP2b">After a week of storms the ferry left at seven.</div><div class="OSrXXb"><span>4 days ago</span></div></a></div>
   <div><a class="WlydOe" href="/goto?url=CAESnew"><div class="MgUUmf"><span>Island Times</span></div><div role="heading">The ferry gets a sister</div><div class="UqSP2b">A second ship comes in spring, the harbour says.</div><div class="OSrXXb"><span>2 hours ago</span></div></a></div>
   <div><a class="WlydOe" href="/goto?url=CAEStwin"><div class="MgUUmf"><span>Shore Radio</span></div><div role="heading">The ferry gets a sister</div><div class="OSrXXb"><span>1 hour ago</span></div></a></div>
+</template>
+<template id="translation">
+  <div id="tw-container"><div id="tw-main">
+    <pre id="tw-source-text-ta">see you tomorrow</pre><span class="target-language">Islandish</span>
+    <pre id="tw-target-text"><span lang="is">Ta sola!</span></pre><div id="tw-target-rmn" class="tw-data-text"><span></span></div>
+    <div class="tw-bilingual-entry"><span><span lang="is">Ta sola</span></span><div>See you tomorrow!, Until tomorrow!</div></div>
+    <div class="tw-bilingual-entry"><span><span lang="is">Ta solu</span></span><div>Goodbye</div></div>
+  </div></div>
+</template>
+<template id="flights">
+  <a href="https://www.google.com/travel/flights?tfs=CBwSCjIwMjctMDEtMDkSCjIwMjctMDEtMTY"><div class="oYQBg"><img alt="" src="https://www.gstatic.com/flights/airline_logos/70px/GU.png"><span>Gull Air · Non-stop</span></div><div class="PtB31">4h 20m+</div><div class="YK0p7d">from $380</div></a>
+  <a href="https://www.google.com/travel/flights?tfs=CBwSCjIwMjctMDEtMDkSCjIwMjctMDEtMTY"><div class="oYQBg"><img alt="" src="https://elsewhere.example/TE.png"><span>Tern · Connecting</span></div><div class="YK0p7d">from $410</div></a>
+</template>
+<template id="airlines">
+  <div><div id="x_PLACEHOLDER_1"><div></div></div></div>
+  <a href="https://www.google.com/travel/clk/g?w=CARodHRwczovL2d1bGxhaXIuZXhhbXBsZS9ib29rP2Zyb209SEMmZGF0ZU91dD0yMDI3LTAxLTA5JmRhdGVJbj0yMDI3LTAxLTE2&amp;s=x"><img alt="" id="mark_1" src="data:image/gif;base64,R0lGODlhAQABAIAAAP///////yH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="><div class="ZhosBf">Gull Air</div><div class="YK0p7d">from $380</div><div class="oYQBg">4h 20m+ · Nonstop</div><div class="oYQBg">gullair.example</div></a>
+  <a href="https://www.google.com/travel/clk/g?w=CARodHRwczovL3Rlcm4uZXhhbXBsZQ&amp;s=x"><div class="ZhosBf">Tern</div><div class="YK0p7d">from $410</div><div class="oYQBg">6h+ · 1 stop</div><div class="oYQBg">tern.example</div></a>
+  <script>(function(){google.ldi={"mark_1":"https://ssl.gstatic.com/flights/airline_logos/70px/GU.png"};})();</script>
+</template>
+<template id="mended">
+  <div id="fprs" role="heading" aria-level="2">These are results for <a id="fprsl" role="button" tabindex="0"><b><i>harbour</i></b> <b><i>museum</i></b></a></div>
+  <div class="MjjYud"><div class="yuRUbf"><a href="https://harbour.example/"><h3>Harbour Museum: lamps and boats</h3><cite>https://harbour.example</cite></a></div><div class="VwiC3b">The old harbour lamp stands in the first room.</div></div>
+</template>
+<template id="loosened">
+  <div id="topstuff"><div><div><div role="heading" aria-level="2">No results found for <b>"old harbour lamp"</b>.</div>Results for <a href="/search?q=old+harbour+lamp"><b>old harbour lamp</b></a> (without quotes):</div></div></div>
+  <div class="MjjYud"><div class="yuRUbf"><a href="https://harbour.example/"><h3>Harbour Museum: lamps and boats</h3><cite>https://harbour.example</cite></a></div><div class="VwiC3b">The old harbour lamp stands in the first room.</div></div>
+</template>
+<template id="places">
+  <a href="/search?q=x"><div class="ZhosBf">Harbour Pizza</div><div class="oYQBg">4.6 (1.3K) · $10–20 · Pizza</div><div class="oYQBg">1 Pier Street, , Harbour City</div><div class="oYQBg">Closed · Opens 11 am</div></a>
+  <div role="button"><div class="ZhosBf">Tide Oven</div><div class="oYQBg">4.4 (90) · Pizza</div><div class="oYQBg">Open · Closes 10 pm</div></div>
+  <div role="button"><div class="ZhosBf">Gull Air</div><div class="oYQBg">Non-stop</div></div>
+</template>
+<template id="goods">
+  <div data-pv-entrypoint><div aria-hidden="true"><img class="HsbbGb" src="https://encrypted-tbn1.gstatic.com/shopping?q=tbn:coast"></div><div class="gkQHve">Coast 2 Headphones</div>
+    <div class="FG68Ac"><span aria-hidden="true"><span class="lmQWe">1.099,00 PLN</span><span>&amp; more prices</span></span></div><span class="yi40Hd" aria-hidden="true">4,5</span><span class="RDApEe" aria-hidden="true">(4,9K)</span></div>
+  <div data-pv-entrypoint><div class="gkQHve">Coast 2 Headphones Black</div>
+    <div class="FG68Ac"><span aria-hidden="true"><span class="lmQWe">575,00 PLN</span><span>Pre-owned</span></span></div></div>
+  <div data-pv-entrypoint><div class="gkQHve">Shore 3 Earbuds</div><div class="FG68Ac"><span class="lmQWe">$199.00</span></div></div>
 </template>

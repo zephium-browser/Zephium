@@ -99,6 +99,20 @@ pub(super) fn run(link: &Arc<Link>) -> Result<(), Fault> {
         engine.attachNode(&player);
         engine.connect_to_format(&player, &engine.mainMixerNode(), Some(&mono));
         input.installTapOnBus_bufferSize_format_block(0, 480, Some(&format), RcBlock::as_ptr(&tap));
+        // Never follow a changed route onto a different microphone without
+        // a fresh press. Teardown runs on this worker, not in the notification.
+        let center = NSNotificationCenter::defaultCenter();
+        let changed = link.clone();
+        let lost = RcBlock::new(move |_: NonNull<NSNotification>| {
+            let _ = changed.input.try_send(Err(Fault::DeviceLost));
+            changed.stop.store(true, Ordering::Release);
+        });
+        let token = center.addObserverForName_object_queue_usingBlock(
+            Some(objc2_avf_audio::AVAudioEngineConfigurationChangeNotification),
+            Some(&engine),
+            None,
+            &lost,
+        );
         let result = (|| {
             if !link.active() {
                 return Ok(());
@@ -157,6 +171,7 @@ pub(super) fn run(link: &Arc<Link>) -> Result<(), Fault> {
             }
             Ok(())
         })();
+        center.removeObserver((*token).as_ref());
         input.removeTapOnBus(0);
         engine.stop();
         player.stop();

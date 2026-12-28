@@ -1560,6 +1560,39 @@ async fn non_adjacent_rows_drop_in_order_and_undo_as_one() {
 }
 
 #[tokio::test]
+async fn pages_taken_in_live_on_and_one_undo_takes_them_back() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let today = link.current().canvas.workspace.id;
+    let page = Ask::Edit(Intent::Open {
+        content: Open::Page {
+            url: "https://example.org/map".into(),
+            title: "Map".into(),
+        },
+        origin: Origin::Field,
+    });
+    let id = done(&mut link, page).await.card.unwrap();
+    done(&mut link, Ask::Edit(Intent::CreateWorkspace(String::new()))).await;
+    let here = link.current().canvas.scope;
+    let take = || Ask::TakeIn(vec![(today, id)], "Trip".into());
+    done(&mut link, take()).await;
+    assert!(link.current().canvas.bindings.pages.contains(&id));
+    assert_eq!(link.current().canvas.workspace.name, "Trip");
+    done(&mut link, Ask::Undo).await;
+    let now = link.current();
+    assert!(now.canvas.cards.is_empty() && now.canvas.workspace.name.is_empty());
+    let back = Scope {
+        workspace: Some(today),
+        ..here
+    };
+    assert_eq!(now.canvas.moved.get(&id), Some(&back));
+    done(&mut link, Ask::NewSpace("Other".into())).await;
+    let refused = link.ask(take()).settled.await.unwrap();
+    assert!(matches!(refused, Outcome::Refused(Refusal::Scope)));
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
 async fn moving_a_row_to_another_space_and_undoing_preserves_the_original_order() {
     let (_temp, profile, mut link, writer) = open().await;
     let other = link.current().places.space;
@@ -1961,23 +1994,30 @@ async fn clearing_history_also_forgets_the_pages_closed_in_that_time() {
     ask(HistoryAsk::Range { start, end }).await;
     link.advance();
     assert_eq!(link.current().canvas.closed.len(), 1);
+    // Its picture goes with the visit.
+    let picture = || Some(image::RgbaImage::from_pixel(960, 700, [9; 4].into()));
+    let url = || "https://example.org/".to_owned();
+    assert!(link.keep_page_picture(url(), picture).await);
     let (start, end) = (now - 60, now + 60);
     ask(HistoryAsk::Range { start, end }).await;
+    assert!(link.page_picture(url()).await.is_none());
     assert!(settles(&mut link, 0).await);
     ask(HistoryAsk::Restore).await;
     assert!(settles(&mut link, 1).await);
+    assert!(link.keep_page_picture(url(), picture).await);
     ask(HistoryAsk::Clear).await;
+    assert!(link.page_picture(url()).await.is_none());
     assert!(settles(&mut link, 0).await);
     assert!(writer.finish().await);
 }
 
 #[tokio::test]
-async fn only_bookmarks_keep_a_picture_and_it_goes_with_the_last_of_them() {
+async fn a_picture_is_kept_of_a_page_somebody_has_and_goes_with_it() {
     use crate::bookmarks::BookmarkAsk;
     let (_temp, profile, mut link, writer) = open().await;
     let url = || "https://example.org/".to_owned();
     let picture = || Some(image::RgbaImage::from_pixel(960, 700, [9; 4].into()));
-    assert!(!link.picture_bookmark(url(), picture).await);
+    assert!(!link.keep_page_picture(url(), picture).await);
     let ask = async |ask| profile.bookmarks.ask(ask).unwrap().await.unwrap().unwrap();
     let add = |parent| BookmarkAsk::Add {
         parent,
@@ -1986,23 +2026,32 @@ async fn only_bookmarks_keep_a_picture_and_it_goes_with_the_last_of_them() {
     };
     ask(add(None)).await;
     let row = profile.bookmarks.latest().value.rows[0].id;
-    assert!(link.picture_bookmark(url(), picture).await);
+    assert!(link.keep_page_picture(url(), picture).await);
     // Not taken again on every visit.
-    assert!(!link.picture_bookmark(url(), || panic!()).await);
+    assert!(!link.keep_page_picture(url(), || panic!()).await);
     link.forget_pictures(vec![url()]).await;
-    let kept = link.bookmark_picture(url()).await.unwrap();
-    assert_eq!(kept.dimensions(), (480, 300));
+    let kept = link.page_picture(url()).await.unwrap();
+    assert_eq!(kept.dimensions(), (480, 350));
     ask(BookmarkAsk::Remove(row)).await;
     assert_eq!(*profile.bookmarks.latest().value.gone, [url()]);
     link.forget_pictures(vec![url()]).await;
-    assert!(link.bookmark_picture(url()).await.is_none());
+    assert!(link.page_picture(url()).await.is_none());
 
     let card = done(&mut link, page()).await.card.unwrap();
+    let item = link.current().canvas.positions[&card].0;
+    assert!(link.keep_page_picture(url(), picture).await);
+    // Closed, it can still be brought back, and has its picture then.
+    done(&mut link, Ask::Remove(vec![card])).await;
+    link.forget_pictures(vec![url()]).await;
+    assert!(link.page_picture(url()).await.is_some());
+    done(&mut link, Ask::Undo).await;
+    // It goes with the data of its site and with the history.
+    link.forget_site_pictures("example.org".into()).await;
+    assert!(link.page_picture(url()).await.is_none());
     let at = PagePosition {
         scroll: 721,
         zoom_percent: 100,
     };
-    let item = link.current().canvas.positions[&card].0;
     done(&mut link, Ask::Position(item, url(), at)).await;
     assert_eq!(link.position_of(url()).await, Some(at));
     assert!(writer.finish().await);

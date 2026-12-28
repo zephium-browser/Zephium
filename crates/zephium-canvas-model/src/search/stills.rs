@@ -25,12 +25,11 @@ pub fn stills_high(width: f32) -> f32 {
     (width * HIGH).clamp(LEAST, MOST).round()
 }
 
-/// One picture large, and after it the others alone or one over another, each
+/// One picture `high`, and after it the others alone or one over another, each
 /// in its own shape. They are widened a little so that they end where the
 /// sheet does. Where there are too few for that they end early. Those after
 /// the first `large` ones are too small to be as high as the row.
-pub fn stills(ratios: &[f32], large: usize, width: f32) -> Vec<Rect> {
-    let high = stills_high(width);
+pub fn stills(ratios: &[f32], large: usize, width: f32, high: f32) -> Vec<Rect> {
     let Some((first, rest)) = ratios.split_first() else {
         return Vec::new();
     };
@@ -165,8 +164,8 @@ fn pictures_of_a_thing_end_together_and_none_is_cut_much() {
     let place = [0.75, 0.75, 1.33];
     for ratios in [&film[..], &person, &place] {
         for width in [460., 664., 828., 1028.] {
-            let rects = stills(ratios, ratios.len(), width);
             let high = stills_high(width);
+            let rects = stills(ratios, ratios.len(), width, high);
             assert!(rects.len() >= 2 && rects.len() <= ratios.len());
             let end = rects.iter().map(|r| r.end().x).fold(0., f32::max);
             assert!(end <= width + 0.5, "{end} of {width}");
@@ -183,17 +182,17 @@ fn pictures_of_a_thing_end_together_and_none_is_cut_much() {
     }
     // A row does not stop at two while there are more.
     let faces = [1.78, 1.5, 1.33, 0.63, 0.8, 0.7, 0.7, 0.67, 0.81];
-    assert!(stills(&faces, 9, 1028.).len() > 4);
-    assert!(stills(&[], 0, 900.).is_empty());
+    assert!(stills(&faces, 9, 1028., 319.).len() > 4);
+    assert!(stills(&[], 0, 900., 279.).is_empty());
     // A single one keeps its shape.
-    let one = stills(&[0.7], 1, 1028.);
+    let one = stills(&[0.7], 1, 1028., 319.);
     assert_eq!(one.len(), 1);
     assert!(one[0].size.x < 300.);
     // Small ones never stand as high as the row.
     let place = [0.75, 1.44, 1.33, 0.75, 1., 0.91, 1., 0.78, 1., 0.8];
     for width in [460., 664., 1028.] {
-        let rects = stills(&place, 1, width);
         let high = stills_high(width);
+        let rects = stills(&place, 1, width, high);
         assert!(rects.len() > 2 && rects[1..].iter().all(|r| r.size.y < high * 0.75));
         let end = rects.iter().map(|r| r.end().x).fold(0., f32::max);
         assert!(end > width - 1. && end <= width + 0.5, "{end} of {width}");

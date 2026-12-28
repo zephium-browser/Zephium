@@ -685,46 +685,6 @@ fn agreement(nodes: &[SemanticNode]) -> bool {
     })
 }
 
-/// How a banner's control was recognised, the surest first.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-enum How {
-    RefuseByList,
-    RefuseByStem,
-    Acknowledge,
-    Settings,
-}
-
-/// The control to click on a banner: a visible, enabled refusal, else a plain
-/// acknowledgement of a notice that asks for nothing. Never an accept.
-pub fn dismissal(look: &SemanticObservation) -> Option<SemanticReferenceId> {
-    offered(look, |choice, listed| match choice {
-        Choice::Refuse if listed => Some(How::RefuseByList),
-        Choice::Refuse => Some(How::RefuseByStem),
-        Choice::Acknowledge => Some(How::Acknowledge),
-        Choice::Accept | Choice::Settings => None,
-    })
-}
-
-/// The refusal alone: all that is ever pressed in a banner's own settings,
-/// where optional cookies may already be ticked.
-pub fn refusal(look: &SemanticObservation) -> Option<SemanticReferenceId> {
-    offered(look, |choice, listed| match choice {
-        Choice::Refuse if listed => Some(How::RefuseByList),
-        Choice::Refuse => Some(How::RefuseByStem),
-        _ => None,
-    })
-}
-
-/// The banner's way to its settings, for one that shows no refusal at first.
-pub fn settings(look: &SemanticObservation) -> Option<SemanticReferenceId> {
-    if dismissal(look).is_some() {
-        return None;
-    }
-    offered(look, |choice, _| {
-        (choice == Choice::Settings).then_some(How::Settings)
-    })
-}
-
 fn in_view(rect: &SemanticRect) -> bool {
     let viewport = ContextOwnedViewport::STANDARD;
     rect.width() > 0
@@ -735,10 +695,10 @@ fn in_view(rect: &SemanticRect) -> bool {
         && i64::from(rect.y()) + i64::from(rect.height()) > 0
 }
 
-fn offered(
-    look: &SemanticObservation,
-    way: impl Fn(Choice, bool) -> Option<How>,
-) -> Option<SemanticReferenceId> {
+/// The control to click on a banner: a visible, enabled refusal of all that is
+/// optional, and nothing else. A notice is not acknowledged, its settings are
+/// not opened, and nothing is ever accepted.
+pub fn refusal(look: &SemanticObservation) -> Option<SemanticReferenceId> {
     let frame = look.frames().first()?;
     let document = walled(look);
     let dialog = frame.nodes().iter().enumerate().find_map(|(i, n)| {
@@ -750,7 +710,7 @@ fn offered(
     });
     let shown =
         |rect: &SemanticRect| rect.width() > 0 && rect.height() > 0 && (document || in_view(rect));
-    let mut best = None::<(How, SemanticReferenceId)>;
+    let mut best = None;
     for (index, node) in frame.nodes().iter().enumerate() {
         if choice(node).is_none()
             || dialog.as_ref().is_some_and(|range| !range.contains(&index))
@@ -762,17 +722,16 @@ fn offered(
         {
             continue;
         }
-        let name = words(&control_name(node));
-        let Some(how) =
-            banner_choice(node, frame).and_then(|choice| way(choice, exactly(&name, &REFUSE)))
-        else {
+        if banner_choice(node, frame) != Some(Choice::Refuse) {
             continue;
-        };
-        if best.is_none_or(|(b, _)| how < b) {
-            best = Some((how, node.reference()));
         }
+        // One known by its whole name goes before one known by its stem.
+        if exactly(&words(&control_name(node)), &REFUSE) {
+            return Some(node.reference());
+        }
+        best = best.or(Some(node.reference()));
     }
-    best.map(|(_, id)| id)
+    best
 }
 
 /// Whether a consent banner lies over a good part of the page: a dialog, a

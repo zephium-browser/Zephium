@@ -1,6 +1,6 @@
 //! A task unfolded where it stands: its words, its steps, what it is about
 //! and what is known of it.
-use super::super::act;
+use super::super::{act, act_at};
 use super::*;
 use crate::shell::menu::Subject;
 use gpui::{
@@ -71,6 +71,8 @@ impl Shell {
     pub(in crate::shell) fn fold_task(&mut self, cx: &mut Context<Self>) -> bool {
         let plan = &mut self.places.planner;
         plan.opening = None;
+        let open = plan.editor.as_ref().map(|e| e.task.id);
+        plan.giving.take_if(|g| Some(g.task) == open);
         if plan.editor.is_none() {
             return false;
         }
@@ -793,7 +795,9 @@ impl Shell {
             .rows()
             .iter()
             .find(|r| r.id == e.task.id);
-        if let Some(line) = self.who_line(e.task.id, cx) {
+        if let Some(card) = self.giving_card(e, cx) {
+            about.push(card);
+        } else if let Some(line) = self.who_line(e.task.id, cx) {
             about.push(line);
         } else if let Some((run, state)) = row.and_then(|r| r.run) {
             let (mark, doing) = self.say_work(run, state);
@@ -823,19 +827,20 @@ impl Shell {
         let t = &e.task;
         let id = t.id;
         let mut facts = div().flex().flex_wrap().items_center().gap(space::s4());
-        let open = |menu: TaskMenu| act(cx, move |s, w, cx| s.task_menu(menu, w, cx));
+        // Where it stands comes from the chip itself, not the pointer.
+        let open = |menu: TaskMenu| act_at(cx, move |s, _, w, cx| s.task_menu(menu, w, cx));
         let chip = |menu: TaskMenu, words: String| {
             Chip::new(menu.key(), words)
                 .flat()
                 .on(self.menu_subject(cx) == Some(Subject::Task(menu)))
-                .on_press(open(menu))
+                .on_open(open(menu))
         };
         let bare = |menu: TaskMenu, sign, name: &'static str| {
             Button::icon(menu.key(), sign, name)
                 .kind(ButtonKind::Bare)
                 .size(ButtonSize::Small)
                 .on(self.menu_subject(cx) == Some(Subject::Task(menu)))
-                .on_press(open(menu))
+                .on_open(open(menu))
         };
         let state = StandMark::new(draw::stand(t.state, false));
         let menu = TaskMenu::State(id);
@@ -851,7 +856,7 @@ impl Shell {
             self.who_chip(id, cx).map(|chip| {
                 let menu = TaskMenu::Who(id);
                 chip.on(self.menu_subject(cx) == Some(Subject::Task(menu)))
-                    .on_press(open(menu))
+                    .on_open(open(menu))
             }),
         ));
         let when = match (t.due, &t.due_time) {
@@ -924,7 +929,7 @@ impl Shell {
                         .size(ButtonSize::Small)
                         .kind(ButtonKind::Bare)
                         .sign(Sign::Person)
-                        .on_press(open(who));
+                        .on_open(open(who));
                     el.child(self.spot(who.key(), give.into_any_element()))
                 },
             )

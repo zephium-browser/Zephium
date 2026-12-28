@@ -1,17 +1,18 @@
 //! One thing to see: a film, a book, a place, a single product. It is there
 //! before the words about it, and whether it is for them stands beside it.
 
-use gpui::prelude::FluentBuilder as _;
 use zephium_host::cards::runs::{currency, spoken, Item, Known, Shows};
 use zephium_ui::material::{edge_layer, Reach, Relief};
 use zephium_ui::parts::answer::figure;
-use zephium_ui::parts::found::{Mark, Pane, Shelf, Shot, Still, Way, Whose};
+use zephium_ui::parts::found::{Mark, Pane, Shelf, Shot, Still, Top, Way, Whose};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{line, radius, size, Depth};
 
 use super::*;
 
 const TALL: f32 = 420.;
+/// Narrower than this, a picture is of a whole page.
+const PAGE: f32 = 0.6;
 /// How much of the width a picture takes, and how narrow a tall one may be.
 const SHARE: f32 = 0.63;
 /// From here on what is known of it stands beside its picture, and not under.
@@ -131,7 +132,6 @@ impl AnswerLayer {
         });
         let tall = (wide.unwrap_or(TALL) / shape).clamp(TALL * 0.6, TALL * 1.1);
         let plate = first.map(|(n, still, _)| {
-            self.large = Some(n);
             let plate = self.plate(n, still, films.first(), on, cx);
             let part = self.came("plate");
             plate.opacity(part)
@@ -274,7 +274,7 @@ impl AnswerLayer {
     fn said_beside(&mut self, layout: &Layout, on: On, cx: &mut Context<Self>) -> Div {
         let (s, look) = (on.sight.scale, on.sight.look);
         let head = layout.head.clone().unwrap_or_default();
-        let wide = self.even(&head, figure(), on.width, cx);
+        let wide = self.even(&head, figure(), on.width, 5, cx);
         let head = on.trace.words(head, figure(), 5, look.ink.primary, s);
         let head = head.max_w(s.at(wide));
         let words: Vec<Prose> = layout
@@ -363,10 +363,25 @@ impl AnswerLayer {
                             .on_click(move |_, window, cx| go(window, cx))
                             .on_hover(self.points(SEEN, cx))
                     })
-                    .child(Pane {
-                        still,
-                        corner,
-                        scale: s,
+                    .child(match still {
+                        Still::Ready {
+                            image,
+                            ground: None,
+                            seen,
+                        } if crate::media::aspect(&image) < PAGE => div()
+                            .size_full()
+                            .opacity(seen)
+                            .child(Top {
+                                image,
+                                corner: s.of(corner),
+                            })
+                            .into_any_element(),
+                        still => Pane {
+                            still,
+                            corner,
+                            scale: s,
+                        }
+                        .into_any_element(),
                     }),
             )
             .when(over && play.is_none(), |el| {

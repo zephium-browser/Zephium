@@ -1709,7 +1709,6 @@ mod tests {
         let clock = test_clock(cx);
         let (journal, _journal_guard) =
             install_test_foreground_journal(1024, 16, cx.executor().into());
-        let mut collector = journal.collector();
         let (_view, cx) = cx.add_window_view(|_, cx| SlowParent {
             clock: clock.clone(),
             child: cx
@@ -1718,7 +1717,10 @@ mod tests {
                 })
                 .into(),
         });
-        draw_window(cx);
+        // The update draws both views. A second draw would replay the
+        // retained tree without advancing the test clock.
+        let mut collector = journal.collector();
+        cx.update(|window, _| window.refresh());
 
         let events: Vec<ForegroundEvent> = collector
             .collect_unseen()

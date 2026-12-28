@@ -40,14 +40,129 @@ pub enum Place {
     Known(Known),
     /// The agent's own judgement. It never holds a figure.
     Said(Words),
+    /// Another of the things was measured in this, and this one was not.
+    Open,
+    /// Something is said of another in this, and nothing of this one.
+    Unsaid,
     Empty,
+    /// It stands there before its value does, while the agent is at work.
+    Due(Lacking),
 }
 
-/// Every number in a text, written one way: 160.000 and 160,000 are the same,
-/// and so are 829,99 and 829.99, or 349 and 349.00.
-pub(super) fn figures(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
-        .filter_map(figure)
+impl Place {
+    /// Its words as a cell begins.
+    pub(super) fn begun(self) -> Self {
+        match self {
+            Self::Known(Known { words, basis }) => Self::Known(Known {
+                words: super::each::begun(words),
+                basis,
+            }),
+            Self::Said(words) => Self::Said(super::each::begun(words)),
+            other => other,
+        }
+    }
+}
+
+/// What a place waits for.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Lacking {
+    /// Its value is about to be written.
+    Written,
+    /// Nothing that was read gives it one, and that is looked for.
+    Sought,
+    /// It has this one, and no page yet that says so.
+    Checked(Words),
+}
+
+/// A number, written one way: 160.000 and 160,000 are the same, and so are
+/// 829,99 and 829.99, or 100K and 100,000.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) struct Figure {
+    text: String,
+    /// It only names something: the 4 of "M4", the 3 of "3D".
+    named: bool,
+    /// Said shortly, it stands for every number that rounds to it: 1.3 million
+    /// for 1,297,000.
+    round: Option<f64>,
+    /// "5 M" may be five million, or five of something, and "7B" is written
+    /// "7b" elsewhere.
+    plain: Option<String>,
+}
+
+/// Every number in a text.
+pub(super) fn figures(text: &str) -> Vec<Figure> {
+    figures_in(&formula::joined(text))
+}
+
+fn figures_in(text: &str) -> Vec<Figure> {
+    let digit = |c: char| c.is_ascii_digit() || matches!(c, '.' | ',');
+    let mut out = vec![];
+    let mut at = 0;
+    while let Some(from) = text[at..].find(|c: char| c.is_ascii_digit()) {
+        let from = at + from;
+        let run = text[from..].find(|c| !digit(c));
+        let end = run.map_or(text.len(), |n| from + n);
+        at = end;
+        let Some(number) = figure(&text[from..end]) else {
+            continue;
+        };
+        let apart = |c: char| c.is_whitespace() || matches!(c, '/' | '(' | ')');
+        let before = text[..from].rsplit(apart).next().unwrap_or_default();
+        let whole = &text[from - before.len()..];
+        let whole = whole.split(apart).next().unwrap_or_default();
+        let whole = whole.trim_matches(|c: char| !c.is_alphanumeric());
+        let named = before.chars().any(char::is_alphabetic) || matches!(whole, "2D" | "3D");
+        let ended = text[from..end].ends_with([',', '.']);
+        let after = &text[end..];
+        let rest = after.trim_start_matches([' ', '\u{a0}', '\u{202f}', '-']);
+        let letters = rest.find(|c: char| !c.is_alphabetic());
+        let (unit, behind) = rest.split_at(letters.unwrap_or(rest.len()));
+        let close = rest.len() == after.len();
+        // "3 M5 chips" are three.
+        let counts = !ended && !named && !behind.starts_with(|c: char| c.is_ascii_digit());
+        let times = counts.then(|| zephium_search::times(unit, close)).flatten();
+        let Some(zeros) = times else {
+            out.push(Figure {
+                named,
+                ..Figure::exactly(number)
+            });
+            continue;
+        };
+        // Three places before such a word are not thousands: 1.297 million.
+        let number = match text[from..end].split_once('.') {
+            Some((whole, rest)) if !rest.contains(['.', ',']) && !whole.contains(',') => {
+                format!("{whole}.{rest}")
+            }
+            _ => number,
+        };
+        out.push(Figure {
+            round: rounds(&number, zeros),
+            plain: (!close || unit == "B").then(|| number.clone()),
+            text: longer(&number, zeros),
+            named,
+        });
+    }
+    out
+}
+
+/// The number with so many places more: 2.5 and three are 2500.
+fn longer(number: &str, zeros: usize) -> String {
+    let (whole, rest) = number.split_once('.').unwrap_or((number, ""));
+    let (moved, left) = rest.split_at(rest.len().min(zeros));
+    let mut out = format!("{whole}{moved:0<zeros$}");
+    if !left.is_empty() {
+        out.push('.');
+        out.push_str(left);
+    }
+    let short = out.trim_start_matches('0').len().max(1);
+    out.split_off(out.len() - short)
+}
+
+/// Half of the last place it gives.
+fn rounds(number: &str, zeros: usize) -> Option<f64> {
+    let given = number.split_once('.').map_or(0, |(_, rest)| rest.len());
+    let places = i32::try_from(zeros).ok()? - i32::try_from(given).ok()?;
+    Some(10_f64.powi(places) / 2.)
 }
 
 fn figure(text: &str) -> Option<String> {
@@ -67,24 +182,62 @@ fn figure(text: &str) -> Option<String> {
     Some(out)
 }
 
-/// The numbers a value stands on, without those that only name something:
-/// the 4 of "M4", the 3 of "3D".
-fn sought(text: &str) -> Vec<String> {
-    let mut out = vec![];
-    for word in text.split(|c: char| c.is_whitespace() || matches!(c, '/' | '(' | ')')) {
-        let Some(at) = word.find(|c: char| c.is_ascii_digit()) else {
-            continue;
+/// Whether something costs nothing, by the word for it. A trial does only for
+/// a while, and "cookie-free" says nothing of money.
+fn is_free(text: &str) -> bool {
+    const FREE: [&str; 10] = [
+        "free",
+        "gratis",
+        "kostenlos",
+        "gratuit",
+        "gratuite",
+        "gratuito",
+        "darmo",
+        "darmowy",
+        "безкоштовно",
+        "бесплатно",
+    ];
+    const OF: [&str; 9] = [
+        "trial", "trials", "shipping", "delivery", "returns", "from", "of", "to", "test",
+    ];
+    let mut words = text.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        let plain = |w: &str| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
         };
-        let name = word[..at].chars().any(char::is_alphabetic)
-            || matches!(
-                word.trim_matches(|c: char| !c.is_alphanumeric()),
-                "2D" | "3D"
-            );
-        if !name {
-            out.extend(figures(word));
+        let next = words.peek().map(|w| plain(w)).unwrap_or_default();
+        if FREE.contains(&plain(word).as_str()) && !OF.contains(&next.as_str()) {
+            return true;
         }
     }
+    false
+}
+
+/// The numbers a value stands on, without those that only name something.
+/// One that says only that it is free stands on nothing being asked for it.
+pub(super) fn sought(text: &str) -> Vec<Figure> {
+    let mut out = figures(text);
+    out.retain(|f| !f.named);
+    if out.is_empty() && only_free(text) {
+        out.push(Figure::exactly("0".to_owned()));
+    }
     out
+}
+
+pub(super) fn only_free(text: &str) -> bool {
+    text.split_whitespace().count() <= 2 && is_free(text)
+}
+
+impl Figure {
+    fn exactly(text: String) -> Self {
+        Self {
+            text,
+            named: false,
+            round: None,
+            plain: None,
+        }
+    }
 }
 
 /// Small counts stand on every page and prove nothing there.
@@ -105,10 +258,32 @@ struct Told(HashSet<String>);
 
 impl Told {
     fn of(text: &str) -> Self {
-        Self(figures(text).collect())
+        // On a page "19.50 176" may just as well be a price and the pages.
+        let said = figures(text).into_iter().chain(figures_in(text));
+        Self(
+            said.flat_map(|f| [Some(f.text), f.plain].into_iter().flatten())
+                .collect(),
+        )
     }
-    fn holds(&self, number: &str) -> bool {
+
+    /// A page that says something is free says that it costs 0.
+    fn on(page: &str) -> Self {
+        let mut told = Self::of(page);
+        if is_free(page) {
+            told.0.insert("0".to_owned());
+        }
+        told
+    }
+    fn holds(&self, figure: &Figure) -> bool {
+        let number = &figure.text;
+        let about = |round: f64| {
+            let is = number.parse::<f64>().unwrap_or(f64::NAN);
+            let near = |g: &String| g.parse::<f64>().is_ok_and(|g| (g - is).abs() <= round);
+            self.0.iter().any(near)
+        };
         self.0.contains(number)
+            || figure.plain.as_ref().is_some_and(|n| self.0.contains(n))
+            || figure.round.is_some_and(about)
             || number.parse::<u32>().is_ok_and(|n| {
                 // "$830" for a price of $829.99 is how people say it.
                 let below = format!("{}.9", n.saturating_sub(1));
@@ -126,14 +301,14 @@ pub(super) struct Figures {
 impl Figures {
     pub(super) fn of(sources: &[Source], request: &str) -> Self {
         Self {
-            pages: sources.iter().map(|s| Told::of(&s.text)).collect(),
+            pages: sources.iter().map(|s| Told::on(&s.text)).collect(),
             asked: Told::of(request),
         }
     }
 
     /// Whether anyone gave this number, or it is one the agent may count.
-    pub(super) fn given(&self, number: &str) -> bool {
-        count(number)
+    pub(super) fn given(&self, number: &Figure) -> bool {
+        count(&number.text)
             || self.asked.holds(number)
             || self.pages.iter().any(|told| told.holds(number))
     }
@@ -141,6 +316,28 @@ impl Figures {
     fn page(&self, n: Citation) -> Option<&Told> {
         self.pages.get(usize::from(n).wrapping_sub(1))
     }
+}
+
+/// Whether each figure and each name in one line stands in what was said
+/// there, or was asked with.
+pub(in crate::workspace) fn stated(line: &str, said: &str, asked: &str) -> bool {
+    let (told, question) = (Told::of(said), Told::of(asked));
+    let given = |f: &Figure| told.holds(f) || question.holds(f);
+    let words = |text: &str| -> HashSet<String> {
+        let words = text.split(|c: char| !c.is_alphanumeric());
+        words.map(str::to_lowercase).collect()
+    };
+    let there = &words(said) | &words(asked);
+    // "27 Dec" says the same as "27 December".
+    let short = |a: &str, b: &str| a.chars().count() >= 3 && b.starts_with(a);
+    let same =
+        |w: &str| there.contains(w) || there.iter().any(|other| short(w, other) || short(other, w));
+    // The first word is large wherever a line begins.
+    let mut names = (line.split(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+        .skip(1)
+        .filter(|w| w.chars().next().is_some_and(char::is_uppercase));
+    figures(line).iter().all(given) && names.all(|w| same(&w.to_lowercase()))
 }
 
 /// The one amount a value comes to.
@@ -167,8 +364,8 @@ impl Amount {
                 .collect::<String>()
                 .to_lowercase(),
         };
-        let decimals = figures(text)
-            .next()?
+        let digits = text[at..].find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')));
+        let decimals = figure(&text[at..digits.map_or(text.len(), |n| at + n)])?
             .split_once('.')
             .map_or(0, |(_, rest)| rest.len());
         Some(Self {
@@ -235,6 +432,9 @@ impl Pages<'_> {
         if text.is_empty() {
             return Place::Empty;
         }
+        if measures::is_open(&text) {
+            return Place::Open;
+        }
         let known = |mut words: Words, basis| {
             // Every value from a page names it.
             if let Basis::Page(n) | Basis::Here(n) = basis
@@ -259,8 +459,9 @@ impl Pages<'_> {
                 words.push(says.clone());
                 return known(words, from);
             }
-            let itself =
-                |n: &&Citation| text.split_whitespace().count() > 1 && self.says(**n, &text);
+            // One word alone proves nothing, unless it is a mark such as IPX8.
+            let exact = text.contains(char::is_whitespace) || text.contains(char::is_numeric);
+            let itself = |n: &&Citation| exact && self.says(**n, &text);
             return named
                 .iter()
                 .find(itself)
@@ -282,7 +483,7 @@ impl Pages<'_> {
             return known(words.clone(), from);
         }
         // Told from several of the pages it names.
-        let together = |v: &String| {
+        let together = |v: &Figure| {
             let mut pages = named.iter().filter_map(|n| all.page(*n));
             pages.any(|told| told.holds(v))
         };
@@ -302,7 +503,7 @@ impl Pages<'_> {
         // on one that speaks of something else, unless the words around it
         // stand there too.
         let phrase = text.split_whitespace().count() > 2;
-        let tells = sought.iter().any(|v| telling(v));
+        let tells = sought.iter().any(|v| telling(&v.text));
         let holds = |n: Citation| {
             tells && holds(n)
                 || phrase && self.get(n).is_some_and(|s| contains_value(&s.text, &text))
@@ -310,7 +511,14 @@ impl Pages<'_> {
         let mut others = (1..=self.sources.len()).filter_map(|n| Citation::try_from(n).ok());
         others
             .find_map(|n| Some((n, self.basis(n).filter(|_| holds(n))?)))
-            .map_or(Place::Empty, |(n, from)| known(only(words, Some(n)), from))
+            .map_or_else(
+                // That it is free is a word of the agent's then, as any other.
+                || match only_free(&text) {
+                    true => Place::Said(only(words, None)),
+                    false => Place::Empty,
+                },
+                |(n, from)| known(only(words, Some(n)), from),
+            )
     }
 
     /// The page that speaks of the people and things a value consists of, when
@@ -349,7 +557,7 @@ impl Pages<'_> {
     /// Every place of a table but the names. `heads` are the pages of the
     /// things in its head, where they stand there.
     pub(super) fn places(&self, rows: &[Row], heads: &[Citation]) -> Vec<Vec<Place>> {
-        let asked: Vec<i128> = super::numbers(self.request).take(6).collect();
+        let asked: Vec<i128> = super::numbers(&self.request).take(6).collect();
         let columns = rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
         let mut above = vec![Vec::new(); columns];
         rows.iter()
@@ -380,4 +588,87 @@ impl Pages<'_> {
 fn only(words: &Words, n: Option<Citation>) -> Words {
     let words = words.iter().filter(|s| s.page().is_none());
     words.cloned().chain(n.map(Span::Cite)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::written::{read, tests::page, Pages};
+    use super::*;
+
+    fn told(words: &str) -> Vec<String> {
+        figures(words).into_iter().map(|f| f.text).collect()
+    }
+
+    #[test]
+    fn a_number_is_the_same_however_short_it_is_written() {
+        for (short, long) in [
+            ("100K", "100,000"),
+            ("10k", "10.000"),
+            ("1 million", "1,000,000"),
+            ("2.5 Mio.", "2 500 000"),
+            ("1.297 million", "1,297,000"),
+            ("$5B", "$5,000,000,000"),
+        ] {
+            assert_eq!(told(short), told(long), "{short} and {long}");
+        }
+        // How far, how much of it, and what only bears a number.
+        assert_eq!(told("10m deep, 3 M5 chips, 48 MP"), ["10", "3", "5", "48"]);
+    }
+
+    #[test]
+    fn a_value_holds_on_a_page_that_says_it_in_its_own_way() {
+        let sources = [
+            page(
+                "https://count.example/pricing",
+                "Hobby\nFree\nUp to 100K events per month\n6 months data retention",
+                false,
+            ),
+            page(
+                "https://plain.example/pricing",
+                "Starter $9/month 250 sites. Up to 10k monthly pageviews. Start your free trial. Plus $19.50 176 sites",
+                false,
+            ),
+            page(
+                "https://models.example/run",
+                "qwen3:32b runs on 24 GB. Downloaded 23,114 times. Its case is rated IPX8.",
+                false,
+            ),
+        ];
+        let pages = Pages::new(&sources, "a free way to count visitors");
+        let place = |words: &str, n| {
+            let table = format!("| | A |\n|---|---|\n| **It** [{n}] | {words} [{n}] |");
+            match &read(&table, &pages)[..] {
+                [Part::Written {
+                    section: Section::Grid { rows, .. },
+                    ..
+                }] => pages.places(rows, &[])[0].first().cloned(),
+                // Without one value that holds, the whole form goes.
+                _ => None,
+            }
+        };
+        let from = |n| Some(Basis::Page(n));
+        let basis = |words: &str, n| match place(words, n) {
+            Some(Place::Known(known)) => Some(known.basis()),
+            _ => None,
+        };
+        for (words, n) in [
+            ("100,000", 1),
+            ("100,000 events", 1),
+            ("$0", 1),
+            ("Free", 1),
+            ("10,000 page views", 2),
+            ("$9", 2),
+            ("$19.50", 2),
+            ("176", 2),
+            ("32B", 3),
+            ("23K", 3),
+            ("IPX8", 3),
+        ] {
+            assert_eq!(basis(words, n), from(n), "{words}");
+        }
+        // A free trial is no price, and a rounder number is no closer one.
+        assert_eq!(basis("$0", 2), None);
+        assert_eq!(basis("23,400", 3), None);
+        assert!(matches!(place("Free", 2), Some(Place::Said(_))));
+    }
 }

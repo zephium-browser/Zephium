@@ -7,7 +7,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Over, Option<AnyElement>) {
-        let (over, run) = self.over_island(wide, cx);
+        let (over, run) = self.over_island(wide, window, cx);
         if over == Over::Voice {
             return (over, run);
         }
@@ -16,10 +16,13 @@ impl Shell {
             return (over, run);
         };
         let needs = matches!(over, Over::Asks(_) | Over::Voice)
-            || matches!(
-                self.run_line(),
-                Some(RunLine::Asking { .. } | RunLine::Failed { .. } | RunLine::NotSetUp { .. })
-            );
+            || over != Over::Nothing
+                && matches!(
+                    self.run_line(),
+                    Some(
+                        RunLine::Asking { .. } | RunLine::Failed { .. } | RunLine::NotSetUp { .. }
+                    )
+                );
         if needs && self.island.over != over && self.island.over != Over::FocusSheet {
             self.island.focus_open = false;
         }

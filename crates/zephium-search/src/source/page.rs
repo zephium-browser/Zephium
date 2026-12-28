@@ -54,6 +54,25 @@ pub fn come(html: &str) -> Come {
     }
 }
 
+/// How far a page of any engine has come that a person has open.
+pub fn come_open(page: &ResultsPage, engine: SearchEngine, query: &str) -> Come {
+    if check_results_url(engine, &page.url, query).is_err() {
+        return Come::Nothing;
+    }
+    if engine == SearchEngine::Google {
+        return come(&page.html);
+    }
+    let read = (|| {
+        let doc = parse_results_page(page).ok()?;
+        let words = read_query(query).ok()?;
+        Some(read_results(engine, page.url.host_str(), &words, &doc))
+    })();
+    match read {
+        Some(ResultsRead::FirstLayer { .. }) => Come::Whole,
+        _ => Come::Nothing,
+    }
+}
+
 /// Only committed external pages can become cards. Reject other engine
 /// hops, ad targets, credentials and non-public destinations.
 pub fn result_destination(raw: &str) -> Option<Url> {
@@ -716,6 +735,14 @@ impl Source for HiddenPage<'_> {
             }
             loaded => loaded?,
         };
+        for answer in &answers {
+            let stills: Vec<_> = match answer {
+                answers::Answer::Places(all) => all.iter().map(|one| &one.still).collect(),
+                answers::Answer::Wares(all) => all.iter().map(|one| &one.still).collect(),
+                _ => continue,
+            };
+            subject.stills.extend(stills.into_iter().flatten().cloned());
+        }
         subject.answers = stories.into_iter().chain(answers).collect();
         subject.shown = shown.into();
         let tiles = tiles.into_iter().map(std::sync::Arc::new);

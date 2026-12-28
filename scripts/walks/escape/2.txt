@@ -1,0 +1,39 @@
+# The page that came back after quitting is left the same way.
+expect page
+expect typing
+escape
+expect canvas
+# Escape leaves an open page with nothing pressed first.
+key secondary-t
+type {site}/long
+key enter
+loads 10
+expect typing
+escape
+expect canvas
+# And after a press in it.
+key secondary-t
+type {site}/long
+key enter
+loads 10
+page 400 300
+escape
+expect canvas
+# A dialog of the page shuts first, though the page never refuses the key.
+key secondary-t
+type {site}/dialog
+key enter
+loads 10
+expect typing
+escape
+expect page
+escape
+expect canvas
+# A field in a frame of the page.
+key secondary-t
+type {site}/framed
+key enter
+loads 10
+page 120 40
+escape
+expect canvas

@@ -12,6 +12,7 @@ use zephium_host::{contract::Ask, settings::SettingChange};
 mod band;
 #[cfg(windows)]
 mod erasure;
+mod by_hand;
 mod extensions;
 mod leaving;
 #[cfg(windows)]
@@ -199,6 +200,7 @@ async fn walk_part(cx: &mut AsyncApp) -> Result<()> {
         Some("second") => walk.second().await,
         Some("third") => walk.third().await,
         Some("extensions") => walk.extensions().await,
+        Some("walk") => walk.by_hand().await,
         _ => anyhow::bail!("unknown part"),
     }
 }

@@ -586,6 +586,13 @@ impl Shell {
                             .control(TextField::new(field, name, size::kept() * 2.2)),
                     ));
                 }
+                // The one maker that says for how long it keeps what it gets.
+                let kept = url::Url::parse(base.read(cx).value().trim())
+                    .ok()
+                    .and_then(|url| url.host_str().map(str::to_owned))
+                    .is_some_and(|host| {
+                        host == "anthropic.com" || host.ends_with(".anthropic.com")
+                    });
                 let (base, model, key) = (base.clone(), model.clone(), key.clone());
                 let cancel = Button::new("cancel-provider", self.tr("Cancel"))
                     .kind(ButtonKind::Bare)
@@ -608,9 +615,11 @@ impl Shell {
                 rows.push(row(
                     PROVIDER,
                     SettingRow::new("provider-save", "Where it goes")
-                        .about(
-                            "Your questions and the pages you share go straight to this service.",
-                        )
+                        .about(if kept {
+                            "Your questions and the pages you share go straight to Anthropic, which keeps them for 30 days."
+                        } else {
+                            "Your questions and the pages you share go straight to this service."
+                        })
                         .control(div().flex().gap(space::s8()).child(cancel).child(save)),
                 ));
                 return rows;
@@ -730,6 +739,34 @@ impl Shell {
             rows.push(row(
                 "outside local agents connection access command line",
                 line,
+            ));
+        }
+        // Each program of the person keeps what they set up for it to itself.
+        let kept = self.word(P::OwnSetup, "");
+        for coder in self.work.coders.iter().flatten() {
+            let Some(kind) = coder.kind() else { continue };
+            let on = kept.lines().any(|k| k == kind);
+            let name = format!("Use your own {} setup", coder.name);
+            let about = "Its servers, plugins and hooks can then run commands and reach the \
+                         network without a question here.";
+            let weak = cx.weak_entity();
+            let switch = Switch::new(SharedString::from(format!("own-{kind}")), name.clone(), on)
+                .on_change(move |to, _, cx| {
+                    let _ = weak.update(cx, |s, cx| {
+                        let kept = s.word(P::OwnSetup, "");
+                        let all = kept
+                            .lines()
+                            .filter(|k| *k != kind)
+                            .chain(to.then_some(kind));
+                        let all: Vec<_> = all.collect();
+                        s.set(P::OwnSetup, V::Text(all.join("\n")), cx);
+                    });
+                });
+            rows.push(row(
+                "coding agents own setup servers plugins hooks commands network",
+                SettingRow::new(SharedString::from(format!("own-row-{kind}")), name)
+                    .about(about)
+                    .control(switch),
             ));
         }
         for (i, o) in self

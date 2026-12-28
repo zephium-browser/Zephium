@@ -1,5 +1,42 @@
 use super::*;
+use zephium_core::icon::IconCandidate;
 use zephium_core::ports::engine::FullscreenPresentation;
+
+/// How many addresses a page may name for its icon before it has none.
+const ICONS_TRIED: usize = 4;
+
+/// What a document or a picture at this address is called: by its file.
+fn document_name(url: &str) -> Option<String> {
+    const FILES: [&str; 10] = [
+        "pdf", "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "txt", "mp4",
+    ];
+    let url = url::Url::parse(url).ok()?;
+    let file = url.path_segments()?.next_back()?;
+    let (stem, kind) = file.rsplit_once('.')?;
+    if stem.is_empty() || !FILES.contains(&&*kind.to_ascii_lowercase()) {
+        return None;
+    }
+    let plain = file
+        .replace('+', "%2B")
+        .replace('&', "%26")
+        .replace('=', "%3D");
+    let (name, _) = url::form_urlencoded::parse(plain.as_bytes()).next()?;
+    Some(zephium_core::downloads::safe_filename(&name))
+}
+
+/// The addresses worth asking for a page's icon, the best first. The one every
+/// site has at the same address is the last of them, however many are named.
+fn named_icons(page: &str, candidates: &[IconCandidate]) -> Vec<String> {
+    let Ok(page) = url::Url::parse(page) else {
+        return vec![];
+    };
+    let ranked = zephium_core::icon::rank(&page, candidates);
+    let mut named: Vec<_> = ranked.into_iter().map(|c| c.url).collect();
+    if named.len() > ICONS_TRIED {
+        named.drain(ICONS_TRIED - 1..named.len() - 1);
+    }
+    named
+}
 impl MainThread {
     /// Translates one engine event into what the shell understands.
     pub fn event(&mut self, event: EngineEvent) -> Vec<PageEvent> {
@@ -137,8 +174,19 @@ impl MainThread {
                         state.refused = None;
                     }
                 }
-                if !loading && self.page_of(id).is_some_and(|card| !self.core.own(card)) {
-                    let _ = self.engine.discover_favicon(id);
+                if !loading && let Some(card) = self.page_of(id) {
+                    if !self.core.own(card) {
+                        let _ = self.engine.discover_favicon(id);
+                    }
+                    // A document has no title, and would keep that of the
+                    // page that led to it.
+                    let untitled = |p: &&Page| p.titled_at != p.url && !p.state.failed;
+                    if !self.core.anonymous(card)
+                        && let Some(p) = self.pages.get(&card).filter(untitled)
+                        && let Some(name) = document_name(&p.url)
+                    {
+                        self.title(card, name);
+                    }
                 }
             }
             NavState {
@@ -249,12 +297,35 @@ impl MainThread {
                 if !self.matches(id, &page_url) {
                     return out;
                 }
-                let best = url::Url::parse(&page_url)
-                    .ok()
-                    .map(|u| zephium_core::icon::rank(&u, &candidates))
-                    .and_then(|ranked| ranked.into_iter().next());
-                if let Some(best) = best {
-                    let _ = self.engine.rasterize_favicon(id, &best.url);
+                let named = named_icons(&page_url, &candidates);
+                if let Some(best) = named.first() {
+                    let _ = self.engine.rasterize_favicon(id, best);
+                }
+                if let Some(page) = self.page_of(id)
+                    && let Some(p) = self.pages.get_mut(&page)
+                {
+                    p.named_icons = named;
+                }
+            }
+            // A page may not read a picture from another site, and many keep
+            // their icon on one. Outside the page there is no such border.
+            FaviconRasterFailed { id, page_url, url } if self.matches(id, &page_url) => {
+                if let Some(page) = self.page_of(id)
+                    && let Some(p) = self.pages.get_mut(&page)
+                    && p.named_icons.first() == Some(&url)
+                {
+                    let named = std::mem::take(&mut p.named_icons);
+                    let icons = self.core.icons.clone();
+                    let tx = self.pictures.clone();
+                    self.spawn_icon(Some(page), async move {
+                        if let Some(icon) = icons.first_of(&page_url, &named).await.and_then(icon) {
+                            let _ = tx.try_send(PageEvent::Icon {
+                                id: page,
+                                url: page_url,
+                                icon,
+                            });
+                        }
+                    })
                 }
             }
             FaviconPixels { id, page_url, rgba } if self.matches(id, &page_url) => {
@@ -412,11 +483,13 @@ impl MainThread {
         // A page that opens again has no title at first. It keeps the one it had.
         if !title.trim().is_empty()
             && let Some(p) = self.pages.get_mut(&id)
-            && title != p.state.title
             && (title != "Untitled" || p.state.title.is_empty())
         {
-            Arc::make_mut(&mut p.state).title = title;
-            self.save(id);
+            p.titled_at.clone_from(&p.url);
+            if title != p.state.title {
+                Arc::make_mut(&mut p.state).title = title;
+                self.save(id);
+            }
         }
     }
 
@@ -472,6 +545,7 @@ impl MainThread {
             | PageResponsiveness { id, .. }
             | FaviconCandidates { id, .. }
             | FaviconImage { id, .. }
+            | FaviconRasterFailed { id, .. }
             | FaviconPixels { id, .. } => Some(*id),
             ShortcutPressed { item, .. } | ShortcutReleased { item, .. } => Some(*item),
             _ => None,
@@ -508,4 +582,48 @@ fn retiring_an_uncommitted_view_preserves_the_load_error_only_for_creation_failu
     assert!(!page.stopped(false).failed);
     page.navigation = Some(NavigationPresentationId::from_raw(1));
     assert!(!page.stopped(true).failed);
+}
+
+#[test]
+fn a_document_is_called_by_its_file() {
+    let name = |url| document_name(url);
+    let ends = |url, file: &str| assert_eq!(name(url).as_deref(), Some(file));
+    ends(
+        "https://example.org/plans/Two%20days.pdf?page=2",
+        "Two days.pdf",
+    );
+    ends("https://example.org/a+b=c&d.PNG", "a+b=c&d.PNG");
+    for page in [
+        "https://example.org/",
+        "https://example.org/pdf",
+        "https://example.org/.pdf",
+        "https://example.org/index.html",
+        "https://example.org/v1.2",
+        "nowhere",
+    ] {
+        assert_eq!(name(page), None, "{page}");
+    }
+}
+
+#[test]
+fn a_page_with_many_icons_is_asked_for_the_best_few_and_the_usual_one() {
+    let icon = |n: u32| IconCandidate {
+        url: format!("https://images.example/{n}.png"),
+        kind: zephium_core::icon::IconKind::Icon,
+        side: Some(n),
+        scalable: false,
+        svg: false,
+    };
+    let own = "https://mail.example/favicon.ico".to_owned();
+    let named = |n: u32| {
+        let icons: Vec<_> = (0..n).map(|n| icon(32 + n * 32)).collect();
+        named_icons("https://mail.example/inbox?of=me", &icons)
+    };
+    assert_eq!(named(0), std::slice::from_ref(&own));
+    assert_eq!(named(2).len(), 3);
+    let many = named(9);
+    assert_eq!(many.len(), ICONS_TRIED);
+    assert_eq!(many[0], "https://images.example/32.png");
+    assert_eq!(many.last(), Some(&own));
+    assert!(named_icons("not an address", &[]).is_empty());
 }

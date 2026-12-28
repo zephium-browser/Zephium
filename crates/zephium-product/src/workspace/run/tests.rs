@@ -157,6 +157,7 @@ async fn setup() -> (tempfile::TempDir, RunService<Fixture>, Scope, Request) {
         beside: false,
         workspace: false,
         workflows: vec![],
+        before: vec![],
     };
     (directory, service(product), scope, request)
 }
@@ -201,11 +202,31 @@ async fn proposal(run: &mut Run<Fixture>) -> ResourceId {
     run.execute(Tool::Use {
         source: run.state.sources.len() as u16,
         index: 0,
+        why: "To see the body alone".into(),
     })
     .await
     .unwrap();
     run.save().await.unwrap();
     run.pending.as_ref().unwrap().0
+}
+
+#[tokio::test]
+async fn stop_overtakes_a_queued_approval_even_when_the_queue_is_full() {
+    let (_dir, service, scope, request) = setup().await;
+    let mut run = service.start(scope, request).await.unwrap();
+    let approval = proposal(&mut run).await;
+    let control = run.control();
+    control.decide(approval, true).unwrap();
+    while control.correct("Wait".into()).is_ok() {}
+    control.stop().unwrap();
+    control.pause().unwrap(); // A simultaneous shutdown cannot turn Stop into Pause.
+    let command = run.recv.recv().await.unwrap();
+    run.command(command).await.unwrap();
+    assert_eq!(run.status_now(), TaskState::Cancelled);
+    assert_eq!(run.host.sent.load(Ordering::SeqCst), 0);
+    assert!(run.pending.is_none());
+    assert_eq!(control.decide(approval, true), Err(Error::Stale));
+    service.product.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -239,7 +260,8 @@ async fn stale_approval_and_restart_cannot_repeat_a_lost_send() {
         restored
             .execute(Tool::Use {
                 source: 1,
-                index: 0
+                index: 0,
+                why: "To see the body alone".into()
             })
             .await,
         Err(Error::Invalid)
@@ -713,6 +735,7 @@ async fn a_page_the_run_opened_reads_after_it_moves_but_a_chosen_card_does_not()
                 workspace: false,
                 workflows: vec![],
                 typed: false,
+                before: vec![],
             },
         )
         .await
@@ -747,7 +770,13 @@ async fn a_page_the_run_opened_reads_after_it_moves_but_a_chosen_card_does_not()
             run.read(run.state.queue[0].clone()).await.unwrap();
         }
         let source = run.state.sources.len() as u16;
-        run.execute(Tool::Use { source, index: 0 }).await.unwrap();
+        run.execute(Tool::Use {
+            source,
+            index: 0,
+            why: "To see the body alone".into(),
+        })
+        .await
+        .unwrap();
         let id = run.pending.as_ref().unwrap().0;
         assert!(run
             .events
@@ -773,6 +802,7 @@ async fn an_address_opens_once_and_a_site_only_a_few_times() {
                 beside: false,
                 workspace: false,
                 workflows: vec![],
+                before: vec![],
             },
         )
         .await
@@ -913,7 +943,8 @@ async fn a_page_cannot_ask_for_an_action_or_expose_its_query_in_a_question() {
     assert!(run
         .execute(Tool::Use {
             source: 1,
-            index: 0
+            index: 0,
+            why: "To see the body alone".into()
         })
         .await
         .is_err());

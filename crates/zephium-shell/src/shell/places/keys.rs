@@ -8,11 +8,12 @@ use gpui::{
     NoAction, SharedString, Stateful,
 };
 use zephium_core::commands;
+use zephium_core::ports::engine::PAGE_ESCAPE;
 
 pub(super) use super::keyboard::shown;
 use super::keyboard::{self, written};
 use super::Panel;
-use crate::shell::{actions::*, page::PageAsk, Shell};
+use crate::shell::{actions::*, page::PageAsk, Command, Shell};
 
 pub(in crate::shell) struct Known {
     pub id: &'static str,
@@ -250,6 +251,14 @@ impl Shell {
                 && matches!(self.place, crate::shell::Place::Open(_))
             {
                 self.voice_press(at, window, cx);
+            }
+            return;
+        }
+        // The page's own Escape, which it had no use for.
+        if id == PAGE_ESCAPE {
+            let in_front = self.open_page_id().or(self.board.borrow().in_use);
+            if in_front.is_some_and(|card| self.pages.borrow().owns_item(card, item)) {
+                self.command(Command::Escape, window, cx);
             }
             return;
         }

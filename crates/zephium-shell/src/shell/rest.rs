@@ -1,0 +1,243 @@
+//! What was asked last comes to rest over the bar at the foot of the canvas,
+//! down to its last row, be it a search or an answer. The view looks again
+//! once that has its last height, or the room for it has changed, until the
+//! person takes the view themselves.
+
+use std::time::Duration;
+
+use gpui::Context;
+use zephium_canvas::model::{Camera, Point, Rect};
+use zephium_ui::parts::island::Island;
+use zephium_ui::tokens::{motion, space};
+
+use super::{camera, Place, Shell};
+
+/// The least over the first line, where the last one takes all the room.
+const NEAR: f32 = 12.;
+/// So much smaller an answer may stand to be seen whole. Below it one that is
+/// longer begins at its first line and at its full size.
+pub(super) const LEAST: f32 = 0.9;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Asked {
+    Search,
+    Answer,
+}
+
+/// Where the view came to rest at it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Rests {
+    at: Asked,
+    to: Camera,
+    /// The view was the person's own already when they went there.
+    touched: bool,
+}
+
+/// How something stands in the view.
+pub(super) struct Stand {
+    pub whole: Rect,
+    /// As much smaller it may become to have room in all its height.
+    pub least: f32,
+    /// Where it has no room, its last row is seen and not its first.
+    pub ends: bool,
+}
+
+impl Stand {
+    /// The view of it. `over` says how much is wanted over its first line for
+    /// what is left of the height.
+    pub fn view(&self, area: camera::Area, over: impl Fn(f32) -> f32) -> Camera {
+        let (free, size) = (area.free.size, self.whole.size);
+        let wide = (free.x / size.x).clamp(0.5, 1.);
+        let high = free.y / (size.y + NEAR);
+        let zoom = match (wide * self.least..wide).contains(&high) {
+            true => high,
+            false => wide,
+        };
+        let room = free.scaled(1. / zoom);
+        let left = room.y - size.y;
+        let over = match left {
+            left if left >= 0. => over(left).min(left),
+            left if self.ends => left,
+            _ => over(0.),
+        };
+        let free = Point::new((room.x - size.x).max(0.) / 2., over);
+        let off = (area.view.center() - area.free.origin).scaled(1. / zoom);
+        Camera::new(self.whole.origin - free + off, zoom)
+    }
+}
+
+/// Whether both show the same.
+fn same(a: Camera, b: Camera) -> bool {
+    let off = (a.center - b.center).scaled(a.zoom());
+    off.x.abs() < 0.5 && off.y.abs() < 0.5 && (a.zoom() - b.zoom()).abs() < 0.001
+}
+
+impl Shell {
+    /// The room what is asked has, over the bar as it is at rest. What stands
+    /// there is laid out for it once, whatever grows out of the bar.
+    pub(super) fn room(&self) -> Point {
+        self.area_over(Island::foot()).free.size
+    }
+
+    pub(super) fn stands(&self, at: Asked, cx: &gpui::App) -> Option<Camera> {
+        match at {
+            Asked::Search => {
+                let air = f32::from(space::s24());
+                let search = self.search.read(cx);
+                let stand = Stand {
+                    whole: search.first_view()?,
+                    // Steps have no "more" that some of them could wait behind.
+                    least: if search.has_steps() { LEAST } else { 1. },
+                    ends: false,
+                };
+                // The search before it is seen where there is room for both.
+                let before = search.line_before().map(|line| line + air);
+                let over = |left: f32| before.filter(|over| *over <= left).unwrap_or(air);
+                Some(stand.view(self.area(), over))
+            }
+            Asked::Answer => Some(self.view_of_answer(self.answer_bounds(cx)?, cx)),
+        }
+    }
+
+    /// Goes to what was asked last, and stays there. `within` is how long that
+    /// takes, where it is not the ordinary way.
+    pub(super) fn come_to(&mut self, at: Asked, within: Option<Duration>, cx: &mut Context<Self>) {
+        let Some(to) = self.stands(at, cx) else {
+            return;
+        };
+        // One that is there at once goes along with a side that still moves.
+        let there = match within {
+            Some(Duration::ZERO) => self.before_sides(to),
+            _ => to,
+        };
+        let touched = self.canvas.update(cx, |canvas, cx| {
+            match within {
+                Some(within) => canvas.frame_view(there, within, cx),
+                None => canvas.glide(to, cx),
+            }
+            canvas.touched()
+        });
+        self.followed = None;
+        self.rests = Some(Rests {
+            at,
+            to: self.canvas.read(cx).heading(),
+            touched,
+        });
+        cx.notify();
+    }
+
+    /// Whether the view is where it came to rest, and nobody has moved it.
+    fn is_at_rest(&self, cx: &gpui::App) -> bool {
+        let canvas = self.canvas.read(cx);
+        self.rests.is_some_and(|rests| {
+            rests.touched == canvas.touched() && same(rests.to, canvas.heading())
+        })
+    }
+
+    /// Looks again whether all of it is seen, now that something changed.
+    /// Nothing moves once the person has a hand in it.
+    pub(super) fn rest_again(&mut self, at_once: bool, cx: &mut Context<Self>) {
+        let Some(rests) = self.rests else { return };
+        if self.place != Place::Canvas {
+            return;
+        }
+        if !self.is_at_rest(cx) {
+            self.rests = None;
+            return;
+        }
+        let waits = match rests.at {
+            Asked::Search => !at_once && self.search.read(cx).is_used(),
+            // The place of one that still comes in is kept until its end.
+            Asked::Answer => !self.is_answer_whole(cx),
+        };
+        if waits {
+            if rests.at == Asked::Answer && self.answer_layer.read(cx).busy() {
+                self.looks_again = Some(cx.spawn(async move |shell, cx| {
+                    cx.background_executor().timer(motion::open()).await;
+                    let _ = shell.update(cx, |this, cx| this.rest_again(false, cx));
+                }));
+            }
+            return;
+        }
+        if self
+            .stands(rests.at, cx)
+            .is_some_and(|to| !same(to, rests.to))
+        {
+            self.come_to(rests.at, at_once.then_some(Duration::ZERO), cx);
+        }
+    }
+
+    /// The view is there. Words break a little differently at this nearness,
+    /// and what was to be seen whole may have come out higher.
+    pub(super) fn rest_arrived(&mut self, cx: &mut Context<Self>) {
+        let Some(rests) = self.rests else { return };
+        // Only ever further off, so that two heights cannot take turns.
+        let further = |to: Camera| to.zoom() < rests.to.zoom() - 0.001;
+        if self.stands(rests.at, cx).is_some_and(further) {
+            self.rest_again(false, cx);
+        }
+    }
+
+    /// The sides or the window move the view, and not the person: where it was
+    /// at rest it still is.
+    pub(super) fn stay_at_rest(
+        &mut self,
+        move_view: impl FnOnce(&mut Self, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
+        let rested = self.is_at_rest(cx);
+        move_view(self, cx);
+        if rested && let Some(rests) = &mut self.rests {
+            rests.to = self.canvas.read(cx).heading();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area() -> camera::Area {
+        camera::Area {
+            view: Rect::new(0., 0., 900., 700.),
+            free: Rect::new(32., 60., 836., 560.),
+        }
+    }
+
+    fn seen(stand: &Stand, over: f32) -> (Rect, f32) {
+        let camera = stand.view(area(), |_| over);
+        (camera.project(stand.whole, area().view), camera.zoom())
+    }
+
+    fn stand(high: f32, least: f32, ends: bool) -> Stand {
+        Stand {
+            whole: Rect::new(4000., -900., 800., high),
+            least,
+            ends,
+        }
+    }
+
+    #[test]
+    fn the_last_row_rests_over_the_bar_where_there_is_room() {
+        let free = area().free;
+        for high in [100., 400., 530., 560.] {
+            let (rect, zoom) = seen(&stand(high, 1., false), 24.);
+            assert_eq!(zoom, 1.);
+            assert!(rect.origin.y >= free.origin.y - 0.01, "{high}: {rect:?}");
+            assert!(rect.end().y <= free.end().y + 0.01, "{high}: {rect:?}");
+        }
+        // It may become a little smaller for that.
+        let (rect, zoom) = seen(&stand(600., LEAST, false), 24.);
+        assert!((LEAST..1.).contains(&zoom));
+        assert!(rect.end().y <= free.end().y + 0.01);
+    }
+
+    #[test]
+    fn a_longer_one_begins_at_its_first_line_or_ends_with_its_last() {
+        let free = area().free;
+        let (rect, _) = seen(&stand(900., LEAST, false), 24.);
+        assert_eq!(rect.origin.y.round(), free.origin.y + 24.);
+        let (rect, _) = seen(&stand(900., LEAST, true), 24.);
+        assert_eq!(rect.end().y.round(), free.end().y);
+    }
+}

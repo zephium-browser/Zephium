@@ -133,6 +133,11 @@ pub trait Cards: 'static {
     fn page(&self, _card: &CardFrame) -> Option<Rect> {
         None
     }
+    /// The same for a page that is only a picture, being too small to be live.
+    /// A press there is meant for the page all the same.
+    fn still(&self, _card: &CardFrame) -> Option<Rect> {
+        None
+    }
     /// Whether the page on this card has the pointer for itself. Otherwise the
     /// canvas has it there as everywhere.
     fn in_use(&self, _card: Id) -> bool {
@@ -183,6 +188,14 @@ pub enum Intent {
     Open(Id),
     /// A native page took the first press on its card.
     UsePage(Id),
+    /// A click on a page that could not take it yet, such as one that is still
+    /// a picture. `at` is where, in shares of the page's width and height, and
+    /// `high` the page's height over its width.
+    PressPage {
+        id: Id,
+        at: Point,
+        high: f32,
+    },
     /// Escape: back out of whatever is open.
     Back,
     /// A travel finished, inside `entered` or back on the canvas.
@@ -262,6 +275,8 @@ pub struct Canvas {
     scene: Scene,
     visible: Vec<Id>,
     placements: Vec<PagePlacement>,
+    /// Pages seen as pictures only, and where.
+    stills: Vec<(Id, Rect)>,
     prepared: Vec<paint::Prepared>,
     cards: Box<dyn Cards>,
     pub projection: Projection,
@@ -273,6 +288,10 @@ pub struct Canvas {
     images: images::Images,
     gesture: Option<input::Gesture>,
     first_press: Option<Id>,
+    /// Where on a page that could not take it the button is held.
+    page_press: Option<(Id, Point, f32)>,
+    /// Fingers are still on the pad for a gesture the canvas took.
+    fingers: bool,
     space: bool,
     /// The person chose to move the view by hand.
     hand: bool,
@@ -327,6 +346,7 @@ impl Canvas {
             scene,
             visible: Vec::new(),
             placements: Vec::new(),
+            stills: Vec::new(),
             prepared: Vec::new(),
             cards: Box::new(cards),
             images,
@@ -343,6 +363,8 @@ impl Canvas {
             culling: Culling::default(),
             gesture: None,
             first_press: None,
+            page_press: None,
+            fingers: false,
             space: false,
             hand: false,
             over: None,
@@ -564,6 +586,12 @@ impl Canvas {
         cx.notify();
     }
 
+    /// Where the view is, or is on its way to.
+    pub fn heading(&self) -> Camera {
+        let to = self.travel.map(|mut travel| travel.heading().camera);
+        self.home().or(to).unwrap_or(self.camera)
+    }
+
     /// Moves the view to `to`, unless a card is open.
     pub fn glide(&mut self, to: Camera, cx: &mut Context<Self>) {
         if self.opened.is_none() {
@@ -586,6 +614,30 @@ impl Canvas {
         if let Some((id, _)) = self.opened {
             self.opened = Some((id, camera));
             self.animate(camera, 0., cx);
+        }
+    }
+
+    /// Where the view heads for lies this much further along, because what
+    /// stands beside the canvas is about to take room from it or give it back.
+    pub fn bear(&mut self, by: Point) {
+        let on = |camera: &mut Camera| {
+            let center = camera.center + by.scaled(1. / camera.zoom());
+            *camera = Camera::new(center, camera.zoom());
+        };
+        if let Some((_, home)) = &mut self.opened {
+            on(home);
+        } else if let Some(travel) = &mut self.travel {
+            on(&mut travel.heading().camera);
+        }
+    }
+
+    /// The same for what is seen now, a frame at a time while that happens, so
+    /// that everything on the canvas lies still on the screen.
+    pub fn lean(&mut self, by: Point, cx: &mut Context<Self>) {
+        if self.opened.is_none() {
+            let center = self.camera.center + by.scaled(1. / self.camera.zoom());
+            self.camera = Camera::new(center, self.camera.zoom());
+            self.publish(cx);
         }
     }
 

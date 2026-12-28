@@ -262,7 +262,9 @@ function results(engine, tileLimit) {
     if (!modal) break;
     if (within(modal, hiddenText)) continue;
     const message = words(modal, 2048);
-    if (engine === "google" && apply(test, /before you continue|avant de continuer|avant d['’]accéder à|tout accepter|accept all|zanim przejdziesz|zaakceptuj wszystko|alle akzeptieren/i, [message]))
+    if (engine === "google" && (
+      (apply(test, /rechazar todo/i, [message]) && apply(test, /aceptar todo/i, [message])) ||
+      apply(test, /before you continue|antes de (?:continuar|ir) a google|avant de continuer|avant d['’]accéder à|tout accepter|accept all|zanim przejdziesz|zaakceptuj wszystko|alle akzeptieren/i, [message])))
       return consent;
     if (apply(test, /sign in to continue|log in to continue/i, [message]))
       return "0<main><h1>Sign in</h1></main>";
@@ -349,6 +351,28 @@ function results(engine, tileLimit) {
       return "data:application/x-zephium-rgba32;base64," + btoa(apply(String.fromCharCode, null, rgba));
     } catch {
       raster = null;
+      return "";
+    }
+  }
+  // A large picture that lies in the page, cut to the small square a row has
+  // room for.
+  let easel;
+  function thumb(img) {
+    if (!img || !apply(test, near, [attribute(img, "src")])) return "";
+    try {
+      if (!apply(complete, img, [])) return void undrawn++ || "";
+      const w = apply(naturalWidth, img, []);
+      const h = apply(get(HTMLImageElement.prototype, "naturalHeight"), img, []);
+      const side = w < h ? w : h;
+      if (side < 60) return "";
+      if (!easel) {
+        easel = apply(Document.prototype.createElement, doc, ["canvas"]);
+        easel.width = easel.height = 104;
+      }
+      easel.getContext("2d").drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, 104, 104);
+      return easel.toDataURL("image/jpeg", 0.7);
+    } catch {
+      easel = null;
       return "";
     }
   }
@@ -529,7 +553,7 @@ function results(engine, tileLimit) {
     const listed = apply(tag, hit, []) !== "h3" && within(link, '[role="listitem"]');
     return { link, outer, card, clock,
       kind: page ? "page" : select(card, "atx-attribution") ? "post" :
-        clock || select(card, "a.rIRoqf") ? "video" : listed ? "story" : "page" };
+        clock || select(card, "a.rIRoqf") ? "video" : listed || select(link, ".MgUUmf") ? "story" : "page" };
   }
   // A page of results can hold ten posts for every page. The pages are kept
   // first, then what was published, the videos and a few posts of each kind.
@@ -752,6 +776,11 @@ function results(engine, tileLimit) {
     if (apply(test, /^(sign in|log in|login)( to continue)?$/i, [heading]))
       html += "<h1>" + escape(heading) + "</h1>";
     told = words(status, 2048);
+    // Where nothing matches, the engine can leave its list empty without a
+    // word. A list that holds something is only one not known here.
+    const list = !told && find("#topstuff") && find("#rso");
+    if (list && apply(ready, doc, []) === "complete" && !words(list, 64) && !select(list, "a[href],img"))
+      told = "No results found";
     html += "<p>" + escape(told) + "</p>";
     html += "<p>" + escape(words(find("title"), 300)) + "</p>";
   }
@@ -764,7 +793,7 @@ function results(engine, tileLimit) {
       '"></form>';
   let answers = "";
   if (engine === "google" && !images && !videos) {
-    try { answers = answerSnapshot(find, listed, sized); } catch {}
+    try { answers = answerSnapshot(find, listed, sized, thumb, siteMark); } catch {}
   }
   if (answers) pending = 0;
   if (engine === "google" && !images && !videos) {
@@ -773,7 +802,13 @@ function results(engine, tileLimit) {
     // weather and of a shop. A first visit gets a page with nothing on it,
     // which then loads the real one.
     if (kept || answers) {
-      if (state === "loading" || undrawn || apply(test, /"(?:hourly|week)":\[\]/, [answers])) return "0<!--filling-->" + html + "</main>" + answers;
+      // Places with a site of their own stand there before the others, which
+      // tell that they are places.
+      const named = ":has(.ZhosBf):has(.oYQBg)";
+      // Airlines come one after another, and their marks after them.
+      const early = state !== "complete" && (apply(test, /"airline":/, [answers]) ||
+        find('#search a.ngTNl[href^="/goto?"]' + named) && !find("#search [role=button]" + named));
+      if (state === "loading" || undrawn || early || apply(test, /"(?:hourly|week)":\[\]/, [answers])) return "0<!--filling-->" + html + "</main>" + answers;
     } else if (state === "loading" || !told) pending = 1;
     else if (!pending && state === "complete") return "0<!--settled-->" + html + "</main>";
   }

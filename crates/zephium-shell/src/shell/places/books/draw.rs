@@ -64,7 +64,13 @@ impl Shell {
         // Whole, the note is in the middle, and the card can hold the list.
         let whole = self.places.open == Some(Panel::Notes);
         let apart = self.lists_in_card(Panel::Notes);
-        let folded = side || place::narrow(width);
+        // Before there is a note there is nothing to stand beside a list.
+        let folded = side || place::narrow(width) || self.has_no_notes();
+        let room = if side {
+            width - space::s8() * 2.
+        } else {
+            place::content_width(width)
+        };
         if !side {
             self.first_note(w, cx);
         }
@@ -82,7 +88,7 @@ impl Shell {
         };
         let keyboard = self.places.hands.at_mut(at).focus(cx);
         let lists = list;
-        let list = list.then(|| self.note_list(side, w, cx));
+        let list = list.then(|| self.note_list(side, folded.then_some(room), w, cx));
         // Where the list is not on screen, the name is asked over the note.
         let over = folder.take_if(|_| list.is_none());
         let note = (!only_list && (!folded || list.is_none())).then(|| {
@@ -106,6 +112,7 @@ impl Shell {
                     .size_full();
                     div().flex_1().min_h_0().child(list).into_any_element()
                 }
+                None if self.has_no_notes() => self.blank_papers(room, cx),
                 None => self.empty_note(cx),
             };
             div()
@@ -127,11 +134,7 @@ impl Shell {
             .h_full()
             .w_full()
             .min_w_0()
-            .max_w(if side {
-                width - space::s8() * 2.
-            } else {
-                place::content_width(width)
-            })
+            .max_w(room)
             .gap(space::s32())
             .children(list.map(|el| {
                 div()

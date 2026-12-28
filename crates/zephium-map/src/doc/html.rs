@@ -5,6 +5,7 @@ mod arena;
 mod decode;
 mod picture;
 mod sink;
+pub mod steps;
 mod watch;
 pub use watch::watch_text;
 

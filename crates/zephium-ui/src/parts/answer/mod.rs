@@ -10,7 +10,11 @@ mod citation;
 mod control;
 mod day;
 mod diagram;
+mod each;
+mod held;
 mod lead;
+mod leaf;
+pub use leaf::{Leaf, Shown};
 mod letter;
 mod listing;
 mod marked;
@@ -23,10 +27,17 @@ mod paper;
 mod plan;
 mod prose;
 mod quote;
+mod rests;
+mod road;
+mod scene;
+mod seen;
+mod settles;
 mod shelf;
+pub use seen::{Seen, Sheet, INSET};
 mod stop;
 mod strip;
 mod table;
+mod tight;
 mod waits;
 mod work;
 
@@ -35,12 +46,14 @@ pub use citation::{citation, cited_text};
 pub use control::{Dial, Setting};
 pub use day::{at, lasts, Agenda, Event as DayEvent};
 pub use diagram::{Diagram, Joint};
+pub use each::{Each, Told as EachTold};
+pub use held::{Below, Held, HeldRow, Measure, Room, Settling, Under};
 pub use lead::{Far, Figure, Figures, Lead, Told, PAD};
 pub use letter::Letter;
 pub use listing::{Listed, Listings};
 pub use marked::Marks;
 pub use money::{Money, Share};
-pub use offer::{figure, name, Against, Offer, Offered, Plate};
+pub use offer::{figure, Plate};
 pub use options::{Choice, Options};
 pub use page::{PageFace, PageTile};
 pub use pair::{Pair, Reading};
@@ -48,11 +61,16 @@ pub use paper::{Course, Lines, Listing as Opens, Mark, Onward, Snippet, Way};
 pub use plan::{Plan, Step as PlanStep};
 pub use prose::{Cited, Prose, Run};
 pub use quote::Quote;
+pub use rests::{rests, Rested};
+pub use road::{place, GiveAt, Leg, Made, Road, WHO};
+pub use scene::Scene;
+pub use settles::Heights;
 pub use shelf::{Shelf, Thing};
 pub use stop::{Led, Stop};
 pub use strip::{Shot, Strip};
 pub use table::{Grid, GridCell};
-pub use waits::{Passed, Then, Waiting};
+pub use tight::Tight;
+pub use waits::{Passed, Then, There, Waiting};
 pub use work::{Folded, State, WorkLine};
 
 pub use super::found::Scale;
@@ -212,17 +230,12 @@ impl Trace {
             .tab_index(0)
             .cursor_pointer()
             .rounded(corner)
-            .focus_visible(move |el| {
-                el.shadow(vec![gpui::BoxShadow {
-                    color: ring,
-                    offset: gpui::point(gpui::px(0.), gpui::px(0.)),
-                    blur_radius: gpui::px(0.),
-                    spread_radius: crate::tokens::line::focus(),
-                    inset: false,
-                }])
-            })
+            .focus_visible(move |el| ringed(el, ring))
             .on_hover(move |inside, window, cx| over(inside.then_some(source), window, cx))
-            .on_click(move |_, window, cx| open(source, window, cx))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                open(source, window, cx)
+            })
             .on_key_down(move |e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "enter" {
                     cx.stop_propagation();
@@ -230,6 +243,17 @@ impl Trace {
                 }
             })
     }
+}
+
+/// The ring around what has the keyboard, where there is no room for a line.
+fn ringed(el: gpui::StyleRefinement, ring: Hsla) -> gpui::StyleRefinement {
+    el.shadow(vec![gpui::BoxShadow {
+        color: ring,
+        offset: gpui::point(gpui::px(0.), gpui::px(0.)),
+        blur_radius: gpui::px(0.),
+        spread_radius: crate::tokens::line::focus(),
+        inset: false,
+    }])
 }
 
 /// How new a value is, from 1 as it changes to 0.

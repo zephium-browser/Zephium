@@ -108,16 +108,12 @@ const LINGERS: Duration = Duration::from_secs(6);
 /// What of the downloads shows.
 #[derive(Default)]
 pub struct DownloadsPlace {
-    open: bool,
+    pub(super) open: bool,
+    /// Where the person was when the list came up. Elsewhere it is gone.
+    pub(super) over: super::layers::Whereabouts,
     /// The one that just ended, until its line leaves.
     ended: Option<(SharedString, gpui::Task<()>)>,
     height: std::rc::Rc<std::cell::Cell<f32>>,
-}
-
-impl DownloadsPlace {
-    pub(super) fn is_open(&self) -> bool {
-        self.open
-    }
 }
 
 impl Downloading {
@@ -158,6 +154,7 @@ impl Shell {
     }
     pub fn show_downloads(&mut self, open: bool, cx: &mut Context<Self>) {
         self.downloads_place.open = open;
+        self.downloads_place.over = self.whereabouts();
         self.downloads_place.ended = None;
         cx.notify();
     }

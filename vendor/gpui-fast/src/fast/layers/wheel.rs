@@ -18,6 +18,8 @@
 //! event was dispatched: no entity was updated or written and no global
 //! changed. A wheel listener that updates an entity and notifies changed
 //! something, and the frame is not taken for a scroll.
+//! A nested or unregistered list's notification is excluded from this credit
+//! because its scroll handler can change content in a sibling layer.
 //!
 //! What such a notification can say that the state retained views track
 //! does not is that state outside entities changed. The view is built again
@@ -61,6 +63,16 @@ pub(crate) fn begin_dispatch(window: &mut Window, cx: &App, event: &PlatformInpu
         scroll_notifies: window.fast_layers.scrolls.scroll_notifies.clone(),
     });
     window.fast_layers.wheel = WheelDispatch(before);
+}
+
+/// Excludes one notification the listener is about to send from this wheel
+/// dispatch's extra scroll credit, even if another container also scrolls.
+pub(super) fn keep_notify_uncredited(window: &mut Window, view: EntityId) {
+    if let Some(before) = window.fast_layers.wheel.0.as_mut()
+        && let Some(notifies) = before.notifies.get_mut(&view)
+    {
+        *notifies += 1;
+    }
 }
 
 /// Counts, once the event [`begin_dispatch`] saw has been dispatched, the

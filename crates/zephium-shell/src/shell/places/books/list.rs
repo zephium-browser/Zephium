@@ -1,7 +1,7 @@
 //! The notes there are, the head of an open one, and what can be done with
 //! them.
 use super::super::{
-    act,
+    act, act_at,
     words::{clock, local_date, say_day},
 };
 use super::*;
@@ -149,6 +149,8 @@ impl Shell {
     pub(super) fn note_list(
         &mut self,
         side: bool,
+        // How wide it stands alone, without a note beside it.
+        alone: Option<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -204,8 +206,7 @@ impl Shell {
             .child(
                 icon("notes-more", Sign::More, "More")
                     .on(self.menu_subject(cx) == Some(Subject::Notes))
-                    .on_press(act(cx, |s, w, cx| {
-                        let at = w.mouse_position();
+                    .on_open(act_at(cx, |s, at, w, cx| {
                         s.open_menu(Subject::Notes, at, w, cx)
                     })),
             )
@@ -251,6 +252,23 @@ impl Shell {
                 }))
                 .child(compose)
         });
+        if let Some(room) = alone
+            && self.nothing_written()
+            && b.listing.is_none()
+            && b.error.is_none()
+        {
+            // The middle has the papers where the card has the list.
+            let papers = (!side || !whole).then(|| self.blank_papers(room, cx));
+            return div()
+                .flex()
+                .flex_col()
+                .h_full()
+                .min_w_0()
+                .child(head)
+                .children(field)
+                .children(papers.map(|el| div().flex_1().min_h_0().child(el)))
+                .into_any_element();
+        }
         let mut rows = div()
             .id("note-index")
             .role(gpui::Role::List)
@@ -288,19 +306,17 @@ impl Shell {
                     .keys(keys)
                     .on_press(act(cx, move |s, w, cx| s.start_note(&find, w, cx))),
             );
-        } else if b.items.is_empty() && b.listing.is_none() && b.error.is_none() {
+        } else if !whole_list && b.items.is_empty() && b.listing.is_none() && b.error.is_none() {
             let (name, about) = if b.trash {
                 (
                     "Nothing removed",
                     "Removed notes can be put back from here.",
                 )
-            } else if b.mentions.is_some() {
+            } else {
                 (
                     "Mentioned nowhere yet",
                     "Type @ in another note to mention this one.",
                 )
-            } else {
-                ("No notes yet", "Write a title above to start the first.")
             };
             rows = rows.child(Empty::new(name, about));
         }
@@ -502,8 +518,7 @@ impl Shell {
                 icon("note-more", Sign::More, "More")
                     .help_keys(if cfg!(windows) { "Shift F10" } else { "⇧F10" })
                     .on(self.menu_subject(cx) == Some(Subject::Note(id)))
-                    .on_press(act(cx, move |s, w, cx| {
-                        let at = w.mouse_position();
+                    .on_open(act_at(cx, move |s, at, w, cx| {
                         s.open_menu(Subject::Note(id), at, w, cx)
                     }))
             }))

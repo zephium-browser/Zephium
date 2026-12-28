@@ -7,7 +7,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass};
 use objc2_foundation::NSString;
-use objc2_web_kit::WKWebView;
+use objc2_web_kit::{WKContentWorld, WKWebView};
 use zephium_core::ports::engine::{FindRequest, MAX_FIND_MATCHES};
 
 // _WKFindOptions, verified against WebKit on macOS 26.
@@ -60,6 +60,25 @@ fn report(delegate: &FindDelegate, query: &NSString, matches: u32, active: Optio
 /// session keeps it alive for as long as results may arrive.
 pub(crate) struct FindSession {
     _delegate: Retained<FindDelegate>,
+    query: String,
+}
+
+/// Other words are looked for from where the last ones were found. Otherwise
+/// every letter typed would lead one match further, and the count along with
+/// it: WebKit goes on from the end of what is selected, and only adds one.
+fn start_over(view: &WKWebView) {
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    unsafe {
+        view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+            &NSString::from_str("getSelection().rangeCount && getSelection().collapseToStart()"),
+            None,
+            &WKContentWorld::defaultClientWorld(mtm),
+            None,
+        );
+        let _: () = msg_send![view, _hideFindUI];
+    }
 }
 
 fn supported(view: &WKWebView) -> bool {
@@ -98,7 +117,13 @@ pub(crate) fn find(
         }
         *session = Some(FindSession {
             _delegate: delegate,
+            query: request.query.clone(),
         });
+    } else if let Some(session) = session
+        && session.query != request.query
+    {
+        session.query.clone_from(&request.query);
+        start_over(view);
     }
     let mut options = CASE_INSENSITIVE
         | WRAP_AROUND

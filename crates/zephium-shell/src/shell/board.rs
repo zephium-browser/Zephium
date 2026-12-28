@@ -10,8 +10,8 @@ use std::time::Duration;
 use super::CardId;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, img, point, px, size, AnyElement, AnyView, App, Bounds, IntoElement, ObjectFit,
-    ParentElement, Pixels, SharedString, Styled, StyledImage as _, Window,
+    canvas, div, point, px, size, AnyElement, AnyView, App, Bounds, IntoElement, ParentElement,
+    Pixels, SharedString, Styled, Window,
 };
 use zephium_canvas::model::{Detail, Id, Rect};
 use zephium_canvas::{CardFrame, Cards, PagePlacement, Shape};
@@ -22,7 +22,7 @@ use zephium_ui::tokens::{radius, ActiveLook as _};
 use zephium_ui::parts::RunState;
 
 pub(super) use face::{highest, run_state};
-use face::{paint_card, plate, Plan};
+use face::{paint_card, Plan, Unseen};
 
 use crate::media::Media;
 use crate::motion::Fade;
@@ -36,6 +36,10 @@ const STILL_READABLE: f32 = 0.39;
 /// The same while an agent works on it: what happens there is followed from
 /// farther off.
 pub const FOLLOWED: f32 = 0.22;
+/// How wide a page is laid out that is read in a small place.
+pub const READ_WIDE: f32 = 840.;
+/// Below this a page read in a small place is drawn smaller as a whole.
+const WHOLE: f32 = 0.6;
 /// The height of a page nobody sees, as a share of its width.
 const NEEDED_HIGH: f32 = 0.7;
 
@@ -121,12 +125,14 @@ pub struct Face {
 pub struct Board {
     pub faces: HashMap<CardId, Face>,
     pub watches: HashMap<CardId, gpui::SharedString>,
+    /// What a coding agent put here, by the mark of its maker.
+    pub makers: HashMap<CardId, zephium_ui::maker::Maker>,
     pub media: Media,
     pub look: Look,
     /// Width a page is laid out at: the open card's width.
     pub doc_width: f32,
-    /// A page that is laid out for its own place on the canvas instead.
-    pub seated: Option<(CardId, f32)>,
+    /// Pages that are laid out for their own place on the canvas instead.
+    pub seated: Vec<(CardId, f32)>,
     /// Centre of the canvas, in window pixels.
     pub center: gpui::Point<Pixels>,
     /// As much of the canvas as the sidebar leaves free.
@@ -138,6 +144,8 @@ pub struct Board {
     /// Live pages fading in over their picture.
     pub reveals: HashMap<CardId, Fade>,
     pub loading: HashSet<CardId>,
+    /// Pages a run has open and has found nothing on yet.
+    pub unread: HashSet<CardId>,
     pub crashed: HashSet<CardId>,
     /// A stop screen replaces the native view until Back or a retry.
     pub stopped: Vec<CardId>,
@@ -160,10 +168,14 @@ pub struct Board {
     pub shell: gpui::WeakEntity<super::Shell>,
     pub tiles: Vec<Beside>,
     pub beside: Option<Beside>,
+    /// The one tile is what an agent serves, beside its words.
+    pub staged: bool,
     /// How the first of them is laid out while they are on their way.
     pub first_laid: Option<FirstLaid>,
     /// Where words stand on the ground itself, which has no dots there.
-    pub clear: Option<Rect>,
+    pub clear: Vec<Rect>,
+    /// Its only card is still on its way here and drawn by somebody else.
+    pub waits: bool,
     /// Live pages that reach beyond the canvas, from back to front.
     beyond: Vec<AnyElement>,
 }
@@ -186,8 +198,8 @@ impl Board {
 
     /// How wide a page on the canvas is laid out before it is made smaller.
     pub(super) fn width_of(&self, card: CardId) -> f32 {
-        let seated = self.seated.filter(|(id, _)| *id == card);
-        seated.map_or(self.doc_width, |(_, wide)| wide)
+        let seated = self.seated.iter().find(|(id, _)| *id == card);
+        seated.map_or(self.doc_width, |(_, wide)| *wide)
     }
 
     /// A card in the hand uses the canvas face without attaching a live page.
@@ -217,7 +229,7 @@ impl Board {
             opening: 0.,
             image: None,
         };
-        paint_card(&frame, face, self, |_, _| false, false, w, cx);
+        paint_card(&frame, face, self, |_, _| false, (false, false), w, cx);
     }
 
     pub fn new(look: Look, shell: gpui::WeakEntity<super::Shell>) -> Self {
@@ -226,29 +238,33 @@ impl Board {
             media: Media::default(),
             look,
             doc_width: 1000.,
-            seated: None,
+            seated: Vec::new(),
             center: point(px(600.), px(400.)),
             seen: crate::pages::Canvas::default(),
             open: None,
             opening: None,
             reveals: HashMap::new(),
             loading: HashSet::new(),
+            unread: HashSet::new(),
             crashed: HashSet::new(),
             stopped: Vec::new(),
             notes: HashMap::new(),
+            waits: false,
             highest: None,
             reduce_motion: false,
             icons: Default::default(),
             extensions: HashMap::new(),
             runs: HashMap::new(),
             watches: HashMap::new(),
+            makers: HashMap::new(),
             needed: None,
             in_use: None,
             shell,
             tiles: Vec::new(),
             beside: None,
+            staged: false,
             first_laid: None,
-            clear: None,
+            clear: Vec::new(),
             beyond: Vec::new(),
         }
     }
@@ -331,7 +347,9 @@ impl Cards for Painter {
     }
 
     fn full(&mut self, id: Id, _: &mut Window, _: &mut App) -> Option<AnyView> {
-        self.board.borrow().notes.get(&CardId::from(id)).cloned()
+        let board = self.board.borrow();
+        let note = board.notes.get(&CardId::from(id));
+        note.filter(|_| !board.waits).cloned()
     }
 
     fn page(&self, frame: &CardFrame) -> Option<Rect> {
@@ -360,6 +378,16 @@ impl Cards for Painter {
         (slot.size.x / board.width_of(id) >= least).then_some(slot)
     }
 
+    /// Down to what is followed: then the page can be brought nearer from
+    /// where it lies, and is live on the way.
+    fn still(&self, frame: &CardFrame) -> Option<Rect> {
+        let id = CardId::from(frame.id);
+        let board = self.board.borrow();
+        let page = board.faces.get(&id)?.kind == Kind::Page;
+        let slot = page.then(|| rect(Plan::of(frame).pane))?;
+        (slot.size.x / board.width_of(id) >= FOLLOWED).then_some(slot)
+    }
+
     fn ground(
         &self,
         area: Bounds<Pixels>,
@@ -377,7 +405,7 @@ impl Cards for Painter {
         }
         window.paint_quad(gpui::fill(area, look.tone.well).corner_radii(corner));
         paint_dots(area, pan, zoom, window, cx);
-        if let Some(clear) = self.board.borrow().clear {
+        for clear in &self.board.borrow().clear {
             let at = Rect {
                 origin: clear.origin.scaled(zoom) + origin,
                 size: clear.size.scaled(zoom),
@@ -429,7 +457,7 @@ impl Cards for Painter {
         let tiles: Vec<_> = board
             .tiles
             .iter()
-            .filter(|_| entered.is_some())
+            .filter(|_| entered.is_some() || board.staged)
             .enumerate()
             .map(|(i, t)| PagePlacement {
                 id: crate::shell::canvas_id(t.id),
@@ -581,6 +609,15 @@ impl Cards for Painter {
                 _ => p.bounds.size.y / p.bounds.size.x,
             };
             let mut laid = p.moving.then(|| size(wide, wide * high));
+            let mut scale = scale;
+            // A page never sets its words smaller than it can read them, so
+            // made very small it would fall apart. It is laid out as wide as
+            // it needs and drawn smaller as a whole.
+            if entered.is_none() && scale < WHOLE && board.seated.iter().any(|(on, _)| *on == id) {
+                let wide = px(board.width_of(id));
+                laid = Some(size(wide, wide * high));
+                scale = 1.;
+            }
             if let Some(first) = board.first_laid.filter(|_| entered.is_some() && !p.moving) {
                 // Neither is laid out anew on the way. The first gets its whole
                 // width back at once, for it is seen more and more.
@@ -605,7 +642,11 @@ impl Cards for Painter {
                 bounds: slot,
                 clip,
                 within: Some(board.seen),
-                radius: entered.map_or(0., |e| e.corner),
+                radius: match entered {
+                    Some(e) => e.corner,
+                    None if board.staged => zephium_ui::tokens::radius::card().into(),
+                    None => 0.,
+                },
                 foot: entered.is_some(),
                 scale,
                 laid,
@@ -626,7 +667,7 @@ impl Cards for Painter {
             // Nothing is seen of a page on the canvas before it has loaded,
             // or it would flash white. What was seen once stays.
             let blank = entered.is_none()
-                && board.loading.contains(&id)
+                && (board.loading.contains(&id) || board.unread.contains(&id))
                 && !board.reveals.contains_key(&id);
             let presented = pages.presented(id) && !blank;
             // A page that comes beside another moves by itself, and a picture
@@ -672,11 +713,23 @@ impl Cards for Painter {
                             .h(slot.size.height)
                             .overflow_hidden()
                             .map(|el| match picture {
+                                // From its top left, as on the card itself.
                                 Some(picture) => el.child(
-                                    img(picture).w_full().h_full().object_fit(ObjectFit::Cover),
+                                    canvas(
+                                        |_, _, _| (),
+                                        move |at, _, window, _| {
+                                            super::paint::cover(
+                                                window,
+                                                at,
+                                                Default::default(),
+                                                picture,
+                                            )
+                                        },
+                                    )
+                                    .size_full(),
                                 ),
                                 None => {
-                                    let icon = board.icon(id, face.site.as_deref());
+                                    let unseen = Unseen::of(&board, id, &face);
                                     let near = p.scale;
                                     // Only without a picture: under one, the
                                     // ground would darken the page as both fade.
@@ -685,7 +738,7 @@ impl Cards for Painter {
                                             |_, _, _| (),
                                             move |at, _, window, cx| {
                                                 let look = cx.look();
-                                                plate(at, px(0.), icon, near, &look, window, cx)
+                                                unseen.paint(at, px(0.), near, &look, window, cx)
                                             },
                                         )
                                         .size_full(),
@@ -718,7 +771,7 @@ impl Cards for Painter {
     fn paint(&self, frame: &CardFrame, window: &mut Window, cx: &mut App) {
         let id = CardId::from(frame.id);
         let board = self.board.borrow();
-        let Some(face) = board.faces.get(&id) else {
+        let Some(face) = board.faces.get(&id).filter(|_| !board.waits) else {
             return;
         };
         let live = |window: &mut Window, cx: &mut App| {
@@ -732,13 +785,24 @@ impl Cards for Painter {
             true
         };
         // A note that is open, or near enough to write in, is a view.
-        let writes = frame.detail == Detail::Full && board.notes.contains_key(&id);
-        paint_card(frame, face, &board, live, writes, window, cx);
+        let note = board
+            .notes
+            .get(&id)
+            .filter(|_| frame.detail == Detail::Full);
+        let writes = note.is_some();
+        // Where one writes, the cursor says enough.
+        let written = note
+            .and_then(|view| view.clone().downcast::<super::note::NoteView>().ok())
+            .is_some_and(|view| view.read(cx).is_written(window, cx));
+        paint_card(frame, face, &board, live, (writes, written), window, cx);
     }
 
     fn over(&self, frame: &CardFrame, cx: &mut App) -> Option<AnyElement> {
         let board = self.board.borrow();
         let face = board.faces.get(&CardId::from(frame.id))?;
+        if board.waits {
+            return None;
+        }
         face::over(frame, face, &board, cx)
     }
 

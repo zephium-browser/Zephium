@@ -283,7 +283,8 @@ Any change that breaks one of these invariants must fail review and release:
 11. On Windows, privileged native hardening requires `ICoreWebView2Environment10`, and
     every privileged or raw view requires `ICoreWebView2_18` so external URI schemes can
     be cancelled natively. Raw views additionally require `ICoreWebView2Settings7` to
-    remove PDF Save, Save As, and Print controls. Before any view is created, startup
+    hide PDF Save, Save As, and Print controls. Construction fails unless WebView2
+    confirms all three flags before navigation. Before any view is created, startup
     rejects every documented loader/browser-argument/channel and script-debugger
     environment override, including empty values, and the reported runtime must be a
     parseable Stable Evergreen build. A runtime below the reviewed security floor is
@@ -1559,6 +1560,8 @@ These inherited properties must not be overstated:
   and context menus, verifies the resulting profile is actually InPrivate, disables
   password autosave/general autofill, and installs permission denial. Any failure aborts
   startup.
+  Raw views disable host objects and web messages before navigation. Construction
+  fails if WebView2 cannot confirm that both are off.
   Raw content requires Settings4, disables password autosave and general autofill, and
   reads both values back before navigation. Only a constructed human view in a
   persistent profile then turns both back on, so WebView2 saves and fills
