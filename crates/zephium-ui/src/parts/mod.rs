@@ -233,6 +233,11 @@ impl Touch {
         }
     }
 
+    /// The control itself has the keyboard, not the list around it.
+    pub fn holds(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
     /// The keyboard is here and was used to get here.
     pub fn shows_focus(&self, window: &Window) -> bool {
         !self.held.disabled

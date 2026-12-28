@@ -1073,6 +1073,10 @@ impl Shell {
             .id(key("task"))
             .role(gpui::Role::ListItem)
             .aria_label(t.title.clone())
+            .aria_selected(marked)
+            .when(cursor && window.last_input_was_keyboard(), |el| {
+                el.aria_active_descendant()
+            })
             .w_full()
             .flex()
             .items_center()

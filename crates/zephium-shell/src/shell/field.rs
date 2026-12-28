@@ -666,6 +666,16 @@ impl Shell {
         Lands::Line(field)
     }
 
+    /// Says which suggestion the arrows came to. The keyboard stays in the
+    /// words, so a screen reader is not there to see it.
+    fn say_suggestion(&mut self, cx: &mut Context<Self>) {
+        let (at, of) = (self.field.highlight, self.field.rows.len());
+        if let Some(row) = self.field.rows.get(at) {
+            let words = format!("{}, {} of {of}", row.name, at + 1);
+            self.announce(&words, cx);
+        }
+    }
+
     pub(super) fn suggest(&mut self, cx: &mut Context<Self>) {
         self.suggest_with_site(None, cx);
     }
@@ -1258,11 +1268,13 @@ impl Shell {
                     self.field.highlight = (self.field.highlight + 1) % n;
                 }
                 self.field.by_keys = true;
+                self.say_suggestion(cx);
                 cx.stop_propagation();
             }
             "up" if n > 0 && !self.field.folded => {
                 self.field.highlight = (self.field.highlight + n - 1) % n;
                 self.field.by_keys = true;
+                self.say_suggestion(cx);
                 cx.stop_propagation();
             }
             "escape" => {
