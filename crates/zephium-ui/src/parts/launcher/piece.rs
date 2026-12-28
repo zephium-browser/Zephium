@@ -16,7 +16,7 @@ use crate::parts::card::pane_edge;
 use crate::parts::field::under::corner;
 use crate::parts::{Handler, Held, Touch, Typed};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{radius, size, space, text, ActiveLook};
+use crate::tokens::{radius, size, space, text, ActiveLook, Step};
 
 /// Lines of words there is room for, and of code, which is smaller.
 const LINES: usize = 4;
@@ -24,8 +24,10 @@ const CODE: usize = 6;
 /// Rows and columns of a table.
 const ROWS: usize = 4;
 const COLUMNS: usize = 5;
-/// Words so few that they are set large: a number, a name, an address.
-const FEW: usize = 44;
+/// Lines that are set larger than a text is.
+const FEW: usize = 3;
+/// More than this is a text, however wide it is.
+const SHORT: usize = 400;
 /// A picture is never wider than this many times its height.
 const WIDE: f32 = 4.;
 
@@ -68,6 +70,42 @@ impl Piece {
     }
 }
 
+/// As large as it can be set: one line fills the card, a few are easy to read
+/// and more are a text. The size, and how many lines of it have room.
+fn fit(words: &SharedString, cx: &App) -> (Step, usize) {
+    let text = (text::body(), LINES);
+    if words.chars().nth(SHORT).is_some() {
+        return text;
+    }
+    let wide = size::launcher() - (space::s8() + space::s12()) * 2.;
+    let system = gpui::WindowTextSystem::new(cx.text_system().clone());
+    let lines = |step: Step| -> Option<usize> {
+        let run = gpui::TextRun {
+            len: words.len(),
+            font: step.font(),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = system.shape_text(words.clone(), step.size, &[run], Some(wide), None);
+        let lines = shaped.ok()?;
+        Some(lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum())
+    };
+    [(text::large(), 1), (text::lead(), FEW)]
+        .into_iter()
+        .find(|(step, most)| lines(*step).is_some_and(|many| many <= *most))
+        .unwrap_or(text)
+}
+
+/// Whether it is written from the right, as its first letter says.
+fn from_right(words: &str) -> bool {
+    let first = words.chars().find(|c| c.is_alphabetic());
+    first.is_some_and(
+        |c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}'),
+    )
+}
+
 /// Lines that are never broken: how they are set is part of what they say.
 fn code(words: &SharedString) -> Vec<SharedString> {
     let deep = |line: &str| line.len() - line.trim_start().len();
@@ -88,6 +126,18 @@ fn code(words: &SharedString) -> Vec<SharedString> {
             format!("{deep}{own}").into()
         })
         .collect()
+}
+
+/// A few short lines of code are set as large as they fit. Every letter of
+/// it is equally wide, so counting is enough.
+fn code_step(lines: &[SharedString]) -> Step {
+    const LETTER: f32 = 0.61;
+    let wide = size::launcher() - (space::s8() + space::s12()) * 2.;
+    let long = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    [(text::large(), 1), (text::lead(), FEW)]
+        .into_iter()
+        .find(|(step, most)| lines.len() <= *most && step.size * LETTER * long as f32 <= wide)
+        .map_or(text::small(), |(step, _)| step)
 }
 
 impl RenderOnce for Piece {
@@ -114,40 +164,50 @@ impl RenderOnce for Piece {
                 )
                 .child(edge_layer(inner, pane_edge(&look)))
         };
-        let body = div().flex().flex_1().min_h_0().w_full().overflow_hidden();
+        let body = div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden();
         let body = match self.look {
-            PieceLook::Words(words) => body.child(
-                div()
-                    .min_w_0()
-                    .w_full()
-                    .step(if words.chars().count() <= FEW && !words.contains('\n') {
-                        text::title()
-                    } else {
-                        text::body()
-                    })
-                    .figures()
-                    .text_color(look.ink.primary)
-                    .lines(LINES)
-                    .child(words),
-            ),
-            PieceLook::Code(words) => body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .w_full()
-                    .step(text::small())
-                    .font_family(mono())
-                    .text_color(look.ink.primary)
-                    .children(code(&words).into_iter().map(|line| {
-                        div()
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .min_h(text::small().line)
-                            .child(line)
-                    })),
-            ),
+            PieceLook::Words(words) => {
+                let (step, lines) = fit(&words, cx);
+                body.child(
+                    div()
+                        .min_w_0()
+                        .w_full()
+                        .when(from_right(&words), |el| el.text_right())
+                        .step(step)
+                        .figures()
+                        .text_color(look.ink.primary)
+                        .lines(lines)
+                        .child(words),
+                )
+            }
+            PieceLook::Code(words) => {
+                let lines = code(&words);
+                let step = code_step(&lines);
+                body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .w_full()
+                        .step(step)
+                        .font_family(mono())
+                        .text_color(look.ink.primary)
+                        .children(lines.into_iter().map(|line| {
+                            div()
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .min_h(step.line)
+                                .child(line)
+                        })),
+                )
+            }
             PieceLook::Table(rows) => {
                 let many = rows.iter().map(Vec::len).max().unwrap_or(1).min(COLUMNS);
                 body.child(div().flex().flex_col().w_full().children(
@@ -181,7 +241,6 @@ impl RenderOnce for Piece {
                 ))
             }
             PieceLook::Colour(colour, written, other) => body
-                .items_center()
                 .gap(space::s16())
                 .child(
                     div()
@@ -225,7 +284,6 @@ impl RenderOnce for Piece {
                 name,
                 address,
             } => body
-                .items_center()
                 .gap(space::s16())
                 .child(match picture {
                     Some(picture) => framed(picture, Some(high * 1.6)).into_any_element(),
@@ -283,7 +341,6 @@ impl RenderOnce for Piece {
                     }),
             ),
             PieceLook::Secret(about, does) => body
-                .items_center()
                 .gap(space::s16())
                 .child(
                     div()

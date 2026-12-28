@@ -281,6 +281,8 @@ reading = { size = 15, line = 22, weight = 400 }
 title = { size = 15, line = 20, weight = 600 }
 # The heading of an answer or a workspace.
 heading = { size = 22, line = 28, weight = 600 }
+# One short line that a card is there for: something that was copied.
+large = { size = 26, line = 32, weight = 500 }
 # The few words that fill a room: the first start.
 display = { size = 38, line = 44, weight = 600 }
 # And the sentence under them.

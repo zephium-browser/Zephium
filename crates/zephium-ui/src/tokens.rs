@@ -611,6 +611,7 @@ numbers! {
         reading: Step,
         title: Step,
         heading: Step,
+        large: Step,
         display: Step,
         lead: Step,
         family: &'static str,
