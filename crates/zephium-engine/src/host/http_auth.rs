@@ -307,6 +307,15 @@ impl EngineHost {
         credentials: Option<HttpCredentials>,
     ) {
         if let Some(view) = self.views.get(&item) {
+            // A lost foreground cancels this exact challenge without recording
+            // a password attempt. Explicit cancellations always get through.
+            let credentials = credentials.filter(|_| {
+                self.permission_owner_is_focused(item)
+                    && view.event_permit.active_token().is_some()
+                    && view
+                        .navigation
+                        .can_answer_http_auth(&view.presentation_permit)
+            });
             view.http_auth.answer(request, credentials);
         }
     }

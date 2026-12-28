@@ -167,6 +167,17 @@ impl Shell {
         }
     }
 
+    /// The view is there. Words break a little differently at this nearness,
+    /// and what was to be seen whole may have come out higher.
+    pub(super) fn rest_arrived(&mut self, cx: &mut Context<Self>) {
+        let Some(rests) = self.rests else { return };
+        // Only ever further off, so that two heights cannot take turns.
+        let further = |to: Camera| to.zoom() < rests.to.zoom() - 0.001;
+        if self.stands(rests.at, cx).is_some_and(further) {
+            self.rest_again(false, cx);
+        }
+    }
+
     /// The sides or the window move the view, and not the person: where it was
     /// at rest it still is.
     pub(super) fn stay_at_rest(

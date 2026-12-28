@@ -163,9 +163,9 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_FAILED, COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP,
-    COREWEBVIEW2_PDF_TOOLBAR_ITEMS_PRINT, COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE,
-    COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE_AS, COREWEBVIEW2_PROCESS_FAILED_KIND,
-    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PDF_TOOLBAR_ITEMS, COREWEBVIEW2_PDF_TOOLBAR_ITEMS_PRINT,
+    COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE, COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE_AS,
+    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
@@ -419,6 +419,16 @@ fn configure_with_credential_denied(
     unsafe {
         settings.SetAreHostObjectsAllowed(false)?;
         settings.SetIsWebMessageEnabled(false)?;
+        // Require an explicit false from both getters before the first navigation.
+        let mut host_objects_allowed = windows_core::BOOL::from(true);
+        let mut web_messages_enabled = windows_core::BOOL::from(true);
+        settings.AreHostObjectsAllowed(&mut host_objects_allowed)?;
+        settings.IsWebMessageEnabled(&mut web_messages_enabled)?;
+        if host_objects_allowed.as_bool() || web_messages_enabled.as_bool() {
+            return Err(windows_core::Error::from_hresult(
+                windows::Win32::Foundation::E_ACCESSDENIED,
+            ));
+        }
         // Password/form UI and suggestions are profile-persistent native
         // surfaces. A caller preference is insufficient: require Settings4,
         // disable both independent controls, and verify the runtime applied
@@ -442,11 +452,17 @@ fn configure_with_credential_denied(
         // Native modal dialogs are likewise disabled until browser chrome has
         // an origin-labelled, rate-limited dialog broker.
         settings.SetAreDefaultScriptDialogsEnabled(false)?;
-        settings7.SetHiddenPdfToolbarItems(
-            COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE
-                | COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE_AS
-                | COREWEBVIEW2_PDF_TOOLBAR_ITEMS_PRINT,
-        )?;
+        let required = COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE
+            | COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE_AS
+            | COREWEBVIEW2_PDF_TOOLBAR_ITEMS_PRINT;
+        settings7.SetHiddenPdfToolbarItems(required)?;
+        let mut hidden = COREWEBVIEW2_PDF_TOOLBAR_ITEMS::default();
+        settings7.HiddenPdfToolbarItems(&mut hidden)?;
+        if !hidden.contains(required) {
+            return Err(windows_core::Error::from_hresult(
+                windows::Win32::Foundation::E_ACCESSDENIED,
+            ));
+        }
     }
 
     // Wry's navigation callback covers top-level navigations. WebView2 has a
@@ -2642,12 +2658,21 @@ pub fn set_media_suspended(view: &wry::WebView, suspended: bool) {
     }
 }
 
-/// Permission UI belongs to the actual foreground browser window, rather
-/// than whichever logical tab was last selected while another app is active.
+/// A minimized window can still have WS_VISIBLE during a focus change.
 pub(crate) fn permission_window_is_foreground(hwnd: isize) -> bool {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    hwnd != 0 && unsafe { GetForegroundWindow() == HWND(hwnd as *mut std::ffi::c_void) }
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
+
+    if hwnd == 0 {
+        return false;
+    }
+    let window = HWND(hwnd as *mut std::ffi::c_void);
+    // SAFETY: Win32 validates the borrowed handle. These queries never activate the window.
+    unsafe {
+        GetForegroundWindow() == window
+            && IsWindowVisible(window).as_bool()
+            && !IsIconic(window).as_bool()
+    }
 }
 
 /// WebView2's native audio bit cannot be overridden by page JavaScript. API

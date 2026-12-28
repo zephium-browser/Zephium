@@ -94,9 +94,10 @@ function answerSnapshot(find, listed, sized, thumb, siteMark) {
       const hour = noPrototype({ at: said[4], temperature: said[1] }, null);
       const rain = apply(test, /^(\d{1,3})\s*%\s+(.*)$/, [label(apply(item, wet, [hours.length]))]);
       if (rain && rain[2] === said[3]) hour.rain = rain[1];
-      const blow = apply(item, blown, [blows]);
+      let blow = apply(item, blown, [blows]);
+      while (blow && !visible(blow) && blows < 192) blow = apply(item, blown, [++blows]);
       const wind = apply(test, /^(\d{1,3}\s*(?:mph|km\/h|m\/s))\s.*?(\S+\s+\d{1,2}(?::\d\d)?(?:\s*[ap]m)?)$/i,
-        [label(select(blow, ".wob_t"))]);
+        [label(oneVisible(blow, ".wob_t"))]);
       if (wind && wind[2] === said[3]) {
         blows++;
         hour.wind = wind[1];
@@ -164,7 +165,7 @@ function answerSnapshot(find, listed, sized, thumb, siteMark) {
   if (visible(clock)) {
     const box = within(clock, ".vk_c,.kp-wholepage,.xpdopen,[data-attrid=local_time]");
     const heading = read(box, ".vk_gy.vk_sh,[data-attrid=location],[role=heading]");
-    const place = heading && apply(test, /^(?:Time in|Czas (?:lokalny )?(?:w|we)|Ortszeit in|Heure (?:locale )?[àa])\s+(.+)$/i, [heading]);
+    const place = heading && apply(test, /^(?:Time in|Hora (?:local )?en|Czas (?:lokalny )?(?:w|we)|Ortszeit in|Heure (?:locale )?[àa])\s+(.+)$/i, [heading]);
     if (place) add({
       kind: "time", clock: read(box, ".vk_bk.dDoNo,[data-attrid=time],time[role=timer],[role=timer]", 24),
       date: read(box, ".vk_gy.vk_sh + div,.vk_gy.vk_sh ~ .vk_gy,time"),

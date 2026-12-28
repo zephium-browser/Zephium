@@ -1434,7 +1434,8 @@ pub async fn run<H: Capture>(
             || (std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some()
                 && search == "http://127.0.0.1:8787")
     );
-    if scene!(agent, check.agent(port, today)).is_err() {
+    if let Err(why) = scene!(agent, check.agent(port, today)) {
+        println!("SEEN agent interrupted ({why:#})");
         record("agent interrupted", false);
     }
     if scene!(talk, check.talk(port)).is_err() {

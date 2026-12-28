@@ -646,6 +646,29 @@ impl EngineHost {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl EngineHost {
+    // A prompt can take focus from the page. Follow its current stage,
+    // since the construction parent may now belong to another window.
+    pub(super) fn permission_owner_is_focused(&self, item: ItemId) -> bool {
+        self.stages.iter().any(|(window, stage)| {
+            if !stage.contains_item(item) || !stage.has_view(item) || !stage.wants_visible(item) {
+                return false;
+            }
+            #[cfg(target_os = "macos")]
+            {
+                self.parent_for(*window).is_some()
+                    && crate::platform::imp::permission_owner_is_focused(stage)
+            }
+            #[cfg(target_os = "windows")]
+            {
+                self.parent_for(*window)
+                    .and_then(win32_parent)
+                    .is_some_and(|hwnd| {
+                        crate::platform::imp::permission_window_is_foreground(hwnd.0 as isize)
+                    })
+            }
+        })
+    }
+
     /// `None` for a window already released: a late layout for it must not
     /// build a stage in the main window instead.
     fn parent_for(&self, window: WindowId) -> Option<&ParentHandle> {
