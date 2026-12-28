@@ -660,6 +660,8 @@ impl Shell {
                 .id("name-here")
                 .role(Role::Button)
                 .aria_label("Name the workspace")
+                .tab_index(0)
+                .focus_visible(|el| el.shadow(look.focus_shadow()))
                 .max_w_full()
                 .one_line()
                 .cursor_text()

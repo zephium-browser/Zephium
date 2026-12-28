@@ -9,7 +9,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{list, ListAlignment, ListState, Pixels, RenderImage};
 use zephium_ui::material::{Lit as _, Reach, Relief};
 use zephium_ui::parts::answer::{self as look, Scale};
-use zephium_ui::parts::session::{Counts, DiffLine, DiffLines, Head};
+use zephium_ui::parts::session::{Counts, DiffKind, DiffLine, DiffLines, Head};
 use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Segment, Segmented, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{radius, size, space, text, Depth, Look};
@@ -49,6 +49,9 @@ pub(in crate::shell) struct Whole {
     read: HashMap<SharedString, Read>,
     /// How far the lines are moved to the left.
     across: f32,
+    /// The changes are one stop for the keys, and the arrows go row by row.
+    held: std::cell::OnceCell<gpui::FocusHandle>,
+    cursor: Option<usize>,
     /// The files whose lines are folded, or unfolded where they are long.
     turned: HashSet<SharedString>,
     /// The newest words are kept in view, as long as one reads at the foot.
@@ -67,6 +70,10 @@ pub(in crate::shell) struct Whole {
 const SOME: usize = 60;
 /// Longer files begin folded.
 const LONG: usize = 400;
+/// About as wide as one letter of a changed line.
+const LETTER: f32 = 7.3;
+/// So many rows a page of them is.
+const PAGE: isize = 20;
 
 impl Whole {
     pub fn new(card: CardId, stage: Stage) -> Self {
@@ -78,6 +85,8 @@ impl Whole {
             rows: Rc::default(),
             read: HashMap::new(),
             across: 0.,
+            held: std::cell::OnceCell::new(),
+            cursor: None,
             turned: HashSet::new(),
             follows: true,
             reach: None,
@@ -85,6 +94,43 @@ impl Whole {
             most: SOME,
             place: Rc::default(),
         }
+    }
+
+    /// The row the keys are at: where they were left, or the one at the top.
+    fn at(&self) -> usize {
+        let from = self
+            .cursor
+            .unwrap_or_else(|| self.show.logical_scroll_top().item_ix)
+            .min(self.rows.len().saturating_sub(1));
+        match self.rows.get(from) {
+            Some(Row::Foot) => from.saturating_sub(1),
+            _ => from,
+        }
+    }
+
+    /// So many rows on, past the room between files.
+    fn on(&self, by: isize) -> usize {
+        let mut at = self.at();
+        let mut left = by.unsigned_abs();
+        let mut next = at;
+        while left > 0 {
+            next = match next.checked_add_signed(by.signum()) {
+                Some(next) if next < self.rows.len() => next,
+                _ => break,
+            };
+            if !matches!(self.rows[next], Row::Foot) {
+                at = next;
+                left -= 1;
+            }
+        }
+        at
+    }
+
+    /// Moves the lines sideways, as far as the longest of them goes.
+    fn slide(&mut self, by: f32) {
+        let widest = self.read.values().map(|r| r.widest).max().unwrap_or(0);
+        let most = (widest as f32 * LETTER - 240.).max(0.);
+        self.across = (self.across + by).clamp(0., most);
     }
 
     pub fn unfold(&mut self, first: u64) {
@@ -532,13 +578,27 @@ impl SessionLayer {
             .map(|f| whole.read.get(&f.path).map(|r| r.lines.clone()))
             .collect();
         let shut: Vec<_> = files.iter().map(|f| whole.shut(f)).collect();
-        let widest = whole.read.values().map(|r| r.widest).max().unwrap_or(0);
+        let held = whole
+            .held
+            .get_or_init(|| cx.focus_handle().tab_index(0).tab_stop(true))
+            .clone();
+        let at = whole.at();
+        let group = held.clone();
         let across = px(whole.across);
         let look = *look;
-        let drawn = list(whole.show.clone(), move |n, _, _| {
+        let drawn = list(whole.show.clone(), move |n, window, _| {
             let Some(row) = rows.get(n) else {
                 return div().into_any_element();
             };
+            let here = n == at && held.is_focused(window);
+            // Seen only where the keys brought it there.
+            let ring = (here && window.last_input_was_keyboard()).then(|| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(look.focus)
+            });
             match row {
                 Row::Foot => div().h(space::s16()).into_any_element(),
                 Row::File(i) => {
@@ -548,6 +608,9 @@ impl SessionLayer {
                     let layer = layer.clone();
                     let path = file.path.clone();
                     file_head(*i, file, *shut, &look)
+                        .relative()
+                        .children(ring)
+                        .when(here, |el| el.aria_selected(true).aria_active_descendant())
                         .on_click(move |_, _, cx| {
                             let _ = layer.update(cx, |this, cx| this.fold(path.clone(), cx));
                         })
@@ -558,21 +621,27 @@ impl SessionLayer {
                     let path = files.get(*i).map(|f| f.path.clone()).unwrap_or_default();
                     let number = line.as_ref().and_then(|l| l.number);
                     let layer = layer.clone();
+                    let says = line.as_ref().map(spoken).unwrap_or_default();
                     let shown = DiffLines {
                         language: files.get(*i).map(File::language).unwrap_or_default(),
                         lines: line.into_iter().collect(),
                         across,
                         scale: Scale(1.),
                     };
+                    let row = div()
+                        .id(("session-line", n))
+                        .role(gpui::Role::ListBoxOption)
+                        .aria_label(says)
+                        .relative()
+                        .w_full()
+                        .child(shown)
+                        .children(ring)
+                        .when(here, |el| el.aria_selected(true).aria_active_descendant());
                     let Some(number) = number else {
-                        return div().w_full().child(shown).into_any_element();
+                        return row.into_any_element();
                     };
                     // A press on a line speaks of it in the field.
-                    div()
-                        .id(("session-line", n))
-                        .w_full()
-                        .hover(|el| el.bg(look.fill.quiet))
-                        .child(shown)
+                    row.hover(|el| el.bg(look.fill.quiet))
                         .on_click(move |_, _, cx| {
                             let at = format!("{path}:{number}");
                             let _ = layer.update(cx, |_, cx| cx.emit(SessionIntent::Point(at)));
@@ -584,20 +653,73 @@ impl SessionLayer {
         .size_full();
         div()
             .id("session-changes")
+            .role(gpui::Role::ListBox)
+            .aria_label("Changes, line by line")
+            .track_focus(&group)
+            .on_key_down(cx.listener(Self::changes_key))
             .size_full()
             .py(space::s6())
-            .on_scroll(cx.listener(move |this, e: &gpui::ScrollEvent, _, cx| {
-                // About as wide as one letter of these lines.
-                const LETTER: f32 = 7.3;
+            .on_scroll(cx.listener(|this, e: &gpui::ScrollEvent, _, cx| {
                 let by = f32::from(e.delta.pixel_delta(text::body().line).x);
                 if let Some(whole) = this.whole.as_mut().filter(|_| by != 0.) {
-                    let most = (widest as f32 * LETTER - 240.).max(0.);
-                    whole.across = (whole.across - by).clamp(0., most);
+                    whole.slide(-by);
                     cx.notify();
                 }
             }))
             .child(drawn)
             .into_any_element()
+    }
+
+    fn changes_key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.modifiers.modified() {
+            return;
+        }
+        let Some(whole) = &mut self.whole else { return };
+        let to = match e.keystroke.key.as_str() {
+            "up" => whole.on(-1),
+            "down" => whole.on(1),
+            "pageup" => whole.on(-PAGE),
+            "pagedown" => whole.on(PAGE),
+            "home" => 0,
+            "end" => whole.rows.len().saturating_sub(2),
+            key @ ("left" | "right") => {
+                whole.slide(LETTER * if key == "left" { -8. } else { 8. });
+                whole.at()
+            }
+            "enter" | "space" => {
+                let at = whole.at();
+                let row = whole.rows.get(at).cloned();
+                whole.cursor = Some(at);
+                let files = self.works.iter().find(|w| w.card == whole.card);
+                let files = files.map(Work::files).unwrap_or_default();
+                match row {
+                    Some(Row::File(i)) => {
+                        if let Some(file) = files.get(i) {
+                            self.fold(file.path.clone(), cx);
+                        }
+                    }
+                    Some(Row::Line(i, j)) => {
+                        let line = files.get(i).and_then(|file| {
+                            let number = whole.read.get(&file.path)?.lines.get(j)?.number?;
+                            Some(format!("{}:{number}", file.path))
+                        });
+                        if let Some(line) = line {
+                            cx.emit(SessionIntent::Point(line));
+                        }
+                    }
+                    _ => {}
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+            _ => return,
+        };
+        whole.cursor = Some(to);
+        whole.show.scroll_to_reveal_item(to);
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
     }
 
     fn fold(&mut self, path: SharedString, cx: &mut Context<Self>) {
@@ -612,6 +734,22 @@ impl SessionLayer {
     }
 }
 
+/// A changed line, as it is said.
+fn spoken(line: &DiffLine) -> String {
+    let what = match line.kind {
+        DiffKind::Added => "Added, ",
+        DiffKind::Removed => "Removed, ",
+        _ => "",
+    };
+    // A line of thousands of letters is not read out to its end.
+    let words: String = line.words.trim().chars().take(400).collect();
+    let words = if words.is_empty() { "blank" } else { &words };
+    match line.number {
+        Some(number) => format!("{what}line {number}: {words}"),
+        None => format!("{what}{words}"),
+    }
+}
+
 fn file_head(i: usize, file: &File, shut: bool, look: &Look) -> gpui::Stateful<gpui::Div> {
     let name = file.name();
     let counts: Counts = file.counts;
@@ -620,7 +758,6 @@ fn file_head(i: usize, file: &File, shut: bool, look: &Look) -> gpui::Stateful<g
         .role(gpui::Role::Button)
         .aria_label(name.clone())
         .aria_expanded(!shut)
-        .tab_index(0)
         .cursor_pointer()
         .flex()
         .items_center()

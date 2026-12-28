@@ -261,11 +261,15 @@ impl CardPages {
                 {
                     self.engine.cancel_discard(p.item, probe);
                 }
+                // A page that waited for this to end may rest now.
+                crate::moments::look_again(Duration::from_secs(5));
                 self.sleep_hidden();
                 return None;
             }
             AudioChanged { audible, .. } => {
                 p.audible = *audible;
+                // A page that waited for this to end may rest now.
+                crate::moments::look_again(Duration::from_secs(5));
                 self.sleep_hidden();
                 return None;
             }

@@ -690,10 +690,16 @@ impl Render for Shell {
                         && (!this.field.focused(window, cx)
                             && (this.flow_key(key, cx)
                                 || key == "enter" && this.accept_question(cx))
-                            || this.type_on_canvas(&e.keystroke, window, cx))
+                            || this.canvas_key(&e.keystroke, window, cx))
                 {
                     cx.stop_propagation();
                 }
+            }))
+            .capture_key_down(cx.listener(|this, _: &gpui::KeyDownEvent, _, _| {
+                this.typing.taken = true;
+            }))
+            .capture_key_up(cx.listener(|this, _: &gpui::KeyUpEvent, _, _| {
+                this.typing.taken = false;
             }))
             .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, window, cx| {
                 this.voice_modifiers(e.modifiers, cx);
@@ -709,7 +715,10 @@ impl Render for Shell {
             )
             .absolute(),
         );
-        shell.children(parts)
+        shell
+            .children(parts)
+            .child(self.catches_typing(cx))
+            .child(self.heard.announcer.region())
     }
 }
 

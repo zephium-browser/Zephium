@@ -1,4 +1,5 @@
-//! A local page holds an open file, never a directory or a path supplied by content.
+//! A local page shows one file the person chose, never a directory or a path
+//! supplied by content.
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},

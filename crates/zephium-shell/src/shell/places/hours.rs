@@ -27,6 +27,8 @@ pub(super) struct Hours {
     week: bool,
     selected: Option<u32>,
     pinned: Option<u32>,
+    /// The bars are one stop for the keys, and the arrows go bar by bar.
+    bars: std::cell::OnceCell<gpui::FocusHandle>,
     detail: Option<Overview>,
     /// Where the time went is shown, in place of the hours.
     report: bool,

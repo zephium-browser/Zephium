@@ -265,7 +265,7 @@ impl Shell {
 
     /// Everything that waits, the most pressing first: steps that would
     /// change something, pages, agents elsewhere, files, things to remember.
-    pub(super) fn needs(&self) -> Vec<Need> {
+    pub(in crate::shell) fn needs(&self) -> Vec<Need> {
         let mut needs = Vec::new();
         if let Some(stop) = &self.flow.stop {
             let manual = self.connected.workflow.manual;

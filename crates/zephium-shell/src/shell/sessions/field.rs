@@ -205,35 +205,36 @@ impl Shell {
         field.is_some_and(|f| f.input.focus_handle(cx).contains_focused(window, cx))
     }
 
-    /// Keys pressed on the canvas while one is chosen: a number answers what
-    /// it asks, everything else is said to it.
-    pub(in crate::shell) fn session_key(
-        &mut self,
-        text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    /// A number pressed on the canvas answers what the chosen one asks.
+    pub(in crate::shell) fn session_answers(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         let Some(card) = self.working.chosen else {
             return false;
         };
-        let layer = self.session_layer.read(cx);
-        if layer.work(card).is_none() {
-            return false;
-        }
         let digit = text.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
-        if let Some(at) = digit.and_then(|n| layer.answered_by(card, n, cx)) {
-            self.answer_session(card, at, cx);
-            return true;
-        }
-        self.session_input(window, cx);
-        if let Some(field) = &self.working.field {
-            field.input.update(cx, |s, cx| {
-                s.focus(window, cx);
-                s.insert(text.to_owned(), window, cx);
-            });
-        }
-        cx.notify();
+        let layer = self.session_layer.read(cx);
+        let Some(at) = digit
+            .filter(|_| layer.work(card).is_some())
+            .and_then(|n| layer.answered_by(card, n, cx))
+        else {
+            return false;
+        };
+        self.answer_session(card, at, cx);
         true
+    }
+
+    /// The line everything else written on the canvas is said to it in.
+    pub(in crate::shell) fn session_writing(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Entity<gpui_component::input::TextareaState>> {
+        let card = self.working.chosen?;
+        self.session_layer.read(cx).work(card)?;
+        self.session_input(window, cx);
+        let input = self.working.field.as_ref()?.input.clone();
+        input.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+        Some(input)
     }
 
     /// Keys in the empty field that mean something else than a letter: the

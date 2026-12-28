@@ -925,8 +925,6 @@ struct Routes {
     private_stop: Arc<dyn Fn() + Send + Sync>,
     profiles: std::sync::Mutex<std::collections::HashMap<ProfileId, ProfileRoute>>,
     active: std::sync::Mutex<Option<ProfileId>>,
-    /// What waits in each open profile for the computer to wake.
-    resumes: std::sync::Mutex<Vec<Weak<tokio::sync::Notify>>>,
 }
 pub struct CardHost {
     #[cfg(windows)]
@@ -1038,7 +1036,6 @@ impl CardHost {
             private_stop,
             profiles: Default::default(),
             active: Default::default(),
-            resumes: Default::default(),
         });
         let reads = routes.clone();
         let mut engine = zephium_engine::install_prepared(
@@ -1336,20 +1333,20 @@ impl CardHost {
         });
         let updates = (!profile.private && !profile.dir.temporary)
             .then(|| crate::extensions::keep_current(&profile.dir.path, id, &profile.extensions));
-        let resume = Arc::new(tokio::sync::Notify::new());
-        if let Ok(mut resumes) = routes.resumes.lock() {
-            resumes.retain(|r| r.strong_count() > 0);
-            resumes.push(Arc::downgrade(&resume));
-        }
+        let mut settings = profile.settings.feed();
+        tokio::spawn(async move {
+            while settings.changed().await.is_ok() {
+                crate::moments::look_again(Duration::ZERO);
+            }
+        });
         let watches = crate::watching::start(
             &profile,
             &template,
             search.clone().anonymous(public),
             public,
-            resume,
             profile.jobs.stopping.subscribe(),
         );
-        let pressure = primary.then(|| tokio::spawn(pressure::monitor(tx.clone(), routes.clone())));
+        let pressure = primary.then(|| tokio::spawn(pressure::monitor(tx.clone())));
         let mut shutdown = profile.jobs.stopping.subscribe();
         let startup = tokio::spawn({
             let admitted = admission.clone();

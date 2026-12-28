@@ -478,10 +478,15 @@ and an explicit risk decision are separate Windows stable-release gates. Zephium
 not claim that the current source tree denies this path.
 
 **Local PDF pages.** A profile stores a local reference separately from the page
-address. A fresh ephemeral view reads an already open file through a per-view
-scheme handler on macOS or a controller-specific resource response on Windows.
+address. A fresh ephemeral view shows one file the person chose. On macOS WebKit
+reads it itself, with read access to that file alone, and does not hold a large
+one whole in memory; its `file:` address is accepted only by the view showing
+it. On Windows a controller-specific resource response streams the open file.
 A URL alone grants no file access. Neither adapter mounts a directory. Both
-disable page JavaScript. This setting gives no assurance about actions internal
+disable page JavaScript. The browser process has no sandbox and takes no
+document apart: only the page's process and the system's thumbnail service do.
+On macOS a file is called damaged when the viewer stays one flat colour and
+that service has no picture of it; on Windows the viewer says so itself. This setting gives no assurance about actions internal
 to the native PDF viewer. Links reported as user clicks can open ordinary web
 pages. Native PDF scripts, attachments, form submission and launch actions need
 packaged tests on both platforms. A local copy contains the original file.

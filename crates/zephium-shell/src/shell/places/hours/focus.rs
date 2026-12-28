@@ -140,12 +140,18 @@ impl Shell {
             s.fold_month();
             cx.notify();
         });
-        let spoken = format!("{name}, {about}");
+        let spoken = if about.is_empty() {
+            name.to_string()
+        } else {
+            format!("{name}, {about}")
+        };
         div()
             .id("focus-line")
             .role(gpui::Role::Button)
             .aria_label(spoken)
             .aria_expanded(open)
+            .tab_index(0)
+            .focus_visible(|el| el.shadow(look.focus_shadow()))
             .flex()
             .flex_none()
             .items_center()
@@ -352,6 +358,8 @@ impl Shell {
                     .id("focus-on-what")
                     .role(gpui::Role::Button)
                     .aria_label("What to focus on")
+                    .tab_index(0)
+                    .focus_visible(|el| el.shadow(look.focus_shadow()))
                     .flex()
                     .items_center()
                     .gap(space::s4())

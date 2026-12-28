@@ -1,5 +1,6 @@
 mod projection;
 use super::*;
+use crate::moments;
 pub(super) use projection::rows;
 use zephium_core::product as p;
 
@@ -968,8 +969,8 @@ impl Worker {
             }
         }
         let _connected = Connected(queue.clone());
-        let mut midnight = tokio::time::interval(Duration::from_secs(60));
-        midnight.tick().await;
+        let mut midnight = moments::midnight_ms();
+        let mut clock = moments::clock();
         let mut windows = queue.windows.subscribe();
         let mut runs = book.views.subscribe();
         runs.mark_changed();
@@ -1110,7 +1111,13 @@ impl Worker {
                     // Missed ones are read again with the next change.
                     let _ = self.suggest(&mut state).await;
                 }
-                _ = midnight.tick() => {
+                _ = async {
+                    tokio::select! {
+                        _ = moments::until(midnight) => {}
+                        _ = clock.changed() => {}
+                    }
+                } => {
+                    midnight = moments::now_ms() + 60_000;
                     let scope = Scope {
                         space: self.sidebar,
                         workspace: None,
@@ -1123,6 +1130,7 @@ impl Worker {
                     else {
                         continue;
                     };
+                    midnight = moments::midnight_ms();
                     if state.places.active.first().map(|w| w.id) == today.workspace {
                         continue;
                     }

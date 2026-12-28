@@ -1,39 +1,79 @@
-//! An individual viewer request. The synthetic origin is fresh for every
-//! native generation. Neither its name nor a navigation can open a file.
-use std::{fs::File, sync::Arc};
+//! An individual viewer request. A navigation can't open a file: the only one
+//! a view may show is the one the person chose, under its own exact address.
+use std::{fs::File, path::Path, sync::Arc};
 use zephium_core::{geometry::Rect, ids::ItemId, ports::engine::Partition};
 
 #[derive(Clone)]
 pub struct Document {
     pub(crate) url: String,
+    #[cfg(windows)]
     pub(crate) file: Arc<File>,
+    #[cfg(windows)]
     pub(crate) len: u64,
+    #[cfg(target_os = "macos")]
+    _shown: Arc<Shown>,
 }
 
 impl Document {
-    pub fn new(file: Arc<File>, len: u64) -> Self {
-        let name = ItemId::generate().to_string().to_ascii_lowercase();
+    /// Windows answers a synthetic address from the open `file`. WebKit reads
+    /// `path` itself, so that a large file is mapped and not held in memory.
+    pub fn new(file: Arc<File>, len: u64, path: &Path) -> Self {
         #[cfg(target_os = "macos")]
-        let url = format!("zephium-pdf://{name}/document.pdf");
+        {
+            let _ = (file, len);
+            let url = crate::platform::imp::document::address(path);
+            let _shown = Arc::new(Shown::new(url.clone()));
+            Self { url, _shown }
+        }
         #[cfg(windows)]
-        let url = format!("https://{name}.invalid/document.pdf");
-        Self { url, file, len }
+        {
+            let _ = path;
+            let name = ItemId::generate().to_string().to_ascii_lowercase();
+            let url = format!("https://{name}.invalid/document.pdf");
+            Self { url, file, len }
+        }
     }
     pub fn url(&self) -> &str {
         &self.url
     }
 }
 
+/// The addresses of the files live viewers show.
+#[cfg(target_os = "macos")]
+static SHOWN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(target_os = "macos")]
+struct Shown(String);
+
+#[cfg(target_os = "macos")]
+impl Shown {
+    fn new(url: String) -> Self {
+        shown().push(url.clone());
+        Self(url)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Shown {
+    fn drop(&mut self) {
+        let mut all = shown();
+        if let Some(at) = all.iter().position(|url| *url == self.0) {
+            all.swap_remove(at);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn shown() -> std::sync::MutexGuard<'static, Vec<String>> {
+    SHOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub(crate) fn observed(target: &str) -> bool {
     #[cfg(target_os = "macos")]
-    if let Some(name) = target
-        .strip_prefix("zephium-pdf://")
-        .and_then(|s| s.strip_suffix("/document.pdf"))
-    {
-        return name.len() == 26
-            && name
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    if target.starts_with("file:") {
+        return shown().iter().any(|url| url == target);
     }
     zephium_core::navigation::is_browser_target_str(target)
 }

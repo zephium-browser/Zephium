@@ -512,6 +512,12 @@ impl CardPages {
         }
         page.tools.ask(&self.engine, ask)
     }
+
+    pub fn restore_zoom(&mut self, card: CardId, percent: u16) {
+        if let Some(page) = self.live.get_mut(&card) {
+            page.tools.restore_zoom(&self.engine, percent);
+        }
+    }
     pub fn may_notify(&self, origin: &PageOrigin) -> bool {
         !(cfg!(windows) && self.private)
             && self.permissions.borrow().as_ref().is_some_and(|catalog| {
@@ -624,6 +630,7 @@ impl CardPages {
         page.own = own;
         page.starting = starting;
         self.live.insert(card, page);
+        self.look_when_due();
     }
     pub fn adopt(
         &mut self,
@@ -753,6 +760,7 @@ impl CardPages {
             } else if p.prompt.is_some() {
                 self.publish_prompts();
             }
+            self.look_when_due();
             self.sleep_hidden();
         }
     }
@@ -884,6 +892,7 @@ impl CardPages {
         self.visible.revoke(item);
         self.publish_prompts();
         to.release_resting(card);
+        to.look_when_due();
         true
     }
     pub fn close(&mut self, card: CardId) {

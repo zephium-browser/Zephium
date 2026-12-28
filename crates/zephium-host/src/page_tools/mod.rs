@@ -78,6 +78,9 @@ pub struct PageState {
     zoom_request: Option<(ZoomRequestId, bool)>,
     /// What the person asked for and the page doesn't show yet.
     zoom_wanted: Option<u16>,
+    /// The page goes back to the size it was left at. What a site or the
+    /// setting asks for waits for its next change.
+    restored: bool,
 }
 impl PageState {
     /// Where the next step starts. Presses come faster than the page answers.
@@ -546,6 +549,14 @@ impl Tools {
             }
         }));
     }
+    /// Puts the page back at the size it was left at. Nothing is saved.
+    pub(crate) fn restore_zoom(&mut self, engine: &WebviewEngine, percent: u16) {
+        let request = ZoomRequestId(serial());
+        if engine.zoom(self.item, zoom::scale(percent), request) == NativeDispatch::Scheduled {
+            update(&self.tx, |s| restoring(s, request, percent));
+        }
+    }
+
     pub(crate) fn ask(&mut self, engine: &Arc<WebviewEngine>, ask: PageAsk) -> Result<()> {
         if self.epoch == 0 {
             return Err(STALE);
@@ -814,12 +825,14 @@ fn follow_zoom(
     last: &mut Option<u16>,
     percent: u16,
 ) -> Option<ZoomRequestId> {
+    let first = last.is_none();
     if last.replace(percent) == Some(percent) {
         return None;
     }
     let request = ZoomRequestId(serial());
     tx.send_if_modified(|state| {
         if state.epoch != epoch
+            || (first && state.restored)
             || state.zoom_request.is_some_and(|(_, manual)| manual)
             || (state.zoom_request.is_none() && state.zoom == Some(percent))
         {
@@ -831,6 +844,12 @@ fn follow_zoom(
         true
     })
     .then_some(request)
+}
+
+fn restoring(state: &mut PageState, request: ZoomRequestId, percent: u16) {
+    state.zoom_request = Some((request, false));
+    state.zoom_wanted = Some(percent);
+    state.restored = true;
 }
 
 fn finish_zoom(tx: &Sender, request: ZoomRequestId, scale: f64, succeeded: bool) -> Option<u16> {
@@ -961,4 +980,21 @@ fn quick_zoom_steps_go_on_from_what_was_asked() {
     // The page holds less than was asked for: the next step starts there.
     finish_zoom(&tx, request, 1.25, false);
     assert_eq!(tx.borrow().zoom_from(110), 125);
+}
+
+#[test]
+fn a_restored_zoom_is_told_and_neither_saved_nor_undone() {
+    let (tx, _) = watch::channel(Arc::new(PageState {
+        epoch: 8,
+        ..Default::default()
+    }));
+    let request = ZoomRequestId(serial());
+    update(&tx, |s| restoring(s, request, 150));
+    let mut last = None;
+    // Before it settles and after it, what the setting already asks for waits.
+    assert_eq!(follow_zoom(&tx, 8, &mut last, 100), None);
+    assert_eq!(finish_zoom(&tx, request, 1.5, true), None);
+    assert_eq!(tx.borrow().zoom, Some(150));
+    assert_eq!(follow_zoom(&tx, 8, &mut None, 100), None);
+    assert!(follow_zoom(&tx, 8, &mut last, 125).is_some());
 }

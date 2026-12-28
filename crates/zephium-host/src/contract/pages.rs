@@ -2,6 +2,8 @@
 mod events;
 mod extensions;
 mod position;
+#[cfg(target_os = "macos")]
+mod unopenable;
 use super::{Ask, CanvasView, Intent, Queue, Window};
 use crate::cards::{CardPages, Search};
 use std::collections::{HashMap, HashSet};
@@ -104,6 +106,11 @@ pub enum PageEvent {
     /// The video's own window was asked to go back to its page.
     MediaReturn {
         id: CardId,
+    },
+    /// A document the viewer shows nothing of.
+    Unopenable {
+        id: CardId,
+        navigation: NavigationPresentationId,
     },
     /// The site's icon, decoded.
     Icon {
@@ -255,6 +262,9 @@ struct Playback {
 
 pub struct Page {
     document: Option<crate::documents::Opened>,
+    /// The look for a document that shows nothing, while one goes on.
+    #[cfg(target_os = "macos")]
+    look: Option<unopenable::Look>,
     playback: Playback,
     /// Where its icon may be, best first, while none has been drawn.
     named_icons: Vec<String>,
@@ -802,11 +812,7 @@ impl MainThread {
             if let Some((expected, position)) = p.restore.take()
                 && expected == url
             {
-                let _ = self.engine.zoom(
-                    p.item,
-                    zephium_core::zoom::scale(position.zoom_percent),
-                    zephium_core::ports::engine::ZoomRequestId(navigation.into_raw()),
-                );
+                self.core.restore_zoom(page, position.zoom_percent);
                 if position.scroll > 0 {
                     self.engine.restore_map_scroll(
                         p.item,
@@ -816,7 +822,26 @@ impl MainThread {
                     );
                 }
             }
+            #[cfg(target_os = "macos")]
+            self.look_for_nothing(page);
         }
+    }
+
+    /// Says of a document on screen that it can't be opened. True if it was
+    /// still the one looked at.
+    pub fn unopenable(&mut self, id: CardId, navigation: NavigationPresentationId) -> bool {
+        let Some(page) = self
+            .pages
+            .get_mut(&id)
+            .filter(|p| p.document.is_some() && p.presented == Some(navigation) && !p.state.failed)
+        else {
+            return false;
+        };
+        let state = Arc::make_mut(&mut page.state);
+        state.failed = true;
+        state.document_error = Some(crate::documents::Problem::Invalid);
+        self.publish();
+        true
     }
 
     pub fn seal_pages(&mut self) {
@@ -987,7 +1012,7 @@ impl MainThread {
         };
         let native = document
             .as_ref()
-            .map(|f| zephium_engine::Document::new(f.file.clone(), f.len));
+            .map(|f| zephium_engine::Document::new(f.file.clone(), f.len, &f.path));
         let native_url = native.as_ref().map(|d| d.url().to_owned());
         let Some(item) = self.core.open_with_document(id, url, viewport, native) else {
             return false;
@@ -1007,6 +1032,8 @@ impl MainThread {
                 document,
                 playback: Default::default(),
                 named_icons: vec![],
+                #[cfg(target_os = "macos")]
+                look: None,
                 app,
                 item,
                 stage,
@@ -1072,6 +1099,8 @@ impl MainThread {
                 document: None,
                 playback: Default::default(),
                 named_icons: vec![],
+                #[cfg(target_os = "macos")]
+                look: None,
                 app: None,
                 item,
                 stage,
@@ -1889,6 +1918,8 @@ fn moving_a_live_document_keeps_its_item_and_navigation_but_retires_its_stage() 
             document: None,
             playback: Default::default(),
             named_icons: vec![],
+            #[cfg(target_os = "macos")]
+            look: None,
             app: None,
             scope,
             item,

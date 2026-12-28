@@ -24,6 +24,7 @@ mod extension_pages;
 mod field;
 pub mod flow;
 mod head;
+mod heard;
 mod hiding;
 pub(crate) mod icons;
 pub mod island;
@@ -54,6 +55,7 @@ mod switcher;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod typing;
 mod view;
 mod watch;
 
@@ -494,6 +496,8 @@ pub struct Shell {
     downloads: Vec<downloads::Downloading>,
     downloads_place: downloads::DownloadsPlace,
     notices: notices::Notices,
+    heard: heard::Heard,
+    typing: typing::Typing,
     flow_layer: Entity<flow::FlowLayer>,
     answer_layer: Entity<answer::AnswerLayer>,
     session_layer: Entity<sessions::SessionLayer>,
@@ -579,6 +583,7 @@ impl Shell {
                 #[cfg(windows)]
                 if active {
                     zephium_ui::theme::set_platform(crate::system::read(), cx);
+                    this.wear_theme(cx);
                 }
                 if !active {
                     this.voice_blur(cx);
@@ -816,6 +821,7 @@ impl Shell {
             },
         ));
         let empty = store.state.canvas.cards.is_empty();
+        let typing = typing::Typing::new(canvas.read(cx).focus_handle(cx));
         let mut shell = Self {
             hiding: None,
             services: Default::default(),
@@ -891,6 +897,8 @@ impl Shell {
             downloads: Vec::new(),
             downloads_place: Default::default(),
             notices: Default::default(),
+            heard: Default::default(),
+            typing,
             flow_layer,
             answer_layer,
             session_layer,
@@ -2005,6 +2013,16 @@ impl Shell {
                     .is_some_and(|main| main.borrow_mut().resolved(id, serial, result))
                 {
                     pages.cancel_requests(&[id]);
+                    cx.notify();
+                }
+            }
+            PageEvent::Unopenable { id, navigation } => {
+                let pages = self.pages.borrow();
+                if pages
+                    .main
+                    .as_ref()
+                    .is_some_and(|main| main.borrow_mut().unopenable(id, navigation))
+                {
                     cx.notify();
                 }
             }

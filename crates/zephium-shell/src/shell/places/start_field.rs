@@ -100,7 +100,11 @@ impl Shell {
         }
     }
 
-    fn open_trial(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    pub(in crate::shell) fn open_trial(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
         let reduce = self.reduce();
         let input = self.trial_input(window, cx);
         if let Some(start) = &mut self.everyday.start {
@@ -146,35 +150,12 @@ impl Shell {
         }
     }
 
-    /// Letters go to the field wherever one is in the last step.
-    pub(super) fn trial_key(
-        &mut self,
-        e: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let here = self
-            .places
-            .hands
-            .middle
-            .focus
-            .as_ref()
-            .is_some_and(|focus| focus.is_focused(window));
-        if !here || !self.at_the_field() || e.keystroke.modifiers.modified() {
-            return;
+    /// Letters go to the field wherever one is in the last step: the system's
+    /// text input brings them there.
+    pub(super) fn trial_key(&mut self, e: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
+        if !(e.keystroke.modifiers.platform || e.keystroke.modifiers.control) {
+            self.typing.taken = false;
         }
-        let Some(typed) = e.keystroke.key_char.clone() else {
-            return;
-        };
-        if typed.trim().is_empty() || typed.chars().any(char::is_control) {
-            return;
-        }
-        let input = self.open_trial(window, cx);
-        input.update(cx, |input, cx| {
-            let words = format!("{}{typed}", input.value());
-            input.set_value(words, window, cx);
-        });
-        cx.stop_propagation();
     }
 
     pub(super) fn try_step(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -312,7 +293,7 @@ impl Shell {
         )
     }
 
-    fn at_the_field(&self) -> bool {
+    pub(in crate::shell) fn at_the_field(&self) -> bool {
         let start = self.everyday.start.as_ref();
         start.is_some_and(|s| s.step() == Step::Try)
     }

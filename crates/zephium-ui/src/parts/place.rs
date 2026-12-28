@@ -562,6 +562,10 @@ impl RenderOnce for PlaceRow {
             .role(Role::ListItem)
             .aria_label(self.spoken.unwrap_or(self.name))
             .aria_selected(self.cursor)
+            // The list has the keyboard; a screen reader follows the cursor.
+            .when(self.ring && !touch.holds(window), |el| {
+                el.aria_active_descendant()
+            })
             .relative()
             .flex()
             .flex_none()

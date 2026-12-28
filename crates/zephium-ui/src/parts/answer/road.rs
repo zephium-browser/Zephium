@@ -8,7 +8,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, img, AnyElement, App, Div, Hsla, ImageSource, InteractiveElement as _, IntoElement,
     MouseButton, ObjectFit, ParentElement, Pixels, Point, RenderImage, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _, Window,
+    SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _, Toggled, Window,
 };
 
 use super::{lifted, rule, words, Handler, Scale};
@@ -81,6 +81,13 @@ impl Leg {
             Some(tick) => ring
                 .role(Role::CheckBox)
                 .aria_label(self.title.clone())
+                .aria_toggled(if closed {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+                .tab_index(0)
+                .focus_visible(|el| el.shadow(look.focus_shadow()))
                 .cursor_pointer()
                 .hover(|el| el.bg(look.fill.quiet_hover))
                 .on_click(move |_, window, cx| {
@@ -104,6 +111,9 @@ impl Leg {
             Some(open) => said
                 .role(Role::Button)
                 .aria_label(self.title)
+                .tab_index(0)
+                .rounded(s.of(radius::groove()))
+                .focus_visible(|el| el.shadow(look.focus_shadow()))
                 .cursor_pointer()
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();

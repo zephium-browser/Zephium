@@ -124,8 +124,22 @@ pub struct Face {
     pub body: Option<face::NotePreview>,
 }
 
+/// What a screen reader is told a card is: its name, then what kind it is,
+/// which sight gets from how the card looks.
+pub(crate) fn spoken(title: &str, kind: &str) -> SharedString {
+    let title = title.trim();
+    if title.is_empty() {
+        let mut letters = kind.chars();
+        let first = letters.next().into_iter().flat_map(char::to_uppercase);
+        return first.chain(letters).collect::<String>().into();
+    }
+    format!("{title}, {kind}").into()
+}
+
 pub struct Board {
     pub faces: HashMap<CardId, Face>,
+    /// Cards drawn by their own layer and not by a face, as they are spoken.
+    pub spoken: HashMap<CardId, SharedString>,
     pub watches: HashMap<CardId, gpui::SharedString>,
     /// What a coding agent put here, by the mark of its maker.
     pub makers: HashMap<CardId, zephium_ui::maker::Maker>,
@@ -238,6 +252,7 @@ impl Board {
     pub fn new(look: Look, shell: gpui::WeakEntity<super::Shell>) -> Self {
         Self {
             faces: HashMap::new(),
+            spoken: HashMap::new(),
             media: Media::default(),
             look,
             doc_width: 1000.,
@@ -342,12 +357,20 @@ fn bounds(r: Rect) -> Bounds<Pixels> {
 impl Cards for Painter {
     fn label(&self, id: Id) -> SharedString {
         let id = CardId::from(id);
-        self.board
-            .borrow()
-            .faces
-            .get(&id)
-            .map(|f| f.title.clone())
-            .unwrap_or_default()
+        let board = self.board.borrow();
+        let Some(face) = board.faces.get(&id) else {
+            return board.spoken.get(&id).cloned().unwrap_or_default();
+        };
+        let kind = match &face.kind {
+            _ if face.pdf => "PDF",
+            Kind::Page => "page",
+            Kind::Note => "note",
+            Kind::Task(..) => "task",
+            Kind::Image => "picture",
+            Kind::File { .. } => "file",
+            Kind::Calendar => return "Calendar".into(),
+        };
+        spoken(&face.title, kind)
     }
 
     fn full(&mut self, id: Id, _: &mut Window, _: &mut App) -> Option<AnyView> {

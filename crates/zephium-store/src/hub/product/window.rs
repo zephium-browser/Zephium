@@ -760,7 +760,9 @@ impl Edit<'_> {
                 Ok(())
             }
             CanvasEdit::BrowseChild { parent, url, title } => {
-                found(db.prepare_cached("SELECT 1 FROM cards c JOIN pages p ON p.id=c.kind ->> '$.Page' WHERE c.id=?1 AND p.anonymous=0")?.exists([parent.to_string()])?)?;
+                // A document is never visited, so it stays anonymous; the engine
+                // reports only a person's click on one of its web links.
+                found(db.prepare_cached("SELECT 1 FROM cards c JOIN pages p ON p.id=c.kind ->> '$.Page' WHERE c.id=?1 AND (p.anonymous=0 OR p.local_pdf IS NOT NULL)")?.exists([parent.to_string()])?)?;
                 self.open(Open::Page { url, title }, Origin::Card(parent))?;
                 let Some(Change::Card(_, id)) = self.changes.first() else {
                     return Err(DbError::InvalidQuery);

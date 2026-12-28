@@ -12,7 +12,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, StyledText, UnderlineStyle, Window,
 };
 
-use super::{reads, ringed, site_mark, words, Cite, Hears, Scale, Trace};
+use super::{reads, ringed, site_mark, source_name, words, Cite, Hears, Scale, Trace};
 use crate::look::text::mono;
 use crate::parts::Typed as _;
 use crate::tokens::{line, radius, space, text, ActiveLook, Step};
@@ -48,6 +48,8 @@ pub struct Cited {
     pub source: Cite,
     pub site: SharedString,
     pub title: SharedString,
+    /// What sets its page apart from another of the same site, else empty.
+    pub page: SharedString,
     pub icon: Option<Arc<RenderImage>>,
     /// Its own words for it, where they are known.
     pub says: Option<SharedString>,
@@ -299,7 +301,7 @@ impl RenderOnce for Prose {
                 .hover(|el| el.opacity(1.).bg(look.fill.quiet_on))
                 .tooltip(move |_, cx| crate::parts::Tooltip::new(tip.clone()).wrapped().view(cx))
                 .child(site_mark(cited.icon, &cited.site, side, &look, Scale(1.)));
-            let name = format!("Source: {}", cited.site).into();
+            let name = source_name(&cited.site, &cited.page);
             let el = self
                 .trace
                 .wire(el, Some(cited.source), name, radius::mark(), &look);
@@ -380,6 +382,7 @@ mod tests {
             Run::Mark(Cited {
                 source: n,
                 site: "a".into(),
+                page: "".into(),
                 title: "".into(),
                 icon: None,
                 says: None,

@@ -440,6 +440,12 @@ impl<H: Capture> Check<'_, H> {
                 painted: Cell::new(false),
             })
             .collect();
+        // What the live page's readback holds: the check's own page is green,
+        // the top of its own document a dark slate.
+        let colour: [u8; 3] = match live {
+            Some(id) if self.update(|s, _, _| s.local_pdf(id))? => [26, 54, 61],
+            _ => [23, 76, 66],
+        };
         // Native surfaces do not appear in the renderer's readback. Paint
         // their current previews in the same slots for just this draw.
         let host = self.host()?;
@@ -499,9 +505,7 @@ impl<H: Capture> Check<'_, H> {
                 ensure!(
                     frame
                         .pixels()
-                        .filter(|p| p[0].abs_diff(23) < 12
-                            && p[1].abs_diff(76) < 12
-                            && p[2].abs_diff(66) < 12)
+                        .filter(|p| (0..3).all(|i| p[i].abs_diff(colour[i]) < 12))
                         .take(1000)
                         .count()
                         == 1000

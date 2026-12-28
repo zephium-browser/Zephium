@@ -1250,7 +1250,14 @@ impl InnerWebView {
       {
         return Err(Error::WebKitNavigationIdentityUnavailable);
       }
-      let Some(navigation) = self.webview.loadRequest(&request) else {
+      // A file is read by WebKit itself, with that one file as its whole read
+      // access.
+      let navigation = if url.isFileURL() {
+        self.webview.loadFileURL_allowingReadAccessToURL(&url, &url)
+      } else {
+        self.webview.loadRequest(&request)
+      };
+      let Some(navigation) = navigation else {
         self
           .navigation_policy_delegate
           .cancel_programmatic_navigation();

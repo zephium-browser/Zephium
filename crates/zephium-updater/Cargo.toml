@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 base64.workspace = true
-minisign-verify = "=0.3.0"
+minisign-verify = "=0.3.2"
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "stream", "system-proxy"] }
 serde_json.workspace = true
 semver = "1"

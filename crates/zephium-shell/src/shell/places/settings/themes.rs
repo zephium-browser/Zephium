@@ -74,7 +74,8 @@ pub(in crate::shell) fn wear(
     cx: &mut gpui::App,
 ) {
     let id = space.map(|id| id.to_string()).unwrap_or_default();
-    put_on(load(settings).current(&id).recipe, cx);
+    let large = zephium_ui::theme::platform(cx).large_text;
+    put_on(load(settings).worn(&id, large), cx);
 }
 
 /// Whether anything is drawn otherwise now.
@@ -103,9 +104,10 @@ impl Shell {
         )
     }
 
-    pub(super) fn wear_theme(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn wear_theme(&mut self, cx: &mut Context<Self>) {
         let (book, id) = self.library();
-        if put_on(book.current(&id).recipe, cx) {
+        let large = zephium_ui::theme::platform(cx).large_text;
+        if put_on(book.worn(&id, large), cx) {
             self.set_look(zephium_ui::look::ActiveLook::look(&**cx), cx);
         }
     }
@@ -149,6 +151,27 @@ impl Shell {
 
     pub(super) fn adjust(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Recipe)) {
         self.change_library(cx, |book, id| book.adjust(id, edit));
+    }
+
+    pub(super) fn size_row(&self, cx: &Context<Self>) -> Row {
+        let (book, id) = self.library();
+        let worn = book
+            .worn(&id, zephium_ui::theme::platform(cx).large_text)
+            .text;
+        let about = if worn == book.current(&id).recipe.text {
+            ""
+        } else {
+            "Large, because Windows text is set bigger."
+        };
+        self.one_of(
+            ["Text size", about, "font type larger smaller"],
+            Type::ALL.iter().map(|v| v.label()),
+            worn as usize,
+            cx,
+            |this, i, cx| {
+                this.change_library(cx, |book, id| book.choose_size(id, Type::ALL[i]));
+            },
+        )
     }
 
     fn save_copy(&mut self, file: ThemeFile, cx: &mut Context<Self>) {
