@@ -388,6 +388,13 @@ pub fn follow_for_app(routes: &RouteSource, original: bool) {
     }
 }
 
+/// Whether those requests go through a proxy, as far as is known.
+pub fn app_is_proxied() -> bool {
+    let app = APP.read().unwrap_or_else(PoisonError::into_inner);
+    app.as_ref()
+        .is_some_and(|(_, routes)| routes.route() != PublicRoute::Direct)
+}
+
 /// The rule for those requests.
 pub fn app_proxy() -> reqwest::Proxy {
     reqwest::Proxy::custom(|url| through(&app_route(url), false))

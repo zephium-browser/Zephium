@@ -41,6 +41,31 @@ struct Told {
     then: Option<Do>,
 }
 
+/// Asked over plain http, so a network's sign-in page can take its place. The
+/// name is reserved for examples and leads nowhere else.
+const SIGN_IN_PROBE: &str = "http://example.com/";
+
+/// What else the person can look at when the site may not be at fault.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Network {
+    Proxy,
+    SignIn,
+}
+
+fn network(why: Option<Why>, behind_proxy: bool) -> Option<Network> {
+    match why {
+        None
+        | Some(Why::Offline | Why::HostNotFound | Why::Unreachable | Why::TimedOut | Why::Other)
+            if behind_proxy =>
+        {
+            Some(Network::Proxy)
+        }
+        // How a hotel's or a train's network looks before its sign-in.
+        Some(Why::Certificate(_) | Why::Insecure | Why::TimedOut) => Some(Network::SignIn),
+        _ => None,
+    }
+}
+
 fn told(why: Option<Why>, host: &str) -> Told {
     let host = if host.is_empty() { "This site" } else { host };
     let plain = |sign, name: String, about: &str, first, then| Told {
@@ -346,6 +371,25 @@ impl Shell {
             } else if let Some(then) = told.then {
                 halt = halt.aside(self.halt_button("halt-then", then, false, id, &address, cx));
             }
+            let elsewhere = (!own && !through_proxy)
+                .then(|| network(page.failure, zephium_host::network::behind_proxy()))
+                .flatten();
+            halt = match elsewhere {
+                Some(Network::Proxy) => halt.note(
+                    "This computer uses a proxy: if other sites fail too, ask whoever runs \
+                     your network.",
+                ),
+                Some(Network::SignIn) => halt
+                    .note("On hotel or train Wi-Fi, sign in to the network first.")
+                    .aside(
+                        Button::new("network-sign-in", "Open sign-in page")
+                            .kind(ButtonKind::Bare)
+                            .on_press(act(cx, move |this, _, _| {
+                                this.pages.borrow_mut().navigate(id, SIGN_IN_PROBE);
+                            })),
+                    ),
+                None => halt,
+            };
             #[cfg(all(debug_assertions, feature = "check-app"))]
             if through_proxy {
                 let painted = self.everyday.halt.proxy_notice.clone();

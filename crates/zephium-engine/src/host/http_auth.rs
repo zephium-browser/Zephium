@@ -51,6 +51,9 @@ pub(super) struct HttpAuthBroker {
     item: Rc<Cell<ItemId>>,
     permit: EventPermit,
     sink: Sink,
+    /// A sign-in for the page itself went unanswered since its navigation
+    /// began. WebKit ends such a load as if somebody had stopped it.
+    declined: Cell<bool>,
     main_frame: RefCell<MainFrame>,
     session: RefCell<HttpAuthSession<PendingNative>>,
 }
@@ -65,6 +68,7 @@ impl HttpAuthBroker {
             sink,
             main_frame: RefCell::default(),
             session: RefCell::default(),
+            declined: Cell::new(false),
         })
     }
 
@@ -97,8 +101,12 @@ impl HttpAuthBroker {
                 .or_else(|| main_frame.in_flight.clone()),
             committed: main_frame.committed.clone(),
         };
+        let asked_of_page = main_frame.admits(&challenge);
         let (admission, rejected) = session.admit(&challenge, &main_frame, native);
         drop(main_frame);
+        if asked_of_page && matches!(admission, Admission::Cancel { .. }) {
+            self.declined.set(true);
+        }
         let item = self.item.get();
         let (prompt, replaced) = match admission {
             Admission::Prompt { prompt, replaced } => (Some(prompt), replaced),
@@ -177,8 +185,16 @@ impl HttpAuthBroker {
         let Some(native) = native else {
             return false;
         };
+        if credentials.is_none() {
+            self.declined.set(true);
+        }
         native.respond(credentials.as_ref());
         true
+    }
+
+    /// Whether the load now ending was refused for want of a sign-in.
+    pub(super) fn take_declined(&self) -> bool {
+        self.declined.replace(false)
     }
 
     pub(super) fn expire(&self, request: u32) {
@@ -188,11 +204,13 @@ impl HttpAuthBroker {
         let native = session.expire(request);
         drop(session);
         if native.is_some() {
+            self.declined.set(true);
             self.end(Some((request, native)));
         }
     }
 
     pub(super) fn navigation_started(&self, url: &str) {
+        self.declined.set(false);
         self.set_frame(|frame| frame.in_flight = origin(url));
         self.reset();
     }
@@ -436,6 +454,8 @@ mod tests {
             };
             assert_eq!(answer(), case == "answer");
             assert!(!answer());
+            // Only a sign-in the person turned down explains a stopped load.
+            assert!(!broker.take_declined());
         }
     }
 }
