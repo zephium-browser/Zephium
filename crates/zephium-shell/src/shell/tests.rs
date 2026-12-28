@@ -3439,9 +3439,10 @@ fn documents_dropped_on_the_board_keep_their_center_and_private_binding_on_quit(
         })?;
         tokio::runtime::Handle::current().block_on(saving).unwrap();
         let frame = b.read(|s| s.store.link.latest());
-        #[cfg(unix)]
-        let path = path.canonicalize()?;
-        assert_eq!(frame.canvas.documents[&id].path, path);
+        // The long form of it, also where the temporary folder has a short name.
+        let real = path.canonicalize()?;
+        let real = real.to_str().unwrap().trim_start_matches(r"\\?\");
+        assert_eq!(frame.canvas.documents[&id].path.to_str(), Some(real));
         assert!(frame.canvas.bindings.anonymous.contains(&id));
         assert_eq!(frame.canvas.addresses[&id], "about:blank");
         Ok(())
