@@ -42,10 +42,10 @@ fn note_proxies(settings: &Settings) {
         let address = entry.split_once('=').map_or(entry, |(_, address)| address);
         crate::sign_in::seen(&crate::route::http_proxy(address.trim()));
     }
-    if settings.auto_detect || settings.auto_config.is_some() {
-        if let Ok(ordinary) = url::Url::parse("http://www.example.com/") {
-            crate::sign_in::seen(&resolve(&ordinary));
-        }
+    if (settings.auto_detect || settings.auto_config.is_some())
+        && let Ok(ordinary) = url::Url::parse("http://www.example.com/")
+    {
+        crate::sign_in::seen(&resolve(&ordinary));
     }
 }
 
@@ -118,7 +118,7 @@ fn script(url: &url::Url, address: Option<&str>) -> Script {
             Some(_) => WINHTTP_AUTOPROXY_CONFIG_URL,
             None => WINHTTP_AUTOPROXY_AUTO_DETECT,
         },
-        dwAutoDetectConfigType: match address {
+        dwAutoDetectFlags: match address {
             Some(_) => 0,
             None => WINHTTP_AUTO_DETECT_TYPE_DHCP | WINHTTP_AUTO_DETECT_TYPE_DNS_A,
         },

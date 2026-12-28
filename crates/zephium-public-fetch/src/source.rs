@@ -250,10 +250,11 @@ impl RouteSource {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
         };
-        if let Some((known, at, route)) = answers().get(origin.as_str()) {
-            if *known == revision && at.elapsed() < ANSWER_LIFE {
-                return route.clone();
-            }
+        if let Some((known, at, route)) = answers().get(origin.as_str())
+            && *known == revision
+            && at.elapsed() < ANSWER_LIFE
+        {
+            return route.clone();
         }
         let route = match (self.shared.resolve)(&origin) {
             Route::System(_) => Route::Unsupported,

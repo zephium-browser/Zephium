@@ -308,7 +308,10 @@ pub(super) fn native_challenge(challenge: &wry::HttpAuthChallenge) -> Option<Aut
 /// proxy's; it keeps no failure count, so a repeat is recognised by the shared
 /// rules.
 #[cfg(target_os = "windows")]
-pub(super) fn native_challenge(uri: &str, profile: ProfileId) -> Option<AuthChallenge> {
+pub(super) fn native_challenge(
+    uri: &str,
+    profile: zephium_core::ids::ProfileId,
+) -> Option<AuthChallenge> {
     let origin = origin(uri)?;
     let proxy = origin.scheme() == "http"
         && crate::network::is_proxy(profile, origin.host(), origin.port());
