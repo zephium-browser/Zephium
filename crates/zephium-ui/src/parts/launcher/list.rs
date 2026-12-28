@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::corner;
-use crate::parts::{Handler, Held, Pointer, Touch, Typed};
+use crate::parts::{Handler, Held, Pointer, Tooltip, Touch, Typed};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{radius, size, space, text, ActiveLook};
 
@@ -108,9 +108,11 @@ impl RenderOnce for Choice {
             (_, true) => look.ink.secondary,
             _ => look.ink.tertiary,
         };
+        let help = Tooltip::new(self.name.clone());
         let el = div()
             .id(self.id)
             .role(Role::RadioButton)
+            .tooltip(move |_, cx| help.clone().view(cx))
             .aria_label(self.name)
             .aria_selected(self.on)
             .flex()

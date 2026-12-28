@@ -253,8 +253,16 @@ impl Launcher {
                 }),
             }
         });
+        // It grows into the line, so none of them moves.
+        let name = level.sort.map(|sort| {
+            div()
+                .pr(space::s6())
+                .step(text::small())
+                .text_color(cx.look().ink.secondary)
+                .child(SORTS[sort].0)
+        });
         let row = div().flex().items_center().gap(space::s2());
-        Some(row.children(choices).into_any_element())
+        Some(row.children(name).children(choices).into_any_element())
     }
 
     /// The chosen one itself.
