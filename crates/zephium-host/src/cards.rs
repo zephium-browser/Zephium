@@ -1719,6 +1719,9 @@ mod tests {
             tokio::time::pause();
             progress.milestone(deadline, zephium_engine::ShutdownMilestone::Processes);
             tokio::time::sleep(Duration::from_secs(10)).await;
+            // Keep the simulated wait, but don't jump to the route refresh
+            // while waiting for the product writer's reply.
+            tokio::time::resume();
             progress.milestone(
                 deadline,
                 zephium_engine::ShutdownMilestone::Exited { clean: true },
@@ -1730,7 +1733,6 @@ mod tests {
             .await;
         assert!(clean && marker.finish().await);
         assert!(progress.deadline(deadline) > tokio::time::Instant::now().into_std());
-        tokio::time::resume();
         let reopened = Profile::prepare(ProfileDirectory::temporary(&temp).unwrap())
             .await
             .unwrap();

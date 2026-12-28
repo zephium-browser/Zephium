@@ -880,6 +880,14 @@ fn has_background(decoration_runs: &[DecorationRun]) -> bool {
         .any(|run| run.background_color.is_some())
 }
 
+/// The ground behind words has small round corners, in step with its line.
+fn ground(bounds: Bounds<Pixels>, color: Hsla) -> crate::PaintQuad {
+    fill(bounds, color).corner_radii(bounds.size.height.min(bounds.size.width) * GROUND_CORNER)
+}
+
+/// About the corner of a key hint at the size one reads.
+const GROUND_CORNER: f32 = 0.2;
+
 fn paint_line_background(
     origin: Point<Pixels>,
     layout: &LineLayout,
@@ -938,7 +946,7 @@ fn paint_line_background(
                         if glyph_origin.x == background_origin.x {
                             background_origin.x -= max_glyph_size.width.half()
                         }
-                        window.paint_quad(fill(
+                        window.paint_quad(ground(
                             Bounds {
                                 origin: *background_origin,
                                 size: size(glyph_origin.x - background_origin.x, line_height),
@@ -1003,7 +1011,7 @@ fn paint_line_background(
                     if background_origin.x == glyph_origin.x {
                         background_origin.x -= max_glyph_size.width.half();
                     };
-                    window.paint_quad(fill(
+                    window.paint_quad(ground(
                         Bounds {
                             origin: background_origin,
                             size: size(width, line_height),
@@ -1025,7 +1033,7 @@ fn paint_line_background(
             if last_line_end_x == background_origin.x {
                 background_origin.x -= max_glyph_size.width.half()
             };
-            window.paint_quad(fill(
+            window.paint_quad(ground(
                 Bounds {
                     origin: background_origin,
                     size: size(last_line_end_x - background_origin.x, line_height),

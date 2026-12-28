@@ -90,6 +90,8 @@ paint order decides what covers a page on both platforms.
 
 - Background tag 4 draws a phased dot lattice with antialiasing and fading
   intermediate dots. Metal and D3D11 share the existing background layout.
+- The background of a run of words (`paint_line_background`) has round corners
+  of a fifth of its line, for code within a sentence.
 - Short clamped labels that fit as shaped skip per-character truncation.
 - The profiler counts entity renders per thread. Test support exposes the
   existing window shaping counters for the headless measurement tool.

@@ -17,7 +17,7 @@ use super::field::Pick;
 use super::places::keys::KNOWN;
 use super::places::Act;
 use super::{Place, Shell};
-use crate::launcher::{Deed, Question};
+use crate::launcher::{Deed, Question, Told, Work};
 use crate::model::{Ask, CardId, CardKind, Intent, Open, Origin, ResourceId};
 
 pub mod commands;
@@ -260,6 +260,92 @@ impl Shell {
             .collect()
     }
 
+    /// What agents do for the person or are done with. What waits for an
+    /// answer is a question already.
+    pub fn over_works(&self) -> Vec<Work> {
+        use super::work::At as Stands;
+        let jobs = self
+            .jobs()
+            .into_iter()
+            .filter(|job| matches!(job.at, Stands::Working | Stands::Ready | Stands::Failed));
+        jobs.map(|job| Work {
+            run: job.id,
+            title: job.title,
+            going: job.at == Stands::Working,
+            line: match (&job.at, job.line.is_empty()) {
+                (Stands::Ready, true) => "Ready to read".into(),
+                (Stands::Failed, true) => "It couldn’t go on".into(),
+                _ => job.line,
+            },
+            lead: match (&job.doer, job.at) {
+                (super::work::Doer::Agent(_), Stands::Working | Stands::Ready) => {
+                    let maker = job.doer.maker();
+                    maker.map_or(Lead::Sign(Sign::Agent), Lead::Maker)
+                }
+                (super::work::Doer::Workflow(_), Stands::Working | Stands::Ready) => {
+                    Lead::Sign(Sign::Play)
+                }
+                _ => super::creature::leads(job.at.run()),
+            },
+        })
+        .collect()
+    }
+
+    /// Asks an agent. The answer is this run's, in this window's workspace.
+    pub fn over_ask(&self, words: &str, cx: &App) -> Task<Option<ResourceId>> {
+        use zephium_host::cards::runs::{Request, RunAsk, MOST_WORDS};
+        if words.len() > MOST_WORDS {
+            return Task::ready(None);
+        }
+        let request = Request {
+            words: words.to_owned(),
+            typed: true,
+            selected: vec![],
+            beside: false,
+            workspace: false,
+            workflows: vec![],
+            before: vec![],
+        };
+        let asked = self.store.link.ask(Ask::Run(RunAsk::Start(request)));
+        cx.background_spawn(async move {
+            match asked.settled.await {
+                Ok(Outcome::Done(done)) => done.run.map(|key| key.run),
+                _ => None,
+            }
+        })
+    }
+
+    /// How far a run is, and what it answered.
+    pub fn over_told(&self, run: ResourceId) -> Option<Told> {
+        let row = self.store.state.runs.entries.get(&run)?;
+        let answer = row.answer.zip(row.document.as_ref());
+        let words = answer.map(|(card, doc)| self.answer_view(card, doc).kept());
+        let read = row.document.iter().flat_map(|doc| &doc.sources);
+        let pages = read.filter_map(|source| {
+            let (url, title) = source.page.as_ref()?;
+            let page = Thing::new(What::Page(url.clone()), title.clone(), 0.);
+            let mut page = Found::from(&page);
+            page.url = Some(url.clone());
+            Some(page)
+        });
+        Some(Told {
+            words: words.unwrap_or_else(|| row.streaming.to_string()),
+            line: super::connect::agent::said_of(row),
+            going: row.live,
+            pages: pages.collect(),
+        })
+    }
+
+    /// A page of this window's workspace.
+    pub fn over_found(&self, card: CardId) -> Option<Found> {
+        let url = self.store.address(card)?.to_owned();
+        let title = self.card(card).map(|card| card.title.to_string());
+        let page = Thing::new(What::Page(url.clone()), title.unwrap_or_default(), 0.);
+        let mut page = Found::from(&page);
+        page.url = Some(url);
+        Some(page)
+    }
+
     /// Does what was picked. What stays behind the person's back says whether
     /// it was done.
     pub fn over_act(
@@ -301,11 +387,17 @@ impl Shell {
                 What::App(_)
                 | What::Copied(_)
                 | What::File(_)
+                | What::Files(_)
                 | What::Answer(_)
                 | What::Turn(..)
                 | What::Do(_)
                 | What::Again(_)
-                | What::NewTask(_) => return None,
+                | What::NewTask(_)
+                | What::NewNote(_) => return None,
+                What::Run(run) => {
+                    self.open_work(run, window, cx);
+                    return None;
+                }
             },
             Deed::Ask(words) => Pick::Agent(words),
             Deed::Behind(url) => {

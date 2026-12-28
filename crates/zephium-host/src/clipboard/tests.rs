@@ -56,6 +56,10 @@ fn text(words: &str) -> New {
 
 /// Every byte that lies anywhere below this folder.
 fn lies(folder: &Path) -> Vec<u8> {
+    lies_with_lock(folder, None)
+}
+
+fn lies_with_lock(folder: &Path, held_lock: Option<&Path>) -> Vec<u8> {
     let mut all = Vec::new();
     for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
@@ -63,6 +67,11 @@ fn lies(folder: &Path) -> Vec<u8> {
             all.extend(lies(&path));
         } else {
             all.extend(path.to_string_lossy().as_bytes());
+            // Windows denies reads of the passing history's own empty lock.
+            if cfg!(windows) && held_lock == Some(path.as_path()) {
+                assert_eq!(path.metadata().unwrap().len(), 0);
+                continue;
+            }
             all.extend(std::fs::read(path).unwrap());
         }
     }
@@ -180,7 +189,8 @@ fn a_passing_history_goes_with_the_program() {
     assert!(history.passes() && history.turn_on());
     history.keep(text("a quiet room")).unwrap();
     assert_eq!(heads(&history.list()), ["a quiet room"]);
-    let there = lies(all.path());
+    let lock = history.folder().with_extension("lock");
+    let there = lies_with_lock(all.path(), Some(&lock));
     assert!(!says(&there, "quiet") && !says(&there, "walk"));
     // Another start leaves alone what is still in use.
     let other = History::passing_in(all.path());

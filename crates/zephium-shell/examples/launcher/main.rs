@@ -6,7 +6,11 @@
 //!
 //! With `clips` it is about a clipboard history as full as it gets instead,
 //! and with `windowless` that without any window. `windowless ten` copies ten
-//! large pictures instead.
+//! large pictures instead, and `windowless own` is about notes and tasks.
+//!
+//! `keys` is the one run that can be seen: it takes the keyboard as it does
+//! for a person, for as long as keys are sent to this process from outside,
+//! and says what they led to.
 //!
 //! `app` has another window open before, as in Zephium itself. Without it the
 //! launcher is the first thing the process ever draws.
@@ -232,6 +236,23 @@ async fn walk(
     Ok(())
 }
 
+/// What keys from outside do, from the first moment the window is there.
+async fn keys(panel: launcher::Panel, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    for round in 0..3 {
+        println!("KEYS {round} {}", std::process::id());
+        cx.update(|cx| panel.toggle(cx));
+        for _ in 0..15 {
+            wait(100, cx).await;
+            let rows = cx.update(|cx| panel.rows(cx));
+            let active = cx.update(|cx| cx.active_window() == panel.window());
+            println!("  active {active} {:?}", rows.first());
+        }
+        cx.update(|cx| panel.toggle(cx));
+        wait(700, cx).await;
+    }
+    Ok(())
+}
+
 fn ready(cx: &mut gpui::App) -> launcher::Panel {
     ready_with(20_000, cx)
 }
@@ -242,7 +263,11 @@ fn ready_with(pages: usize, cx: &mut gpui::App) -> launcher::Panel {
     zephium_ui::theme::install(Appearance::Dark, cx);
     zephium_shell::bind_keys(cx);
     let made = made::Made::new(std::path::Path::new(""), false, false).with(pages);
-    let panel = launcher::Panel::unseen(Rc::new(made), made::computer());
+    let panel = if std::env::args().any(|a| a == "keys") {
+        launcher::Panel::new(Rc::new(made), made::computer())
+    } else {
+        launcher::Panel::unseen(Rc::new(made), made::computer())
+    };
     panel.ready(cx);
     panel
 }
@@ -271,7 +296,9 @@ fn main() {
             let panel = ready_with(pages as usize, cx);
             let clips = std::env::args().any(|a| a == "clips");
             cx.spawn(async move |cx| {
-                let walked = if clips {
+                let walked = if std::env::args().any(|a| a == "keys") {
+                    keys(panel, cx).await
+                } else if clips {
                     full::walk(panel, rest, cx).await
                 } else {
                     walk(panel, app, rest, cx).await

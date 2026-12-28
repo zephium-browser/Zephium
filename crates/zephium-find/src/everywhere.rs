@@ -35,7 +35,7 @@ fn plain(what: What, name: impl Into<String>, detail: impl Into<String>) -> Foun
 /// So few letters begin a name. Anything else that has them is an accident.
 const FEW: usize = 2;
 /// What was picked for the very same words comes before all that fits.
-const PICKED: f32 = 1000.;
+pub(crate) const PICKED: f32 = 1000.;
 
 fn few(typed: &Typed) -> bool {
     typed.plain.chars().count() <= FEW
@@ -132,11 +132,11 @@ fn found(words: &str, sources: &Sources, many: usize) -> Vec<Found> {
         rows.sort_by_key(|row| meant(row).unwrap_or(usize::MAX));
         for row in &mut rows {
             if let Some(at) = meant(row) {
-                row.score += PICKED - at as f32;
+                row.score += PICKED + (100 - at.min(100)) as f32;
             }
         }
     }
-    rows
+    sources.beside(crate::files::last(rows))
 }
 
 /// Everything the words lead to, for one who types them over any app.
