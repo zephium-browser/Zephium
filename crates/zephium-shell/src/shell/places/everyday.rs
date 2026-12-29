@@ -85,7 +85,6 @@ pub(super) struct ListPlace {
 /// What a screen reader calls a place.
 pub(super) fn called(panel: Panel) -> &'static str {
     match panel {
-        Panel::Needs => "Needs you",
         Panel::Tasks => "Tasks",
         Panel::Notes => "Notes",
         Panel::Time => "Time",
@@ -711,7 +710,6 @@ impl Shell {
         let focus = self.places.hands.at_mut(at).focus(cx);
         let name = match at {
             At::Tasks => "Tasks",
-            At::Bell => "Needs you",
             _ => self.places.open.map_or("Places", called),
         };
         div()

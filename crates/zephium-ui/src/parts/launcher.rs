@@ -1,84 +1,151 @@
-//! What the launcher over other apps is made of, on the window's own
-//! material: the line one types in, a page at a glance, something that was
-//! copied, and the foot. All of it has one size that never changes.
+//! What the launcher over other apps is made of: the line one types in and,
+//! apart from it, the piece that shows what the words lead to. On that piece
+//! one thing always stands large, and the others are rows below it.
 
-mod list;
+mod face;
+mod keys;
 mod piece;
-
-use std::sync::Arc;
+mod rest;
+mod row;
+mod stage;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, AnyElement, App, Div, Entity, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, Pixels, RenderImage, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, StyledImage as _, Window,
+    div, AnyElement, App, Div, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 use gpui_component::input::{Input, InputState};
 
-use super::field::under::{corner, pad};
 use crate::material::{edge_layer, Reach, Relief};
-use crate::parts::card::pane_edge;
-use crate::parts::{Handler, Held, KeyHint, Touch, Typed};
+use crate::parts::{Handler, Typed};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{radius, size, space, text, ActiveLook};
+use crate::tokens::{radius, size, space, text, ActiveLook, Depth};
 
-pub use list::{Choice, Kept, KeptDay};
-pub use piece::{Origin, Piece, PieceLook};
+pub use face::{icon, Face};
+pub use keys::KeyCaps;
+pub use piece::PieceLook;
+pub use rest::{Apps, Place};
+pub use row::{Choice, Row};
+pub use stage::{buttons, Days, Do, Stage};
 
-/// The whole launcher: its light, and the ground where the system has no
-/// material of its own.
-pub fn sheet(cx: &App) -> Div {
+/// How large the launcher is without the room for its shadow.
+pub fn whole() -> gpui::Size<Pixels> {
+    gpui::size(
+        size::launcher(),
+        size::launcher_line() + size::launcher_gap() + size::launcher_piece(),
+    )
+}
+
+/// The same with it: at the sides, above and below.
+pub fn with_air(whole: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
+    let (sides, above, below) = size::launcher_air();
+    gpui::size(whole.width + sides * 2., whole.height + above + below)
+}
+
+/// The corners of the line and of the piece below it.
+pub fn corners() -> (Pixels, Pixels) {
+    (size::launcher_line() / 2., radius::launcher())
+}
+
+/// The corners of what lies at the edge of the piece.
+pub fn inner() -> Pixels {
+    radius::inner(radius::launcher(), size::launcher_edge())
+}
+
+fn pane(round: Pixels, cx: &App) -> Div {
     let look = cx.look();
-    let ground = look.tone.material.opacity(look.sidebar_cover);
+    // Where the system lays no material of the right form under it, its own
+    // ground is whole.
+    let cover = if cfg!(target_os = "windows") {
+        1.
+    } else {
+        look.launcher_cover
+    };
     div()
         .relative()
+        .flex_none()
+        .w_full()
+        .rounded(round)
+        .bg(look.tone.material.opacity(cover))
+        .shadow(look.shadow(Depth::Overlay))
+        .occlude()
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .child(edge_layer(round, look.edge(Relief::Raised, Reach::Window))),
+        )
+}
+
+/// The whole of it, in its window. A press beside its two pieces is one
+/// somewhere else.
+pub fn sheet(line: impl IntoElement, piece: impl IntoElement, leave: Handler, cx: &App) -> Div {
+    let (sides, above, below) = size::launcher_air();
+    let (line_round, round) = corners();
+    div()
         .size_full()
         .flex()
         .flex_col()
-        .rounded(radius::window())
-        .overflow_hidden()
-        .when(look.sidebar_cover > 0., |el| el.bg(ground))
-        .child(div().absolute().inset_0().child(edge_layer(
-            radius::window(),
-            look.edge(Relief::Raised, Reach::Window),
-        )))
+        .gap(size::launcher_gap())
+        .px(sides)
+        .pt(above)
+        .pb(below)
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| leave(window, cx))
+        .child(
+            pane(line_round, cx)
+                .h(size::launcher_line())
+                .debug_selector(|| "launcher-line".into())
+                .child(line),
+        )
+        .child(
+            pane(round, cx)
+                .flex_1()
+                .min_h_0()
+                .debug_selector(|| "launcher-piece".into())
+                .child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .rounded(round)
+                        .overflow_hidden()
+                        .child(piece),
+                ),
+        )
 }
 
-/// The line one types in. What Return leads to goes on after the words, so
-/// the list is only read when it is something else.
+/// The line one types in. What Return leads to goes on after the words.
 #[derive(IntoElement)]
 pub struct Line {
     input: Entity<InputState>,
     lead: AnyElement,
+    back: Option<Handler>,
     typed: SharedString,
     rest: SharedString,
     hint: SharedString,
     /// The hint is news.
     says: bool,
-    about: Option<Chip>,
     end: Option<AnyElement>,
 }
 
-/// What the line is about, before the words. A press lets it go.
-pub struct Chip {
-    /// Drawn [`size::icon_m`] large.
-    pub mark: AnyElement,
-    pub name: SharedString,
-    pub press: Handler,
-}
-
 impl Line {
+    /// `lead` is drawn [`size::icon_l`] large.
     pub fn new(input: Entity<InputState>, lead: impl IntoElement) -> Self {
         Self {
             input,
             lead: lead.into_any_element(),
+            back: None,
             typed: "".into(),
             rest: "".into(),
             hint: "".into(),
             says: false,
-            about: None,
             end: None,
         }
+    }
+    /// It is about something, and a press on that lets it go.
+    pub fn back(mut self, back: Option<Handler>) -> Self {
+        self.back = back;
+        self
     }
     /// What stands at the end of it.
     pub fn end(mut self, end: Option<AnyElement>) -> Self {
@@ -100,37 +167,11 @@ impl Line {
         self.says = says;
         self
     }
-    pub fn about(mut self, about: Option<Chip>) -> Self {
-        self.about = about;
-        self
-    }
 }
 
 impl RenderOnce for Line {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
-        let about = self.about.map(|chip| {
-            let touch = Touch::new(&"launcher-about".into(), Held::default(), window, cx);
-            let el = div()
-                .id("launcher-about")
-                .role(Role::Button)
-                .aria_label(chip.name.clone())
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::s8())
-                .h(size::control_m())
-                .max_w(size::launcher() * 0.4)
-                .pl(space::s8())
-                .pr(space::s12())
-                .rounded(radius::row())
-                .bg(look.fill.slip)
-                .step(text::label())
-                .text_color(look.ink.primary)
-                .child(div().flex_none().child(chip.mark))
-                .child(div().min_w_0().one_line().child(chip.name));
-            touch.wire(el, Some(chip.press))
-        });
         let over = || {
             div()
                 .absolute()
@@ -139,25 +180,48 @@ impl RenderOnce for Line {
                 .items_center()
                 .whitespace_nowrap()
         };
-        div()
+        let lead = div()
+            .id("launcher-lead")
+            .group("launcher-lead")
+            .relative()
             .flex()
             .flex_none()
             .items_center()
-            .gap(space::s12())
-            .h(size::launcher_line())
-            .pl(space::s16())
-            .pr(space::s16())
-            .step(text::lead())
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(size::launcher_mark())
-                    .child(self.lead),
-            )
-            .children(about)
+            .justify_center()
+            .size(size::icon_l());
+        let lead = match self.back {
+            None => lead.child(self.lead),
+            // Under the pointer it says what a press does.
+            Some(back) => lead
+                .role(Role::Button)
+                .aria_label("Back")
+                .child(
+                    div()
+                        .group_hover("launcher-lead", |el| el.opacity(0.))
+                        .child(self.lead),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(0.)
+                        .group_hover("launcher-lead", |el| el.opacity(1.))
+                        .child(
+                            Glyph::new(Sign::Back)
+                                .size(size::icon_l())
+                                .color(look.ink.primary),
+                        ),
+                )
+                .on_click(move |_, window, cx| back(window, cx)),
+        };
+        div()
+            .flex()
+            .size_full()
+            .items_center()
+            .gap(size::launcher_words() - size::launcher_edge() - size::icon_l())
+            .px(size::launcher_edge())
+            .step(text::typed())
+            .child(lead)
             .child(
                 div()
                     .relative()
@@ -191,235 +255,18 @@ impl RenderOnce for Line {
                                 .appearance(false)
                                 .px_0()
                                 .py_0()
-                                .h(text::lead().line)
-                                .text_size(text::lead().size)
+                                .h(text::typed().line)
+                                .text_size(text::typed().size)
                                 .aria_label(self.hint),
                         ),
                     ),
             )
-            .children(self.end.map(|end| div().flex_none().child(end)))
-    }
-}
-
-/// The chosen page as it was seen last, in the room that a short list leaves.
-#[derive(IntoElement)]
-pub struct Glimpse {
-    pub picture: Arc<RenderImage>,
-    pub name: SharedString,
-    /// Where it is, or how it is known.
-    pub about: Vec<SharedString>,
-    pub press: Handler,
-}
-
-impl Glimpse {
-    pub fn height() -> Pixels {
-        size::launcher_picture().1 + space::s8()
-    }
-}
-
-impl RenderOnce for Glimpse {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
-        let touch = Touch::new(&"glimpse".into(), Held::default(), window, cx);
-        let (wide, high) = size::launcher_picture();
-        let picture = div()
-            .relative()
-            .flex_none()
-            .w(wide)
-            .h(high)
-            .rounded(corner())
-            .overflow_hidden()
-            .child(
-                img(self.picture)
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .rounded(corner()),
-            )
-            .child(edge_layer(corner(), pane_edge(&look)));
-        let el = div()
-            .id("glimpse")
-            .flex()
-            .flex_none()
-            .items_end()
-            .gap(space::s16())
-            .h(Self::height())
-            .pb(space::s8())
-            .child(picture)
-            .child(
+            .children(self.end.map(|end| {
                 div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .pb(space::s4())
-                    .gap(space::s2())
-                    .child(
-                        div()
-                            .step(text::title())
-                            .text_color(look.ink.primary)
-                            .lines(3)
-                            .child(self.name),
-                    )
-                    .children(self.about.into_iter().map(|about| {
-                        div()
-                            .step(text::body())
-                            .text_color(look.ink.tertiary)
-                            .one_line()
-                            .child(about)
-                    })),
-            );
-        touch.wire(el, Some(self.press))
-    }
-}
-
-/// What Return does with the chosen thing.
-pub fn act(name: SharedString, cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(space::s6())
-        .step(text::small())
-        .text_color(cx.look().ink.secondary)
-        .when(!name.is_empty(), |el| el.child(name))
-        .child(KeyHint("↩".into()))
-}
-
-/// An amount worked out here, as large as it is long.
-#[derive(IntoElement)]
-pub struct Figure {
-    /// What it was made from, where that has a name of its own.
-    pub from: Option<(SharedString, SharedString)>,
-    pub label: SharedString,
-    pub value: SharedString,
-    pub chosen: bool,
-    pub press: Handler,
-}
-
-impl RenderOnce for Figure {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
-        let touch = Touch::new(&"figure".into(), Held::default(), window, cx);
-        let there = self.chosen && !self.value.is_empty();
-        let long = self.value.chars().count() + self.from.as_ref().map_or(0, |f| f.1.len());
-        let step = if long > 24 {
-            text::heading()
-        } else {
-            text::display()
-        };
-        let side = |label: SharedString, value: SharedString, ink| {
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .gap(space::s2())
-                .child(
-                    div()
-                        .step(step)
-                        .figures()
-                        .one_line()
-                        .text_color(ink)
-                        .child(value),
-                )
-                .when(!label.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .step(text::body())
-                            .text_color(look.ink.tertiary)
-                            .one_line()
-                            .child(label),
-                    )
-                })
-        };
-        let el = div()
-            .id("figure")
-            .role(Role::Button)
-            .aria_label(self.value.clone())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::s24())
-            .px(space::s16())
-            .py(space::s24())
-            .rounded(corner())
-            .bg(if self.chosen {
-                look.fill.slip
-            } else {
-                look.fill.quiet
-            })
-            .when_some(self.from, |el, (label, value)| {
-                el.child(side(label, value, look.ink.secondary)).child(
-                    Glyph::new(Sign::Forward)
-                        .size(size::icon_l())
-                        .color(look.ink.tertiary),
-                )
-            })
-            .child(side(self.label, self.value, look.ink.primary).flex_1())
-            // It is worked out a moment later where today's rates are needed.
-            .when(there, |el| el.child(act("Copy".into(), cx)));
-        touch.wire(el, Some(self.press))
-    }
-}
-
-/// How high [`foot`] is.
-pub fn foot_high() -> Pixels {
-    size::control_l() + space::s4()
-}
-
-/// The line at the bottom, a tone apart from what lies above it.
-pub fn foot(left: Vec<AnyElement>, right: Option<AnyElement>, cx: &App) -> Div {
-    let look = cx.look();
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_between()
-        .h(foot_high())
-        .px(pad())
-        .border_t_1()
-        .border_color(look.ink.primary.opacity(look.picture_line))
-        .step(text::small())
-        .text_color(look.ink.tertiary)
-        .child(div().flex().items_center().gap(space::s2()).children(left))
-        .children(right)
-}
-
-/// Something to do with the words, whatever was found, and its key.
-#[derive(IntoElement)]
-pub struct Deed {
-    pub id: &'static str,
-    pub name: SharedString,
-    pub sign: Sign,
-    pub keys: SharedString,
-    pub press: Handler,
-}
-
-impl RenderOnce for Deed {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
-        let touch = Touch::new(&self.id.into(), Held::default(), window, cx);
-        let near = touch.pointer(cx) != crate::parts::Pointer::Away;
-        let ink = if near {
-            look.ink.primary
-        } else {
-            look.ink.secondary
-        };
-        let el = div()
-            .id(self.id)
-            .role(Role::Button)
-            .aria_label(self.name.clone())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::s6())
-            .h(size::control_s() + space::s4())
-            .px(space::s8())
-            .rounded(radius::row())
-            .when(near, |el| el.bg(look.fill.quiet))
-            .text_color(ink)
-            .child(Glyph::new(self.sign).size(size::icon_s()).color(ink))
-            .child(self.name)
-            .child(KeyHint(self.keys));
-        touch.wire(el, Some(self.press))
+                    .flex_none()
+                    .ml(space::s8())
+                    .step(text::body())
+                    .child(end)
+            }))
     }
 }

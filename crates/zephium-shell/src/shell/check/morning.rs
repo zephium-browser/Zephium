@@ -106,7 +106,7 @@ impl<H: Capture> Check<'_, H> {
             self.wait("the bell has it", |s| s.first_due() == Some(id))
                 .await?
         );
-        self.update(|s, _, cx| s.show_panel(Some(Panel::Needs), cx))?;
+        self.update(|s, _, cx| s.show_bell(cx))?;
         self.pause(400).await;
         self.picture("bell", None).await?;
         ensure!(

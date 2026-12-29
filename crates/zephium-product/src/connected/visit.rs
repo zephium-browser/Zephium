@@ -420,7 +420,7 @@ impl WorkspaceControl {
         card: CardId,
         effect: workspace::Effect,
         target: String,
-        preview: String,
+        (preview, cost): (String, Option<String>),
     ) -> Told<bool> {
         if !name.goes(effect.reach()) {
             return Err(Refusal::Scope);
@@ -451,6 +451,7 @@ impl WorkspaceControl {
                 effect,
                 target,
                 preview,
+                cost,
                 why: String::new(),
             }),
         );

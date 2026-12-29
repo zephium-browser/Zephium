@@ -27,12 +27,19 @@ impl Launcher {
         }
         match self.at {
             At::Answer(i) => {
-                let question = self.waits.first();
-                let answer = question.and_then(|q| Some((&q.asks, &q.answers.get(i)?.0)));
-                answer.map(|(asks, words)| format!("{asks} {words}").into())
+                let asks = self.waits.get(self.wait).map(|question| &question.asks);
+                let answer = self.answers().into_iter().nth(i);
+                let words = answer.map_or("See it".into(), |answer| answer.0);
+                asks.map(|asks| format!("{asks} {words}").into())
             }
-            At::Just(0) => Some("What you just copied".into()),
-            At::Just(i) => self.just_does().get(i - 1).map(|does| (*does).into()),
+            At::Begin(0) => Some("Bring in your browser".into()),
+            At::Begin(_) => Some("Write a note".into()),
+            At::Next(i) if self.next_thing(i).is_none() => match self.next.get(i) {
+                Some(super::first::Next::Waits(other)) => {
+                    self.waits.get(*other).map(|question| question.asks.clone())
+                }
+                _ => None,
+            },
             _ => self.chosen().map(|found| {
                 let parts = [found.name.as_str(), found.detail.as_str()];
                 let said = parts.into_iter().filter(|part| !part.is_empty());

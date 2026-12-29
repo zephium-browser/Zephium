@@ -25,6 +25,8 @@ pub enum ButtonKind {
     Main,
     /// A lit piece on whatever holds it.
     Usual,
+    /// The second one beside the main one: a soft tone, hardly raised.
+    Soft,
     /// Words or an icon until the pointer comes.
     Bare,
     /// Can't be undone.
@@ -173,6 +175,15 @@ pub(super) fn paint(kind: ButtonKind, warm: Warm, on: bool, look: &Look) -> Pain
                 depth: ground.depth,
             }
         }
+        ButtonKind::Soft => Paint {
+            fill: warm
+                .tone(fill.quiet_hover, fill.quiet_on, fill.quiet)
+                .into(),
+            edge: (!warm.down).then(|| look.edge(Relief::Sheet, Reach::Control)),
+            words: ink.primary,
+            sign,
+            depth: Depth::Level,
+        },
         ButtonKind::Danger => {
             let ground = ground(warm, on, look);
             let wash = look.status.bad.wash;
@@ -218,6 +229,8 @@ pub struct Button {
     kind: ButtonKind,
     size: ButtonSize,
     keys: Option<SharedString>,
+    /// The keys that stand in the place of its words.
+    instead: Option<SharedString>,
     /// The keys shown in its help, for a button without words.
     help_keys: Option<SharedString>,
     spoken: Option<SharedString>,
@@ -250,6 +263,7 @@ impl Button {
             kind: ButtonKind::Usual,
             size: ButtonSize::Medium,
             keys: None,
+            instead: None,
             help_keys: None,
             spoken: None,
             on: false,
@@ -316,6 +330,11 @@ impl Button {
     }
     pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
         self.keys = Some(keys.into());
+        self
+    }
+    /// While `held` its keys stand where its words are. It stays as wide.
+    pub fn instead(mut self, keys: impl Into<SharedString>, held: bool) -> Self {
+        self.instead = held.then(|| keys.into()).filter(|keys| !keys.is_empty());
         self
     }
     pub fn crossed(mut self, crossed: bool) -> Self {
@@ -514,7 +533,18 @@ impl RenderOnce for Button {
                 }
                 (None, _) => el,
             })
-            .when(self.words, |el| el.child(self.name.clone()))
+            .when(self.words, |el| match self.instead {
+                None => el.child(self.name.clone()),
+                Some(keys) => el.child(div().opacity(0.).child(self.name.clone())).child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(keys),
+                ),
+            })
             .when_some(self.keys, |el, keys| {
                 el.child(
                     div()

@@ -128,51 +128,17 @@ impl Shell {
                 }
             })
             .collect();
-        let blocks =
-            doc.answer
-                .blocks()
-                .iter()
-                .filter_map(|b| {
-                    let mut block = answer::read::shown(b, doc.outputs.get(&b.id)?)?;
-                    if matches!(
-                        block.part,
-                        answer::Part::Chart { .. } | answer::Part::Table { .. }
-                    ) {
-                        let latest = block
-                            .citations()
-                            .into_iter()
-                            .filter_map(|n| {
-                                doc.sources.get(usize::from(n).checked_sub(1)?)?.read_ms
-                            })
-                            .max();
-                        if let Some(t) =
-                            latest.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-                            && let answer::Part::Chart { title, .. }
-                            | answer::Part::Table { title, .. } = &mut block.part
-                        {
-                            let at = t
-                                .to_zoned(jiff::tz::TimeZone::system())
-                                .strftime("%-d %b %Y at %H:%M")
-                                .to_string();
-                            *title = if title.is_empty() {
-                                format!("Last read {at}")
-                            } else {
-                                format!("{title} · Last read {at}")
-                            }
-                            .into();
-                        }
-                    }
-                    if let answer::Part::Image {
-                        picture, source, ..
-                    } = &mut block.part
-                    {
-                        *picture = sources
-                            .get(usize::from(*source).checked_sub(1)?)
-                            .and_then(|s| self.board.borrow().media.picture(s.card?));
-                    }
-                    Some(block)
-                })
-                .collect();
+        let mut blocks = blocks_of(doc);
+        for block in &mut blocks {
+            if let answer::Part::Image {
+                picture, source, ..
+            } = &mut block.part
+            {
+                let source = usize::from(*source).checked_sub(1);
+                let card = source.and_then(|n| sources.get(n)?.card);
+                *picture = card.and_then(|card| self.board.borrow().media.picture(card));
+            }
+        }
         answer::AnswerView {
             card,
             asked: doc.request().to_owned().into(),
@@ -184,4 +150,42 @@ impl Shell {
             road: None,
         }
     }
+}
+
+/// What of an answer is shown. Its pictures are the window's.
+fn blocks_of(doc: &runs::Document) -> Vec<answer::Block> {
+    let mut blocks: Vec<_> = (doc.answer.blocks().iter())
+        .filter_map(|b| answer::read::shown(b, doc.outputs.get(&b.id)?))
+        .collect();
+    for block in &mut blocks {
+        if !matches!(
+            block.part,
+            answer::Part::Chart { .. } | answer::Part::Table { .. }
+        ) {
+            continue;
+        }
+        let read = |n| doc.sources.get(usize::from(n).checked_sub(1)?)?.read_ms;
+        let latest = block.citations().into_iter().filter_map(read).max();
+        if let Some(t) = latest.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+            && let answer::Part::Chart { title, .. } | answer::Part::Table { title, .. } =
+                &mut block.part
+        {
+            let at = t
+                .to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%-d %b %Y at %H:%M")
+                .to_string();
+            *title = if title.is_empty() {
+                format!("Last read {at}")
+            } else {
+                format!("{title} · Last read {at}")
+            }
+            .into();
+        }
+    }
+    blocks
+}
+
+/// The whole answer in words, for a note or where no window is.
+pub(in crate::shell) fn words_of(doc: &runs::Document) -> String {
+    answer::in_words(&blocks_of(doc))
 }

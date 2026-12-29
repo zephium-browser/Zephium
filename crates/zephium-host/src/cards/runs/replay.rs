@@ -13,6 +13,8 @@ use zephium_core::work::model::*;
 enum Replay {
     Complete,
     Talk,
+    /// Answers in lumps, and never comes to the end of what `ENDLESS` asks.
+    Lumps,
     Pause,
     LeaveAtPermission,
 }
@@ -21,6 +23,16 @@ enum Replay {
 const USE_SECOND: usize = 9;
 const RESOLUTION: &str = "The body has a resolution of 33 MP [1].";
 const PAGE: &str = "# Take the A7C II\n\nIts 33 MP leave more to crop than the 24 MP of the A7 III [1][2]. It costs 2199 USD, the other 1499 USD.\n\n| Body | Price | Resolution |\n|---|---|---|\n| **A7C II** [1] | 2199 USD | 33 MP |\n| A7 III [2] | 1499 USD | 24 MP |\n";
+
+pub const ENDLESS: &str = "And with rain?";
+const LUMPS: &str = "# Take Park Güell first\n\nIt lies in the open and the children can run between the terraces, while the two houses are seen in a queue and on stairs [1]. A morning is enough for it.\n\nGo to the Sagrada Família afterwards only if they are not tired yet: from outside it costs nothing and takes a quarter of an hour [3].\n";
+
+const TABLE: &str = "| Orchard; Vineyard; Hedge | Work in a year | When |\n|---|---|---|\n| Orchard [1] | Pruning and picking | Winter and autumn |\n| Vineyard [2] | Pruning, tying and picking | All year |\n| Hedge [3] | Trimming | Early summer |\n\nHow much it takes depends on how large each of them is.\n";
+
+const FENCE: &str =
+    "A hedge is a living barrier of shrubs or trees; a fence is built, of wood, metal or wire.\n";
+const PLANTS: &str =
+    "Three to five for each metre. Small ones stand closer, large ones further apart.\n";
 
 pub const LEFT: [&str; 2] = ["$201", "$901"];
 /// With a budget of 1600.
@@ -56,6 +68,40 @@ impl WorkModelClient for Script {
                 events(WorkModelEvent::Text(words.into()));
                 end(vec![WorkModelPart::Text(words.into())])
             };
+            if self.1 == Replay::Lumps {
+                let mut said = String::new();
+                let asks = |words: &str| {
+                    request.messages.iter().any(|m| match m {
+                        WorkModelMessage::User(parts) => (parts.iter())
+                            .any(|p| matches!(p, WorkModelPart::Text(t) if t.contains(words))),
+                        _ => false,
+                    })
+                };
+                let mut rest = if asks("make a small table") {
+                    TABLE
+                } else if asks("one metre of hedge") {
+                    PLANTS
+                } else if asks("a hedge and a fence") {
+                    FENCE
+                } else {
+                    LUMPS
+                };
+                let most = match asks(ENDLESS) {
+                    true => 5,
+                    false => usize::MAX,
+                };
+                for lump in 0..most {
+                    if rest.is_empty() {
+                        return end(vec![WorkModelPart::Text(said)]);
+                    }
+                    let to = rest.floor_char_boundary(24 + lump % 3 * 30);
+                    said.push_str(&rest[..to]);
+                    events(WorkModelEvent::Text(rest[..to].into()));
+                    rest = &rest[to..];
+                    tokio::time::sleep(Duration::from_millis(120 + lump as u64 % 4 * 90)).await;
+                }
+                return std::future::pending().await;
+            }
             let turn = match (self.1, i) {
                 (Replay::Pause, 4) => USE_SECOND,
                 (Replay::Pause, 5) => return std::future::pending().await,
@@ -281,6 +327,7 @@ async fn compare(runs: Runs) -> Result<()> {
         workspace: false,
         workflows: vec![],
         before: vec![],
+        after: None,
     };
     let mut session = runs
         .launch(Ok((request, 0)), model(script.clone()), HashMap::new())
@@ -327,6 +374,9 @@ pub struct Scripted(Arc<Script>);
 impl Scripted {
     pub fn talk(port: u16) -> Result<Self> {
         Self::on_port(port, Replay::Talk)
+    }
+    pub fn lumps(port: u16) -> Result<Self> {
+        Self::on_port(port, Replay::Lumps)
     }
     pub fn local(port: u16) -> Result<Self> {
         Self::on_port(port, Replay::Pause)

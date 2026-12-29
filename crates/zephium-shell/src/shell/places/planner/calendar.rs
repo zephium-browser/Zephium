@@ -156,6 +156,8 @@ pub(super) struct Calendar {
     selected: Option<ResourceId>,
     scroll: ScrollHandle,
     across: ScrollHandle,
+    /// Those without an hour, over the hours of the side.
+    above: ScrollHandle,
     grid: Grid,
 }
 
@@ -184,6 +186,7 @@ impl Calendar {
             placed: false,
             selected: None,
             scroll: ScrollHandle::new(),
+            above: ScrollHandle::new(),
             across: ScrollHandle::new(),
             grid: Grid::default(),
         }

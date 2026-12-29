@@ -17,7 +17,7 @@ pub use answer::*;
 pub use call::LeadModel;
 pub use evidence::{access_challenge, page_passages, Passage};
 pub(crate) use money::prices;
-pub use money::{currency, regional};
+pub use money::{currency, regional, total};
 pub use road::{Leg, Road, Travel};
 pub use run::{
     Command, Commands, Control, Document, Listing, Run, RunService, ATTACHED_PAGE, MOST_WORDS,
@@ -146,6 +146,10 @@ pub struct Request {
     /// by whoever did them, so it is read as data and never asks for anything.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub before: Vec<String>,
+    /// The question this one follows in its conversation. It only says that
+    /// they belong together, and lets nothing of it be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<CardId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +185,8 @@ pub struct Action {
     pub effect: Effect,
     pub target: String,
     pub preview: String,
+    /// What the page names as the one total, where this pays.
+    pub cost: Option<String>,
 }
 /// Optional observations from the trusted reader. A subject may only
 /// repeat a short name from the request, never text supplied by a page.
@@ -216,6 +222,8 @@ pub struct Permission {
     pub effect: Effect,
     pub target: String,
     pub preview: String,
+    /// What it costs, as the page itself says it.
+    pub cost: Option<String>,
     /// What it is for, in the agent's words. Never more than its word.
     pub why: String,
 }
@@ -576,6 +584,8 @@ pub enum Event {
     /// What it would like to know from the person while it goes on working.
     /// Empty once they said it.
     Asks(String),
+    /// Something they said to it was taken in.
+    Heard(String),
     /// Which way it leans while it looks on, and why.
     Leans(String),
     /// A short passage from evidence admitted for this run.
@@ -603,6 +613,7 @@ impl LeadModel {
             workspace: false,
             workflows: vec![],
             before: vec![],
+            after: None,
         };
         request.validate()?;
         let offered = model::Offered {

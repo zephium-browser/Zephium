@@ -3,6 +3,7 @@
 //! is called here: Shift and 7 is `&` there, `/` in Norway and `7` in Prague.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{App, KeybindingKeystroke, Keystroke, SharedString};
@@ -40,12 +41,15 @@ const SHIFTED: [(&str, &str); 21] = [
 type Layout = dyn Fn(Keystroke) -> KeybindingKeystroke;
 
 thread_local! {
+    /// What was asked of the system about its keys, by their name.
+    static SIGNS: RefCell<HashMap<String, Option<String>>> = RefCell::default();
     /// The layout the windows bind and write their keys with.
     static NOW: RefCell<Option<Rc<Layout>>> = const { RefCell::new(None) };
 }
 
 /// Takes the keyboard in use from the system.
 pub(super) fn take(cx: &App) {
+    SIGNS.with(|signs| signs.borrow_mut().clear());
     let mapper = cx.keyboard_mapper().clone();
     use_layout(Rc::new(move |k| mapper.map_key_equivalent(k, true)));
 }
@@ -160,11 +164,78 @@ fn label(key: &str, shift: bool) -> (String, bool) {
 }
 
 /// An accelerator as a person reads it.
-pub(super) fn shown(accelerator: &str) -> SharedString {
+pub(crate) fn shown(accelerator: &str) -> SharedString {
     let Some((a, key)) = read(accelerator) else {
         return accelerator.to_owned().into();
     };
     let (key, shift) = label(&key, a.shift);
+    spelled(&a, &key, shift)
+}
+
+/// The same for a key that is heard over every app. It is a place on the
+/// keyboard, and called by what is written there.
+pub(crate) fn shown_everywhere(accelerator: &str) -> SharedString {
+    let Some((a, key)) = read(accelerator) else {
+        return accelerator.to_owned().into();
+    };
+    let sign = written_on(&key).unwrap_or(key);
+    spelled(&a, &sign, a.shift)
+}
+
+/// These keys as large caps show them, or before there is one the keys that
+/// are held.
+pub(crate) fn caps(held: &gpui::Modifiers, keys: &str) -> SharedString {
+    if !keys.is_empty() {
+        return shown_everywhere(keys);
+    }
+    let held = [held.platform, held.shift, held.alt, held.control];
+    // Any key will do, it isn't shown.
+    let some = held_with("F1", held).filter(|_| held.contains(&true));
+    let Some((a, _)) = some.and_then(|keys| read(&keys)) else {
+        return SharedString::default();
+    };
+    spelled(&a, "", a.shift)
+}
+
+/// What is written on this key in the layout in use.
+pub(crate) fn written_on(key: &str) -> Option<String> {
+    SIGNS.with(|signs| {
+        let mut signs = signs.borrow_mut();
+        let ask = || zephium_system::keyboard::sign(key);
+        signs.entry(key.to_owned()).or_insert_with(ask).clone()
+    })
+}
+
+/// What was pressed for every app, by the place of its key.
+pub(crate) fn pressed_everywhere(k: &Keystroke) -> Option<String> {
+    let m = k.modifiers;
+    let (key, held) = zephium_system::keyboard::pressed().unwrap_or_else(|| {
+        // Without the system's own word for it the sign says where it lies.
+        let plain = SHIFTED.iter().find(|(_, sign)| *sign == k.key);
+        let key = plain.map_or(k.key.as_str(), |(plain, _)| *plain);
+        let shift = m.shift || plain.is_some();
+        let key = zephium_system::keyboard::keys().find(|known| known.eq_ignore_ascii_case(key));
+        (
+            key.unwrap_or_default(),
+            [m.platform, shift, m.alt, m.control],
+        )
+    });
+    held_with(key, held)
+}
+
+/// These keys as they are kept.
+pub(crate) fn held_with(key: &str, held: zephium_system::keyboard::Held) -> Option<String> {
+    let mut text = String::new();
+    for (held, name) in held.into_iter().zip(["Cmd+", "Shift+", "Alt+", "Ctrl+"]) {
+        if held {
+            text.push_str(name);
+        }
+    }
+    text.push_str(key);
+    Some(Accelerator::parse(&text, Platform::CURRENT)?.format(Platform::CURRENT))
+}
+
+fn spelled(a: &Accelerator, key: &str, shift: bool) -> SharedString {
     let mut out = String::new();
     if !MAC {
         for (held, name) in [
@@ -177,7 +248,7 @@ pub(super) fn shown(accelerator: &str) -> SharedString {
                 out.push_str(name);
             }
         }
-        out.push_str(&key);
+        out.push_str(key);
         return out.into();
     }
     for (held, sign) in [(a.ctrl, '⌃'), (a.alt, '⌥'), (shift, '⇧'), (a.meta, '⌘')] {
@@ -185,7 +256,7 @@ pub(super) fn shown(accelerator: &str) -> SharedString {
             out.push(sign);
         }
     }
-    out.push_str(match key.as_str() {
+    out.push_str(match key {
         "Tab" => "⇥",
         "Enter" => "↩",
         "Escape" => "⎋",

@@ -59,8 +59,8 @@ mod halt;
 pub(in crate::shell) mod hands;
 mod history;
 mod hours;
-pub(super) mod keyboard;
-pub(super) mod keys;
+pub(crate) mod keyboard;
+pub(crate) mod keys;
 mod lexicon;
 pub(super) mod library;
 mod needs;
@@ -110,7 +110,6 @@ pub use words::Written;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Panel {
-    Needs,
     Tasks,
     Notes,
     Time,
@@ -235,12 +234,6 @@ type Line = (Entity<InputState>, gpui::Subscription);
 pub struct PlacesState {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) control: crate::shell::check::Target,
-    /// The papers of a place with nothing in it, from the left.
-    #[cfg(all(debug_assertions, feature = "check-app"))]
-    pub(super) papers: [crate::shell::check::Target; 4],
-    /// The task drawn last.
-    #[cfg(all(debug_assertions, feature = "check-app"))]
-    pub(super) row: crate::shell::check::Target,
     /// Time can stand in the sidebar while the bell is open.
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) answer: crate::shell::check::Target,
@@ -407,9 +400,6 @@ impl Shell {
         if let Some(panel) = panel {
             self.card_gives(panel, cx);
             self.read_line(At::of(panel), cx);
-        }
-        if panel == Some(Panel::Needs) {
-            self.quiet_bell(cx);
         }
         self.everyday_turned(panel, cx);
         cx.notify();
@@ -701,7 +691,6 @@ impl Shell {
             _ if self.store.link.private && panel != Panel::Downloads => {
                 self.render_not_here(panel, wide, cx)
             }
-            Panel::Needs => self.render_bell(width, side, window, cx),
             Panel::Tasks => self.render_tasks(width, side, window, cx),
             Panel::Notes => self.render_books(width, side, window, cx),
             Panel::Time => self.render_hours(width, side, window, cx),

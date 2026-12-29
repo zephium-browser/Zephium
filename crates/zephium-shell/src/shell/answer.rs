@@ -22,6 +22,7 @@ use super::Shell;
 use crate::model::{CanvasBounds, CardId};
 
 mod after;
+pub(super) use after::in_words;
 mod hands;
 mod layer;
 mod parts;
@@ -30,6 +31,7 @@ pub(super) mod read;
 pub(in crate::shell) mod road;
 mod run;
 mod sheet;
+mod small;
 mod stands;
 mod work;
 mod world;
@@ -42,6 +44,7 @@ pub use run::{Now, Remedy, RunIntent, RunView, Running};
 pub(in crate::shell) use stands::comes::{belongs, subjects, Seats};
 pub(in crate::shell) use stands::stands_as;
 pub use world::{Listing, Twofold};
+pub(in crate::shell) use written::{told_parts, Stretch};
 
 /// A citation: the place of a source in [`AnswerView::sources`], from 1.
 pub type Cite = u16;
@@ -210,6 +213,41 @@ impl Block {
 }
 
 impl AnswerView {
+    /// Whether there is something in it to look at, and not only to read.
+    pub(in crate::shell) fn has_to_be_seen(&self) -> bool {
+        use zephium_host::cards::runs::{Section as S, Stands};
+        let stands = self.stands.as_ref().is_some_and(|l| match &l.stands {
+            Stands::Choice { .. } | Stands::Days { .. } | Stands::Idea { .. } => true,
+            Stands::Work { shows, .. } => !shows.is_empty(),
+            Stands::Note { parts, .. } | Stands::Parts(parts) => {
+                parts.iter().any(|part| part.picture > 0)
+            }
+            _ => false,
+        });
+        let seen = |block: &Block| match &block.part {
+            Part::Text { .. }
+            | Part::Excerpt { .. }
+            | Part::Control { .. }
+            | Part::Letter { .. } => false,
+            Part::Written(words) => !matches!(
+                words,
+                S::Title { .. }
+                    | S::Heading { .. }
+                    | S::Text { .. }
+                    | S::List { .. }
+                    | S::Turned { .. }
+                    | S::Waits { .. }
+                    | S::Parts { .. }
+                    | S::Quote { .. }
+                    | S::Code { .. }
+                    | S::Note { .. }
+                    | S::Next { .. }
+            ),
+            _ => true,
+        };
+        stands || self.blocks.iter().any(seen)
+    }
+
     /// Whether it asks them something at its end.
     pub(in crate::shell) fn asks_back(&self) -> bool {
         self.stands.as_ref().is_some_and(|s| s.asks.is_some())

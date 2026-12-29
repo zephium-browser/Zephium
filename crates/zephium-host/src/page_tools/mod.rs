@@ -14,9 +14,9 @@ use zephium_core::{
     ports::{engine::*, store::Store},
     zoom,
 };
-pub use zephium_engine::page_reader::{PagePassage, PageRole};
+pub use zephium_engine::page_reader::{PageKind, PagePassage, PageRole};
 use zephium_engine::{
-    page_reader::{self, PageKind, PageReadFailure},
+    page_reader::{self, PageReadFailure},
     WebviewEngine,
 };
 use zephium_store::SqliteStore;
@@ -105,7 +105,9 @@ pub enum PassageResult {
 pub struct About {
     pub failure: Option<PageReadFailure>,
     pub marked: Option<Arc<str>>,
-    pub questions: &'static [&'static str],
+    /// There are words on it.
+    pub readable: bool,
+    pub kind: Option<PageKind>,
 }
 
 // A presentation acknowledgement can precede the reader's document handshake.
@@ -197,6 +199,37 @@ async fn seek(engine: Weak<WebviewEngine>, id: ItemId, epoch: u64, spot: Spot) {
     }
 }
 
+/// The front page of a repository: whose it is and its name, on a site that
+/// holds nothing else.
+fn is_repository(path: &str) -> bool {
+    repository(path).is_some()
+}
+
+/// The repository whose first page this is, as `owner/name`.
+pub fn repository(url: &str) -> Option<&str> {
+    let path = url.split(['?', '#']).next()?;
+    let sites = [
+        "https://github.com/",
+        "https://gitlab.com/",
+        "https://codeberg.org/",
+    ];
+    let rest = sites.iter().find_map(|site| path.strip_prefix(site));
+    let own = [
+        "about",
+        "features",
+        "marketplace",
+        "orgs",
+        "settings",
+        "topics",
+        "explore",
+    ];
+    let rest = rest?.trim_end_matches('/');
+    let mut parts = rest.split('/');
+    let whose = parts.next().unwrap_or_default();
+    let names = parts.next().is_some_and(|name| !name.is_empty());
+    (names && parts.next().is_none() && !own.contains(&whose)).then_some(rest)
+}
+
 fn inferred_kind(url: &str, parts: &[PagePassage]) -> Option<PageKind> {
     use page_reader::PageFieldKind;
     use PageKind::*;
@@ -234,7 +267,7 @@ fn inferred_kind(url: &str, parts: &[PagePassage]) -> Option<PageKind> {
         Some(Video)
     } else if path.contains("://mail.") || path.contains("/mail/") {
         Some(Mail)
-    } else if path.contains("/blob/") || path.contains("/tree/") {
+    } else if path.contains("/blob/") || path.contains("/tree/") || is_repository(path) {
         Some(Repository)
     } else if fields >= 2 {
         Some(Form)
@@ -243,71 +276,55 @@ fn inferred_kind(url: &str, parts: &[PagePassage]) -> Option<PageKind> {
     }
 }
 
+/// What a person may well want of a page of this kind, as they would say it.
+/// Nothing where only something could be said that fits every page.
+pub fn questions(kind: Option<PageKind>) -> &'static [&'static str] {
+    use PageKind::*;
+    match kind {
+        Some(Product) => &[
+            "Is it any good?",
+            "Where is it cheaper?",
+            "What speaks against it?",
+        ],
+        Some(Video) => &["What is said in it?", "Write it down as notes"],
+        Some(Article) => &["What does it come down to?", "What do others say about it?"],
+        Some(Repository) => &["Explain how it works", "How do I try it?"],
+        Some(Mail) => &["What do they want from me?", "Draft a reply"],
+        Some(Form) => &[
+            "What do I need to fill this in?",
+            "What do I agree to here?",
+        ],
+        None => &[],
+    }
+}
+
+/// The same for a document.
+pub const OF_A_DOCUMENT: &[&str] = &["What does it come down to?", "What do I have to do?"];
+
+/// What an address alone says about what is there.
+pub fn kind_of(url: &str) -> Option<PageKind> {
+    inferred_kind(url, &[])
+}
+
+/// Whether this is a document and not a page.
+pub fn is_document(url: &str) -> bool {
+    let path = url.split(['?', '#']).next();
+    path.is_some_and(|p| p.to_ascii_lowercase().ends_with(".pdf"))
+}
+
 fn about(
     url: &str,
     parts: &[PagePassage],
     kind: Option<PageKind>,
     marked: Option<String>,
 ) -> About {
-    use PageKind::*;
     let marked = marked
         .filter(|q| !zephium_agentic::contains_recognized_secret(q))
         .map(Arc::from);
-    let questions: &[&str] = if marked.is_some() {
-        &[
-            "What does this passage mean?",
-            "How does it fit the rest of the page?",
-        ]
-    } else if parts.is_empty() {
-        &[]
-    } else {
-        match kind.or_else(|| inferred_kind(url, parts)) {
-            Some(Product) => &[
-                "What does it cost and what’s included?",
-                "How does it compare to alternatives?",
-                "What do buyers complain about?",
-            ],
-            Some(Video) => &[
-                "What are the key moments?",
-                "What examples does the speaker give?",
-            ],
-            Some(Mail) => &[
-                "What needs a reply?",
-                "Which dates matter?",
-                "Draft a short reply",
-            ],
-            Some(Repository) => &[
-                "How does this work?",
-                "What could go wrong?",
-                "Show a usage example",
-            ],
-            Some(Form) => &[
-                "What do I need to fill this out?",
-                "Which fields are required?",
-                "What happens when I submit?",
-            ],
-            None if parts.len() > 80
-                || url
-                    .split(['?', '#'])
-                    .next()
-                    .is_some_and(|p| p.ends_with(".pdf")) =>
-            {
-                &[
-                    "Give me a section outline",
-                    "What are the main conclusions?",
-                    "Which details are easy to miss?",
-                ]
-            }
-            Some(Article) | None => &[
-                "What’s the main point?",
-                "What evidence supports it?",
-                "What’s left unanswered?",
-            ],
-        }
-    };
     About {
         marked,
-        questions,
+        readable: !parts.is_empty(),
+        kind: kind.or_else(|| inferred_kind(url, parts)),
         failure: None,
     }
 }
@@ -638,7 +655,8 @@ impl Tools {
                         state.passage_id = None;
                         state.passage = Some(if !found {
                             if scroll {
-                                state.error = Some("This passage is no longer on the page.");
+                                state.error =
+                                    Some("These words can’t be found on the page as it is now.");
                             }
                             PassageResult::Missing
                         } else if scroll {
@@ -767,8 +785,7 @@ impl Tools {
             // A slow document can finish after the initial bounded read.
             LoadingChanged { loading: false, .. }
                 if self.tx.borrow().about.as_ref().is_some_and(|a| {
-                    a.questions.is_empty()
-                        && matches!(a.failure, None | Some(PageReadFailure::NotReady))
+                    !a.readable && matches!(a.failure, None | Some(PageReadFailure::NotReady))
                 }) =>
             {
                 update(&self.tx, |state| state.about = None);

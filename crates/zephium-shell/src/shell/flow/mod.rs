@@ -292,6 +292,8 @@ pub struct StopView {
     pub why: Option<SharedString>,
     /// Who or what it reaches: an address, an account, a list of items.
     pub target: Option<SharedString>,
+    /// What it costs is not certain, and why.
+    pub cost: Option<SharedString>,
     /// The site they can say yes to once and for all, by its own name.
     pub always: Option<SharedString>,
 }
@@ -305,7 +307,8 @@ impl StopView {
         });
         let why = self.why.clone().map(|why| ("Why", why));
         let target = self.target.clone().map(|target| (self.kind.to(), target));
-        [on, why, target].into_iter().flatten().collect()
+        let cost = self.cost.clone().map(|cost| ("Cost", cost));
+        [on, cost, why, target].into_iter().flatten().collect()
     }
 }
 

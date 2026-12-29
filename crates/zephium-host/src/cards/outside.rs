@@ -16,9 +16,8 @@ use zephium_product::{
 
 pub use zephium_agents as protocol;
 pub use zephium_product::outside::{
-    asks, handed, named, words::read as read_words, words::read_begun, Attachment, Conversation,
-    Entry, Feed, Message, Registration, ResultItem, Review, Selected, Session, Settlement,
-    TurnChanges,
+    asks, handed, named, words::Reading, Attachment, Conversation, Entry, Feed, Message,
+    Registration, ResultItem, Review, Selected, Session, Settlement, TurnChanges,
 };
 pub use zephium_product::{AnswerError, PersonalAnswer, TaskQuestion};
 

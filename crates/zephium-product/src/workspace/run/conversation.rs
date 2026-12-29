@@ -198,7 +198,35 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let before = json!({"earlier_steps":self.state.request.before});
                 parts.push(Text(boundary.evidence(before.to_string())));
             }
-            for (i, s) in self.state.sources.iter().enumerate() {
+            // What was said last stands last, right before what they say now, and
+            // what was said before that ahead of all that was read. A short
+            // question is taken up with whatever talk is nearest to it.
+            let sources = self.state.sources.iter().enumerate();
+            let (said, read): (Vec<_>, Vec<_>) =
+                sources.partition(|(_, s)| self.state.earlier.cards.contains(&s.card));
+            let mut last = vec![];
+            for (i, s) in said {
+                let mut entry = evidence(i, s);
+                let at = match s.text.rfind(&format!("\n{ASKED}")) {
+                    Some(at) => Some(at + 1),
+                    None => s.text.starts_with(ASKED).then_some(0),
+                };
+                if let Some(at) = at
+                    && let Some((question, answer)) = s.text[at + ASKED.len()..].split_once('\n')
+                {
+                    if at > 0 {
+                        entry["evidence"] = json!(s.text[..at].trim_end());
+                        parts.push(Text(boundary.evidence(entry.to_string())));
+                    }
+                    if let Some(entry) = entry.as_object_mut() {
+                        entry.remove("evidence");
+                    }
+                    entry["last_question"] = json!(question);
+                    entry["last_answer"] = json!(answer.trim_end());
+                }
+                last.push(Text(boundary.evidence(entry.to_string())));
+            }
+            for (i, s) in read {
                 if s.page.is_some() || !matches!(s.kind, CardKind::Search(_)) {
                     let mut entry = evidence(i, s);
                     if self.state.request.beside {
@@ -241,8 +269,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     parts.push(Text(boundary.evidence(json!({"receipt":a}).to_string())));
                 }
             }
-            // The new question follows the previous answer. An earlier turn
-            // supplied as a card is evidence only, never a new instruction.
+            // An earlier turn supplied as a card is evidence only, never a new
+            // instruction.
+            parts.extend(last);
             let question = Text(self.state.request.words.clone());
             if self.state.earlier.sources == 0 {
                 parts.insert(0, question);
@@ -411,8 +440,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let mut parts = vec![Text(words.clone())];
         parts.extend(now.map(|now| Text(boundary.evidence(now))));
         parts.push(Text(REPLIED.into()));
-        self.state.answer.heard(&words);
-        self.state.corrections.push(words);
+        self.take_in(words);
         self.append_results()?;
         let chat = &mut self.state.chat;
         // It came as one message with what it is for.

@@ -14,6 +14,27 @@ impl Shell {
         self.flow.always.then(|| site.to_string())
     }
 
+    /// Says yes to a site once and for all.
+    pub(in crate::shell) fn always_tick(&self, site: &str, cx: &Context<Self>) -> Check {
+        let name = zephium_host::product::site_name(site);
+        let serial = self.flow.serial;
+        let shell = cx.weak_entity();
+        Check::new(
+            "stop-always",
+            format!("From now on, whenever I name {name}"),
+            match self.flow.always {
+                true => Checked::Yes,
+                false => Checked::No,
+            },
+        )
+        .on_change(move |on, _, cx| {
+            let _ = shell.update(cx, |this, cx| {
+                this.flow.always = on && this.flow.serial == serial;
+                cx.notify()
+            });
+        })
+    }
+
     /// The question with its answers, as the island holds it.
     pub(in crate::shell) fn stop_sheet(&self, cx: &mut Context<Self>) -> Option<Ask> {
         let serial = self.flow.serial;
@@ -61,23 +82,7 @@ impl Shell {
             sheet = sheet.fact("Say", words);
         }
         if let Some(site) = &s.always {
-            let name = zephium_host::product::site_name(site);
-            let shell = cx.entity().downgrade();
-            let tick = Check::new(
-                "stop-always",
-                format!("From now on, whenever I name {name}"),
-                match self.flow.always {
-                    true => Checked::Yes,
-                    false => Checked::No,
-                },
-            )
-            .on_change(move |on, _, cx| {
-                let _ = shell.update(cx, |this, cx| {
-                    this.flow.always = on && this.flow.serial == serial;
-                    cx.notify()
-                });
-            });
-            sheet = sheet.inside(tick);
+            sheet = sheet.inside(self.always_tick(site, cx));
         }
         // Only reading what was asked for is the likely answer. What changes
         // something never looks like it.

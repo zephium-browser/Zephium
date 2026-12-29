@@ -50,7 +50,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     shots.take("tip-hand")
 }
 
-fn click(shots: &mut Shots, position: gpui::Point<gpui::Pixels>) -> anyhow::Result<()> {
+pub(super) fn click(shots: &mut Shots, position: gpui::Point<gpui::Pixels>) -> anyhow::Result<()> {
     shots.point(position)?;
     shots.rest()?;
     let b = &mut *shots.bench;

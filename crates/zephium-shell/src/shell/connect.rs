@@ -126,6 +126,10 @@ impl Shell {
         self.restore_agent(window, cx);
         self.follow_road(cx);
         self.project_workflow(window, cx);
+        self.find_sight(cx);
+        if self.aside_out() {
+            self.tell_dialogue(cx);
+        }
     }
     pub(super) fn project_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.read_sessions(cx);
@@ -136,6 +140,7 @@ impl Shell {
         self.follow_road(cx);
         self.restore_map(cx);
         self.project_workflow(window, cx);
+        self.find_sight(cx);
         if let Some(id) = self.connected.open_task
             && {
                 let p = &self.store;

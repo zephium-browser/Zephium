@@ -11,7 +11,7 @@
   const style = getComputedStyle, now = () => performance.now();
   const rectOf = Element.prototype.getBoundingClientRect;
   const query = Document.prototype.querySelectorAll, queryIn = Element.prototype.querySelectorAll;
-  const MAX_SELECTION = 4096, MAX_QUOTE = 2048, MAX_HAY = 2000000, MAX_TEXT_NODES = 100000;
+  const MAX_SELECTION = 4096, MAX_QUOTE = 2048, PIECE = 48, MAX_HAY = 2000000, MAX_TEXT_NODES = 100000;
   const MAX_NODES = 48, MAX_SCAN = 3000, MAX_OUTLINE_BYTES = 24 * 1024;
   // Sent to Rust with more around than is kept, so that it can see whether
   // the words are part of a secret.
@@ -242,12 +242,45 @@
     return best;
   }
 
+  // Words as the reader hands them on: with a space wherever a link or bold
+  // begins or ends, and without what the page puts between them. Compared
+  // letter by letter, and by pieces where something stands in the middle.
+  function findLoosely(index, needle) {
+    const whole = lower(index.hay);
+    const hay = whole.length === index.hay.length ? whole : index.hay;
+    const places = new Uint32Array(hay.length);
+    const letters = [];
+    for (let at = 0; at < hay.length; at += 1) {
+      if (space(hay.charCodeAt(at))) continue;
+      places[letters.length] = at;
+      letters.push(hay[at]);
+    }
+    const solid = letters.join(""), want = bare(lower(needle));
+    if (want.length < 2) return null;
+    let from = solid.indexOf(want), to = from + want.length;
+    if (from < 0) {
+      const most = want.length * 1.5 + 200;
+      for (let at = 0; at + PIECE <= want.length; at += PIECE / 2) {
+        const piece = want.slice(at, at + PIECE);
+        const found = solid.indexOf(piece, from < 0 ? 0 : from);
+        if (found < 0 || (from >= 0 && found - from > most)) continue;
+        if (from < 0) from = found;
+        to = Math.max(to, found + PIECE);
+      }
+    }
+    return from < 0 ? null : [places[from], places[to - 1] + 1];
+  }
+
   function find(index, quote, before = "", after = "") {
     const needle = quote.replace(/\s+/gu, " ").trim();
     if (needle.length < 2) return null;
     const left = bare(before), right = bare(after);
     let at = placeOf(index.hay, needle, left, right), size = needle.length;
     if (at < 0) at = placeOf(lower(index.hay), lower(needle), lower(left), lower(right));
+    if (at < 0 && !left && !right) {
+      const loose = findLoosely(index, needle);
+      if (loose) { at = loose[0]; size = loose[1] - at; }
+    }
     if (at < 0 && needle.length > 120) {
       const head = needle.slice(0, 120);
       at = placeOf(index.hay, head, left, "");

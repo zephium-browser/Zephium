@@ -173,3 +173,47 @@ async fn configured_origin_requires_no_credentials_and_refuses_private_search() 
     assert!(matches!(result, Err(Error::Refused)));
     server.join().unwrap();
 }
+
+#[tokio::test]
+async fn sources_are_read_for_the_signed_in_account_and_an_old_service_offers_none() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let local = Arc::new(Local(format!("http://{}", listener.local_addr().unwrap())));
+    let account = Service::new(local.clone(), local, "test", "1").unwrap();
+    // Without the bearer nothing is asked for.
+    let refused = Server(&account).offers().await;
+    assert!(matches!(refused, Err(Error::Refused)));
+    account.bearer().unwrap();
+    let server = std::thread::spawn(move || {
+        let body = r#"{"credit_units":"1000","credits_remaining":"412000","sources":[{"id":"products","parts":["product"],"units":"15000"}]}"#;
+        for reply in [
+            format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+            "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".into(),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut head).unwrap() > 0);
+            }
+            let head = head.to_lowercase();
+            assert!(head.starts_with("get /v1/search/sources "));
+            assert!(head.contains("authorization: bearer fixture"));
+            socket.write_all(reply.as_bytes()).unwrap();
+        }
+    });
+    let offers = Server(&account).offers().await.unwrap();
+    assert_eq!(offers.left(), "412");
+    assert_eq!(
+        offers.price(zephium_search::Extra::Products).as_deref(),
+        Some("15")
+    );
+    let none = Server(&account).offers().await;
+    assert!(matches!(none, Err(Error::Unavailable)));
+    server.join().unwrap();
+}

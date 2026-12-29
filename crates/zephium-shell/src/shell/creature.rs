@@ -213,6 +213,13 @@ fn unpack(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     Some(Arc::new(crate::media::render(pixels)))
 }
 
+/// As large as it is seen when nothing else is there. Whoever shows it holds
+/// it: it isn't kept here.
+pub fn large(state: State) -> Option<Arc<RenderImage>> {
+    let shots = chosen().shots(STILL);
+    unpack(shots.iter().find(|s| s.at == state as u16)?.bytes)
+}
+
 fn picture(kin: Kin, state: State, what: u16) -> Option<Arc<RenderImage>> {
     let key = (kin, state, what);
     let ready = KEPT.with_borrow(|kept| kept.get(&key).cloned());
@@ -240,6 +247,11 @@ fn kept(kin: Kin, state: State, what: u16, side: Pixels) -> gpui::Div {
 /// The chosen one among words, as large as a sign.
 pub fn small(state: State, side: Pixels) -> gpui::Div {
     kept(chosen(), state, SMALL, side)
+}
+
+/// The chosen one at the start of a row that asks it.
+pub fn lead() -> Lead {
+    face(chosen(), State::Rests).map_or(Lead::Sign(zephium_ui::sign::Sign::Agent), Lead::Picture)
 }
 
 /// Who does a piece of work, as it stands in a row. What failed keeps the

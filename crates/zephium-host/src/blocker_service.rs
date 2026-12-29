@@ -66,6 +66,18 @@ pub(crate) fn cached_webkit_digests(data_dir: &Path) -> Vec<[u8; 32]> {
         .unwrap_or_default()
 }
 
+/// The bundled lists with a compiler a test can hold, over the given cache.
+#[cfg(test)]
+pub(crate) fn start_held(
+    cache: &Path,
+    elsewhere: zephium_blocker::CompileElsewhere,
+) -> std::io::Result<Arc<ManagedBlocker>> {
+    let artifact_cache = CompiledArtifactCacheConfig::new(cache.to_path_buf())
+        .map_err(|error| std::io::Error::other(error.to_string()))?
+        .compiling_elsewhere(elsewhere);
+    ManagedBlocker::with_release_seed(bundled_release_seed()?, artifact_cache)
+}
+
 pub(crate) fn start_seed_only(data_dir: &Path) -> std::io::Result<Arc<ManagedBlocker>> {
     let artifact_cache = CompiledArtifactCacheConfig::new(data_dir.join(COMPILED_CACHE_DIRECTORY))
         .map_err(|error| std::io::Error::other(error.to_string()))?;

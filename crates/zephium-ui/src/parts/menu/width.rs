@@ -228,14 +228,29 @@ impl Menu {
             ]
         });
         let groups = self.groups.iter().flat_map(|(title, items)| {
-            let title = title.iter().map(|(name, lead)| {
+            let title = title.iter().map(|title| {
                 let mut fixed = padding;
-                if lead.is_some() {
+                if title.lead.is_some() {
                     fixed += spacing.icon + gap;
                 }
-                Row::new(name, text::caption(), fixed)
+                if title.end.is_some() {
+                    fixed += gap * 2.;
+                }
+                let mut row = Row::new(&title.words, text::caption(), fixed);
+                row.end = title.end.as_ref().map(|end| (end, text::caption()));
+                row
             });
-            title.chain(items.iter().map(|item| item.row_width(&spacing)))
+            let lines = items.iter().flat_map(|item| {
+                let line = item.row_width(&spacing);
+                // What is said about it stands under its name.
+                let about = item.about.as_ref().map(|about| Row {
+                    name: about,
+                    step: text::small(),
+                    ..line
+                });
+                std::iter::once(line).chain(about)
+            });
+            title.chain(lines)
         });
         let width = fit(&self.id, self.width, head.chain(groups), window);
         self.measured = Some(width);

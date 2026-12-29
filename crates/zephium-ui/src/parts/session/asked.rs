@@ -110,8 +110,6 @@ pub struct Asked {
     /// How high what it would do may stand before it is turned through.
     pub tall: Option<gpui::Pixels>,
     pub answers: Vec<Answered>,
-    /// The way to answer in words of one's own, below the others.
-    pub own: Option<gpui::AnyElement>,
     pub scale: Scale,
 }
 
@@ -246,7 +244,6 @@ impl RenderOnce for Asked {
                     s,
                 ))
             })
-            .children(self.own)
             .min_h(s.of(size::control_l()))
             .lit(corner, look.edge(Relief::Raised, Reach::Panel))
     }

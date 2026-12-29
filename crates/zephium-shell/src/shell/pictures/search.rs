@@ -66,7 +66,7 @@ fn with_marks(snapshot: &str) -> String {
 }
 
 /// A page of results with these pages: address, title and passage.
-fn named(query: &str, rows: &[[String; 3]]) -> anyhow::Result<Subject> {
+pub(super) fn named(query: &str, rows: &[[String; 3]]) -> anyhow::Result<Subject> {
     let rows = rows.iter().map(|[url, title, text]| {
         format!("<article><h2><a href='{url}'>{title}</a></h2><p>{text}</p></article>")
     });
@@ -119,7 +119,7 @@ pub(super) fn ask(bench: &mut Bench, name: &str, time: Option<&str>) -> anyhow::
     asked_for(bench, name, time, false).map(|(card, _)| card)
 }
 
-type Looks = Vec<(url::Url, gpui::RenderImage)>;
+pub(in crate::shell) type Looks = Vec<(url::Url, gpui::RenderImage)>;
 
 /// The pictures of a search.
 fn looks(name: &str, subject: &Subject) -> Looks {
@@ -197,7 +197,18 @@ fn asked_for(
     time: Option<&str>,
     late: bool,
 ) -> anyhow::Result<(CardId, Looks)> {
-    let prepared = search::reads::Prepared::new(found(name)?);
+    show(bench, name, found(name)?, time, late)
+}
+
+/// Shows what was found as an answer of its own.
+pub(in crate::shell) fn show(
+    bench: &mut Bench,
+    name: &str,
+    found: Subject,
+    time: Option<&str>,
+    late: bool,
+) -> anyhow::Result<(CardId, Looks)> {
+    let prepared = search::reads::Prepared::new(found);
     let subject = prepared.subject.clone();
     let asked = connect::maps::asked(&subject);
     let query = asked.query.to_string();

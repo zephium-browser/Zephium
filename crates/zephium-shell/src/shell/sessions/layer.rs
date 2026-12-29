@@ -3,11 +3,12 @@
 
 use gpui::prelude::FluentBuilder as _;
 use zephium_ui::movement::Opening;
-use zephium_ui::parts::answer::Scale;
+use zephium_ui::parts::answer::{Marks, Scale, Trace};
 use zephium_ui::parts::Turning;
 
+use super::pace::Manner;
+use super::page::{traceless, Page};
 use super::whole::{Stage, Whole};
-use super::words::{traceless, Page};
 use super::*;
 
 /// How large a piece of work is on the canvas.
@@ -97,6 +98,8 @@ pub struct SessionLayer {
     pub(super) others: Vec<protocol::Provider>,
     /// Where the light of a ring stands, for a still picture.
     pub(super) turning: Turning,
+    /// The words that are marked in the one that is open in full.
+    pub(in crate::shell) marks: Marks,
     /// How high the words of each came out, and the room they had.
     pub(super) high: HashMap<CardId, std::rc::Rc<std::cell::Cell<(f32, f32)>>>,
 }
@@ -120,6 +123,7 @@ impl SessionLayer {
             held: None,
             others: vec![],
             turning: Turning::Going,
+            marks: Marks::default(),
             high: HashMap::new(),
         }
     }
@@ -203,6 +207,7 @@ impl SessionLayer {
                 None => Stage::Changes,
             };
             self.whole = card.map(|c| Whole::new(c, stage));
+            self.marks.clear();
         }
         cx.notify();
     }
@@ -255,7 +260,7 @@ impl SessionLayer {
     /// What was just said is seen, wherever one was reading.
     pub fn follow_talk(&mut self) {
         if let Some(whole) = &mut self.whole {
-            whole.follows = true;
+            whole.talk.follow();
         }
     }
 
@@ -339,12 +344,21 @@ impl SessionLayer {
         })
     }
 
-    pub(super) fn page(&self, scale: Scale, cx: &mut Context<Self>) -> Page {
-        let layer = cx.weak_entity();
+    /// `marks` are kept by what is read in full. On the canvas a drag moves
+    /// the card.
+    pub(super) fn page(&self, scale: Scale, marks: Marks, cx: &Context<Self>) -> Page {
+        let (layer, marking) = (cx.weak_entity(), cx.weak_entity());
+        let trace = Trace {
+            marks,
+            marking: std::rc::Rc::new(move |cx| {
+                let _ = marking.update(cx, |_, cx| cx.notify());
+            }),
+            ..traceless()
+        };
         Page {
             scale,
             look: cx.look(),
-            trace: traceless(),
+            trace,
             open: std::rc::Rc::new(move |url: SharedString, _, cx| {
                 let _ = layer.update(cx, |_, cx| {
                     cx.emit(SessionIntent::Link(url.to_string()));
@@ -367,7 +381,11 @@ impl Render for SessionLayer {
             return root;
         }
         let now = cx.background_executor().now();
-        let at_once = cx.look().reduce_motion || matches!(self.turning, Turning::Caught(_));
+        let manner = match cx.look().reduce_motion {
+            _ if matches!(self.turning, Turning::Caught(_)) => Manner::Now,
+            true => Manner::Calm,
+            false => Manner::Words,
+        };
         let open = self.whole.as_ref().map(|w| w.card);
         let mut writes = false;
         for work in &mut self.works {
@@ -381,7 +399,7 @@ impl Render for SessionLayer {
                         && at.is_some_and(|at| camera.project(at, view).overlaps(view))
                 }
             };
-            writes |= work.write_on(now, at_once || !read);
+            writes |= work.write_on(now, if read { manner } else { Manner::Now });
         }
         if writes {
             window.request_animation_frame();

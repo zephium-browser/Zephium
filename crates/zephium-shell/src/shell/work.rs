@@ -161,7 +161,7 @@ pub(super) struct Work {
     pub drafts: std::collections::HashMap<ResourceId, Vec<p::PlanStep>>,
     /// The coding agents on this machine, once somebody asked.
     pub coders: Option<Vec<Coder>>,
-    read: Option<gpui::Task<()>>,
+    pub(super) read: Option<gpui::Task<()>>,
     #[cfg(test)]
     pub pretend: Option<Pretend>,
     /// How often a check opened the words beside the name.

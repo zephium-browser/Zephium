@@ -18,8 +18,8 @@ use objc2_app_kit::{
     NSWorkspaceOpenConfiguration,
 };
 use objc2_core_foundation::{
-    CFAbsoluteTimeGetCurrent, CFArray, CFDate, CFRetained, CFString, CFType, CGPoint, CGRect,
-    CGSize,
+    CFAbsoluteTimeGetCurrent, CFArray, CFDate, CFRange, CFRetained, CFString, CFType, CGPoint,
+    CGRect, CGSize,
 };
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, CGImageByteOrderInfo,
@@ -35,11 +35,15 @@ pub use board::{
     ask_to_paste, grab, in_front, keep_out_of_backups, may_paste, named, paste, untouched, Board,
     NOT_FOR_HISTORY,
 };
-pub use keys::SpaceKey;
+pub use keys::{holding, is_kept, pressed, sign, OwnKey};
 pub use picture::{convert, shrink};
 pub use power::{display_off, lock, on_mains, sleep};
 pub use signed::signed;
 pub use words::words;
+
+pub fn home() -> Option<PathBuf> {
+    std::env::home_dir()
+}
 
 pub fn places() -> Vec<PathBuf> {
     let mut places: Vec<PathBuf> = [
@@ -51,7 +55,7 @@ pub fn places() -> Vec<PathBuf> {
     .iter()
     .map(PathBuf::from)
     .collect();
-    if let Some(home) = std::env::home_dir() {
+    if let Some(home) = home() {
         places.push(home.join("Applications"));
     }
     places
@@ -68,6 +72,12 @@ pub fn read(folders: &[PathBuf], whole: bool) -> Vec<App> {
     if whole {
         paths.push("/System/Library/CoreServices/Finder.app".into());
     }
+    // An app may stand in one folder and lie in another.
+    let mut there = std::collections::HashSet::new();
+    let paths = paths
+        .into_iter()
+        .map(|path| path.canonicalize().unwrap_or(path));
+    let paths: Vec<_> = paths.filter(|path| there.insert(path.clone())).collect();
     // One autorelease pool for each, so a long list needs no large memory.
     paths
         .iter()
@@ -103,6 +113,30 @@ fn app(path: &Path, dated: bool) -> Option<App> {
     })
 }
 
+/// What the dictionaries that were chosen in the system's own write of it.
+pub fn meaning(word: &str) -> Option<String> {
+    #[link(name = "CoreServices", kind = "framework")]
+    unsafe extern "C" {
+        fn DCSCopyTextDefinition(
+            dictionary: *const CFType,
+            text: &CFString,
+            range: CFRange,
+        ) -> *mut CFString;
+    }
+    let text = CFString::from_str(word);
+    let range = CFRange {
+        location: 0,
+        length: text.length(),
+    };
+    // SAFETY: Both are alive during the call, no dictionary means those the
+    // person chose, and what it gives is ours.
+    let found = unsafe {
+        let found = DCSCopyTextDefinition(std::ptr::null(), &text, range);
+        CFRetained::from_raw(std::ptr::NonNull::new(found)?)
+    };
+    Some(found.to_string())
+}
+
 fn used(path: &str) -> Option<u32> {
     let path = CFString::from_str(path);
     // SAFETY: the path is a string that lives through the call.
@@ -123,8 +157,12 @@ fn attribute<T: objc2_core_foundation::ConcreteType>(
 
 fn last_used(item: &MDItem) -> Option<u32> {
     let date = attribute::<CFDate>(item, "kMDItemLastUsedDate")?;
+    Some(days_since(&date))
+}
+
+fn days_since(date: &CFDate) -> u32 {
     let ago = CFAbsoluteTimeGetCurrent() - date.absolute_time();
-    Some((ago / 86400.).clamp(0., f64::from(u32::MAX)) as u32)
+    (ago / 86400.).clamp(0., f64::from(u32::MAX)) as u32
 }
 
 pub fn icon(path: &str, side: u32) -> Option<Picture> {
@@ -263,62 +301,116 @@ pub fn quit(id: &str) {
     }
 }
 
+/// Whatever a person opened in this time is asked for by itself: among all
+/// that has a common word in its name it would be lost.
+const YEAR: &str = "kMDItemLastUsedDate >= $time.now(-31536000)";
+
 pub fn find(words: &[String], within: Option<&str>, many: usize) -> Vec<File> {
-    autoreleasepool(|_| look(words, within, many)).unwrap_or_default()
+    let ask =
+        |many, opened| autoreleasepool(|_| look(words, within, many, opened)).unwrap_or_default();
+    // Each waits for the system for as long as the other.
+    let (mut found, more) = std::thread::scope(|scope| {
+        let opened = scope.spawn(|| ask(many / 4, true));
+        let more = ask(many, false);
+        (opened.join().unwrap_or_default(), more)
+    });
+    let there: std::collections::HashSet<_> = found.iter().map(|f| f.path.clone()).collect();
+    found.extend(more.into_iter().filter(|file| !there.contains(&file.path)));
+    found.truncate(many);
+    found
 }
 
-fn look(words: &[String], within: Option<&str>, many: usize) -> Option<Vec<File>> {
+fn look(words: &[String], within: Option<&str>, many: usize, opened: bool) -> Option<Vec<File>> {
     let mut asks: Vec<_> = words
         .iter()
         .map(|word| format!("kMDItemFSName == \"{word}*\"cdw"))
         .collect();
     asks.push("kMDItemContentTypeTree != \"com.apple.application\"".into());
+    if opened {
+        asks.push(YEAR.into());
+    }
     let ask = CFString::from_str(&asks.join(" && "));
-    let sort = [&*CFString::from_static_str("kMDItemLastUsedDate")];
-    let sort = CFArray::from_objects(&sort);
+    // Read together with the answer. One by one each is a question of its own.
+    let [kind, used] = ["kMDItemContentType", "kMDItemLastUsedDate"].map(CFString::from_static_str);
+    let read = CFArray::from_objects(&[&*kind, &*used]);
     // SAFETY: every argument lives through the call and has the kind that
     // the function wants.
-    let query = unsafe { MDQuery::new(None, Some(&ask), None, Some(sort.as_opaque())) }?;
+    let query = unsafe { MDQuery::new(None, Some(&ask), Some(read.as_opaque()), None) }?;
     let scope = match within {
         Some(folder) => CFArray::from_retained_objects(&[CFString::from_str(folder)]),
         // SAFETY: the system's own constant.
         None => CFArray::from_objects(&[unsafe { kMDQueryScopeHome }?]),
     };
     // SAFETY: as above; the query is only used on this thread.
-    unsafe {
+    let there = unsafe {
         query.set_search_scope(Some(scope.as_opaque()), 0);
         query.set_max_count(many as isize);
         if !query.execute(MDQueryOptionFlags::Synchronous.0 as _) {
             return None;
         }
-    }
+        query.result_count()
+    };
     let mut found = Vec::new();
-    // SAFETY: the query has ended, so its results stay as they are; each is
-    // an item that the query keeps alive.
-    unsafe {
-        for i in 0..query.result_count().min(many as isize) {
-            let Some(item) = NonNull::new(query.result_at_index(i).cast_mut().cast::<MDItem>())
-            else {
-                continue;
-            };
-            let item = item.as_ref();
-            let Some(path) = attribute::<CFString>(item, "kMDItemPath") else {
-                continue;
-            };
-            let path = path.to_string();
-            let Some(name) = path.rsplit('/').next().filter(|n| !n.is_empty()) else {
-                continue;
-            };
-            let kind = attribute::<CFString>(item, "kMDItemContentType");
-            found.push(File {
-                name: name.to_owned(),
-                folder: kind.is_some_and(|kind| kind.to_string() == "public.folder"),
-                used: last_used(item),
-                path,
-            });
-        }
+    for i in 0..there.min(many as isize) {
+        // SAFETY: one of its results, which it keeps alive.
+        let path = unsafe {
+            let item = NonNull::new(query.result_at_index(i).cast_mut().cast::<MDItem>());
+            item.and_then(|item| attribute::<CFString>(item.as_ref(), "kMDItemPath"))
+        };
+        let Some(path) = path else { continue };
+        let path = path.to_string();
+        let Some(name) = path.rsplit('/').next().filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        let kind = answer::<CFString>(&query, &kind, i);
+        found.push(File {
+            name: name.to_owned(),
+            folder: kind.is_some_and(|kind| kind.to_string() == "public.folder"),
+            used: answer::<CFDate>(&query, &used, i).map(|date| days_since(&date)),
+            theirs: false,
+            path,
+        });
     }
     Some(found)
+}
+
+/// What a query that has ended read of one result.
+fn answer<T: objc2_core_foundation::ConcreteType>(
+    query: &MDQuery,
+    name: &CFString,
+    at: isize,
+) -> Option<CFRetained<T>> {
+    // SAFETY: `at` is one of its results, which stay as they are. What comes
+    // back is the query's own, so it is held anew, and its kind is checked.
+    let value: CFRetained<CFType> = unsafe {
+        let value = query.attribute_value_of_result_at_index(Some(name), at);
+        CFRetained::retain(NonNull::new(value)?.cast())
+    };
+    value.downcast::<T>().ok()
+}
+
+/// The program a person was in, to bring it forward again later. There is
+/// none while they are in this one.
+pub struct Before(String);
+
+impl Before {
+    pub fn now() -> Option<Self> {
+        autoreleasepool(|_| {
+            let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+            let own = front.processIdentifier() == std::process::id().cast_signed();
+            id_of(&front).filter(|_| !own).map(Self)
+        })
+    }
+
+    pub fn id(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether it is still there to go back to.
+    pub fn go_back(&self) -> bool {
+        let path = autoreleasepool(|_| Some(of(&self.0)?.bundleURL()?.path()?.to_string()));
+        path.map(|path| open(&path, true)).is_some()
+    }
 }
 
 /// Where the person was. A panel over other apps never takes that from them

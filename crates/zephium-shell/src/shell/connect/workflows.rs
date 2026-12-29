@@ -595,6 +595,7 @@ impl Shell {
             if self.connected.agent.permission.is_none() {
                 self.stop_before(
                     Some(flow::StopView {
+                        cost: None,
                         always: None,
                         page: None,
                         why: None,
@@ -896,6 +897,7 @@ fn a_delayed_click_cannot_allow_the_next_question() -> anyhow::Result<()> {
                 page: None,
                 why: None,
                 target: None,
+                cost: None,
                 always: None,
                 kind: flow::Consequence::Send,
             };

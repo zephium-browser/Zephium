@@ -721,7 +721,7 @@ impl Shell {
             })
             .when(!e.shortcuts.is_empty(), |el| {
                 let keys = div().flex().flex_col().gap(space::s6()).children(keys);
-                el.child(fact("Its keys", keys.into_any_element()))
+                el.child(fact("Shortcuts", keys.into_any_element()))
             })
             .children(weight.map(|w| fact("Memory", w.into_any_element())))
             .child(foot)

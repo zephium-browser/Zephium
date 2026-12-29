@@ -598,6 +598,8 @@ pub(crate) trait Draws: Desk {
     ) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> {
         let look = cx.look();
         let line = zephium_ui::tokens::line::edge();
+        // Where it is only read, its own letters say that it is code.
+        let writes = self.writes_in();
         words
             .runs()
             .filter(|(_, form)| **form != Default::default())
@@ -614,12 +616,18 @@ pub(crate) trait Draws: Desk {
                     }),
                     font_weight: form.bold.then_some(FontWeight::BOLD),
                     font_style: form.italic.then_some(gpui::FontStyle::Italic),
-                    background_color: form.code.then_some(look.fill.quiet_on),
+                    color: (form.code && !writes).then_some(look.ink.primary),
+                    background_color: (form.code && writes).then_some(look.fill.quiet_on),
                     ..Default::default()
                 };
                 (run, style)
             })
             .collect()
+    }
+
+    fn writes_in(&self) -> bool {
+        let doc = self.note().doc.as_ref();
+        doc.is_some_and(|doc| doc.summary.editable)
     }
 
     /// The words of a line or a cell, to read or to write in.
@@ -659,8 +667,14 @@ pub(crate) trait Draws: Desk {
                 faces = gpui::combine_highlights(faces, [(range, marked)]).collect();
             }
         }
-        let shown =
-            gpui::StyledText::new(gpui::SharedString::from(text.to_owned())).with_highlights(faces);
+        let codes: Vec<_> = words
+            .runs()
+            .filter(|(_, form)| form.code && !self.writes_in())
+            .map(|(run, _)| (run, SharedString::from(zephium_ui::look::text::mono())))
+            .collect();
+        let shown = gpui::StyledText::new(SharedString::from(text.to_owned()))
+            .with_highlights(faces)
+            .with_font_family_overrides(codes);
         let layout = shown.layout().clone();
         let known = self.note().doc.as_ref().map(|d| d.places.clone());
         let links: Vec<_> = words
@@ -1175,8 +1189,7 @@ pub(crate) trait Draws: Desk {
     }
 
     /// What went wrong with the open note, and the ways out.
-    fn note_trouble(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let look = cx.look();
+    fn note_ways_out(&self, cx: &Context<Self>) -> Option<(SharedString, Vec<Button>)> {
         let b = self.note();
         let dirty = b.doc.as_ref().is_some_and(|d| d.dirty);
         let button =
@@ -1235,6 +1248,12 @@ pub(crate) trait Draws: Desk {
             }
             (b.error?.into(), ways)
         };
+        Some((words, ways))
+    }
+
+    fn note_trouble(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let look = cx.look();
+        let (words, ways) = self.note_ways_out(cx)?;
         Some(
             div()
                 .flex_none()

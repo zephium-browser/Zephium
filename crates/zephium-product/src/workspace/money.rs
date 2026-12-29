@@ -128,6 +128,56 @@ pub(crate) fn prices(text: &str) -> impl Iterator<Item = (&str, &'static str, i1
     })
 }
 
+/// What a page names as the one thing to pay, in its own words. Where it
+/// names none, or two that differ, nobody can say.
+pub fn total<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
+    /// The last word on it, and a total that may still change.
+    const LAST: [&str; 13] = [
+        "order total",
+        "grand total",
+        "total to pay",
+        "total due",
+        "total amount",
+        "amount due",
+        "amount to pay",
+        "to pay",
+        "you pay",
+        "gesamtsumme",
+        "gesamtbetrag",
+        "zu zahlen",
+        "endbetrag",
+    ];
+    const NOT: [&str; 11] = [
+        "sav", "discount", "before", "excl", "without", "ohne", "netto", "month", "monat",
+        "monthly", "estimate",
+    ];
+    let mut found: [Vec<(&str, &str, i128)>; 2] = Default::default();
+    let mut lines = lines.map(str::trim).filter(|l| !l.is_empty()).peekable();
+    while let Some(line) = lines.next() {
+        let low = line.to_lowercase();
+        let last = LAST.iter().any(|name| low.starts_with(name));
+        let named = last || low.starts_with("total");
+        if !named || line.len() > 120 || NOT.iter().any(|word| low.contains(word)) {
+            continue;
+        }
+        let mut here: Vec<_> = prices(line).collect();
+        // The amount often stands by itself, after its name.
+        if here.is_empty()
+            && let Some(next) = lines.peek()
+            && let Some(alone) = prices(next).next().filter(|(said, ..)| said == next)
+        {
+            here.push(alone);
+        }
+        found[usize::from(!last)].extend(here);
+    }
+    let [last, plain] = found;
+    let all = if last.is_empty() { plain } else { last };
+    let (said, sign, amount) = *all.first()?;
+    all.iter()
+        .all(|(_, s, n)| (*s, *n) == (sign, amount))
+        .then(|| said.to_owned())
+}
+
 fn number(run: &str, rest: &str) -> Option<String> {
     // Told by its measure: "1.659 €/l" is a price with three decimals.
     let value = if formula::by_measure(run, rest) {
@@ -502,6 +552,29 @@ mod tests {
         ] {
             let kept = same.replace(" per kWh", "/kWh");
             assert_eq!(measured(same), kept);
+        }
+    }
+
+    #[test]
+    fn a_page_names_what_is_paid_or_nobody_does() {
+        let total = |lines: &[&str]| super::total(lines.iter().copied());
+        let some = |words: &str| Some(words.to_owned());
+        assert_eq!(
+            total(&["Subtotal €250.00", "Order total: €279.00"]),
+            some("€279.00")
+        );
+        assert_eq!(total(&["Total", "$48.20", "Place order"]), some("$48.20"));
+        assert_eq!(total(&["Total €279", "Total €279.00"]), some("€279"));
+        assert_eq!(total(&["Total €250", "Amount due €279"]), some("€279"));
+        for unclear in [
+            &["Total €279", "Total €299"][..],
+            &["Total €279 €299"],
+            &["Total savings €20"],
+            &["Subtotal €250", "Shipping €5"],
+            &["Total", "Two lamps for €40"],
+            &["Total before tax $40"],
+        ] {
+            assert_eq!(total(unclear), None, "{unclear:?}");
         }
     }
 
