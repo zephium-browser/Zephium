@@ -1241,6 +1241,15 @@ impl Downloads {
         self.retained_views.borrow_mut().push(view);
         None
     }
+    pub(in crate::host) fn defer_windowless_wait(
+        &self,
+        current: Option<&crate::platform::imp::WindowlessWait>,
+    ) -> bool {
+        let retained = !self.retained_views.borrow().is_empty();
+        self.windowless.set(current.filter(|_| retained).cloned());
+        retained
+    }
+
     pub(in crate::host) fn release_retained_views(&self) {
         if self.stopping.get() {
             return;

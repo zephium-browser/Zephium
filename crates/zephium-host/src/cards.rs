@@ -1306,7 +1306,7 @@ impl CardHost {
         self.engine.background_downloads(parent, changed)
     }
     #[cfg(windows)]
-    pub fn release_windowless_views(&self, current: Arc<std::sync::atomic::AtomicBool>) -> bool {
+    pub fn release_windowless_views(&self, current: Arc<WindowlessRelease>) -> bool {
         // A close during initial protection must follow extension restore.
         // The policy receipts will give the desktop another turn.
         self.admission.borrow().is_some() && self.engine.release_windowless_views(current)
@@ -2031,5 +2031,5 @@ async fn cold_profile_measurement() {
 #[cfg(target_os = "macos")]
 pub use zephium_engine::{compile_piped_rules, use_rule_helper, RULE_HELPER};
 #[cfg(windows)]
-pub use zephium_engine::{release_main_thread_host, stop_previews};
+pub use zephium_engine::{release_main_thread_host, stop_previews, WindowlessRelease};
 pub use zephium_engine::{MainThreadDispatch, ViewConstruction};

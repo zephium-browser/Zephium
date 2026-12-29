@@ -320,6 +320,8 @@ pub(crate) struct Downloads {
     #[cfg(target_os = "windows")]
     retained_views: RefCell<Vec<super::ObservedView>>,
     #[cfg(windows)]
+    windowless: Cell<Option<crate::platform::imp::WindowlessWait>>,
+    #[cfg(windows)]
     pub(crate) download_parent: Cell<Option<isize>>,
     /// Hears every change the shell hears, on this thread.
     watch: RefCell<Option<Watch>>,
@@ -415,6 +417,8 @@ impl Downloads {
             directory_panels: RefCell::new(HashMap::new()),
             #[cfg(target_os = "windows")]
             retained_views: RefCell::new(Vec::new()),
+            #[cfg(windows)]
+            windowless: Cell::default(),
             #[cfg(windows)]
             download_parent: Cell::new(None),
             watch: RefCell::new(None),
@@ -906,7 +910,15 @@ impl Downloads {
             self.changed(profile);
         }
         #[cfg(target_os = "windows")]
-        self.release_retained_views();
+        {
+            self.release_retained_views();
+            if self.retained_views.borrow().is_empty()
+                && let Some(current) = self.windowless.take()
+                && !current.cancelled()
+            {
+                super::dispatch::best_effort_with(move |host| host.wait_while_windowless(current));
+            }
+        }
         // Wait for native cancellation, the terminal save and every Destination
         // drop. Otherwise two workers can unlink the same directory at quit.
         if self.stopping.get() {

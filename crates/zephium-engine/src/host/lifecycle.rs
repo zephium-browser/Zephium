@@ -472,7 +472,10 @@ impl EngineHost {
     /// Run behind the individual page closes. Keep policy, profile admission
     /// and exact process-exit observers intact for the next window.
     #[cfg(windows)]
-    pub(crate) fn release_windowless_views(&mut self) {
+    pub(crate) fn release_windowless_views(
+        &mut self,
+        current: Option<crate::platform::imp::WindowlessWait>,
+    ) {
         if self.windows_process_shutdown_started || !self.views.is_empty() {
             return;
         }
@@ -482,7 +485,45 @@ impl EngineHost {
         // download timer releases the rest as each last writer settles.
         if let Some(downloads) = &self.downloads {
             downloads.release_retained_views();
+            if downloads.defer_windowless_wait(current.as_ref()) {
+                return;
+            }
         }
+        if let Some(current) = current {
+            self.wait_while_windowless(current);
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn wait_while_windowless(&self, current: crate::platform::imp::WindowlessWait) {
+        if current.cancelled()
+            || self.windows_process_shutdown_started
+            || !self.native_resources.is_quiescent()
+            || self.windows_cleanup_invariant_failed
+            || self.native_resource_accounting_failed
+        {
+            return;
+        }
+        let groups = self
+            .browser_processes
+            .iter()
+            .filter_map(|(profile, process)| {
+                let observer = self.browser_process_exit_observers.get(profile)?;
+                if !observer.is_pending()
+                    || self.windows_profile_has_views(*profile)
+                    || self.erasure_tombstones.contains(profile)
+                    || self.unverifiable_browser_processes.contains(profile)
+                    || self.windows_cleanup_debts.contains_key(profile)
+                {
+                    return None;
+                }
+                crate::platform::imp::BrowserProcessShutdownObligation::new(
+                    process.clone(),
+                    observer.proof(),
+                )
+            })
+            .collect();
+        crate::platform::imp::wait_while_windowless(groups, current);
     }
 
     #[cfg(windows)]

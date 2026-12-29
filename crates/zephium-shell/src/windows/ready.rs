@@ -5,6 +5,7 @@ use super::*;
 use raw_window_handle::{
     HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
 };
+use zephium_host::cards::WindowlessRelease;
 use zephium_shell::launcher;
 
 pub(super) struct Ready {
@@ -12,7 +13,7 @@ pub(super) struct Ready {
     pub(super) last: Option<Frame>,
     notice: Notice,
     changes: async_channel::Receiver<()>,
-    release: RefCell<Option<(Arc<AtomicBool>, Vec<ProfileId>)>>,
+    release: RefCell<Option<(Arc<WindowlessRelease>, Vec<ProfileId>)>>,
     restore: RefCell<Vec<ProfileId>>,
     pub(super) notices: std::collections::HashMap<ProfileId, Vec<String>>,
     pub(super) retained: std::collections::HashSet<ProfileId>,
@@ -38,7 +39,7 @@ impl Ready {
 
     pub(super) fn hide(&self) {
         if let Some((current, profiles)) = self.release.take()
-            && !current.swap(false, Ordering::AcqRel)
+            && !current.take_pending()
         {
             self.restore.replace(profiles);
         }
@@ -91,7 +92,7 @@ impl Session {
             && ready.tray.visible()
             && ready.release.borrow().is_none()
         {
-            let current = Arc::new(AtomicBool::new(true));
+            let current = Arc::new(WindowlessRelease::default());
             if self.profiles[0]
                 .core
                 .release_windowless_views(current.clone())

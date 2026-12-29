@@ -286,12 +286,16 @@ mod tests {
                 BrowserProcessShutdownObligation::new(process, observer.proof()).unwrap();
             // The console host can outlive cmd. Only Before supplies group
             // proof before the first poll, so allow time for a recheck.
-            let result =
-                wait_for_browser_process_shutdown(vec![obligation], Duration::from_secs(3), || {
+            let result = wait_for_browser_process_shutdown(
+                vec![obligation],
+                Duration::from_secs(3),
+                true,
+                || {
                     if matches!(delivery, Delivery::During) {
                         event(&proof, false);
                     }
-                });
+                },
+            );
             assert_eq!(result, (true, true), "{delivery:?}");
             if matches!(delivery, Delivery::Missing | Delivery::After) {
                 assert!(observer.is_pending(), "{delivery:?}");
@@ -315,7 +319,7 @@ mod tests {
                 let obligation =
                     BrowserProcessShutdownObligation::new(process.clone(), observer.proof())
                         .unwrap();
-                wait_for_browser_process_shutdown(vec![obligation], Duration::ZERO, || {})
+                wait_for_browser_process_shutdown(vec![obligation], Duration::ZERO, true, || {})
             };
             assert_eq!(drain(), (false, false), "{delivery} before delivery");
             if invalid {

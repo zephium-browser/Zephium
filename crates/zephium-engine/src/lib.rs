@@ -96,7 +96,7 @@ pub use platform::macos::still::Still;
 #[cfg(target_os = "windows")]
 pub use platform::windows::{
     bridge_caption_keys, forget_window_caption_offset, record_middle_click,
-    set_window_caption_offset, watch_middle_clicks, VoiceChord,
+    set_window_caption_offset, watch_middle_clicks, VoiceChord, WindowlessRelease,
 };
 #[cfg(all(feature = "agentic-browser", any(target_os = "windows", test)))]
 mod work_site_session;
@@ -2308,14 +2308,11 @@ impl WebviewEngine {
         host::try_with(move |host| host.set_parent(raw))
     }
     #[cfg(windows)]
-    pub fn release_windowless_views(
-        &self,
-        current: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    ) -> bool {
+    pub fn release_windowless_views(&self, current: std::sync::Arc<WindowlessRelease>) -> bool {
         self.run(move || {
             if !host::try_with(move |host| {
-                if current.swap(false, std::sync::atomic::Ordering::AcqRel) {
-                    host.release_windowless_views();
+                if current.take_pending() {
+                    host.release_windowless_views(current.wait.clone());
                 }
             }) {
                 eprintln!("Couldn’t release idle browser views.");

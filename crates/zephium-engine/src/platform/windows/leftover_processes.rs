@@ -24,6 +24,9 @@ use zephium_core::webview2::{
     BrowserProcessRecord, GenerationReport, LeftoverProcesses, RecordedProcessState,
 };
 
+mod priority;
+pub(super) use priority::DrainPriority;
+
 const BROWSER_IMAGE: &str = "msedgewebview2.exe";
 /// How long an ended orphan and its children may take to be gone, together,
 /// before their data is left alone.
@@ -368,7 +371,7 @@ fn visit_processes(mut visit: impl FnMut(&PROCESSENTRY32W)) -> windows::core::Re
     }
 }
 
-/// Wait-only evidence for full quit. Hold the objects across rundown, when
+/// Wait-only evidence for rundown. Hold the objects across exit, when
 /// reopening them or querying their parent can fail. Never use these handles
 /// to target a process for termination.
 #[derive(Default)]

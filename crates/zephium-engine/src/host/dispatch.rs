@@ -1876,6 +1876,7 @@ pub(crate) fn shutdown(
                     let (process_exit_proven, process_exit_clean) = crate::platform::imp::wait_for_browser_process_shutdown(
                             browser_processes,
                             std::time::Duration::from_secs(20),
+                            process_provenance_valid,
                             || waiting(ShutdownMilestone::Handles),
                         );
                     waiting(ShutdownMilestone::Exited {
