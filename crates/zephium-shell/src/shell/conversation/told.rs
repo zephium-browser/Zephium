@@ -1,6 +1,7 @@
 //! What the conversation is told: the runs of this workspace, and of each
 //! what is worth saying beside the canvas or a page.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use zephium_host::cards::runs::{self as runs, Activity, RunView, Section, Span, 
 use zephium_host::product as p;
 use zephium_ui::sign::Sign;
 
-use super::dialogue::{Came, Did, Lies};
+use super::dialogue::{Came, Did, Lies, Listed};
 use super::pace;
 use crate::media;
 use crate::model::{CardId, ResourceId};
@@ -22,10 +23,13 @@ const SHORT: usize = 320;
 /// So many steps say how it went.
 const STEPS: usize = 40;
 
+type Cards = indexmap::IndexMap<CardId, p::Card>;
+
 /// What there is to tell, to see at once that nothing of it changed.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub(in crate::shell) struct Seen {
-    cards: usize,
+    /// Held, so that no other can come to lie where it lay.
+    cards: Arc<Cards>,
     revision: u64,
     page: Option<CardId>,
     current: Option<ResourceId>,
@@ -33,6 +37,27 @@ pub(in crate::shell) struct Seen {
     said: SharedString,
     notes: usize,
     sample: bool,
+}
+
+impl PartialEq for Seen {
+    fn eq(&self, o: &Self) -> bool {
+        let seen = |s: &Self| (s.revision, s.page, s.current, s.starts, s.notes, s.sample);
+        Arc::ptr_eq(&self.cards, &o.cards) && seen(self) == seen(o) && self.said == o.said
+    }
+}
+
+/// The run each answer on the canvas came from.
+fn answers(cards: &Cards) -> HashMap<CardId, ResourceId> {
+    let of = |card: &p::Card| {
+        let (p::CardKind::Answer(_), p::Origin::Agent(session)) = (&card.kind, card.origin) else {
+            return None;
+        };
+        match cards.get(&session)?.kind {
+            p::CardKind::AgentSession(run) => Some((card.id, run)),
+            _ => None,
+        }
+    };
+    cards.values().filter_map(of).collect()
 }
 
 /// The first of what an answer says, no longer than a glance.
@@ -83,12 +108,12 @@ impl Shell {
         let shows = self.running.as_ref().map(|r| &r.view.asked);
         let unheard = agent.key.is_none() && shows.is_some_and(|asked| **asked == agent.words);
         let starts = agent.start.is_some() || unheard;
-        #[cfg(debug_assertions)]
+        #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
         let sample = self.front.talk.as_ref().and_then(|t| t.sample.clone());
-        #[cfg(not(debug_assertions))]
+        #[cfg(not(any(test, all(debug_assertions, feature = "check-app"))))]
         let sample: Option<(AnswerView, String)> = None;
         let seen = Seen {
-            cards: Arc::as_ptr(&state.canvas.run_cards) as usize,
+            cards: state.canvas.run_cards.clone(),
             revision: state.runs.revision,
             page,
             current: agent.key.map(|key| key.run),
@@ -104,10 +129,13 @@ impl Shell {
             return;
         }
         let before = self.companion.seen.replace(seen.clone());
-        let anew = before.as_ref().is_none_or(|b| b.cards != seen.cards);
+        let anew = before
+            .as_ref()
+            .is_none_or(|b| !Arc::ptr_eq(&b.cards, &seen.cards));
         // Another page numbers what an answer rests on in another way.
         let turned = before.as_ref().is_none_or(|b| b.page != seen.page);
         let mut asked = Vec::new();
+        let answers = answers(&state.canvas.run_cards);
         for card in state.canvas.run_cards.values() {
             let p::CardKind::AgentSession(run) = card.kind else {
                 continue;
@@ -119,13 +147,18 @@ impl Shell {
                 p::Origin::Card(id) if state.canvas.bindings.pages.contains(&id) => Some(id),
                 _ => None,
             };
-            asked.push((run, SharedString::from(card.title.clone()), page));
+            asked.push(Listed {
+                run,
+                asked: SharedString::from(card.title.clone()),
+                page,
+                after: self.goes_on_from(run, card, &answers),
+            });
         }
         let now = cx.background_executor().now();
         let known = self.dialogue.read(cx);
         let news: Vec<_> = asked
             .iter()
-            .filter_map(|(run, _, page)| {
+            .filter_map(|Listed { run, page, .. }| {
                 let row = state.runs.entries.get(run)?;
                 let same = known.knows(*run, row) && !(turned && page.is_some());
                 (!same).then(|| {
@@ -136,7 +169,7 @@ impl Shell {
             .collect();
         let kept: Vec<_> = asked
             .iter()
-            .filter_map(|(run, ..)| {
+            .filter_map(|Listed { run, .. }| {
                 let answer = state.runs.entries.get(run)?.answer?;
                 Some((*run, self.kept_note(answer)))
             })
@@ -155,7 +188,7 @@ impl Shell {
             for (run, note) in kept {
                 dialogue.keep(run, note);
             }
-            #[cfg(debug_assertions)]
+            #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
             if let Some((view, _)) = sample {
                 let page = view.sources.iter().find_map(|s| s.card);
                 let asked = view.asked.clone();
@@ -165,10 +198,32 @@ impl Shell {
                 };
                 dialogue.pretend(ResourceId::generate(), asked, (page, None), came);
             }
-            #[cfg(not(debug_assertions))]
+            #[cfg(not(any(test, all(debug_assertions, feature = "check-app"))))]
             let _ = sample;
             dialogue.stands(ask, sending, cx);
         });
+    }
+
+    /// The run whose answer was at hand when this was asked: this goes on
+    /// from it.
+    fn goes_on_from(
+        &self,
+        run: ResourceId,
+        card: &p::Card,
+        answers: &HashMap<CardId, ResourceId>,
+    ) -> Option<ResourceId> {
+        let tasks = &self.store.state.attention.tasks;
+        let with = tasks.get(&run).map(|(task, _)| task.context.cards.iter());
+        let with = with.into_iter().flatten().copied();
+        let from = match card.origin {
+            p::Origin::Card(id) => Some(id),
+            _ => None,
+        };
+        let of = |id: CardId| answers.get(&id).copied();
+        with.chain(from)
+            .filter_map(of)
+            .filter(|of| *of != run)
+            .max()
     }
 
     /// What the page was called when this was asked beside it.
@@ -213,7 +268,6 @@ impl Shell {
                     1 => "From 1 page".into(),
                     n => format!("From {n} pages").into(),
                 },
-                picture: view.sources.iter().find_map(|s| s.picture.clone()),
             }
         });
         let asks = row.asks.clone().map(|words| vec![Span::Plain(words)]);
@@ -222,6 +276,7 @@ impl Shell {
         let over = !row.live && row.state != p::TaskState::Done;
         Came {
             live: row.live,
+            said: row.said.iter().map(SharedString::from).collect(),
             now: match row.live {
                 true => self.at_now(row),
                 false => SharedString::default(),

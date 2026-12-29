@@ -11,7 +11,7 @@ use crate::shell::conversation::dialogue::{Came, Did, Lies};
 use crate::shell::Chrome;
 use zephium_host::cards::outside::Reading;
 use zephium_host::cards::runs::{Section, Span};
-use zephium_host::page_tools::About;
+use zephium_host::page_tools::{About, PageKind};
 use zephium_ui::sign::Sign;
 
 const LONG: &str = "The deposit comes back in full if you leave before 12 January. After that the \
@@ -67,10 +67,6 @@ fn read(names: &[&str]) -> Vec<Did> {
 }
 
 fn talks(s: &mut Shell, live: Option<&str>, page: Option<CardId>, cx: &mut Context<Shell>) {
-    let picture = s.cards().iter().find_map(|c| {
-        let board = s.board.borrow();
-        board.media.picture(c.id)
-    });
     let turns = [
         (
             1_u128,
@@ -86,7 +82,6 @@ fn talks(s: &mut Shell, live: Option<&str>, page: Option<CardId>, cx: &mut Conte
                 lies: Some(Lies {
                     name: "Three headphones for long flights".into(),
                     line: "From 6 pages".into(),
-                    picture,
                 }),
                 ..Came::default()
             },
@@ -188,12 +183,13 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         s.stop_before(
             Some(crate::shell::flow::StopView {
                 command: "".into(),
-                step: "Order the Bose at Otto?".into(),
+                step: "Order the Bose at Otto for €279?".into(),
                 site: "otto.de".into(),
                 page: Some("Your order".into()),
-                why: Some("Delivery on Thursday, €279".into()),
+                why: Some("It is there on Thursday".into()),
                 target: None,
-                kind: crate::shell::flow::Consequence::Irreversible,
+                kind: crate::shell::flow::Consequence::Pay,
+                cost: None,
                 always: None,
             }),
             cx,
@@ -215,11 +211,19 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         tools.presented = true;
         tools.epoch = 1;
         tools.about = Some(About {
-            questions: &["What is this page about?", "What should I look out for?"],
+            readable: true,
+            kind: Some(PageKind::Product),
             ..About::default()
         });
     })?;
+    tell(shots, |s, _, cx| {
+        s.dialogue.update(cx, |d, cx| d.bring(None, cx))
+    })?;
     shots.take("07-page")?;
+    tell(shots, |s, _, cx| {
+        s.dialogue
+            .update(cx, |d, cx| d.bring(Some(1_u128.into()), cx))
+    })?;
     tell(shots, |s, _, cx| talks(s, None, Some(page), cx))?;
     shots.take("08-page-said")?;
     tell(shots, |s, _, _| s.chrome = Chrome::Windows)?;

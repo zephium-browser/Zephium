@@ -82,6 +82,18 @@ pub(in crate::shell) struct Agent {
     pub(in crate::shell) script: Option<runs::replay::Scripted>,
 }
 
+/// What is about to be paid for, where, and how much it is.
+fn asks_to_pay(what: &str, site: &str, cost: Option<&str>) -> String {
+    let mut does = what.trim_end_matches(['.', '?', '!']).to_owned();
+    if !does.contains(site) {
+        does.push_str(&format!(" at {site}"));
+    }
+    if let Some(cost) = cost.filter(|cost| !does.contains(cost)) {
+        does.push_str(&format!(" for {cost}"));
+    }
+    does
+}
+
 impl Agent {
     /// The view goes to the answer as soon as it is drawn.
     pub(in crate::shell) fn face_soon(&mut self) {
@@ -318,6 +330,10 @@ impl Shell {
             let ok = matches!(result, Outcome::Done(_));
             if let Some((_, RunAsk::Reply(_, words))) = pending.as_ref().filter(|_| !ok) {
                 // The answer stands as it did.
+                if let Some(key) = agent.key {
+                    self.dialogue.update(cx, |d, _| d.unsay(key.run, words));
+                }
+                let agent = &mut self.connected.agent;
                 (agent.live, agent.done, agent.said) = (false, true, None);
                 let full = matches!(
                     result,
@@ -779,6 +795,7 @@ impl Shell {
                             why: None,
                             site: "".into(),
                             target: None,
+                            cost: None,
                             always: None,
                             kind: C::LetRead,
                         };
@@ -793,6 +810,7 @@ impl Shell {
                             why: None,
                             site: "".into(),
                             target: Some(pages.collect::<Vec<_>>().join("\n").into()),
+                            cost: None,
                             always: q
                                 .target
                                 .strip_prefix("https://")
@@ -801,10 +819,17 @@ impl Shell {
                             kind,
                         };
                     }
+                    let does = match kind {
+                        C::Pay => asks_to_pay(&q.preview, &site, q.cost.as_deref()),
+                        _ => q.preview.clone(),
+                    };
                     flow::StopView {
                         command: "".into(),
                         site: site.into(),
                         target: None,
+                        cost: (kind == C::Pay && q.cost.is_none()).then(|| {
+                            "The page names no single total. Look there before you answer.".into()
+                        }),
                         always: None,
                         kind,
                         page: q
@@ -823,12 +848,12 @@ impl Shell {
                             .filter(|why: &SharedString| !why.is_empty()),
                         step: match &row.by {
                             Some(by) => {
-                                let mut does = q.preview.chars();
+                                let mut does = does.chars();
                                 let first = does.next().map(|c| c.to_lowercase().to_string());
                                 let does = first.unwrap_or_default() + does.as_str();
                                 format!("{by} wants to {does}").into()
                             }
-                            None => format!("{}?", q.preview).into(),
+                            None => format!("{does}?").into(),
                         },
                     }
                 });

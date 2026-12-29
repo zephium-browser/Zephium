@@ -353,6 +353,7 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
     s.set_run(Some(run), w, cx);
     s.stop_before(
         (at == At::Asking).then(|| flow::StopView {
+            cost: None,
             always: Some("github.com".into()),
             command: "".into(),
             step: "Open GitHub signed in as you?".into(),

@@ -466,7 +466,7 @@ impl AnswerLayer {
 
     /// The sheet with the answer: what it comes to, its parts in their
     /// order, and at its foot where it is from and what to do with it.
-    fn answered(
+    pub(super) fn answered(
         &mut self,
         doc: &AnswerView,
         width: f32,

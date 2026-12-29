@@ -21,7 +21,7 @@ pub(in crate::shell) struct Talk {
     pub(in crate::shell) changed: bool,
     /// The other page it is held against.
     pub(in crate::shell) compare: Option<CardId>,
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
     pub(in crate::shell) sample: Option<(answer::AnswerView, String)>,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) citation: crate::shell::check::Target,
@@ -119,7 +119,7 @@ impl Shell {
             reads: (Instant::now(), self.say_if_long(cx)),
             changed: false,
             compare: None,
-            #[cfg(debug_assertions)]
+            #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
             sample: None,
             #[cfg(all(debug_assertions, feature = "check-app"))]
             citation: self.dialogue.read(cx).cited.clone(),
@@ -130,7 +130,7 @@ impl Shell {
         cx.notify();
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
     pub fn pretend_talk(
         &mut self,
         about: zephium_host::page_tools::About,
@@ -239,6 +239,9 @@ impl Shell {
         if self.store.link.private {
             return self.notice("Agents are off in private windows.", cx);
         }
+        if self.works_elsewhere(cx) {
+            return;
+        }
         if self.tells_worker(&words, cx) {
             if typed {
                 self.sent_here(w, cx);
@@ -261,7 +264,7 @@ impl Shell {
         {
             return self.notice("Widen the window to show both pages.", cx);
         }
-        let previous = self.answer_before(Some(id), cx);
+        let previous = self.answer_before(cx);
         ids.extend(previous);
         let mut selected = Vec::new();
         for card in ids {
@@ -283,7 +286,7 @@ impl Shell {
         {
             selected[0].quote = Some(marked.to_string());
         }
-        self.dialogue.update(cx, |d, _| d.follow());
+        self.dialogue.update(cx, |d, _| d.go_on());
         if typed {
             self.sent_here(w, cx);
         }

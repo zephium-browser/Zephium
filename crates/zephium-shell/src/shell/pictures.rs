@@ -53,6 +53,7 @@ const SCENES: &[(&str, Play)] = &[
                     why: Some("So you hear when the Paperwhite is back in stock".into()),
                     target: None,
                     kind: flow::Consequence::Irreversible,
+                    cost: None,
                     always: None,
                 }),
                 cx,

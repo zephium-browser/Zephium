@@ -22,8 +22,6 @@ pub struct Composer {
     pub along: Vec<AnyElement>,
     /// What the words name so far, to choose from.
     pub names: Vec<AnyElement>,
-    /// Who hears it, before the words.
-    pub mark: Option<AnyElement>,
     pub words: AnyElement,
     pub tools: Vec<AnyElement>,
     pub ends: Vec<AnyElement>,
@@ -36,7 +34,6 @@ impl RenderOnce for Composer {
         let look = cx.look();
         // Its corner is that of the round button in it, and the room around.
         let corner = size::control_m() / 2. + space::s8();
-        let marked = self.mark.is_some();
         let row = || div().flex().flex_wrap().gap(space::s4());
         div()
             .flex()
@@ -57,21 +54,12 @@ impl RenderOnce for Composer {
             .when(!self.names.is_empty(), |el| {
                 el.child(div().flex().flex_col().children(self.names))
             })
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(space::s8())
-                    .when(!marked, |el| el.pt(space::s4()))
-                    .children(self.mark)
-                    .child(div().flex_1().min_w_0().child(self.words)),
-            )
+            .child(div().pt(space::s4()).child(self.words))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(space::s4())
-                    .when(marked, |el| el.pl(size::control_m() + space::s2()))
                     .children(self.tools)
                     .child(div().flex_1())
                     .children(self.ends),

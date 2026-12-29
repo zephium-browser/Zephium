@@ -1,6 +1,8 @@
 use gpui::Focusable as _;
 use zephium_ui::parts::inline::TextareaState;
 
+use super::dialogue::{Came, Listed};
+use crate::model::ResourceId;
 use crate::shell::bench::{run, Bench};
 use crate::shell::Shell;
 
@@ -76,5 +78,75 @@ fn choosing_who_answers_leaves_the_keyboard_here() -> anyhow::Result<()> {
             })?;
         }
         Ok(())
+    })
+}
+
+/// Each conversation keeps its own turns, what comes from elsewhere takes
+/// nobody out of the one they read, and what is said in an earlier one goes
+/// on there, before the canvas says that it does.
+#[test]
+fn a_conversation_is_what_was_asked_on_from() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, _, cx| {
+            s.dialogue.update(cx, |d, cx| {
+                let one = |run: u128, after: Option<u128>| Listed {
+                    run: run.into(),
+                    asked: format!("Question {run}").into(),
+                    page: None,
+                    after: after.map(Into::into),
+                };
+                let runs = |d: &super::dialogue::Dialogue| d.runs().collect::<Vec<_>>();
+                let ids = |of: &[u128]| of.iter().map(|n| ResourceId::from(*n)).collect::<Vec<_>>();
+                d.list(vec![one(1, None), one(2, Some(1)), one(3, None)]);
+                d.stands(None, None, cx);
+                assert_eq!(runs(d), ids(&[3]), "the latest is there after a restart");
+                let firsts: Vec<_> = d.conversations().iter().map(|c| c.first).collect();
+                assert_eq!(firsts, ids(&[3, 1]));
+
+                d.bring(Some(1.into()), cx);
+                assert_eq!(runs(d), ids(&[2, 1]));
+                d.go_on();
+                d.stands(None, Some("Question 4".into()), cx);
+                assert_eq!(runs(d), ids(&[2, 1]), "it is said here");
+                d.stands(Some(4.into()), None, cx);
+                let four = |after| vec![one(1, None), one(2, Some(1)), one(3, None), one(4, after)];
+                d.list(four(None));
+                assert_eq!(runs(d), ids(&[4, 2, 1]));
+                d.list(four(Some(2)));
+                assert_eq!(runs(d), ids(&[4, 2, 1]));
+
+                d.bring(None, cx);
+                assert!(d.is_empty());
+            })
+        })
+    })
+}
+
+/// What is told to one that works is seen at once, and once only when the
+/// run has taken it in.
+#[test]
+fn what_was_said_is_there_once() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, _, cx| {
+            s.dialogue.update(cx, |d, _| {
+                let run = ResourceId::from(1_u128);
+                let tell = |d: &mut super::dialogue::Dialogue, said: &[&str]| {
+                    let came = Came {
+                        live: true,
+                        said: said.iter().map(|s| s.to_string().into()).collect(),
+                        ..Came::default()
+                    };
+                    d.pretend(run, "Which one?".into(), (None, None), came);
+                };
+                tell(d, &[]);
+                d.say_more(run, "The quiet one".into());
+                d.say_more(run, "Under €300".into());
+                assert_eq!(d.said(run), ["The quiet one", "Under €300"]);
+                tell(d, &["The quiet one"]);
+                assert_eq!(d.said(run), ["The quiet one", "Under €300"]);
+                d.unsay(run, "Under €300");
+                assert_eq!(d.said(run), ["The quiet one"]);
+            })
+        })
     })
 }

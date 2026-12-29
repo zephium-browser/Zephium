@@ -1,6 +1,6 @@
 //! A long conversation as rows, of which only those in sight are laid out.
 
-use gpui::{list, FollowMode, ListAlignment, ListState, Pixels};
+use gpui::{list, Bounds, FollowMode, ListAlignment, ListState, Pixels};
 
 /// The rows of a conversation. The newest stay in view for as long as one
 /// reads at the foot, and whoever goes up reads there in peace.
@@ -55,10 +55,24 @@ impl<K: Copy + PartialEq> Rows<K> {
         self.list.is_following_tail()
     }
 
-    /// There is more over what is in sight.
-    pub fn is_above(&self) -> bool {
-        let top = self.list.logical_scroll_top();
-        top.item_ix > 0 || top.offset_in_item > gpui::px(0.)
+    /// How much of `reach` at the top something has gone out of sight over,
+    /// and the rows that lie in it.
+    pub fn upper(
+        &self,
+    ) -> impl Fn(Pixels) -> (Pixels, Vec<(usize, Bounds<Pixels>)>) + 'static + use<K> {
+        let list = self.list.clone();
+        move |reach| {
+            let top = list.logical_scroll_top();
+            let reach = match top.item_ix {
+                0 => top.offset_in_item.clamp(gpui::px(0.), reach),
+                _ => reach,
+            };
+            let end = list.viewport_bounds().origin.y + reach;
+            let rows = (top.item_ix..list.item_count())
+                .map_while(|n| Some((n, list.bounds_for_item(n)?)))
+                .take_while(|(_, at)| at.origin.y < end);
+            (reach, rows.collect())
+        }
     }
 
     pub fn list(

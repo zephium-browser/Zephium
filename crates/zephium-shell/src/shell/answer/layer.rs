@@ -133,6 +133,15 @@ pub(super) struct Sight {
 }
 
 impl Sight {
+    /// Of something that lies on no canvas.
+    pub fn still(width: f32, scale: Scale, look: Look) -> Self {
+        Self {
+            camera: Camera::default(),
+            view: Rect::new(0., 0., width, width),
+            scale,
+            look,
+        }
+    }
     pub fn at(&self, world: Rect) -> Rect {
         let r = self.camera.project(world, self.view);
         r.translated(Point::default() - self.view.origin)
@@ -197,12 +206,7 @@ impl AnswerLayer {
             parts::Typed as _,
             tokens::{space, text},
         };
-        let sight = Sight {
-            camera: Camera::default(),
-            view: Rect::new(0., 0., width, width),
-            scale: Scale(1.),
-            look: cx.look(),
-        };
+        let sight = Sight::still(width, Scale(1.), cx.look());
         if let Some(layout) = &doc.stands {
             return vec![self.column(doc, layout, width, (&sight, &trace), cx)];
         }
@@ -264,12 +268,7 @@ impl AnswerLayer {
         trace: &Trace,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let sight = Sight {
-            camera: Camera::default(),
-            view: Rect::new(0., 0., width, width),
-            scale: Scale(1.),
-            look: cx.look(),
-        };
+        let sight = Sight::still(width, Scale(1.), cx.look());
         self.free = false;
         self.stretch(doc, part, width, (&sight, trace), false, cx)
     }

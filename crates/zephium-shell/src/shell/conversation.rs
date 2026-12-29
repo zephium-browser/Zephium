@@ -7,6 +7,7 @@ pub(super) mod dialogue;
 pub(super) mod pace;
 pub(super) mod page;
 pub(super) mod rows;
+mod soft;
 mod told;
 
 #[cfg(test)]

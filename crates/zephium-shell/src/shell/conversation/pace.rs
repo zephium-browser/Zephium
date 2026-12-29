@@ -169,6 +169,15 @@ impl Telling {
         }
     }
 
+    /// So many letters of it are on the screen.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub fn letters(&self) -> usize {
+        let (whole, into) = self.flow.at();
+        let parts = self.reading.parts();
+        let before = parts.iter().take(whole).map(|part| letters(part));
+        before.sum::<usize>() + if whole < parts.len() { into } else { 0 }
+    }
+
     /// So many parts of it are on the screen.
     pub fn long(&self) -> usize {
         let seen = self.seen();

@@ -769,7 +769,9 @@ impl Shell {
                 }
             },
         ));
-        let dialogue = cx.new(|_| conversation::dialogue::Dialogue::new(answer_layer.clone()));
+        let dialogue = cx.new(|cx| {
+            conversation::dialogue::Dialogue::new(answer_layer.clone(), canvas.clone(), cx)
+        });
         subs.push(cx.subscribe_in(
             &dialogue,
             window,

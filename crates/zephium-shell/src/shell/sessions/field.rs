@@ -5,11 +5,11 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{Anchor, AppContext as _, ClipboardItem, Focusable as _, Pixels};
 use gpui_component::input::{InputEvent, TextareaState};
 use zephium_host::cards::outside::protocol as agent;
+use zephium_ui::maker::MakerMark;
 use zephium_ui::parts::composer::{Along, Composer};
-use zephium_ui::parts::session::Mark;
 use zephium_ui::parts::{
     inline::composer, Body, Button, ButtonKind, ButtonSize, Lead, Menu, MenuButton, MenuItem,
-    Opens, RunState, Typed as _,
+    Opens, Typed as _,
 };
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space, text};
@@ -433,12 +433,9 @@ impl Shell {
             Some(_) => "What the new agent should do",
             None => "Say something to this agent",
         };
-        let (maker, state) = match (new, work) {
-            (Some(new), _) => {
-                let (maker, _) = known(&new.provider);
-                (maker, RunState::Done)
-            }
-            (None, Some(work)) => (work.maker, RunState::Done),
+        let maker = match (new, work) {
+            (Some(new), _) => known(&new.provider).0,
+            (None, Some(work)) => work.maker,
             _ => return None,
         };
         let settings = work.map(|w| Settings {
@@ -521,7 +518,11 @@ impl Shell {
                 )
         });
         let waits: Vec<_> = waits.collect();
-        let side = size::control_m();
+        // It stands with the model, as beside one's own agent.
+        let who = div()
+            .flex_none()
+            .pl(space::s6())
+            .child(MakerMark::new(maker).size(space::s16()));
         let names = self.names_part(cx);
         let quiet = match (new, settings) {
             (Some(new), _) => self.folder_choice(new.clone(), cx).into_any_element(),
@@ -611,9 +612,8 @@ impl Shell {
             waits: before,
             along,
             names: (names.chain(meets.map(IntoElement::into_any_element))).collect(),
-            mark: Some(Mark { maker, state, side }.into_any_element()),
             words: words.into_any_element(),
-            tools: vec![give.into_any_element(), quiet],
+            tools: vec![give.into_any_element(), who.into_any_element(), quiet],
             ends: ends
                 .into_iter()
                 .map(IntoElement::into_any_element)

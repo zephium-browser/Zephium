@@ -2,31 +2,32 @@
 //! stands at the right, whoever began it and wherever it was asked. The
 //! shell tells it what there is; nothing here is kept anywhere else.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement, Pixels, Render, RenderImage, SharedString, StatefulInteractiveElement as _,
-    Styled, Window,
+    div, px, AnyElement, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _,
+    Styled, Subscription, Window,
 };
 use indexmap::IndexMap;
+use zephium_canvas::Canvas;
 use zephium_host::cards::runs::{RunView, Section};
 use zephium_ui::parts::answer::{self as look, citation, Marks, Scale, Trace};
 use zephium_ui::parts::companion::Piece;
 use zephium_ui::parts::session::{Step, Steps};
-use zephium_ui::parts::{Button, ButtonKind, ButtonSize, RunState, Turning};
+use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Turning};
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{line, size, space, text, ActiveLook as _};
+use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 use super::pace::{self, Flow, Manner, Telling};
 use super::page::{yours, Page};
 use super::rows::Rows;
+use super::soft::Softened;
 use crate::model::{CardId, ResourceId};
 use crate::shell::answer::{self, AnswerLayer, AnswerView, Block, Cite, Part};
-use crate::shell::creature;
 
 /// What a person does in it. The shell knows what that leads to.
 #[derive(Clone, Debug)]
@@ -44,7 +45,6 @@ pub enum TalkIntent {
     Task(ResourceId),
     /// Asks the same once more, in other words.
     Change(ResourceId),
-    Earlier,
 }
 
 /// Something it did on the way.
@@ -60,13 +60,14 @@ pub(in crate::shell) struct Did {
 pub(in crate::shell) struct Lies {
     pub name: SharedString,
     pub line: SharedString,
-    pub picture: Option<Arc<RenderImage>>,
 }
 
 /// What came of one question, as far as it has come.
 #[derive(Default)]
 pub(in crate::shell) struct Came {
     pub live: bool,
+    /// What was said to it after it was asked, as the run has it.
+    pub said: Vec<SharedString>,
     /// What it is at, for as long as it is.
     pub now: SharedString,
     /// How much it read, in a few words.
@@ -85,15 +86,47 @@ pub(in crate::shell) struct Came {
     pub kept: Option<CardId>,
 }
 
+/// One question of this workspace, as the canvas knows it.
+pub(in crate::shell) struct Listed {
+    pub run: ResourceId,
+    pub asked: SharedString,
+    /// The page it was asked beside.
+    pub page: Option<CardId>,
+    /// The one it goes on from.
+    pub after: Option<ResourceId>,
+}
+
+/// A conversation, to come back to.
+pub(in crate::shell) struct Talked {
+    pub first: ResourceId,
+    pub last: ResourceId,
+    pub asked: SharedString,
+    pub shown: bool,
+}
+
+/// Which conversation is in front.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Front {
+    /// The one that was spoken in last.
+    #[default]
+    Latest,
+    /// The one that began with this.
+    Of(ResourceId),
+    /// One in which nothing was said yet.
+    Anew,
+}
+
 /// One question and what came of it.
 struct Turn {
     asked: SharedString,
+    /// The first question of its conversation.
+    first: ResourceId,
     /// The page it was asked beside, and what that was called then.
     page: Option<CardId>,
     about: Option<SharedString>,
     row: Option<Arc<RunView>>,
     came: Came,
-    /// What was said to it while it worked.
+    /// What was said to it and is not in the run yet.
     more: Vec<SharedString>,
     flow: Flow,
     telling: Telling,
@@ -109,8 +142,6 @@ const HELD: usize = 48;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
-    Earlier,
-    /// Another page than the one before.
     Asked(ResourceId),
     More(ResourceId, u16),
     Did(ResourceId),
@@ -130,9 +161,19 @@ enum Row {
 
 pub struct Dialogue {
     answers: Entity<AnswerLayer>,
+    /// Draws what lies on the canvas small.
+    small: Entity<AnswerLayer>,
+    _drawn: Subscription,
     turns: IndexMap<ResourceId, Turn>,
-    /// The ones before this one are put away.
-    since: Option<ResourceId>,
+    front: Front,
+    /// The first question of what is shown, as it was laid out last.
+    shown: Option<ResourceId>,
+    /// The last one in front.
+    last: Option<ResourceId>,
+    /// What is said now goes on from this one.
+    from: Option<ResourceId>,
+    /// What went on from what, before the canvas says so.
+    joined: HashMap<ResourceId, ResourceId>,
     sending: Option<SharedString>,
     /// The one the shell speaks of in its own words.
     current: Option<ResourceId>,
@@ -144,9 +185,11 @@ pub struct Dialogue {
     wide: Pixels,
     frames: u64,
     turning: Turning,
-    #[cfg(debug_assertions)]
+    /// Drawn once more, only to be seen.
+    again: bool,
+    #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) cited: Rc<std::cell::Cell<Option<gpui::Point<Pixels>>>>,
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) keeps: Rc<std::cell::Cell<Option<gpui::Point<Pixels>>>>,
 }
 
@@ -160,9 +203,19 @@ fn block_letters(block: &Block) -> usize {
 }
 
 impl Turn {
-    fn new(asked: SharedString, page: Option<CardId>) -> Self {
+    /// The run has these words now, so they wait here no longer.
+    fn heard(&mut self, said: &[SharedString]) {
+        for said in said.iter().skip(self.came.said.len()) {
+            if let Some(n) = self.more.iter().position(|more| more == said) {
+                self.more.remove(n);
+            }
+        }
+    }
+
+    fn new(asked: SharedString, page: Option<CardId>, first: ResourceId) -> Self {
         Self {
             asked,
+            first,
             page,
             about: None,
             row: None,
@@ -211,11 +264,23 @@ impl Turn {
 }
 
 impl Dialogue {
-    pub fn new(answers: Entity<AnswerLayer>) -> Self {
+    pub fn new(
+        answers: Entity<AnswerLayer>,
+        canvas: Entity<Canvas>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let small = cx.new(|cx| AnswerLayer::new(canvas, cx));
         Self {
             answers,
+            _drawn: cx.observe(&small, |_, _, cx| cx.notify()),
+            small,
             turns: IndexMap::new(),
-            since: None,
+            front: Front::default(),
+            shown: None,
+            last: None,
+            from: None,
+            joined: HashMap::new(),
+            again: false,
             sending: None,
             current: None,
             rows: Rows::new(size::ask()),
@@ -226,36 +291,103 @@ impl Dialogue {
             wide: size::agent() - space::s16() * 2.,
             frames: 0,
             turning: Turning::Going,
-            #[cfg(debug_assertions)]
+            #[cfg(all(debug_assertions, feature = "check-app"))]
             cited: Rc::default(),
-            #[cfg(debug_assertions)]
+            #[cfg(all(debug_assertions, feature = "check-app"))]
             keeps: Rc::default(),
         }
     }
 
-    /// Whether anything was said since it was begun anew.
+    /// Whether nothing was said in the conversation in front.
     pub fn is_empty(&self) -> bool {
-        self.sending.is_none() && self.first() >= self.turns.len()
+        self.sending.is_none() && self.runs().next().is_none()
     }
 
-    /// The place of the first one that is not put away.
-    fn first(&self) -> usize {
-        let since = self.since.and_then(|run| self.turns.get_index_of(&run));
-        since.map_or(0, |n| n + 1)
-    }
-
-    /// Which runs there are, the oldest first, with what was asked and the
-    /// page it was asked beside. Those that are gone are forgotten.
-    pub fn list(&mut self, all: Vec<(ResourceId, SharedString, Option<CardId>)>) {
-        let mut before = std::mem::take(&mut self.turns);
-        for (run, asked, page) in all {
-            let turn = before.swap_remove(&run);
-            let mut turn = turn.unwrap_or_else(|| Turn::new(asked, page));
-            turn.page = page;
-            self.turns.insert(run, turn);
+    /// The first question of the conversation in front.
+    fn in_front(&self) -> Option<ResourceId> {
+        // What was said elsewhere begins another one.
+        if self.sending.is_some() && self.from.is_none() {
+            return None;
         }
-        self.since = self.since.filter(|run| self.turns.contains_key(run));
+        match self.front {
+            Front::Latest => self.turns.last().map(|(_, turn)| turn.first),
+            Front::Of(first) => Some(first),
+            Front::Anew => None,
+        }
+    }
+
+    /// Which runs there are, the oldest first. Those that are gone are
+    /// forgotten. One that goes on from no other begins a conversation.
+    pub fn list(&mut self, all: Vec<Listed>) {
+        let mut before = std::mem::take(&mut self.turns);
+        let newest = all.last().map(|l| l.run);
+        if let Some(run) = newest.filter(|run| !before.contains_key(run)) {
+            let mine = self.sending.is_some() || self.from.is_some() || self.current == Some(run);
+            match (mine, self.shown) {
+                // What comes from elsewhere takes nobody out of what they are
+                // reading.
+                (false, Some(first)) => self.front = Front::Of(first),
+                _ => self.front = Front::Latest,
+            }
+            if let Some(from) = self.from.take() {
+                self.joined.insert(run, from);
+            }
+        }
+        for one in all {
+            let after = one.after.or_else(|| self.joined.get(&one.run).copied());
+            let after = after.and_then(|run| self.turns.get(&run)).map(|t| t.first);
+            let first = after.unwrap_or(one.run);
+            let turn = before.swap_remove(&one.run);
+            let mut turn = turn.unwrap_or_else(|| Turn::new(one.asked, one.page, first));
+            (turn.page, turn.first) = (one.page, first);
+            self.turns.insert(one.run, turn);
+        }
+        let latest = self.turns.keys().max().copied();
+        self.joined
+            .retain(|run, _| self.turns.contains_key(run) || Some(*run) > latest);
+        if let Front::Of(first) = self.front
+            && !self.turns.contains_key(&first)
+        {
+            self.front = Front::Latest;
+        }
         self.told = true;
+    }
+
+    /// Every conversation of this workspace, the latest first.
+    pub fn conversations(&self) -> Vec<Talked> {
+        let mut all: IndexMap<ResourceId, Talked> = IndexMap::new();
+        let shown = self.in_front();
+        for (run, turn) in self.turns.iter().rev() {
+            let one = all.entry(turn.first).or_insert_with(|| Talked {
+                first: turn.first,
+                last: *run,
+                asked: turn.asked.clone(),
+                shown: shown == Some(turn.first),
+            });
+            one.asked = turn.asked.clone();
+        }
+        all.into_values().collect()
+    }
+
+    /// Brings one of them to the front, or a new one.
+    pub fn bring(&mut self, first: Option<ResourceId>, cx: &mut Context<Self>) {
+        self.front = first.map_or(Front::Anew, Front::Of);
+        self.from = None;
+        self.told = true;
+        self.rows.follow();
+        cx.notify();
+    }
+
+    /// Whether this belongs to what is in front.
+    pub fn shows(&self, run: ResourceId) -> bool {
+        self.turns.get(&run).map(|t| t.first) == self.in_front()
+    }
+
+    /// What is said next goes on here.
+    pub fn go_on(&mut self) {
+        let last = self.runs().next();
+        self.from = last;
+        self.rows.follow();
     }
 
     /// Whether this is what is known of it already.
@@ -284,6 +416,7 @@ impl Dialogue {
             turn.telling.anew();
         }
         turn.asked = row.words.clone().into();
+        turn.heard(&came.said);
         turn.about = about;
         turn.row = Some(row);
         turn.came = came;
@@ -310,6 +443,15 @@ impl Dialogue {
         cx: &mut Context<Self>,
     ) {
         self.told |= self.current != current || self.sending != sending;
+        // The run is known by now, and the canvas may be told of it later.
+        if let Some(run) = current.filter(|run| !self.turns.contains_key(run))
+            && let Some(from) = self.from.take()
+        {
+            self.joined.insert(run, from);
+        }
+        if sending.is_none() && self.sending.is_some() && current.is_none() {
+            self.from = None;
+        }
         self.current = current;
         self.sending = sending;
         cx.notify();
@@ -322,6 +464,34 @@ impl Dialogue {
             self.told = true;
         }
         self.rows.follow();
+    }
+
+    /// How many letters of an answer are on the screen, while it is written.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub fn told_of(&self, run: ResourceId) -> usize {
+        self.turns
+            .get(&run)
+            .map_or(0, |turn| turn.telling.letters())
+    }
+
+    #[cfg(test)]
+    pub fn said(&self, run: ResourceId) -> Vec<String> {
+        let turn = self.turns.get(&run);
+        let said = turn.map(|t| t.came.said.iter().chain(&t.more));
+        said.into_iter()
+            .flatten()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    /// It did not take it in.
+    pub fn unsay(&mut self, run: ResourceId, words: &str) {
+        if let Some(turn) = self.turns.get_mut(&run)
+            && let Some(n) = turn.more.iter().rposition(|more| more == words)
+        {
+            turn.more.remove(n);
+            self.told = true;
+        }
     }
 
     /// It comes into sight. What was said meanwhile is simply there.
@@ -343,7 +513,7 @@ impl Dialogue {
 
     /// A turn nobody took, to look at. Told again under the same name it goes
     /// on.
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
     pub(in crate::shell) fn pretend(
         &mut self,
         run: ResourceId,
@@ -352,8 +522,10 @@ impl Dialogue {
         came: Came,
     ) {
         let new = !self.turns.contains_key(&run);
+        let first = self.turns.last().map_or(run, |(_, turn)| turn.first);
         let turn = self.turns.entry(run);
-        let turn = turn.or_insert_with(|| Turn::new(asked, page));
+        let turn = turn.or_insert_with(|| Turn::new(asked, page, first));
+        turn.heard(&came.said);
         (turn.about, turn.came) = (about, came);
         turn.count();
         if new && !turn.came.live {
@@ -363,29 +535,11 @@ impl Dialogue {
         self.told = true;
     }
 
-    /// What was just said is seen, wherever one was reading.
-    pub fn follow(&mut self) {
-        self.rows.follow();
-    }
-
-    /// Begins anew, or shows again what was before.
-    pub fn begin_anew(&mut self, anew: bool, cx: &mut Context<Self>) {
-        self.since = anew
-            .then(|| self.turns.last().map(|(run, _)| *run))
-            .flatten();
-        self.told = true;
-        self.rows.follow();
-        cx.notify();
-    }
-
-    pub fn is_anew(&self) -> bool {
-        self.since.is_some()
-    }
-
-    /// The runs that are not put away, the newest first.
+    /// The runs in front, the newest first.
     pub fn runs(&self) -> impl Iterator<Item = ResourceId> + '_ {
-        let first = self.first();
-        self.turns.keys().skip(first).rev().copied()
+        let first = self.in_front();
+        let turns = self.turns.iter().rev();
+        turns.filter_map(move |(run, turn)| (Some(turn.first) == first).then_some(*run))
     }
 
     pub fn came(&self, run: ResourceId) -> Option<(&SharedString, &Came)> {
@@ -394,16 +548,18 @@ impl Dialogue {
     }
 
     fn lay(&mut self) {
-        let first = self.first();
+        let first = self.in_front();
         let mut rows = vec![];
-        rows.extend((first > 0).then_some(Row::Earlier));
-        for (&run, turn) in self.turns.iter().skip(first) {
+        let last = self.runs().next();
+        self.last = last;
+        self.shown = first;
+        for (&run, turn) in self.turns.iter().filter(|(_, t)| Some(t.first) == first) {
             rows.push(Row::Asked(run));
             let came = &turn.came;
             if came.live || !came.read.is_empty() {
                 rows.push(Row::Did(run));
             }
-            let more = 0..turn.more.len() as u16;
+            let more = 0..(came.said.len() + turn.more.len()) as u16;
             rows.extend(more.map(|n| Row::More(run, n)));
             let short = turn.is_short();
             let (whole, _) = turn.flow.at();
@@ -471,7 +627,10 @@ impl Dialogue {
     fn trace(&self, run: ResourceId, n: usize, cx: &Context<Self>) -> Trace {
         let (open, over, marking) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
         Trace {
-            marks: self.marks.row(n),
+            marks: match self.again {
+                true => Marks::default(),
+                false => self.marks.row(n),
+            },
             lit: None,
             open: Rc::new(move |n, _, cx| {
                 let _ = open.update(cx, |_, cx| cx.emit(TalkIntent::Cite(run, n, true)));
@@ -479,7 +638,7 @@ impl Dialogue {
             over: Rc::new(move |n, _window, cx| {
                 let Some(n) = n else { return };
                 let _ = over.update(cx, |_this, cx| {
-                    #[cfg(debug_assertions)]
+                    #[cfg(all(debug_assertions, feature = "check-app"))]
                     _this.cited.set(Some(_window.mouse_position()));
                     cx.emit(TalkIntent::Cite(run, n, false));
                 });
@@ -519,13 +678,6 @@ impl Dialogue {
         let row = self.rows.get(n)?;
         let before = self.rows.before(n);
         let run = match row {
-            Row::Earlier => {
-                let earlier = Button::new("talk-earlier", "Earlier")
-                    .size(ButtonSize::Small)
-                    .kind(ButtonKind::Bare)
-                    .on_press(self.does(TalkIntent::Earlier, cx));
-                return Some(div().flex().child(earlier).into_any_element());
-            }
             Row::Sending => None,
             Row::Asked(run)
             | Row::More(run, _)
@@ -578,7 +730,7 @@ impl Dialogue {
                 .id(("talk-row", n))
                 .w_full()
                 .pt(gap)
-                .on_hover(hears)
+                .when(!self.again, |el| el.on_hover(hears))
                 .child(drawn)
                 .into_any_element(),
         )
@@ -634,7 +786,10 @@ impl Dialogue {
         let wide = f32::from(self.wide);
         Some(match row {
             Row::Asked(_) => self.asked(&turn.asked, Some((run, turn.about.clone())), n, cx),
-            Row::More(_, at) => self.asked(turn.more.get(usize::from(at))?, None, n, cx),
+            Row::More(_, at) => {
+                let mut said = came.said.iter().chain(&turn.more);
+                self.asked(said.nth(usize::from(at))?, None, n, cx)
+            }
             Row::Did(_) => self.did(run, turn, cx),
             Row::Words(_, at) => {
                 let page = self.page(run, n, cx);
@@ -694,16 +849,16 @@ impl Dialogue {
             }
             Row::Lies(_) => {
                 let lies = came.lies.clone()?;
-                let piece = Piece::new(
-                    "talk-lies",
-                    creature::at_work(RunState::Done),
-                    lies.name,
-                    lies.line,
-                )
-                .picture(lies.picture)
-                .on_press(self.does(TalkIntent::Show(run), cx));
-                // Its picture stands under the words, its ground around it.
-                div().mx(-space::s8()).child(piece).into_any_element()
+                let view = came.view.clone()?;
+                // As wide as the plate leaves it.
+                let wide = wide - f32::from(space::s12()) * 2.;
+                let looks = self.answers.read(cx).reads_with();
+                let picture = self
+                    .small
+                    .update(cx, |layer, cx| layer.miniature(&view, wide, looks, cx));
+                let piece = Piece::new(("talk-lies", n), picture, lies.name, lies.line)
+                    .on_press(self.does(TalkIntent::Show(run), cx));
+                piece.into_any_element()
             }
             Row::Ended(_) => look::words(
                 came.ended.clone()?,
@@ -714,7 +869,7 @@ impl Dialogue {
             )
             .into_any_element(),
             Row::After(_) => self.after(run, came, cx),
-            Row::Earlier | Row::Sending => return None,
+            Row::Sending => return None,
         })
     }
 
@@ -778,7 +933,7 @@ impl Dialogue {
     /// The numbers under a part that was not written as a page.
     fn links(&self, view: &AnswerView, trace: &Trace, cx: &Context<Self>) -> Vec<Vec<AnyElement>> {
         let look = cx.look();
-        #[cfg(debug_assertions)]
+        #[cfg(all(debug_assertions, feature = "check-app"))]
         let first = std::cell::Cell::new(false);
         let links = |block: &Block| {
             let mut seen = Vec::new();
@@ -791,7 +946,7 @@ impl Dialogue {
                 .filter_map(|n| Some((n, view.sources.get(usize::from(n).wrapping_sub(1))?)))
                 .map(|(n, s)| {
                     let mark = citation(n, s.title.clone(), trace, &look);
-                    #[cfg(debug_assertions)]
+                    #[cfg(all(debug_assertions, feature = "check-app"))]
                     if !first.replace(true) {
                         return located(mark, self.cited.clone()).into_any_element();
                     }
@@ -805,7 +960,7 @@ impl Dialogue {
     /// What can be done with an answer. Under the last one it is seen at
     /// once, under the others when one points at them.
     fn after(&self, run: ResourceId, came: &Came, cx: &Context<Self>) -> AnyElement {
-        let last = self.turns.last().is_some_and(|(last, _)| *last == run);
+        let last = self.last == Some(run);
         let icon = |id: &'static str, sign, name: &'static str, intent| {
             Button::icon(id, sign, name)
                 .size(ButtonSize::Small)
@@ -823,7 +978,7 @@ impl Dialogue {
                 TalkIntent::Keep(run),
             ),
         };
-        #[cfg(debug_assertions)]
+        #[cfg(all(debug_assertions, feature = "check-app"))]
         let keep = match last {
             true => located(keep, self.keeps.clone()).into_any_element(),
             false => keep.into_any_element(),
@@ -854,7 +1009,7 @@ impl Dialogue {
 }
 
 /// Notes where something came to stand, for a check that points at it.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, feature = "check-app"))]
 fn located(
     el: impl IntoElement,
     at: Rc<std::cell::Cell<Option<gpui::Point<Pixels>>>>,
@@ -894,11 +1049,27 @@ impl Render for Dialogue {
             self.lay();
         }
         self.marks.anew(false);
+        self.small.update(cx, |small, cx| small.begin_small(cx));
         let this = cx.weak_entity();
         let rows = self.rows.list(move |n, _, cx| {
             let row = this.update(cx, |this, cx| this.row(n, cx)).ok().flatten();
             row.unwrap_or_else(|| div().into_any_element())
         });
+        let this = cx.weak_entity();
+        let rows = Softened {
+            rows: rows.size_full().into_any_element(),
+            upper: Rc::new(self.rows.upper()),
+            again: Rc::new(move |n, _, cx| {
+                let row = this.update(cx, |this, cx| {
+                    this.again = true;
+                    let row = this.row(n, cx);
+                    this.again = false;
+                    row
+                });
+                let row = row.ok().flatten();
+                row.unwrap_or_else(|| div().into_any_element())
+            }),
+        };
         let latest = (!self.rows.follows()).then(|| {
             let to = cx.weak_entity();
             let button = Button::icon("talk-latest", Sign::Down, "Jump to latest")
@@ -924,11 +1095,7 @@ impl Render for Dialogue {
             .aria_label("Conversation with the agent")
             .relative()
             .size_full()
-            .child(rows.size_full())
-            .when(self.rows.is_above(), |el| {
-                let edge = div().absolute().top_0().left_0().right_0();
-                el.child(edge.h(line::edge()).bg(cx.look().ink.faint))
-            })
+            .child(rows)
             .children(latest)
     }
 }

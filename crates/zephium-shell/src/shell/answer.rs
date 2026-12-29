@@ -31,6 +31,7 @@ pub(super) mod read;
 pub(in crate::shell) mod road;
 mod run;
 mod sheet;
+mod small;
 mod stands;
 mod work;
 mod world;
