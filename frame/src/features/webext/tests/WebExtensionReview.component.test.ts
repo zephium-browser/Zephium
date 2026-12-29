@@ -202,7 +202,8 @@ test("a failed denial leaves its message and Deny in the fallback", async () => 
   expect(actions.answerAccess.mock.calls).toEqual([[false]]);
   answer.set({ busy: true, error: null });
   await expect.element(deny).toBeDisabled();
-  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  deny.element().blur();
+  expect(document.activeElement).toBe(document.body);
 
   answer.set({ busy: false, error: "Could not deny this request" });
   await expect.element(page.getByRole("alert")).toHaveTextContent("Could not deny this request");

@@ -102,7 +102,8 @@ test("a failed sidebar dismissal returns focus to Cancel", async () => {
   expect(native.respond.mock.calls).toEqual([[native.prompt, "dismiss"]]);
   dismissal.set({ busy: true, failure: null });
   await expect.element(cancel).toBeDisabled();
-  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  cancel.element().blur();
+  expect(document.activeElement).toBe(document.body);
 
   dismissal.set({ busy: false, failure: "Could not dismiss this request" });
   await expect
