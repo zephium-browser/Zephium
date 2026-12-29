@@ -57,7 +57,19 @@ vi.mock("$shared/ipc/bindings", async () => {
 });
 
 const shots = "../../../../../target/look/model-picker";
-const settle = (ms = 450) => new Promise((done) => setTimeout(done, ms));
+const paintTimer = window.setTimeout.bind(window);
+const settle = () => new Promise((done) => paintTimer(done, 450));
+
+// Give the animation real time to paint without folding the slider during a slow capture.
+async function holdSlider(run: () => Promise<void>) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await run();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 const keyed = (lead: string) =>
   models({
     keys: {
@@ -83,6 +95,7 @@ async function capture(
   const menu = document.querySelector(".model-menu");
   if (material === "solid") menu?.setAttribute("data-menu-material", "opaque");
   try {
+    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(450);
     await settle();
     if (expectedEffort) {
       await expect
@@ -135,9 +148,11 @@ test(
     await userEvent.hover(page.getByRole("option", { name: /Claude Fable 5\.1/u }));
     await shoot("hover-row");
     await userEvent.unhover(page.getByRole("listbox"));
-    await page.getByRole("button", { name: /^Effort: Medium/u }).click();
-    await shoot("effort-face");
-    await userEvent.keyboard("{Escape}");
+    await holdSlider(async () => {
+      await page.getByRole("button", { name: /^Effort: Medium/u }).click();
+      await shoot("effort-face");
+      await userEvent.keyboard("{Escape}");
+    });
     await page.getByRole("button", { name: "Favourites", exact: true }).click();
     await shoot("favourites");
     await rail(/^OpenAI/u).click();
@@ -179,15 +194,15 @@ async function reachEffort(index: number) {
   }
 }
 
-// The slider folds after its last change. Replay the keys for each picture so
-// the previous capture cannot leave a later level looking at a closed slider.
 for (const [index, [level, label]] of levels.entries()) {
   const materials: (Material | undefined)[] = level === "max" ? ["glass", "solid"] : [undefined];
   for (const theme of themes) {
     for (const material of materials) {
       test(`effort from the slider's keys: ${level}, ${theme}, ${material ?? "glass"}`, async () => {
-        await reachEffort(index);
-        await capture(`effort-${level}`, theme, material, label);
+        await holdSlider(async () => {
+          await reachEffort(index);
+          await capture(`effort-${level}`, theme, material, label);
+        });
       });
     }
   }
@@ -208,10 +223,12 @@ test("a model with two efforts, and one with none", async () => {
   const screen = await render(ModelPickerStage, { profile: PROFILE });
   await screen.getByRole("button", { name: /Model: DeepSeek V4 Pro/u }).click();
   await shoot("two-levels");
-  await page.getByRole("button", { name: /^Effort:/u }).click();
-  await userEvent.keyboard("{ArrowRight}");
-  await shoot("two-levels-high");
-  await userEvent.keyboard("{Escape}");
+  await holdSlider(async () => {
+    await page.getByRole("button", { name: /^Effort:/u }).click();
+    await userEvent.keyboard("{ArrowRight}");
+    await shoot("two-levels-high");
+    await userEvent.keyboard("{Escape}");
+  });
   await closePicker();
   await screen.unmount();
 
